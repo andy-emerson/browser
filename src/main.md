@@ -317,7 +317,8 @@ once the loop has ended, when there is no one left to tell.
   sent (`popup_sent`), that state's number (`popup_seq`), whether its
   page has applied it, so it is on screen (`popup_shown`), and whether
   its web process has ended since its page last loaded (`popup_dead`),
-  the find bar's view (`finder`, D139; "Find, zoom and printing"), and
+  the find bar's view (`finder`, D139; "Find, zoom and printing"), the
+  notice pane's view (`notices`, "The notices"), and
   the dividers between the shown pages, one fewer than a row holds at
   most (`ui::MAX_PAGES`), each placed or hidden as the layout says, and
   the placeholder cards, one for each place a row has (`CardView`, under
@@ -368,9 +369,9 @@ once the loop has ended, when there is no one left to tell.
   each web page's icon watch (`icon_watch`, under "A web page"); and
 - in a test-hooks build only, what only the test hooks read (D59):
   whether the bar's, the pane's, the downloads panel's, the suggestion
-  list's, the Settings window's and the popup's pages have said they are
-  ready (`bar_ready`, `pane_ready`, `panel_ready`, `suggest_ready`,
-  `settings_ready`, `popup_ready`; see "Our
+  list's, the Settings window's, the popup's and the notice pane's pages
+  have said they are ready (`bar_ready`, `pane_ready`, `panel_ready`,
+  `suggest_ready`, `settings_ready`, `popup_ready`, `notices_ready`; see "Our
   views' navigation"), the number
   of the last state sent to the bar (`bar_seq`, `bar_number`), and
   whether the pane's state is being held back (`pane_held`, and
@@ -399,6 +400,7 @@ struct Browser {
     popup_shown: std::cell::Cell<bool>,
     popup_dead: std::cell::Cell<bool>,
     finder: WebView,
+    notices: WebView,
     dividers: Vec<wrapper::Divider>,
     cards: Vec<CardView>,
     ui: ui::Ui,
@@ -432,6 +434,8 @@ struct Browser {
     settings_ready: bool,
     #[cfg(feature = "test-hooks")]
     popup_ready: bool,
+    #[cfg(feature = "test-hooks")]
+    notices_ready: bool,
     #[cfg(feature = "test-hooks")]
     bar_seq: u64,
     #[cfg(feature = "test-hooks")]
@@ -658,19 +662,22 @@ is Always untrusted, and otherwise as the navigator's file kept it
 (`trusted`, left out while off, so a file from before it and a first
 launch start untrusted). When At launch itself couldn't be read (a bad
 value, or `settings.toml` unreadable: `ui::SettingsFile::launch_unread`),
-it starts untrusted, never as at quit (the Human, 2026-12-01), and the
-bar is given the notice with buttons that says so
-(`ui::NoticeKind::TrustAtLaunch`, logged as `trust-at-launch-unread`),
-which the bar's notice panel opens on when the bar is ready ("Messages
-from the bar"); the pane's notice leaves it out. A first launch, with no
-settings file, has nothing unread and no notice. In a test-hooks build a
-second such notice may be added (`extra_notice`, under "Test hooks"),
-for the pager's tests. Nothing loads either way (D201).
+it starts untrusted, never as at quit (the Human, 2026-12-01), and is
+given the notice that says so (`ui::NoticeKind::TrustAtLaunch`, logged
+as `trust-at-launch-unread`; "The notices"), which lasts while the
+switch stays untrusted and At launch is not set (`ui::Ui::launch_unread`);
+the Sidebar's notice leaves it out. A first launch, with no
+settings file, has nothing unread and no notice. In a test-hooks build
+acknowledge-only notices may be added too (`extra_notice`, under "Test
+hooks"), for the notice pane's tests. Each is logged as `notify`'s are
+(`notice-added`, "The notices"). With any notice at launch the
+notice pane opens, once, by itself (the Human, 2026-12-04): it is placed
+as the views are, and given no keyboard. Nothing loads either way (D201).
 What it switches is the settings' (`trust`), read with them.
 The container is told to send the browser's
 commands from their keys to the event loop (`Container::on_command`; on
 Linux, "The browser's commands"). Then
-it builds the bar, the pane, the downloads panel (D172), the popup (D180), the find bar (D139) and the dividers, each of which sends each
+it builds the bar, the pane, the downloads panel (D172), the popup (D180), the find bar (D139), the notice pane and the dividers, each of which sends each
 motion of a drag of it to the event loop with its place, and a press on it, and the downloads, which send what the engine
 reports of each to the event loop. It opens the Settings window, hidden
 until Settings… shows it, and builds its page's view in it
@@ -765,6 +772,7 @@ impl Browser {
         let settings_view = wrapper::build_settings(&settings_window, proxy.clone()).expect("settings window's page");
         let popup = wrapper::build_popup(&container, proxy.clone()).expect("popup");
         let finder = wrapper::build_find(&container, proxy.clone()).expect("find bar");
+        let notices = wrapper::build_notices(&container, proxy.clone()).expect("notice pane");
         let dividers = (0..ui::MAX_PAGES - 1)
             .map(|i| {
                 let (drag, press) = (proxy.clone(), proxy.clone());
@@ -793,11 +801,23 @@ impl Browser {
         let unread = settings_file.launch_unread();
         let trusted = !unread && ui.settings.trust_at_launch.at_launch(ui.rows.trusted());
         ui.rows.set_trusted(trusted);
+        ui.launch_unread = unread;
         if unread {
             testlog::event!("trust-at-launch-unread", {});
-            ui.notices.add(ui::NoticeKind::TrustAtLaunch);
+            ui.notices.add(ui::NoticeKind::TrustAtLaunch, notice_time());
         }
         extra_notice(&mut ui);
+        for n in ui.notices.sorted().into_iter().rev() {
+            let k = &n.kind;
+            testlog::event!(
+                "notice-added",
+                { "id": n.id, "kind": k.name(), "title": k.title(), "detail": k.detail(), "acknowledge": k.acknowledge_only() },
+            );
+        }
+        if ui.notices.count() > 0 {
+            ui.set_notices_open(true);
+            testlog::event!("notices-pane", { "open": true, "launch": true });
+        }
         let maker = Maker {
             container: container.clone(),
             rules: Rc::new(rules),
@@ -836,6 +856,7 @@ impl Browser {
             popup_shown: std::cell::Cell::new(false),
             popup_dead: std::cell::Cell::new(false),
             finder,
+            notices,
             dividers,
             cards,
             ui,
@@ -868,6 +889,8 @@ impl Browser {
             settings_ready: false,
             #[cfg(feature = "test-hooks")]
             popup_ready: false,
+            #[cfg(feature = "test-hooks")]
+            notices_ready: false,
             #[cfg(feature = "test-hooks")]
             bar_seq: 0,
             #[cfg(feature = "test-hooks")]
@@ -1185,7 +1208,7 @@ browser ends:
   (`ThemeChanged`, from any window) goes to `system_theme_changed`
   ("The settings").
 - Messages from the bar, the pane, the downloads panel, the Settings
-  window and the popup go to their handlers, a press on the pane closes the downloads panel
+  window, the popup and the notice pane go to their handlers, a press on the pane or the notice pane closes the downloads panel
   (`close_panels`, under "The downloads panel"), what was
   dropped on the bar to `bar_dropped` (under "Messages from the bar"), a motion
   of a divider to `drag_divider`, a download's event to the downloads
@@ -1237,12 +1260,13 @@ impl Browser {
             Event::UserEvent(AppEvent::Popup(message)) => self.handle_popup(message),
             Event::UserEvent(AppEvent::PopupEnded) => self.popup_ended(),
             Event::UserEvent(AppEvent::Find(message)) => self.handle_find(message),
+            Event::UserEvent(AppEvent::Notices(message)) => self.handle_notices(message),
             Event::UserEvent(AppEvent::FindPressed) => {
                 self.ui.find.set_keyboard(true);
                 self.close_panels(Handover::Kept);
             }
             Event::UserEvent(AppEvent::BarPressed) => self.ui.find.set_keyboard(false),
-            Event::UserEvent(AppEvent::PaneClicked) => {
+            Event::UserEvent(AppEvent::PaneClicked | AppEvent::NoticesPressed) => {
                 self.ui.find.set_keyboard(false);
                 self.close_panels(Handover::Kept);
             }
@@ -1347,11 +1371,10 @@ fn applied_bounds(window: &Window, view: &WebView) -> Option<serde_json::Value> 
 ## Messages from the bar
 
 When the bar's page says it is ready, it is sent its state, even if that is
-the same as the last one sent, with `NOT_OPENED` as its notice while a
-shown page has no view (one whose view couldn't be built at launch) and
-none otherwise, and the downloads list's; a new bar page
-has its notice panel closed (`ui::Ui::forget_bar`), so the views are
-arranged again for the bar's own height; in a test-hooks
+the same as the last one sent (`ui::Ui::forget_bar`), and the downloads
+list's; while a shown page has no view (one whose view couldn't be built
+at launch) the notice that says so is given (`notify`, "The notices"),
+once; in a test-hooks
 build, the first time, it is also given the test hooks' navigation
 (`ready_once`, under "Our views' navigation"). An address typed in the bar goes to
 `navigate_typed`. The bar's buttons are the browser's commands, and do
@@ -1374,13 +1397,8 @@ closes it, or a panel it opened (`close-popup`), as for the downloads
 panel. On the Mac, whose menus are the menu bar's, it opens the Settings
 window (`open_settings`, under "The settings"), as Settings… does. The shield's toggle goes to `toggle_trust` (see "Trust"), and the star's
 to Add to / Remove from Favorites (`toggle_favorite`, under "The
-favorites"). The notice
-icon's panel (D141) opens and closes in the bar's view, made taller for
-it (`notice_panel`): the browser holds whether it is open, and the bar's
-page shows what it is told. A notice with buttons added at launch opens
-the panel once the bar is ready (`ui::Notices::take_fresh`), as the
-pane opens for its notice, so the user sees it; its buttons, its ✕ and
-its pager are `notice_action`, `notice_close` and `notice-step` (below). While the error page shows (D141), Back
+favorites"). The bell opens and closes the notice pane
+(`toggle_notices`, under "The notices"). While the error page shows (D141), Back
 leaves it where there is something before it (`leave_refusal`), Reload
 tries a failed load's address again (`retry_refusal`, D174), and Forward
 and Stop, greyed in the bar, change nothing, nor does Reload on a refused
@@ -1399,12 +1417,11 @@ impl Browser {
                 ready_once(&mut self.bar_ready, &self.bar);
                 self.ui.forget_bar();
                 self.arrange();
-                let missing = self.ui.rows.shown().iter().any(|id| !self.running.contains_key(id));
-                self.push_bar(if missing { NOT_OPENED } else { "" });
-                self.push_downloads();
-                if self.ui.notices.take_fresh() {
-                    self.notice_panel(true);
+                if self.unopened() {
+                    self.notify(ui::NoticeKind::PageNotOpened);
                 }
+                self.push_bar_as("", true);
+                self.push_downloads();
             }
             ChromeMessage::TogglePane {} => self.act(ui::Command::ToggleRows),
             ChromeMessage::New {} => self.act(ui::Command::NewRow),
@@ -1413,14 +1430,7 @@ impl Browser {
             ChromeMessage::OpenSettings {} => self.open_settings(),
             ChromeMessage::CloseDownloads {} | ChromeMessage::ClosePopup {} => self.close_panels(Handover::Kept),
             ChromeMessage::ToggleMenu {} => self.toggle_menu(),
-            ChromeMessage::NoticePanel { open } => self.notice_panel(open),
-            ChromeMessage::NoticeAction { id, action } => self.notice_action(id, action),
-            ChromeMessage::NoticeClose { id } => self.notice_close(id),
-            ChromeMessage::NoticeStep { by } => {
-                if self.ui.notices.step(by) {
-                    self.push_bar("");
-                }
-            }
+            ChromeMessage::ToggleNotices {} => self.toggle_notices(),
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
             ChromeMessage::Suggest { input } => self.suggest_typed(&input),
             ChromeMessage::SuggestMove { by } => self.suggest_move(by),
@@ -1439,22 +1449,18 @@ impl Browser {
         self.ui.toggle_pane();
         self.save();
         self.arrange();
-        self.push_bar("");
+        self.push_bar();
         self.push_pane();
     }
 
     fn toggle_downloads(&mut self) {
         let open = self.ui.downloads.toggle();
         let popup_closed = open && self.ui.close_popup().is_some();
-        let panel_closed = open && self.ui.set_notice_open(false);
         let suggest_closed = open && self.ui.close_suggest();
         self.arrange();
         self.push_downloads();
         if suggest_closed {
             self.push_suggest();
-        }
-        if panel_closed {
-            self.push_notice_panel();
         }
         if popup_closed {
             self.push_popup();
@@ -1464,78 +1470,157 @@ impl Browser {
 }
 ```
 
-Only one of the notice panel and the downloads panel is open at a time,
-both dropping below the bar's right half: the notice panel opening
-closes the other, and the downloads panel opening closes the notice
-panel (above). The bar's page asks; only a change is acted on:
-the views are arranged, and the bar's page told whether to show the
-notice panel (`push_notice_panel`), so the panel is drawn only while the
-bar's view has room for it.
+## The notices
+
+Every notice (`ui.md`, "The notices") goes to the notice pane, a trusted
+view of our own down the window's right side, which the bell at the
+bar's right end opens and closes (the Human, 2026-12-04). `notify` adds
+one, as it comes, with the time of day it came (`notice_time`, the
+clock read once, as `ui::clock_time` writes it), and logs it
+(`notice-added`, with its id, `null` when a notice of a kind with a
+condition is open already and nothing is added; its kind's name, its
+title and details, and whether it is acknowledge-only); the bar is then
+sent its state, its `address` event naming the notice's details as
+`notice`, and the notice pane its own (`push_notices`). Each place that
+said something behind the bar's old notice icon (D141) gives a notice
+instead: an address refused where no error page shows (`Refused`), a
+shell's error end (`ShellEnded`), a shown page whose view couldn't be
+built (`PageNotOpened`), an error page that couldn't be built
+(`ErrorPageUnshown`), and the launch's unread At launch
+(`TrustAtLaunch`, at launch).
+
+`conditions` is what a kind's condition reads, as things stand; every
+state the bar is sent first takes away the notices whose condition no
+longer holds (`push_bar`, under "Telling the bar and the pane"), each
+logged (`notice-gone`), so whatever changed the state (a flip by the
+shield, the menu or a notice's own Trust now; At launch set in
+Settings; the page's lane selected again and opened), the notice goes
+with it. `unopened` is whether a shown page has neither a view nor an
+error page in its place.
 
 ```rust
+fn notice_time() -> String {
+    let now = ui::Clock::unix_secs() as u64;
+    ui::clock_time(now, local_offset(now))
+}
+
 impl Browser {
-    fn notice_panel(&mut self, open: bool) {
-        if !self.ui.set_notice_open(open) {
-            return;
+    fn notify(&mut self, kind: ui::NoticeKind) {
+        let (name, title, detail, acknowledge) = (kind.name(), kind.title(), kind.detail(), kind.acknowledge_only());
+        let id = self.ui.notices.add(kind, notice_time());
+        testlog::event!(
+            "notice-added",
+            { "id": id, "kind": name, "title": title, "detail": detail, "acknowledge": acknowledge },
+        );
+        if id.is_some() {
+            self.push_bar_as(&detail, false);
         }
-        let closed = open && self.ui.close_panels();
-        self.arrange();
-        if closed {
-            self.panels_closed();
-        }
-        self.push_notice_panel();
     }
 
-    fn push_notice_panel(&self) {
-        let open = self.ui.notice_open();
-        testlog::event!("notice-panel", { "open": open });
-        let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.noticePanel({open});"));
+    fn conditions(&self) -> ui::NoticeConditions {
+        ui::NoticeConditions { trusted: self.maker.trusted.get(), launch_unread: self.ui.launch_unread, unopened: self.unopened() }
+    }
+
+    fn unopened(&self) -> bool {
+        self.ui.rows.shown().iter().any(|id| !self.running.contains_key(id) && !self.refusals.contains_key(id))
     }
 }
 ```
 
-A notice with buttons (`ui::Notices`, under "The notices with buttons"
-in `ui.md`) is acted on only while it is the one the bar shows, and only
-with an action its kind has (`ui::Notices::act`); any other
-`notice-action` or `notice-close` is logged as `notice-refused` and does
-nothing. One taken is removed first, and the bar is sent the next, if
-any (`push_bar`), and then its action runs: Trust now flips the switch as the shield does
+The bell opens and closes the pane (`toggle_notices`), logged as
+`notices-pane`, as the Sidebar's button opens its pane: the views are
+arranged again, the pages pushed aside, and the bar told. Opened by the
+bell, the pane takes the keyboard (logged `notices-focus`), so the keys
+reach its notices next, as the downloads panel takes it from its button;
+closed, the keyboard stays in the bar, where the bell was pressed.
+Opened by itself at launch it takes nothing (above, "Starting the
+browser").
+
+`push_notices` sends the notice pane its state (`ui::Ui::notices_state`)
+when it changed, logged as `notices` with the ids in the order shown,
+the order, and how many are acknowledge-only. Its page asks for it again
+when it has loaded (`ready`).
+
+The pane's messages (`ui::NoticesMessage`) act only on a notice still
+open, and only as its kind allows (`ui::Notices::act`,
+`ui::Notices::acknowledge`); any other is logged as `notice-refused`
+and does nothing. An answer (`act`, logged `notice-action`) removes the
+notice and then runs: Trust now flips the switch as the shield does
 (`toggle_trust`), only from untrusted, so a user who has trusted since
 isn't untrusted by it; Settings opens the Settings window
-(`open_settings`), on both systems. The ✕ removes it with no action.
-With none left and no text-only notice, which only the bar's page
-knows of, the bar's page asks for its panel to close (`notice-panel`),
-as it does when a text-only notice goes. The pager's ‹ and ›
-(`notice-step`) only change which notice shows. The panel opens by
-itself only once, for notices added at launch (`take_fresh`, under
-"Messages from the bar" above); otherwise only the icon opens it.
+(`open_settings`), on both systems. ✓ removes one acknowledge-only notice
+(`notice-acknowledged`); Acknowledge All every one, leaving those that
+need an answer (`notices-acknowledged`, with how many). The order is the
+pane's switch (`notices-sort`). After each, the bar and the pane are
+sent their states.
 
 ```rust
 impl Browser {
-    fn notice_action(&mut self, id: u64, action: ui::NoticeAction) {
-        let Some(action) = self.ui.notices.act(id, action) else {
-            testlog::event!("notice-refused", { "id": id, "action": action });
-            return;
-        };
-        testlog::event!("notice-action", { "id": id, "action": action });
-        self.push_bar("");
-        match action {
-            ui::NoticeAction::TrustNow => {
-                if !self.maker.trusted.get() {
-                    self.toggle_trust();
-                }
-            }
-            ui::NoticeAction::Settings => self.open_settings(),
+    fn toggle_notices(&mut self) {
+        let open = !self.ui.notices_open();
+        self.ui.set_notices_open(open);
+        testlog::event!("notices-pane", { "open": open, "launch": false });
+        self.arrange_for(false);
+        self.push_bar();
+        if open {
+            self.push_notices();
+            wrapper::focus(&self.notices);
+            testlog::event!("notices-focus", {});
         }
     }
 
-    fn notice_close(&mut self, id: u64) {
-        if !self.ui.notices.close(id) {
-            testlog::event!("notice-refused", { "id": id, "action": "close" });
-            return;
+    fn push_notices(&mut self) {
+        let Some(state) = self.ui.notices_state() else { return };
+        let ids: Vec<u64> = state.items.iter().map(|i| i.id).collect();
+        testlog::event!("notices", { "ids": ids, "newest": state.newest, "acknowledgeable": state.acknowledgeable });
+        let json = serde_json::to_string(&state).expect("the notices' state serializes");
+        let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.update({json});"));
+    }
+
+    fn handle_notices(&mut self, message: ui::NoticesMessage) {
+        testlog::event!("notices-message", { "message": format!("{message:?}") });
+        match message {
+            ui::NoticesMessage::Ready {} => {
+                #[cfg(feature = "test-hooks")]
+                ready_once(&mut self.notices_ready, &self.notices);
+                self.ui.forget_notices();
+                self.push_notices();
+            }
+            ui::NoticesMessage::Act { id, action } => {
+                let Some(action) = self.ui.notices.act(id, action) else {
+                    testlog::event!("notice-refused", { "id": id, "action": action });
+                    return;
+                };
+                testlog::event!("notice-action", { "id": id, "action": action });
+                self.push_bar();
+                match action {
+                    ui::NoticeAction::TrustNow => {
+                        if !self.maker.trusted.get() {
+                            self.toggle_trust();
+                        }
+                    }
+                    ui::NoticeAction::Settings => self.open_settings(),
+                }
+            }
+            ui::NoticesMessage::Acknowledge { id } => {
+                if !self.ui.notices.acknowledge(id) {
+                    testlog::event!("notice-refused", { "id": id, "action": "acknowledge" });
+                    return;
+                }
+                testlog::event!("notice-acknowledged", { "id": id });
+                self.push_bar();
+            }
+            ui::NoticesMessage::AcknowledgeAll {} => {
+                let count = self.ui.notices.acknowledge_all();
+                testlog::event!("notices-acknowledged", { "count": count });
+                self.push_bar();
+            }
+            ui::NoticesMessage::Sort { newest } => {
+                self.ui.notices.set_newest_first(newest);
+                testlog::event!("notices-sort", { "newest": newest });
+                self.push_notices();
+            }
         }
-        testlog::event!("notice-closed", { "id": id });
-        self.push_bar("");
     }
 }
 ```
@@ -1549,11 +1634,11 @@ instead (`show_refusal`, under "Refused addresses"; D141). An address
 that is taken leaves any error page there (`clear_refusal`). Text that
 isn't an address gets the error page only when typed, the user's own text
 (`navigate_user`, with `typed`): dropped, from a page or from anywhere,
-it goes behind the bar's notice icon, which names none of it, and the
+it is a notice (`notify`, "The notices"), which names none of it, and the
 field keeps the page's address: a page's text that isn't an address never
 reaches the field or our page (M5 T9 round 2, Q40's provisional default).
 A folder the engine shows nothing for (macOS, `user_address`; M5 Q26),
-typed or dropped, goes behind the notice icon too, as on the launcher:
+typed or dropped, is a notice too, as on the launcher:
 there is no page to show in the row's place.
 A page's text that is an address does: a `javascript:`, `data:`,
 `file:` or `blob:` address (a link or text) dragged onto the bar, refused, is shown as the
@@ -1592,11 +1677,11 @@ impl Browser {
         let url = match self.user_address(input, typed) {
             Ok(url) => url,
             Err(ui::Refused::NotAnAddress) if !typed => {
-                self.push_bar(ui::Refused::NotAnAddress.reason());
+                self.notify(ui::NoticeKind::Refused(ui::Refused::NotAnAddress));
                 return None;
             }
             Err(ui::Refused::Folder) => {
-                self.push_bar(ui::Refused::Folder.reason());
+                self.notify(ui::NoticeKind::Refused(ui::Refused::Folder));
                 return None;
             }
             Err(why) => {
@@ -1653,7 +1738,7 @@ completion Rust holds, it is typed text, as `navigate` is. A press on a
 row does the same (`handle_suggest`). Opening one closes the list and
 the field, and logs `suggest-open` with the URL `navigate_user` says it
 loaded (empty when it was refused), so the address is made once. The other panels close when the list opens, so only one is
-open, and the notice panel's taller bar does not cover the list.
+open.
 
 ```rust
 impl Browser {
@@ -1662,7 +1747,6 @@ impl Browser {
         if changed && self.ui.suggest_open() {
             let downloads = self.ui.downloads.close();
             let popup = self.ui.close_popup().is_some();
-            let notice = self.ui.set_notice_open(false);
             self.push_suggest();
             self.arrange_for(false);
             if downloads {
@@ -1670,9 +1754,6 @@ impl Browser {
             }
             if popup {
                 self.push_popup();
-            }
-            if notice {
-                self.push_notice_panel();
             }
             self.show_menus();
         } else if changed {
@@ -1760,14 +1841,12 @@ dropped local file. The bar took only one item, a drop's first
 (`bar_drops`, `wrapper/mod.md`). A `file:`, `data:` or
 `blob:` address dragged from one of our web pages is refused first, as
 on the launcher (`refused_from_page`, D147), and the error page shows
-where a typed address's would. Text that isn't an address goes behind the
-notice icon (`navigate_user`, as dropped). It is the user acting, so the bar's old
-notice goes.
+where a typed address's would. Text that isn't an address is a notice
+(`navigate_user`, as dropped).
 
 ```rust
 impl Browser {
     fn bar_dropped(&mut self, item: &str, from_view: bool) {
-        let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         match self.refused_from_page(item, from_view) {
             Some(why) => {
                 let slot = self.focused().unwrap_or_default();
@@ -1919,7 +1998,7 @@ Clear Browsing Data… and Keyboard Shortcuts, over the page, as the
 downloads panel is shown (D172): it has the keyboard while open, and
 whatever closes the downloads panel closes it too (`close_panels`, above:
 a press outside it, the window losing the keyboard, a dialog, full
-screen). Only one of it, the downloads panel and the notice panel is
+screen). Only one of it and the downloads panel is
 open at a time (`ui::Ui::open_popup`). When its page says it is ready it is
 sent what it shows, if anything; in a test-hooks build, the first time,
 it is also given the test hooks' navigation (`ready_once`). A message from
@@ -2065,7 +2144,7 @@ impl Browser {
     }
 
     fn open_popup(&mut self, popup: ui::Popup) {
-        let (downloads, notice, suggest) = (self.ui.downloads.is_open(), self.ui.notice_open(), self.ui.suggest_open());
+        let (downloads, suggest) = (self.ui.downloads.is_open(), self.ui.suggest_open());
         if !self.ui.open_popup(popup) {
             return;
         }
@@ -2077,9 +2156,6 @@ impl Browser {
         self.push_popup();
         if downloads {
             self.push_downloads();
-        }
-        if notice {
-            self.push_notice_panel();
         }
         if suggest {
             self.push_suggest();
@@ -2123,13 +2199,11 @@ changes something is applied; one naming a row or page the navigator
 doesn't know changes nothing. The pane's page saying it is ready is sent the
 pane's state, and in a test-hooks build the first time given the test
 hooks' navigation, as the bar is. Any action other than the pane saying it is
-ready is the user acting, so it clears the pane's notice and the bar's,
+ready is the user acting, so it clears the pane's notice,
 but for looking (M6 T36's choosing a tab, a filter's keystroke and Show
 more, which change only what the pane shows, so a notice stays to be
-read while the user types or looks): the
-bar is told to hide its notice (`window.mako.clearNotice`) before the action
-is applied, so a notice the action itself brings (a page that couldn't be
-opened) still shows. This adds no message from the bar: the pane's message
+read while the user types or looks). The notice pane's notices stay
+(the Human, 2026-12-04: no notice goes by itself). This adds no message from the bar: the pane's message
 was validated by the UI (`ui.md`) like every other. An action that changes
 nothing is still answered with the pane's state, unchanged: the pane keeps
 the rows as a drop it sent showed them until that answer redraws them (T1). A
@@ -2166,7 +2240,7 @@ isn't applied again, so a click saves and redraws once: the press is
 answered with the pane's state, and the select gives the focused page
 the keyboard (`arrange`), and is answered too. A select whose row
 shows a page with no view (one its press didn't build, or one that couldn't be built) is applied, so
-the page is built, or tried again (`NOT_OPENED`).
+the page is built, or tried again (`ui::NoticeKind::PageNotOpened`).
 
 While a drag goes on, the pane says which drop it shows (`preview`,
 S4), and the viewers show what that drop would make (`preview`, under
@@ -2269,8 +2343,7 @@ impl Browser {
         let looks = matches!(message, PaneMessage::Filter { .. } | PaneMessage::ShowTab { .. } | PaneMessage::MoreHistory {});
         if !matches!(message, PaneMessage::Ready {}) && !looks {
             self.ui.set_pane_notice(String::new());
-            let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
-        }
+            }
         let in_pane = matches!(
             message,
             PaneMessage::RenameSection { .. }
@@ -2516,7 +2589,7 @@ a lane opens it in the launcher's place (`ui::Navigator::place_lane`).
 Each address is checked as an address only (`address_only`, D215): a
 favorite is never a search. One
 the checks leave out is said as a drop says one (`dropped`): the first
-left out, behind the bar's notice icon when the others opened, or, with
+left out, as a notice when the others opened, or, with
 nothing left, as an address refused in that launcher, and the row is
 unchanged. The launcher's view is dropped and `apply` builds the pages,
 then saves. The Favorites tab still opens a new lane (`open_lane`).
@@ -2524,7 +2597,6 @@ then saves. The Favorites tab still opens a new lane (`open_lane`).
 ```rust
 impl Browser {
     fn open_lane_here(&mut self, id: &str, items: &[String]) {
-        let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         let mut urls = Vec::new();
         let mut refused = None;
         for item in items {
@@ -2540,10 +2612,10 @@ impl Browser {
             self.stop(id);
             self.apply();
             if let Some((_, why)) = refused {
-                self.push_bar(why.reason());
+                self.notify(ui::NoticeKind::Refused(why));
             }
         } else if let Some((_, why @ (ui::Refused::NotAnAddress | ui::Refused::Folder))) = refused {
-            self.push_bar(why.reason());
+            self.notify(ui::NoticeKind::Refused(why));
         } else if let Some((item, why)) = refused {
             self.show_refusal(id.to_string(), ui::refusal(&item, why));
         }
@@ -2561,15 +2633,13 @@ one the policy now refuses, is left out). The pane shows the Open tab,
 where the new lane is, and the tab is saved with the lane. The lane's
 pages open as any shown page's do (`apply`), and the first takes the
 keyboard. What was left out is said as a drop on the launcher says it
-(`dropped`, under "What is dropped on the launcher"): behind the bar's
-notice icon when the others opened, or, with nothing left, as an
-address refused in the new lane's launcher, the error page in its
-place. It is the user acting, so the bar's old notice goes.
+(`dropped`, under "What is dropped on the launcher"): as a notice when
+the others opened, or, with nothing left, as an address refused in the
+new lane's launcher, the error page in its place.
 
 ```rust
 impl Browser {
     fn open_lane(&mut self, items: &[String]) {
-        let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         let mut urls = Vec::new();
         let mut refused = None;
         for item in items {
@@ -2587,8 +2657,8 @@ impl Browser {
         self.apply();
         match refused {
             None => {}
-            Some((_, why)) if filled => self.push_bar(why.reason()),
-            Some((_, why @ (ui::Refused::NotAnAddress | ui::Refused::Folder))) => self.push_bar(why.reason()),
+            Some((_, why)) if filled => self.notify(ui::NoticeKind::Refused(why)),
+            Some((_, why @ (ui::Refused::NotAnAddress | ui::Refused::Folder))) => self.notify(ui::NoticeKind::Refused(why)),
             Some((item, why)) => self.show_refusal(id, ui::refusal(&item, why)),
         }
     }
@@ -2647,10 +2717,9 @@ is found to have no title (`title_changed`, below).
 A dialog asked by a page shown closes the downloads panel (D172), the
 page needing the user's attention; one asked by a page in a row not
 shown waits there, as its dialog does, and closes nothing.
-A refusal is shown in the
-bar, behind its notice icon (D141), only if the page it came from is
-focused: the page went nowhere, so its address stays in the field, and
-the icon says why. A load that failed before it committed, of a kind the
+A refusal is a notice (`notify`, "The notices") only if the page it came
+from is focused: the page went nowhere, so its address stays in the
+field, and the notice says why. A load that failed before it committed, of a kind the
 engine shows a page for, shows our error page in the page's place, saying
 what happened (`load_failed`, D174; "Refused addresses"). An error page's message never comes from a page's own
 view (`error_view_event` takes those), so here it changes nothing. A
@@ -2680,7 +2749,7 @@ impl Browser {
             }
             ViewEvent::PageLoad { started, user, url } => self.page_load(id, started, user, &url),
             ViewEvent::UrlChanged => {
-                self.push_bar("");
+                self.push_bar();
                 self.record_url(id);
             }
             ViewEvent::FullScreen(change) => self.full_screen_changed(id, change),
@@ -2688,9 +2757,9 @@ impl Browser {
             ViewEvent::Title(title) => self.title_changed(id, &title),
             ViewEvent::TitleRead(title) => self.title_read(id, &title),
             ViewEvent::LoadEnded => self.load_ended(id),
-            ViewEvent::Refused(notice) => {
+            ViewEvent::Refused(reason) => {
                 if self.focused().as_deref() == Some(id) {
-                    self.push_bar(notice);
+                    self.notify(ui::NoticeKind::Refused(ui::Refused::Policy(reason)));
                 }
             }
             ViewEvent::LoadFailed { url, kind, message } => self.load_failed(id, url, kind, &message),
@@ -2743,7 +2812,7 @@ impl Browser {
         let was = self.focused();
         self.ui.rows.click(at);
         self.arrange();
-        self.push_bar("");
+        self.push_bar();
         if closed {
             self.panels_closed();
         }
@@ -2756,7 +2825,7 @@ impl Browser {
         testlog::event!("shell-exited", { "entry": id, "how": format!("{how:?}") });
         self.close_page(id);
         if let Some(notice) = how.notice() {
-            self.push_bar(&notice);
+            self.notify(ui::NoticeKind::ShellEnded(notice));
         }
     }
 
@@ -2806,7 +2875,7 @@ impl Browser {
         } else {
             self.finished(id);
         }
-        self.push_bar("");
+        self.push_bar();
     }
 
     fn committed(&mut self, id: &str, user: bool, url: &str) {
@@ -3005,8 +3074,7 @@ impl Browser {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
                 let page = if id == EMPTY { self.ui.rows.new_launcher() } else { id.to_string() };
                 if self.ui.rows.choose_terminal(&page) {
-                    let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
-                    self.stop(id);
+                                self.stop(id);
                     self.apply();
                 }
             }
@@ -3032,7 +3100,7 @@ with a typed address's standing; it is logged as the policy's refusals
 are. A file or folder from outside comes as its `file:` URL,
 which opens as WebKit shows it, except a folder where the engine shows
 none (macOS; `user_address`, M5 Q26), which is left out too, and said
-behind the bar's notice icon like text that isn't an address, since
+in a notice like text that isn't an address, since
 there is no page to put in the launcher's place. The navigator
 puts the first address in the launcher's row and each other in a new row
 of its own after it (`ui::Navigator::dropped`), the empty view's launcher
@@ -3044,17 +3112,15 @@ button, and saves. The new rows' pages open when they are shown, as any
 row's do. If anything was left out, the first one left out says why
 (D141): when nothing was left, the error page shows in the launcher's
 place, for that item, as for an address typed there, and the launcher is
-under it, unless the item isn't an address at all, which goes behind the
-bar's notice icon, so that a page's text that isn't an address never
+under it, unless the item isn't an address at all, which is a notice,
+so that a page's text that isn't an address never
 reaches the field or our page (round 2; a page's link that is an address
 is shown as the refused address, as on the bar); when the others opened, the launcher is gone, and
-the bar's notice icon says why the one was left out. It is the user acting, so the
-bar's old notice goes.
+a notice says why the one was left out.
 
 ```rust
 impl Browser {
     fn dropped(&mut self, id: &str, items: &[String], from_view: bool) {
-        let _ = self.bar.evaluate_script("window.mako && window.mako.clearNotice();");
         let mut urls = Vec::new();
         let mut refused = None;
         for item in items {
@@ -3077,10 +3143,10 @@ impl Browser {
             self.stop(id);
             self.apply();
             if let Some((_, why)) = refused {
-                self.push_bar(why.reason());
+                self.notify(ui::NoticeKind::Refused(why));
             }
         } else if let Some((_, why @ (ui::Refused::NotAnAddress | ui::Refused::Folder))) = refused {
-            self.push_bar(why.reason());
+            self.notify(ui::NoticeKind::Refused(why));
         } else if let Some((item, why)) = refused {
             self.show_refusal(id.to_string(), ui::refusal(item, why));
         }
@@ -3340,7 +3406,7 @@ impl Browser {
         }
         self.save();
         self.arrange_for(false);
-        self.push_bar("");
+        self.push_bar();
         self.push_pane();
         self.focus_filter();
     }
@@ -3403,7 +3469,7 @@ every change of the rows and of the active viewer does, and when the
 downloads list opens or closes. On Linux the menu bar shows nothing.
 
 Whatever closed the downloads panel or the popup (its own close, a press
-on a page, the notice panel opening, a page going full screen),
+on a page, a page going full screen),
 `panels_closed` then tells the bar's page, the panel and the popup their
 state and the menus theirs, so the Mac's Show/Hide Downloads item
 follows (review round 3). The menus' state shown is logged for the tests
@@ -3446,7 +3512,7 @@ browser (D147, `ui::page_may_hand`: `file:`, `data:`, `blob:`), nor a
 with no page to stop it, and WebKit keeps a page from opening those
 itself, but not a row the browser makes. Such a link is refused, logged
 as a page's refused navigation is (`navigation`, with the page's
-`entry`), and said behind the bar's notice icon if
+`entry`), and said in a notice if
 its page is the active one. Otherwise the navigator gives it a new row
 after the page's (`ui::Navigator::open_behind`), which `apply` saves and
 shows in the pane; it isn't shown, so it gets no view and nothing is
@@ -3463,7 +3529,7 @@ impl Browser {
         if !ui::page_may_hand(url) || url.starts_with("javascript:") {
             testlog::event!("navigation", { "entry": id, "url": url, "decision": "Refuse(FromPage)" });
             if self.focused().as_deref() == Some(id) {
-                self.push_bar(ui::Refused::FromPage.reason());
+                self.notify(ui::NoticeKind::Refused(ui::Refused::FromPage));
             }
             return;
         }
@@ -3970,11 +4036,16 @@ impl Browser {
             M::Trust { member, link } => {
                 self.change_settings(ui::Settings { trust: self.ui.settings.trust.with(member, link), ..self.ui.settings.clone() })
             }
-            M::TrustAtLaunch { value } => self.change_settings(ui::Settings { trust_at_launch: value, ..self.ui.settings.clone() }),
+            M::TrustAtLaunch { value } => {
+                // Set by the user: the launch's unread value is settled, so
+                // its notice's condition ends ("The notices").
+                self.ui.launch_unread = false;
+                self.change_settings(ui::Settings { trust_at_launch: value, ..self.ui.settings.clone() })
+            }
         };
         // A change that ended every web page applied already (`end_web_pages`),
         // building what the drag left shown; applying again would only retry a
-        // view that couldn't be built, which the bar's notice leaves to the
+        // view that couldn't be built, which its notice leaves to the
         // user (select its lane).
         if drag_ended && !applied {
             self.apply_for(false);
@@ -4055,7 +4126,7 @@ impl Browser {
         if ends {
             self.end_web_pages(false);
         }
-        self.push_bar("");
+        self.push_bar();
         ends
     }
 }
@@ -4282,8 +4353,9 @@ D41) has its view dropped (`stop`), and its error page, if it showed one
 (D141, "Refused addresses"); the empty view's error page, and its
 launcher (under "The launcher"), go once a row is selected. A shown page
 without a view gets one now, and so does the empty view's launcher while
-nothing is selected (`open_shown`). If a page's couldn't be built the bar
-says so (`NOT_OPENED`), and the next action that shows the page tries
+nothing is selected (`open_shown`). If a page's couldn't be built a notice
+says so (`ui::NoticeKind::PageNotOpened`, which lasts while a shown page
+has no view), and the next action that shows the page tries
 again; if the launcher's couldn't, the empty view is left empty until the
 next action. A press on a row builds nothing (`apply_as`, with
 `build` false; "Messages from the pane"): its row's pages without a view
@@ -4319,8 +4391,6 @@ rebuilds it, D154), and ends when the page goes or is no longer a web
 page.
 
 ```rust
-const NOT_OPENED: &str = "This page couldn't be opened. Select its lane to try again.";
-
 impl Browser {
     fn apply(&mut self) {
         self.apply_for(true);
@@ -4354,7 +4424,10 @@ impl Browser {
         self.arrange_for(keyboard);
         self.save();
         self.push_pane();
-        self.push_bar(if failed { NOT_OPENED } else { "" });
+        if failed {
+            self.notify(ui::NoticeKind::PageNotOpened);
+        }
+        self.push_bar();
     }
 
     fn stop(&mut self, id: &str) {
@@ -5047,7 +5120,7 @@ any there, logs it (`error-page`), and arranges the views and tells the
 bar; the page's pill then reads as the error page does (`ui::error_pill`,
 `ui.md`, "The pill over an error page"), so the pane is sent its state
 if that changed it. A view that couldn't be built is reported as any view is, and the
-reason then goes behind the bar's notice icon instead, so the user still
+reason is a notice instead (`ErrorPageUnshown`), so the user still
 learns why.
 
 `show_refusal` is `show_error_page` for a refused address, with nothing
@@ -5071,14 +5144,14 @@ impl Browser {
                 let pill = self.ui.set_error(&slot, Some(ui::error_pill(&refusal)));
                 self.refusals.insert(slot, ErrorPage { gen, view, address: refusal.address, retry });
                 self.arrange();
-                self.push_bar("");
+                self.push_bar();
                 if pill {
                     self.push_pane();
                 }
             }
             Err(e) => {
                 open_failed(&slot, "error page view failed", e);
-                self.push_bar(&refusal.reason);
+                self.notify(ui::NoticeKind::ErrorPageUnshown { heading: refusal.heading, reason: refusal.reason });
             }
         }
     }
@@ -5145,7 +5218,7 @@ impl Browser {
             Back::Under => {
                 self.clear_refusal(&slot);
                 self.arrange();
-                self.push_bar("");
+                self.push_bar();
                 self.push_pane();
             }
             Back::Launcher => {
@@ -5166,7 +5239,7 @@ impl Browser {
         self.clear_refusal(&slot);
         self.load_user(&slot, &url);
         self.arrange();
-        self.push_bar("");
+        self.push_bar();
         self.push_pane();
     }
 }
@@ -5334,6 +5407,7 @@ impl Browser {
                 "find": rect_json(a.find),
                 "popup": rect_json(self.shown_popup(&a)),
                 "suggest": rect_json(a.suggest),
+                "notices": rect_json(a.notices),
             },
         );
         if self.shown_popup(&a).is_some() {
@@ -5376,8 +5450,8 @@ impl Browser {
 
 The bar is always shown, each divider is placed where the layout puts it,
 the first between the first two pages, and one the layout has no place
-for is hidden; the pane is shown where the layout puts it, or hidden if
-the layout has none; and so are the find bar and then the downloads
+for is hidden; the pane and the notice pane are each shown where the
+layout puts it, or hidden if the layout has none; and so are the find bar and then the downloads
 panel, each put over every other view as it is shown
 (`wrapper::raise`), since views made later (a new page's, a dialog's
 panel) lie over them, the panel over the find bar
@@ -5427,6 +5501,15 @@ impl Browser {
             }
             None => {
                 let _ = self.pane.set_visible(false);
+            }
+        }
+        match a.notices {
+            Some(r) => {
+                wrapper::set_bounds(&self.notices, r);
+                let _ = self.notices.set_visible(true);
+            }
+            None => {
+                let _ = self.notices.set_visible(false);
             }
         }
         match a.find {
@@ -5891,7 +5974,7 @@ impl Browser {
                 if self.full_screen.as_deref() == Some(id) {
                     self.full_screen = None;
                     self.arrange();
-                    self.push_bar("");
+                    self.push_bar();
                 }
             }
             wrapper::FullScreen::Refused => {
@@ -5923,8 +6006,14 @@ enum KeyboardWas {
 
 ## Telling the bar and the pane
 
-`push_bar` sends the bar its state (`ui::Ui::bar`), with a notice, unless
-the UI says it is unchanged. What the UI reads of the focused page's view
+`push_bar` sends the bar its state (`ui::Ui::bar`), unless the UI says it
+is unchanged; `push_bar_as` is the same, sent even when unchanged
+(`forced`, the bar's page just loaded), and naming in the test log the
+notice that has just come (`notify`). First the notices whose condition
+no longer holds go (`ui::Notices::prune`, under "The notices", each
+logged `notice-gone`), so the bell counts only those still relevant;
+after the bar, the notice pane is sent its state if that changed
+(`push_notices`). What the UI reads of the focused page's view
 (`ui::BarPage`) comes from the engine: its address (`shown_url`), whether it
 is loading, and whether back and forward are possible. Whether the bar
 shows the launcher's state is the navigator's, by the focused page's kind
@@ -5941,12 +6030,20 @@ whatever is focused (D154). The state reaches the bar's page as a script
 log's `address` event gives the shield as `trust`: `"trusted"` or
 `"untrusted"`, the launcher's state (`empty_page`) as `empty`, and
 whether the field holds a refused address as `refused`, the star's
-state as `starrable` and `starred` (M6 T16), and the notice with buttons
-shown as `held`: its id and its place, `at` of `of`, or null.
+state as `starrable` and `starred` (M6 T16), the notice just come as
+`notice` (its details, or empty), and the bell as `bell`: the count of
+notices open and whether the notice pane is open.
 
 ```rust
 impl Browser {
-    fn push_bar(&mut self, notice: &str) {
+    fn push_bar(&mut self) {
+        self.push_bar_as("", false);
+    }
+
+    fn push_bar_as(&mut self, notice: &str, forced: bool) {
+        for id in self.ui.notices.prune(&self.conditions()) {
+            testlog::event!("notice-gone", { "id": id });
+        }
         let refused = self.refusals.get(&self.focused_slot()).map(|e| ui::BarPage {
             url: e.address.clone(),
             can_go_back: self.back_of(&self.focused_slot()) != Back::Nothing,
@@ -5968,8 +6065,9 @@ impl Browser {
             let folder = viewer::start_folder().filter(|_| terminal)?;
             Some(ui::BarPage { folder: ui::folder_shown(&folder, dirs::home_dir().as_deref()), ..ui::BarPage::default() })
         });
-        let state = self.ui.bar(page.unwrap_or_default(), self.maker.trusted.get(), notice);
+        let state = self.ui.bar(page.unwrap_or_default(), self.maker.trusted.get(), forced || !notice.is_empty());
         self.show_menus();
+        self.push_notices();
         let Some(state) = state else { return };
         let seq = self.bar_number();
         let json = serde_json::to_string(&state).expect("the bar's state serializes");
@@ -5982,7 +6080,7 @@ impl Browser {
                 "starrable": state.starrable, "starred": state.starred,
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
                 "shield": state.shield,
-                "held": state.held.as_ref().map(|h| serde_json::json!({ "id": h.id, "at": h.at, "of": h.of })),
+                "bell": { "count": state.bell.count, "open": state.bell.open },
             },
         );
         update_bar(&self.bar, &format!("window.mako && window.mako.update({json});"), seq);
@@ -6156,7 +6254,7 @@ impl Browser {
             }
         }
         if !ended {
-            self.push_bar("");
+            self.push_bar();
         }
         if pane {
             self.push_pane();
@@ -7948,18 +8046,23 @@ fn start_address(browser: &mut Browser) {
 }
 ```
 
-`extra_notice` adds one more notice with buttons at launch when
-`MAKO_TEST_EXTRA_NOTICE` is set, so the tests can see the pager with two
-notices. It adds no kind: the notice is a second `TrustAtLaunch`, whose
-Trust now and Settings act as the first's do. In a plain build it does
-nothing and the variable's name isn't in the binary
+`extra_notice` adds acknowledge-only notices at launch when
+`MAKO_TEST_EXTRA_NOTICE` is set, so the tests can see several notices,
+sorted, acknowledged one by one and all at once: as many as its number
+says (one if it isn't a number, at most nine), each the refusal of a
+dropped text that isn't an address (`Refused::NotAnAddress`), added after
+the trust-at-launch notice, if any, so the newest. It adds no kind. In a
+plain build it does nothing and the variable's name isn't in the binary
 (`tests/test_hooks.rs`).
 
 ```rust
 fn extra_notice(ui: &mut ui::Ui) {
     #[cfg(feature = "test-hooks")]
-    if std::env::var_os("MAKO_TEST_EXTRA_NOTICE").is_some() {
-        ui.notices.add(ui::NoticeKind::TrustAtLaunch);
+    if let Some(n) = std::env::var_os("MAKO_TEST_EXTRA_NOTICE") {
+        let n = n.to_str().and_then(|n| n.parse::<usize>().ok()).unwrap_or(1).min(9);
+        for _ in 0..n {
+            ui.notices.add(ui::NoticeKind::Refused(ui::Refused::NotAnAddress), notice_time());
+        }
     }
     #[cfg(not(feature = "test-hooks"))]
     let _ = ui;
@@ -8013,7 +8116,8 @@ message goes through. The targets are:
 
 - `bar` and `pane`: a message as if from the bar or the pane.
 - `pane-rects` and `bar-rects`: log where the pane's or the bar's elements
-  are (`log_rects`).
+  are (`log_rects`); `notices-rects` the notice pane's, its place added.
+- `notices`: a message as if from the notice pane.
 - `pane-drag`: makes drags in the pane of the pointer's own events, fired
   in the page, and logs what the pane showed and sent (`pane_drag`).
 - `downloads-rects`: logs where the downloads panel's elements are, in the
@@ -8105,6 +8209,16 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "pane-rects" => log_rects(&browser.pane, "pane-rects", message.as_str().unwrap_or("").to_string(), None),
         "pane-drag" => pane_drag(browser, message),
         "bar-rects" => log_rects(&browser.bar, "bar-rects", message.as_str().unwrap_or("").to_string(), None),
+        "notices" => {
+            if let Some(m) = mako::ui::parse_notices(&raw) {
+                browser.handle_notices(m);
+            }
+        }
+        "notices-rects" => {
+            let (w, h) = size(&browser.window);
+            let at = browser.ui.layout(w, h).notices;
+            log_rects(&browser.notices, "notices-rects", message.as_str().unwrap_or("").to_string(), at);
+        }
         "downloads-rects" => {
             let (w, h) = size(&browser.window);
             let at = browser.ui.layout(w, h).downloads;
@@ -8286,10 +8400,10 @@ while a drop it sent is unanswered), its `data-over` (where the pane's
 list last saw a drag's motion, as "x,y"), its `aria-label` (`label`)
 and its tooltip (`title`; the shield's words are in both, and say when
 a member of the trust switch is fixed), its tag, whether it is a
-disabled control (`disabled`, the notice icon's state, D141), whether it
+disabled control (`disabled`), whether it
 has the page's keyboard focus (`focused`), whether it is a checked box
 (`checked`, Clear Browsing Data…'s choices, D180), and for an element the page
-marks `data-mako-text` (the notice panel's text, its live region) its text,
+marks `data-mako-text` (the bell's badge, the bar's live region, a notice's words) its text,
 for a text field its text (`value`, the Settings window's Home field as
 the user types, T9b review round 1),
 and its computed `outline-style` (`ring`), which is `solid` where our
@@ -8622,7 +8736,7 @@ it, which the view must refuse (D7), so the tests can check that each
 refuses to leave its page. Without the hook, nothing is loaded.
 
 The bar, the pane, the downloads panel, the Settings window's page, the
-popup and a launcher are told once their page has said it is ready (`ready_once`), the first time it does, which also records that it is.
+popup, the notice pane and a launcher are told once their page has said it is ready (`ready_once`), the first time it does, which also records that it is.
 Told before, the view would start the refused load in place of its own
 page's, which then never loads: the view would refuse and stay blank, and
 the launcher's button would never show. Being ready matters to the test

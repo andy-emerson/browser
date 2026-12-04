@@ -9,13 +9,13 @@
 :root {
   --bg: #f4f4f4; --line: #dcdcdc; --field: #ffffff; --field-line: #d5d5d5;
   --text: #1e1e1e; --muted: #5f5f5f; --button: #3e3e3e; --hover: #e6e6e6;
-  --notice-bg: #e2e2e2; --notice-text: #1e1e1e; --focus: #5e5e5e; --focus-ring: rgba(94, 94, 94, 0.35);
+  --badge-bg: #3e3e3e; --badge-text: #ffffff; --focus: #5e5e5e; --focus-ring: rgba(94, 94, 94, 0.35);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #242424; --line: #363636; --field: #1b1b1b; --field-line: #3c3c3c;
     --text: #ededed; --muted: #a4a4a4; --button: #d6d6d6; --hover: #333333;
-    --notice-bg: #3a3a3a; --notice-text: #ededed; --focus: #a4a4a4; --focus-ring: rgba(164, 164, 164, 0.35);
+    --badge-bg: #d6d6d6; --badge-text: #1b1b1b; --focus: #a4a4a4; --focus-ring: rgba(164, 164, 164, 0.35);
   }
 }
 * { box-sizing: border-box; }
@@ -39,57 +39,38 @@ button:focus-visible, #downloads.keyboard:focus, #menu.keyboard:focus { outline:
    Never greyed out; no colour. */
 #shield .outline { fill: currentColor; }
 #shield[aria-pressed="true"] .outline { fill: none; }
-.field #display, .field #input { padding-left: 32px; padding-right: 60px; }
+.field #display, .field #input { padding-left: 32px; padding-right: 32px; }
 /* The active viewer's kind (D176), at the field's left end: a web page's
    globe, a terminal's prompt, or the launcher's empty square, dashed and
    rounded (the Human's choice: nothing chosen there yet), whichever the
    active viewer is, one at a time. Greys only, in the muted text grey. */
 .kind { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); z-index: 1; width: 16px; height: 16px;
   color: var(--muted); pointer-events: none; }
-/* The notice icon (D141), at the right end of the address field: a notice
-   never goes in the field, which holds only the address. It is always
-   there (D121's rule: buttons don't appear or disappear), greyed out while
-   there is no notice, and on a grey ground while there is one. A click
-   opens its panel below the bar, in this view (made taller for it, ui.md
-   bar_height), so nothing a page shows can pass for it. Greys only. */
-#notice { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); z-index: 1;
-  width: 26px; height: 26px; border-radius: 6px; }
-#notice svg { width: 16px; height: 16px; }
-#notice:not(:disabled) { background: var(--notice-bg); color: var(--notice-text); }
-/* The favorites star (M6 T16), in the address field at its right, as
-   Chrome's is, just left of the notice icon: a setting of the page the
+/* The favorites star (M6 T16), in the address field at its right end, as
+   Chrome's is: a setting of the page the
    field shows, so inside it (the shield, which isn't, is outside). Empty
    while the shown page isn't a favorite, filled while it is; greyed where
    the active viewer can't be starred (a terminal, the launcher, an
    error page, a data: or about: page), never hidden
    (D121's rule). Greys only. */
-#star { position: absolute; right: 31px; top: 50%; transform: translateY(-50%); z-index: 1;
+#star { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); z-index: 1;
   width: 26px; height: 26px; border-radius: 6px; }
 #star svg { width: 16px; height: 16px; }
 #star[aria-pressed="true"] svg { fill: currentColor; }
-#notice-panel { height: calc(100% - 44px); display: flex; justify-content: flex-end; align-items: flex-start;
-  padding: 8px; border-bottom: 1px solid var(--line); }
-#notice-panel .box { display: flex; gap: 10px; align-items: flex-start; max-width: 480px; max-height: 100%; overflow-y: auto;
-  padding: 10px 12px; border-radius: 8px; background: var(--notice-bg); color: var(--notice-text); }
-#notice-panel svg { flex: none; width: 16px; height: 16px; margin-top: 1px; }
-/* The notice's live region: read out when a notice comes (role status),
-   kept out of sight; the icon and its panel are what is seen. */
+/* The bell (the Human, 2026-12-04), the bar's last button: it opens and
+   closes the notice pane down the window's right side, and shows its
+   ground while the pane is open, as the Sidebar's button does. Its badge
+   counts the notices open, none at 0: a small dark grey pill over the
+   bell's top right corner (light grey in the dark scheme), in our greys
+   (no colour). */
+#bell { position: relative; }
+#bell[aria-expanded="true"] { background: var(--hover); }
+#bell-badge { position: absolute; top: 3px; right: 2px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 8px;
+  background: var(--badge-bg); color: var(--badge-text); font-size: 10px; font-weight: 600; line-height: 15px; text-align: center;
+  pointer-events: none; }
+/* The live region that reads out a notice as it comes (role status),
+   kept out of sight: the bell and the notice pane are what is seen. */
 #notice-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-#notice-text { margin: 0; font-size: 13px; line-height: 1.4; user-select: text; overflow-wrap: anywhere; }
-/* A notice with buttons (ui.md, "The notices with buttons"): its text,
-   then a row of the pager (several notices only), its buttons and its ✕.
-   The buttons are the bar's own, as text: our greys, our focus ring. */
-#notice-panel .box:has(#notice-controls:not([hidden])) { max-width: 560px; }
-#notice-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-#notice-controls { display: flex; align-items: center; gap: 6px; }
-#notice-controls button { width: auto; height: 26px; border-radius: 6px; font: inherit; font-size: 13px; }
-#notice-controls .act { padding: 0 10px; border: 1px solid var(--field-line); background: var(--field); color: var(--text); }
-#notice-controls .act:hover { background: var(--hover); }
-#notice-controls .icon { width: 26px; padding: 0; }
-#notice-controls svg { width: 14px; height: 14px; margin: 0; }
-#notice-count { font-size: 12px; color: var(--notice-text); min-width: 3.5em; text-align: center; }
-#notice-pager { display: flex; align-items: center; gap: 2px; margin-right: auto; }
-#notice-close { margin-left: auto; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .field { position: relative; flex: 1; min-width: 0; height: 32px; margin: 0 4px; }
 #display, #input { position: absolute; inset: 0; width: 100%; height: 100%; border: 1px solid var(--field-line);
@@ -129,10 +110,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 </head>
 <body>
 <!-- The bar, left to right (D171): the rows-pane button, Back, Forward,
-     Reload, Home, New, the address field, the shield, Downloads, and the
-     last button, the bar's way to the settings (D198): on Linux ☰, by
-     its menu (D180), whose Settings… opens them, and on the Mac the
-     gear, which opens them directly (menuButton).
+     Reload, Home, New, the address field, the shield, Downloads, the
+     bar's way to the settings (D198): on Linux ☰, by its menu (D180),
+     whose Settings… opens them, and on the Mac the gear, which opens
+     them directly (menuButton); and last the bell, which opens the
+     notice pane (the Human, 2026-12-04).
      The document's order is the bar's, so the keyboard reaches them in
      the order seen. -->
 <nav aria-label="Navigation bar">
@@ -171,15 +153,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <svg id="kind-page" class="kind" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
     <svg id="kind-launcher" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="4" y="4" width="16" height="16" rx="4" stroke-dasharray="3 3"/></svg>
     <svg id="kind-terminal" class="kind" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>
-    <!-- The star (M6 T16), at the field's right, before the notice icon,
-         as they are seen: the keyboard reaches it after the address. -->
+    <!-- The star (M6 T16), at the field's right end, as it is seen: the
+         keyboard reaches it after the address. -->
     <button id="star" type="button" aria-label="Add to Favorites" title="Add to Favorites" aria-pressed="false" disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg>
-    </button>
-    <!-- Last in the field, after the address, as it is seen at the
-         field's right end: the keyboard reaches it before the shield. -->
-    <button id="notice" type="button" aria-label="No notice" title="No notice" aria-expanded="false" disabled>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
     </button>
   </div>
   <button id="shield" type="button" aria-label="Blocking: click to trust the web" aria-pressed="false">
@@ -193,44 +170,23 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <!-- Inline copy of assets/chrome/icons/gear-a.svg; the two must match. -->
     <svg id="menu-gear" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M9.67 5.61L9.86 2.74A9.5 9.5 0 0 1 14.14 2.74L14.33 5.61A6.8 6.8 0 0 1 16.37 6.79L18.95 5.52A9.5 9.5 0 0 1 21.08 9.22L18.70 10.82A6.8 6.8 0 0 1 18.70 13.18L21.08 14.78A9.5 9.5 0 0 1 18.95 18.48L16.37 17.21A6.8 6.8 0 0 1 14.33 18.39L14.14 21.26A9.5 9.5 0 0 1 9.86 21.26L9.67 18.39A6.8 6.8 0 0 1 7.63 17.21L5.05 18.48A9.5 9.5 0 0 1 2.92 14.78L5.30 13.18A6.8 6.8 0 0 1 5.30 10.82L2.92 9.22A9.5 9.5 0 0 1 5.05 5.52L7.63 6.79A6.8 6.8 0 0 1 9.67 5.61Z"/><circle cx="12" cy="12" r="3"/></svg>
   </button>
+  <!-- The bell: its name says how many notices are open ("Notifications,
+       2 open"), its badge shows the count, none at 0. -->
+  <button id="bell" type="button" aria-label="Notifications, 0 open" title="Notifications, 0 open" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>
+    <span id="bell-badge" aria-hidden="true" data-mako-text hidden></span>
+  </button>
 </nav>
 <div id="notice-live" role="status" aria-live="polite" data-mako-text></div>
-<section id="notice-panel" aria-label="Notice" hidden>
-  <div class="box">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
-    <div id="notice-body">
-      <p id="notice-text" data-mako-text></p>
-      <!-- A notice with buttons only: the pager, while more than one is
-           held, then its buttons (at most two), then its ✕, in the order
-           the keyboard reaches them. -->
-      <div id="notice-controls" hidden>
-        <div id="notice-pager" hidden>
-          <button id="notice-prev" class="icon" type="button" aria-label="Previous notice" title="Previous notice">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
-          </button>
-          <span id="notice-count" aria-hidden="true" data-mako-text></span>
-          <button id="notice-next" class="icon" type="button" aria-label="Next notice" title="Next notice">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
-          </button>
-        </div>
-        <button id="notice-act-0" class="act" type="button" hidden data-mako-text></button>
-        <button id="notice-act-1" class="act" type="button" hidden data-mako-text></button>
-        <button id="notice-close" class="icon" type="button" aria-label="Close notice" title="Close notice">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
-        </button>
-      </div>
-    </div>
-  </div>
-</section>
 <script>
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
-  const display = $("display"), input = $("input"), notice = $("notice"), panel = $("notice-panel");
+  const display = $("display"), input = $("input");
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
-    notice: "", held: null, paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
+    bell: { count: 0, open: false, latest: null }, paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
     // The shield's words before Rust's first state: the button's label
     // (ui.md, shield_label: untrusted, nothing fixed). `render` copies it
     // to the tooltip.
@@ -339,7 +295,25 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     const starLabel = state.starred ? "Remove from Favorites" : "Add to Favorites";
     star.setAttribute("aria-label", starLabel);
     star.title = starLabel;
+    // The bell (ui.md, "The notices"): its name and badge say how many
+    // notices are open, and it is pressed in while the pane is.
+    const bell = $("bell"), count = state.bell.count;
+    const bellLabel = `Notifications, ${count} open`;
+    bell.setAttribute("aria-label", bellLabel);
+    bell.title = bellLabel;
+    bell.setAttribute("aria-expanded", String(state.bell.open));
+    $("bell-badge").textContent = count > 99 ? "99+" : String(count);
+    $("bell-badge").hidden = count === 0;
+    // The newest notice is read out once, as it comes (the live region,
+    // role status); one already read isn't read again.
+    const latest = state.bell.latest;
+    if (latest && latest.id > announced) {
+      announced = latest.id;
+      $("notice-live").textContent = latest.text;
+    } else if (count === 0) $("notice-live").textContent = "";
   }
+  // The id of the newest notice read out (`render`).
+  let announced = 0;
 
   // The list under the field (D216). `suggestTyped` is what the user typed,
   // without the inline completion. `suggestMoved` is whether ↑ or ↓ has
@@ -472,14 +446,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       b.classList.add("keyboard");
       b.focus();
     },
-    // The user acted elsewhere (in the side pane, or by a drop on the bar, M5 T12): the notice goes.
-    clearNotice() { setNotice(""); },
-    // Whether the notice panel is open, as Rust holds it (D141).
-    noticePanel(open) {
-      asked = open;
-      panel.hidden = !open;
-      notice.setAttribute("aria-expanded", String(open));
-    },
     // Open address (⌘L/Ctrl+L, D166): Rust has given this view the keyboard;
     // the field opens with its address selected, so what is typed replaces it.
     openAddress() { activate(); },
@@ -502,8 +468,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     update(next) {
       state = next;
       render();
-      if (state.notice) setNotice(state.notice);
-      else showNotice();
       // An empty new page, the launcher (D118), asks for an address. Once
       // it has gone (the user chose Terminal there) the field it opened
       // closes, unless the user is typing in it.
@@ -511,119 +475,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       else if (!state.emptyPage && !input.hidden && !document.hasFocus()) deactivate();
     },
   };
-
-  // The notice (D141) is behind the icon at the field's right end, never
-  // in the field. `setNotice` gives the icon a notice, or with "" takes it
-  // away: the icon is then greyed out and its panel closes. The notice is
-  // put in the live region too, so it is read out as it comes. Whether the
-  // panel is open is Rust's (it makes the bar's view tall enough for it,
-  // ui.md bar_height): the icon asks (`askPanel`), and the panel is shown
-  // as Rust says (`window.mako.noticePanel`). The notice comes from Rust and
-  // is only ever set as text.
-  // What the icon last asked for, not what is shown: Rust's answer to an
-  // ask may still be on its way when the notice goes, and the close must
-  // follow the open then, or the open would leave an empty panel.
-  let asked = false;
-  function askPanel(open) {
-    if (asked === open) return;
-    asked = open;
-    send({ type: "notice-panel", open });
-  }
-  // Two kinds of notice share the icon and its panel. A text-only one
-  // (`transient`) is shown while it lasts, and goes at the next click or
-  // key (below). A notice with buttons (`state.held`, ui.md "The notices
-  // with buttons") is Rust's: it stays until one of its buttons or its ✕
-  // is pressed, and shows whenever no text-only notice does. Its id and
-  // a button's action name are all this page sends back; Rust checks
-  // both. Every text here is set as text.
-  let transient = "";
-  let announced = 0;
-  function setNotice(text) {
-    transient = text;
-    if (text) $("notice-live").textContent = text;
-    showNotice();
-  }
-  function showNotice() {
-    const held = transient ? null : state.held;
-    const text = transient || (held ? held.text : "");
-    $("notice-text").textContent = text;
-    // Read out as it comes: a text-only notice each time it is given
-    // (`setNotice`), a notice with buttons once, the first time it shows.
-    if (held && held.id !== announced) {
-      announced = held.id;
-      $("notice-live").textContent = held.text;
-    } else if (!text) $("notice-live").textContent = "";
-    $("notice-controls").hidden = !held;
-    if (held) {
-      const many = held.of > 1;
-      $("notice-pager").hidden = !many;
-      $("notice-count").textContent = many ? `${held.at} of ${held.of}` : "";
-      const next = many ? `Next notice, ${held.at} of ${held.of}` : "Next notice";
-      $("notice-next").setAttribute("aria-label", next);
-      $("notice-next").title = next;
-      for (let i = 0; i < 2; i++) {
-        const b = $("notice-act-" + i), button = held.buttons[i];
-        b.hidden = !button;
-        b.textContent = button ? button.label : "";
-        b.dataset.action = button ? button.action : "";
-      }
-    }
-    notice.disabled = !text;
-    const label = text ? `Notice: ${text}` : "No notice";
-    notice.setAttribute("aria-label", label);
-    notice.title = label;
-    if (!text) askPanel(false);
-  }
-  // The pressed control acts on the notice shown, by its id; if the
-  // keyboard was on a control that goes with it, it moves to the icon.
-  const heldId = () => (!transient && state.held ? state.held.id : null);
-  const keepFocus = () => {
-    const el = document.activeElement;
-    if (!panel.contains(el) || el.offsetParent !== null) return;
-    if (!notice.disabled) notice.focus();
-    else el.blur();
-  };
-  for (const i of [0, 1]) {
-    $("notice-act-" + i).addEventListener("click", (e) => {
-      const id = heldId(), action = e.currentTarget.dataset.action;
-      if (id !== null && action) send({ type: "notice-action", id, action });
-    });
-  }
-  $("notice-close").addEventListener("click", () => {
-    const id = heldId();
-    if (id !== null) send({ type: "notice-close", id });
-  });
-  $("notice-prev").addEventListener("click", () => send({ type: "notice-step", by: -1 }));
-  $("notice-next").addEventListener("click", () => send({ type: "notice-step", by: 1 }));
-  new MutationObserver(keepFocus).observe(panel, { attributes: true, subtree: true, attributeFilter: ["hidden"] });
-  notice.addEventListener("click", () => { if (!notice.disabled) askPanel(!asked); });
-  notice.addEventListener("keydown", (e) => { if (e.key === "Escape") askPanel(false); });
-
-  // A text-only notice stays until the user's next action in this view
-  // (a notice with buttons stays through it: it goes only by its own
-  // buttons or ✕, and shows again once a text-only one goes): a click or a
-  // key, which covers typing, dismissing with Escape and every navigation
-  // started here (Enter, back, forward, reload). No timer hides it. Listened
-  // for in the capture phase, before the action itself runs, so a notice the
-  // action brings back shows afresh. The icon and its panel are where the
-  // notice is read, so acting on them keeps it; and moving the keyboard's
-  // focus (Tab, Shift+Tab) or pressing a modifier alone is no action, so a
-  // keyboard user can reach the icon with the notice still there. They are
-  // told by the physical key (`code`) as well as by `key`: on X11 Shift+Tab
-  // is ISO_Left_Tab, whose `key` WebKitGTK doesn't give as "Tab", and the
-  // Super key's `key` differs by platform ("Meta", "OS", "Super").
-  const LONE_KEYS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "OS", "Super", "Hyper",
-    "CapsLock", "NumLock", "ScrollLock", "Fn", "FnLock"]);
-  const LONE_CODES = /^((Shift|Control|Alt|Meta|OS)(Left|Right)|CapsLock|NumLock|ScrollLock|Fn|FnLock)$/;
-  const noAction = (e) => e.code === "Tab" || e.keyCode === 9 || e.key === "Tab"
-    || LONE_KEYS.has(e.key) || LONE_CODES.test(e.code);
-  const hideNotice = (e) => {
-    if (notice.contains(e.target) || panel.contains(e.target)) return;
-    if (e.type === "keydown" && noAction(e)) return;
-    setNotice("");
-  };
-  document.addEventListener("pointerdown", hideNotice, true);
-  document.addEventListener("keydown", hideNotice, true);
 
   // A press in the bar outside the Downloads button closes the open
   // downloads panel (D172), as a press anywhere outside it does: on the
@@ -636,6 +487,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   }, true);
 
   $("rows").addEventListener("click", () => send({ type: "toggle-pane" }));
+  // Names nothing: it opens or closes the notice pane.
+  $("bell").addEventListener("click", () => send({ type: "toggle-notices" }));
   $("downloads").addEventListener("click", () => send({ type: "toggle-downloads" }));
   $("downloads").addEventListener("blur", () => $("downloads").classList.remove("keyboard"));
   // On the Mac the gear is Settings: it opens the Settings window, or

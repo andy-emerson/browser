@@ -1867,7 +1867,7 @@ loaded nothing and the row held no address (T20's B53, its probe still to
 confirm the error, `NSURLErrorDomain` with a directory code), and a
 package (an app, an `.rtfd`), a folder on disk, loads nothing either. So
 a folder or a package dropped on the launcher or the bar, or typed as a
-`file:` address, is refused with the bar's notice instead
+`file:` address, is refused with a notice instead
 (`ui::refuses_folder`, `ui::user_address`; M5 Q26, the Agent's default,
 provisional).
 

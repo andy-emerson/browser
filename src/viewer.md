@@ -98,8 +98,8 @@ pub fn check(target: &str, typed: bool) -> Decision {
 
 Both callers act on the same answer: a refused navigation doesn't go ahead,
 typed or not, and either way the refusal's reason is what the user reads:
-on the error page for an address the user asked for, behind the bar's
-notice icon for a page's own navigation (D141, `main.md`).
+on the error page for an address the user asked for, in a notice for a
+page's own navigation (D141; `main.md`, "The notices").
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1238,7 +1238,7 @@ pub enum Ended {
 ```
 
 When a shell ends, its terminal row ends with it (D53), and `main.md`
-shows `notice` behind the navigation bar's notice icon (D141). A clean exit gives no notice; any
+gives `notice` as a notice in the notice pane (`main.md`, "The notices"). A clean exit gives no notice; any
 other end gives a one-line sentence saying it was an error, and why. Signal
 descriptions and error messages come from outside this code, so any control
 character in the sentence, a line break for instance, is replaced with a

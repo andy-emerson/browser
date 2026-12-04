@@ -4632,51 +4632,70 @@ fn suggest_text_is_a_bounded_string() {
 }
 ```
 
-The notices with buttons' messages (the Human, 2026-12-01) are part of
-the bar's closed set, checked as the others are: `notice-action` names a
-notice by its number and one of `NoticeAction`'s names, `notice-close`
-the number alone, and `notice-step` a step of one, back or on. Any other
-name, an id that isn't a whole number, a step of another size, or a
-field more is refused. This fails if the bar could name an action no
-kind has, or send anything but a number for the notice.
+The notice pane's messages (the Human, 2026-12-04) are a closed set of
+its own, checked as the others are: `act` names a notice by its number
+and one of `NoticeAction`'s names, `acknowledge` the number alone,
+`acknowledge-all` nothing, `sort` only whether newest first. Any other
+name, an id that isn't a whole number, or a field more is refused; the
+bar's messages name no notice at all (its bell, `toggle-notices`, names
+nothing), the old bar's notice messages are refused, and neither the
+bar nor the Sidebar can send the pane's. This fails if a view could name
+an action no kind has, send anything but a number for a notice, or send
+another view's notice messages.
 
 ```rust
 #[test]
 fn the_notice_messages_are_names_and_numbers_only() {
     assert_eq!(
-        parse(r#"{"type":"notice-action","id":3,"action":"trust-now"}"#),
-        Some(ChromeMessage::NoticeAction { id: 3, action: NoticeAction::TrustNow })
+        parse_notices(r#"{"type":"act","id":3,"action":"trust-now"}"#),
+        Some(NoticesMessage::Act { id: 3, action: NoticeAction::TrustNow })
     );
     assert_eq!(
-        parse(r#"{"type":"notice-action","id":1,"action":"settings"}"#),
-        Some(ChromeMessage::NoticeAction { id: 1, action: NoticeAction::Settings })
+        parse_notices(r#"{"type":"act","id":1,"action":"settings"}"#),
+        Some(NoticesMessage::Act { id: 1, action: NoticeAction::Settings })
     );
-    assert_eq!(parse(r#"{"type":"notice-close","id":2}"#), Some(ChromeMessage::NoticeClose { id: 2 }));
-    assert_eq!(parse(r#"{"type":"notice-step","by":1}"#), Some(ChromeMessage::NoticeStep { by: 1 }));
-    assert_eq!(parse(r#"{"type":"notice-step","by":-1}"#), Some(ChromeMessage::NoticeStep { by: -1 }));
+    assert_eq!(parse_notices(r#"{"type":"acknowledge","id":2}"#), Some(NoticesMessage::Acknowledge { id: 2 }));
+    assert_eq!(parse_notices(r#"{"type":"acknowledge-all"}"#), Some(NoticesMessage::AcknowledgeAll {}));
+    assert_eq!(parse_notices(r#"{"type":"sort","newest":false}"#), Some(NoticesMessage::Sort { newest: false }));
+    assert_eq!(parse_notices(r#"{"type":"ready"}"#), Some(NoticesMessage::Ready {}));
     for raw in [
-        r#"{"type":"notice-action","id":1}"#,
-        r#"{"type":"notice-action","action":"trust-now"}"#,
-        r#"{"type":"notice-action","id":1,"action":"trust"}"#,
-        r#"{"type":"notice-action","id":1,"action":"TrustNow"}"#,
-        r#"{"type":"notice-action","id":1,"action":"toggle-trust"}"#,
-        r#"{"type":"notice-action","id":1,"action":"close"}"#,
-        r#"{"type":"notice-action","id":"1","action":"settings"}"#,
-        r#"{"type":"notice-action","id":-1,"action":"settings"}"#,
-        r#"{"type":"notice-action","id":1.5,"action":"settings"}"#,
-        r#"{"type":"notice-action","id":1,"action":"settings","text":"x"}"#,
-        r#"{"type":"notice-close"}"#,
-        r#"{"type":"notice-close","id":"1"}"#,
-        r#"{"type":"notice-close","id":1,"action":"settings"}"#,
-        r#"{"type":"notice-step"}"#,
-        r#"{"type":"notice-step","by":0}"#,
-        r#"{"type":"notice-step","by":2}"#,
-        r#"{"type":"notice-step","by":-2}"#,
-        r#"{"type":"notice-step","by":1,"id":1}"#,
+        r#"{"type":"act","id":1}"#,
+        r#"{"type":"act","action":"trust-now"}"#,
+        r#"{"type":"act","id":1,"action":"trust"}"#,
+        r#"{"type":"act","id":1,"action":"TrustNow"}"#,
+        r#"{"type":"act","id":1,"action":"toggle-trust"}"#,
+        r#"{"type":"act","id":1,"action":"acknowledge"}"#,
+        r#"{"type":"act","id":"1","action":"settings"}"#,
+        r#"{"type":"act","id":-1,"action":"settings"}"#,
+        r#"{"type":"act","id":1.5,"action":"settings"}"#,
+        r#"{"type":"act","id":1,"action":"settings","text":"x"}"#,
+        r#"{"type":"acknowledge"}"#,
+        r#"{"type":"acknowledge","id":"1"}"#,
+        r#"{"type":"acknowledge","id":1,"action":"settings"}"#,
+        r#"{"type":"acknowledge-all","id":1}"#,
+        r#"{"type":"sort"}"#,
+        r#"{"type":"sort","newest":"yes"}"#,
+        r#"{"type":"sort","newest":true,"by":1}"#,
+        r#"{"type":"close","id":1}"#,
+        r#"{"type":"toggle-notices"}"#,
+        r#"["act",1,"settings"]"#,
     ] {
-        assert_eq!(parse(raw), None, "malformed: {raw}");
+        assert_eq!(parse_notices(raw), None, "malformed: {raw}");
     }
-    assert_eq!(parse_pane(r#"{"type":"notice-action","id":1,"action":"trust-now"}"#), None, "the bar's alone");
+    assert_eq!(parse(r#"{"type":"toggle-notices"}"#), Some(ChromeMessage::ToggleNotices {}));
+    for old in [
+        r#"{"type":"toggle-notices","open":true}"#,
+        r#"{"type":"notice-action","id":1,"action":"trust-now"}"#,
+        r#"{"type":"notice-close","id":1}"#,
+        r#"{"type":"notice-step","by":1}"#,
+        r#"{"type":"notice-panel","open":true}"#,
+        r#"{"type":"act","id":1,"action":"trust-now"}"#,
+        r#"{"type":"acknowledge-all"}"#,
+    ] {
+        assert_eq!(parse(old), None, "not the bar's: {old}");
+        assert_eq!(parse_pane(old), None, "not the Sidebar's: {old}");
+    }
+    assert_eq!(parse_notices(r#"{"type":"navigate","input":"example.com"}"#), None, "the bar's alone");
 }
 ```
 
@@ -5300,7 +5319,7 @@ A folder dropped on the launcher is refused only where the engine shows
 no folder (M5 Q26): a `file:` URL of a folder on disk, with
 `loads_folders` false. A file, a folder that isn't there, a web address,
 and any folder where the engine shows folders, are not. Its refusal has
-its own sentence (given behind the notice icon). This fails if the platform's answer is
+its own sentence (given in a notice). This fails if the platform's answer is
 ignored, a file is taken for a folder, or a web address is looked up on
 disk.
 
@@ -5965,7 +5984,7 @@ fn the_outline_the_pane_and_the_bar_follow_the_focus() {
         let marked: Vec<String> =
             ui.pane(|_| false).rows.iter().flat_map(|r| r.pages.clone()).filter(|p| p.active).map(|p| p.id).collect();
         assert_eq!(marked, std::slice::from_ref(&focused.id), "{name}: the pane's mark");
-        let bar = ui.bar(BarPage::default(), false, "n").expect("a notice is always sent");
+        let bar = ui.bar(BarPage::default(), false, true).expect("a forced state is always sent");
         assert_eq!(bar.terminal, focused.kind == Kind::Terminal, "{name}: the bar's kind");
     }
 }
@@ -6247,15 +6266,15 @@ fn the_shield_says_when_a_member_is_fixed() {
         "Trusted: click to stop trusting the web. Some trust settings are fixed in Settings"
     );
     let mut ui = sample_ui();
-    let first = ui.bar(BarPage::default(), false, "").expect("the first state is sent");
+    let first = ui.bar(BarPage::default(), false, false).expect("the first state is sent");
     assert_eq!(first.shield, shield_label(false, false));
     for member in MEMBERS {
         for link in [Link::Safer, Link::Looser] {
             ui.set_settings(Settings { trust: TrustLinks::default().with(member, link), ..ui.settings.clone() });
-            let fixed = ui.bar(BarPage::default(), true, "").expect("a fix is a new state");
+            let fixed = ui.bar(BarPage::default(), true, false).expect("a fix is a new state");
             assert_eq!((fixed.shield, fixed.trusted), (shield_label(true, true), true), "{member:?} {link:?}");
             ui.set_settings(Settings { trust: TrustLinks::default(), ..ui.settings.clone() });
-            let back = ui.bar(BarPage::default(), true, "").expect("following again is a new state");
+            let back = ui.bar(BarPage::default(), true, false).expect("following again is a new state");
             assert_eq!(back.shield, shield_label(true, false));
         }
     }
@@ -6268,7 +6287,7 @@ fn bar_of(selected: Option<&str>, page: BarPage) -> ChromeState {
     if let Some(r) = selected {
         assert!(ui.rows.select(r));
     }
-    ui.bar(page, false, "").expect("the first state is sent")
+    ui.bar(page, false, false).expect("the first state is sent")
 }
 ```
 
@@ -6300,7 +6319,7 @@ fn the_empty_page_is_the_launcher() {
     let launcher = |page| {
         let mut ui = sample_ui();
         ui.rows.new_launcher();
-        ui.bar(page, false, "").expect("the first state is sent")
+        ui.bar(page, false, false).expect("the first state is sent")
     };
     let views = || {
         [
@@ -6319,7 +6338,7 @@ fn the_empty_page_is_the_launcher() {
         let id = ui.rows.ids().take();
         assert!(ui.rows.open_after("e1", id.clone(), ""));
         assert_eq!(ui.rows.focused_page().map(|p| p.id.clone()), Some(id));
-        let s = ui.bar(page, false, "").expect("the first state is sent");
+        let s = ui.bar(page, false, false).expect("the first state is sent");
         assert!(!s.empty_page && !s.terminal && !s.nothing_shown, "a page opened with no address: {s:?}");
     }
     let s = bar_of(Some("r4"), BarPage { url: "https://p2.example/".into(), ..BarPage::default() });
@@ -6345,11 +6364,11 @@ fn the_error_page_state_holds_the_refused_address() {
         let s = bar_of(selected, refused());
         assert!(s.refused && s.url == "hello" && s.can_go_back && !s.can_go_forward && !s.loading, "{s:?}");
         assert!(!s.empty_page && !s.terminal && !s.nothing_shown, "{selected:?}: {s:?}");
-        assert!(s.notice.is_empty(), "no notice in the field: {s:?}");
+        assert_eq!(s.bell.count, 0, "no notice anywhere: {s:?}");
     }
     let mut ui = sample_ui();
     ui.rows.new_launcher();
-    let s = ui.bar(refused(), false, "").expect("the first state is sent");
+    let s = ui.bar(refused(), false, false).expect("the first state is sent");
     assert!(s.refused && !s.empty_page, "over the launcher: {s:?}");
     assert!(!bar_of(Some("r4"), BarPage::default()).refused);
 }
@@ -6394,16 +6413,16 @@ fn the_bar_can_go_home_from_any_viewer_but_home() {
     assert!(bar_of(Some("r1"), BarPage::default()).can_go_home, "a terminal");
     let mut ui = sample_ui();
     assert!(ui.rows.select_page("r2", "e2"));
-    assert!(ui.bar(BarPage::default(), false, "").unwrap().can_go_home, "a pair's second half");
+    assert!(ui.bar(BarPage::default(), false, false).unwrap().can_go_home, "a pair's second half");
     let refused = BarPage { url: "hello".into(), refused: true, ..BarPage::default() };
     assert!(bar_of(Some("r4"), refused).can_go_home, "an error page over a web page");
     assert!(!bar_of(None, BarPage::default()).can_go_home, "nothing selected");
     let mut ui = sample_ui();
     ui.rows.new_launcher();
-    let s = ui.bar(BarPage::default(), false, "").unwrap();
+    let s = ui.bar(BarPage::default(), false, false).unwrap();
     assert!(s.empty_page && !s.can_go_home, "the launcher is home: {s:?}");
     let refused = BarPage { url: "hello".into(), refused: true, ..BarPage::default() };
-    let s = ui.bar(refused, false, "").unwrap();
+    let s = ui.bar(refused, false, false).unwrap();
     assert!(s.can_go_home, "an error page over the launcher isn't home: {s:?}");
 }
 ```
@@ -6448,7 +6467,7 @@ fn the_bar_and_the_menu_agree_on_home() {
             if launcher {
                 ui.rows.new_launcher();
             }
-            let bar = ui.bar(page(), false, "").expect("the first state is sent").can_go_home;
+            let bar = ui.bar(page(), false, false).expect("the first state is sent").can_go_home;
             let mac = items(&ui, System::Mac)[&Command::Home].enabled;
             let linux = ui.menu_applies(System::Linux, Command::Home);
             assert_eq!((bar, mac, linux), (want, want, want), "{what}, home {home:?}: the bar's Home, the Mac's item, Linux's");
@@ -6479,7 +6498,7 @@ fn the_bar_shows_a_terminals_folder_and_no_other_kinds() {
     }
     let mut ui = sample_ui();
     ui.rows.new_launcher();
-    let s = ui.bar(with(""), false, "").expect("the first state is sent");
+    let s = ui.bar(with(""), false, false).expect("the first state is sent");
     assert!(s.empty_page && s.folder.is_empty(), "the launcher: {s:?}");
     let s = bar_of(Some("r1"), BarPage { refused: true, ..with("hello") });
     assert!(s.refused && !s.terminal && s.folder.is_empty(), "an error page over a terminal: {s:?}");
@@ -6500,7 +6519,7 @@ fn the_bar_tells_the_three_kinds_apart() {
     assert_eq!(kinds(&bar_of(Some("r4"), BarPage { url: "https://p2.example/".into(), ..BarPage::default() })), (false, false));
     let mut ui = sample_ui();
     ui.rows.new_launcher();
-    assert_eq!(kinds(&ui.bar(BarPage::default(), false, "").unwrap()), (false, true), "the launcher");
+    assert_eq!(kinds(&ui.bar(BarPage::default(), false, false).unwrap()), (false, true), "the launcher");
 }
 ```
 
@@ -6522,144 +6541,221 @@ fn a_folder_is_shown_from_home() {
 }
 ```
 
-A state the same as the last one sent isn't sent again, unless it has a
-notice: a notice is always sent. A changed state is sent. This fails if an
-unchanged state is sent, or a new one or a notice isn't.
+A state the same as the last one sent isn't sent again, unless main
+forces it (the bar's page loaded again, or a notice just came). A changed
+state is sent. This fails if an unchanged state is sent, or a new or
+forced one isn't.
 
 ```rust
 #[test]
-fn the_bar_is_sent_a_state_only_when_it_changed_or_has_a_notice() {
+fn the_bar_is_sent_a_state_only_when_it_changed_or_is_forced() {
     let mut ui = sample_ui();
-    assert!(ui.bar(BarPage::default(), false, "").is_some(), "the first");
-    assert!(ui.bar(BarPage::default(), false, "").is_none(), "the same again");
-    assert_eq!(ui.bar(BarPage::default(), false, "n").map(|s| s.notice), Some("n".to_string()));
-    assert!(ui.bar(BarPage::default(), false, "n").is_some(), "the same notice again");
+    assert!(ui.bar(BarPage::default(), false, false).is_some(), "the first");
+    assert!(ui.bar(BarPage::default(), false, false).is_none(), "the same again");
+    assert!(ui.bar(BarPage::default(), false, true).is_some(), "forced");
+    assert!(ui.bar(BarPage::default(), false, true).is_some(), "forced again");
     ui.rows.set_pane(true);
-    assert!(ui.bar(BarPage::default(), false, "").is_some_and(|s| s.pane_open), "changed");
+    assert!(ui.bar(BarPage::default(), false, false).is_some_and(|s| s.pane_open), "changed");
 }
 ```
 
-### The notices with buttons
+### The notices
 
-The pager's state (the Human, 2026-12-01): notices are kept in the order
-they were found, newest last; a new one leaves the one shown shown; ‹
-and › step round and decide nothing; pressing a button or closing the
-notice shown removes it, the next one shows (the first after the last),
-and the count drops. A single notice has nothing to step to. This fails
-if anything advances by itself, a step removes a notice, or a removal
-shows anything but the next.
+The kinds (the Human, 2026-12-04): today's, each with its title (the
+collapsed line), its details, its actions, and whether it is
+acknowledge-only. Trust at launch needs an answer, Trust now or
+Settings, as ruled; every other kind (the bar's old text notices) is
+acknowledge-only. This fails if a kind's words or actions drift from
+what the pane is meant to show, or an answer-needed kind could be
+acknowledged.
 
 ```rust
 #[test]
-fn the_pager_adds_steps_and_removes_in_order() {
+fn the_notice_kinds_read_as_ruled() {
+    let k = NoticeKind::TrustAtLaunch;
+    assert_eq!((k.title(), k.detail().as_str()), ("Started untrusted", "Your trust-at-launch setting couldn't be read, so Mako started untrusted."));
+    assert_eq!(k.actions(), &[NoticeAction::TrustNow, NoticeAction::Settings]);
+    assert!(!k.acknowledge_only() && k.has_condition());
+    assert_eq!((NoticeAction::TrustNow.label(), NoticeAction::Settings.label()), ("Trust now", "Settings"));
+    let refused = NoticeKind::Refused(Refused::Policy(crate::viewer::Reason::PlainHttp));
+    assert_eq!(refused.title(), "This address was refused");
+    assert_eq!(refused.detail(), "Refused: plain HTTP is only allowed on your local network");
+    let not = NoticeKind::Refused(Refused::NotAnAddress);
+    assert_eq!((not.title(), not.detail()), ("This isn't an address", Refused::NotAnAddress.reason().to_string()));
+    let shell = NoticeKind::ShellEnded("The shell ended with an error (exit status 3).".into());
+    assert_eq!((shell.title(), shell.detail().as_str()), ("A shell ended with an error", "The shell ended with an error (exit status 3)."));
+    let unopened = NoticeKind::PageNotOpened;
+    assert_eq!(unopened.detail(), "This page couldn't be opened. Select its lane to try again.");
+    let unshown = NoticeKind::ErrorPageUnshown { heading: "This link was refused", reason: "why".into() };
+    assert_eq!((unshown.title(), unshown.detail().as_str()), ("This link was refused", "why"));
+    for k in [refused, not, shell, unopened, unshown] {
+        assert!(k.acknowledge_only() && k.actions().is_empty(), "{k:?}");
+    }
+}
+```
+
+A notice stays until it is answered, acknowledged, or its condition no
+longer holds; there is no timer. Trust at launch holds while the switch
+is untrusted and At launch unread: a flip by any means (the conditions
+say trusted) or At launch set (no longer unread) takes it away, and
+nothing else does. A page not opened holds while a shown page has no
+view. An acknowledge-only kind without a condition never goes by
+itself. A kind with a condition is one at a time: adding it again while
+it is open adds nothing. This fails if a notice outlives its condition,
+goes while it still holds, or a state's notice is doubled.
+
+```rust
+#[test]
+fn a_notice_goes_when_its_condition_ends() {
+    let unread = NoticeConditions { trusted: false, launch_unread: true, unopened: true };
     let mut n = Notices::default();
-    assert_eq!((n.count(), n.shown(), n.state()), (0, None, None), "none");
-    assert!(!n.step(1), "nothing to step");
-    let a = n.add(NoticeKind::TrustAtLaunch);
-    assert!(!n.step(1) && !n.step(-1), "one notice: no pager");
-    assert_eq!(n.state().map(|s| (s.at, s.of)), Some((1, 1)));
-    let b = n.add(NoticeKind::TrustAtLaunch);
-    let c = n.add(NoticeKind::TrustAtLaunch);
-    assert!(a < b && b < c, "ids grow");
-    assert_eq!((n.count(), n.shown().map(|s| s.0)), (3, Some(a)), "a new notice goes last; the shown stays");
-    assert!(n.step(1));
-    assert_eq!(n.state().map(|s| (s.id, s.at, s.of)), Some((b, 2, 3)));
-    assert!(n.step(1) && n.step(1), "round from the last to the first");
-    assert_eq!(n.shown().map(|s| s.0), Some(a));
-    assert!(n.step(-1), "‹ from the first is the last");
-    assert_eq!(n.shown().map(|s| s.0), Some(c));
-    assert_eq!(n.count(), 3, "stepping decides nothing");
-    assert!(n.close(c), "the ✕ of the shown one");
-    assert_eq!((n.count(), n.shown().map(|s| s.0)), (2, Some(a)), "after the last, the first shows");
-    assert_eq!(n.act(a, NoticeAction::TrustNow), Some(NoticeAction::TrustNow));
-    assert_eq!((n.count(), n.shown().map(|s| s.0)), (1, Some(b)), "the next one shows");
-    assert_eq!(n.state().map(|s| (s.at, s.of)), Some((1, 1)), "one left: no pager");
-    let d = n.add(NoticeKind::TrustAtLaunch);
-    assert_eq!(n.shown().map(|s| s.0), Some(b));
-    assert!(n.step(1) && n.close(d));
-    assert_eq!(n.shown().map(|s| s.0), Some(b));
-    assert_eq!(n.act(b, NoticeAction::Settings), Some(NoticeAction::Settings));
-    assert_eq!((n.count(), n.state()), (0, None), "none left");
+    let tal = n.add(NoticeKind::TrustAtLaunch, "10:00".into()).expect("added");
+    let page = n.add(NoticeKind::PageNotOpened, "10:01".into()).expect("added");
+    let shell = n.add(NoticeKind::ShellEnded("x".into()), "10:02".into()).expect("added");
+    assert_eq!(n.add(NoticeKind::TrustAtLaunch, "10:03".into()), None, "one at a time");
+    assert_eq!(n.add(NoticeKind::PageNotOpened, "10:03".into()), None, "one at a time");
+    let again = n.add(NoticeKind::ShellEnded("x".into()), "10:03".into()).expect("an event's notice can come twice");
+    assert_eq!(n.prune(&unread), Vec::<u64>::new(), "every condition holds");
+    assert_eq!(n.prune(&NoticeConditions { trusted: true, ..unread }), vec![tal], "a flip to trusted");
+    let tal2 = n.add(NoticeKind::TrustAtLaunch, "10:04".into()).expect("gone, so it can come again");
+    assert_eq!(n.prune(&NoticeConditions { launch_unread: false, ..unread }), vec![tal2], "At launch set");
+    assert_eq!(n.prune(&NoticeConditions { unopened: false, ..unread }), vec![page], "every shown page has its view");
+    assert_eq!(n.prune(&NoticeConditions::default()), Vec::<u64>::new(), "an event's notice has no condition");
+    assert_eq!(n.sorted().iter().map(|x| x.id).collect::<Vec<_>>(), vec![again, shell]);
 }
 ```
 
-Rust acts only on the notice the bar shows, and only with an action its
-kind has: an id already gone, one never given, one the pager has
-stepped away from, or an action the kind hasn't, does nothing and
-removes nothing. An id is never reused, so a stale message can't name a
-newer notice. This fails if a stale or wrong message acts.
+Answers and acknowledgements act only on a notice still open, and only
+as its kind allows: an answer-needed notice takes only its own actions
+and no ✓, an acknowledge-only one only its ✓. Acknowledge All removes
+every acknowledge-only notice and keeps the ones that need an answer. An
+id is never reused, so a stale message names nothing new. This fails if
+a stale or wrong message acts, or Acknowledge All takes a notice that
+needs an answer.
 
 ```rust
 #[test]
-fn an_action_for_a_notice_not_showing_is_refused() {
+fn acknowledge_all_keeps_the_notices_that_need_an_answer() {
     let mut n = Notices::default();
     assert_eq!(n.act(1, NoticeAction::TrustNow), None, "no notice at all");
-    assert!(!n.close(1));
-    let a = n.add(NoticeKind::TrustAtLaunch);
-    let b = n.add(NoticeKind::TrustAtLaunch);
-    assert_eq!(n.act(b, NoticeAction::TrustNow), None, "held, but not the one shown");
-    assert!(!n.close(b));
-    assert_eq!(n.act(b + 1, NoticeAction::Settings), None, "never given");
-    assert_eq!(n.count(), 2, "nothing removed");
-    assert_eq!(n.act(a, NoticeAction::TrustNow), Some(NoticeAction::TrustNow));
-    assert_eq!(n.act(a, NoticeAction::TrustNow), None, "already gone");
-    assert!(!n.close(a), "already gone");
-    let c = n.add(NoticeKind::TrustAtLaunch);
-    assert!(c > b, "a new notice has a new id");
-    assert_eq!(n.act(a, NoticeAction::Settings), None, "an old id names nothing new");
-    assert!(n.step(1));
-    assert_eq!(n.act(b, NoticeAction::Settings), None, "stepped away from");
-    assert_eq!(n.count(), 2);
-    assert!(n.close(c));
+    assert!(!n.acknowledge(1));
+    let tal = n.add(NoticeKind::TrustAtLaunch, "09:00".into()).unwrap();
+    let a = n.add(NoticeKind::Refused(Refused::NotAnAddress), "09:01".into()).unwrap();
+    let b = n.add(NoticeKind::ShellEnded("x".into()), "09:02".into()).unwrap();
+    let c = n.add(NoticeKind::Refused(Refused::Folder), "09:03".into()).unwrap();
+    assert_eq!((n.count(), n.acknowledgeable()), (4, 3));
+    assert!(!n.acknowledge(tal), "a notice that needs an answer has no ✓");
+    assert_eq!(n.act(a, NoticeAction::TrustNow), None, "an acknowledge-only notice has no action");
+    assert_eq!(n.act(c + 1, NoticeAction::Settings), None, "never given");
+    assert!(n.acknowledge(b));
+    assert!(!n.acknowledge(b), "already gone");
+    assert_eq!(n.acknowledge_all(), 2, "a and c");
+    assert_eq!((n.count(), n.acknowledgeable()), (1, 0));
+    assert_eq!(n.acknowledge_all(), 0, "none left to acknowledge");
+    assert_eq!(n.sorted()[0].id, tal, "the one that needs an answer stays");
+    assert_eq!(n.act(tal, NoticeAction::Settings), Some(NoticeAction::Settings));
+    assert_eq!(n.act(tal, NoticeAction::Settings), None, "answered: gone");
+    let d = n.add(NoticeKind::TrustAtLaunch, "09:04".into()).unwrap();
+    assert!(d > c, "a new notice has a new id");
+    assert_eq!(n.act(tal, NoticeAction::TrustNow), None, "an old id names nothing new");
     assert_eq!(n.count(), 1);
 }
 ```
 
-The one kind, its text and its buttons, as the Human gave them; the
-bar's state carries them, with the id, and its place for the pager.
-Only a new notice opens the panel, once.
+The order (the Human, 2026-12-04): newest first by default, oldest
+first when chosen, by the order the notices came (their ids), whatever
+their times say; the pane is sent them in that order, with the order
+itself. This fails if the default is oldest first, the switch doesn't
+reverse the list, or a change of order is misreported.
 
 ```rust
 #[test]
-fn the_trust_at_launch_notice_reads_as_ruled() {
-    let k = NoticeKind::TrustAtLaunch;
-    assert_eq!(k.text(), "Your trust-at-launch setting couldn't be read, so Mako started untrusted.");
-    assert_eq!(k.actions(), &[NoticeAction::TrustNow, NoticeAction::Settings]);
-    assert_eq!((NoticeAction::TrustNow.label(), NoticeAction::Settings.label()), ("Trust now", "Settings"));
+fn notices_sort_newest_first_or_oldest_first() {
+    let mut n = Notices::default();
+    let a = n.add(NoticeKind::Refused(Refused::NotAnAddress), "12:00".into()).unwrap();
+    let b = n.add(NoticeKind::TrustAtLaunch, "11:00".into()).unwrap();
+    let c = n.add(NoticeKind::ShellEnded("x".into()), "12:00".into()).unwrap();
+    let ids = |n: &Notices| n.state().items.iter().map(|i| i.id).collect::<Vec<_>>();
+    assert!(n.newest_first(), "the default");
+    assert_eq!(ids(&n), vec![c, b, a]);
+    assert!(n.set_newest_first(false), "a change");
+    assert!(!n.set_newest_first(false), "the same again: none");
+    assert_eq!((ids(&n), n.state().newest), (vec![a, b, c], false));
+    assert!(n.set_newest_first(true));
+    assert_eq!(ids(&n), vec![c, b, a]);
+    assert_eq!(n.latest().map(|x| x.id), Some(c), "the newest whatever the order");
+}
+```
+
+What the pane and the bar are sent: each notice's id, title, details,
+time, whether it takes a ✓, and its buttons (none for an
+acknowledge-only one); the bell its count, whether the pane is open, and
+the newest notice's words for the live region. The pane's state is sent
+only when it changed, or when its page asks again (`forget_notices`);
+the notice pane is closed at the start and opens and closes by
+`set_notices_open`. This fails if the pages are sent anything else, a
+state is sent twice, or the bell's count is wrong.
+
+```rust
+#[test]
+fn the_notice_pane_and_the_bell_are_sent_the_notices() {
     let mut ui = Ui::new(Navigator::new(), String::new());
-    assert!(!ui.notices.take_fresh());
-    let id = ui.notices.add(k);
-    assert!(ui.notices.take_fresh() && !ui.notices.take_fresh(), "once");
-    let state = ui.bar(BarPage::default(), false, "").expect("the bar's first state");
-    let json = serde_json::to_value(&state).unwrap();
+    assert!(!ui.notices_open(), "closed at the start");
+    let bell = ui.bar(BarPage::default(), false, false).expect("the first state").bell;
+    assert_eq!((bell.count, bell.open, bell.latest), (0, false, None));
+    let id = ui.notices.add(NoticeKind::TrustAtLaunch, "08:30".into()).unwrap();
+    let ack = ui.notices.add(NoticeKind::Refused(Refused::NotAnAddress), "08:31".into()).unwrap();
+    assert!(ui.set_notices_open(true) && !ui.set_notices_open(true));
+    let json = serde_json::to_value(ui.notices_state().expect("the first state")).unwrap();
     assert_eq!(
-        json["held"],
+        json,
         serde_json::json!({
-            "id": id,
-            "text": k.text(),
-            "buttons": [{ "action": "trust-now", "label": "Trust now" }, { "action": "settings", "label": "Settings" }],
-            "at": 1,
-            "of": 1,
+            "items": [
+                { "id": ack, "title": "This isn't an address", "detail": Refused::NotAnAddress.reason(), "when": "08:31",
+                  "acknowledge": true, "buttons": [] },
+                { "id": id, "title": "Started untrusted",
+                  "detail": "Your trust-at-launch setting couldn't be read, so Mako started untrusted.", "when": "08:30",
+                  "acknowledge": false,
+                  "buttons": [{ "action": "trust-now", "label": "Trust now" }, { "action": "settings", "label": "Settings" }] },
+            ],
+            "newest": true,
+            "acknowledgeable": 1,
         })
     );
-    assert!(ui.notices.close(id));
-    let state = ui.bar(BarPage::default(), false, "").expect("a changed state is sent");
-    assert_eq!(state.held, None);
+    assert_eq!(ui.notices_state(), None, "unchanged: not sent again");
+    ui.forget_notices();
+    assert!(ui.notices_state().is_some(), "a page loaded again asks again");
+    let bell = serde_json::to_value(ui.bar(BarPage::default(), false, false).expect("changed").bell).unwrap();
+    assert_eq!(
+        bell,
+        serde_json::json!({ "count": 2, "open": true,
+                            "latest": { "id": ack, "text": format!("This isn't an address. {}", Refused::NotAnAddress.reason()) } })
+    );
+    assert_eq!(ui.notices.acknowledge_all(), 1);
+    assert_eq!(ui.bar(BarPage::default(), false, false).expect("changed").bell.count, 1);
+    assert!(ui.notices_state().is_some(), "changed: sent");
 }
 ```
 
 At launch can't be read (the Human, 2026-12-01): a bad value, or a file
-that can't be read at all, is `launch_unread`, and is not in the pane's
-notice; a file with only that problem gives no pane notice, and is still
-set aside at the first change. No file (a first launch), a file without
-the key and a good value are all read. This fails if a bad value were
-taken for as-quit unreported, or the pane were given the trust-at-launch
+that can't be read at all, is `launch_unread`, and is not in the
+Sidebar's notice; a file with only that problem gives no Sidebar notice,
+and is still set aside at the first change. No file (a first launch), a
+version-1 file without the key and a good value are all read. In a
+version-2 file the key missing is damage, as a bad value is (the Human,
+2026-12-04, Q1). This fails if a bad or missing value were taken for
+as-quit unreported, or the Sidebar were given the trust-at-launch
 problem.
 
 ```rust
+fn current_without(key: &str) -> String {
+    Settings::default().to_toml().lines().filter(|l| !l.starts_with(&format!("{key} ="))).map(|l| format!("{l}\n")).collect()
+}
+
 #[test]
 fn an_unread_trust_at_launch_is_told_apart() {
-    for text in ["version = 1\n", "version = 1\ntrust-at-launch = \"as-quit\"\n", "version = 1\ntrust-at-launch = \"always-untrusted\"\n"] {
+    let current = Settings::default().to_toml();
+    for text in ["version = 1\n", "version = 1\ntrust-at-launch = \"as-quit\"\n", "version = 1\ntrust-at-launch = \"always-untrusted\"\n", &current] {
         let r = Settings::read(text, false);
         assert!(!r.launch_unread && r.launch.is_none() && r.problems.is_empty(), "{text}: {r:?}");
     }
@@ -6668,6 +6764,8 @@ fn an_unread_trust_at_launch_is_told_apart() {
     assert_eq!(r.problems.len(), 1, "the zoom's only: {r:?}");
     assert!(r.problems[0].starts_with("zoom ("), "{r:?}");
     assert!(r.launch.as_deref().is_some_and(|l| l.starts_with("trust-at-launch (")), "{r:?}");
+    let r = Settings::read(&current_without("trust-at-launch"), false);
+    assert!(r.launch_unread && r.problems.is_empty() && r.launch.as_deref() == Some("trust-at-launch (missing)"), "{r:?}");
     for whole in ["not toml [", "zoom = 1.5\n", "version = 9\n"] {
         let r = Settings::read(whole, false);
         assert!(r.launch_unread && r.launch.is_none() && r.problems.len() == 1, "{whole}: {r:?}");
@@ -6676,10 +6774,10 @@ fn an_unread_trust_at_launch_is_told_apart() {
     let dir = settings_folder("launch-unread");
     let (file, _, notice) = SettingsFile::read(&dir, false);
     assert!(!file.launch_unread() && notice.is_none(), "no file: a first launch");
-    std::fs::write(dir.join(SETTINGS_FILE), "version = 1\ntrust-at-launch = 3\n").unwrap();
+    std::fs::write(dir.join(SETTINGS_FILE), current.replace("\"as-quit\"", "3")).unwrap();
     let (mut file, s, notice) = SettingsFile::read(&dir, false);
     assert!(file.launch_unread(), "a bad value");
-    assert_eq!(notice, None, "the bar's notice, not the pane's");
+    assert_eq!(notice, None, "the notice pane's notice, not the Sidebar's");
     assert_eq!(s.trust_at_launch, TrustAtLaunch::AsQuit, "the setting itself at its default");
     let changed = Settings { zoom: 1.5, ..s };
     assert!(matches!(file.save(&changed), Saved::Written));
@@ -6687,13 +6785,67 @@ fn an_unread_trust_at_launch_is_told_apart() {
         e.file_name().to_string_lossy().starts_with("settings.toml.damaged-")
     });
     assert!(kept, "the file with the bad value is set aside at the first change");
-    std::fs::write(dir.join(SETTINGS_FILE), "version = 1\nzoom = 7\ntrust-at-launch = \"x\"\n").unwrap();
+    std::fs::write(dir.join(SETTINGS_FILE), current.replace("\"as-quit\"", "\"x\"").replace("zoom = 1.0", "zoom = 7")).unwrap();
     let (file, _, notice) = SettingsFile::read(&dir, false);
     let notice = notice.expect("the zoom's notice");
     assert!(file.launch_unread() && notice.contains("zoom") && !notice.contains("trust-at-launch"), "{notice}");
     std::fs::write(dir.join(SETTINGS_FILE), "not toml [").unwrap();
     let (file, _, notice) = SettingsFile::read(&dir, false);
     assert!(file.launch_unread() && notice.is_some(), "a file not read at all: both");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+The version (the Human, 2026-12-04, Q1): a version-1 file is read with
+each key it lacks at its default (At launch as it was at quit,
+unreported) and is written again at once as version 2, the settings it
+held kept; a version-2 file lacking a key is damaged: that key, a
+`[trust]` member, or the table, each reported as missing and at its
+default, the file left as it is until the first change. This fails if
+an old file were left old, lost a setting it held, or a current file's
+missing key passed unreported.
+
+```rust
+#[test]
+fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() {
+    assert_eq!(SETTINGS_VERSION, 2);
+    let dir = settings_folder("older");
+    std::fs::write(dir.join(SETTINGS_FILE), "version = 1\nzoom = 1.5\n[trust]\nhistory = \"always-safer\"\n").unwrap();
+    let (file, s, notice) = SettingsFile::read(&dir, false);
+    assert!(!file.launch_unread() && notice.is_none(), "an old file is no damage");
+    assert_eq!((s.zoom, s.trust.history, s.trust_at_launch), (1.5, Link::Safer, TrustAtLaunch::AsQuit));
+    let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+    assert_eq!(written, s.to_toml(), "written again at once, whole");
+    assert!(written.starts_with("version = 2\n") && written.contains("trust-at-launch = \"as-quit\""), "{written}");
+    let (_, again, notice) = SettingsFile::read(&dir, false);
+    assert!(notice.is_none() && again == s, "the next launch reads a current file");
+    let aside = |dir: &Path| std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("damaged")).count();
+    assert_eq!(aside(&dir), 0, "nothing set aside: nothing was damaged");
+
+    std::fs::write(dir.join(SETTINGS_FILE), "version = 1\nzoom = 7\n").unwrap();
+    let (_, s, notice) = SettingsFile::read(&dir, false);
+    let notice = notice.expect("the zoom's notice");
+    assert!(notice.contains("zoom") && notice.contains("was kept beside"), "{notice}");
+    assert_eq!(aside(&dir), 1, "a damaged old file is set aside before it is written again");
+    assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), s.to_toml());
+
+    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "trust"] {
+        let text = if key == "trust" {
+            let full = Settings::default().to_toml();
+            full[..full.find("[trust]").unwrap()].to_string()
+        } else {
+            current_without(key)
+        };
+        let r = Settings::read(&text, false);
+        assert_eq!(r.problems, vec![format!("{key} (missing)")], "{key}: {r:?}");
+        assert!(!r.launch_unread && !r.older, "{key}");
+    }
+    let text = Settings::default().to_toml().replace("site-data = \"follow-trust\"\n", "");
+    assert_eq!(Settings::read(&text, false).problems, vec!["trust.site-data (missing)".to_string()]);
+    std::fs::write(dir.join(SETTINGS_FILE), current_without("zoom")).unwrap();
+    let (_, _, notice) = SettingsFile::read(&dir, false);
+    assert!(notice.is_some_and(|n| n.contains("zoom (missing)") && n.contains("left as it is")), "a current file is not rewritten at launch");
+    assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), current_without("zoom"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 ```
@@ -9258,7 +9410,7 @@ main's to hold and to flip (`main.md`, "Trust"). The switch itself is kept
 in the navigator's file (D227, below), not by the bar. They are written
 before the code (M4, T17), against this shape:
 
-- `Ui::bar(page, trusted, notice)` is the bar's state with the switch as
+- `Ui::bar(page, trusted, forced)` is the bar's state with the switch as
   `trusted`, a plain `bool`: the shield shows it whatever is focused, a web
   page, a terminal, the launcher or the empty view. It is never greyed
   (D154, changing D121's "nothing to trust").
@@ -9298,7 +9450,7 @@ fn the_shield_shows_the_switch_whatever_is_focused() {
             if let Some(r) = selected {
                 assert!(ui.rows.select(r));
             }
-            let state = ui.bar(page, trusted, "").expect("the first state is sent");
+            let state = ui.bar(page, trusted, false).expect("the first state is sent");
             assert_eq!(state.trusted, trusted, "{what}");
             let sent = serde_json::to_value(&state).expect("the state serializes");
             assert_eq!(sent["trusted"], serde_json::Value::Bool(trusted), "{what}: {sent}");
@@ -9314,10 +9466,10 @@ nothing else changed. This fails if a flip alone isn't sent.
 #[test]
 fn a_flip_alone_is_sent_to_the_bar() {
     let mut ui = sample_ui();
-    assert!(ui.bar(BarPage::default(), false, "").is_some());
-    assert!(ui.bar(BarPage::default(), false, "").is_none(), "unchanged");
-    assert!(ui.bar(BarPage::default(), true, "").is_some_and(|s| s.trusted), "flipped");
-    assert!(ui.bar(BarPage::default(), false, "").is_some_and(|s| !s.trusted), "flipped back");
+    assert!(ui.bar(BarPage::default(), false, false).is_some());
+    assert!(ui.bar(BarPage::default(), false, false).is_none(), "unchanged");
+    assert!(ui.bar(BarPage::default(), true, false).is_some_and(|s| s.trusted), "flipped");
+    assert!(ui.bar(BarPage::default(), false, false).is_some_and(|s| !s.trusted), "flipped back");
 }
 ```
 
@@ -9467,10 +9619,11 @@ bar's view keeps its own height, the pane and the pages keep exactly the
 places they have with the panel closed (the page isn't pushed down), and
 the panel is `DOWNLOADS_WIDTH` (about 380 px) wide and `DOWNLOADS_HEIGHT`
 tall, its top at the bar's bottom, its right edge under the Downloads
-button's: one button (`BUTTON_STEP`, a button and the gap after it) in
-from the bar's end, `DOWNLOADS_INSET` (the bar's padding) from the
-window's right edge, on both systems, the last button being ☰ (D180;
-on the Mac too, there Settings: the Human, 2026-11-24). It is placed the same with the pane open,
+button's: two buttons (`BUTTON_STEP`, a button and the gap after it,
+each) in from the bar's end, `DOWNLOADS_INSET` (the bar's padding) from
+the window's right edge, on both systems, the buttons after it being ☰
+(D180; on the Mac Settings: the Human, 2026-11-24) and the bell (the
+Human, 2026-12-04). It is placed the same with the pane open,
 with a row of pages shown, and at the minimum size, where it still fits
 below the bar; a window smaller than that is laid out as the minimum.
 Closed, it has no place at all; closing it (`close`) says whether it was
@@ -9484,7 +9637,7 @@ fn the_downloads_panel_drops_over_the_page() {
     assert_eq!(DOWNLOADS_WIDTH, 380);
     assert_eq!(DOWNLOADS_INSET, 8, "the bar's own padding at its right end (index.html's nav)");
     const { assert!(DOWNLOADS_HEIGHT <= MIN_HEIGHT - BAR_HEIGHT, "it fits below the bar at the minimum height") };
-    let panel = |w: u32| Rect { x: w - DOWNLOADS_INSET - BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT };
+    let panel = |w: u32| Rect { x: w - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT };
     let rows = vec![row("r1", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
     for (w, h, pane, nav) in [
         (1200, 800, false, Navigator::from_rows(Vec::new())),
@@ -9519,67 +9672,76 @@ fn the_downloads_panel_drops_over_the_page() {
 }
 ```
 
-The open notice panel (D141) still shows in the bar's own view, which is
-taller for it by `NOTICE_HEIGHT`, at most half of what is below the bar;
-only one of the two panels is open at a time (main closes the other), and
-the downloads panel wins when both are asked for: the bar then keeps its
-own height. Closed again, the layout is as before. This fails if the
-panel's height isn't given to the bar, or if `set_notice_open`
-misreports a change.
+The notice pane (the Human, 2026-12-04) is the Sidebar mirrored on the
+right: `NOTICES_WIDTH`, the Sidebar's width, at the window's right edge,
+below the bar, as tall as the Sidebar; it pushes the content area aside,
+with either pane or both, so the views still never overlap and together
+cover the window, and the bar keeps its height. Closed, it takes no
+space. Where the window can't hold both panes and a page of
+`MIN_PAGE_WIDTH`, it narrows first, to no less than `NOTICES_MIN_WIDTH`.
+A divider's drag works in the area left. The bar's last button is the
+bell: the field ends four buttons before the bar's end. This fails if the
+pane lies over the pages, leaves a strip, or the content isn't given what
+it gives up.
 
 ```rust
 #[test]
-fn the_open_notice_panel_makes_the_bar_taller() {
-    assert_eq!(bar_height(800, false), BAR_HEIGHT);
-    assert_eq!(bar_height(800, true), BAR_HEIGHT + NOTICE_HEIGHT);
-    assert_eq!(bar_height(100, true), BAR_HEIGHT + NOTICE_HEIGHT.min((MIN_HEIGHT - BAR_HEIGHT) / 2));
-    let mut ui = Ui::new(Navigator::from_rows(Vec::new()), String::new());
-    let closed = ui.layout(1200, 800);
-    assert!(ui.set_notice_open(true), "opening is a change");
-    assert!(!ui.set_notice_open(true), "opening again is none");
-    let open = ui.layout(1200, 800);
-    let bar = BAR_HEIGHT + NOTICE_HEIGHT;
-    assert_eq!(open.bar, Rect { x: 0, y: 0, width: 1200, height: bar });
-    assert_eq!(open.area, Rect { x: 0, y: bar, width: 1200, height: 800 - bar });
-    ui.downloads.toggle();
-    let both = ui.layout(1200, 800);
-    assert_eq!((both.bar, both.area), (closed.bar, closed.area), "the downloads panel wins");
-    ui.downloads.toggle();
-    assert!(ui.set_notice_open(false), "closing is a change");
-    assert_eq!(ui.layout(1200, 800), closed);
+fn the_notice_pane_pushes_the_pages_aside_on_the_right() {
+    assert_eq!(NOTICES_WIDTH, PANE_WIDTH);
+    assert_eq!(FIELD_RIGHT, DOWNLOADS_INSET + 4 * BUTTON_STEP + 4, "the shield, Downloads, ☰ and the bell, and the field's margin (index.html)");
+    for (w, h) in [(1200, 800), (MIN_WIDTH, MIN_HEIGHT), (900, 500), (10, 10)] {
+        for pane in [false, true] {
+            let closed = arrange_with(w, h, pane, false, Content::Single);
+            assert_eq!(closed, arrange(w, h, pane, Content::Single), "closed: as ever");
+            assert_eq!(closed.notices, None);
+            let open = arrange_with(w, h, pane, true, Content::Single);
+            let n = open.notices.expect("open: placed");
+            let (ww, hh) = (w.max(MIN_WIDTH), h.max(MIN_HEIGHT));
+            assert_eq!((n.x + n.width, n.y, n.height), (ww, BAR_HEIGHT, hh - BAR_HEIGHT), "{w}x{h} {pane}: at the right edge");
+            assert_eq!(open.bar, closed.bar, "the bar keeps its height");
+            assert_eq!(open.pane, closed.pane, "the Sidebar keeps its place");
+            assert_eq!(open.area.x, closed.area.x);
+            assert_eq!(open.area.x + open.area.width, n.x, "the pages end where it starts: pushed, not covered");
+            assert_eq!(open.pages, vec![open.area]);
+            assert!(n.width <= NOTICES_WIDTH && n.width >= NOTICES_MIN_WIDTH, "{n:?}");
+        }
+    }
+    let one = arrange_with(1200, 800, false, true, Content::None);
+    assert_eq!(one.notices, Some(Rect { x: 900, y: BAR_HEIGHT, width: 300, height: 800 - BAR_HEIGHT }));
+    assert_eq!(one.area.width, 900);
+    let both = arrange_with(1200, 800, true, true, Content::None);
+    assert_eq!((both.area.x, both.area.width), (PANE_WIDTH, 600), "both panes at full width");
+    let tight = arrange_with(MIN_WIDTH, MIN_HEIGHT, true, true, Content::None);
+    assert_eq!(tight.notices.map(|r| r.width), Some(NOTICES_MIN_WIDTH), "too narrow for both: it narrows first");
+    assert_eq!(tight.area.width, MIN_WIDTH - PANE_WIDTH - NOTICES_MIN_WIDTH);
+    let mid = arrange_with(750, 600, true, true, Content::None);
+    assert_eq!((mid.notices.map(|r| r.width), mid.area.width), (Some(250), MIN_PAGE_WIDTH), "a page keeps its minimum while it can");
+
+    let rows = vec![row("r1", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
+    let mut ui = Ui::new(Navigator::from_rows(rows), String::new());
+    ui.rows.select("r1");
+    assert!(ui.set_notices_open(true));
+    let a = ui.layout(1200, 800);
+    assert_eq!(a.notices.map(|r| r.x), Some(900));
+    assert_eq!(a.pages.last().map(|r| r.x + r.width), Some(900), "the row's pages share what is left");
+    assert!(ui.drag_divider(1200, 0, 50.0), "a drag in the narrower area");
+    let a = ui.layout(1200, 800);
+    assert_eq!(a.pages[0].width, MIN_PAGE_WIDTH, "the left page clamped at its minimum");
+    assert!(ui.drag_divider(1200, 0, 2000.0));
+    let a = ui.layout(1200, 800);
+    assert_eq!(a.pages[1].width, MIN_PAGE_WIDTH);
+    assert_eq!(a.pages[1].x + a.pages[1].width, 900, "the right page ends at the notice pane");
+    assert!(ui.set_notices_open(false) && !ui.set_notices_open(false));
+    assert_eq!(ui.layout(1200, 800).notices, None);
 }
 ```
 
-A new bar page (its page loaded again, say after its web process ended)
-has its notice panel closed, so forgetting what the bar was sent forgets
-the panel too, and the bar's view is its own height again: the browser
-keeps the panel's state, and the bar's page only shows it. This fails if a
-reloaded bar keeps the panel's room, with nothing drawn in it.
+The error page may only say it is ready. This fails if it takes a field
+it shouldn't.
 
 ```rust
 #[test]
-fn a_new_bar_page_has_its_notice_panel_closed() {
-    let mut ui = Ui::new(Navigator::from_rows(Vec::new()), String::new());
-    ui.set_notice_open(true);
-    assert_eq!(ui.layout(1200, 800).bar.height, BAR_HEIGHT + NOTICE_HEIGHT);
-    ui.forget_bar();
-    assert_eq!(ui.layout(1200, 800).bar.height, BAR_HEIGHT);
-    assert!(ui.set_notice_open(true), "closed: opening it is a change");
-}
-```
-
-The notice icon's message says whether its panel is open, and nothing
-else; the error page may only say it is ready. This fails if either takes
-a field it shouldn't, or a value of the wrong type.
-
-```rust
-#[test]
-fn the_notice_panel_and_the_error_page_messages() {
-    assert_eq!(parse(r#"{"type":"notice-panel","open":true}"#), Some(ChromeMessage::NoticePanel { open: true }));
-    assert_eq!(parse(r#"{"type":"notice-panel","open":false}"#), Some(ChromeMessage::NoticePanel { open: false }));
-    assert_eq!(parse(r#"{"type":"notice-panel"}"#), None);
-    assert_eq!(parse(r#"{"type":"notice-panel","open":"yes"}"#), None);
-    assert_eq!(parse(r#"{"type":"notice-panel","open":true,"text":"x"}"#), None);
+fn the_error_page_messages() {
     assert_eq!(parse_error_page(r#"{"type":"ready"}"#), Some(ErrorPageMessage::Ready {}));
     assert_eq!(parse_error_page(r#"{"type":"ready","x":1}"#), None);
     assert_eq!(parse_error_page(r#"{"type":"back"}"#), None);
@@ -10611,14 +10773,14 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
         }
         let mut ui = sample_ui();
         assert!(ui.rows.select("r1"));
-        ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+        ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false);
         for item in ui.menu_items(system) {
             if !item.command.acts_on(Viewer::Terminal) {
                 assert!(!item.enabled, "{system:?} {:?} greyed on a terminal", item.command);
             }
         }
         ui.rows.new_launcher();
-        ui.bar(BarPage::default(), false, "");
+        ui.bar(BarPage::default(), false, false);
         for item in ui.menu_items(system) {
             if !item.command.acts_on(Viewer::Launcher) {
                 assert!(!item.enabled, "{system:?} {:?} greyed on the launcher", item.command);
@@ -10645,7 +10807,7 @@ fn a_menu_item_runs_only_where_the_menu_shows_it_enabled() {
     assert!(!ui.menu_applies(System::Linux, Reload), "nothing shown: Reload is greyed");
     assert!(ui.menu_applies(System::Linux, NewRow));
     assert!(ui.rows.select("r4"));
-    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
     assert!(ui.menu_applies(System::Linux, Reload), "a web page: Reload applies");
     assert!(!ui.menu_applies(System::Linux, UseSelectionForFind), "not in Linux's menu, so never from it");
     assert!(ui.menu_applies(System::Mac, UseSelectionForFind), "the Mac's Edit menu holds it");
@@ -10664,7 +10826,7 @@ fn a_menu_item_runs_only_where_the_menu_shows_it_enabled() {
 
 The ☰ menu, Clear Browsing Data… and Keyboard Shortcuts show in one view
 of the browser's own (`Popup`), one of them at a time, and never with
-the downloads panel or the notice panel: opening one closes the others
+the downloads panel: opening one closes the other
 (`Ui::open_popup`, which says whether anything changed), and
 `Ui::close_panels` closes whichever is open, the downloads panel
 included, and says whether one was. This fails if two can be open at
@@ -10688,23 +10850,24 @@ fn one_panel_is_open_at_a_time() {
     assert_eq!(ui.close_popup(), None);
     assert!(ui.downloads.toggle());
     assert!(ui.close_panels() && !ui.downloads.is_open(), "the downloads panel is one of the panels");
-    assert!(ui.set_notice_open(true));
+    assert!(ui.set_notices_open(true));
     assert!(ui.open_popup(Popup::Shortcuts));
-    assert!(!ui.notice_open(), "the notice panel closes too");
+    assert!(ui.notices_open(), "the notice pane is a pane, not a panel: it stays");
     assert_eq!(ui.close_popup(), Some(Popup::Shortcuts));
 }
 ```
 
 Where each goes (`popup_panel`), and the downloads panel with it
-(`downloads_panel`): the ☰ button is the bar's last control on both
-systems (D180; on the Mac too, the Human, 2026-11-24, where it opens the
-settings, not this menu), so Linux's menu drops
-from it as the downloads panel does from its own, `MENU_WIDTH` wide, its right edge `DOWNLOADS_INSET` from the
-window's, its top the bar's bottom, as tall as its items
+(`downloads_panel`): the ☰ button is the one before the bell, the bar's
+last control, on both systems (D180; on the Mac too, the Human,
+2026-11-24, where it opens the settings, not this menu), so Linux's menu
+drops from it as the downloads panel does from its own, `MENU_WIDTH`
+wide, its right edge a button (`BUTTON_STEP`) and `DOWNLOADS_INSET` from
+the window's, its top the bar's bottom, as tall as its items
 (`menu_height`: rows of `MENU_ROW`, a `MENU_SEPARATOR` between sections,
 `MENU_PADDING` above and below), or as fits below the bar, when it
-scrolls; and the downloads panel's right edge is a button
-(`BUTTON_STEP`) in, under its own. The popups' places are the same on
+scrolls; and the downloads panel's right edge is two buttons in, under
+its own. The popups' places are the same on
 both systems. Clear Browsing Data… and
 Keyboard Shortcuts are panels over the page, centred across the window
 and `PANEL_GAP` below the bar, as a Mac sheet drops from a window's top:
@@ -10721,7 +10884,7 @@ fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
     assert_eq!(menu_height(), 2 * MENU_PADDING + 27 * MENU_ROW + 5 * MENU_SEPARATOR, "27 items in 6 sections");
     let menu = |w: u32, h: u32| Rect {
-        x: w - DOWNLOADS_INSET - MENU_WIDTH,
+        x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH,
         y: BAR_HEIGHT,
         width: MENU_WIDTH,
         height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
@@ -10729,7 +10892,7 @@ fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(popup_panel(Popup::Menu, 1200, 800), menu(1200, 800));
     assert_eq!(popup_panel(Popup::Menu, 1200, 800).height, menu_height(), "it fits: no scrolling");
     assert_eq!(popup_panel(Popup::Menu, 10, 10), menu(MIN_WIDTH, MIN_HEIGHT), "the minimum: it scrolls");
-    assert_eq!(downloads_panel(1200).x, 1200 - DOWNLOADS_INSET - BUTTON_STEP - DOWNLOADS_WIDTH);
+    assert_eq!(downloads_panel(1200).x, 1200 - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH);
     let clear = popup_panel(Popup::ClearData, 1200, 800);
     assert_eq!(clear, Rect { x: (1200 - CLEAR_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: CLEAR_WIDTH, height: CLEAR_HEIGHT });
     let keys = popup_panel(Popup::Shortcuts, 1200, 800);
@@ -10886,7 +11049,7 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     assert_eq!(enabled(&ui, System::Mac), always.iter().copied().chain([NextRow, PreviousRow]).collect(), "nothing shown");
 
     assert!(ui.rows.select("r4"));
-    ui.bar(BarPage { url: "https://p2.example/".into(), can_go_back: true, ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), can_go_back: true, ..BarPage::default() }, false, false);
     let on = enabled(&ui, System::Linux);
     let page_only = [Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut];
     assert_eq!(
@@ -10894,18 +11057,18 @@ fn an_item_is_greyed_where_it_does_not_apply() {
         always.iter().copied().chain([CloseRow, Home, Reload, Back, NextRow, PreviousRow, ToggleFavorite]).chain(page_only).collect(),
         "a web page: Actual Size is greyed at actual size"
     );
-    ui.bar(BarPage { url: "https://p2.example/".into(), loading: true, can_go_forward: true, ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), loading: true, can_go_forward: true, ..BarPage::default() }, false, false);
     let on = enabled(&ui, System::Linux);
     assert!(on.contains(&Stop) && on.contains(&Forward) && !on.contains(&Back), "{on:?}");
-    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, can_reload: true, can_go_back: true, ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, can_reload: true, can_go_back: true, ..BarPage::default() }, false, false);
     let on = enabled(&ui, System::Linux);
     assert!(on.contains(&Reload) && on.contains(&Back) && !on.contains(&Stop), "a failed load's error page: {on:?}");
     assert!(!on.contains(&ToggleFavorite), "nothing to star on an error page");
-    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, ..BarPage::default() }, false, false);
     assert!(!enabled(&ui, System::Linux).contains(&Reload), "a refused address's error page");
 
     assert!(ui.rows.select("r1"));
-    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false);
     let linux = enabled(&ui, System::Linux);
     assert_eq!(linux, always.iter().copied().chain([CloseRow, Home, NextRow, PreviousRow]).collect(), "a terminal");
     let mac = enabled(&ui, System::Mac);
@@ -10914,25 +11077,25 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     assert_eq!(second(&ui, System::Mac), HashSet::new(), "a terminal, on the Mac: ⌃Tab is its own");
     assert_eq!(second(&ui, System::Linux), [NextRow, PreviousRow].into(), "a terminal, on Linux: Ctrl+Page Down leaves it");
     assert!(ui.rows.select("r4"));
-    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
     for system in [System::Linux, System::Mac] {
         assert_eq!(second(&ui, system), [NextRow, PreviousRow].into(), "{system:?}: a web page, both keys");
     }
     assert!(ui.rows.select("r1"));
-    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false);
 
     let launcher = ui.rows.new_launcher();
-    ui.bar(BarPage::default(), false, "");
+    ui.bar(BarPage::default(), false, false);
     assert!(!enabled(&ui, System::Linux).contains(&Home), "the launcher is home already");
     assert!(!ui.rows.can_reopen());
     assert!(ui.rows.close(&launcher) && ui.rows.close("p2"));
-    ui.bar(BarPage::default(), false, "");
+    ui.bar(BarPage::default(), false, false);
     assert!(enabled(&ui, System::Linux).contains(&ReopenClosedRow), "a closed web page to reopen");
 
     let mut one = Ui::new(Navigator::from_rows(vec![row("x1", page("x2", Kind::Page), None)]), String::new());
     assert!(enabled(&one, System::Linux).contains(&NextRow), "one row, not selected: Next selects it");
     assert!(one.rows.select("x1"));
-    one.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, "");
+    one.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, false);
     let on = enabled(&one, System::Linux);
     assert!(!on.contains(&NextRow) && !on.contains(&PreviousRow), "one row, selected: nowhere to go");
     assert!(items(&one, System::Mac).values().all(|i| !i.second_key), "a greyed item's second key is greyed too");
@@ -10940,16 +11103,16 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     let items = vec![loose(row("x1", page("x2", Kind::Page), None)), section("s1", "A", vec![row("x3", page("x4", Kind::Page), None)])];
     let mut two = Ui::new(Navigator::from_items(items), String::new());
     assert!(two.rows.set_collapsed("s1", true) && two.rows.select("x1"));
-    two.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, "");
+    two.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, false);
     assert!(!enabled(&two, System::Linux).contains(&NextRow), "the other row in a collapsed section: nowhere to go");
     assert!(two.rows.select("x3"));
-    two.bar(BarPage { url: "https://x4.example/".into(), ..BarPage::default() }, false, "");
+    two.bar(BarPage { url: "https://x4.example/".into(), ..BarPage::default() }, false, false);
     assert!(enabled(&two, System::Linux).contains(&NextRow), "from inside it, the loose row is there to go to");
 
     let items = vec![section("s1", "A", vec![row("x1", page("x2", Kind::Page), None), row("x3", page("x4", Kind::Page), None)])];
     let mut shown = Ui::new(Navigator::from_items(items), String::new());
     assert!(shown.rows.set_collapsed("s1", true) && shown.rows.select("x1"));
-    shown.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, "");
+    shown.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, false);
     let on = enabled(&shown, System::Linux);
     assert!(
         !on.contains(&NextRow) && !on.contains(&PreviousRow),
@@ -11184,15 +11347,15 @@ fn find_zoom_and_print_apply_to_a_web_page_only() {
         assert!(ours.iter().all(|c| !enabled(&ui, system).contains(c)), "nothing shown");
     }
     assert!(ui.rows.select("r1"));
-    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false);
     assert!(ours.iter().all(|c| !enabled(&ui, System::Linux).contains(c)), "a terminal");
     ui.rows.new_launcher();
-    ui.bar(BarPage::default(), false, "");
+    ui.bar(BarPage::default(), false, false);
     assert!(ours.iter().all(|c| !enabled(&ui, System::Mac).contains(c)), "the launcher");
     assert!(ui.rows.select("r4"));
-    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, can_reload: true, ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, can_reload: true, ..BarPage::default() }, false, false);
     assert!(ours.iter().all(|c| !enabled(&ui, System::Linux).contains(c)), "an error page");
-    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
     let on = enabled(&ui, System::Mac);
     assert!(ours.iter().all(|c| on.contains(c) == (*c != ActualSize)), "a web page at actual size: {on:?}");
     while ui.zoom("p2", ZoomIn).is_some() {}
@@ -11444,9 +11607,9 @@ fn the_settings_default_and_survive_their_file() {
     assert!(!d.option_as_meta, "off by default (D166)");
     assert_eq!(d.appearance, Appearance::System, "the system's by default (M6 T34)");
     assert_eq!(d.trust_at_launch, TrustAtLaunch::AsQuit, "as it was at quit (D227)");
-    assert_eq!(SETTINGS_VERSION, 1);
+    assert_eq!(SETTINGS_VERSION, 2);
     let text = d.to_toml();
-    assert!(text.starts_with("version = 1\n"), "{text}");
+    assert!(text.starts_with("version = 2\n"), "{text}");
     assert!(text.contains("trust-at-launch = \"as-quit\""), "{text}");
     assert_eq!(Settings::from_toml(&text, false), (d.clone(), vec![]));
 
@@ -11775,7 +11938,7 @@ file whose format isn't known, or the problem isn't reported.
 #[test]
 fn a_file_of_no_known_version_gives_every_default() {
     for (text, named) in [
-        ("version = 2\nzoom = 1.5\n", "version 2"),
+        ("version = 3\nzoom = 1.5\n", "version 3"),
         ("zoom = 1.5\n", "version"),
         ("version = \"1\"\nzoom = 1.5\n", "version"),
         ("zoom = = 1.5\n", ""),
@@ -11872,8 +12035,10 @@ fn the_settings_file_is_written_only_on_a_change() {
 }
 ```
 
-A damaged file is left for the user as it is: read value by value, with
-a notice naming what couldn't be read, and not written at launch. The
+A damaged file of the current version is left for the user as it is:
+read value by value, with a notice naming what couldn't be read, and not
+written at launch (an older one is written again at once, its damage set
+aside first: below, "The version"). The
 first change sets it aside, as the navigator's file is (D31), named
 `settings.toml.damaged-<stamp>`, holding the text as it was, and then
 writes the settings, the good values read kept. A file of a version this
@@ -11884,7 +12049,8 @@ damaged file is rewritten at launch, or lost when a setting changes.
 #[test]
 fn a_damaged_file_is_left_and_set_aside_at_the_first_change() {
     let dir = settings_folder("damaged");
-    let damaged = "version = 1\nhome = \"example.com\"\nzoom = 1.3\n";
+    let damaged = Settings::default().to_toml().replace("zoom = 1.0", "zoom = 1.3").replace("home = \"\"", "home = \"example.com\"");
+    let damaged = damaged.as_str();
     std::fs::write(dir.join("settings.toml"), damaged).unwrap();
     let (mut file, s, notice) = SettingsFile::read(&dir, false);
     assert_eq!(s.home, "https://example.com/", "the good value kept");
@@ -11910,10 +12076,10 @@ fn a_damaged_file_is_left_and_set_aside_at_the_first_change() {
     assert_eq!(aside, 1, "set aside once");
 
     let later = settings_folder("later");
-    std::fs::write(later.join("settings.toml"), "version = 2\nzoom = 1.5\n").unwrap();
+    std::fs::write(later.join("settings.toml"), "version = 3\nzoom = 1.5\n").unwrap();
     let (mut file, s, notice) = SettingsFile::read(&later, false);
     assert_eq!(s, Settings::default());
-    assert!(notice.is_some_and(|n| n.contains("version 2")));
+    assert!(notice.is_some_and(|n| n.contains("version 3")));
     assert!(matches!(file.save(&Settings { zoom: 2.0, ..s }), Saved::Written));
     let aside: Vec<_> = std::fs::read_dir(&later).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(aside.iter().any(|n| n.starts_with("settings.toml.damaged-")), "{aside:?}");
@@ -12393,7 +12559,7 @@ fn the_menu_button_works_as_each_system_expects() {
     }
 
     let mut ui = sample_ui();
-    let state = ui.bar(BarPage::default(), false, "").expect("a first state");
+    let state = ui.bar(BarPage::default(), false, false).expect("a first state");
     assert_eq!(state.menu_button, menu_button_state(SYSTEM));
     let json = serde_json::to_value(&state).expect("it serializes");
     assert_eq!(json["menuButton"]["opens"], if SYSTEM == System::Mac { "settings" } else { "menu" });
@@ -12935,12 +13101,12 @@ where it does nothing, or shows the wrong state.
 fn the_star_applies_to_a_web_page_and_shows_whether_it_is_a_favorite() {
     let shown = |ui: &mut Ui, url: &str| {
         assert!(ui.rows.set_url("p2", url) || ui.rows.page("p2").is_some_and(|p| p.url == url));
-        let s = ui.bar(BarPage { url: url.into(), ..BarPage::default() }, false, "").unwrap();
+        let s = ui.bar(BarPage { url: url.into(), ..BarPage::default() }, false, false).unwrap();
         (s.starrable, s.starred)
     };
     let star = |s: ChromeState| (s.starrable, s.starred);
     let mut ui = sample_ui();
-    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "nothing shown");
+    assert_eq!(star(ui.bar(BarPage::default(), false, false).unwrap()), (false, false), "nothing shown");
     assert!(ui.rows.select("r4"));
     assert_eq!(shown(&mut ui, "https://p2.example/a#x"), (true, false));
     ui.favorites.add("https://p2.example/a", "P2");
@@ -12950,13 +13116,13 @@ fn the_star_applies_to_a_web_page_and_shows_whether_it_is_a_favorite() {
         assert_eq!(shown(&mut ui, url), (false, false), "{url}");
     }
     assert!(ui.rows.set_url("p2", "https://p2.example/a"));
-    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "the bar shows no address");
+    assert_eq!(star(ui.bar(BarPage::default(), false, false).unwrap()), (false, false), "the bar shows no address");
     let refused = BarPage { url: "https://p2.example/a".into(), refused: true, can_reload: true, ..BarPage::default() };
-    assert_eq!(star(ui.bar(refused, false, "").unwrap()), (false, false), "an error page");
+    assert_eq!(star(ui.bar(refused, false, false).unwrap()), (false, false), "an error page");
     assert!(ui.rows.select("r1"));
-    assert_eq!(star(ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "").unwrap()), (false, false), "a terminal");
+    assert_eq!(star(ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false).unwrap()), (false, false), "a terminal");
     ui.rows.new_launcher();
-    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "the launcher");
+    assert_eq!(star(ui.bar(BarPage::default(), false, false).unwrap()), (false, false), "the launcher");
 }
 ```
 
@@ -12979,25 +13145,25 @@ fn the_toggle_stars_the_focused_page_with_its_own_title() {
     assert!(ui.rows.set_url("p2", "https://p2.example/a#x"));
     assert!(ui.rows.set_title("p2", "Page A"));
     ui.title_seen("p2");
-    ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, false);
     let item = |ui: &Ui| items(ui, System::Mac)[&Command::ToggleFavorite].clone();
     assert!(item(&ui).enabled);
     assert_eq!(item(&ui).title, "Add to Favorites");
     assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), true)));
     assert_eq!(one_page(&ui.favorites), [Favorite { url: "https://p2.example/a".into(), title: "Page A".into() }]);
-    ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, false);
     assert_eq!(item(&ui).title, "Remove from Favorites");
     assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), false)));
     assert!(one_page(&ui.favorites).is_empty());
 
     assert!(ui.rows.set_url("p2", "https://p2.example/a#elsewhere"));
-    ui.bar(BarPage { url: "https://p2.example/a#elsewhere".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/a#elsewhere".into(), ..BarPage::default() }, false, false);
     assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), true)));
     assert_eq!(one_page(&ui.favorites)[0].title, "Page A", "a fragment's change keeps the title");
     assert!(ui.favorites.remove("https://p2.example/a"));
 
     assert!(ui.rows.set_url("p2", "https://p2.example/b"));
-    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, false);
     assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/b".to_string(), true)));
     assert_eq!(
         one_page(&ui.favorites),
@@ -13006,12 +13172,12 @@ fn the_toggle_stars_the_focused_page_with_its_own_title() {
     );
     ui.title_seen("p2");
     assert!(ui.favorites.remove("https://p2.example/b"));
-    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, false);
     assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/b".to_string(), true)));
     assert_eq!(one_page(&ui.favorites)[0].title, "Page A", "the title reported at b is taken (the same text here)");
 
     assert!(ui.rows.select("r1"));
-    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false);
     assert!(!item(&ui).enabled, "greyed on a terminal");
     assert_eq!(ui.toggle_favorite(), None, "and does nothing there");
 }

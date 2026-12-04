@@ -281,7 +281,8 @@ numbered message of its that didn't parse, by its number:
 `ui::refused_pane_seq`), the downloads
 panel's `Downloads` (D172), the Settings window's `Settings` (D198), the popup's `Popup` (the ☰ menu and the
 panels it opens, D180) and the end of its web process `PopupEnded`, the find bar's `Find` (D139), a press in the
-find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, and what a drag from
+find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, the notice pane's
+`Notices` and a press in it `NoticesPressed`, and what a drag from
 outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
 whether it came from one of our views (D147; M5 T12).
@@ -327,6 +328,8 @@ pub enum AppEvent {
     FindPressed,
     BarPressed,
     PaneClicked,
+    Notices(NoticesMessage),
+    NoticesPressed,
     DividerPressed,
     BarDropped { item: String, from_view: bool },
     View { key: ViewKey, event: ViewEvent },
@@ -384,8 +387,8 @@ What a page's view or shell reports:
 - `PageLoad`: a page's load committed (`started`) or finished. For a
   commit, `user` says whether the navigator took it for the commit of a
   navigation the user started (`ViewNavigator::commit`).
-- `Refused`: a navigation or pop-up was refused; the notice says
-  which.
+- `Refused`: a navigation or pop-up was refused, with the policy's
+  reason (`viewer::Reason`), which main's notice says.
 - `LoadFailed`: the page's load failed before it committed, of a kind the
   engine shows a page for (`ui::failure`, D174), with the address that
   failed and the engine's message.
@@ -434,7 +437,7 @@ pub enum ViewEvent {
     Clicked,
     Dialog,
     PageLoad { started: bool, user: bool, url: String },
-    Refused(&'static str),
+    Refused(viewer::Reason),
     LoadFailed { url: String, kind: ui::Failure, message: String },
     UrlChanged,
     Title(String),
@@ -526,8 +529,8 @@ use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewB
 
 use crate::testlog;
 use mako::ui::{
-    ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, FindMessage, LauncherMessage, PaneMessage, PopupMessage, SettingsMessage,
-    ViewNavigator,
+    ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, FindMessage, LauncherMessage, NoticesMessage, PaneMessage, PopupMessage,
+    SettingsMessage, ViewNavigator,
 };
 use mako::viewer::{Ended, TerminalMessage};
 use mako::{ui, viewer};
@@ -768,6 +771,26 @@ pub fn build_suggest(container: &Container, proxy: EventLoopProxy<AppEvent>) -> 
 }
 ```
 
+The notice pane (the Human, 2026-12-04; `ui.md`, "The notices") is every
+notice, in a view of its own that main places down the window's right
+side while it is open, as the Sidebar is on the left. Its messages are
+its own (`ui::parse_notices`): no other view can answer or acknowledge a
+notice, and it can send nothing else. A press on it is reported
+(`wrapper::on_click`) as `NoticesPressed`, which closes the downloads
+panel, as a press on the Sidebar does.
+
+```rust
+pub fn build_notices(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    let to = proxy.clone();
+    let view = build_trusted_view(container, NOTICES_PAGE, "notices", proxy, None, None, |raw| {
+        ui::parse_notices(raw).map(AppEvent::Notices)
+    })?;
+    // Fails only once the event loop has ended; nothing to do then.
+    crate::wrapper::on_click(&view, move || drop(to.send_event(AppEvent::NoticesPressed)));
+    Ok(view)
+}
+```
+
 The Settings window's page (D198) is the user's settings, in a trusted
 view of its own that fills the Settings window (`ViewWindow`, built by
 main; "The settings" there), the window opened by Settings… and the
@@ -986,6 +1009,7 @@ const DOWNLOADS_PAGE: &str = "/downloads.html";
 const SUGGEST_PAGE: &str = "/suggest.html";
 const FIND_PAGE: &str = "/find.html";
 const POPUP_PAGE: &str = "/popup.html";
+const NOTICES_PAGE: &str = "/notices.html";
 const LAUNCHER_PAGE: &str = "/launcher.html";
 const TERMINAL_PAGE: &str = "/terminal.html";
 const ERROR_PAGE: &str = "/error.html";
@@ -1022,7 +1046,7 @@ served with:
 
 - The bar, the pane, the downloads panel, the Settings window's page
   (`assets/chrome/settings.html`), the popup (D180), the find bar, the
-  launcher, the error page and the placeholder card
+  notice pane (`assets/chrome/notices.html`), the launcher, the error page and the placeholder card
   (`assets/chrome/card.html`) are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
   the error page's `assets/error/error.html`). Their policy,
@@ -1058,6 +1082,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         SUGGEST_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
         FIND_PAGE => (include_bytes!("../../assets/chrome/find.html"), HTML, PAGE_CSP),
         POPUP_PAGE => (include_bytes!("../../assets/chrome/popup.html"), HTML, PAGE_CSP),
+        NOTICES_PAGE => (include_bytes!("../../assets/chrome/notices.html"), HTML, PAGE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
         CARD_PAGE => (include_bytes!("../../assets/chrome/card.html"), HTML, PAGE_CSP),
@@ -1740,7 +1765,7 @@ fn allowed(to: &ViewSender, url: String) -> bool {
     match decision {
         viewer::Decision::Allow => true,
         viewer::Decision::Refuse(reason) => {
-            to.send(ViewEvent::Refused(reason.notice()));
+            to.send(ViewEvent::Refused(reason));
             false
         }
     }

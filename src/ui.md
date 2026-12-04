@@ -2230,6 +2230,10 @@ An arrangement is a rectangle for every view on screen:
   its own over the page, or `None` while the field has no typed text.
   It is placed under the field (`suggest_panel`) and never takes the
   keyboard: the keys stay in the field.
+- `notices`: the notice pane (the Human, 2026-12-04), a trusted view of
+  its own down the window's right side, below the bar, or `None` while it
+  is closed. It mirrors the Sidebar on the right: it pushes the content
+  area aside rather than lying over it, and closed it takes no space.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2243,15 +2247,17 @@ pub struct Arrangement {
     pub find: Option<Rect>,
     pub popup: Option<Rect>,
     pub suggest: Option<Rect>,
+    pub notices: Option<Rect>,
 }
 ```
 
 `arrange` is what main calls. The bar spans the full width at the top.
-Everything below the bar is split between the pane, if open, and the
-content area, which takes all that remains. So the views never overlap, and
-together they cover the window exactly: the bar's height plus the area's
-height is the window's height, and the pane's width plus the area's width
-is the window's width. Then the views are placed in the area: a single page
+Everything below the bar is split between the pane, if open, on the left,
+the notice pane, if open, on the right, and the content area, which takes
+all that remains between them. So the views never overlap, and together
+they cover the window exactly: the bar's height plus the area's height is
+the window's height, and the two panes' widths plus the area's width is
+the window's width. Then the views are placed in the area: a single page
 fills it, and a split is divided by `split_area`. The panels are the
 exception, over the others, and `arrange` gives them no place: the UI's
 `layout` does, while one is open.
@@ -2266,31 +2272,41 @@ for a usable page (300 pixels at the minimum width, D198).
 
 ```rust
 pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
-    arrange_under(BAR_HEIGHT, window_width, window_height, pane_open, content)
+    arrange_with(window_width, window_height, pane_open, false, content)
 }
 ```
 
-While the notice panel is open (D141), it shows in the bar's own view,
-under the bar's buttons, so the bar's view is taller (`bar_height`) and
-everything else starts below it, as `arrange_under` lays it out: the same
-rules, with the bar `bar` pixels tall. It is never taller than half of what
-is below the bar at the minimum height, so `MIN_HEIGHT` still exceeds it.
+`arrange_with` is the same with the notice pane open or closed
+(`notices_open`). The notice pane is `NOTICES_WIDTH` wide, the Sidebar's
+width, at the window's right edge. The window's minimum (D198) leaves the
+content 300 pixels beside one pane, not two: with both open in a window
+too narrow for both and a page of `MIN_PAGE_WIDTH`, the notice pane gives
+up width first, down to `NOTICES_MIN_WIDTH`, and only then does the
+content narrow, to 100 pixels at the minimum width (600 less 300 and
+200). The Agent's choice, not ruled (2026-12-04): the pane the user opened
+stays readable, and the window can be widened.
 
 ```rust
-fn arrange_under(bar: u32, window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
+pub fn arrange_with(window_width: u32, window_height: u32, pane_open: bool, notices_open: bool, content: Content) -> Arrangement {
     let width = window_width.max(MIN_WIDTH);
     let height = window_height.max(MIN_HEIGHT);
-    let below = height - bar;
+    let below = height - BAR_HEIGHT;
     let pane_width = if pane_open { PANE_WIDTH } else { 0 };
-    let area = Rect { x: pane_width, y: bar, width: width - pane_width, height: below };
+    let notices_width = if notices_open { notices_width(width - pane_width) } else { 0 };
+    let area = Rect { x: pane_width, y: BAR_HEIGHT, width: width - pane_width - notices_width, height: below };
     let (pages, dividers) = match content {
         Content::None => (Vec::new(), Vec::new()),
         Content::Single => (vec![area], Vec::new()),
         Content::Split { edges } => split_area(area, &edges),
     };
-    let pane = pane_open.then_some(Rect { x: 0, y: bar, width: PANE_WIDTH, height: below });
-    let bar = Rect { x: 0, y: 0, width, height: bar };
-    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None, suggest: None }
+    let pane = pane_open.then_some(Rect { x: 0, y: BAR_HEIGHT, width: PANE_WIDTH, height: below });
+    let notices = notices_open.then_some(Rect { x: width - notices_width, y: BAR_HEIGHT, width: notices_width, height: below });
+    let bar = Rect { x: 0, y: 0, width, height: BAR_HEIGHT };
+    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None, suggest: None, notices }
+}
+
+fn notices_width(beside_pane: u32) -> u32 {
+    NOTICES_WIDTH.min(beside_pane.saturating_sub(MIN_PAGE_WIDTH)).max(NOTICES_MIN_WIDTH)
 }
 ```
 
@@ -2305,31 +2321,16 @@ bar's view either clips the bar or shows a strip of empty view below it.
 pub const BAR_HEIGHT: u32 = 44;
 ```
 
-The open notice panel (D141) adds `NOTICE_HEIGHT` to the bar's view,
-room for a notice of a few lines, and never more than half the height
-below the bar, so a short window keeps half of it for the pages. The
-bar's page fills whatever is below its buttons with the panel
-(`assets/chrome/index.html`), so the two can't disagree.
-
-```rust
-pub const NOTICE_HEIGHT: u32 = 96;
-
-pub fn bar_height(window_height: u32, notice_open: bool) -> u32 {
-    let below = window_height.max(MIN_HEIGHT) - BAR_HEIGHT;
-    let extra = if notice_open { NOTICE_HEIGHT } else { 0 };
-    BAR_HEIGHT + extra.min(below / 2)
-}
-```
-
 The downloads panel (D172) drops from the bar's Downloads button, over
 the page rather than pushing it down, as other browsers' downloads
 panels do: a view of its own (`assets/chrome/downloads.html`), its top
 at the bar's bottom, `DOWNLOADS_WIDTH` wide and `DOWNLOADS_HEIGHT` tall,
-its right edge under the button's. One button comes after Downloads on
-both systems, the last control: ☰ on Linux (D180) and the gear on the
-Mac (the Human, 2026-11-24, where it opens the settings, `MenuButton`). So the panel's edge is one button
-(`BUTTON_STEP`: a 34 px button and the 4 px gap before the next) in from
-the bar's end, which is `DOWNLOADS_INSET` (the bar's own padding, the
+its right edge under the button's. Two buttons come after Downloads on
+both systems: ☰ on Linux (D180) and the gear on the Mac (the Human,
+2026-11-24, where it opens the settings, `MenuButton`), then the bell, the
+last control (the Human, 2026-12-04, "The notices"). So the panel's edge
+is two buttons (`BUTTON_STEP` each: a 34 px button and the 4 px gap
+before the next) in from the bar's end, which is `DOWNLOADS_INSET` (the bar's own padding, the
 `nav` rule in `index.html`) from the window's right edge. Nothing else
 moves while it is open. It is placed by the window's width alone, laid out as the minimum
 for a smaller window, like everything else; it fits below the bar at the
@@ -2345,7 +2346,7 @@ pub const BUTTON_STEP: u32 = 38;
 
 pub fn downloads_panel(window_width: u32) -> Rect {
     let width = window_width.max(MIN_WIDTH);
-    Rect { x: width - DOWNLOADS_INSET - BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT }
+    Rect { x: width - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT }
 }
 ```
 
@@ -2353,15 +2354,16 @@ The suggestion list (D216) is the same kind of view, placed under the
 address field rather than under a button, and only while the user is
 typing. The field's left edge is the bar's padding, six buttons and the
 gaps before it, plus the field's own margin (`assets/chrome/index.html`:
-padding 8, button 34, gap 4, margin 4): `FIELD_X`. Three buttons follow
-it, so `FIELD_RIGHT` is the inset on its right. The list is that wide,
+padding 8, button 34, gap 4, margin 4): `FIELD_X`. Four buttons follow
+it (the shield, Downloads, ☰ or the gear, and the bell), so `FIELD_RIGHT`
+is the inset on its right. The list is that wide,
 its top the bar's bottom, and `SUGGEST_HEIGHT` tall, which is eight rows
 and still fits below the bar at the minimum height. Its height is fixed,
 as the downloads panel's is. Nothing is fetched to fill it.
 
 ```rust
 pub const FIELD_X: u32 = 240;
-pub const FIELD_RIGHT: u32 = 126;
+pub const FIELD_RIGHT: u32 = 164;
 pub const SUGGEST_HEIGHT: u32 = 256;
 pub const SUGGEST_LIMIT: usize = 8;
 
@@ -2378,6 +2380,15 @@ of a row of three have room.
 
 ```rust
 pub const PANE_WIDTH: u32 = 300;
+```
+
+The notice pane on the right is the Sidebar's width (the Human,
+2026-12-04), and narrows to no less than `NOTICES_MIN_WIDTH` where the
+window can't hold both panes at full width (`arrange_with`).
+
+```rust
+pub const NOTICES_WIDTH: u32 = PANE_WIDTH;
+pub const NOTICES_MIN_WIDTH: u32 = 200;
 ```
 
 The Settings window (D198 as the Human amended it, 2026-11-25: a window
@@ -2579,10 +2590,10 @@ pub fn with_settings_key(mut items: Vec<MenuItemState>, settings_key: bool) -> V
 The layout is designed for windows no smaller than 600 by 320 (D198,
 which made it 600 from D181's 500 for the Settings button): with the pane
 open (300 wide, D181) the content keeps at least 300 pixels. At 600 the
-bar's address field is narrowest: by the bar's CSS (nine 34-pixel
-buttons on both systems, the ☰ menu's last, 4-pixel gaps,
+bar's address field is narrowest: by the bar's CSS (ten 34-pixel
+buttons on both systems, the bell last, 4-pixel gaps,
 8 pixels of padding each side and the field's own 4-pixel margins) it is
-234 pixels wide, computed (the `settings` integration scenario checks
+196 pixels wide, computed (the `settings` integration scenario checks
 at least 190 and reports the width it measures). Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
@@ -2677,11 +2688,16 @@ is split equally whatever the edges, so it gets the divider's equal share.
 Only on a NaN x, an input the wrapper never gives, is the edge NaN;
 `page_edges` casts it to 0 and clamps, so the page left of the divider is
 at its minimum width. The height plays no part, so any is passed to
-`arrange`, and the content none.
+`arrange`, and the content none. `edge_in` is the same for an area
+already laid out, which the UI's `drag_divider` gives with the notice
+pane open or closed.
 
 ```rust
 pub fn edge_at(window_width: u32, pane_open: bool, edges: &[f64], divider: usize, x: f64) -> f64 {
-    let area = arrange(window_width, 0, pane_open, Content::None).area;
+    edge_in(arrange(window_width, 0, pane_open, Content::None).area, edges, divider, x)
+}
+
+fn edge_in(area: Rect, edges: &[f64], divider: usize, x: f64) -> f64 {
     let n = edges.len() as u32 + 1;
     let available = area.width - (n - 1) * DIVIDER_WIDTH;
     if available < n * MIN_PAGE_WIDTH {
@@ -2699,7 +2715,7 @@ pub fn edge_at(window_width: u32, pane_open: bool, edges: &[f64], divider: usize
 The browser's own interface is made of web views: the navigation bar, the
 rows pane, the launcher (D118), each terminal, the downloads panel, the
 Settings window's page, the popup (the ☰ menu, Clear Browsing Data… and Keyboard
-Shortcuts), the find bar, the error page and the placeholder cards. These trusted views talk to
+Shortcuts), the find bar, the notice pane, the error page and the placeholder cards. These trusted views talk to
 Rust by posting JSON strings. This section defines the messages the bar,
 the pane and the launcher may send and how they are parsed, and the first
 step every view's parser takes, the terminal's included (`viewer.md`); the
@@ -2749,14 +2765,10 @@ Settings… does, or brings it to the front if it is open; it has no menu
 there (`MenuButton`, under "The state sent to the views"). The Settings
 window's controls are its own messages ("The settings"). The
 menu's items are the popup's messages, below: the bar can't choose one.
-The notice icon at the field's right end (D141) asks for its panel, which
-shows the notice, to open or close (`notice-panel`, with `open`); main
-decides, makes the bar's view tall enough for it, and tells the bar's
-page. A notice with buttons (under "The notices with buttons") sends
-`notice-action`, with the notice's `id` and the button's `action`, one
-of the names `NoticeAction` has (any other makes the message fail to
-parse); `notice-close`, its ✕, with the `id`; and `notice-step`, the
-pager's ‹ or ›, with `by` only `1` or `-1`. The star beside it (M6 T16) stars or unstars the shown page
+The bell at the bar's right end (the Human, 2026-12-04, under "The
+notices") opens or closes the notice pane (`toggle-notices`), which names
+nothing; the notices themselves are the notice pane's messages, below,
+so the bar can't act on one. The star at the field's right end (M6 T16) stars or unstars the shown page
 (`toggle-favorite`), which names nothing: it acts on the active viewer,
 as Home does, and only where the bar's state says the star applies
 (`Ui::toggle_favorite`). While the user types in the field (D216), each
@@ -2801,10 +2813,7 @@ pub enum ChromeMessage {
     OpenSettings {},
     ToggleMenu {},
     ClosePopup {},
-    NoticePanel { open: bool },
-    NoticeAction { id: u64, action: NoticeAction },
-    NoticeClose { id: u64 },
-    NoticeStep { by: i64 },
+    ToggleNotices {},
     ToggleFavorite {},
     Suggest { input: String },
     SuggestMove { by: i64 },
@@ -3047,6 +3056,29 @@ pub enum LauncherMessage {
 }
 ```
 
+The notice pane (`assets/chrome/notices.html`, under "The notices") may
+say it has loaded (`ready`); answer a notice with one of its kind's
+actions (`act`, the notice's `id` and the action's name, one of those
+`NoticeAction` has: any other makes the message fail to parse);
+acknowledge one (`acknowledge`, its `id`), or every acknowledge-only one
+at once (`acknowledge-all`); and choose the order (`sort`, `newest`
+first or not). An id is a number only; whether it names a notice still
+open, and one of a kind that takes that answer, is the notices' to say
+(`Notices::act`, `Notices::acknowledge`), so a message for a notice
+already gone does nothing.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum NoticesMessage {
+    Ready {},
+    Act { id: u64, action: NoticeAction },
+    Acknowledge { id: u64 },
+    AcknowledgeAll {},
+    Sort { newest: bool },
+}
+```
+
 The error page (D141, `assets/error/error.html`) may only say it has
 loaded (`ready`). It has nothing to ask for: Back, in the bar, is how the
 user leaves it.
@@ -3091,14 +3123,14 @@ one, so the list held for the shorter text before it closes and the bar
 is told so (an ↑↓ and Return after it then has no row to open, and
 Return is on the typed text), and an
 empty one is kept so the list can close. `suggest-move` is only a step
-of one row up or down, and `notice-step` of one notice back or on.
+of one row up or down.
 
 ```rust
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
     let message: ChromeMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
     match &message {
         ChromeMessage::Suggest { input } if input.len() > MAX_URL => Some(ChromeMessage::Suggest { input: String::new() }),
-        ChromeMessage::SuggestMove { by } | ChromeMessage::NoticeStep { by } if *by != 1 && *by != -1 => None,
+        ChromeMessage::SuggestMove { by } if *by != 1 && *by != -1 => None,
         _ => Some(message),
     }
 }
@@ -3298,9 +3330,14 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
 }
 ```
 
-The error page's one message is read the same way, and so is a card's.
+The error page's one message is read the same way, and so is a card's,
+and the notice pane's, whose fields serde checks as they are read.
 
 ```rust
+pub fn parse_notices(raw: &str) -> Option<NoticesMessage> {
+    parse_within(raw, MAX_MESSAGE_BYTES)
+}
+
 pub fn parse_error_page(raw: &str) -> Option<ErrorPageMessage> {
     parse_within(raw, MAX_MESSAGE_BYTES)
 }
@@ -3350,14 +3387,11 @@ page reads (`assets/chrome/index.html`).
   (D35; the split is made by `display`). Its `before`, `domain` and `after`
   are sent as fields of the bar's state itself.
 - `loading`, `can_go_back` and `can_go_forward` set the bar's buttons.
-- `notice` is a short message, such as that a shell ended with an error,
-  or empty for none. The bar shows it behind its notice icon, never in the
-  address field (D141). It is text only, and goes at the user's next
-  click or key in the bar.
-- `held` is the notice with buttons the bar shows, if any (`Notices`,
-  under "The notices with buttons"): one Rust holds until the user
-  presses one of its buttons or closes it, with its place among those
-  held, for the pager.
+- `bell` is what the bell at the bar's right end shows (`BellState`,
+  under "The notices"): how many notices are open, which its badge
+  counts and its name says, whether the notice pane is open, and the
+  newest notice, which the bar's live region reads out once as it comes.
+  No notice is ever in the address field (D141).
 - `pane_open` is whether the menu pane is open.
 - `terminal` is set when the focused page is a terminal, so there is no
   address to display: the field shows the terminal's icon, "Terminal" and
@@ -3415,8 +3449,7 @@ pub struct ChromeState {
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
-    pub notice: String,
-    pub held: Option<HeldNoticeState>,
+    pub bell: BellState,
     pub pane_open: bool,
     pub terminal: bool,
     pub folder: String,
@@ -3511,33 +3544,73 @@ impl MenuButton {
 }
 ```
 
-### The notices with buttons
+### The notices
 
-A notice with buttons (the Human, 2026-12-01) asks the user to decide
-something, so it stays in the bar's notice panel, unlike a text-only
-notice (`notice`, above), until the user presses one of its buttons or
-closes it with its ✕. Each kind of notice has a fixed set of actions,
-held here in Rust, at most two, shown as buttons after its text; its
-text is fixed too. The bar's page is sent a notice's id, its text and
-its buttons, and sends back only an action's name and that id
-(`notice-action`), or the id alone for the ✕ (`notice-close`). Rust acts
-only on the notice the bar is showing, and only with an action that kind
-has (`Notices::act`): a message for a notice already gone, or for one
-the pager has stepped away from, does nothing. The messages come only
-from the bar's own view, whose page is ours (level 1, D106), so a web
-page can't send them.
+A notice tells the user something happened that they didn't see happen:
+an address refused where no error page shows, a shell that ended with an
+error, a launch that started untrusted because its setting couldn't be
+read. Every notice is in the notice pane (the Human, 2026-12-04), our own
+trusted view down the window's right side, which the bell at the bar's
+right end opens and closes (`assets/chrome/notices.html`, `index.html`).
+Nothing is ever shown in the address field (D141), and nothing hides by
+itself: there are no timers (D57). A notice stays until one of three
+things:
 
-The one kind is `TrustAtLaunch`: the `trust-at-launch` setting couldn't
-be read (`SettingsRead::launch_unread`), so Mako started untrusted.
-**Trust now** flips the switch as the shield does, and only from
-untrusted, so it never takes trust away; **Settings** opens the Settings
-window. A later notice (a damaged file, a bad setting) is one more kind,
-with its text and its actions.
+- it is **answered**: one of its kind's actions is taken (`act`);
+- it is **acknowledged**: a notice that needs no answer (an
+  *acknowledge-only* one) is dismissed by its ✓, or with every other such
+  one by Acknowledge All (`acknowledge`, `acknowledge_all`);
+- its **condition no longer holds**: a kind that tells of a state, not of
+  an event, declares the state that keeps it relevant, and it goes when
+  that state ends, however it ended (`relevant`, `prune`).
+
+What a notice can be is a closed set, here in Rust (`NoticeKind`): its
+title (the collapsed line), its details, its actions (none for an
+acknowledge-only kind) and its condition. A later feature adds a kind.
+The pane is sent each notice's id, its text, its time and its buttons,
+and sends back only an id, with an action's name (`act`) or none
+(`acknowledge`), or nothing at all (`acknowledge-all`, `sort`); Rust acts
+only on a notice still open, and only with an action its kind has. The
+messages come only from the notice pane's own view, whose page is ours
+(level 1, D106), so neither a web page nor another of our views can send
+them.
+
+Today's kinds:
+
+- **`TrustAtLaunch`**: the `trust-at-launch` setting couldn't be read
+  (`SettingsRead::launch_unread`), so Mako started untrusted. It needs an
+  answer: **Trust now** flips the switch as the shield does, and only
+  from untrusted, so it never takes trust away; **Settings** opens the
+  Settings window. Its condition: still untrusted, and At launch not set
+  since (`NoticeConditions`). So a flip by the shield, or by any other
+  way, takes it away, and so does setting At launch in Settings.
+- **`PageNotOpened`**: a shown page's view couldn't be built. Its
+  condition: some shown page still has no view.
+- **`Refused`**: an address refused where no error page shows it (a
+  dropped text that isn't an address, a folder the engine shows nothing
+  for, a page's own refused navigation, a link a page can't hand on),
+  the error page's own heading and reason (`Refused`, under "The error
+  page"). Acknowledge-only.
+- **`ShellEnded`**: a terminal's shell ended with an error
+  (`viewer::Ended::notice`). Acknowledge-only.
+- **`ErrorPageUnshown`**: an error page's view couldn't be built, so its
+  heading and reason are said here instead. Acknowledge-only.
+
+A kind with a condition tells of a state, so one of it is open at a
+time: adding another while one is open adds nothing (`Notices::add`).
+
+The pane's own notice (a damaged file read at launch, a save that
+failed) stays in the Sidebar, where it was: it is the Sidebar's state,
+replaced and cleared by what is done there.
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoticeKind {
     TrustAtLaunch,
+    PageNotOpened,
+    Refused(Refused),
+    ShellEnded(String),
+    ErrorPageUnshown { heading: &'static str, reason: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3545,20 +3618,6 @@ pub enum NoticeKind {
 pub enum NoticeAction {
     TrustNow,
     Settings,
-}
-
-impl NoticeKind {
-    pub fn text(self) -> &'static str {
-        match self {
-            NoticeKind::TrustAtLaunch => "Your trust-at-launch setting couldn't be read, so Mako started untrusted.",
-        }
-    }
-
-    pub fn actions(self) -> &'static [NoticeAction] {
-        match self {
-            NoticeKind::TrustAtLaunch => &[NoticeAction::TrustNow, NoticeAction::Settings],
-        }
-    }
 }
 
 impl NoticeAction {
@@ -3571,84 +3630,180 @@ impl NoticeAction {
 }
 ```
 
-`Notices` holds the notices with buttons still open, in the order they
-were found, newest last, and which one the bar shows (`at`). Several
-are a pager, "‹ 2 of 3 ›": `step` moves one way or the other, round from
-the last to the first, and decides nothing. Nothing moves by itself: a
-new notice goes last and the one shown stays shown. Pressing a button or
-closing the notice removes it, and the next one shows (the first, after
-the last); the count drops. Ids are never reused in a run, so an old
-id never names a new notice. `fresh` is set when a notice is added, and
-taken when the bar's notice panel is opened for it, so the user sees it
-(`main.md`, "Messages from the bar").
+What a kind's condition is read from (`NoticeConditions`), which main
+gives as things stand whenever the bar is sent its state: whether the
+switch is trusted, whether At launch is still unread (it was at launch,
+and the user hasn't set it since, `Ui::launch_unread`), and whether a
+shown page has no view.
 
 ```rust
-#[derive(Debug, Default)]
-pub struct Notices {
-    held: Vec<(u64, NoticeKind)>,
-    at: usize,
-    last_id: u64,
-    fresh: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NoticeConditions {
+    pub trusted: bool,
+    pub launch_unread: bool,
+    pub unopened: bool,
 }
 
-impl Notices {
-    pub fn add(&mut self, kind: NoticeKind) -> u64 {
-        self.last_id += 1;
-        self.held.push((self.last_id, kind));
-        self.fresh = true;
-        self.last_id
-    }
-
-    pub fn count(&self) -> usize {
-        self.held.len()
-    }
-
-    pub fn shown(&self) -> Option<(u64, NoticeKind)> {
-        self.held.get(self.at).copied()
-    }
-
-    pub fn step(&mut self, by: i64) -> bool {
-        let n = self.held.len();
-        if n < 2 {
-            return false;
+impl NoticeKind {
+    pub fn title(&self) -> &'static str {
+        match self {
+            NoticeKind::TrustAtLaunch => "Started untrusted",
+            NoticeKind::PageNotOpened => "A page couldn't be opened",
+            NoticeKind::Refused(why) => why.heading(),
+            NoticeKind::ShellEnded(_) => "A shell ended with an error",
+            NoticeKind::ErrorPageUnshown { heading, .. } => heading,
         }
-        self.at = if by < 0 { (self.at + n - 1) % n } else { (self.at + 1) % n };
-        true
     }
 
-    pub fn act(&mut self, id: u64, action: NoticeAction) -> Option<NoticeAction> {
-        let (shown, kind) = self.shown()?;
-        if shown != id || !kind.actions().contains(&action) {
-            return None;
+    pub fn detail(&self) -> String {
+        match self {
+            NoticeKind::TrustAtLaunch => "Your trust-at-launch setting couldn't be read, so Mako started untrusted.".to_string(),
+            NoticeKind::PageNotOpened => "This page couldn't be opened. Select its lane to try again.".to_string(),
+            NoticeKind::Refused(why) => why.reason().to_string(),
+            NoticeKind::ShellEnded(text) => text.clone(),
+            NoticeKind::ErrorPageUnshown { reason, .. } => reason.clone(),
         }
-        self.remove_shown();
-        Some(action)
     }
 
-    pub fn close(&mut self, id: u64) -> bool {
-        if self.shown().is_none_or(|(shown, _)| shown != id) {
-            return false;
+    pub fn actions(&self) -> &'static [NoticeAction] {
+        match self {
+            NoticeKind::TrustAtLaunch => &[NoticeAction::TrustNow, NoticeAction::Settings],
+            _ => &[],
         }
-        self.remove_shown();
-        true
     }
 
-    pub fn take_fresh(&mut self) -> bool {
-        std::mem::take(&mut self.fresh) && !self.held.is_empty()
+    pub fn acknowledge_only(&self) -> bool {
+        self.actions().is_empty()
     }
 
-    fn remove_shown(&mut self) {
-        self.held.remove(self.at);
-        if self.at >= self.held.len() {
-            self.at = 0;
+    pub fn has_condition(&self) -> bool {
+        matches!(self, NoticeKind::TrustAtLaunch | NoticeKind::PageNotOpened)
+    }
+
+    pub fn relevant(&self, now: &NoticeConditions) -> bool {
+        match self {
+            NoticeKind::TrustAtLaunch => !now.trusted && now.launch_unread,
+            NoticeKind::PageNotOpened => now.unopened,
+            _ => true,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            NoticeKind::TrustAtLaunch => "trust-at-launch",
+            NoticeKind::PageNotOpened => "page-not-opened",
+            NoticeKind::Refused(_) => "refused",
+            NoticeKind::ShellEnded(_) => "shell-ended",
+            NoticeKind::ErrorPageUnshown { .. } => "error-page-unshown",
         }
     }
 }
 ```
 
-The bar is sent the notice shown, if any: its id, its text, its buttons
-(each its action's name and label) and its place, `at` of `of`, which
-the bar's pager shows when `of` is more than one.
+`Notices` holds the notices still open, in the order they came, each with
+its id and the time of day it came (`when`, as `clock_time` writes it),
+and the order the pane shows them in:
+newest first, the default, or oldest first (the Human, 2026-12-04; there
+is no reordering by hand). The order is by id, which follows the order of
+coming, so two notices in the same millisecond still sort. Ids count up
+from 1 and are never reused in a run, so an old id never names a new
+notice.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub id: u64,
+    pub kind: NoticeKind,
+    pub when: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Notices {
+    open: Vec<Notice>,
+    last_id: u64,
+    oldest_first: bool,
+}
+
+impl Notices {
+    pub fn add(&mut self, kind: NoticeKind, when: String) -> Option<u64> {
+        if kind.has_condition() && self.open.iter().any(|n| n.kind == kind) {
+            return None;
+        }
+        self.last_id += 1;
+        self.open.push(Notice { id: self.last_id, kind, when });
+        Some(self.last_id)
+    }
+
+    pub fn count(&self) -> usize {
+        self.open.len()
+    }
+
+    pub fn acknowledgeable(&self) -> usize {
+        self.open.iter().filter(|n| n.kind.acknowledge_only()).count()
+    }
+
+    pub fn act(&mut self, id: u64, action: NoticeAction) -> Option<NoticeAction> {
+        let at = self.open.iter().position(|n| n.id == id && n.kind.actions().contains(&action))?;
+        self.open.remove(at);
+        Some(action)
+    }
+
+    pub fn acknowledge(&mut self, id: u64) -> bool {
+        let Some(at) = self.open.iter().position(|n| n.id == id && n.kind.acknowledge_only()) else { return false };
+        self.open.remove(at);
+        true
+    }
+
+    pub fn acknowledge_all(&mut self) -> usize {
+        let before = self.open.len();
+        self.open.retain(|n| !n.kind.acknowledge_only());
+        before - self.open.len()
+    }
+
+    pub fn prune(&mut self, now: &NoticeConditions) -> Vec<u64> {
+        let gone = self.open.iter().filter(|n| !n.kind.relevant(now)).map(|n| n.id).collect();
+        self.open.retain(|n| n.kind.relevant(now));
+        gone
+    }
+
+    pub fn set_newest_first(&mut self, newest: bool) -> bool {
+        let changed = self.oldest_first == newest;
+        self.oldest_first = !newest;
+        changed
+    }
+
+    pub fn newest_first(&self) -> bool {
+        !self.oldest_first
+    }
+
+    pub fn sorted(&self) -> Vec<&Notice> {
+        let mut all: Vec<&Notice> = self.open.iter().collect();
+        all.sort_by_key(|n| n.id);
+        if !self.oldest_first {
+            all.reverse();
+        }
+        all
+    }
+
+    pub fn latest(&self) -> Option<&Notice> {
+        self.open.iter().max_by_key(|n| n.id)
+    }
+}
+```
+
+A notice's time is written as the History tab writes a visit's
+(`clock_time`, under "The pane's History and Favorites tabs"): hours and
+minutes on the 24-hour clock, local. The pane's page can't write it
+itself: our pages read no clock (`tests/no_timers.rs`).
+
+The notice pane is sent the notices in the order chosen, each its id, its
+title, its details, its time, whether it is acknowledge-only (a ✓ on its
+line) and its buttons (each its action's name and label, shown once its
+line is expanded); the order (`newest`), and how many are
+acknowledge-only, so the pane shows Acknowledge All only while one is
+open. The bar is sent the bell's state (`BellState`): the count, whether
+the pane is open, and the newest notice's id and words, which the bar's
+live region reads out when a newer one comes.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3658,19 +3813,51 @@ pub struct NoticeButtonState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct HeldNoticeState {
+pub struct NoticeItemState {
     pub id: u64,
-    pub text: &'static str,
+    pub title: &'static str,
+    pub detail: String,
+    pub when: String,
+    pub acknowledge: bool,
     pub buttons: Vec<NoticeButtonState>,
-    pub at: usize,
-    pub of: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NoticesState {
+    pub items: Vec<NoticeItemState>,
+    pub newest: bool,
+    pub acknowledgeable: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LatestNotice {
+    pub id: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BellState {
+    pub count: usize,
+    pub open: bool,
+    pub latest: Option<LatestNotice>,
 }
 
 impl Notices {
-    pub fn state(&self) -> Option<HeldNoticeState> {
-        let (id, kind) = self.shown()?;
-        let buttons = kind.actions().iter().map(|&action| NoticeButtonState { action, label: action.label() }).collect();
-        Some(HeldNoticeState { id, text: kind.text(), buttons, at: self.at + 1, of: self.held.len() })
+    pub fn state(&self) -> NoticesState {
+        let item = |n: &Notice| NoticeItemState {
+            id: n.id,
+            title: n.kind.title(),
+            detail: n.kind.detail(),
+            when: n.when.clone(),
+            acknowledge: n.kind.acknowledge_only(),
+            buttons: n.kind.actions().iter().map(|&action| NoticeButtonState { action, label: action.label() }).collect(),
+        };
+        NoticesState { items: self.sorted().into_iter().map(item).collect(), newest: self.newest_first(), acknowledgeable: self.acknowledgeable() }
+    }
+
+    pub fn bell(&self, open: bool) -> BellState {
+        let latest = self.latest().map(|n| LatestNotice { id: n.id, text: format!("{}. {}", n.kind.title(), n.kind.detail()) });
+        BellState { count: self.count(), open, latest }
     }
 }
 ```
@@ -3795,7 +3982,7 @@ pub fn icon_url(png: &[u8]) -> String {
 
 A refused navigation's reason (`viewer::Reason`) becomes a sentence for
 the user: on the error page, when the user asked for the address (below),
-and otherwise in the notice behind the bar's notice icon.
+and otherwise in a notice (`NoticeKind::Refused`, under "The notices").
 
 ```rust
 impl crate::viewer::Reason {
@@ -3818,7 +4005,7 @@ way other browsers show one: our own error page in the view, in the page's
 place, while the address field keeps the address (`main.md`, "Refused
 addresses"). Nothing on it comes from a page. Three things are refused
 this way, each with its own heading (`Refused`), and a fourth is refused
-behind the bar's notice icon instead:
+in a notice instead ("The notices"):
 
 - `NotAnAddress`: blank text, text that is an address but not one
   `normalize_input` accepts, or a URL longer than `MAX_URL`. A search the
@@ -3831,7 +4018,7 @@ behind the bar's notice icon instead:
   a folder on disk) dropped on the launcher or the bar, or typed as a
   `file:` address, where the engine shows no folder (macOS;
   `refuses_folder`, below; M5 Q26, the Agent's default, provisional).
-  Every route gives it to the notice icon, with its sentence (`main.md`,
+  Every route gives it to a notice, with its sentence (`main.md`,
   `navigate_user` and `dropped`), never to the error page; its heading
   is its sentence, only so the match is whole.
 
@@ -3893,7 +4080,7 @@ normalized to, so it reads as the browser would have loaded it (a refused
 isn't an address is kept as the user typed it, trimmed, as every browser
 keeps typed text in its field: even when it made a URL, that URL was too
 long to be one. (Only typed text gets here: text dropped that isn't an
-address goes behind the bar's notice icon instead, `main.md`, so a page's
+address is a notice instead, `main.md`, so a page's
 text that isn't an address never reaches the field or our page; M5 T9
 round 2, Q40's provisional default. A page's link that is an address,
 refused, is shown as the refused address, as the URL parser wrote it.) Either way it is then made safe to show
@@ -3959,7 +4146,7 @@ own rule, show none here either (`failure` is `None`): a cancelled load
 (the user's Stop, or a newer navigation; `WebKitNetworkError` 302 on
 Linux, `NSURLErrorCancelled` -999 on macOS), a load a policy decision
 ended (a navigation that became a download, or one the request policy
-refused, which the bar's notice icon tells; 102 of WebKit's policy
+refused, which a notice tells; 102 of WebKit's policy
 errors), and a load a plug-in takes over (204 of WebKit's plug-in
 errors). Those three are the ones WebKitGTK's own default handler for a
 failed load leaves without its error page (`webkitWebViewLoadFail`).
@@ -4111,8 +4298,8 @@ It is one decision for every way an address comes from the user, the
 launcher's drop, the bar's and an address typed (M5 Q26), made in
 `address_only`, below. A typed address reaches it through `user_address`;
 a drop, a favorite and a history item reach it directly (`main.md`,
-"Loading what the user asked for"). The refusal goes behind the bar's
-notice icon, as dropped text that isn't an address does, since there is
+"Loading what the user asked for"). The refusal is a notice, as dropped
+text that isn't an address is, since there is
 no page to show in the row's place.
 
 ```rust
@@ -4542,10 +4729,13 @@ bar's state are computed with:
 
 - `last_bar`, the last state sent to the bar, so an unchanged state isn't
   sent again;
-- `notice_open`, whether the bar's notice panel is open (D141), which makes
-  the bar's view taller (`bar_height`);
-- `notices`, the notices with buttons still open and the one the bar
-  shows (`Notices`), which main changes directly;
+- `notices`, the notices still open and their order (`Notices`, under
+  "The notices"), which main changes directly; `notices_open`, whether
+  the notice pane is open, closed at every launch; `last_notices`, the
+  last state sent to the notice pane, so an unchanged one isn't sent
+  again; and `launch_unread`, whether At launch couldn't be read at
+  launch and hasn't been set since, the trust-at-launch notice's
+  condition;
 - `downloads`, the downloads list (below), which main changes directly;
   while it is open, the downloads panel shows it (`downloads_panel`).
 - `icons`, each page's icon (D170) as the pane is sent it, by page id: in
@@ -4589,15 +4779,13 @@ so that the user sees it. Main changes the
 fields only through the methods below: `toggle_pane` opens or closes the
 pane; `set_pane_notice` sets the pane's
 notice, or drops it when given an empty one; `set_pane_handled` sets the
-number of the last numbered pane message handled, for the pane's state; `set_notice_open` sets
-whether the bar's notice panel is open and says whether that changed, and
-`notice_open` says whether it is; and `forget_bar` forgets the last state
-sent, when the bar's page has just loaded and has to be sent its state
-whatever it is. The panel's state is the browser's alone: the bar's page
-asks for it to open or close and shows what it is told. A new bar page
-(loaded again, say after its web process ended) starts with its panel
-closed, so `forget_bar` closes it too, and the bar's view is its own
-height again.
+number of the last numbered pane message handled, for the pane's state;
+`set_notices_open` opens or closes the notice pane and says whether that
+changed, and `notices_open` says whether it is open; `forget_bar` and
+`forget_notices` forget the last state sent to the bar or to the notice
+pane, when its page has just loaded and has to be sent its state whatever
+it is; and `notices_state` is the notice pane's state, `None` when it is
+the one last sent.
 
 What the suggestion list holds while it is open (D216), and the two
 states main sends: the rows to the list's own view, and the completion
@@ -4643,8 +4831,10 @@ pub struct Ui {
     pane_notice: String,
     pane_handled: u64,
     last_bar: Option<ChromeState>,
-    notice_open: bool,
     pub notices: Notices,
+    notices_open: bool,
+    last_notices: Option<NoticesState>,
+    pub launch_unread: bool,
     pub find: FindBar,
     icons: std::collections::HashMap<String, String>,
     errors: std::collections::HashMap<String, ErrorPill>,
@@ -4673,8 +4863,10 @@ impl Ui {
             pane_notice: notice,
             pane_handled: 0,
             last_bar: None,
-            notice_open: false,
             notices: Notices::default(),
+            notices_open: false,
+            last_notices: None,
+            launch_unread: false,
             find: FindBar::default(),
             icons: std::collections::HashMap::new(),
             errors: std::collections::HashMap::new(),
@@ -4709,19 +4901,31 @@ impl Ui {
         self.pane_handled = handled;
     }
 
-    pub fn set_notice_open(&mut self, open: bool) -> bool {
-        let changed = self.notice_open != open;
-        self.notice_open = open;
+    pub fn set_notices_open(&mut self, open: bool) -> bool {
+        let changed = self.notices_open != open;
+        self.notices_open = open;
         changed
     }
 
-    pub fn notice_open(&self) -> bool {
-        self.notice_open
+    pub fn notices_open(&self) -> bool {
+        self.notices_open
     }
 
     pub fn forget_bar(&mut self) {
         self.last_bar = None;
-        self.notice_open = false;
+    }
+
+    pub fn forget_notices(&mut self) {
+        self.last_notices = None;
+    }
+
+    pub fn notices_state(&mut self) -> Option<NoticesState> {
+        let state = self.notices.state();
+        if self.last_notices.as_ref() == Some(&state) {
+            return None;
+        }
+        self.last_notices = Some(state.clone());
+        Some(state)
     }
 
     pub fn suggest_open(&self) -> bool {
@@ -4834,13 +5038,11 @@ impl Ui {
 }
 ```
 
-`layout` is the arrangement (`arrange`) for a window of this size: the bar,
-taller while the notice panel is open (`bar_height`), the downloads panel
-over the rest while it is open (`downloads_panel`; it wins if the
-notice panel is asked for too, and the notice panel's room is then not
-given, since main closes one when the other opens), the popup's open menu or panel over
-everything (`popup_panel`, for this system; the notice panel's room is
-not given then either), the pane if open, and the selected
+`layout` is the arrangement (`arrange_with`) for a window of this size:
+the bar, the downloads panel over the rest while it is open
+(`downloads_panel`), the popup's open menu or panel over everything
+(`popup_panel`, for this system), the pane if open, the notice pane if
+open (`notices_open`), and the selected
 row's page (the one a drag's drop would select, while the pane previews
 it: "What the viewers show during a drag", below), full width, or its pages
 side by side at the row's split (`Navigator::split`), the find bar over
@@ -4871,12 +5073,10 @@ impl Ui {
             1 => Content::Single,
             _ => Content::Split { edges: rows.split() },
         };
-        let open = self.downloads.is_open();
-        let bar = bar_height(window_height, self.notice_open && !open && self.popup.is_none());
-        let downloads = open.then(|| downloads_panel(window_width));
+        let downloads = self.downloads.is_open().then(|| downloads_panel(window_width));
         let popup = self.popup.map(|p| popup_panel(p, window_width, window_height));
         let suggest = self.suggest_open().then(|| suggest_panel(window_width));
-        let a = arrange_under(bar, window_width, window_height, self.pane_open(), content);
+        let a = arrange_with(window_width, window_height, self.pane_open(), self.notices_open, content);
         let focused = rows.focused_page().map(|p| p.id.as_str());
         let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
         Arrangement { downloads, find, popup, suggest, ..a }
@@ -4885,7 +5085,8 @@ impl Ui {
     pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
         let mut edges = self.rows.split();
         let Some(&old) = edges.get(divider) else { return false };
-        let edge = edge_at(window_width, self.pane_open(), &edges, divider, x);
+        let area = arrange_with(window_width, 0, self.pane_open(), self.notices_open, Content::None).area;
+        let edge = edge_in(area, &edges, divider, x);
         edges[divider] = edge;
         edge != old && self.rows.set_split(edges)
     }
@@ -5179,10 +5380,9 @@ pub fn folder_shown(folder: &std::path::Path, home: Option<&std::path::Path>) ->
 ```
 
 `bar` and `pane` are the state the bar and the pane are sent. `bar` is the
-bar's state, with the trust switch (`trusted`) and a notice, or `None`
-when it is the same as the last one sent and has no notice, so it isn't
-sent again. A notice is always sent, so
-the same notice twice still shows. The address is split for display by
+bar's state, with the trust switch (`trusted`), or `None` when it is the
+same as the last one sent, so it isn't sent again, unless main asks for
+it whatever it is (`forced`). The address is split for display by
 `display`. Two states are for when there is no address to show:
 
 - `empty_page`: the focused page is the launcher (D118), as its kind says
@@ -5267,7 +5467,7 @@ impl Ui {
 
 ```rust
 impl Ui {
-    pub fn bar(&mut self, page: BarPage, trusted: bool, notice: &str) -> Option<ChromeState> {
+    pub fn bar(&mut self, page: BarPage, trusted: bool, forced: bool) -> Option<ChromeState> {
         let ours = !page.refused;
         let terminal = ours && self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
         let nothing_shown = ours && self.rows.selected().is_none();
@@ -5282,8 +5482,7 @@ impl Ui {
             loading: page.loading,
             can_go_back: page.can_go_back,
             can_go_forward: page.can_go_forward,
-            notice: notice.to_string(),
-            held: self.notices.state(),
+            bell: self.notices.bell(self.notices_open),
             pane_open: self.pane_open(),
             terminal,
             folder: if terminal { page.folder } else { String::new() },
@@ -5295,7 +5494,7 @@ impl Ui {
             can_reload: page.can_reload,
             menu_button: menu_button_state(SYSTEM),
         };
-        if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
+        if !forced && self.last_bar.as_ref() == Some(&state) {
             return None;
         }
         self.last_bar = Some(state.clone());
@@ -7545,8 +7744,16 @@ edit by hand: `home` and `downloads` as text (empty for the default),
 written as its path's text; one whose path isn't valid UTF-8 is never
 chosen (`main.md`, "The settings"), so none is lost here.
 
+The version is 2 (the Human, 2026-12-04, Q1): every key above is in
+every version-2 file, since this browser writes them all, so one missing
+is damage, not a file from before the setting. A version-1 file came
+before that rule, written as its settings were added, so a key it lacks
+is its default (`trust-at-launch` as it was at quit), and it is written
+again at once as version 2 (`SettingsFile::read`). A setting added later
+comes with the next version, read the same way.
+
 ```rust
-pub const SETTINGS_VERSION: u32 = 1;
+pub const SETTINGS_VERSION: u32 = 2;
 
 #[derive(Serialize)]
 struct SettingsText<'a> {
@@ -7590,7 +7797,8 @@ found, one line each, naming its key:
 
 - A file that isn't TOML, has no version, or has one this browser doesn't
   know (one a later browser wrote) can't be read at all: every setting is
-  its default, and nothing of it is taken.
+  its default, and nothing of it is taken. Version 1 is read as version
+  2 is, but for what a missing key means (below), and is marked `older`.
 - Otherwise each key is read on its own, and a value that can't be used
   is its default, with the reason: a Home address the address field would
   refuse (with the field's own reason, `Refused::reason`), a downloads
@@ -7600,16 +7808,18 @@ found, one line each, naming its key:
   user may not look in), a zoom that isn't one of the levels, an
   appearance that isn't `system`, `light` or `dark`, an At launch value
   that isn't `as-quit` or `always-untrusted`, or a value of the
-  wrong type. A key missing is its default, unreported (a file from
-  before a setting existed: one from before the appearance follows the
-  system), so a new setting needs no new version. A key the format doesn't have is
-  reported, and changes nothing.
+  wrong type. A key missing is its default: unreported in a version-1
+  file, which may come from before the setting existed; in a version-2
+  file it is damage, reported as `missing`, as a value that can't be
+  used is (At launch's among them, `launch`). A key the format doesn't
+  have is reported, and changes nothing.
 - `[trust]` is read line by line in the same way (`read_trust`): a
   member's setting that isn't one of the three is "follow-trust", and a
-  key that isn't a member is reported, each as `trust.<key>`. A file
-  from before the members existed has no table, and every member follows
-  the switch; `trust` that isn't a table is reported, and every member
-  follows it too.
+  key that isn't a member is reported, each as `trust.<key>`; a member
+  missing is as a key missing, above. A version-1 file from before the
+  members existed has no table, and every member follows the switch; in
+  a version-2 file no table is reported, as is `trust` that isn't a
+  table, and every member follows it too.
 
 A downloads folder edited by hand is checked as one chosen is (review
 round 1), unless it is not found: only that, the system's own "not
@@ -7629,12 +7839,12 @@ At launch is read apart from the rest (`read`, giving a `SettingsRead`),
 since the switch at launch depends on it (the Human, 2026-12-01): a file
 that can't be read at all, or an At launch value that can't be used, is
 `launch_unread`, and Mako then starts untrusted, never as at quit, and
-says so with a notice with buttons in the bar ("The notices with
-buttons"), not in the pane: At launch's own problem is `launch`, kept
-out of `problems`, which the pane's notice lists. A key missing is no
-problem: a file from before the setting, or none at all (a first launch,
-`SettingsFile::read`), is the default, unreported. `from_toml` gives
-every problem in one list, At launch's last.
+says so with a notice in the notice pane ("The notices"), not in the
+Sidebar: At launch's own problem is `launch`, kept out of `problems`,
+which the Sidebar's notice lists. At launch missing from a version-2
+file is such a value; missing from a version-1 file, or no file at all
+(a first launch, `SettingsFile::read`), it is the default, unreported.
+`from_toml` gives every problem in one list, At launch's last.
 
 ```rust
 #[derive(Debug, Clone, PartialEq)]
@@ -7643,7 +7853,10 @@ pub struct SettingsRead {
     pub problems: Vec<String>,
     pub launch: Option<String>,
     pub launch_unread: bool,
+    pub older: bool,
 }
+
+const SETTINGS_KEYS: [&str; 7] = ["home", "downloads", "zoom", "appearance", "option-as-meta", "trust-at-launch", "trust"];
 
 impl Settings {
     pub fn from_toml(text: &str, loads_folders: bool) -> (Settings, Vec<String>) {
@@ -7654,23 +7867,31 @@ impl Settings {
 
     pub fn read(text: &str, loads_folders: bool) -> SettingsRead {
         let mut s = Settings::default();
-        let whole = |s: Settings, why: String| SettingsRead { settings: s, problems: vec![why], launch: None, launch_unread: true };
+        let whole =
+            |s: Settings, why: String| SettingsRead { settings: s, problems: vec![why], launch: None, launch_unread: true, older: false };
         let table = match text.parse::<toml::Table>() {
             Ok(table) => table,
             Err(e) => return whole(s, format!("the file isn't TOML ({})", e.message())),
         };
-        match table.get("version") {
-            Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => {}
+        let older = match table.get("version") {
+            Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => false,
+            Some(toml::Value::Integer(1)) => true,
             Some(toml::Value::Integer(v)) => return whole(s, format!("format version {v} isn't one this browser knows")),
             _ => return whole(s, "the file has no format version".to_string()),
-        }
+        };
         let mut problems = Vec::new();
         let mut launch = None;
+        for key in SETTINGS_KEYS.into_iter().filter(|k| !older && !table.contains_key(*k)) {
+            match key {
+                "trust-at-launch" => launch = Some(format!("{key} (missing)")),
+                _ => problems.push(format!("{key} (missing)")),
+            }
+        }
         for (key, value) in &table {
             let why = match (key.as_str(), value) {
                 ("version", _) => None,
                 ("trust", toml::Value::Table(t)) => {
-                    s.trust = read_trust(t, &mut problems);
+                    s.trust = read_trust(t, older, &mut problems);
                     None
                 }
                 ("trust", _) => Some("not a table".to_string()),
@@ -7730,17 +7951,21 @@ impl Settings {
             }
         }
         let launch_unread = launch.is_some();
-        SettingsRead { settings: s, problems, launch, launch_unread }
+        SettingsRead { settings: s, problems, launch, launch_unread, older }
     }
 }
 ```
 
 `read_trust` reads the `[trust]` table: each member's setting, and a
-problem for each line it can't use.
+problem for each line it can't use, and, in a version-2 file, for each
+member missing.
 
 ```rust
-fn read_trust(table: &toml::Table, problems: &mut Vec<String>) -> TrustLinks {
+fn read_trust(table: &toml::Table, older: bool, problems: &mut Vec<String>) -> TrustLinks {
     let mut links = TrustLinks::default();
+    for m in MEMBERS.into_iter().filter(|m| !older && !table.contains_key(m.key())) {
+        problems.push(format!("trust.{} (missing)", m.key()));
+    }
     for (key, value) in table {
         let member = MEMBERS.into_iter().find(|m| m.key() == key);
         let link = value.clone().try_into::<Link>();
@@ -7884,43 +8109,63 @@ Only the first change of a setting sets it aside, renamed
 settings in its place, so it is never written over. The notice says so.
 At launch is the exception (`Settings::read`): a file that can't be
 read, or whose At launch can't be, is `launch_unread`, which main asks
-for (`launch_unread`) to start untrusted and show the bar's notice; its
-own problem is not in the pane's notice, which is given only when
-another setting had one. The file is set aside at the first change
-either way. No file at all is a first launch: nothing is unread.
+for (`launch_unread`) to start untrusted and give its notice ("The
+notices"); its own problem is not in the Sidebar's notice, which is
+given only when another setting had one. The file is set aside at the
+first change either way. No file at all is a first launch: nothing is
+unread.
+
+A version-1 file (`older`) is written again at once as version 2
+(the Human, 2026-12-04, Q1), its settings as read, each key it lacked
+at its default, so the next launch reads a current file. That is a save
+like any other (`save`): a file with problems is set aside first, so
+nothing in it is lost, and the Sidebar's notice says where it went. A
+write that fails leaves the file as it was, read the same way next time,
+and is said in the notice.
 
 ```rust
 impl SettingsFile {
     pub fn read(dir: &Path, loads_folders: bool) -> (SettingsFile, Settings, Option<String>) {
         let read = match std::fs::read_to_string(dir.join(SETTINGS_FILE)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                SettingsRead { settings: Settings::default(), problems: Vec::new(), launch: None, launch_unread: false }
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => SettingsRead {
+                settings: Settings::default(),
+                problems: Vec::new(),
+                launch: None,
+                launch_unread: false,
+                older: false,
+            },
             Err(e) => SettingsRead {
                 settings: Settings::default(),
                 problems: vec![format!("the file couldn't be read ({e})")],
                 launch: None,
                 launch_unread: true,
+                older: false,
             },
             Ok(text) => Settings::read(&text, loads_folders),
         };
-        let SettingsRead { settings, problems, launch_unread, .. } = read;
-        let file = |s: &Settings, aside| SettingsFile {
+        let SettingsRead { settings, problems, launch_unread, older, .. } = read;
+        let mut file = SettingsFile {
             dir: dir.to_path_buf(),
-            saved: Some(s.to_toml()),
-            aside,
+            saved: (!older).then(|| settings.to_toml()),
+            aside: launch_unread || !problems.is_empty(),
             failure_reported: false,
             launch_unread,
         };
+        let rewrite = if older { Some(file.save(&settings)) } else { None };
+        let failed = match &rewrite {
+            Some(Saved::Failed { error, .. }) => Some(error.to_string()),
+            _ => None,
+        };
         if problems.is_empty() {
-            return (file(&settings, launch_unread), settings, None);
+            let notice = failed.map(|e| format!("{SETTINGS_FILE} couldn't be updated to this version ({e}); it is read as it was."));
+            return (file, settings, notice);
         }
-        let notice = format!(
-            "Some settings couldn't be read: {}. They are at their defaults. {SETTINGS_FILE} is left as it is \
-             until a setting is changed, and then kept beside it as {SETTINGS_FILE}.damaged-….",
-            problems.join("; ")
-        );
-        (file(&settings, true), settings, Some(notice))
+        let kept = match (&rewrite, &failed) {
+            (Some(_), None) => format!("{SETTINGS_FILE} was kept beside the new one as {SETTINGS_FILE}.damaged-…."),
+            _ => format!("{SETTINGS_FILE} is left as it is until a setting is changed, and then kept beside it as {SETTINGS_FILE}.damaged-…."),
+        };
+        let notice = format!("Some settings couldn't be read: {}. They are at their defaults. {kept}", problems.join("; "));
+        (file, settings, Some(notice))
     }
 
     pub fn launch_unread(&self) -> bool {
@@ -10688,7 +10933,8 @@ the change, for a list read for a moment and closed with Escape (T9a's
 choice).
 
 `Ui::open_popup` opens one, closing the downloads panel, the suggestion
-list (D216) and the notice panel (only one panel is open at a time), and
+list (D216) (only one panel is open at a time; the notice pane is a
+pane, not a panel, and stays), and
 says whether anything changed; `close_popup` closes it and says which
 was open; `close_panels` closes whichever of the popup, the downloads
 panel and the suggestion list is open, and says whether one was. The
@@ -10721,9 +10967,8 @@ impl Ui {
         let changed = self.popup != Some(popup);
         let downloads = self.downloads.close();
         let suggest = self.close_suggest();
-        let notice = self.set_notice_open(false);
         self.popup = Some(popup);
-        changed || downloads || suggest || notice
+        changed || downloads || suggest
     }
 
     pub fn close_popup(&mut self) -> Option<Popup> {
@@ -10740,9 +10985,10 @@ impl Ui {
 
 Where each goes (`popup_panel`), for a window of this size, laid out as
 the minimum for a smaller one, as everything else is. The ☰ menu drops
-from its button, the bar's last control, as the downloads
-panel does from its own: `MENU_WIDTH` wide, its right edge
-`DOWNLOADS_INSET` from the window's, its top the bar's bottom, and as
+from its button, the one before the bell, the bar's last (the Human,
+2026-12-04), as the downloads panel does from its own: `MENU_WIDTH`
+wide, its right edge one button (`BUTTON_STEP`) and `DOWNLOADS_INSET`
+from the window's, its top the bar's bottom, and as
 tall as its items (`menu_height`: `MENU_PADDING` above and below, each
 item `MENU_ROW`, a `MENU_SEPARATOR` between two sections; the page's CSS
 gives the same sizes), or as fits below the bar, the inset kept, when it
@@ -10778,7 +11024,7 @@ pub fn popup_panel(popup: Popup, window_width: u32, window_height: u32) -> Rect 
     let top = BAR_HEIGHT + PANEL_GAP;
     match popup {
         Popup::Menu => Rect {
-            x: w - DOWNLOADS_INSET - MENU_WIDTH,
+            x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH,
             y: BAR_HEIGHT,
             width: MENU_WIDTH,
             height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
