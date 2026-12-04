@@ -18117,8 +18117,11 @@ def scenario_menu():
           isinstance(m, list) and isinstance(d, list) and m[0] >= d[0] + d[2] and abs(m[0] + m[2] - (1200 - 8 - 38)) <= 1,
           (m, d))
     name, icon, shapes = menu_button_icon()
-    check(f"{label}: it is named \"Menu\", its icon three lines (☰), strokes as the other icons",
+    check(f"{label}: it is named \"Menu\", its icon three lines (☰) and nothing else, strokes as the other icons",
           name == "Menu" and icon, (name, shapes))
+    drawn = bar.get("svg#menu-icon", (None, None))
+    check(f"{label}: as shown, the button holds that one icon, and no gear, hidden or not (the Human, 2026-12-04)",
+          drawn[0] is not None and drawn[1] is True and "svg#menu-gear" not in bar, (drawn, sorted(k for k in bar if "menu" in str(k))))
     arr = seen.get("arr") or {}
     ok, r = laid_out_for(seen.get("empty"), "section#menu", MENU_PANEL)
     check(f"{label}: once on screen the menu is already laid out for its place (no stale or blank frame first)",
@@ -33025,10 +33028,10 @@ def scenario_history_clear():
     check(f"{label}: history.toml is gone, the filter has the keyboard, and a second press asks nothing",
           hist == "" and bool(s.get("grey")) and bool(s.get("again_ask")) and len(cleared_n) == 1 and again == [], (hist, again))
     bar = s.get("bar") or {}
-    menu, icon, gear = bar.get("button#menu") or {}, bar.get("svg#menu-icon") or {}, bar.get("svg#menu-gear") or {}
-    check(f"{label}: Linux's last button stays ☰, named Menu",
-          menu.get("label") == "Menu" and menu.get("visible") is True and icon.get("visible") is True and gear.get("visible") is not True,
-          (menu.get("label"), icon.get("visible"), gear.get("visible")))
+    menu, icon = bar.get("button#menu") or {}, bar.get("svg#menu-icon") or {}
+    check(f"{label}: Linux's last button stays ☰, named Menu, with no gear in the bar, hidden or not",
+          menu.get("label") == "Menu" and menu.get("visible") is True and icon.get("visible") is True
+          and "svg#menu-gear" not in bar, (menu.get("label"), icon.get("visible"), "svg#menu-gear" in bar))
 
 
 def scenario_address_suggest():
