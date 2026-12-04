@@ -32,7 +32,8 @@ also builds and copies the T1 spike's drag source
 (examples/spike_pane_drag.rs), a second program the outside-drops
 scenario drags text from, and the drop receiver
 (examples/drop_receiver.rs), a second program the drag-out scenario
-drags onto. The M5 scenarios (upload, clipboard,
+drags onto, and the table fixture writer (examples/table_fixture.rs),
+which writes the table scenarios' Parquet and Arrow files from CSV. The M5 scenarios (upload, clipboard,
 permissions) also need xclip.
 
 Runs are isolated, so two can't collide. The builds come first, each run's
@@ -120,6 +121,7 @@ BUILT_BIN = TARGET / "debug" / "mako-browser"
 TEST_HOOKS_FEATURE = "test-hooks"
 BUILT_DRAG_SOURCE = TARGET / "debug" / "examples" / "spike_pane_drag"
 BUILT_DROP_RECEIVER = TARGET / "debug" / "examples" / "drop_receiver"
+BUILT_TABLE_FIXTURE = TARGET / "debug" / "examples" / "table_fixture"
 CERT_DIR = Path(os.environ.get("MAKO_TEST_CERTS", "/home/claude/testenv"))
 DISPLAY = None  # set by start_display()
 # The slots keep their names from before the rename to Mako, so that runs
@@ -145,6 +147,7 @@ BIN = WORK / "mako-browser"
 PLAIN_BIN = WORK / "mako-browser-plain"
 DRAG_SOURCE = WORK / "spike_pane_drag"
 DROP_RECEIVER = WORK / "drop_receiver"
+TABLE_FIXTURE = WORK / "table_fixture"
 # A worker of a --jobs run (see run_jobs) is given its own folder inside
 # the run's artifacts folder, MAKO_WORKER_ART.
 ART = Path(os.environ.get("MAKO_WORKER_ART") or os.environ.get("MAKO_ARTIFACTS", WORK / "artifacts"))
@@ -6466,7 +6469,8 @@ def scenario_test_hooks():
 #                                 (M5 part 2's T0b, D179: MovePage and MoveOut
 #                                 replace 'Pair { .., side: Right }' and
 #                                 'Unpair { row: "e2" }')
-#   entry-opened   {entry, kind}  a page's view was built ("page"/"terminal")
+#   entry-opened   {entry, kind}  a page's view was built ("page"/"terminal";
+#                                 "table" for a table's grid, W6)
 #   entry-stopped  {entry}        a page's view was dropped
 #   entry-open-failed {entry}
 #   stale-event    {key}          key "PAGE#GEN"
@@ -34280,6 +34284,589 @@ def scenario_address_suggest():
           and quick.get("search") is False, quick)
 
 
+# ---------------------------------------------------------------- W6: the table grid
+#
+# A CSV, Parquet, JSON or Arrow file typed as a file: address opens in the
+# grid (W6 T3; src/grid.md, main.md "A table"). The grid's page is ours,
+# and the scenarios read what it shows with a live step of Rust's own:
+#
+#   Step ["grid", label]: logs `grid` {label, entry, grid}: for the focused
+#   page, if it is a table whose page is ready, what its grid shows
+#   (main.md's GRID): `name`, `value` and `note` (the query bar: the
+#   selected cell's name, its value, and the note beside it), `status`
+#   (the count), `failed`, `heading`, `file` and `message` (the error
+#   page), `strays` (elements in the drawing area that aren't the page's
+#   own), and `items`, each element drawn in view: {mako ("cell",
+#   "error-row", "row-number", "letter", "name", "corner"), row, col,
+#   text, cut, selected, rect (window coordinates)}. `grid` is null when
+#   the focused page isn't such a table.
+#
+# The browser logs `grid-ready`, each `grid-ask` the page sends, and each
+# `grid-reply` the reader sends back ({type: opened, failed, counted,
+# count-failed, rows (seq, from, lines, errors) or cell (seq, row, col,
+# cut)}). A probe sent after a reply is logged runs after that reply's
+# script in the page (one view runs its scripts in order), so it sees it.
+
+def table_folder():
+    d = WORK / f"tables-{time.time_ns()}"
+    d.mkdir()
+    return d
+
+
+def table_convert(csv_path, out):
+    """Writes the CSV file's rows as Parquet or Arrow (examples/table_fixture)."""
+    if not TABLE_FIXTURE.exists():
+        check("tables: control: the fixture writer (examples/table_fixture) was built", False, TABLE_FIXTURE)
+        return None
+    r = subprocess.run([str(TABLE_FIXTURE), str(csv_path), str(out)], capture_output=True, text=True)
+    check(f"tables: control: {out.name} written", r.returncode == 0, r.stderr[-400:])
+    return out if r.returncode == 0 else None
+
+
+def table_reply(entry, kind, after, what, timeout=WAIT, **detail):
+    return logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == entry and e["detail"]["type"] == kind
+                  and all(e["detail"].get(k) == v for k, v in detail.items()), what, after=after, timeout=timeout)
+
+
+def table_typed(st, path, entry, what, kind="opened", address=None):
+    """Types `path`'s file: address (or `address`) in the bar and waits for
+    its grid: the view opened as a table, its page ready, and the reader's
+    `opened` (or `kind`). Returns (the time typed, that reply) or (t, None)."""
+    t = time.time()
+    if not handled(st, "bar", {"type": "navigate", "input": address or "file://" + str(path)}):
+        return t, None
+    opened = logged(is_event("entry-opened", entry=entry, kind="table"), f"{what} opened as a table", after=t)
+    ready = opened and logged(is_event("grid-ready", entry=entry), f"{what}'s grid ready", after=t)
+    return t, ready and table_reply(entry, kind, t, f"{what}: the reader's {kind}")
+
+
+def grid_probe(st, label):
+    """What the focused grid shows (the `grid` step), or None."""
+    t = st.send("grid", label)
+    e = logged(lambda e: e["event"] == "grid" and e["detail"]["label"] == label, f"the grid's answer ({label})", after=t)
+    return e and e["detail"]["grid"]
+
+
+def grid_cells(grid, mako="cell"):
+    """The grid's items of one kind by (row, col): their text."""
+    return {(i["row"], i["col"]): i["text"] for i in (grid or {}).get("items", []) if i["mako"] == mako}
+
+
+def grid_item(grid, mako, row, col):
+    return next((i for i in (grid or {}).get("items", []) if i["mako"] == mako and i["row"] == row and i["col"] == col), None)
+
+
+def grid_click(wid, grid, row, col):
+    """A real click on the cell's middle; returns the time before, or None."""
+    item = grid_item(grid, "cell", row, col)
+    if not item:
+        check(f"tables: control: cell ({row}, {col}) is drawn to click", False, sorted(grid_cells(grid))[:8])
+        return None
+    t = time.time()
+    r = item["rect"]
+    xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    return t
+
+
+def grid_rows_after(entry, after, what):
+    """Waits for the grid's first ask for rows after `after`, and the
+    reader's answer to it (or to a later ask, which Rust answers instead
+    when both wait together)."""
+    ask = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == entry and "from" in e["detail"],
+                 f"{what}: rows asked for", after=after)
+    return ask and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == entry and e["detail"]["type"] == "rows"
+                          and e["detail"]["seq"] >= ask["detail"]["seq"], f"{what}: the rows answered", after=after)
+
+
+def table_mark():
+    """The X server's count of drawings so far, for table_shot."""
+    XCONN.drain()
+    return XCONN.drawn_count
+
+
+def table_shot(name, since):
+    """A screenshot for the reader of the artifacts (no check reads it),
+    taken once the X server has reported a drawing in the content area
+    since `since` (table_mark), so it shows the grid, not an older frame."""
+    drawn_after((0, 46, 1200, 754), f"the grid drawn for {name}", since)
+    screenshot(name)
+
+
+def grid_cell_shown(st, entry, after, label, row, col):
+    """Waits for the reader's answer for cell (row, col), then probes."""
+    if not table_reply(entry, "cell", after, f"the value of ({row}, {col}) ({label})", row=row, col=col):
+        return None
+    return grid_probe(st, label)
+
+
+def scenario_table_open():
+    """W6 T3: a CSV, Parquet, Arrow and JSON file each open in the grid.
+
+    The same three rows (id, name, city) in each format, typed as a file:
+    address: the first over the empty view (e1 in row e2), each next one in
+    e1's place. For each: the reader opens it (Parquet and Arrow with their
+    count, CSV and JSON counted after the first rows); the grid shows the
+    column letters A to C over the file's names, the row numbers 1 to 3
+    down the left, and the rows' values, numbers aligned right; the count
+    in the status ("3 rows · 3 columns · CSV"). The bar shows the file's
+    address, and the pane the file's name. The navigator saves e1 as a web
+    page (kind "page") at its file: address; relaunched and its row
+    selected, it opens in the grid again."""
+    folder = table_folder()
+    csv = folder / "people.csv"
+    csv.write_text("id,name,city\n1,Ann,Oslo\n2,Bo,Lima\n3,Cy,Rome\n")
+    files = [("CSV", csv), ("Parquet", table_convert(csv, folder / "people.parquet")),
+             ("Arrow", table_convert(csv, folder / "people.arrow"))]
+    nd = folder / "people.ndjson"
+    nd.write_text('{"id":1,"name":"Ann","city":"Oslo"}\n{"id":2,"name":"Bo","city":"Lima"}\n{"id":3,"name":"Cy","city":"Rome"}\n')
+    files.append(("JSON", nd))
+    data = WORK / f"table-open-data-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        for fmt, path in files:
+            if path is None:
+                continue
+            t, opened = table_typed(st, path, "e1", path.name)
+            if not opened:
+                return
+            rows = table_reply("e1", "rows", t, f"{path.name}'s first rows")
+            counted = table_reply("e1", "counted", t, f"{path.name} counted", rows=3) if opened["detail"]["rows"] is None else None
+            table_reply("e1", "cell", t, f"{path.name}: A1's value", row=0, col=0)
+            seen[fmt] = {"opened": opened["detail"], "rows": rows and rows["detail"], "counted": counted and counted["detail"],
+                         "grid": grid_probe(st, f"open {fmt}"),
+                         "bar": logged(lambda e: e["event"] == "address" and e["detail"]["url"] == "file://" + str(path),
+                                       f"the bar shows {path.name}'s address", after=t),
+                         "pane": logged(lambda e: e["event"] == "pane" and ("e1", path.name) in [
+                             (p.get("id"), p.get("title")) for r in e["detail"].get("rows", []) for p in row_pages(r)],
+                             f"the pane names {path.name}", after=t)}
+
+        seen["end"] = True
+
+    steps_run(None, drive, data_dir=data)
+    label = "W6 table open"
+    check(f"{label}: control: every file was opened", seen.get("end") is True, sorted(seen))
+    want = {(r, c): v for r, line in enumerate([["1", "Ann", "Oslo"], ["2", "Bo", "Lima"], ["3", "Cy", "Rome"]])
+            for c, v in enumerate(line)}
+    for fmt, _ in files:
+        s = seen.get(fmt) or {}
+        g = s.get("grid") or {}
+        check(f"{label}: {fmt}: the reader opens it with its three columns, the count {'with them' if fmt in ('Parquet', 'Arrow') else 'after the first rows'}",
+              (s.get("opened") or {}).get("columns") == 3
+              and ((s.get("opened") or {}).get("rows") == 3 if fmt in ("Parquet", "Arrow") else bool(s.get("counted")))
+              and (s.get("rows") or {}).get("lines") == 3, (s.get("opened"), s.get("rows"), s.get("counted")))
+        check(f"{label}: {fmt}: column letters over the file's names, row numbers down the left",
+              grid_cells(g, "letter") == {(None, 0): "A", (None, 1): "B", (None, 2): "C"}
+              and grid_cells(g, "name") == {(None, 0): "id", (None, 1): "name", (None, 2): "city"}
+              and grid_cells(g, "row-number") == {(0, None): "1", (1, None): "2", (2, None): "3"},
+              (grid_cells(g, "letter"), grid_cells(g, "name"), grid_cells(g, "row-number")))
+        check(f"{label}: {fmt}: the rows' values in their cells", grid_cells(g) == want, grid_cells(g))
+        check(f"{label}: {fmt}: the status gives the count", g.get("status") == f"3 rows · 3 columns · {fmt}", g.get("status"))
+        check(f"{label}: {fmt}: the query bar shows A1, the cell selected first, and its value",
+              g.get("name") == "A1" and g.get("value") == "1", (g.get("name"), g.get("value")))
+        check(f"{label}: {fmt}: the bar shows the file's address, and the pane its name",
+              bool(s.get("bar")) and bool(s.get("pane")))
+    pages = nav_pages(read_nav(data))
+    last = files[-1][1]
+    check(f"{label}: the table is saved as a web page at its file: address",
+          {"id": "e1", "kind": "page", "url": "file://" + str(last)} in [{k: p.get(k) for k in ("id", "kind", "url")} for p in pages],
+          pages)
+    again = {}
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            again["opened"] = logged(is_event("entry-opened", entry="e1", kind="table"), "e1 a table after a relaunch", after=t)
+            again["rows"] = again["opened"] and table_reply("e1", "rows", t, "its rows after a relaunch")
+    steps_run(None, relaunch, data_dir=data)
+    check(f"{label}: relaunched, the saved table opens in the grid again", bool(again.get("opened")) and bool(again.get("rows")))
+
+
+def scenario_table_select():
+    """W6 T3: a cell is selected by a click and by the keys, and the query
+    bar shows its value.
+
+    A CSV of 300 rows and 6 columns (row r, column c holds "r<r>c<c>").
+    A click on the cell of row 3 (shown "4"), column B selects it: it is
+    drawn selected, its column letter and row number are marked, and the
+    query bar names it B4 and shows its value. Then Down (B5), Right (C5),
+    Home (A5), End (F5), Page Down (a screen lower, the row in view), Up,
+    and Ctrl+Home (A1): each named in the query bar with its value.
+
+    Then, relaunched with the count held back 4 s (MAKO_TEST_COUNT_DELAY_MS),
+    Ctrl+End before the count, and a click on a cell in view before it
+    comes: once counted, the clicked cell stays selected, and the grid
+    doesn't jump to the end (a selection cancels a jump still waiting)."""
+    folder = table_folder()
+    path = folder / "grid.csv"
+    cols = 6
+    path.write_text(",".join(f"h{c}" for c in range(cols)) + "\n"
+                    + "".join(",".join(f"r{r}c{c}" for c in range(cols)) + "\n" for r in range(300)))
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=300)):
+            return
+        g = grid_probe(st, "before")
+        t = grid_click(wid, g, 3, 1)
+        if t is None:
+            return
+        seen["click"] = grid_cell_shown(st, "e1", t, "click", 3, 1)
+        for key, (row, col) in [("Down", (4, 1)), ("Right", (4, 2)), ("Home", (4, 0)), ("End", (4, cols - 1))]:
+            t = time.time()
+            xdo("key", key)
+            seen[key] = grid_cell_shown(st, "e1", t, key, row, col)
+        t = time.time()
+        xdo("key", "Next")
+        e = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "row" in e["detail"]
+                   and e["detail"]["row"] > 10, "the cell a screen lower asked for", after=t)
+        if e:
+            seen["page row"] = e["detail"]["row"]
+            seen["Next"] = grid_cell_shown(st, "e1", t, "Next", e["detail"]["row"], cols - 1)
+            t = time.time()
+            xdo("key", "Up")
+            seen["Up"] = grid_cell_shown(st, "e1", t, "Up", e["detail"]["row"] - 1, cols - 1)
+        t, mark = time.time(), table_mark()
+        xdo("key", "ctrl+Home")
+        seen["ctrl+Home"] = grid_cell_shown(st, "e1", t, "ctrl+Home", 0, 0)
+        table_shot("table-select", mark)
+
+    def cancel(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t0, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t0, "the first rows")):
+            return
+        if grid_click(wid, grid_probe(st, "cancel first"), 0, 0) is None:
+            return
+        t = time.time()
+        xdo("key", "ctrl+End")
+        if not logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("row", 0) > 0,
+                      "Ctrl+End's cell asked for", after=t):
+            return
+        g = grid_probe(st, "cancel after ctrl+End")
+        shown = sorted(r for r, c in grid_cells(g) if c == 1)
+        if not shown:
+            check("tables: control: cells drawn after Ctrl+End", False, g and g.get("name"))
+            return
+        seen["cancel row"] = row = shown[0]
+        t = grid_click(wid, g, row, 1)
+        seen["cancel click"] = t and logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1"
+                                            and e["detail"].get("row") == row and e["detail"].get("col") == 1,
+                                            "the clicked cell asked for", after=t)
+        seen["cancel counted"] = table_reply("e1", "counted", t0, "counted, held back", rows=300, timeout=WAIT + 4)
+        seen["cancel"] = seen["cancel counted"] and grid_probe(st, "cancel counted")
+
+    steps_run(None, drive)
+    steps_run(None, cancel, extra={"MAKO_TEST_COUNT_DELAY_MS": "4000"})
+    label = "W6 table select"
+    g = seen.get("click") or {}
+    item = grid_item(g, "cell", 3, 1) or {}
+    check(f"{label}: a click selects the cell, drawn selected, and the query bar names it and shows its value",
+          item.get("selected") is True and g.get("name") == "B4" and g.get("value") == "r3c1"
+          and sum(1 for i in g.get("items", []) if i.get("selected")) == 1, (item, g.get("name"), g.get("value")))
+    for key, name, value in [("Down", "B5", "r4c1"), ("Right", "C5", "r4c2"), ("Home", "A5", "r4c0"), ("End", "F5", "r4c5"),
+                             ("ctrl+Home", "A1", "r0c0")]:
+        s = seen.get(key) or {}
+        check(f"{label}: {key} selects {name} and the query bar shows {value}",
+              s.get("name") == name and s.get("value") == value
+              and (grid_item(s, "cell", int(name[1:]) - 1, ord(name[0]) - 65) or {}).get("selected") is True,
+              (s.get("name"), s.get("value")))
+    row = seen.get("page row")
+    s, u = seen.get("Next") or {}, seen.get("Up") or {}
+    check(f"{label}: Page Down moves a screen down, the row in view, and Up one back",
+          isinstance(row, int) and row > 20 and s.get("name") == f"F{row + 1}" and s.get("value") == f"r{row}c5"
+          and grid_item(s, "cell", row, 5) is not None
+          and u.get("name") == f"F{row}" and u.get("value") == f"r{row - 1}c5", (row, s.get("name"), u.get("name")))
+    row, clicked, counted = seen.get("cancel row"), seen.get("cancel click"), seen.get("cancel counted")
+    check(f"{label}: control: Ctrl+End and the click came before the held-back count",
+          bool(clicked) and bool(counted) and counted["t"] > clicked["t"], (clicked and clicked["t"], counted and counted["t"]))
+    c = seen.get("cancel") or {}
+    check(f"{label}: a click before the count cancels Ctrl+End's jump: the clicked cell stays selected once counted",
+          isinstance(row, int) and row < 299 and c.get("name") == f"B{row + 1}" and c.get("status") == "300 rows · 6 columns · CSV"
+          and (grid_item(c, "cell", row, 1) or {}).get("selected") is True, (row, c.get("name"), c.get("status")))
+
+
+def scenario_table_inert():
+    """W6 T3: the file's text is shown inertly, and a cut value as cut.
+
+    A CSV whose cells hold markup (`<b>bold</b><img src=x onerror=…>`), a
+    right-to-left override (U+202E), control characters (a bell, an
+    escape sequence, a quoted line break) and a value of 12,000
+    characters, longer than the reader's 10,000. The grid shows the markup
+    as its text, with no element made of it (`strays` 0), the override as
+    ⟨U+202E⟩ and the controls as their symbols (␇ ␛ ␊), each cell one
+    line; the long value is drawn cut. Selected, the override's cell shows
+    the same in the query bar, and the long one its text with a note that
+    it was cut. A file whose name holds an override and a bell is named in
+    the pane with their stand-ins (odd⟨U+202E⟩name␇.csv)."""
+    folder = table_folder()
+    path = folder / "odd.csv"
+    named = folder / "odd\u202ename\x07.csv"
+    named.write_text("a\n1\n")
+    long = "x" * 12000
+    path.write_text('what,text\nmarkup,<b>bold</b><img src=x onerror=alert(1)>\nbidi,abc‮def\n'
+                    f'controls,"bell\x07esc\x1b[31mred\nnext"\nlong,{long}\n', encoding="utf-8")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the rows") and table_reply("e1", "counted", t, "counted", rows=4)):
+            return
+        g = seen["grid"] = grid_probe(st, "shown")
+        t = grid_click(wid, g, 1, 1)
+        seen["bidi"] = t and grid_cell_shown(st, "e1", t, "bidi", 1, 1)
+        t = grid_click(wid, g, 3, 1)
+        seen["long"] = t and grid_cell_shown(st, "e1", t, "long", 3, 1)
+        t, opened = table_typed(st, named, "e1", "the oddly named file",
+                                address="file://" + urllib.parse.quote(str(named)))
+        seen["title"] = opened and logged(lambda e: e["event"] == "pane" and ("e1", "odd⟨U+202E⟩name␇.csv") in [
+            (p.get("id"), p.get("title")) for r in e["detail"].get("rows", []) for p in row_pages(r)],
+            "the pane names the oddly named file", after=t)
+
+    steps_run(None, drive)
+    label = "W6 table inert"
+    g = seen.get("grid") or {}
+    cells = grid_cells(g)
+    check(f"{label}: markup shows as its text, and no element is made of it",
+          cells.get((0, 1)) == "<b>bold</b><img src=x onerror=alert(1)>" and g.get("strays") == 0, (cells.get((0, 1)), g.get("strays")))
+    check(f"{label}: a right-to-left override shows as ⟨U+202E⟩, the text around it in order",
+          cells.get((1, 1)) == "abc⟨U+202E⟩def", cells.get((1, 1)))
+    check(f"{label}: control characters show as their symbols, the cell one line",
+          cells.get((2, 1)) == "bell␇esc␛[31mred␊next", cells.get((2, 1)))
+    item = grid_item(g, "cell", 3, 1) or {}
+    check(f"{label}: a value longer than the reader's 10,000 characters is drawn cut",
+          item.get("cut") is True and item.get("text") == "x" * 200 + "…"
+          and not any(i.get("cut") for i in g.get("items", []) if i is not item), item.get("cut"))
+    b = seen.get("bidi") or {}
+    check(f"{label}: the override's cell, selected, shows the same in the query bar",
+          b.get("name") == "B2" and b.get("value") == "abc⟨U+202E⟩def" and b.get("note") == "", (b.get("value"), b.get("note")))
+    lg = seen.get("long") or {}
+    check(f"{label}: the cut value, selected, shows the reader's 10,000 characters with a note that it was cut",
+          lg.get("value") == "x" * 10000 + "…" and "cut" in (lg.get("note") or "") and "10,000" in (lg.get("note") or ""),
+          ((lg.get("value") or "")[-5:], len(lg.get("value") or ""), lg.get("note")))
+    check(f"{label}: a file's name in the pane shows its override and bell as their stand-ins",
+          bool(seen.get("title")))
+
+
+def scenario_table_errors():
+    """W6 T3: a row the reader can't read shows as an error, and the
+    others are kept; a byte that isn't UTF-8 shows as U+FFFD in its field;
+    a file that can't be opened shows the error page.
+
+    A CSV of 1,100 rows, past the 1,000 rows the reader looks at to find
+    the columns: row 1,024, the first of its block of 1,024 rows, holds a
+    byte that isn't UTF-8, and the last row, 1,099, is longer than the
+    32 MB one CSV read may hold. Ctrl+End goes to the last cell (B1100),
+    whose row is an error row ("too long to show"), and it is the only
+    error row there. Page Up three times brings the block's edge into view:
+    every row there is cells with their values, row 1,024's word with
+    U+FFFD where the byte was. Then a file that isn't Parquet, and a
+    pretty-printed JSON file, typed in its place: the grid shows its error
+    page with the file's name and the reader's error, and the browser goes
+    on (a third file still opens)."""
+    folder = table_folder()
+    path = folder / "broken.csv"
+    with open(path, "wb") as f:
+        f.write(b"n,word\n")
+        for r in range(1099):
+            f.write(f"{r},w{r}\n".encode() if r != 1024 else b"1024,bad\xff\n")
+        f.write(b"1099," + b"x" * (33 << 20) + b"\n")
+    bad = folder / "bad.parquet"
+    bad.write_bytes(b"this is not a parquet file")
+    pretty = folder / "pretty.json"
+    pretty.write_text('{\n  "a": 1\n}\n')
+    good = folder / "good.csv"
+    good.write_text("a\n1\n")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the rows") and table_reply("e1", "counted", t, "counted", rows=1100)):
+            return
+        g = grid_probe(st, "first")
+        if grid_click(wid, g, 0, 0) is None:
+            return
+        t = time.time()
+        xdo("key", "ctrl+End")
+        last = logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "rows"
+                      and e["detail"]["from"] + e["detail"]["lines"] == 1100, "the last rows answered", after=t)
+        seen["end"] = last and grid_cell_shown(st, "e1", t, "end", 1099, 1)
+        for _ in range(2):
+            t = time.time()
+            xdo("key", "Prior")
+            if not logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "cell",
+                          "the cell a screen up answered", after=t):
+                return
+        t = time.time()
+        xdo("key", "Prior")
+        r = grid_rows_after("e1", t, "the rows around the block's edge")
+        seen["edge"] = r and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1"
+                                    and e["detail"]["type"] == "cell", "the third cell up answered", after=t) \
+            and grid_probe(st, "edge")
+        for f in (bad, pretty):
+            t, failed = table_typed(st, f, "e1", f.name, kind="failed")
+            seen[f.name] = failed and {"reply": failed["detail"], "grid": grid_probe(st, f.name)}
+        t, opened = table_typed(st, good, "e1", good.name)
+        seen["after"] = opened and table_reply("e1", "rows", t, "the third file's rows")
+
+    steps_run(None, drive)
+    label = "W6 table errors"
+    end = seen.get("end") or {}
+    errs_end = {i["row"]: i["text"] for i in end.get("items", []) if i["mako"] == "error-row"}
+    check(f"{label}: Ctrl+End goes to the last cell, its row shown as an error row",
+          end.get("name") == "B1100" and (end.get("note") or "").startswith("Error: "),
+          (end.get("name"), end.get("note")))
+    check(f"{label}: the row too long to read is the only error row, with the reader's error",
+          list(errs_end) == [1099] and "too long to show" in errs_end[1099], errs_end)
+    g = seen.get("edge") or {}
+    errs = {i["row"]: i["text"] for i in g.get("items", []) if i["mako"] == "error-row"}
+    cells = grid_cells(g)
+    numbers = grid_cells(g, "row-number")
+    shown_rows = sorted(r for r, _ in numbers)
+    before = [r for r in shown_rows if r < 1024]
+    after = [r for r in shown_rows if r >= 1024]
+    check(f"{label}: control: the block's edge is in view", bool(before) and bool(after), shown_rows[:3] + shown_rows[-3:])
+    word = lambda r: "bad\ufffd" if r == 1024 else f"w{r}"
+    check(f"{label}: every row at the block's edge shows its values, none an error row",
+          not errs and all(cells.get((r, 0)) == str(r) and cells.get((r, 1)) == word(r)
+                           and numbers.get((r, None)) == str(r + 1) for r in shown_rows),
+          (sorted(errs), [(r, cells.get((r, 1))) for r in after[:2]]))
+    check(f"{label}: the byte that isn't UTF-8 shows as U+FFFD in its field", cells.get((1024, 1)) == "bad\ufffd",
+          cells.get((1024, 1)))
+    for name in ("bad.parquet", "pretty.json"):
+        s = seen.get(name) or {}
+        fg = s.get("grid") or {}
+        check(f"{label}: {name} shows the error page with its name and the reader's error",
+              fg.get("failed") is True and fg.get("heading") == "This file can’t be opened" and fg.get("file") == name
+              and bool(fg.get("message")) and fg.get("message") == (s.get("reply") or {}).get("message"),
+              (fg.get("failed"), fg.get("file"), fg.get("message")))
+    check(f"{label}: the browser goes on: a third file opens after them", bool(seen.get("after")))
+
+
+def scenario_table_scroll():
+    """W6 T3: scrolling to the end of a file of a million rows.
+
+    A CSV of 1,000,000 rows (row r: r, "name<r>", r*7 mod 1000) and the
+    same as Parquet. For each: Ctrl+End selects the last cell (C1000000); the grid
+    asks for the rows at the end, and the reader answers; the last row's
+    values are drawn, numbered 1000000, and the query bar names it. The
+    CSV's count is held back 5 s (MAKO_TEST_COUNT_DELAY_MS), so its first
+    probe and its Ctrl+End both come before it: the probe sees
+    "counting…", and the key goes to the end once the count comes. The
+    time from the key to the end's rows answered is printed (a measurement
+    of this run, not a check), and a check bounds it at 10 s (Parquet) and
+    30 s (CSV, which counts first, 5 s of it held back), loose enough for a
+    debug build on a busy machine. Then the mouse wheel scrolls up from the
+    end, 30 steps: the grid asks for the rows coming into view, and draws
+    them with their values."""
+    folder = table_folder()
+    n = 1_000_000
+    csv = folder / "million.csv"
+    with open(csv, "w") as f:
+        f.write("id,name,score\n")
+        f.writelines(f"{r},name{r},{r * 7 % 1000}\n" for r in range(n))
+    pq = table_convert(csv, folder / "million.parquet")
+    seen = {}
+
+    def run_one(st, wid, fmt, path):
+        t, opened = table_typed(st, path, "e1", path.name)
+        first = opened and table_reply("e1", "rows", t, f"{fmt}: the first rows")
+        if not first:
+            return
+        s = seen[fmt] = {"probe": grid_probe(st, f"{fmt} first"), "t probe": time.time()}
+        g = s["probe"]
+        if grid_click(wid, g, 0, 0) is None:
+            return
+        # The CSV's reader is held in its count, so A1's value waits for it.
+        if fmt == "Parquet" and not table_reply("e1", "cell", t, f"{fmt}: A1's value", row=0, col=0):
+            return
+        t, mark = time.time(), table_mark()
+        s["t key"] = t
+        xdo("key", "ctrl+End")
+        end = logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "rows"
+                     and e["detail"]["from"] + e["detail"]["lines"] == n, f"{fmt}: the last row answered", after=t, timeout=120)
+        if not end:
+            return
+        s["latency"] = end["t"] - t
+        print(f"     {fmt}: Ctrl+End to the last row's rows answered: {s['latency']:.2f} s")
+        s["counted"] = next((e for e in events(CURRENT["log"]) if e["event"] == "grid-reply" and e["detail"]["entry"] == "e1"
+                             and e["detail"]["type"] == "counted" and e["t"] >= first["t"]), None)
+        cell = table_reply("e1", "cell", t, f"{fmt}: the last row's value", row=n - 1)
+        s["end"] = cell and grid_probe(st, f"{fmt} end")
+        if fmt == "Parquet":
+            table_shot("table-scroll-end", mark)
+        # The wheel: 30 steps up, past the rows already here.
+        g = s["end"] or {}
+        item = grid_item(g, "cell", n - 1, 1)
+        if item:
+            r = item["rect"]
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] - 100)))
+            t = time.time()
+            xdo("click", "--repeat", "30", "4")
+            if grid_rows_after("e1", t, f"{fmt}: the wheel"):
+                s["wheel"] = grid_probe(st, f"{fmt} wheel")
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        for fmt, path in (("CSV", csv), ("Parquet", pq)):
+            if path is not None:
+                run_one(st, wid, fmt, path)
+        seen["done"] = True
+
+    try:
+        steps_run(None, drive, extra={"MAKO_TEST_COUNT_DELAY_MS": "5000"})
+    finally:
+        for f in folder.iterdir():
+            f.unlink()
+    label = "W6 table scroll"
+    check(f"{label}: control: both files were scrolled", seen.get("done") is True and "CSV" in seen and "Parquet" in seen, sorted(seen))
+    for fmt, bound in (("CSV", 30), ("Parquet", 10)):
+        s = seen.get(fmt) or {}
+        g = s.get("end") or {}
+        cells = grid_cells(g)
+        last = n - 1
+        check(f"{label}: {fmt}: Ctrl+End shows the last row's values, numbered 1,000,000, named in the query bar",
+              cells.get((last, 0)) == str(last) and cells.get((last, 1)) == f"name{last}"
+              and cells.get((last, 2)) == str(last * 7 % 1000)
+              and grid_cells(g, "row-number").get((last, None)) == "1000000" and g.get("name") == "C1000000"
+              and g.get("value") == str(last * 7 % 1000) and g.get("status") == f"1,000,000 rows · 3 columns · {fmt}",
+              ({k: v for k, v in cells.items() if k[0] == last}, g.get("name"), g.get("status")))
+        lat = s.get("latency")
+        check(f"{label}: {fmt}: the end's rows are answered within {bound} s of the key",
+              isinstance(lat, float) and lat < bound, lat)
+        w = s.get("wheel") or {}
+        rows_w = sorted({r for r, _ in grid_cells(w)})
+        check(f"{label}: {fmt}: 30 wheel steps up from the end draw the rows above it, with their values",
+              bool(rows_w) and rows_w[-1] < last and all(grid_cells(w).get((r, 1)) == f"name{r}" for r in rows_w),
+              rows_w[:2] + rows_w[-2:])
+    c = seen.get("CSV") or {}
+    probe = c.get("probe") or {}
+    counted = c.get("counted")
+    status = probe.get("status")
+    check(f"{label}: CSV: control: the first probe and Ctrl+End came before the count",
+          counted is not None and isinstance(c.get("t key"), float) and counted["t"] > c["t key"] > c.get("t probe", 1e18),
+          (c.get("t probe"), c.get("t key"), counted and counted["t"]))
+    check(f"{label}: CSV: the count shows as counting… before it is known", status == "counting… · 3 columns · CSV", status)
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -34476,6 +35063,11 @@ SCENARIOS = {
     "list-updates-upgrade": scenario_list_updates_upgrade,
     "list-updates-load-failure": scenario_list_updates_load_failure,
     "blocklists-caps": scenario_blocklists_caps,
+    "table-open": scenario_table_open,
+    "table-select": scenario_table_select,
+    "table-inert": scenario_table_inert,
+    "table-errors": scenario_table_errors,
+    "table-scroll": scenario_table_scroll,
 }
 
 
@@ -34527,6 +35119,12 @@ def build(src=ROOT):
         check("the drop receiver (examples/drop_receiver) builds", receiver.returncode == 0, receiver.stderr[-600:])
         if receiver.returncode == 0:
             shutil.copy2(BUILT_DROP_RECEIVER, DROP_RECEIVER)
+        # The table scenarios' Parquet and Arrow writer.
+        fixture = subprocess.run(["cargo", "build", "--example", TABLE_FIXTURE.name], cwd=src, env=env,
+                                 capture_output=True, text=True)
+        check("the table fixture writer (examples/table_fixture) builds", fixture.returncode == 0, fixture.stderr[-600:])
+        if fixture.returncode == 0:
+            shutil.copy2(BUILT_TABLE_FIXTURE, TABLE_FIXTURE)
 
 
 HOOKS_BUILT = {"ok": False}
@@ -35020,7 +35618,7 @@ def worker():
     procs, real = [], sys.stdout
     print(f"Worker run folder {WORK}, artifacts in {ART}", flush=True)
     try:
-        for b in (BIN, PLAIN_BIN, DRAG_SOURCE, DROP_RECEIVER):
+        for b in (BIN, PLAIN_BIN, DRAG_SOURCE, DROP_RECEIVER, TABLE_FIXTURE):
             if (built / b.name).exists():
                 try:  # a link where it can be, so N workers don't take N copies' room
                     os.link(built / b.name, b)

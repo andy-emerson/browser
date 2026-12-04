@@ -39,8 +39,18 @@ so each declaration names its generated file.
   (`blocklist.md`), Markdown pages' HTML (`markdown.md`), the
   terminal's messages, the paste guard, the
   terminal's session, and the shell in its pseudo-terminal.
+- `grid`: the table viewer's page (`grid.md`): which addresses open in
+  the grid, the grid page's messages and the replies sent to it, the text
+  shown made inert, paging, and the reader thread each grid has.
+- `table`: the table viewer's reading layer (`table.md`): a CSV, Parquet,
+  newline-delimited JSON or Arrow IPC file opened for its column names and
+  types, a range of rows as display text, and one cell's value.
 
 ```rust
+#[path = "../tangled/grid.rs"]
+pub mod grid;
+#[path = "../tangled/table.rs"]
+pub mod table;
 #[path = "../tangled/ui.rs"]
 pub mod ui;
 #[path = "../tangled/viewer.rs"]

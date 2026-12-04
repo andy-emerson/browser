@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Table</title>
+<style>
+/* A table's grid (W6, src/grid.md): ours, never a website's. Greys only,
+   no colour (tests/no_colour.rs reads this page). Everything it shows of
+   the file comes from the browser as data (window.mako.take) and is set
+   as text, never as markup; the browser has already made control and
+   bidirectional characters visible and inert (grid::inert). */
+/* The engine's own drawing (the scroll bars) in the scheme too. */
+:root { color-scheme: light dark; }
+/* The Sidebar's and the bar's greys (assets/chrome/pane.html, index.html):
+   --chrome, --line, --text, --muted and --shown are the Sidebar's ground,
+   line, text, muted text and selected row; --field is the bar's address
+   field, the cells' ground. The grid's own: --grid (the lines between
+   cells, lighter than --line), --mark (the selected cell's outline, the
+   bar's button grey), --quiet (the cut mark, lighter than --muted), and
+   --stripe (an error row's stripes over --field). */
+:root {
+  --chrome: #f4f4f4; --field: #ffffff; --line: #dcdcdc; --grid: #e6e6e6; --text: #1e1e1e; --muted: #5f5f5f;
+  --quiet: #9a9a9a; --shown: #d2d2d2; --mark: #3e3e3e; --stripe: #f2f2f2;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --chrome: #242424; --field: #1b1b1b; --line: #363636; --grid: #303030; --text: #ededed; --muted: #a4a4a4;
+    --quiet: #707070; --shown: #484848; --mark: #d6d6d6; --stripe: #232323;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--field); color: var(--text);
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; }
+body { display: flex; flex-direction: column; }
+[hidden] { display: none !important; }
+
+/* The query bar, where Excel's formula bar is: the selected cell's name in
+   a box of its own on the left, its value, read-only (queries are W7), in
+   a field filling the rest, and a note on it. On the Sidebar's ground, the
+   two fields white (dark: the bar's field), edged in the Sidebar's line. The
+   bar is one line high whatever the value, so the grid under it never
+   moves; a value longer than the line wraps inside it, and the rest is
+   scrolled to. */
+#bar { flex: none; display: flex; align-items: stretch; gap: 6px; height: calc(1.4em + 15px); padding: 3px 6px;
+  background: var(--chrome); border-bottom: 1px solid var(--line); }
+#name { flex: none; width: 96px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--field); font-variant-numeric: tabular-nums; font-weight: 600; text-align: center;
+  white-space: nowrap; overflow: hidden; }
+#query { flex: 1; min-width: 0; padding: 3px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--field);
+  overflow: hidden auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; unicode-bidi: isolate; }
+#note { flex: none; max-width: 45%; padding: 4px 2px; color: var(--muted); font-size: 12px; font-style: italic;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#note:empty { display: none; }
+
+/* The grid: the scroller's content is as large as the whole table (up to
+   a cap, past which the scroll position is scaled), and the pane, sticky
+   at the scroller's top left, draws only what is in view. Laid out as
+   Excel's: cells white (dark: the bar's field) with light lines between
+   them; the column letters, the file's names and the row numbers on the
+   Sidebar's ground in its muted grey, with its line; the selected cell
+   outlined in a dark grey (light in the dark scheme), and its column's
+   letter and row's number on the Sidebar's selected grey, edged in the
+   outline's grey on the side toward the cell. */
+#grid { position: relative; flex: 1; min-height: 0; }
+#scroller { position: absolute; inset: 0; overflow: auto; }
+#content { position: relative; }
+#pane { position: sticky; top: 0; left: 0; overflow: hidden; }
+.c { position: absolute; height: 22px; padding: 0 6px; line-height: 21px; white-space: pre; overflow: hidden;
+  text-overflow: ellipsis; border-right: 1px solid var(--grid); border-bottom: 1px solid var(--grid); unicode-bidi: isolate; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.h { background: var(--chrome); color: var(--muted); border-color: var(--line); font-size: 12px; text-align: center; }
+.h.on { background: var(--shown); color: var(--text); }
+.h.on:not(.num) { box-shadow: inset 0 -2px 0 var(--mark); }
+.h.num.on { box-shadow: inset -2px 0 0 var(--mark); }
+.name { color: var(--text); font-size: 13px; font-weight: 600; text-align: left; }
+.selected { outline: 2px solid var(--mark); outline-offset: -2px; }
+/* A value the reader cut shows as cut: its text ends in the reader's
+   ellipsis, and the cell is marked in its corner, a small triangle in a
+   quiet grey. */
+.cut { background-image: linear-gradient(225deg, var(--quiet) 5px, transparent 5px); }
+/* A row the reader couldn't read: one cell across the row, its error in
+   the muted grey and italic, on light diagonal stripes, so it reads as
+   no data at a glance. */
+.error-row { color: var(--muted); font-style: italic;
+  background: repeating-linear-gradient(-45deg, var(--stripe) 0 6px, var(--field) 6px 12px); }
+
+#status { flex: none; padding: 3px 8px; background: var(--chrome); border-top: 1px solid var(--line); color: var(--muted);
+  font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+
+/* The error page, for a file that can't be opened: Mako's error page's
+   look (assets/error/error.html), on the Sidebar's ground, filling the
+   view, its column 600 px wide at most. */
+#failed { flex: 1; overflow: auto; padding: 72px max(24px, calc(50% - 300px)) 24px; background: var(--chrome);
+  font-size: 15px; line-height: 1.5; }
+#failed svg { width: 40px; height: 40px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; }
+#failed-heading { margin: 20px 0 12px; font-size: 24px; font-weight: 600; line-height: 1.25; }
+#failed-file { margin: 0 0 12px; font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  overflow-wrap: anywhere; unicode-bidi: isolate; }
+#failed-message { margin: 0; color: var(--muted); overflow-wrap: anywhere; unicode-bidi: isolate; }
+</style>
+</head>
+<body>
+<div id="bar" role="group" aria-label="Query bar">
+  <div id="name" aria-label="Cell"></div>
+  <div id="query"><span id="value"></span></div>
+  <div id="note"></div>
+</div>
+<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"></div></div></div></div>
+<div id="status" role="status">Opening…</div>
+<main id="failed" hidden>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
+  <h1 id="failed-heading">This file can’t be opened</h1>
+  <p id="failed-file"></p>
+  <p id="failed-message"></p>
+</main>
+<script>
+"use strict";
+(() => {
+  const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+  const $ = (id) => document.getElementById(id);
+  const scroller = $("scroller"), content = $("content"), pane = $("pane");
+
+  // Sizes, in CSS pixels: a row, the two header rows (column letters, then
+  // the file's names), and the most the scroller's content is made tall.
+  // Past that (about 360,000 rows) the scroll position is scaled to the
+  // rows, so a file of any length scrolls end to end.
+  const ROW = 22, HEAD = 2 * ROW, MAX_HEIGHT = 8000000;
+  // How many rows and columns beyond those in view are asked for, and the
+  // most one ask may hold (grid::MAX_ASK_ROWS, grid::MAX_ASK_COLUMNS).
+  const MARGIN_ROWS = 20, MARGIN_COLS = 2, MAX_ROWS = 200, MAX_COLS = 100;
+  const KEEP = 4000;
+
+  let columns = [], lefts = [0], numWidth = 48, format = "", limit = 0;
+  // total: the row count once known; end: where a read found the end
+  // before that; loaded: one past the last row received.
+  let total = null, end = null, loaded = 0, countError = null, wantEnd = false;
+  // vy: the scroll position in rows' pixels (scaled from the scroller's
+  // past MAX_HEIGHT); set: the scrollTop the page last set itself.
+  let vy = 0, set = -1, first = 0, offset = 0;
+  const rows = new Map();
+  let seq = 0, asked = null, sel = { row: 0, col: 0 }, cellSeq = 0, cellAsked = false;
+
+  const fmt = (n) => n.toLocaleString("en-US");
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
+  const known = () => (total !== null ? total : end);
+  const count = () => (total !== null ? total : end !== null ? end : loaded);
+  const bodyHeight = () => Math.max(0, scroller.clientHeight - HEAD);
+  const letters = (c) => {
+    let s = "";
+    for (let n = c + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+    return s;
+  };
+  // The column holding x, in the data area's own coordinates.
+  const columnAt = (x) => {
+    let lo = 0, hi = columns.length;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (lefts[mid] <= x) lo = mid; else hi = mid;
+    }
+    return lo;
+  };
+
+  function status() {
+    const what = `${fmt(columns.length)} column${columns.length === 1 ? "" : "s"} · ${format}`;
+    let rowsText;
+    if (total !== null) rowsText = `${fmt(total)} row${total === 1 ? "" : "s"}`;
+    else if (countError !== null) rowsText = `rows not counted: ${countError}`;
+    else rowsText = "counting…";
+    $("status").textContent = `${rowsText} · ${what}`;
+  }
+
+  // The scroller's content is as large as the table; the pane is the size
+  // of what is in view.
+  function layout() {
+    const digits = String(Math.max(count(), 1000)).length;
+    numWidth = Math.max(48, digits * 8 + 18);
+    const height = HEAD + Math.min(count() * ROW, MAX_HEIGHT);
+    content.style.height = Math.max(height, scroller.clientHeight) + "px";
+    content.style.width = Math.max(numWidth + lefts[columns.length], scroller.clientWidth) + "px";
+    pane.style.width = scroller.clientWidth + "px";
+    pane.style.height = scroller.clientHeight + "px";
+  }
+
+  const span = () => ({
+    rows: Math.max(0, count() * ROW - bodyHeight()),
+    scroll: Math.max(0, content.offsetHeight - scroller.clientHeight),
+  });
+  const fromScroll = () => {
+    const s = span();
+    vy = s.scroll > 0 ? (scroller.scrollTop * s.rows) / s.scroll : 0;
+  };
+  const toScroll = () => {
+    const s = span();
+    vy = clamp(vy, 0, s.rows);
+    set = s.rows > 0 ? Math.round((vy * s.scroll) / s.rows) : 0;
+    scroller.scrollTop = set;
+  };
+
+  // The pane's elements are kept and used again from one drawing to the
+  // next. Every element in the pane carries data-mako, so nothing else is
+  // ever in it.
+  const pool = [];
+  let used = 0;
+  function put(mako, cls, x, y, w, text, row, col) {
+    let el = pool[used];
+    if (!el) {
+      el = document.createElement("div");
+      pool.push(el);
+      pane.appendChild(el);
+    }
+    used += 1;
+    el.hidden = false;
+    el.dataset.mako = mako;
+    el.className = cls;
+    el.style.left = x + "px";
+    el.style.top = y + "px";
+    el.style.width = w + "px";
+    el.style.height = "";
+    el.title = "";
+    if (el.textContent !== text) el.textContent = text;
+    if (row === null) delete el.dataset.row; else el.dataset.row = row;
+    if (col === null) delete el.dataset.col; else el.dataset.col = col;
+    return el;
+  }
+
+  function render() {
+    if (!columns.length) return;
+    const n = count();
+    first = Math.floor(vy / ROW);
+    offset = vy - first * ROW;
+    const screenRows = Math.ceil((bodyHeight() + offset) / ROW);
+    const last = Math.min(n, first + screenRows);
+    const x0 = scroller.scrollLeft, width = scroller.clientWidth - numWidth;
+    const c0 = columnAt(x0);
+    let c1 = c0;
+    while (c1 < columns.length && lefts[c1] < x0 + width) c1 += 1;
+    used = 0;
+    for (let r = first; r < last; r += 1) {
+      const y = HEAD + (r - first) * ROW - offset;
+      const line = rows.get(r);
+      if (line && line.error !== null) {
+        put("error-row", "c error-row", numWidth, y, Math.max(width, 0), `Error: ${line.error}`, r, null);
+        continue;
+      }
+      for (let c = c0; c < c1; c += 1) {
+        const cls = "c" + (columns[c].numeric ? " num" : "") + (line && line.cut.has(c) ? " cut" : "")
+          + (r === sel.row && c === sel.col ? " selected" : "");
+        const text = line ? line.cells.get(c) ?? "" : "";
+        put("cell", cls, numWidth + lefts[c] - x0, y, lefts[c + 1] - lefts[c], text, r, c);
+      }
+    }
+    for (let r = first; r < last; r += 1) {
+      const y = HEAD + (r - first) * ROW - offset;
+      put("row-number", "c h num" + (r === sel.row ? " on" : ""), 0, y, numWidth, String(r + 1), r, null);
+    }
+    for (let c = c0; c < c1; c += 1) {
+      const x = numWidth + lefts[c] - x0, w = lefts[c + 1] - lefts[c];
+      put("letter", "c h" + (c === sel.col ? " on" : ""), x, 0, w, letters(c), null, c)
+        .title = `${columns[c].name} (${columns[c].kind})`;
+      put("name", "c h name", x, ROW, w, columns[c].name, null, c).title = `${columns[c].name} (${columns[c].kind})`;
+    }
+    put("corner", "c h", 0, 0, numWidth, "", null, null).style.height = HEAD + "px";
+    for (let i = used; i < pool.length; i += 1) pool[i].hidden = true;
+    ask(first, first + screenRows, c0, c1);
+  }
+
+  // Asks Rust for the rows and columns in view and a margin around them,
+  // unless all of them are here, or an ask for them is unanswered. Before
+  // the count is known, it asks for a screen's rows below the first in
+  // view whether or not they are there: a short answer says where the
+  // file ends (end), and the rows received so far are what can be
+  // scrolled through (loaded).
+  function ask(top, bottom, c0, c1) {
+    const from = Math.max(0, top - MARGIN_ROWS);
+    let to = Math.min(bottom + MARGIN_ROWS, from + MAX_ROWS);
+    if (known() !== null) to = Math.min(to, known());
+    const left = Math.max(0, c0 - MARGIN_COLS);
+    const right = Math.min(columns.length, Math.max(c1, c0 + 1) + MARGIN_COLS, left + MAX_COLS);
+    if (from >= to || left >= right) return;
+    let missing = false;
+    for (let r = from; r < to && !missing; r += 1) {
+      const line = rows.get(r);
+      if (!line) missing = true;
+      else if (line.error === null) for (let c = left; c < right && !missing; c += 1) missing = !line.cells.has(c);
+    }
+    if (!missing) return;
+    if (asked && asked.from <= from && asked.to >= to && asked.left <= left && asked.right >= right) return;
+    seq += 1;
+    asked = { seq, from, to, left, right };
+    send({ type: "rows", seq, from, to, left, right });
+  }
+
+  function select(row, col) {
+    if (!columns.length) return;
+    const n = count();
+    sel = { row: clamp(row, 0, Math.max(0, n - 1)), col: clamp(col, 0, columns.length - 1) };
+    const top = sel.row * ROW;
+    if (top < vy) vy = top;
+    else if (top + ROW > vy + bodyHeight()) vy = top + ROW - bodyHeight();
+    toScroll();
+    const l = lefts[sel.col], r = lefts[sel.col + 1], w = scroller.clientWidth - numWidth;
+    if (l < scroller.scrollLeft) scroller.scrollLeft = l;
+    else if (r > scroller.scrollLeft + w) scroller.scrollLeft = Math.min(l, r - w);
+    $("name").textContent = n > 0 ? letters(sel.col) + (sel.row + 1) : letters(sel.col);
+    $("value").textContent = "";
+    $("note").textContent = "";
+    $("query").scrollTop = 0;
+    cellAsked = n > 0;
+    if (cellAsked) {
+      cellSeq += 1;
+      send({ type: "cell", seq: cellSeq, row: sel.row, col: sel.col });
+    }
+    render();
+  }
+
+  function keep(from, left, lines) {
+    lines.forEach((line, i) => {
+      const r = from + i;
+      let kept = rows.get(r);
+      if (!kept) {
+        kept = { error: null, cells: new Map(), cut: new Set() };
+        rows.set(r, kept);
+      }
+      if (typeof line.error === "string") {
+        kept.error = line.error;
+      } else {
+        kept.error = null;
+        line.cells.forEach((text, k) => kept.cells.set(left + k, text));
+        line.cut.forEach((c) => kept.cut.add(c));
+      }
+    });
+    loaded = Math.max(loaded, from + lines.length);
+    if (rows.size > KEEP) {
+      for (const r of rows.keys()) if (Math.abs(r - first) > KEEP / 4) rows.delete(r);
+    }
+  }
+
+  function opened(reply) {
+    columns = reply.columns;
+    format = reply.format;
+    limit = reply.limit;
+    total = typeof reply.rows === "number" ? reply.rows : null;
+    lefts = [0];
+    for (const c of columns) {
+      const w = clamp(Math.round(c.name.length * 7.5) + 28, c.numeric ? 72 : 88, 240);
+      lefts.push(lefts[lefts.length - 1] + w);
+    }
+    status();
+    layout();
+    select(0, 0);
+  }
+
+  function failed(reply) {
+    for (const id of ["bar", "grid", "status"]) $(id).hidden = true;
+    $("failed-file").textContent = reply.name;
+    $("failed-message").textContent = reply.message;
+    $("failed").hidden = false;
+  }
+
+  function counted() {
+    status();
+    layout();
+    toScroll();
+    if (wantEnd) {
+      wantEnd = false;
+      select(count() - 1, sel.col);
+    } else {
+      render();
+    }
+  }
+
+  // Rust's replies (grid::Reply), each as a call of this page's.
+  window.mako = Object.freeze({
+    take(reply) {
+      switch (reply && reply.type) {
+        case "opened":
+          opened(reply);
+          break;
+        case "failed":
+          failed(reply);
+          break;
+        case "counted":
+          total = reply.rows;
+          counted();
+          break;
+        case "count-failed":
+          countError = reply.message;
+          wantEnd = false;
+          status();
+          break;
+        case "rows": {
+          keep(reply.from, reply.left, reply.lines);
+          if (asked && reply.seq === asked.seq) {
+            if (total === null && reply.lines.length < asked.to - asked.from) end = reply.from + reply.lines.length;
+            asked = null;
+          }
+          layout();
+          if (!cellAsked && count() > 0) select(sel.row, sel.col);
+          else render();
+          break;
+        }
+        case "cell":
+          if (reply.seq !== cellSeq) break;
+          $("value").textContent = typeof reply.text === "string" ? reply.text : "";
+          if (typeof reply.error === "string") $("note").textContent = `Error: ${reply.error}`;
+          else if (typeof reply.text !== "string") $("note").textContent = "(empty)";
+          else if (reply.cut) $("note").textContent = `(cut: the value is longer than the ${fmt(limit)} characters shown)`;
+          else $("note").textContent = "";
+          break;
+        default:
+          break;
+      }
+    },
+  });
+
+  scroller.addEventListener("scroll", () => {
+    if (set < 0 || Math.abs(scroller.scrollTop - set) >= 1) fromScroll();
+    set = -1;
+    render();
+  });
+  new ResizeObserver(() => {
+    if (!columns.length) return;
+    layout();
+    toScroll();
+    render();
+  }).observe(scroller);
+
+  // A click selects the cell under it. Like a key, it cancels a jump to
+  // the end still waiting on the count: the user has chosen another cell.
+  pane.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !columns.length) return;
+    const box = pane.getBoundingClientRect();
+    const x = e.clientX - box.left, y = e.clientY - box.top;
+    if (y < HEAD || x < numWidth) return;
+    const row = first + Math.floor((y - HEAD + offset) / ROW);
+    const col = columnAt(x - numWidth + scroller.scrollLeft);
+    if (row < count() && x - numWidth + scroller.scrollLeft < lefts[columns.length]) {
+      wantEnd = false;
+      select(row, col);
+    }
+  });
+
+  // The keys move the selection, as in a spreadsheet: the arrows by one
+  // cell, Page Up and Page Down by a screen, Home and End to the row's
+  // first and last column; with Ctrl (or Command), the arrows to the
+  // table's edge, and Home and End to its first and last cell. The end of
+  // a CSV or JSON file not yet counted is gone to once it is.
+  document.addEventListener("keydown", (e) => {
+    if (!columns.length || e.altKey) return;
+    const screen = Math.max(1, Math.floor(bodyHeight() / ROW) - 1);
+    const mod = e.ctrlKey || e.metaKey;
+    const lastRow = count() - 1, lastCol = columns.length - 1;
+    let { row, col } = sel;
+    let toEnd = false;
+    switch (e.key) {
+      case "ArrowUp": row = mod ? 0 : row - 1; break;
+      case "ArrowDown": row = mod ? lastRow : row + 1; toEnd = mod; break;
+      case "ArrowLeft": col = mod ? 0 : col - 1; break;
+      case "ArrowRight": col = mod ? lastCol : col + 1; break;
+      case "PageUp": row -= screen; break;
+      case "PageDown": row += screen; break;
+      case "Home": col = 0; if (mod) row = 0; break;
+      case "End": col = lastCol; if (mod) row = lastRow; toEnd = mod; break;
+      default: return;
+    }
+    e.preventDefault();
+    wantEnd = toEnd && total === null && countError === null;
+    select(row, col);
+  }, true);
+
+  // Nothing dropped on this page is taken (the browser refuses a drag from
+  // outside before the page sees it); this keeps one started in the page
+  // from being dropped on it.
+  for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
+  window.ipc.postMessage(JSON.stringify({ type: "ready" }));
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1024 @@
+# Table: tests
+
+The tests of the reading layer (`table.md`). They are the body of the
+`tests` module inside `table`, so `super::*` is the module. Every fixture is
+written by the test that reads it, into a folder of its own under the
+system's temporary folder: small files by hand or with Arrow's own writers,
+and the large ones from a rule, so that every value read back can be
+checked against the rule.
+
+```rust
+use super::*;
+use arrow_array::{ArrayRef, Date32Array, Float64Array, Int64Array, StringArray};
+use std::path::PathBuf;
+```
+
+## Fixtures
+
+A test's folder is removed when the test ends, passed or failed. `cell`
+reads one cell's text, `None` for a null.
+
+```rust
+struct Folder(PathBuf);
+
+impl Folder {
+    fn join(&self, name: impl AsRef<Path>) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn cell(t: &mut Table, row: usize, col: usize) -> Option<String> {
+    t.cell(row, col).unwrap().map(|c| c.text)
+}
+
+fn folder(tag: &str) -> Folder {
+    let dir = std::env::temp_dir().join(format!("mako-table-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Folder(dir)
+}
+```
+
+The typed fixture: an integer, a text column with a null, a float and a
+date (2024-01-31 is day 19753 of the Unix epoch).
+
+```rust
+fn small_batch() -> RecordBatch {
+    let columns: Vec<(&str, ArrayRef)> = vec![
+        ("id", Arc::new(Int64Array::from(vec![1, 2, 3]))),
+        ("name", Arc::new(StringArray::from(vec![Some("ann"), None, Some("cy, \"q\"")]))),
+        ("price", Arc::new(Float64Array::from(vec![1.5, 2.0, -3.25]))),
+        ("day", Arc::new(Date32Array::from(vec![19753, 19754, 19755]))),
+    ];
+    RecordBatch::try_from_iter(columns).unwrap()
+}
+
+fn write(format: Format, path: &Path, batches: &[RecordBatch], group: Option<usize>) {
+    let file = File::create(path).unwrap();
+    let schema = batches[0].schema();
+    match format {
+        Format::Csv => {
+            let mut w = arrow_csv::Writer::new(file);
+            batches.iter().for_each(|b| w.write(b).unwrap());
+        }
+        Format::Parquet => {
+            let props = group.map(|n| parquet::file::properties::WriterProperties::builder().set_max_row_group_row_count(Some(n)).build());
+            let mut w = parquet::arrow::ArrowWriter::try_new(file, schema, props).unwrap();
+            batches.iter().for_each(|b| w.write(b).unwrap());
+            w.close().unwrap();
+        }
+        Format::Ndjson => {
+            let mut w = arrow_json::LineDelimitedWriter::new(file);
+            batches.iter().for_each(|b| w.write(b).unwrap());
+            w.finish().unwrap();
+        }
+        Format::Ipc => {
+            let mut w = arrow_ipc::writer::FileWriter::try_new(file, &schema).unwrap();
+            batches.iter().for_each(|b| w.write(b).unwrap());
+            w.finish().unwrap();
+        }
+    }
+}
+
+const ALL: [(Format, &str); 4] =
+    [(Format::Csv, "csv"), (Format::Parquet, "parquet"), (Format::Ndjson, "ndjson"), (Format::Ipc, "arrow")];
+```
+
+## Each format
+
+Every format gives back the fixture's names and its rows as text. The types
+are the file's: Parquet and Arrow IPC store them; CSV's are inferred, the
+date included; JSON has no date type, so there the date is text.
+
+```rust
+#[test]
+fn each_format_reads_its_columns_and_rows() {
+    let dir = folder("each");
+    for (format, ext) in ALL {
+        let path = dir.join(format!("small.{ext}"));
+        write(format, &path, &[small_batch()], None);
+        let mut t = Table::open(&path).unwrap_or_else(|e| panic!("{ext}: {e}"));
+        assert_eq!(t.format(), format);
+        let names: Vec<_> = t.schema().fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, ["id", "name", "price", "day"], "{ext}");
+        let types: Vec<_> = t.schema().fields().iter().map(|f| f.data_type().clone()).collect();
+        let day = if format == Format::Ndjson { DataType::Utf8 } else { DataType::Date32 };
+        assert_eq!(types, [DataType::Int64, DataType::Utf8, DataType::Float64, day], "{ext}");
+        assert_eq!(t.row_count().unwrap(), 3, "{ext}");
+        assert_eq!(
+            t.rows(0, 3).unwrap(),
+            [
+                ["1", "ann", "1.5", "2024-01-31"],
+                ["2", "", "2.0", "2024-02-01"],
+                ["3", "cy, \"q\"", "-3.25", "2024-02-02"],
+            ],
+            "{ext}"
+        );
+        assert_eq!(cell(&mut t, 2, 1).as_deref(), Some("cy, \"q\""), "{ext}");
+        assert_eq!(cell(&mut t, 0, 3).as_deref(), Some("2024-01-31"), "{ext}");
+        assert_eq!(cell(&mut t, 1, 1), None, "{ext}: a null is None");
+    }
+}
+```
+
+Ranges: the end is excluded, a range is cut at the last row, one starting
+past the end is empty, and a cell outside the table is an error.
+
+```rust
+#[test]
+fn ranges_stop_at_the_end_and_cells_outside_are_errors() {
+    let dir = folder("ranges");
+    for (format, ext) in ALL {
+        let path = dir.join(format!("small.{ext}"));
+        write(format, &path, &[small_batch()], None);
+        let mut t = Table::open(&path).unwrap();
+        assert_eq!(t.rows(1, 2).unwrap().len(), 1, "{ext}");
+        assert_eq!(t.rows(1, 99).unwrap().len(), 2, "{ext}");
+        assert!(t.rows(3, 9).unwrap().is_empty(), "{ext}");
+        assert!(t.rows(5000, 6000).unwrap().is_empty(), "{ext}");
+        assert!(t.rows(2, 2).unwrap().is_empty(), "{ext}");
+        assert!(t.rows(usize::MAX - 1, usize::MAX).unwrap().is_empty(), "{ext}");
+        assert!(t.cell(3, 0).is_err(), "{ext}");
+        assert!(t.cell(usize::MAX, 0).is_err(), "{ext}");
+        assert!(t.cell(0, 4).is_err(), "{ext}");
+        assert_eq!(cell(&mut t, 0, 0).as_deref(), Some("1"), "{ext}");
+    }
+}
+```
+
+At most `MAX_ROWS` rows come back from one call.
+
+```rust
+#[test]
+fn one_call_returns_at_most_max_rows() {
+    let dir = folder("max");
+    let path = dir.join("many.csv");
+    let text: String = std::iter::once("n\n".to_string()).chain((0..MAX_ROWS + 50).map(|i| format!("{i}\n"))).collect();
+    std::fs::write(&path, text).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    let rows = t.rows(10, usize::MAX).unwrap();
+    assert_eq!(rows.len(), MAX_ROWS);
+    assert_eq!(rows[0], ["10"]);
+}
+```
+
+## CSV as the reader reads it
+
+The index must find the records Arrow's CSV reader finds. This file has
+what moves a record boundary: quoted commas and newlines, doubled quotes,
+a quote inside a plain field, `\r\n` line ends, blank lines, a byte order
+mark, and no line end after the last row. It has 3000 rows, so reads start
+from the second and third checkpoints; each row's `id` says which row it
+is.
+
+```rust
+#[test]
+fn csv_index_finds_the_rows_the_reader_finds() {
+    let dir = folder("quirks");
+    let mut text = String::from("\u{feff}id,note,day\r\n");
+    for i in 0..3000 {
+        let note = match i % 5 {
+            0 => "\"two\nlines, quoted\"".to_string(),
+            1 => "\"a \"\"quote\"\"\r\nand a CRLF\"".to_string(),
+            2 => "in\"side".to_string(),
+            3 => String::new(),
+            _ => format!("plain {i}"),
+        };
+        text.push_str(&format!("{i},{note},2024-03-{:02}\r\n", 1 + i % 28));
+        if i % 97 == 0 {
+            text.push_str("\r\n\n");
+        }
+    }
+    text.pop();
+    text.pop();
+    let path = dir.join("quirks.csv");
+    std::fs::write(&path, &text).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    let names: Vec<_> = t.schema().fields().iter().map(|f| f.name().clone()).collect();
+    assert_eq!(names, ["id", "note", "day"]);
+    assert_eq!(t.schema().field(2).data_type(), &DataType::Date32);
+    for a in [2047, 2048, 2995, 1022, 0] {
+        let rows = t.rows(a, a + 5).unwrap();
+        for (k, row) in rows.iter().enumerate() {
+            let i = a + k;
+            assert_eq!(row[0], i.to_string(), "row {i}");
+            assert_eq!(row[2], format!("2024-03-{:02}", 1 + i % 28), "row {i}");
+        }
+    }
+    assert_eq!(cell(&mut t, 2045, 1).as_deref(), Some("two\nlines, quoted"));
+    assert_eq!(cell(&mut t, 2046, 1).as_deref(), Some("a \"quote\"\r\nand a CRLF"));
+    assert_eq!(cell(&mut t, 2047, 1).as_deref(), Some("in\"side"));
+    assert_eq!(t.row_count().unwrap(), 3000);
+    assert_eq!(t.rows(2998, 3010).unwrap().len(), 2);
+}
+```
+
+A column inferred from the sample as integers, holding a word further
+down, still shows: the rows are read as text, whatever the column's type.
+
+```rust
+#[test]
+fn csv_block_that_breaks_the_inferred_type_shows_as_text() {
+    let dir = folder("types");
+    let mut text = String::from("n\n");
+    (0..SAMPLE + 2000).for_each(|i| text.push_str(&format!("{i}\n")));
+    text.push_str("many\n");
+    let path = dir.join("types.csv");
+    std::fs::write(&path, text).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.schema().field(0).data_type(), &DataType::Int64);
+    let total = t.row_count().unwrap();
+    assert_eq!(total, SAMPLE + 2001);
+    assert_eq!(t.rows(total - 2, total).unwrap(), [[(SAMPLE + 1999).to_string()], ["many".to_string()]]);
+    assert_eq!(cell(&mut t, 5, 0).as_deref(), Some("5"));
+}
+```
+
+## Bad files
+
+A bad file of each format is an error value, at opening or at the read
+that reaches the bad part. Each format gets: bytes that are not that
+format; a file of another format under its extension; a file cut short
+(the JSON's last object loses its end, which only the walk to that line
+can see); and an empty file. A CSV cut short is not an error but a short
+last row, padded like any short row (see "Ragged CSV").
+
+```rust
+fn fails(path: &Path) -> bool {
+    match Table::open(path) {
+        Err(_) => true,
+        Ok(mut t) => match t.row_count() {
+            Err(_) => true,
+            Ok(n) => t.rows(n.saturating_sub(3), n + 1).is_err(),
+        },
+    }
+}
+
+#[test]
+fn bad_files_are_errors() {
+    let dir = folder("bad");
+    let other = dir.join("other.parquet");
+    write(Format::Parquet, &other, &[small_batch()], None);
+    for (format, ext) in ALL {
+        let good = dir.join(format!("good.{ext}"));
+        write(format, &good, &[small_batch()], None);
+        let bytes = std::fs::read(&good).unwrap();
+
+        let garbage = dir.join(format!("garbage.{ext}"));
+        std::fs::write(&garbage, b"\x00\x01\x02 this is no table \xff\xfe at all").unwrap();
+        assert!(fails(&garbage), "{ext}: garbage");
+
+        let wrong = dir.join(format!("wrong.{ext}"));
+        let source = if format == Format::Parquet { dir.join("good.csv") } else { other.clone() };
+        std::fs::copy(&source, &wrong).unwrap();
+        assert!(fails(&wrong), "{ext}: another format");
+
+        let cut = dir.join(format!("cut.{ext}"));
+        let keep = if matches!(format, Format::Csv | Format::Ndjson) { bytes.len() - 12 } else { bytes.len() / 2 };
+        std::fs::write(&cut, &bytes[..keep]).unwrap();
+        if format == Format::Csv {
+            let last = Table::open(&cut).unwrap().rows(2, 3).unwrap().remove(0);
+            assert_eq!((last[0].as_str(), last[3].as_str()), ("3", ""), "csv: cut short is a short row");
+        } else {
+            assert!(fails(&cut), "{ext}: cut short");
+        }
+
+        let empty = dir.join(format!("empty.{ext}"));
+        std::fs::write(&empty, b"").unwrap();
+        assert!(fails(&empty), "{ext}: empty");
+    }
+    assert!(Table::open(&dir.join("good.txt")).is_err(), "an unknown extension");
+    assert!(Table::open(&dir.join("missing.csv")).is_err(), "a missing file");
+}
+```
+
+Parquet and Arrow IPC files cut at every length are errors, none of them a
+panic caught by `guarded`: the readers' own checks hold, the backstop is
+not what passes this test.
+
+```rust
+#[test]
+fn binary_files_cut_anywhere_are_errors_not_panics() {
+    let dir = folder("cuts");
+    for (format, ext) in [(Format::Parquet, "parquet"), (Format::Ipc, "arrow")] {
+        let good = dir.join(format!("good.{ext}"));
+        write(format, &good, &[small_batch(), small_batch()], None);
+        let bytes = std::fs::read(&good).unwrap();
+        let cut = dir.join(format!("cut.{ext}"));
+        for keep in 0..bytes.len() {
+            std::fs::write(&cut, &bytes[..keep]).unwrap();
+            let result = Table::open(&cut).and_then(|mut t| t.rows(0, 10));
+            let Err(e) = result else { panic!("{ext}: cut at {keep} of {} read", bytes.len()) };
+            assert!(!e.0.contains("the reader failed"), "{ext}: cut at {keep}: {e}");
+        }
+    }
+}
+```
+
+## Large files
+
+The last rows of a 100,000-row file, in CSV and in Parquet (in row groups
+of 30,000, so the last rows are in a group of their own, part-way into it),
+and in Arrow IPC (batches of 8,192). Every value follows the rule in
+`rule_batch`, so each row read is checked against the rule for its number.
+
+```rust
+fn rule_batch(from: usize, to: usize) -> RecordBatch {
+    let ids: Vec<i64> = (from..to).map(|i| i as i64).collect();
+    let columns: Vec<(&str, ArrayRef)> = vec![
+        ("id", Arc::new(Int64Array::from(ids.clone()))),
+        ("name", Arc::new(StringArray::from(ids.iter().map(|i| format!("name {i}")).collect::<Vec<_>>()))),
+        ("price", Arc::new(Float64Array::from(ids.iter().map(|i| *i as f64 / 4.0).collect::<Vec<_>>()))),
+        ("day", Arc::new(Date32Array::from(ids.iter().map(|i| 18_000 + (*i % 3000) as i32).collect::<Vec<_>>()))),
+    ];
+    RecordBatch::try_from_iter(columns).unwrap()
+}
+
+fn rule_row(i: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    show(&rule_batch(i, i + 1), 0..1, &mut out);
+    out.remove(0)
+}
+
+fn write_rule(format: Format, path: &Path, rows: usize, group: Option<usize>) {
+    let batches: Vec<_> = (0..rows).step_by(8192).map(|from| rule_batch(from, (from + 8192).min(rows))).collect();
+    write(format, path, &batches, group);
+}
+
+#[test]
+fn the_last_rows_of_a_large_file_are_the_right_rows() {
+    let dir = folder("large");
+    let n = 100_000;
+    for (format, ext) in [(Format::Csv, "csv"), (Format::Parquet, "parquet"), (Format::Ipc, "arrow")] {
+        let path = dir.join(format!("large.{ext}"));
+        write_rule(format, &path, n, Some(30_000));
+        let mut t = Table::open(&path).unwrap();
+        let last = t.rows(n - 40, n).unwrap();
+        assert_eq!(last.len(), 40, "{ext}");
+        for (k, row) in last.iter().enumerate() {
+            assert_eq!(row, &rule_row(n - 40 + k), "{ext}: row {}", n - 40 + k);
+        }
+        assert_eq!(t.row_count().unwrap(), n, "{ext}");
+        for a in [0, 29_990, 61_437, 50_000] {
+            let rows = t.rows(a, a + 20).unwrap();
+            assert_eq!(rows.len(), 20, "{ext}");
+            for (k, row) in rows.iter().enumerate() {
+                assert_eq!(row, &rule_row(a + k), "{ext}: row {}", a + k);
+            }
+        }
+        assert_eq!(cell(&mut t, n - 1, 1), Some(format!("name {}", n - 1)), "{ext}");
+    }
+}
+```
+
+The CSV index is built once: a read walks only to the end of the blocks
+it reads; after the walk to the end, reading anywhere walks no further, and the index holds one offset per `STRIDE` rows. The
+window answers a read inside it without a new one.
+
+```rust
+#[test]
+fn the_csv_index_is_built_once() {
+    let dir = folder("once");
+    let n = 100_000;
+    let path = dir.join("once.csv");
+    write_rule(Format::Csv, &path, n, None);
+    let mut t = Table::open(&path).unwrap();
+    t.rows(5000, 5010).unwrap();
+    let Source::Text(text) = &t.source else { panic!("a CSV table is text") };
+    assert_eq!(text.checkpoints.len(), 5010_usize.div_ceil(STRIDE) + 1, "the walk stops at the end of the blocks read");
+    assert!(!text.done);
+    assert_eq!(t.row_count().unwrap(), n);
+    let Source::Text(text) = &t.source else { panic!() };
+    let (frontier, checkpoints) = (text.frontier.offset, text.checkpoints.len());
+    assert_eq!(checkpoints, n / STRIDE + 1);
+    assert_eq!(frontier, std::fs::metadata(&path).unwrap().len());
+    t.rows(n - 10, n).unwrap();
+    t.rows(10, 20).unwrap();
+    let Source::Text(text) = &t.source else { panic!() };
+    assert_eq!((text.frontier.offset, text.checkpoints.len()), (frontier, checkpoints));
+    let window = t.window.as_ref().unwrap();
+    assert_eq!((window.start, window.end()), (0, STRIDE));
+    assert!(window.covers(500, 600) && !window.covers(1000, 1100));
+}
+```
+
+## Text as the file has it
+
+A CSV cell is the field as the file writes it, in every block: the rows
+before a value that breaks the column's inferred type show the same text
+as the rows after it (`1.50` is not `1.5` in one block and `1.50` in the
+next, nor `TRUE` and `true`).
+
+```rust
+#[test]
+fn csv_cells_are_the_files_text_in_every_block() {
+    let dir = folder("astext");
+    let path = dir.join("floats.csv");
+    let mut text = String::from("f,b\n");
+    (0..3000).for_each(|_| text.push_str("1.50,TRUE\n"));
+    text.push_str("x,y\n");
+    std::fs::write(&path, text).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    let types: Vec<_> = t.schema().fields().iter().map(|f| f.data_type().clone()).collect();
+    assert_eq!(types, [DataType::Float64, DataType::Boolean]);
+    assert_eq!(t.rows(0, 1).unwrap(), [["1.50", "TRUE"]]);
+    assert_eq!(t.rows(2999, 3001).unwrap(), [["1.50", "TRUE"], ["x", "y"]]);
+}
+```
+
+A CSV with only its header has text columns, not `Null` ones, and no
+rows; so does a JSON key that is null all through the sample.
+
+```rust
+#[test]
+fn columns_with_no_values_in_the_sample_are_text() {
+    let dir = folder("headeronly");
+    for (name, body) in [("newline.csv", "a,b\n"), ("bare.csv", "a,b"), ("nulls.json", "{\"a\":1,\"n\":null}\n")] {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        let mut t = Table::open(&path).unwrap();
+        let last = t.schema().fields().last().unwrap().clone();
+        assert_eq!(last.data_type(), &DataType::Utf8, "{name}");
+        if name.ends_with(".csv") {
+            assert_eq!(t.row_count().unwrap(), 0, "{name}");
+            assert!(t.rows(0, 5).unwrap().is_empty(), "{name}");
+        }
+    }
+}
+```
+
+A JSON value of another type than its column's sample shows as text: a
+string as its content, anything else as compact JSON with numbers as
+written. A key that isn't in the sample is not a column.
+
+```rust
+#[test]
+fn json_values_of_another_type_show_as_text_and_unsampled_keys_are_dropped() {
+    let dir = folder("jsontext");
+    let path = dir.join("later.json");
+    let mut text = String::new();
+    (0..1500).for_each(|i| text.push_str(&format!("{{\"id\":{i},\"s\":\"v{i}\"}}\n")));
+    text.push_str("{\"id\":\"word\",\"s\":{\"a\":[1,2.50,\"q\\\"}\"],\"b\":null,\"c\":{}},\"extra\":1}\n");
+    text.push_str("{\"s\":true,\"id\":1e3}\n");
+    std::fs::write(&path, text).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    let fields: Vec<_> = t.schema().fields().iter().map(|f| (f.name().clone(), f.data_type().clone())).collect();
+    assert_eq!(fields, [("id".to_string(), DataType::Int64), ("s".to_string(), DataType::Utf8)]);
+    assert_eq!(
+        t.rows(1499, 1502).unwrap(),
+        [["1499", "v1499"], ["word", r#"{"a":[1,2.50,"q\"}"],"b":null,"c":{}}"#], ["1e3", "true"]]
+    );
+}
+```
+
+## Ragged CSV
+
+A row shorter than the header is padded with nulls and a longer one loses
+its extra fields, in the sample that opening reads and further down.
+
+```rust
+#[test]
+fn csv_rows_of_the_wrong_length_are_padded_or_cut() {
+    let dir = folder("ragged");
+    let path = dir.join("ragged.csv");
+    std::fs::write(&path, "a,b\n1,2\n3\n4,5,6\n\"7\",\"8,9\",\"x\ny\"\n").unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.rows(0, 9).unwrap(), [["1", "2"], ["3", ""], ["4", "5"], ["7", "8,9"]]);
+    assert_eq!(cell(&mut t, 1, 1), None);
+    let mut text = String::from("a,b\n");
+    (0..3000).for_each(|i| text.push_str(&format!("{i},{i}\n")));
+    text.push_str("9\n1,2,3,4,5\n");
+    std::fs::write(&path, text).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.rows(2048, 2050).unwrap().len(), 2);
+    assert_eq!(t.rows(2999, 3005).unwrap(), [["2999", "2999"], ["9", ""], ["1", "2"]]);
+    assert_eq!(t.row_count().unwrap(), 3002);
+}
+```
+
+An error the CSV reader reports for a record names the file's line where
+that record begins, counted from the start of the file, not from where the
+read began. Every record the reader is given has been walked and fits, so
+a real file rarely makes it fail (bytes that are not UTF-8 are replaced,
+below); the error is made here as Arrow words it, for the 1,027th record
+of a read that starts at row 2048, where every row takes two lines, so
+the record is row 3074 and starts at line 6150.
+
+```rust
+#[test]
+fn csv_errors_name_the_line_from_the_start_of_the_file() {
+    let dir = folder("lines");
+    let path = dir.join("lines.csv");
+    let mut bytes = b"id,note\n".to_vec();
+    (0..3100).for_each(|i| bytes.extend(format!("{i},\"two\nlines\"\n").as_bytes()));
+    std::fs::write(&path, bytes).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.rows(2049, 2050).unwrap(), [["2049", "two\nlines"]]);
+    let Source::Text(text) = &t.source else { panic!("not text") };
+    let from = text.checkpoints[2];
+    let e = ArrowError::CsvError("incorrect number of fields for line 1027, expected 2 got 3".into());
+    assert_eq!(text.relined(from, e).0, "Csv error: incorrect number of fields for line 6150, expected 2 got 3");
+}
+```
+
+## Bytes that are not UTF-8
+
+A byte that is not UTF-8 shows as `�` in its field, and every row of its
+block reads, in CSV and JSON: here row 1500 of 3000, in the block of rows
+1024 to 2047, holds the byte `\xff` (and the JSON one, also a cut
+character, `\xe2\x82`). Each bad sequence is one `�`; the rest of the field
+and every other row are as the file has them, the count doesn't change,
+and the next block still starts at row 2048. A bad byte in the rows that
+opening samples for the columns doesn't stop the file opening. A row of
+20 MB of bad bytes fits the CSV budget as it is in the file (twice 20 MB)
+but not replaced (three bytes each): every read of its block is that
+error, since the walk that fits a read to the budget counts the file's
+bytes, not the replaced text.
+
+```rust
+#[test]
+fn a_byte_that_is_not_utf8_shows_as_a_replacement_character() {
+    let dir = folder("notutf8");
+    for ext in ["csv", "json"] {
+        let path = dir.join(format!("bad.{ext}"));
+        let mut bytes = if ext == "csv" { b"n,word\n".to_vec() } else { Vec::new() };
+        for r in 0..3000 {
+            let word = if r == 1500 { b"ab\xffcd\xe2\x82".to_vec() } else { format!("w{r}").into_bytes() };
+            if ext == "csv" {
+                bytes.extend(format!("{r},").as_bytes());
+                bytes.extend(&word);
+            } else {
+                bytes.extend(format!("{{\"n\":{r},\"word\":\"").as_bytes());
+                bytes.extend(&word);
+                bytes.extend(b"\"}");
+            }
+            bytes.push(b'\n');
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let mut t = Table::open(&path).unwrap();
+        assert_eq!(t.row_count().unwrap(), 3000, "{ext}");
+        let rows = t.rows(1024, 2048).unwrap_or_else(|e| panic!("{ext}: {e}"));
+        assert_eq!(rows.len(), 1024, "{ext}");
+        for (k, row) in rows.iter().enumerate() {
+            let r = 1024 + k;
+            let word = if r == 1500 { "ab\u{FFFD}cd\u{FFFD}".to_string() } else { format!("w{r}") };
+            assert_eq!(row, &[r.to_string(), word], "{ext}");
+        }
+        for r in 1024..2048 {
+            assert!(t.cell(r, 1).is_ok(), "{ext}: row {r}");
+        }
+        assert_eq!(cell(&mut t, 1500, 1).as_deref(), Some("ab\u{FFFD}cd\u{FFFD}"), "{ext}");
+        assert_eq!(t.rows(2048, 2050).unwrap(), [["2048", "w2048"], ["2049", "w2049"]], "{ext}");
+        assert_eq!(t.row_count().unwrap(), 3000, "{ext}");
+        let path = dir.join(format!("early.{ext}"));
+        let body: &[u8] = if ext == "csv" { b"n,w\n1,a\xffb\n2,c\n" } else { b"{\"n\":1,\"w\":\"a\xffb\"}\n{\"n\":2,\"w\":\"c\"}\n" };
+        std::fs::write(&path, body).unwrap();
+        let mut t = Table::open(&path).unwrap_or_else(|e| panic!("{ext}: {e}"));
+        assert_eq!(t.rows(0, 2).unwrap(), [["1", "a\u{FFFD}b"], ["2", "c"]], "{ext}");
+    }
+    let path = dir.join("wide.csv");
+    let mut bytes = b"a\n1\n".to_vec();
+    bytes.extend(vec![0xff; 20 << 20]);
+    bytes.extend(b"\n3\n");
+    std::fs::write(&path, bytes).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.row_count().unwrap(), 3);
+    for a in 0..3 {
+        let e = t.rows(a, a + 1).unwrap_err();
+        assert!(e.0.starts_with("these rows are too long to show: with their bytes that are not UTF-8 replaced"), "{e}");
+    }
+}
+```
+
+## One JSON object per line
+
+A `.json` file whose objects are not one per line is an error naming the
+line, never rows counted one way and read another. Here an object is
+spread over three lines at line 1200: the rows before its block read, and
+any read or count that reaches it is that error.
+
+```rust
+#[test]
+fn json_that_is_not_one_object_per_line_is_an_error_never_wrong_rows() {
+    let dir = folder("ndjsonlines");
+    let path = dir.join("pretty.json");
+    let mut text = String::new();
+    (0..1199).for_each(|i| text.push_str(&format!("{{\"id\":{i}}}\n")));
+    text.push_str("{\n  \"id\": 1199\n}\n");
+    (1200..3000).for_each(|i| text.push_str(&format!("{{\"id\":{i}}}\n")));
+    std::fs::write(&path, text).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.rows(0, 3).unwrap(), [["0"], ["1"], ["2"]]);
+    let message = "not newline-delimited JSON (line 1200)";
+    assert_eq!(t.row_count().unwrap_err().0, message);
+    for a in [1023, 1024, 1199, 2048, 2990] {
+        match t.rows(a, a + 5) {
+            Err(e) => assert_eq!(e.0, message),
+            Ok(rows) => rows.iter().enumerate().for_each(|(k, row)| assert_eq!(row[0], (a + k).to_string())),
+        }
+    }
+    assert_eq!(t.rows(1020, 1023).unwrap(), [["1020"], ["1021"], ["1022"]]);
+    for (name, body, line) in [
+        ("two", "{\"id\":0}\n{\"id\":1} {\"id\":2}\n", 2),
+        ("array", "[{\"id\":0},{\"id\":1}]\n", 1),
+        ("scalar", "{\"id\":0}\n7\n", 2),
+        ("open", "{\"id\":0}\n{\"id\":\n", 2),
+        ("closed", "{\"id\":0}}\n", 1),
+        ("string", "{\"id\":0}\n\n\n{\"id\":\"a\n\"}\n", 4),
+    ] {
+        let path = dir.join(format!("{name}.json"));
+        std::fs::write(&path, body).unwrap();
+        let e = Table::open(&path).and_then(|mut t| t.row_count()).unwrap_err();
+        assert_eq!(e.0, format!("not newline-delimited JSON (line {line})"), "{name}");
+    }
+    let path = dir.join("braces.json");
+    std::fs::write(&path, "{\"s\":\"a}\\\"{[\",\"n\":[{\"m\":1}]}\r\n  \n{\"s\":\"b\"}").unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.row_count().unwrap(), 2);
+    assert_eq!(t.rows(0, 2).unwrap(), [["a}\"{[", r#"[{"m":1}]"#], ["b", ""]]);
+}
+```
+
+The first line's keys give the columns' order, read from its first
+megabyte as bytes: a line longer than that, cut through a two-byte
+character at any of the four alignments, still opens.
+
+```rust
+#[test]
+fn a_json_first_line_over_a_megabyte_opens() {
+    let dir = folder("bigline");
+    let path = dir.join("big.json");
+    for shift in 0..4 {
+        let mut s = format!("{{\"z\":1,\"s\":\"{}", "x".repeat(shift));
+        while s.len() < (1 << 20) + 10 {
+            s.push('é');
+        }
+        s.push_str("\"}\n");
+        std::fs::write(&path, &s).unwrap();
+        let mut t = Table::open(&path).unwrap_or_else(|e| panic!("shift {shift}: {e}"));
+        let names: Vec<_> = t.schema().fields().iter().map(|f| f.name().clone()).collect();
+        assert_eq!(names, ["z", "s"], "shift {shift}");
+        assert_eq!(cell(&mut t, 0, 0).as_deref(), Some("1"));
+    }
+}
+```
+
+## Time zones
+
+A timestamp in a named zone, which Arrow can't read without `chrono-tz`,
+shows as the instant in UTC followed by the zone; so does one in a zone
+that doesn't exist. A fixed offset shows as Arrow shows it. A value Arrow
+can't display (a timestamp past the year 262,143) is `#error` for its cell
+only, and the rest of the rows still come back.
+
+```rust
+#[test]
+fn timestamps_in_a_named_zone_show_in_utc_with_the_zone() {
+    use arrow_array::TimestampMillisecondArray;
+    let dir = folder("zones");
+    let day = 86_400_000;
+    let columns: Vec<(&str, ArrayRef)> = vec![
+        ("named", Arc::new(TimestampMillisecondArray::from(vec![Some(0), None]).with_timezone("America/New_York"))),
+        ("bad", Arc::new(TimestampMillisecondArray::from(vec![day, 0]).with_timezone("Not/AZone"))),
+        ("offset", Arc::new(TimestampMillisecondArray::from(vec![0, 0]).with_timezone("+05:00"))),
+        ("huge", Arc::new(TimestampMillisecondArray::from(vec![i64::MAX, 0]))),
+    ];
+    let batch = RecordBatch::try_from_iter(columns).unwrap();
+    for (format, ext) in [(Format::Parquet, "parquet"), (Format::Ipc, "arrow")] {
+        let path = dir.join(format!("zones.{ext}"));
+        write(format, &path, std::slice::from_ref(&batch), None);
+        let mut t = Table::open(&path).unwrap();
+        assert_eq!(
+            t.rows(0, 2).unwrap(),
+            [
+                ["1970-01-01T00:00:00Z[America/New_York]", "1970-01-02T00:00:00Z[Not/AZone]", "1970-01-01T05:00:00+05:00", "#error"],
+                ["", "1970-01-01T00:00:00Z[Not/AZone]", "1970-01-01T05:00:00+05:00", "1970-01-01T00:00:00"],
+            ],
+            "{ext}"
+        );
+        assert_eq!(cell(&mut t, 0, 0).as_deref(), Some("1970-01-01T00:00:00Z[America/New_York]"), "{ext}");
+        assert_eq!(cell(&mut t, 1, 0), None, "{ext}");
+        assert_eq!(cell(&mut t, 0, 3).as_deref(), Some("#error"), "{ext}");
+    }
+}
+```
+
+## The memory budget
+
+A value longer than `MAX_CHARS` characters is cut there, with `…` after
+it, in `rows` and in `cell`, and `cell` says it was cut. A value of
+exactly `MAX_CHARS` is whole.
+
+```rust
+#[test]
+fn long_values_are_cut_for_display_and_cell_says_so() {
+    let dir = folder("cut");
+    let path = dir.join("long.csv");
+    let (long, exact) = ("é".repeat(MAX_CHARS + 5), "x".repeat(MAX_CHARS));
+    std::fs::write(&path, format!("s,n\n{long},1\n{exact},2\n")).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    let cut = format!("{}…", "é".repeat(MAX_CHARS));
+    assert_eq!(t.rows(0, 2).unwrap(), [[cut.clone(), "1".to_string()], [exact.clone(), "2".to_string()]]);
+    assert_eq!(t.cell(0, 0).unwrap(), Some(Cell { text: cut, cut: true }));
+    assert_eq!(t.cell(1, 0).unwrap(), Some(Cell { text: exact, cut: false }));
+}
+```
+
+A cut that would fall inside an accented letter, after its base and
+before its combining accent, or inside a family emoji joined by
+zero-width joiners, moves back to before the letter or the emoji.
+
+```rust
+#[test]
+fn a_cut_does_not_split_an_accent_or_a_joined_emoji() {
+    let dir = folder("grapheme");
+    let path = dir.join("marks.csv");
+    let x = |n: usize| "x".repeat(n);
+    let accent = format!("{}e\u{301}\u{301}tail", x(MAX_CHARS - 1));
+    let joined = format!("{}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", x(MAX_CHARS - 2));
+    let before_joiner = format!("{}\u{1F468}\u{200D}\u{1F469}", x(MAX_CHARS - 1));
+    std::fs::write(&path, format!("s\n{accent}\n{joined}\n{before_joiner}\n")).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    let rows = t.rows(0, 3).unwrap();
+    assert_eq!(rows[0][0], format!("{}…", x(MAX_CHARS - 1)));
+    assert_eq!(rows[1][0], format!("{}…", x(MAX_CHARS - 2)));
+    assert_eq!(rows[2][0], format!("{}…", x(MAX_CHARS - 1)));
+    assert_eq!(t.cell(0, 0).unwrap(), Some(Cell { text: format!("{}…", x(MAX_CHARS - 1)), cut: true }));
+}
+```
+
+A CSV or JSON row that would take more than the budget to read is an
+error for that row: a read from before it stops before it, and the rows
+after it read.
+
+```rust
+#[test]
+fn a_text_row_over_the_budget_is_an_error_for_that_row_only() {
+    let dir = folder("textbudget");
+    for (ext, body) in [
+        ("csv", format!("a\n1\n{}\n3\n", "x".repeat(BUDGET / 2 + 1))),
+        ("json", format!("{{\"a\":1}}\n{{\"a\":\"{}\"}}\n{{\"a\":3}}\n", "x".repeat(BUDGET / 3 + 1))),
+    ] {
+        let path = dir.join(format!("long.{ext}"));
+        std::fs::write(&path, body).unwrap();
+        let mut t = Table::open(&path).unwrap();
+        assert_eq!(t.row_count().unwrap(), 3, "{ext}");
+        assert_eq!(t.rows(0, 3).unwrap(), [["1"]], "{ext}");
+        let e = t.rows(1, 3).unwrap_err();
+        assert!(e.0.starts_with("row 1 is too long to show"), "{ext}: {e}");
+        assert_eq!(t.rows(2, 3).unwrap(), [["3"]], "{ext}");
+        assert_eq!(cell(&mut t, 2, 0).as_deref(), Some("3"), "{ext}");
+    }
+}
+```
+
+The same holds for the file's last row with no line end after it: a row
+over the budget by its number of fields alone (four million empty CSV
+fields, a JSON list of four million zeros), which is the error for that
+row, never an empty read as if the file ended before it.
+
+```rust
+#[test]
+fn a_last_text_row_over_the_budget_is_an_error_not_dropped() {
+    let dir = folder("lastrow");
+    for (ext, body, row) in [
+        ("csv", format!("a\n1\n2\n{}", ",".repeat(4_000_000)), 2),
+        ("json", format!("{{\"a\":1}}\n{{\"a\":[{}0]}}", "0,".repeat(4_000_000)), 1),
+    ] {
+        let path = dir.join(format!("last.{ext}"));
+        std::fs::write(&path, body).unwrap();
+        let mut t = Table::open(&path).unwrap();
+        assert_eq!(t.row_count().unwrap(), row + 1, "{ext}");
+        assert_eq!(t.rows(0, 10).unwrap().len(), row, "{ext}");
+        let message = format!("row {row} is too long to show");
+        let e = t.rows(row, row + 1).unwrap_err();
+        assert!(e.0.starts_with(&message), "{ext}: {e}");
+        let e = t.cell(row, 0).unwrap_err();
+        assert!(e.0.starts_with(&message), "{ext}: {e}");
+        assert_eq!(t.row_count().unwrap(), row + 1, "{ext}");
+    }
+}
+```
+
+Opening samples whole rows from the first `SAMPLE_BYTES` only. Here the
+second row would make the first column text, but it ends past
+`SAMPLE_BYTES`, so the column is integers (and the word still shows). A
+JSON first row, or a CSV header, longer than `SAMPLE_BYTES` can't be
+sampled, and opening says so.
+
+```rust
+#[test]
+fn the_sample_is_capped_in_bytes() {
+    let dir = folder("sample");
+    let pad = "p".repeat(3 << 20);
+    let path = dir.join("pad.csv");
+    std::fs::write(&path, format!("n,pad\n1,{pad}\nword,{pad}\n2,x\n")).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.schema().field(0).data_type(), &DataType::Int64);
+    assert_eq!(cell(&mut t, 1, 0).as_deref(), Some("word"));
+    let long = "x".repeat(SAMPLE_BYTES as usize);
+    let path = dir.join("long.json");
+    std::fs::write(&path, format!("{{\"a\":\"{long}\"}}\n")).unwrap();
+    assert_eq!(Table::open(&path).err().unwrap().0, "the first row is longer than 4 MB, too long to find the columns in");
+    let path = dir.join("long.csv");
+    std::fs::write(&path, format!("{long}\n1\n")).unwrap();
+    assert_eq!(Table::open(&path).err().unwrap().0, "the header is longer than 4 MB, too long to find the columns in");
+}
+```
+
+Parquet and Arrow IPC files of 80 values of 1 MB each, compressed to a few
+kilobytes: a read asked for all 80 gets fewer, and reading on from where
+each read stops gets every row, in order. A Parquet row, or an Arrow
+record batch, that alone passes the budget is an error. An Arrow file
+whose compressed buffers claim a terabyte uncompressed is an error before
+anything is decompressed.
+
+```rust
+fn megabyte_rows(n: usize) -> RecordBatch {
+    let mb = "a".repeat(1 << 20);
+    let values: Vec<String> = (0..n).map(|i| format!("{i:02}{mb}")).collect();
+    RecordBatch::try_from_iter(vec![("s", Arc::new(StringArray::from(values)) as ArrayRef)]).unwrap()
+}
+
+fn compressed(format: Format, path: &Path, batches: &[RecordBatch]) {
+    let file = File::create(path).unwrap();
+    if format == Format::Parquet {
+        let props = parquet::file::properties::WriterProperties::builder()
+            .set_compression(parquet::basic::Compression::ZSTD(Default::default()))
+            .set_dictionary_enabled(false)
+            .build();
+        let mut w = parquet::arrow::ArrowWriter::try_new(file, batches[0].schema(), Some(props)).unwrap();
+        batches.iter().for_each(|b| w.write(b).unwrap());
+        w.close().unwrap();
+    } else {
+        let options = arrow_ipc::writer::IpcWriteOptions::default().try_with_compression(Some(arrow_ipc::CompressionType::ZSTD)).unwrap();
+        let mut w = arrow_ipc::writer::FileWriter::try_new_with_options(file, &batches[0].schema(), options).unwrap();
+        batches.iter().for_each(|b| w.write(b).unwrap());
+        w.finish().unwrap();
+    }
+}
+
+fn read_on(t: &mut Table, n: usize) -> usize {
+    let (mut a, mut reads) = (0, 0);
+    while a < n {
+        let rows = t.rows(a, n).unwrap();
+        assert!(!rows.is_empty() && rows.len() < n, "rows({a}, {n}) gave {}", rows.len());
+        for (k, row) in rows.iter().enumerate() {
+            assert!(row[0].starts_with(&format!("{:02}a", a + k)) && row[0].ends_with('…'), "row {}", a + k);
+        }
+        a += rows.len();
+        reads += 1;
+    }
+    reads
+}
+
+#[test]
+fn binary_reads_stay_within_the_budget() {
+    let dir = folder("binbudget");
+    let all = megabyte_rows(80);
+    let path = dir.join("big.parquet");
+    compressed(Format::Parquet, &path, std::slice::from_ref(&all));
+    assert!(std::fs::metadata(&path).unwrap().len() < 1 << 20);
+    let mut t = Table::open(&path).unwrap();
+    assert!(read_on(&mut t, 80) >= 2);
+    assert!(t.rows(75, 80).unwrap()[0][0].starts_with("75a"));
+
+    let path = dir.join("batches.arrow");
+    let batches: Vec<_> = (0..10).map(|k| all.slice(k * 8, 8)).collect();
+    compressed(Format::Ipc, &path, &batches);
+    let mut t = Table::open(&path).unwrap();
+    assert!(read_on(&mut t, 80) >= 2);
+
+    let path = dir.join("one.arrow");
+    compressed(Format::Ipc, &path, std::slice::from_ref(&all));
+    let e = Table::open(&path).unwrap().rows(0, 1).unwrap_err();
+    assert!(e.0.starts_with("row 0 is in an Arrow record batch that would take 80 MB"), "{e}");
+
+    let mut bytes = std::fs::read(&path).unwrap();
+    let frames: Vec<usize> = (8..bytes.len() - 4).filter(|&i| bytes[i..i + 4] == [0x28, 0xb5, 0x2f, 0xfd]).collect();
+    assert!(!frames.is_empty());
+    frames.iter().for_each(|&i| bytes[i - 8..i].copy_from_slice(&(1i64 << 40).to_le_bytes()));
+    let path = dir.join("lie.arrow");
+    std::fs::write(&path, bytes).unwrap();
+    let e = Table::open(&path).unwrap().rows(0, 1).unwrap_err();
+    assert!(e.0.contains("would take"), "{e}");
+
+    let huge = RecordBatch::try_from_iter(vec![("s", Arc::new(StringArray::from(vec!["b".repeat(BUDGET + 1)])) as ArrayRef)]).unwrap();
+    let path = dir.join("huge.parquet");
+    compressed(Format::Parquet, &path, &[huge]);
+    let e = Table::open(&path).unwrap().rows(0, 1).unwrap_err();
+    assert!(e.0.starts_with("row 0 is too long to show"), "{e}");
+}
+```
+
+Text written with a dictionary, by a writer that recorded no decoded size,
+is what the footer can't bound: every row decodes to a whole dictionary
+value, here two values of `len` bytes taken in turn, beside an `id`
+column. The file is a few hundred bytes.
+
+```rust
+fn dictionary_parquet(path: &Path, len: usize, rows: usize) {
+    use arrow_array::{types::Int32Type, DictionaryArray, Int32Array};
+    let values: Vec<String> = (0..2).map(|k| format!("{k}{}", "a".repeat(len))).collect();
+    let keys = Int32Array::from((0..rows).map(|i| (i % 2) as i32).collect::<Vec<_>>());
+    let text = DictionaryArray::<Int32Type>::try_new(keys, Arc::new(StringArray::from(values))).unwrap();
+    let ids = Int64Array::from((0..rows as i64).collect::<Vec<_>>());
+    let batch = RecordBatch::try_from_iter(vec![("id", Arc::new(ids) as ArrayRef), ("s", Arc::new(text) as ArrayRef)]).unwrap();
+    let props = parquet::file::properties::WriterProperties::builder()
+        .set_compression(parquet::basic::Compression::ZSTD(Default::default()))
+        .set_dictionary_page_size_limit(1 << 30)
+        .set_statistics_enabled(parquet::file::properties::EnabledStatistics::None)
+        .build();
+    let options = parquet::arrow::arrow_writer::ArrowWriterOptions::new().with_properties(props).with_skip_arrow_metadata(true);
+    let mut w = parquet::arrow::ArrowWriter::try_new_with_options(File::create(path).unwrap(), batch.schema(), options).unwrap();
+    w.write(&batch).unwrap();
+    let meta = w.close().unwrap();
+    assert!(meta.row_groups()[0].columns()[1].unencoded_byte_array_data_bytes().is_none());
+}
+
+fn held(t: &Table) -> usize {
+    t.window.as_ref().map_or(0, |w| w.batches.iter().map(RecordBatch::get_array_memory_size).sum())
+}
+```
+
+With values of 1 MB, the footer's estimate says a block of rows fits,
+and decoding stops at the budget well before the end of the block: a read
+from further on starts at the row asked for. With values of 8 MB, what a
+read holds stays within the budget, and every read is at least its first
+row.
+
+```rust
+#[test]
+fn parquet_dictionary_text_reads_from_the_row_asked_within_the_budget() {
+    let dir = folder("pqdict");
+    for (mb, rows, points) in [(1, 2048, vec![0, 1000, 1023, 1500, 2047, 1024]), (8, 1024, vec![0, 500, 1023])] {
+        let path = dir.join(format!("dict{mb}.parquet"));
+        dictionary_parquet(&path, mb << 20, rows);
+        let mut shared = Table::open(&path).unwrap();
+        for a in points {
+            for t in [&mut Table::open(&path).unwrap(), &mut shared] {
+                let got = t.rows(a, a + 50).unwrap();
+                assert!(!got.is_empty(), "{mb} MB: rows({a}, {}) is empty", a + 50);
+                for (k, row) in got.iter().enumerate() {
+                    assert_eq!(row[0], (a + k).to_string(), "{mb} MB: row {}", a + k);
+                    assert!(row[1].starts_with(&format!("{}a", (a + k) % 2)), "{mb} MB: row {}", a + k);
+                }
+                assert!(held(t) <= BUDGET, "{mb} MB: rows({a}, ..) holds {} MB", held(t) >> 20);
+                assert_eq!(cell(t, a, 0), Some(a.to_string()), "{mb} MB");
+            }
+        }
+    }
+}
+```
+
+## Timing
+
+Not a pass or fail check, and not run by default: the time to open a
+1,000,000-row CSV, Parquet and Arrow IPC file and read its first screen
+(50 rows), to count its rows, and to read its last screen, then the last
+screen again a screen up (inside the window). Run it in a release build:
+
+```text
+cargo test --release --lib table::tests::timing -- --ignored --nocapture
+```
+
+```rust
+#[test]
+#[ignore]
+fn timing() {
+    use std::time::Instant;
+    let dir = folder("timing");
+    let n = 1_000_000;
+    for (format, ext) in [(Format::Csv, "csv"), (Format::Parquet, "parquet"), (Format::Ipc, "arrow"), (Format::Ndjson, "ndjson")] {
+        let path = dir.join(format!("timing.{ext}"));
+        write_rule(format, &path, n, None);
+        let size = std::fs::metadata(&path).unwrap().len();
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        let mut t = Table::open(&path).unwrap();
+        let first = t.rows(0, 50).unwrap();
+        let first_ms = ms(start);
+        let start = Instant::now();
+        assert_eq!(t.row_count().unwrap(), n);
+        let count_ms = ms(start);
+        let start = Instant::now();
+        let last = t.rows(n - 50, n).unwrap();
+        let last_ms = ms(start);
+        let start = Instant::now();
+        t.rows(n - 100, n - 50).unwrap();
+        let again_ms = ms(start);
+        assert_eq!((first.len(), last.len()), (50, 50));
+        assert_eq!(last[49], rule_row(n - 1));
+        println!(
+            "{ext:8} {:>4} MB: open + first screen {first_ms:7.1} ms, count {count_ms:7.1} ms, last screen {last_ms:7.1} ms, a screen up {again_ms:5.1} ms",
+            size / 1_000_000
+        );
+    }
+}
+```

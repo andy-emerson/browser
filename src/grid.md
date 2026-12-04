@@ -1,0 +1,480 @@
+# Grid: the table viewer's page and the reader behind it
+
+A CSV, Parquet, newline-delimited JSON or Arrow IPC file opens as a page
+of its own kind: a grid laid out as Excel's (W6, D228). The grid page
+(`assets/table/table.html`) is one of our own trusted pages, as the
+terminal's is, and the file stays in Rust: the page is sent the file's
+columns, its row count, and only the rows it shows, and asks for more as
+they come into view. This module is everything of that which needs no
+view, so it is tested directly (`grid.tests.md`):
+
+- **Which addresses** open in the grid (`table_path`).
+- **The page's messages**, a closed set read as every trusted page's are
+  (`GridMessage`, `parse_grid`), and **the replies** sent back (`Reply`,
+  `Reply::script`).
+- **The text shown**, with control and bidirectional characters made
+  visible and inert (`inert`, `shown`).
+- **Paging**: the rows asked for, read again from where a short read
+  stopped, with a row the reader can't read shown as an error and the
+  others kept (`fetch`).
+- **The reader**, a thread of its own for each grid, which opens the file,
+  answers the page's asks and counts the rows, so nothing slow runs on the
+  browser's thread (`Reader`).
+
+`main.md` ("A table") builds the view (`wrapper::build_table`), starts the
+reader, and passes the page's asks to it and its replies to the page.
+
+```rust
+use crate::table::{self, Cell, Format, Table};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+```
+
+## Which addresses
+
+A `file:` address whose file's extension the reader knows
+(`table::Format::from_path`, without case: `.csv`; `.parquet` or `.pq`;
+`.json`, `.ndjson` or `.jsonl`; `.arrow`, `.ipc` or `.feather`) opens in
+the grid. Its path is the address's as the `url` crate reads it (`%20` a
+space); a query or a fragment is no part of it, and an address naming a
+host other than the local one has none.
+
+Which file a grid reads is fixed here, from its page's address in the
+navigator, when its view is built (`main.md`, "A table"): the grid's page
+never names a file, so it can ask only for rows and cells of the one its
+reader holds.
+
+```rust
+pub fn table_path(address: &str) -> Option<PathBuf> {
+    let url = url::Url::parse(address).ok()?;
+    if url.scheme() != "file" {
+        return None;
+    }
+    let path = url.to_file_path().ok()?;
+    Format::from_path(&path)?;
+    Some(path)
+}
+
+pub fn is_table(address: &str) -> bool {
+    table_path(address).is_some()
+}
+```
+
+## The page's messages
+
+The grid page's messages are read as the bar's and the terminal's are
+(`ui.md`, "The messages from the trusted views"): a closed set, each a
+JSON object whose `type` names it, with nothing unknown, malformed or
+larger than `ui::MAX_MESSAGE_BYTES` accepted (D7). The page may say it is
+ready, and ask for:
+
+- `rows`: rows `from` to `to` (`to` excluded), and of each the columns
+  `left` to `right` (`right` excluded), all counted from 0;
+- `cell`: the value of row `row` in column `col`, whole as the reader
+  gives it, for the query bar.
+
+Each ask carries the page's number for it, `seq`, which its reply carries
+back, so the page knows which ask a reply answers.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum GridMessage {
+    Ready {},
+    Rows { seq: u64, from: usize, to: usize, left: usize, right: usize },
+    Cell { seq: u64, row: usize, col: usize },
+}
+```
+
+The field types do part of the checking: a negative or fractional number
+doesn't fit `usize` or `u64`, and the message is dropped. An ask for rows
+must ask for something, and not too much: at least one row and one
+column, at most `MAX_ASK_ROWS` rows and `MAX_ASK_COLUMNS` columns. The
+page asks for what is on screen and a margin around it, about 140 rows
+and 50 columns on a 4K screen; the limits bound one reply's size whatever
+a page asks (with `GRID_CHARS`, below). A row or column past the table's
+end isn't refused here, where the table isn't known: the reader answers
+it with nothing (`fetch`).
+
+```rust
+pub const MAX_ASK_ROWS: usize = 200;
+
+pub const MAX_ASK_COLUMNS: usize = 100;
+
+pub fn parse_grid(raw: &str) -> Option<GridMessage> {
+    let message: GridMessage = crate::ui::parse_within(raw, crate::ui::MAX_MESSAGE_BYTES)?;
+    match &message {
+        GridMessage::Rows { from, to, left, right, .. }
+            if from >= to || left >= right || to - from > MAX_ASK_ROWS || right - left > MAX_ASK_COLUMNS =>
+        {
+            None
+        }
+        _ => Some(message),
+    }
+}
+```
+
+## The text shown
+
+A cell's text is the file's, character for character (`table.md`, "What
+the grid must do with the text"), so it can hold control characters (a
+bell, an escape, a line break) and the characters that reorder the text
+around them (U+202E, right-to-left override). Every text of the file the
+page shows (a cell, a column's name, the file's own name, a reader's
+error) is set only as text (`textContent`), never as markup, each cell
+isolated for direction (`unicode-bidi: isolate`); and before any of it is
+sent, `inert` replaces each such character with a visible stand-in that
+does nothing:
+
+- a C0 control (U+0000 to U+001F) by its Control Pictures symbol (U+2400
+  to U+241F: `␇` for a bell, `␛` for an escape, `␊` for a line feed), and
+  delete (U+007F) by `␡`;
+- a C1 control (U+0080 to U+009F), a bidirectional control (the marks
+  U+200E, U+200F and U+061C, the embeddings and overrides U+202A to
+  U+202E, the isolates U+2066 to U+2069) and the line and paragraph
+  separators (U+2028, U+2029), which have no symbol of their own, by its
+  code point in angle brackets: `⟨U+202E⟩`.
+
+So no text of the file acts on the page: a cell is one line, and nothing
+in it reorders anything. The joiners that hold an emoji or a script's
+letters together (U+200D, U+200C) are kept, as they reorder nothing.
+
+```rust
+pub fn inert(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c as u32 {
+            n @ 0x00..=0x1F => out.push(char::from_u32(0x2400 + n).unwrap_or('\u{FFFD}')),
+            0x7F => out.push('\u{2421}'),
+            n @ (0x80..=0x9F | 0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0x2028 | 0x2029) => {
+                out.push_str(&format!("⟨U+{n:04X}⟩"));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+```
+
+A grid's cell is a column wide, so it is sent at most `GRID_CHARS`
+characters of its inert text, and `…` after them when there was more
+(`shown`); the query bar is sent the whole value (`Reply::Cell`). Column
+names and the file's name are shown the same way, and a column's type
+(the tooltip over its name), which names a nested column's fields, is
+sent inert. This is only the display's cut, and not the reader's
+(`Cell::cut`, below): every text this long is wider than its column
+anyway.
+
+```rust
+pub const GRID_CHARS: usize = 200;
+
+pub fn shown(text: &str) -> String {
+    let text = inert(text);
+    match text.char_indices().nth(GRID_CHARS) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text,
+    }
+}
+```
+
+## Paging
+
+The grid's reads go through `Source`, the four calls of the reader's
+interface the grid uses (`table.md`, "The interface"), so that the paging
+below is tested against a source that misbehaves on purpose
+(`grid.tests.md`), as well as against real files.
+
+```rust
+pub trait Source {
+    fn row_count(&mut self) -> table::Result<usize>;
+    fn rows(&mut self, a: usize, b: usize) -> table::Result<Vec<Vec<String>>>;
+    fn cell(&mut self, row: usize, col: usize) -> table::Result<Option<Cell>>;
+}
+
+impl Source for Table {
+    fn row_count(&mut self) -> table::Result<usize> {
+        Table::row_count(self)
+    }
+
+    fn rows(&mut self, a: usize, b: usize) -> table::Result<Vec<Vec<String>>> {
+        Table::rows(self, a, b)
+    }
+
+    fn cell(&mut self, row: usize, col: usize) -> table::Result<Option<Cell>> {
+        Table::cell(self, row, col)
+    }
+}
+```
+
+What the page is sent of one row: its cells in the columns asked for, as
+shown, and which of those columns the reader cut (`cut`, by column
+number); or, for a row the reader couldn't read, the reader's error
+(`error`, inert), and no cells.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Line {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub cells: Vec<String>,
+    pub cut: Vec<usize>,
+}
+```
+
+`fetch` reads rows `from` to `to`, columns `left` to `right`, as the
+reader's interface asks its callers to (`table.md`, "The interface", and
+"What the grid must do with the text"):
+
+- **A short read is asked again from where it stopped.** `rows(a, b)`
+  returns at most `table::MAX_ROWS` rows, and fewer when they would pass
+  the reader's memory budget; the rows returned start at `a` and follow
+  each other, so the next read starts after the last one. Only a read
+  that starts at or past the end comes back empty, and that ends the
+  fetch: the lines returned are then fewer than asked, and the page knows
+  the rest are past the end.
+- **A row in error is shown as an error, and the others are kept.** A read
+  that fails is tried again for its first row alone; if that fails too,
+  the row is a line holding the error, and the fetch goes on from the
+  next row. So a row too long to read (the reader's "row N is too long to
+  show") is one error line among the rows around it. Where the reader
+  fails a whole block of rows at once (rows whose bytes that aren't UTF-8,
+  once replaced, would pass the budget; a file changed since it was
+  indexed), each row asked for in that block is an error line: the reader
+  can't say which of them is at fault.
+- **A cut cell is said to be cut.** `rows` gives a cell cut at the
+  reader's `MAX_CHARS` with `…` added, but not that it was cut, which
+  only `cell` says (`Cell::cut`). So each cell that ends in `…` is asked
+  for again by `cell`, which reads it from the rows just read (the
+  reader's window) without reading the file again, and its column is in
+  `cut` when the reader says so. A cell that is the file's own text
+  ending in `…` is asked for too, and isn't cut.
+
+```rust
+pub fn fetch(source: &mut impl Source, from: usize, to: usize, left: usize, right: usize) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let mut at = from;
+    while at < to {
+        let read = match source.rows(at, to) {
+            Err(_) if to - at > 1 => source.rows(at, at + 1),
+            read => read,
+        };
+        match read {
+            Ok(rows) if rows.is_empty() => break,
+            Ok(rows) => {
+                for cells in rows.into_iter().take(to - at) {
+                    lines.push(line(source, at, &cells, left, right));
+                    at += 1;
+                }
+            }
+            Err(e) => {
+                lines.push(Line { error: Some(inert(&e.0)), cells: Vec::new(), cut: Vec::new() });
+                at += 1;
+            }
+        }
+    }
+    lines
+}
+
+fn line(source: &mut impl Source, row: usize, cells: &[String], left: usize, right: usize) -> Line {
+    let mut line = Line { error: None, cells: Vec::new(), cut: Vec::new() };
+    for (col, text) in cells.iter().enumerate().take(right).skip(left) {
+        if text.ends_with('…') && matches!(source.cell(row, col), Ok(Some(Cell { cut: true, .. }))) {
+            line.cut.push(col);
+        }
+        line.cells.push(shown(text));
+    }
+    line
+}
+```
+
+## The replies
+
+What the reader sends the page, each answering an ask or a step of its
+own:
+
+- `opened`: the file opened, with its name, its format, its columns (each
+  its name as shown, its Arrow type, and whether that type is a number's,
+  which the page aligns right), its row count when the file's footer
+  gives it (Parquet and Arrow IPC; `rows`, none for CSV and JSON until
+  counted), and the reader's cut, `limit` (`table::MAX_CHARS`), for the
+  query bar's note;
+- `failed`: the file couldn't be opened (a bad, truncated or wrong-format
+  file, a file not there), with the reader's error: the page shows its
+  error page instead of the grid;
+- `counted`, or `count-failed` with the reader's error: the rows of a CSV
+  or JSON file, once counted;
+- `rows`: the lines of an ask for rows (`fetch`), from its first row and
+  column;
+- `cell`: one value, inert and whole as the reader gives it, `None` for a
+  null, whether the reader cut it, or the reader's error for it.
+
+`script` is each as the page's own call, `window.mako.take`, with the
+reply as JSON, which is a JavaScript expression: its strings can hold no
+character that ends them, whatever the file holds.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Column {
+    pub name: String,
+    pub kind: String,
+    pub numeric: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Reply {
+    Opened { name: String, format: &'static str, columns: Vec<Column>, rows: Option<usize>, limit: usize },
+    Failed { name: String, message: String },
+    Counted { rows: usize },
+    CountFailed { message: String },
+    Rows { seq: u64, from: usize, left: usize, lines: Vec<Line> },
+    Cell { seq: u64, row: usize, col: usize, text: Option<String>, cut: bool, error: Option<String> },
+}
+
+impl Reply {
+    pub fn script(&self) -> String {
+        let json = serde_json::to_string(self).expect("a reply is strings and numbers");
+        format!("window.mako && window.mako.take({json});")
+    }
+}
+```
+
+## The reader
+
+Each grid has a reader: a thread of its own that holds the `Table` and
+answers the page's asks one at a time, sending each reply through
+`reply` (in the browser, an event to the event loop with the view's key,
+which main hands to the page). So opening the file, counting its rows,
+and a read far down a file not walked yet (`table.md`: a few hundred
+milliseconds for 100 MB) never hold up the browser's thread. The asks
+come through a channel (`ask`); dropping the `Reader` closes it, and the
+thread ends once it has finished what it is doing (a count, a read), and
+closes the file.
+
+If the thread can't be started, the page is told the file couldn't be
+opened, with the system's error.
+
+```rust
+pub struct Reader {
+    asks: mpsc::Sender<GridMessage>,
+}
+
+impl Reader {
+    pub fn open(path: PathBuf, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
+        let (asks, taken) = mpsc::channel();
+        let (name, answer) = (shown(&file_name(&path)), reply.clone());
+        let started = std::thread::Builder::new().name("mako-table".into()).spawn(move || serve(&path, &taken, &answer));
+        if let Err(e) = started {
+            reply(Reply::Failed { name, message: format!("the file's reader couldn't start: {e}") });
+        }
+        Reader { asks }
+    }
+
+    pub fn ask(&self, message: GridMessage) {
+        // Fails only once the thread has ended (its file couldn't be
+        // opened): there is nothing left to answer.
+        let _ = self.asks.send(message);
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+```
+
+`serve` opens the file and says so (`opened`, or `failed` and the thread
+ends), then answers the asks (`answer`).
+
+```rust
+fn serve(path: &Path, asks: &mpsc::Receiver<GridMessage>, reply: &impl Fn(Reply)) {
+    let name = shown(&file_name(path));
+    let mut table = match Table::open(path) {
+        Ok(table) => table,
+        Err(e) => return reply(Reply::Failed { name, message: inert(&e.0) }),
+    };
+    let rows = match table.format() {
+        Format::Csv | Format::Ndjson => None,
+        Format::Parquet | Format::Ipc => table.row_count().ok(),
+    };
+    let columns = table
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| Column { name: shown(f.name()), kind: inert(&f.data_type().to_string()), numeric: f.data_type().is_numeric() })
+        .collect();
+    let format = match table.format() {
+        Format::Csv => "CSV",
+        Format::Parquet => "Parquet",
+        Format::Ndjson => "JSON",
+        Format::Ipc => "Arrow",
+    };
+    reply(Reply::Opened { name, format, columns, rows, limit: table::MAX_CHARS });
+    answer(&mut table, rows.is_some(), asks, reply);
+}
+```
+
+`answer` takes the asks in turn. Those waiting together are taken
+together, and only the last ask for rows and the last for a cell of them
+are answered: the page asks again as the user scrolls, and a reply to
+where the grid was a moment ago is no use (the page keeps what it is
+sent, and asks for what it still lacks). The cell is answered first, as
+the user is waiting on the query bar.
+
+A CSV or JSON file's rows are counted once the page has been sent the
+first rows it asked for, and only while no ask is waiting: the first
+screen comes before the count, which walks the whole file, and the page
+shows the count as "counting…" until then. The count is one call that
+can't be broken off, so an ask that comes during it waits for it; the
+page can't ask far down the file before it knows the count, so what
+waits is the selected cell's value and the rows around the first screen.
+
+```rust
+fn answer(source: &mut impl Source, counted: bool, asks: &mpsc::Receiver<GridMessage>, reply: &impl Fn(Reply)) {
+    let (mut counted, mut sent_rows) = (counted, false);
+    loop {
+        let first = if counted || !sent_rows {
+            asks.recv().ok()
+        } else {
+            match asks.try_recv() {
+                Ok(ask) => Some(ask),
+                Err(mpsc::TryRecvError::Empty) => {
+                    counted = true;
+                    reply(match source.row_count() {
+                        Ok(rows) => Reply::Counted { rows },
+                        Err(e) => Reply::CountFailed { message: inert(&e.0) },
+                    });
+                    continue;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => None,
+            }
+        };
+        let Some(first) = first else { return };
+        let (mut rows, mut cell) = (None, None);
+        for ask in std::iter::once(first).chain(asks.try_iter()) {
+            match ask {
+                GridMessage::Rows { .. } => rows = Some(ask),
+                GridMessage::Cell { .. } => cell = Some(ask),
+                GridMessage::Ready {} => {}
+            }
+        }
+        if let Some(GridMessage::Cell { seq, row, col }) = cell {
+            reply(match source.cell(row, col) {
+                Ok(value) => Reply::Cell {
+                    seq,
+                    row,
+                    col,
+                    cut: value.as_ref().is_some_and(|c| c.cut),
+                    text: value.map(|c| inert(&c.text)),
+                    error: None,
+                },
+                Err(e) => Reply::Cell { seq, row, col, text: None, cut: false, error: Some(inert(&e.0)) },
+            });
+        }
+        if let Some(GridMessage::Rows { seq, from, to, left, right }) = rows {
+            reply(Reply::Rows { seq, from, left, lines: fetch(source, from, to, left, right) });
+            sent_rows = true;
+        }
+    }
+}
+```
