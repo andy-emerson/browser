@@ -6827,7 +6827,28 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     let notice = notice.expect("the zoom's notice");
     assert!(notice.contains("zoom") && notice.contains("was kept beside"), "{notice}");
     assert_eq!(aside(&dir), 1, "a damaged old file is set aside before it is written again");
-    assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), s.to_toml());
+    let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+    assert_eq!(s.zoom, 1.0, "the bad zoom at its default in memory");
+    assert!(written.starts_with("version = 2\n") && written.contains("zoom = 7\n"), "the bad value kept as written: {written}");
+    let (_, _, notice) = SettingsFile::read(&dir, false);
+    assert!(notice.is_some_and(|n| n.contains("zoom (")), "still damage at the next launch");
+
+    // A bad At launch is kept too, so the next launch is untrusted, as in
+    // a version-2 file; only missing keys are filled (the Human, 2026-12-04).
+    let dir2 = settings_folder("older-launch");
+    std::fs::write(dir2.join(SETTINGS_FILE), "version = 1\ntrust-at-launch = \"sometimes\"\nmystery = 3\n").unwrap();
+    let (file, s, _) = SettingsFile::read(&dir2, false);
+    assert!(file.launch_unread() && s.trust_at_launch == TrustAtLaunch::AsQuit, "untrusted this launch");
+    let written = std::fs::read_to_string(dir2.join(SETTINGS_FILE)).unwrap();
+    assert!(written.starts_with("version = 2\n") && written.contains("trust-at-launch = \"sometimes\"") && written.contains("mystery = 3"), "{written}");
+    let (again, _, notice) = SettingsFile::read(&dir2, false);
+    assert!(again.launch_unread(), "and the next launch untrusted too, not as-quit: {written}");
+    assert!(notice.is_some_and(|n| n.contains("mystery")), "the unknown key still reported");
+    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta"] {
+        assert!(written.contains(&format!("\n{key} = ")), "{key} filled in: {written}");
+    }
+    assert!(written.contains("[trust]\nblocking = \"follow-trust\"\nhistory = \"follow-trust\"\nsite-data = \"follow-trust\"\n"), "{written}");
+    let _ = std::fs::remove_dir_all(&dir2);
 
     for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "trust"] {
         let text = if key == "trust" {
@@ -6846,6 +6867,60 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     let (_, _, notice) = SettingsFile::read(&dir, false);
     assert!(notice.is_some_and(|n| n.contains("zoom (missing)") && n.contains("left as it is")), "a current file is not rewritten at launch");
     assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), current_without("zoom"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+A settings write that fails never leaves no file (review of W2,
+2026-12-04): the new text goes to a temporary file first, and a damaged
+file is set aside only once that is written, so a write that fails
+leaves `settings.toml` as it was, and nothing beside it. A version-1
+file whose update fails is said in the Sidebar's notice, with or without
+other damage, and a later failed save is said too. A temporary file's
+place taken by a folder makes every write here fail. This fails if a
+failed write lost the file, a failed update went unsaid, or it silenced
+the next failure.
+
+```rust
+#[test]
+fn a_failed_settings_write_keeps_the_file_and_is_said() {
+    let dir = settings_folder("write-fails");
+    let blocker = dir.join(format!("{SETTINGS_FILE}.tmp-{}", std::process::id()));
+    let names = |dir: &Path| {
+        let mut n: Vec<String> = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        n.sort();
+        n
+    };
+    let damaged = current_without("zoom");
+    std::fs::write(dir.join(SETTINGS_FILE), &damaged).unwrap();
+    let (mut file, s, notice) = SettingsFile::read(&dir, false);
+    assert!(notice.is_some_and(|n| n.contains("zoom (missing)")));
+    std::fs::create_dir(&blocker).unwrap();
+    let Saved::Failed { notice, .. } = file.save(&Settings { zoom: 1.5, ..s.clone() }) else { panic!("the write can't be made") };
+    assert!(notice.is_some_and(|n| n.starts_with("The settings couldn't be saved")));
+    assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), damaged, "the damaged file is still there, whole");
+    assert_eq!(names(&dir), vec![SETTINGS_FILE.to_string(), format!("{SETTINGS_FILE}.tmp-{}", std::process::id())], "nothing set aside");
+    std::fs::remove_dir(&blocker).unwrap();
+    assert!(matches!(file.save(&Settings { zoom: 1.5, ..s }), Saved::Written), "the next save tries again");
+    assert_eq!(names(&dir).len(), 2, "the file and the damaged one kept beside it: {:?}", names(&dir));
+    assert!(names(&dir)[1].starts_with("settings.toml.damaged-"));
+
+    for (old, other_damage) in [("version = 1\nzoom = 1.5\n", false), ("version = 1\nzoom = 7\n", true)] {
+        let dir = settings_folder(if other_damage { "update-fails-damaged" } else { "update-fails" });
+        let blocker = dir.join(format!("{SETTINGS_FILE}.tmp-{}", std::process::id()));
+        std::fs::write(dir.join(SETTINGS_FILE), old).unwrap();
+        std::fs::create_dir(&blocker).unwrap();
+        let (mut file, s, notice) = SettingsFile::read(&dir, false);
+        let notice = notice.expect("the failed update is said");
+        assert!(notice.contains("couldn't be updated to this version"), "{notice}");
+        assert_eq!(notice.contains("zoom ("), other_damage, "{notice}");
+        assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), old, "left as it was");
+        assert_eq!(names(&dir).len(), 2, "nothing set aside: {:?}", names(&dir));
+        let Saved::Failed { notice, .. } = file.save(&Settings { zoom: 1.25, ..s }) else { panic!("still blocked") };
+        assert!(notice.is_some(), "a later failed save is said too");
+        std::fs::remove_dir(&blocker).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 ```

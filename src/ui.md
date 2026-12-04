@@ -6984,12 +6984,16 @@ fn write_file(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
 }
 
 fn replace_file(dir: &Path, tmp: &Path, path: &Path, text: &str) -> std::io::Result<()> {
+    write_temp(dir, tmp, text)?;
+    std::fs::rename(tmp, path)
+}
+
+fn write_temp(dir: &Path, tmp: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     std::fs::create_dir_all(dir)?;
     let mut f = std::fs::File::create(tmp)?;
     f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(tmp, path)
+    f.sync_all()
 }
 ```
 
@@ -8112,10 +8116,11 @@ handled as the navigator's damaged file is, so nothing the user had is
 lost (D31), but value by value: the settings are what could be read,
 each other at its default, and the pane's notice names what couldn't
 be. The file itself is left as it is, for the user to see or mend by
-hand: nothing is written at launch, and a relaunch reads it the same way.
-Only the first change of a setting sets it aside, renamed
-`settings.toml.damaged-<stamp>` (`set_aside`), before writing the
-settings in its place, so it is never written over. The notice says so.
+hand: nothing is written at launch (but for a version-1 file's update,
+below, which keeps every value as written), and a relaunch reads it the
+same way. Only the first change of a setting sets it aside, kept as
+`settings.toml.damaged-<stamp>` (`keep_aside`), as the settings are
+written in its place, so it is never lost. The notice says so.
 At launch is the exception (`Settings::read`): a file that can't be
 read, or whose At launch can't be, is `launch_unread`, which main asks
 for (`launch_unread`) to start untrusted and give its notice ("The
@@ -8125,52 +8130,67 @@ first change either way. No file at all is a first launch: nothing is
 unread.
 
 A version-1 file (`older`) is written again at once as version 2
-(the Human, 2026-12-04, Q1), its settings as read, each key it lacked
-at its default, so the next launch reads a current file. That is a save
-like any other (`save`): a file with problems is set aside first, so
-nothing in it is lost, and the Sidebar's notice says where it went. A
-write that fails leaves the file as it was, read the same way next time,
-and is said in the notice.
+(the Human, 2026-12-04, Q1), so the next launch reads a current file.
+The rewrite only fills in (`migrate`): each key the file lacked is
+added at its default, and every value it held is kept as written, a bad
+one too (the Human, 2026-12-04), so a bad value is still damage at the
+next launch, reported, and a bad At launch still launches untrusted, as
+in a version-2 file. It is written as any save is (`write_text`): a
+file with problems is set aside first, so the file as the user left it
+is kept, and the Sidebar's notice says where it went. A write that fails
+leaves the file as it was, read the same way next time, and the
+Sidebar's notice says so, as it says a failed save; a later save that
+fails is reported too.
 
 ```rust
 impl SettingsFile {
     pub fn read(dir: &Path, loads_folders: bool) -> (SettingsFile, Settings, Option<String>) {
-        let read = match std::fs::read_to_string(dir.join(SETTINGS_FILE)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => SettingsRead {
-                settings: Settings::default(),
-                problems: Vec::new(),
-                launch: None,
-                launch_unread: false,
-                older: false,
-            },
-            Err(e) => SettingsRead {
-                settings: Settings::default(),
-                problems: vec![format!("the file couldn't be read ({e})")],
-                launch: None,
-                launch_unread: true,
-                older: false,
-            },
-            Ok(text) => Settings::read(&text, loads_folders),
+        let (read, text) = match std::fs::read_to_string(dir.join(SETTINGS_FILE)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+                SettingsRead {
+                    settings: Settings::default(),
+                    problems: Vec::new(),
+                    launch: None,
+                    launch_unread: false,
+                    older: false,
+                },
+                None,
+            ),
+            Err(e) => (
+                SettingsRead {
+                    settings: Settings::default(),
+                    problems: vec![format!("the file couldn't be read ({e})")],
+                    launch: None,
+                    launch_unread: true,
+                    older: false,
+                },
+                None,
+            ),
+            Ok(text) => (Settings::read(&text, loads_folders), Some(text)),
         };
         let SettingsRead { settings, problems, launch_unread, older, .. } = read;
         let mut file = SettingsFile {
             dir: dir.to_path_buf(),
-            saved: (!older).then(|| settings.to_toml()),
+            saved: Some(settings.to_toml()),
             aside: launch_unread || !problems.is_empty(),
             failure_reported: false,
             launch_unread,
         };
-        let rewrite = if older { Some(file.save(&settings)) } else { None };
+        let rewrite = text.filter(|_| older).map(|t| file.write_text(&migrate(&t)));
         let failed = match &rewrite {
-            Some(Saved::Failed { error, .. }) => Some(error.to_string()),
+            Some(Err(e)) => Some(format!("{SETTINGS_FILE} couldn't be updated to this version ({e}); it is read as it was.")),
             _ => None,
         };
         if problems.is_empty() {
-            let notice = failed.map(|e| format!("{SETTINGS_FILE} couldn't be updated to this version ({e}); it is read as it was."));
-            return (file, settings, notice);
+            return (file, settings, failed);
         }
         let kept = match (&rewrite, &failed) {
-            (Some(_), None) => format!("{SETTINGS_FILE} was kept beside the new one as {SETTINGS_FILE}.damaged-…."),
+            (Some(Ok(())), _) => format!(
+                "{SETTINGS_FILE} was updated to this version with them as written, and the old file was kept beside the new one as {SETTINGS_FILE}.damaged-…."
+            ),
+            (_, Some(failed)) => format!(
+                "{failed} It is left as it is until a setting is changed, and then kept beside it as {SETTINGS_FILE}.damaged-…."
+            ),
             _ => format!("{SETTINGS_FILE} is left as it is until a setting is changed, and then kept beside it as {SETTINGS_FILE}.damaged-…."),
         };
         let notice = format!("Some settings couldn't be read: {}. They are at their defaults. {kept}", problems.join("; "));
@@ -8183,13 +8203,54 @@ impl SettingsFile {
 }
 ```
 
+`migrate` is a version-1 file's text as version 2: the version first,
+then each setting in the order `to_toml` writes them, a key the file
+lacked at its default and a key it held with its value as written,
+whatever it is; then any key the format doesn't have, kept too; then
+the tables, `[trust]` with each member it lacked at its default. A
+`trust` that isn't a table is kept as it is. The text is TOML already
+(an `older` file parsed), so only its layout and comments change.
+
+```rust
+fn migrate(text: &str) -> String {
+    let Ok(mut table) = text.parse::<toml::Table>() else { return text.to_string() };
+    let defaults: toml::Table = Settings::default().to_toml().parse().expect("our own settings' text is TOML");
+    table.remove("version");
+    if let (Some(toml::Value::Table(trust)), Some(toml::Value::Table(all))) = (table.get_mut("trust"), defaults.get("trust")) {
+        for (member, link) in all {
+            trust.entry(member.clone()).or_insert_with(|| link.clone());
+        }
+    }
+    let others: Vec<String> = table.keys().filter(|k| !SETTINGS_KEYS.contains(&k.as_str())).cloned().collect();
+    let (mut values, mut tables) = (format!("version = {SETTINGS_VERSION}\n"), String::new());
+    for key in SETTINGS_KEYS.into_iter().map(str::to_string).chain(others) {
+        let Some(value) = table.remove(&key).or_else(|| defaults.get(&key).cloned()) else { continue };
+        let line = toml::to_string(&toml::Table::from_iter([(key, value)])).expect("a value read from TOML writes as TOML");
+        if line.starts_with('[') {
+            tables.push('\n');
+            tables.push_str(&line);
+        } else {
+            values.push_str(&line);
+        }
+    }
+    values + &tables
+}
+```
+
 `save` writes the settings when they changed (their text compared with
-`saved`), atomically, as the navigator's file is written (`write_file`: a
-temporary file synced and renamed over the old). A damaged file still
-there is set aside first, once; if that fails the settings aren't
-written, so the damaged file is never lost, and the next save tries
-again. A failure leaves the change in memory, for this run, and is
+`saved`). A failure leaves the change in memory, for this run, and is
 reported once in the pane.
+
+`write_text` writes the file as the navigator's file is written: a
+temporary file in the same folder, synced, then renamed over the old
+one (`write_temp`), so a write that fails leaves the old file whole. A
+damaged file still there is set aside first, once, by a second name
+(`keep_aside`: a hard link, or a copy where the folder can't hold one),
+and only once the temporary file is written; the rename then replaces
+the damaged file. So a failure at any step leaves `settings.toml` there,
+either as it was or as the new settings, never no file: the
+temporary file is removed, and so is the copy set aside if the rename
+fails, and the next save tries again.
 
 ```rust
 impl SettingsFile {
@@ -8198,7 +8259,7 @@ impl SettingsFile {
         if self.saved.as_ref() == Some(&text) {
             return Saved::Unchanged;
         }
-        match self.set_aside().and_then(|()| write_file(&self.dir, SETTINGS_FILE, &text)) {
+        match self.write_text(&text) {
             Ok(()) => {
                 self.saved = Some(text);
                 Saved::Written
@@ -8211,17 +8272,33 @@ impl SettingsFile {
         }
     }
 
-    fn set_aside(&mut self) -> std::io::Result<()> {
-        if !self.aside {
-            return Ok(());
+    fn write_text(&mut self, text: &str) -> std::io::Result<()> {
+        let path = self.dir.join(SETTINGS_FILE);
+        let tmp = self.dir.join(format!("{SETTINGS_FILE}.tmp-{}", std::process::id()));
+        let written = write_temp(&self.dir, &tmp, text).and_then(|()| {
+            let kept = if self.aside { keep_aside(&self.dir, &path)? } else { None };
+            std::fs::rename(&tmp, &path).inspect_err(|_| {
+                if let Some(kept) = &kept {
+                    let _ = std::fs::remove_file(kept);
+                }
+            })
+        });
+        match written {
+            Ok(()) => self.aside = false,
+            Err(_) => {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
-        let kept = self.dir.join(format!("{SETTINGS_FILE}.damaged-{}", Clock::unix_nanos()));
-        match std::fs::rename(self.dir.join(SETTINGS_FILE), kept) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        self.aside = false;
-        Ok(())
+        written
+    }
+}
+
+fn keep_aside(dir: &Path, path: &Path) -> std::io::Result<Option<PathBuf>> {
+    let kept = dir.join(format!("{SETTINGS_FILE}.damaged-{}", Clock::unix_nanos()));
+    match std::fs::hard_link(path, &kept).or_else(|_| std::fs::copy(path, &kept).map(drop)) {
+        Ok(()) => Ok(Some(kept)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
 }
 ```

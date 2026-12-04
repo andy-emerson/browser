@@ -95,6 +95,8 @@ const CLOCK_READERS: &[(&str, &str)] = &[
     // M4 T11: the lists' clock (D150), the one read the lists' expiry is judged by.
     ("src/main.md", "lists_now"),
     ("src/ui.md", "set_aside"),
+    // W2: a damaged settings file kept beside the new one, named by the time.
+    ("src/ui.md", "keep_aside"),
     // M5 part 2 T6: a damaged history set aside (D168), and a visit's time.
     ("src/ui.md", "set_history_aside"),
     ("src/main.md", "visit_time"),
