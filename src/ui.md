@@ -3584,8 +3584,14 @@ Today's kinds:
   Settings window. Its condition: still untrusted, and At launch not set
   since (`NoticeConditions`). So a flip by the shield, or by any other
   way, takes it away, and so does setting At launch in Settings.
-- **`PageNotOpened`**: a shown page's view couldn't be built. Its
-  condition: some shown page still has no view.
+- **`PageNotOpened`**: a shown page's view couldn't be built. It names
+  the page (`page_name`: its title, or where it is from as its pill's
+  line says, such as its host), so two of them are told apart. Its
+  condition is that page's own (the Human, 2026-12-04: a notice leaves
+  when its condition no longer holds): the page is still in the
+  navigator and still has no view. So it stays while another lane is
+  shown, and goes once the page opens, or once the page or its lane is
+  closed.
 - **`Refused`**: an address refused where no error page shows it (a
   dropped text that isn't an address, a folder the engine shows nothing
   for, a page's own refused navigation, a link a page can't hand on),
@@ -3598,6 +3604,8 @@ Today's kinds:
 
 A kind with a condition tells of a state, so one of it is open at a
 time: adding another while one is open adds nothing (`Notices::add`).
+For `PageNotOpened` the state is one page's, so it is one per page
+(`same_state`).
 
 The pane's own notice (a damaged file read at launch, a save that
 failed) stays in the Sidebar, where it was: it is the Sidebar's state,
@@ -3607,7 +3615,7 @@ replaced and cleared by what is done there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoticeKind {
     TrustAtLaunch,
-    PageNotOpened,
+    PageNotOpened { page: String, name: String },
     Refused(Refused),
     ShellEnded(String),
     ErrorPageUnshown { heading: &'static str, reason: String },
@@ -3634,21 +3642,22 @@ What a kind's condition is read from (`NoticeConditions`), which main
 gives as things stand whenever the bar is sent its state: whether the
 switch is trusted, whether At launch is still unread (it was at launch,
 and the user hasn't set it since, `Ui::launch_unread`), and whether a
-shown page has no view.
+page has no view: the ids of the navigator's pages, in any lane, with
+neither a view nor an error page in their place.
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NoticeConditions {
     pub trusted: bool,
     pub launch_unread: bool,
-    pub unopened: bool,
+    pub unopened: Vec<String>,
 }
 
 impl NoticeKind {
     pub fn title(&self) -> &'static str {
         match self {
             NoticeKind::TrustAtLaunch => "Started untrusted",
-            NoticeKind::PageNotOpened => "A page couldn't be opened",
+            NoticeKind::PageNotOpened { .. } => "A page couldn't be opened",
             NoticeKind::Refused(why) => why.heading(),
             NoticeKind::ShellEnded(_) => "A shell ended with an error",
             NoticeKind::ErrorPageUnshown { heading, .. } => heading,
@@ -3658,7 +3667,7 @@ impl NoticeKind {
     pub fn detail(&self) -> String {
         match self {
             NoticeKind::TrustAtLaunch => "Your trust-at-launch setting couldn't be read, so Mako started untrusted.".to_string(),
-            NoticeKind::PageNotOpened => "This page couldn't be opened. Select its lane to try again.".to_string(),
+            NoticeKind::PageNotOpened { name, .. } => format!("{name} couldn't be opened. Select its lane to try again."),
             NoticeKind::Refused(why) => why.reason().to_string(),
             NoticeKind::ShellEnded(text) => text.clone(),
             NoticeKind::ErrorPageUnshown { reason, .. } => reason.clone(),
@@ -3677,13 +3686,20 @@ impl NoticeKind {
     }
 
     pub fn has_condition(&self) -> bool {
-        matches!(self, NoticeKind::TrustAtLaunch | NoticeKind::PageNotOpened)
+        matches!(self, NoticeKind::TrustAtLaunch | NoticeKind::PageNotOpened { .. })
+    }
+
+    pub fn same_state(&self, other: &NoticeKind) -> bool {
+        match (self, other) {
+            (NoticeKind::PageNotOpened { page: a, .. }, NoticeKind::PageNotOpened { page: b, .. }) => a == b,
+            _ => self == other,
+        }
     }
 
     pub fn relevant(&self, now: &NoticeConditions) -> bool {
         match self {
             NoticeKind::TrustAtLaunch => !now.trusted && now.launch_unread,
-            NoticeKind::PageNotOpened => now.unopened,
+            NoticeKind::PageNotOpened { page, .. } => now.unopened.contains(page),
             _ => true,
         }
     }
@@ -3691,7 +3707,7 @@ impl NoticeKind {
     pub fn name(&self) -> &'static str {
         match self {
             NoticeKind::TrustAtLaunch => "trust-at-launch",
-            NoticeKind::PageNotOpened => "page-not-opened",
+            NoticeKind::PageNotOpened { .. } => "page-not-opened",
             NoticeKind::Refused(_) => "refused",
             NoticeKind::ShellEnded(_) => "shell-ended",
             NoticeKind::ErrorPageUnshown { .. } => "error-page-unshown",
@@ -3726,7 +3742,7 @@ pub struct Notices {
 
 impl Notices {
     pub fn add(&mut self, kind: NoticeKind, when: String) -> Option<u64> {
-        if kind.has_condition() && self.open.iter().any(|n| n.kind == kind) {
+        if kind.has_condition() && self.open.iter().any(|n| n.kind.same_state(&kind)) {
             return None;
         }
         self.last_id += 1;
@@ -5604,6 +5620,17 @@ fn pill_detail(p: &Page) -> String {
             Err(_) => "Empty".to_string(),
         },
     }
+}
+```
+
+`page_name` is how a notice names a page (`NoticeKind::PageNotOpened`):
+its title as its pill has it, or, with none, its pill's line (its host,
+"Local file", or its kind).
+
+```rust
+pub fn page_name(p: &Page) -> String {
+    let title = pill_title(p);
+    if title.is_empty() { pill_detail(p) } else { title }
 }
 ```
 

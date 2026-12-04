@@ -6584,8 +6584,12 @@ fn the_notice_kinds_read_as_ruled() {
     assert_eq!((not.title(), not.detail()), ("This isn't an address", Refused::NotAnAddress.reason().to_string()));
     let shell = NoticeKind::ShellEnded("The shell ended with an error (exit status 3).".into());
     assert_eq!((shell.title(), shell.detail().as_str()), ("A shell ended with an error", "The shell ended with an error (exit status 3)."));
-    let unopened = NoticeKind::PageNotOpened;
-    assert_eq!(unopened.detail(), "This page couldn't be opened. Select its lane to try again.");
+    let unopened = NoticeKind::PageNotOpened { page: "e1".into(), name: "example.com".into() };
+    assert_eq!(unopened.detail(), "example.com couldn't be opened. Select its lane to try again.");
+    let named = |title: &str, url: &str| page_name(&Page { id: "e1".into(), title: title.into(), url: url.into(), kind: Kind::Page, zoom: None });
+    assert_eq!(named("Example", "https://example.com/a"), "Example", "its title");
+    assert_eq!(named("", "https://example.com/a"), "example.com", "with none, its host");
+    assert_eq!(named("", "file:///home/u/a.html"), "Local file");
     let unshown = NoticeKind::ErrorPageUnshown { heading: "This link was refused", reason: "why".into() };
     assert_eq!((unshown.title(), unshown.detail().as_str()), ("This link was refused", "why"));
     for k in [refused, not, shell, unopened, unshown] {
@@ -6598,28 +6602,34 @@ A notice stays until it is answered, acknowledged, or its condition no
 longer holds; there is no timer. Trust at launch holds while the switch
 is untrusted and At launch unread: a flip by any means (the conditions
 say trusted) or At launch set (no longer unread) takes it away, and
-nothing else does. A page not opened holds while a shown page has no
-view. An acknowledge-only kind without a condition never goes by
-itself. A kind with a condition is one at a time: adding it again while
-it is open adds nothing. This fails if a notice outlives its condition,
-goes while it still holds, or a state's notice is doubled.
+nothing else does. A page not opened holds while that page is in the
+navigator without a view, whichever lane is shown (the Human,
+2026-12-04), so another page's view, or another lane's selection,
+doesn't take it away; its page opening or being closed does. An
+acknowledge-only kind without a condition never goes by itself. A kind
+with a condition is one at a time, a page's one per page: adding it
+again while it is open adds nothing. This fails if a notice outlives its
+condition, goes while it still holds, or a state's notice is doubled.
 
 ```rust
 #[test]
 fn a_notice_goes_when_its_condition_ends() {
-    let unread = NoticeConditions { trusted: false, launch_unread: true, unopened: true };
+    let not_opened = |page: &str, name: &str| NoticeKind::PageNotOpened { page: page.into(), name: name.into() };
+    let unread = NoticeConditions { trusted: false, launch_unread: true, unopened: vec!["e1".into(), "e2".into()] };
     let mut n = Notices::default();
     let tal = n.add(NoticeKind::TrustAtLaunch, "10:00".into()).expect("added");
-    let page = n.add(NoticeKind::PageNotOpened, "10:01".into()).expect("added");
+    let page = n.add(not_opened("e1", "a.test"), "10:01".into()).expect("added");
+    let other = n.add(not_opened("e2", "b.test"), "10:01".into()).expect("another page's is its own");
     let shell = n.add(NoticeKind::ShellEnded("x".into()), "10:02".into()).expect("added");
     assert_eq!(n.add(NoticeKind::TrustAtLaunch, "10:03".into()), None, "one at a time");
-    assert_eq!(n.add(NoticeKind::PageNotOpened, "10:03".into()), None, "one at a time");
+    assert_eq!(n.add(not_opened("e1", "A title since"), "10:03".into()), None, "one per page");
     let again = n.add(NoticeKind::ShellEnded("x".into()), "10:03".into()).expect("an event's notice can come twice");
     assert_eq!(n.prune(&unread), Vec::<u64>::new(), "every condition holds");
-    assert_eq!(n.prune(&NoticeConditions { trusted: true, ..unread }), vec![tal], "a flip to trusted");
+    assert_eq!(n.prune(&NoticeConditions { trusted: true, ..unread.clone() }), vec![tal], "a flip to trusted");
     let tal2 = n.add(NoticeKind::TrustAtLaunch, "10:04".into()).expect("gone, so it can come again");
-    assert_eq!(n.prune(&NoticeConditions { launch_unread: false, ..unread }), vec![tal2], "At launch set");
-    assert_eq!(n.prune(&NoticeConditions { unopened: false, ..unread }), vec![page], "every shown page has its view");
+    assert_eq!(n.prune(&NoticeConditions { launch_unread: false, ..unread.clone() }), vec![tal2], "At launch set");
+    assert_eq!(n.prune(&NoticeConditions { unopened: vec!["e2".into()], ..unread.clone() }), vec![page], "e1 opened (or closed)");
+    assert_eq!(n.prune(&NoticeConditions { unopened: vec![], ..unread }), vec![other], "e2 too");
     assert_eq!(n.prune(&NoticeConditions::default()), Vec::<u64>::new(), "an event's notice has no condition");
     assert_eq!(n.sorted().iter().map(|x| x.id).collect::<Vec<_>>(), vec![again, shell]);
 }

@@ -1372,9 +1372,9 @@ fn applied_bounds(window: &Window, view: &WebView) -> Option<serde_json::Value> 
 
 When the bar's page says it is ready, it is sent its state, even if that is
 the same as the last one sent (`ui::Ui::forget_bar`), and the downloads
-list's; while a shown page has no view (one whose view couldn't be built
-at launch) the notice that says so is given (`notify`, "The notices"),
-once; in a test-hooks
+list's; each shown page with no view (one whose view couldn't be built
+at launch) is given the notice that says so (`notify_unopened`, "The
+notices"), once; in a test-hooks
 build, the first time, it is also given the test hooks' navigation
 (`ready_once`, under "Our views' navigation"). An address typed in the bar goes to
 `navigate_typed`. The bar's buttons are the browser's commands, and do
@@ -1417,8 +1417,9 @@ impl Browser {
                 ready_once(&mut self.bar_ready, &self.bar);
                 self.ui.forget_bar();
                 self.arrange();
-                if self.unopened() {
-                    self.notify(ui::NoticeKind::PageNotOpened);
+                let unopened: Vec<String> = self.ui.rows.shown().into_iter().filter(|id| self.viewless(id)).collect();
+                for id in unopened {
+                    self.notify_unopened(&id);
                 }
                 self.push_bar_as("", true);
                 self.push_downloads();
@@ -1494,9 +1495,12 @@ state the bar is sent first takes away the notices whose condition no
 longer holds (`push_bar`, under "Telling the bar and the pane"), each
 logged (`notice-gone`), so whatever changed the state (a flip by the
 shield, the menu or a notice's own Trust now; At launch set in
-Settings; the page's lane selected again and opened), the notice goes
-with it. `unopened` is whether a shown page has neither a view nor an
-error page in its place.
+Settings; the page's lane selected again and opened, or the page
+closed), the notice goes with it. `unopened` is the navigator's pages,
+in any lane, with neither a view nor an error page in their place
+(`viewless`): a page not opened keeps its notice while another lane is
+shown. `notify_unopened` gives a page's own notice, naming it
+(`ui::page_name`).
 
 ```rust
 fn notice_time() -> String {
@@ -1518,11 +1522,20 @@ impl Browser {
     }
 
     fn conditions(&self) -> ui::NoticeConditions {
-        ui::NoticeConditions { trusted: self.maker.trusted.get(), launch_unread: self.ui.launch_unread, unopened: self.unopened() }
+        let unopened =
+            self.ui.rows.rows().iter().flat_map(|r| &r.pages).map(|p| p.id.clone()).filter(|id| self.viewless(id)).collect();
+        ui::NoticeConditions { trusted: self.maker.trusted.get(), launch_unread: self.ui.launch_unread, unopened }
     }
 
-    fn unopened(&self) -> bool {
-        self.ui.rows.shown().iter().any(|id| !self.running.contains_key(id) && !self.refusals.contains_key(id))
+    fn viewless(&self, id: &str) -> bool {
+        !self.running.contains_key(id) && !self.refusals.contains_key(id)
+    }
+
+    fn notify_unopened(&mut self, id: &str) {
+        if let Some(p) = self.ui.rows.page(id) {
+            let kind = ui::NoticeKind::PageNotOpened { page: id.to_string(), name: ui::page_name(p) };
+            self.notify(kind);
+        }
     }
 }
 ```
@@ -4354,8 +4367,8 @@ D41) has its view dropped (`stop`), and its error page, if it showed one
 launcher (under "The launcher"), go once a row is selected. A shown page
 without a view gets one now, and so does the empty view's launcher while
 nothing is selected (`open_shown`). If a page's couldn't be built a notice
-says so (`ui::NoticeKind::PageNotOpened`, which lasts while a shown page
-has no view), and the next action that shows the page tries
+says so (`ui::NoticeKind::PageNotOpened`, naming the page, which lasts
+while that page is there without a view), and the next action that shows the page tries
 again; if the launcher's couldn't, the empty view is left empty until the
 next action. A press on a row builds nothing (`apply_as`, with
 `build` false; "Messages from the pane"): its row's pages without a view
@@ -4420,12 +4433,12 @@ impl Browser {
         for slot in stale {
             self.clear_refusal(&slot);
         }
-        let failed = build && !self.ui.dragging() && self.open_shown();
+        let failed = if build && !self.ui.dragging() { self.open_shown() } else { Vec::new() };
         self.arrange_for(keyboard);
         self.save();
         self.push_pane();
-        if failed {
-            self.notify(ui::NoticeKind::PageNotOpened);
+        for id in failed {
+            self.notify_unopened(&id);
         }
         self.push_bar();
     }
@@ -4468,7 +4481,7 @@ couldn't be built.
 
 `open_shown` builds the views that should be running and aren't: each
 shown page's, or with nothing selected the empty view's launcher. It
-returns true if a shown page's view couldn't be built.
+returns the shown pages whose views couldn't be built.
 
 ```rust
 impl Browser {
@@ -4489,15 +4502,15 @@ impl Browser {
         }
     }
 
-    fn open_shown(&mut self) -> bool {
+    fn open_shown(&mut self) -> Vec<String> {
         let shown = self.ui.rows.shown();
         if shown.is_empty() && !self.running.contains_key(EMPTY) {
             self.open(EMPTY);
         }
-        let mut failed = false;
+        let mut failed = Vec::new();
         for id in shown {
             if !self.running.contains_key(&id) && !self.open(&id) {
-                failed = true;
+                failed.push(id);
             }
         }
         failed
