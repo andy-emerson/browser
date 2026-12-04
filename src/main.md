@@ -2811,6 +2811,9 @@ impl Browser {
             ViewEvent::LinkLabel { url, title } => self.name_unvisited(id, &url, &title),
             ViewEvent::OpenMarkdown { file, asked } => self.open_markdown_here(id, &file, asked),
             ViewEvent::OpenWeb(url) => self.open_web_lane(&url),
+            ViewEvent::MarkdownBehind { link, file } => {
+                self.open_markdown_behind(id, &file, &wrapper::take_link_title(key, &link));
+            }
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
             ViewEvent::Icon(png) => {
@@ -3650,8 +3653,28 @@ new page's id. A link text that arrives after the row is made
 address, and no page that already has a title or a view, nor one another
 view opened (`ui::Navigator::name_behind`).
 
+A local page's link to a Markdown file opened behind comes instead as
+the file it resolved to (`ViewEvent::MarkdownBehind`), which the page's
+judge has let through by the folder rule (`wrapper/mod.md`, `judge`;
+D88): a `file:` address no other link may hand the browser. So
+`open_markdown_behind` checks it once more as an address, as
+`open_markdown_here` does, and makes the same waiting lane, named by the
+link's text (taken by the link's address); selected, the page opens in
+the Markdown viewer, as any page with a Markdown file's address does ("A
+Markdown page"). A link text that arrives later names it by the file's
+address, so it misses a link whose address isn't the file's own (one
+through a symbolic link, say): that lane shows its address until it
+loads.
+
 ```rust
 impl Browser {
+    fn open_markdown_behind(&mut self, id: &str, file: &str, title: &str) {
+        let Ok(url) = self.user_address(file, false) else { return };
+        let Some(page) = self.ui.rows.open_behind(id, &url, title) else { return };
+        testlog::event!("open-behind", { "entry": id, "url": url, "page": page, "title": title, "markdown": true });
+        self.apply();
+    }
+
     fn open_behind(&mut self, id: &str, url: &str, title: &str) {
         if !ui::page_may_hand(url) || url.starts_with("javascript:") {
             testlog::event!("navigation", { "entry": id, "url": url, "decision": "Refuse(FromPage)" });

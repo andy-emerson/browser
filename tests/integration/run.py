@@ -32704,6 +32704,8 @@ def scenario_drop_card():
 #                                  to main instead of loading
 #   markdown-here, markdown-web    main opening a linked .md in place, or a
 #                                  web link as a new lane
+#   markdown-behind {entry, url, link}  a web page's link to a .md opened
+#                                  behind, judged and handed to main
 # MAKO_TEST_MARKDOWN_SCRIPT ("bare": with no policy) adds a script and an
 # onerror handler that would set the title to the page.
 
@@ -33342,6 +33344,104 @@ def scenario_markdown_from_page():
     check(f"{label}: a target=_blank link to a .md is refused with the bar's notice, and makes no new row",
           bool(seen.get("blank refused")) and bool(seen.get("blank notice")) and seen.get("after blank") == [],
           seen.get("after blank"))
+
+
+
+def scenario_markdown_behind():
+    """D218 on a local page's Markdown link (W4 on W2): a link to a .md
+    opened behind waits as any link opened behind does, and the folder
+    rule still holds.
+
+    1. notes/behind.html, typed into the first row, has two links, each
+       over half the page: b.md ("Notes B", its own folder) above,
+       ../secret.md ("Secret", outside it) below.
+    2. A middle click on b.md opens it behind (markdown-behind, then
+       open-behind with b.md's address and the link's text): the page
+       stays (no markdown-here, nothing opens in the viewer), and the new
+       lane waits unselected and unloaded, its pill "Notes B".
+    3. A Ctrl-click on ../secret.md is refused (markdown-refused, Outside),
+       with the notice for it, and opens nothing behind.
+    4. Selected, the waiting lane opens b.md in the Markdown viewer."""
+    root = markdown_tree("behind")
+    notes = root / "notes"
+    (notes / "behind.html").write_text(
+        "<!doctype html><title>behind page</title>"
+        "<a href=\"b.md\" style=\"position:fixed;left:0;right:0;top:0;height:50%;display:block\">Notes B</a>"
+        "<a href=\"../secret.md\" style=\"position:fixed;left:0;right:0;top:50%;bottom:0;display:block\">Secret</a>")
+    page_url = "file://" + str(notes / "behind.html")
+    b_url, secret_url = "file://" + str(notes / "b.md"), "file://" + str(root / "secret.md")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": page_url}):
+            return
+        up = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                    and e["detail"]["url"] == page_url, "behind.html loaded", after=t)
+        if not up:
+            return
+        entry = seen["entry"] = up["detail"]["entry"]
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+        r = arranged_pages(a)[0]
+        above = (str(r[0] + r[2] // 2), str(r[1] + r[3] // 4))
+        below = (str(r[0] + r[2] // 2), str(r[1] + 3 * r[3] // 4))
+        # 2. A middle click on b.md.
+        t = seen["t middle"] = time.time()
+        xdo("mousemove", "--window", wid, *above, "click", "2")
+        seen["judged"] = logged(is_event("markdown-behind", entry=entry, url=b_url), "b.md judged for behind", after=t)
+        seen["behind"] = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == entry
+                                and e["detail"]["url"] == b_url, "b.md opened behind", after=t)
+        if not seen["behind"]:
+            return
+        page = seen["behind"]["detail"]["page"]
+        seen["pane"] = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], b_url)[1] is not None
+                              and pane_page(e["detail"], b_url)[1].get("title") == "Notes B", "the waiting lane, named",
+                              after=t)
+        # 3. A Ctrl-click on ../secret.md.
+        t = seen["t ctrl"] = time.time()
+        xdo("mousemove", "--window", wid, *below)
+        xdo("keydown", "ctrl")
+        xdo("click", "1")
+        xdo("keyup", "ctrl")
+        seen["refused"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == secret_url,
+                                 "../secret.md refused", after=t)
+        seen["notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"]
+                                == "Only Markdown files in this page's folder open from here", "the refusal's notice",
+                                after=t)
+        watch_on(time.time(), 1)  # the subject: nothing opens behind, in place or in the viewer before the select
+        seen["t select"] = time.time()
+        # 4. Selected, it opens in the viewer.
+        row, _ = pane_page(seen["pane"]["detail"] if seen["pane"] else None, b_url)
+        t = time.time()
+        if row and handled(st, "pane", {"type": "select", "row": row["id"]}):
+            seen["opened"] = md_opened(page, b_url, t, "b.md in the viewer once its lane is selected")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W4 markdown behind"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    entry, behind = seen.get("entry"), (seen.get("behind") or {}).get("detail") or {}
+    before = [e for e in ev if seen.get("t middle", 0) <= e["t"] < seen.get("t select", 0)]
+    check(f"{label}: a middle click on a .md link in the page's folder opens it behind, named by the link's text",
+          bool(seen.get("judged")) and behind.get("title") == "Notes B" and behind.get("markdown") is True, behind)
+    _, waiting = pane_page((seen.get("pane") or {}).get("detail"), b_url)
+    row, _ = pane_page((seen.get("pane") or {}).get("detail"), b_url)
+    check(f"{label}: the lane waits unselected and unloaded, its pill the link's text",
+          bool(waiting) and waiting.get("running") is False and row.get("selected") is not True, waiting)
+    in_place = [e["detail"] for e in before if e["event"] in ("markdown-here", "markdown-open")
+                or (e["event"] == "entry-opened" and e["detail"].get("kind") == "markdown")
+                or (e["event"] == "page-load" and e["detail"].get("entry") == entry and e["detail"].get("url") != page_url)]
+    check(f"{label}: the page stays, and nothing opens in the viewer while the lane waits", in_place == [], in_place)
+    refused = (seen.get("refused") or {}).get("detail") or {}
+    secret_behind = [e["detail"] for e in ev if e["event"] in ("open-behind", "markdown-behind")
+                     and e["detail"].get("url") == secret_url]
+    check(f"{label}: a Ctrl-click on a .md outside the page's folder is refused, with its notice, and opens nothing",
+          refused.get("why") == "Outside" and bool(seen.get("notice")) and secret_behind == [], (refused, secret_behind))
+    check(f"{label}: selected, the waiting lane opens the file in the Markdown viewer", bool(seen.get("opened")))
 
 
 def pane_raw(st, label):
@@ -34330,6 +34430,7 @@ SCENARIOS = {
     "markdown-ways-in": scenario_markdown_ways_in,
     "markdown-fan-out": scenario_markdown_fan_out,
     "markdown-from-page": scenario_markdown_from_page,
+    "markdown-behind": scenario_markdown_behind,
     "markdown-stall": scenario_markdown_stall,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,

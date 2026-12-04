@@ -600,8 +600,8 @@ click that made the navigation, which the browser's open-behind needs, is
 only in WebKit's navigation action. The decision is as wry's was: the
 action's address is judged by `navigate`, and the navigation goes ahead
 (`use`) or not (`ignore`), with the judge told whether the action is a
-link the user clicked (`wrapper::judging`, which a local page's link to a
-Markdown file needs: `wrapper/mod.md`, `judge`). An action with no
+link the user clicked, or one opened behind (`wrapper::judging`, which a
+local page's link to a Markdown file needs: `wrapper/mod.md`, `judge`). An action with no
 request or no address is left to WebKit's default, which allows it, as
 wry left it.
 
@@ -612,8 +612,10 @@ dispatches itself, with `ctrlKey` set, navigates as the page's own
 navigation would (review round 3; `open-behind`'s synthetic page). That
 holds whether WebKit asks about the click as a navigation or, for a link that names a new window (`target=_blank`), as
 a new window: judged by `navigate` like any navigation of the page, and,
-if allowed, handed to `behind`; either way the page doesn't navigate and
-no window is made. WebKit's mouse buttons are GDK's: 1 the left, 2 the
+if allowed, handed to `behind` (a local page's link to a Markdown file
+is handed on by the judge itself, once its folder rule is checked:
+`wrapper/mod.md`, `judge`); either way the page doesn't navigate and no
+window is made. WebKit's mouse buttons are GDK's: 1 the left, 2 the
 middle, and 0 for none. Ctrl+Return on a link that has the keyboard
 opens it behind too, as in Chrome: WebKitGTK reports it as a left click
 with Ctrl (seen in `open-behind`'s log: button 1, `CONTROL_MASK`), and 0
@@ -655,7 +657,7 @@ fn judge_navigations(
             on_link(i64::from(action.mouse_button()), &format!("{state:?}"));
         }
         if link && mako::ui::opens_behind(System::Linux, button, mods_of(state)) {
-            if super::judging(true, || navigate(url.clone())) {
+            if super::judging(super::Followed::Behind, || navigate(url.clone())) {
                 behind(url);
             }
             decision.ignore();
@@ -664,7 +666,8 @@ fn judge_navigations(
         if new_window {
             return false;
         }
-        if super::judging(link, || navigate(url)) {
+        let followed = if link { super::Followed::Here } else { super::Followed::No };
+        if super::judging(followed, || navigate(url)) {
             decision.use_();
         } else {
             decision.ignore();

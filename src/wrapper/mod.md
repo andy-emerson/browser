@@ -453,7 +453,13 @@ What a page's view or shell reports:
   answer that comes after the view committed another page; a Markdown
   page's carries none, its view showing one page for its life.
 - `OpenWeb`: a web address a Markdown page linked to, to open as a new
-  lane (D225, D217); main checks it as a typed address.
+  lane (D225, D217); main checks it as an address.
+- `MarkdownBehind`: a Markdown file a local web page linked to that the
+  user opened behind (D218), judged as `OpenMarkdown`'s is (`judge`, by
+  `markdown::opens_from`), with the link's address (`link`, for its text)
+  and the file's (`file`, the one it resolved to). Main gives it a lane
+  that waits unloaded, as `OpenBehind`'s, and opens it in the Markdown
+  viewer once it is selected.
 
 ```rust
 #[derive(Debug)]
@@ -484,6 +490,7 @@ pub enum ViewEvent {
     Icon(Option<Vec<u8>>),
     OpenMarkdown { file: String, asked: Option<u64> },
     OpenWeb(String),
+    MarkdownBehind { link: String, file: String },
 }
 ```
 
@@ -2225,9 +2232,24 @@ otherwise put a file from anywhere on the disk in the page's place. A
 refused link the user followed says so in the bar; a frame's refusal is
 silent, as a frame's load is.
 
-Whether the navigation is a link the user followed in the page itself
-is the platform's to say, from the engine's navigation action, and it
-says so around its call to the judge (`judging`): on Linux, a link
+A link to a Markdown file the user opens behind, by a middle click or a
+Ctrl/⌘-click (D166), is judged the same way, by the same rule and on the
+same reader, and the page stays where it is: the platform says so
+(`Followed::Behind`). Allowed, the file is sent as
+`ViewEvent::MarkdownBehind`, logged as `markdown-behind`, and main gives
+it a lane that waits unloaded until it is selected, named by the link's
+text, as any link opened behind (D218; `main.md`, `open_markdown_behind`);
+selected, it opens in the Markdown viewer. Its page can't be sent as
+`OpenBehind`: a page may never hand the browser a `file:` address
+(D147), and this one is handed only because the folder rule allowed it.
+Refused, it is refused as a followed link is, with its notice. The
+lane is made whenever the answer comes, even if the page has moved on
+since: it replaces nothing, and the user asked for it.
+
+Whether the navigation is a link the user followed in the page itself,
+or opened behind, is the platform's to say, from the engine's navigation
+action, and it says so around its call to the judge (`judging`): on
+Linux, a link
 clicked (`LinkClicked`) by the user (`is_user_gesture`); WebKitGTK's
 action doesn't say which frame it is for, so a link the user clicks
 inside a local frame counts as the page's, judged by the page's folder,
@@ -2248,14 +2270,21 @@ nothing else would end it, and a later blank page would be read as
 WebKit's swap of the load.
 
 ```rust
-thread_local! {
-    static FOLLOWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Followed {
+    No,
+    Here,
+    Behind,
 }
 
-pub fn judging<R>(followed: bool, judge: impl FnOnce() -> R) -> R {
+thread_local! {
+    static FOLLOWED: std::cell::Cell<Followed> = const { std::cell::Cell::new(Followed::No) };
+}
+
+pub fn judging<R>(followed: Followed, judge: impl FnOnce() -> R) -> R {
     FOLLOWED.set(followed);
     let judged = judge();
-    FOLLOWED.set(false);
+    FOLLOWED.set(Followed::No);
     judged
 }
 
@@ -2275,7 +2304,8 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, reader: &Reader, url: St
             let nav = nav.borrow();
             (nav.committed().map(str::to_string), nav.navigation())
         };
-        let followed = FOLLOWED.get();
+        let how = FOLLOWED.get();
+        let followed = how != Followed::No;
         let to = to.clone();
         let open = move |read: bool| {
             let judged = if read {
@@ -2287,7 +2317,7 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, reader: &Reader, url: St
             } else {
                 Err(viewer::markdown::Refusal::Busy)
             };
-            page_markdown(&to, &url, judged, asked);
+            page_markdown(&to, &url, judged, asked, how == Followed::Behind);
         };
         if followed {
             reader.run(Box::new(open));
@@ -2299,8 +2329,12 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, reader: &Reader, url: St
     true
 }
 
-fn page_markdown(to: &ViewSender, url: &str, judged: Result<String, viewer::markdown::Refusal>, asked: u64) {
+fn page_markdown(to: &ViewSender, url: &str, judged: Result<String, viewer::markdown::Refusal>, asked: u64, behind: bool) {
     match judged {
+        Ok(file) if behind => {
+            testlog::event!("markdown-behind", { "entry": to.key.page, "url": file, "link": url });
+            to.send(ViewEvent::MarkdownBehind { link: url.to_string(), file });
+        }
         Ok(file) => {
             testlog::event!("markdown-open", { "entry": to.key.page, "url": file });
             to.send(ViewEvent::OpenMarkdown { file, asked: Some(asked) });

@@ -4447,10 +4447,12 @@ which judges it as before (wry 0.57.1 answers it, its navigation
 handler). Were wry's delegate gone, or not answering, the action is
 judged here with the same judge, and cancelled if it has no address or
 is refused: never allowed unjudged (review round 2).
-The judge is told, around the whole decision, whether the action is a
-link activated in the main frame (`followed_in_page`, `wrapper::judging`:
-a local page's link to a Markdown file needs it; `wrapper/mod.md`,
-`judge`); unchecked, not yet built or run on macOS. Every other call, the
+The judge is told how the link was followed (`wrapper::judging`: a local
+page's link to a Markdown file needs it; `wrapper/mod.md`, `judge`): a
+link opened behind as one (`Followed::Behind`, as on Linux, whatever
+frame it names), and around the rest of the decision whether the action
+is a link activated in the main frame (`followed_in_page`); unchecked,
+not yet built or run on macOS. Every other call, the
 navigation's response among them, goes straight to wry's
 (`forwardingTargetForSelector:`).
 
@@ -4509,17 +4511,18 @@ define_class!(
 
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide_navigation(&self, webview: &AnyObject, action: &AnyObject, decide: &block2::DynBlock<dyn Fn(isize)>) {
-            super::judging(followed_in_page(action), || {
-                let behind = &self.ivars().behind;
-                if let Some(url) = behind_link(action, &*behind.log) {
-                    if behind.pressed.take() {
-                        if (behind.navigate)(url.clone()) {
-                            (behind.open)(url);
-                        }
-                        return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
+            let behind = &self.ivars().behind;
+            if let Some(url) = behind_link(action, &*behind.log) {
+                if behind.pressed.take() {
+                    if super::judging(super::Followed::Behind, || (behind.navigate)(url.clone())) {
+                        (behind.open)(url);
                     }
-                    crate::testlog::event!("behind-unpressed", { "url": url.as_str() });
+                    return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
                 }
+                crate::testlog::event!("behind-unpressed", { "url": url.as_str() });
+            }
+            let followed = if followed_in_page(action) { super::Followed::Here } else { super::Followed::No };
+            super::judging(followed, || {
                 match self.navigation_answering(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)) {
                     Some(wry) => {
                         let _: () = unsafe { msg_send![&*wry, webView: webview, decidePolicyForNavigationAction: action, decisionHandler: decide] };
