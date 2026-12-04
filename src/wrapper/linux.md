@@ -546,6 +546,7 @@ pub fn build_content(
     on_link: impl Fn(i64, &str) + 'static,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
+    as_table: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
     let builder = match opener {
         Some(o) => builder.with_related_view(o.opener.webview.clone()),
@@ -574,7 +575,7 @@ pub fn build_content(
             before_commit: event != webkit2gtk::LoadEvent::Committed,
         })
     });
-    watch_link_menu(&view, judge);
+    watch_link_menu(&view, judge, as_table);
     Ok(view)
 }
 ```
@@ -711,9 +712,10 @@ item's action holds the view weakly: the menu, which holds the action, is
 WebKit's, and outlives nothing of ours.
 
 ```rust
-fn watch_link_menu(view: &WebView, judge: impl Fn(String) -> bool + 'static) {
+fn watch_link_menu(view: &WebView, judge: impl Fn(String) -> bool + 'static, as_table: impl Fn() + 'static) {
     use webkit2gtk::{ContextMenuAction, HitTestResultExt};
     let judge = Rc::new(judge);
+    let as_table: Rc<dyn Fn()> = Rc::new(as_table);
     view.webview().connect_context_menu(move |webview, menu, _event, hit| {
         let (judge, view) = (judge.clone(), webview.downgrade());
         let download: Rc<dyn Fn(String)> = Rc::new(move |address| {
@@ -727,9 +729,30 @@ fn watch_link_menu(view: &WebView, judge: impl Fn(String) -> bool + 'static) {
             _ => hit.media_uri(),
         };
         replace_downloads(menu, |action| address_of(action).map(|a| a.to_string()), download);
+        if webview.uri().is_some_and(|uri| mako::grid::is_json(&uri)) {
+            add_open_as_table(menu, as_table.clone());
+        }
         log_menu(menu);
         false
     });
+}
+```
+
+`add_open_as_table` puts Open as Table at the menu's end, after a line,
+over a page whose address is a local JSON file's (`grid::is_json`; the
+view's own current address, as WebKit has it): chosen, it does what the
+view was given (`as_table`, which sends `ViewEvent::OpenAsTable`, W6), and
+main shows the page in the grid. The item's action has a name of its own,
+as the Download items' do (B61). The action holds what to do, which holds
+the view's sender only, not the view.
+
+```rust
+fn add_open_as_table(menu: &webkit2gtk::ContextMenu, as_table: Rc<dyn Fn()>) {
+    use webkit2gtk::{ContextMenuExt, ContextMenuItem};
+    let action = gio::SimpleAction::new("mako-open-as-table", None);
+    action.connect_activate(move |_, _| as_table());
+    menu.append(&ContextMenuItem::new_separator());
+    menu.append(&ContextMenuItem::from_gaction(&action, "Open as Table", None));
 }
 ```
 
@@ -1766,8 +1789,10 @@ so a file chosen always has a path. Its answer comes through its
 `response` signal: the file's path for Open, none for Cancel, Escape or
 the window closed; it is destroyed then, and the answer handed on
 (`done`). One at a time: a second click while one is up does nothing
-(`PICKING`), and logs that it was skipped. The test log has
-`file-chooser` as it shows (`open`), and as it is answered (`closed`,
+(`PICKING`), and logs that it was skipped. Given extensions (`only`, the
+Table card's, W6), it shows only files named with one of them, in lower
+or upper case; given none, any file. The test log has
+`file-chooser` as it shows (`open`, with `only`), and as it is answered (`closed`,
 with the file's path, or none).
 
 ```rust
@@ -1776,7 +1801,7 @@ thread_local! {
 }
 
 impl Container {
-    pub fn choose_file(&self, title: &str, done: impl Fn(Option<PathBuf>) + 'static) {
+    pub fn choose_file(&self, title: &str, only: &[&str], done: impl Fn(Option<PathBuf>) + 'static) {
         if PICKING.with(Cell::get) {
             crate::testlog::event!("file-chooser", { "state": "skipped" });
             return;
@@ -1790,6 +1815,14 @@ impl Container {
         );
         dialog.set_modal(true);
         dialog.set_select_multiple(false);
+        if !only.is_empty() {
+            let filter = gtk::FileFilter::new();
+            for ext in only {
+                filter.add_pattern(&format!("*.{ext}"));
+                filter.add_pattern(&format!("*.{}", ext.to_ascii_uppercase()));
+            }
+            dialog.set_filter(&filter);
+        }
         dialog.connect_response(move |d, response| {
             let file = if response == gtk::ResponseType::Accept { d.filename() } else { None };
             let path = file.as_ref().map(|p| p.display().to_string());
@@ -1801,7 +1834,7 @@ impl Container {
         });
         PICKING.with(|c| c.set(true));
         dialog.show();
-        crate::testlog::event!("file-chooser", { "state": "open" });
+        crate::testlog::event!("file-chooser", { "state": "open", "only": only });
     }
 }
 ```

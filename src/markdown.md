@@ -617,7 +617,7 @@ pub fn is_markdown(url: &str) -> bool {
     Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok()).is_some_and(|p| is_md(&p))
 }
 
-fn is_md(path: &Path) -> bool {
+pub fn is_md(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))
 }
 ```
@@ -1112,8 +1112,18 @@ A refusal for `followed` needs no disk, so the wrapper asks it on the
 browser's thread; any other answer opens files and is asked on the view's reader thread
 (`wrapper/mod.md`, `judge`).
 
+A local page's link to a table file (`grid::opens_by_itself`: a CSV,
+Parquet or Arrow IPC file) is judged by the same rule, to open in the
+grid in the page's place (W6): `opens_from_as` is `opens_from` with the
+kind of file asked for, which the name must have as written and as
+resolved (`NotMarkdown` otherwise, the refusal's name kept from W4).
+
 ```rust
 pub fn opens_from(page: Option<&str>, target: &str, followed: bool) -> Result<String, Refusal> {
+    opens_from_as(page, target, followed, is_md)
+}
+
+pub fn opens_from_as(page: Option<&str>, target: &str, followed: bool, kind: fn(&Path) -> bool) -> Result<String, Refusal> {
     if !followed {
         return Err(Refusal::Frame);
     }
@@ -1121,7 +1131,7 @@ pub fn opens_from(page: Option<&str>, target: &str, followed: bool) -> Result<St
     let named = Url::parse(target).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
     let named = named.ok_or(Refusal::Scheme)?;
     let (_, real) = open_in(from.folder(), &named)?;
-    if !(is_md(&named) && is_md(&real)) {
+    if !(kind(&named) && kind(&real)) {
         return Err(Refusal::NotMarkdown);
     }
     Url::from_file_path(&real).map(String::from).map_err(|()| Refusal::Outside)

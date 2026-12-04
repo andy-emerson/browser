@@ -853,6 +853,7 @@ pub fn build_content(
     on_link: impl Fn(i64, &str) + 'static,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
+    as_table: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
     let navigate: Rc<dyn Fn(String) -> bool> = Rc::new(navigate);
     let built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>> = Rc::default();
@@ -882,7 +883,7 @@ pub fn build_content(
     let pressed = Rc::new(mako::ui::PressSeen::default());
     watch_presses(&view, pressed.clone());
     let behind = Behind { navigate, open: Box::new(behind), log: Box::new(on_link), pressed };
-    front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, ended);
+    front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, ended, Box::new(as_table));
     if opener.is_none() {
         add_anchoring(&view)?;
     }
@@ -1549,14 +1550,17 @@ the folder chooser above is on the Settings window. Its answer comes to
 the completion handler: the file's path for `NSModalResponseOK` (1), if
 its URL is a file's, none otherwise; it is handed on (`done`). One sheet
 at a time on the window (`attachedSheet`): a second click while one is up
-does nothing, logged as skipped. Public API only (D160). The test log has
+does nothing, logged as skipped. Given extensions (`only`, the Table
+card's, W6), the panel offers only files named with one of them
+(`allowedFileTypes`, deprecated since macOS 12 for content types but
+still answered, and the extensions are what the reader goes by). Public API only (D160). The test log has
 `file-chooser` as it shows (`open`) and as it is answered (`closed`).
 
 Unchecked on a Mac: all of it, written from Apple's documentation.
 
 ```rust
 impl Container {
-    pub fn choose_file(&self, title: &str, done: impl Fn(Option<PathBuf>) + 'static) {
+    pub fn choose_file(&self, title: &str, only: &[&str], done: impl Fn(Option<PathBuf>) + 'static) {
         let window = self.window.ns_window() as *mut AnyObject;
         let sheet: *mut AnyObject = unsafe { msg_send![window, attachedSheet] };
         if !sheet.is_null() {
@@ -1569,6 +1573,11 @@ impl Container {
             let _: () = msg_send![&*panel, setCanChooseDirectories: false];
             let _: () = msg_send![&*panel, setAllowsMultipleSelection: false];
             let _: () = msg_send![&*panel, setMessage: &*NSString::from_str(title)];
+            if !only.is_empty() {
+                let types: Vec<Retained<NSString>> = only.iter().map(|ext| NSString::from_str(ext)).collect();
+                let types = NSArray::from_retained_slice(&types);
+                let _: () = msg_send![&*panel, setAllowedFileTypes: &*types];
+            }
             let answered = panel.clone();
             let handler = RcBlock::new(move |response: isize| {
                 let file = if response == 1 {
@@ -1583,7 +1592,7 @@ impl Container {
             });
             let _: () = msg_send![&*panel, beginSheetModalForWindow: window, completionHandler: &*handler];
         }
-        crate::testlog::event!("file-chooser", { "state": "open" });
+        crate::testlog::event!("file-chooser", { "state": "open", "only": only });
     }
 }
 ```
@@ -4174,6 +4183,7 @@ wry 0.57.1 always gives a view a navigation delegate; were there none,
 the view would get no front piece, and run on wry's delegates alone.
 
 ```rust
+#[allow(clippy::too_many_arguments)]
 fn front_delegates(
     view: &WebView,
     downloads: &Downloads,
@@ -4182,6 +4192,7 @@ fn front_delegates(
     behind: Behind,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
+    as_table: Box<dyn Fn()>,
 ) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
@@ -4199,6 +4210,7 @@ fn front_delegates(
         behind,
         on_failed: Box::new(on_failed),
         nav,
+        as_table,
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -4283,6 +4295,7 @@ struct FrontDelegateIvars {
     behind: Behind,
     on_failed: Box<dyn Fn(super::LoadFailed) -> bool>,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
+    as_table: Box<dyn Fn()>,
 }
 ```
 
@@ -4674,6 +4687,11 @@ define_class!(
             }
         }
 
+        #[unsafe(method(openAsTable:))]
+        fn open_as_table(&self, _item: Option<&AnyObject>) {
+            (self.ivars().as_table)();
+        }
+
         #[unsafe(method(respondsToSelector:))]
         fn responds_to_selector(&self, selector: Sel) -> bool {
             let own: bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
@@ -4928,8 +4946,36 @@ of WKWebView (`super`). Then it takes the menu's Download items.
 unsafe extern "C-unwind" fn link_menu_will_open(view: &WKWebView, _cmd: Sel, menu: &AnyObject, event: *mut AnyObject) {
     let _: () = unsafe { msg_send![super(view, objc2::class!(WKWebView)), willOpenMenu: menu, withEvent: event] };
     take_download_items(view, menu);
-    if front_of(view).is_none() {
-        drop_web_search(menu);
+    match front_of(view) {
+        None => drop_web_search(menu),
+        Some(front) => add_open_as_table(view, menu, &front),
+    }
+}
+```
+
+**Open as Table.** Over a content view whose address is a local JSON
+file's (`grid::is_json`, from WKWebView's own `URL`), the menu gets
+Open as Table at its end, after a line (W6), as on Linux: an
+`NSMenuItem` whose target is the view's front piece and whose action,
+`openAsTable:`, does what `build_content` was given (`as_table`, which
+sends `ViewEvent::OpenAsTable`), and main shows the page in the grid. A
+menu item holds its target weakly; the front piece lives as long as the
+view is wry's (above). Unchecked: not yet built or run on macOS.
+
+```rust
+fn add_open_as_table(view: &WKWebView, menu: &AnyObject, front: &FrontDelegate) {
+    let url = unsafe { view.URL() }.and_then(|url| url.absoluteString()).map(|s| s.to_string());
+    if !url.is_some_and(|url| mako::grid::is_json(&url)) {
+        return;
+    }
+    unsafe {
+        let line: Retained<AnyObject> = msg_send![objc2::class!(NSMenuItem), separatorItem];
+        let _: () = msg_send![menu, addItem: &*line];
+        let item: Retained<AnyObject> = msg_send![objc2::class!(NSMenuItem), new];
+        let _: () = msg_send![&*item, setTitle: &*NSString::from_str("Open as Table")];
+        let _: () = msg_send![&*item, setTarget: front];
+        let _: () = msg_send![&*item, setAction: sel!(openAsTable:)];
+        let _: () = msg_send![menu, addItem: &*item];
     }
 }
 ```

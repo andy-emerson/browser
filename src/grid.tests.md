@@ -108,6 +108,33 @@ fn a_local_table_file_address_opens_in_the_grid() {
 }
 
 #[test]
+fn csv_parquet_and_arrow_open_by_themselves_and_json_only_when_asked() {
+    for name in ["a.csv", "a.parquet", "a.pq", "a.arrow", "a.ipc", "a.feather", "A.CSV", "a.PARQUET"] {
+        let address = format!("file:///tmp/{name}");
+        assert!(is_table(&address) && !is_json(&address), "{address}");
+    }
+    for name in ["a.json", "a.ndjson", "a.jsonl", "A.JSON"] {
+        let address = format!("file:///tmp/{name}");
+        assert!(!is_table(&address) && is_json(&address), "{address}");
+        assert!(table_path(&address).is_some(), "{address}");
+    }
+    for address in ["https://example.com/a.json", "file:///tmp/a.txt", "file:///tmp/a.md", "file://server/a.json", ""] {
+        assert!(!is_json(address), "{address}");
+    }
+}
+
+#[test]
+fn the_table_card_s_extensions_are_the_ones_that_open_by_themselves() {
+    for ext in OPENS_BY_ITSELF {
+        assert!(opens_by_itself(Path::new(&format!("a.{ext}"))), "{ext}");
+    }
+    for ext in ["csv", "parquet", "pq", "arrow", "ipc", "feather", "json", "ndjson", "jsonl"] {
+        let named = Path::new(&format!("a.{ext}")).to_path_buf();
+        assert_eq!(opens_by_itself(&named), OPENS_BY_ITSELF.contains(&ext), "{ext}");
+    }
+}
+
+#[test]
 fn nothing_else_opens_in_the_grid() {
     for address in [
         "https://example.com/a.csv",

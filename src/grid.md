@@ -35,10 +35,21 @@ use std::sync::mpsc;
 
 A `file:` address whose file's extension the reader knows
 (`table::Format::from_path`, without case: `.csv`; `.parquet` or `.pq`;
-`.json`, `.ndjson` or `.jsonl`; `.arrow`, `.ipc` or `.feather`) opens in
-the grid. Its path is the address's as the `url` crate reads it (`%20` a
-space); a query or a fragment is no part of it, and an address naming a
-host other than the local one has none.
+`.json`, `.ndjson` or `.jsonl`; `.arrow`, `.ipc` or `.feather`) can be
+shown in the grid (`table_path`). Its path is the address's as the `url`
+crate reads it (`%20` a space); a query or a fragment is no part of it,
+and an address naming a host other than the local one has none.
+
+Not every one opens there by itself (the Human, 2026-12-04). A CSV,
+Parquet or Arrow IPC file does (`is_table`), however it comes: typed,
+dropped on the launcher or the address field, picked from the launcher's
+cards, or followed from a local page's link (`main.md`, "A table"). A
+JSON file (`is_json`) opens as it would in any browser, in WebKit's own
+view, as text; the user may then ask for it in the grid, with Open as
+Table (`ui.md`, `Ui::open_as_table`). JSON is the web's own format, read
+far more often than it is a table's file, and much of it (a pretty-printed
+object, an API's answer) is no newline-delimited table at all, which the
+grid would show only as an error.
 
 Which file a grid reads is fixed here, from its page's address in the
 navigator, when its view is built (`main.md`, "A table"): the grid's page
@@ -57,8 +68,23 @@ pub fn table_path(address: &str) -> Option<PathBuf> {
 }
 
 pub fn is_table(address: &str) -> bool {
-    table_path(address).is_some()
+    table_path(address).is_some_and(|p| opens_by_itself(&p))
 }
+
+pub fn is_json(address: &str) -> bool {
+    table_path(address).is_some_and(|p| !opens_by_itself(&p))
+}
+
+pub fn opens_by_itself(path: &Path) -> bool {
+    Format::from_path(path).is_some_and(|f| f != Format::Ndjson)
+}
+```
+
+`OPENS_BY_ITSELF` names those extensions, for the launcher's Table card,
+whose file picker shows only such files (`main.md`, "The drop card").
+
+```rust
+pub const OPENS_BY_ITSELF: &[&str] = &["csv", "parquet", "pq", "arrow", "ipc", "feather"];
 ```
 
 ## The page's messages

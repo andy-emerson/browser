@@ -1760,6 +1760,7 @@ impl Browser {
         if over_empty {
             self.from_launcher.insert(page.clone());
         }
+        self.ui.not_as_table(&page);
         if !markdown && !table && matches!(self.running.get(&page), Some(Running::Page(_))) {
             self.load_user(&page, &url);
         } else {
@@ -2833,6 +2834,7 @@ impl Browser {
             ViewEvent::OpenBehind(url) => self.open_behind(id, &url, &wrapper::take_link_title(key, &url)),
             ViewEvent::LinkLabel { url, title } => self.name_unvisited(id, &url, &title),
             ViewEvent::OpenMarkdown { file, asked } => self.open_markdown_here(id, &file, asked),
+            ViewEvent::OpenAsTable => self.open_as_table(id),
             ViewEvent::OpenWeb(url) => self.open_web_lane(&url),
             ViewEvent::MarkdownBehind { link, file } => {
                 self.open_markdown_behind(id, &file, &wrapper::take_link_title(key, &link));
@@ -3144,7 +3146,11 @@ impl Browser {
             }
             LauncherMessage::OpenFile {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "OpenFile" });
-                self.pick_file(id);
+                self.pick_file(id, "Open File", &[]);
+            }
+            LauncherMessage::OpenTable {} => {
+                testlog::event!("launcher-message", { "entry": id, "message": "OpenTable" });
+                self.pick_file(id, "Open Table", grid::OPENS_BY_ITSELF);
             }
             LauncherMessage::Terminal {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
@@ -3268,10 +3274,16 @@ view, an answer that comes after that launcher was replaced (the user
 typed an address while the picker was up) is dropped by `is_current`,
 as a late drop would be. A cancel does nothing. Files come in by upload
 (D226): the file opens where a dropped file does, and a Markdown file
-in the Markdown viewer ("A Markdown page"). In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
+in the Markdown viewer ("A Markdown page"). The Table card (W6), beside it, opens the same picker titled Open Table,
+showing only the files that open in the grid by themselves (CSV, Parquet
+and Arrow IPC: `grid::OPENS_BY_ITSELF`); the file picked comes the same
+way, as a drop, and opens in the grid ("A table"). JSON isn't offered
+there: it opens as text, and in the grid only by Open as Table (the
+Human, 2026-12-04). In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
 as a JSON list, the files the picker answers in turn (an empty one for a
 cancel), as if picked, sent through the event loop as the real picker's
-answer is, and logged as `file-chooser` with the state `hook`; once they
+answer is, and logged as `file-chooser` with the state `hook` and the
+extensions the picker would show (`only`, empty for any); once they
 run out, the real picker shows, as the folder chooser's hook does
 ("The settings").
 
@@ -3283,7 +3295,7 @@ impl Browser {
         let _ = l.view.evaluate_script(&format!("window.mako && window.mako.dragging({on});"));
     }
 
-    fn pick_file(&self, id: &str) {
+    fn pick_file(&self, id: &str, title: &str, only: &[&str]) {
         let Some(Running::Launcher(l)) = self.running.get(id) else { return };
         let to = wrapper::ViewSender::new(id, l.gen, self.proxy.clone());
         let send = move |file: Option<PathBuf>| {
@@ -3293,11 +3305,11 @@ impl Browser {
         };
         #[cfg(feature = "test-hooks")]
         if let Some(answer) = test_file_choice() {
-            testlog::event!("file-chooser", { "state": "hook", "path": answer.as_ref().map(|p| p.display().to_string()) });
+            testlog::event!("file-chooser", { "state": "hook", "path": answer.as_ref().map(|p| p.display().to_string()), "only": only });
             send(answer);
             return;
         }
-        self.container.choose_file("Open File", send);
+        self.container.choose_file(title, only, send);
     }
 }
 ```
@@ -3546,6 +3558,11 @@ impl Browser {
             C::ShowHistory => self.show_tab(ui::Tab::History),
             C::ShowFavorites => self.show_tab(ui::Tab::Favorites),
             C::ToggleLaneFavorite => self.toggle_lane_favorite(),
+            C::OpenAsTable => {
+                if let Some(id) = self.focused() {
+                    self.open_as_table(&id);
+                }
+            }
         }
     }
 
@@ -4659,7 +4676,7 @@ impl Browser {
             Some(page) => match page.kind {
                 Kind::Launcher => self.open_launcher(id, gen, &to),
                 Kind::Page if viewer::markdown::is_markdown(&page.url) => self.open_markdown(id, gen, &to, &page.url),
-                Kind::Page if grid::is_table(&page.url) => self.open_table(id, gen, &to, &page.url),
+                Kind::Page if grid::is_table(&page.url) || self.ui.shows_as_table(&page) => self.open_table(id, gen, &to, &page.url),
                 Kind::Page => self.open_page(id, gen, &to, &page.url),
                 Kind::Terminal => self.open_terminal(id, gen, &to),
             },
@@ -5116,6 +5133,33 @@ impl Browser {
                 let _ = t.view.evaluate_script(&reply.script());
             }
         }
+    }
+}
+```
+
+`open_as_table` shows a JSON page in the grid (the Human, 2026-12-04):
+Open as Table, from the View menu (`ui::Command::OpenAsTable`) for the
+focused page, or from the page's own right-click menu
+(`ViewEvent::OpenAsTable`) for that page. A JSON file otherwise opens as
+text, in a web page's view, as WebKit shows it (`grid::is_json`). The
+page keeps its id, its place and its address; `Ui::open_as_table` marks
+it, if it is a web page at a local JSON file's address not marked
+already, and its view is dropped and built again (`apply`), which `open`
+now builds as a table's. It is logged as `open-as-table`. The mark is
+this run's: a relaunch opens the page as text again, as the saved page
+says nothing of it (`ui.md`, "Open as Table"). An address typed or
+dropped on the bar takes the mark off its page (`navigate_user`), so
+the file opens as it would anywhere.
+
+```rust
+impl Browser {
+    fn open_as_table(&mut self, id: &str) {
+        if !self.ui.open_as_table(id) {
+            return;
+        }
+        testlog::event!("open-as-table", { "entry": id });
+        self.stop(id);
+        self.apply();
     }
 }
 ```

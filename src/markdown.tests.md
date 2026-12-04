@@ -1382,6 +1382,36 @@ fn a_local_page_opens_markdown_of_its_folder_only() {
 }
 ```
 
+A local page's link to a table file is judged by the same rule, with the
+grid's kind of file (`opens_from_as`, W6): a CSV of its folder or below
+opens, as the file it resolved to; one outside the folder, a JSON file
+(which opens as text, not by itself in the grid), a `.md`, and a frame's
+or script's ask are refused.
+
+```rust
+#[test]
+fn a_local_page_opens_a_table_of_its_folder_only() {
+    let tree = Tree::new("table-from-page", false);
+    for path in ["notes/t.csv", "notes/sub/t.parquet", "notes/t.json", "out.csv"] {
+        std::fs::write(tree.0.join(path), "a\n1\n").unwrap();
+    }
+    let file = |p: &str| Url::from_file_path(tree.0.join(p)).unwrap().to_string();
+    let real = |p: &str| Url::from_file_path(tree.0.join(p).canonicalize().unwrap()).unwrap().to_string();
+    let page = file("notes/page.html");
+    let table = crate::grid::opens_by_itself;
+    assert_eq!(opens_from_as(Some(&page), &file("notes/t.csv"), true, table), Ok(real("notes/t.csv")));
+    assert_eq!(opens_from_as(Some(&page), &file("notes/sub/t.parquet"), true, table), Ok(real("notes/sub/t.parquet")));
+    for (to, followed, why) in [
+        (file("notes/t.csv"), false, Refusal::Frame),
+        (file("out.csv"), true, Refusal::Outside),
+        (file("notes/t.json"), true, Refusal::NotMarkdown),
+        (file("notes/b.md"), true, Refusal::NotMarkdown),
+    ] {
+        assert_eq!(opens_from_as(Some(&page), &to, followed, table), Err(why), "{to}");
+    }
+}
+```
+
 The policy is the brief's: nothing but images from the folder's origin
 and the web, inline styles, no form target, no base; no script source.
 

@@ -78,6 +78,14 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 8px 12px;
   border: 1.5px dashed var(--dash); color: var(--muted); font-size: 12px; line-height: 1.3; text-align: center; }
 .drop svg { flex: none; width: 20px; height: 20px; }
+/* The Table card's face (W6) is a sheet: a page's ground ruled in the
+   lines' grey, with the strip over it a header row, as the grid it opens
+   is laid out. */
+.sheet { background-color: var(--page); box-shadow: inset 0 0 0 1px var(--line);
+  background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
+  background-size: 25% 20%; background-position: -1px 11px; }
+.sheet::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px; background: var(--strip);
+  border-bottom: 1px solid var(--line); }
 /* While a drag the launcher would take is over it, the drop card is
    outlined, as the keyboard's focus outlines a card, on the hover grey.
    The page never sees the drag (D118): Rust says so (window.mako.dragging). */
@@ -139,6 +147,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
             <span class="detail">From this computer</span>
           </button>
         </li>
+        <li>
+          <button id="open-table" class="card" type="button">
+            <span class="face sheet" aria-hidden="true"></span>
+            <span class="name">Table</span>
+            <span class="detail">CSV, Parquet or Arrow</span>
+          </button>
+        </li>
       </ul>
     </section>
 
@@ -162,6 +177,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // file comes from the picker, never through this page.
   const openFile = document.getElementById("open-file");
   openFile.addEventListener("click", () => send({ type: "open-file" }));
+  // The Table card (W6): the same picker, showing table files only.
+  document.getElementById("open-table").addEventListener("click", () => send({ type: "open-table" }));
 
   const el = (tag, className, text) => {
     const e = document.createElement(tag);

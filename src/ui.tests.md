@@ -5125,6 +5125,7 @@ fn the_launchers_messages_parse_and_nothing_else_does() {
     assert_eq!(parse_launcher(r#"{"type":"ready"}"#), Some(LauncherMessage::Ready {}));
     assert_eq!(parse_launcher(r#"{"type":"terminal"}"#), Some(LauncherMessage::Terminal {}));
     assert_eq!(parse_launcher(r#"{"type":"open-file"}"#), Some(LauncherMessage::OpenFile {}));
+    assert_eq!(parse_launcher(r#"{"type":"open-table"}"#), Some(LauncherMessage::OpenTable {}));
     let padded = format!(r#"{{"type":"terminal"{}}}"#, " ".repeat(MAX_MESSAGE_BYTES));
     for raw in [
         r#"{"type":"terminal","page":"e1"}"#,
@@ -5138,6 +5139,7 @@ fn the_launchers_messages_parse_and_nothing_else_does() {
         r#"{"type":"terminal","type":"terminal"}"#,
         r#"{"type":"open-file","path":"/etc/passwd"}"#,
         r#"{"type":"open-file","url":"file:///etc/passwd"}"#,
+        r#"{"type":"open-table","path":"/etc/passwd"}"#,
         padded.as_str(),
     ] {
         assert_eq!(parse_launcher(raw), None, "{raw:.60}");
@@ -10252,8 +10254,8 @@ fn each_command_has_its_key_on_each_system() {
         (ShowFavorites, k(c('b'), "cmd+alt")),
         (ToggleLaneFavorite, k(c('d'), "cmd+shift")),
     ];
-    assert_eq!(mac.len(), Command::ALL.len() - 2, "the menus' own two items have no key (T9)");
-    assert_eq!(linux.len(), Command::ALL.len() - 3, "nor has Use selection for find on Linux");
+    assert_eq!(mac.len(), Command::ALL.len() - 3, "the menus' own two items have no key (T9), nor has Open as Table (W6)");
+    assert_eq!(linux.len(), Command::ALL.len() - 4, "nor has Use selection for find on Linux");
     for (system, table) in [(System::Linux, &linux[..]), (System::Mac, &mac[..])] {
         for &(command, key) in table {
             assert_eq!(chord(system, command), Some(key), "{system:?} {command:?}");
@@ -10660,7 +10662,7 @@ fn the_menus_are_d180s_on_each_system() {
         [
             ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious, UseSelectionForFind]),
-            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
+            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, OpenAsTable]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![KeyboardShortcuts]),
@@ -10671,7 +10673,7 @@ fn the_menus_are_d180s_on_each_system() {
         [
             ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious]),
-            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
+            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, OpenAsTable]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![Settings, KeyboardShortcuts]),
@@ -10687,7 +10689,8 @@ fn the_menus_are_d180s_on_each_system() {
 
 Every command with a key has exactly one item (D180), on each system;
 the only items without a key are the two that open a panel, Clear
-Browsing Data… and Keyboard Shortcuts. This fails if a command with a
+Browsing Data… and Keyboard Shortcuts, and Open as Table (W6), which
+browsers give no key. This fails if a command with a
 key has no item, or two, or an item without a key creeps in.
 
 ```rust
@@ -10705,7 +10708,7 @@ fn every_command_with_a_key_has_one_item() {
             }
         }
         let keyless: Vec<Command> = items.iter().copied().filter(|&c| chord(system, c).is_none()).collect();
-        assert_eq!(keyless, [ClearBrowsingData, KeyboardShortcuts], "{system:?}");
+        assert_eq!(keyless, [OpenAsTable, ClearBrowsingData, KeyboardShortcuts], "{system:?}");
     }
 }
 ```
@@ -10869,7 +10872,7 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
     use Command::*;
     let web = [
         Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize, ToggleFavorite,
-        ToggleLaneFavorite,
+        ToggleLaneFavorite, OpenAsTable,
     ];
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
@@ -10908,6 +10911,50 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
             }
         }
     }
+}
+```
+
+Open as Table (W6) applies only to a web page whose address is a local
+JSON file's and that isn't marked for the grid already; marking it
+(`open_as_table`) holds while the page's address is that one, takes no
+other page or kind, and is taken off by `not_as_table` or by the page
+going elsewhere. Nothing of it is in the saved navigator. This fails if
+the item applies to a CSV (which opens in the grid by itself), a web
+address or a launcher, or if the mark outlives the address.
+
+```rust
+#[test]
+fn open_as_table_applies_to_a_local_json_page_and_marks_it_for_this_run() {
+    let enabled = |ui: &Ui| {
+        ui.menu_items(System::Linux).into_iter().find(|i| i.command == Command::OpenAsTable).is_some_and(|i| i.enabled)
+    };
+    let mut ui = sample_ui();
+    let json = "file:///tmp/data.json";
+    let id = ui.rows.typed(json);
+    ui.bar(BarPage { url: json.into(), ..BarPage::default() }, false, false);
+    assert!(enabled(&ui), "a local JSON page shown as text");
+    assert!(ui.menu_applies(System::Linux, Command::OpenAsTable) && ui.menu_applies(System::Mac, Command::OpenAsTable));
+    let saved = ui.rows.to_toml();
+    assert!(ui.open_as_table(&id));
+    assert!(ui.shows_as_table(ui.rows.page(&id).unwrap()));
+    assert!(!enabled(&ui), "not once it is in the grid");
+    assert!(!ui.open_as_table(&id), "marked once");
+    assert_eq!(ui.rows.to_toml(), saved, "nothing of the mark is saved");
+    assert!(ui.rows.set_url(&id, "file:///tmp/other.json"));
+    assert!(!ui.shows_as_table(ui.rows.page(&id).unwrap()), "the mark holds only for its address");
+    assert!(ui.open_as_table(&id));
+    ui.not_as_table(&id);
+    assert!(!ui.shows_as_table(ui.rows.page(&id).unwrap()), "taken off");
+    for url in ["file:///tmp/data.csv", "https://example.com/data.json", "file:///tmp/notes.md"] {
+        assert!(ui.rows.set_url(&id, url));
+        ui.bar(BarPage { url: url.into(), ..BarPage::default() }, false, false);
+        assert!(!enabled(&ui), "{url}");
+        assert!(!ui.open_as_table(&id), "{url}");
+    }
+    let launcher = ui.rows.new_launcher();
+    ui.bar(BarPage::default(), false, false);
+    assert!(!enabled(&ui) && !ui.open_as_table(&launcher), "a launcher");
+    assert!(!ui.open_as_table("nobody"));
 }
 ```
 
@@ -11003,7 +11050,7 @@ view under it moves.
 #[test]
 fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
-    assert_eq!(menu_height(), 2 * MENU_PADDING + 27 * MENU_ROW + 5 * MENU_SEPARATOR, "27 items in 6 sections");
+    assert_eq!(menu_height(), 2 * MENU_PADDING + 28 * MENU_ROW + 5 * MENU_SEPARATOR, "28 items in 6 sections");
     let menu = |w: u32, h: u32| Rect {
         x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH,
         y: BAR_HEIGHT,

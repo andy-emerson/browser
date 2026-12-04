@@ -17826,7 +17826,7 @@ MENU_BUTTON = "button#menu"
 MENU_SECTIONS = [
     ["new-row", "reopen-closed-row", "open-address", "close-row", "print"],
     ["find", "find-next", "find-previous"],
-    ["toggle-rows", "show-downloads", "reload", "stop", "zoom-in", "zoom-out", "actual-size"],
+    ["toggle-rows", "show-downloads", "reload", "stop", "zoom-in", "zoom-out", "actual-size", "open-as-table"],
     ["back", "forward", "home", "show-history", "show-favorites", "toggle-favorite", "toggle-lane-favorite", "clear-browsing-data"],
     ["next-row", "previous-row"],
     ["settings", "keyboard-shortcuts"],
@@ -17840,20 +17840,21 @@ MENU_KEYS = {
     "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "back": "Alt+Left", "forward": "Alt+Right",
     "home": "Alt+Home", "show-history": "Ctrl+H", "show-favorites": "Ctrl+B", "toggle-favorite": "Ctrl+D",
     "toggle-lane-favorite": "Ctrl+Shift+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
-    "settings": "Ctrl+,", "keyboard-shortcuts": "",
+    "settings": "Ctrl+,", "keyboard-shortcuts": "", "open-as-table": "",
 }
 # 300 px wide under the ☰ button, one button (the bell's, the Human,
-# 2026-12-04) in from the bar's end, as tall as its 27 items (25 px; M6 T16
+# 2026-12-04) in from the bar's end, as tall as its 28 items (24 px; M6 T16
 # added Add to Favorites, T36 Show History, Show Favorites and Add Lane to
-# Favorites, and made the items 25 px so they fit 800 px unscrolled), 5
-# separators (9 px) and 6 px above and below: 732 (ui.md, menu_height).
-MENU_PANEL = [1200 - 8 - 38 - 300, 44, 300, 732]
+# Favorites, W6 Open as Table, and the items were made 24 px so they fit
+# 800 px unscrolled), 5 separators (9 px) and 6 px above and below: 729
+# (ui.md, menu_height).
+MENU_PANEL = [1200 - 8 - 38 - 300, 44, 300, 729]
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
 SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
 # Greyed with nothing shown (the empty view): what acts on a viewer.
 MENU_EMPTY_GREYED = {"reopen-closed-row", "close-row", "print", "find", "find-next", "find-previous", "reload", "stop",
                      "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "toggle-favorite",
-                     "toggle-lane-favorite", "next-row", "previous-row"}
+                     "toggle-lane-favorite", "next-row", "previous-row", "open-as-table"}
 
 POPUP_READS = {"n": 0}
 
@@ -32443,6 +32444,7 @@ TAB_IDS = {"open": "button#tab-open", "history": "button#tab-history", "favorite
 #                                  answer, path null for a cancel), or "skipped"
 # ui-rects gives each launcher element's computed outline-style (`ring`).
 DROP_CARD = "button#open-file"
+TABLE_CARD = "button#open-table"
 DROP_CARD_TEXT = "Drop a file here to open it"
 
 
@@ -32470,12 +32472,15 @@ def drop_card_of(items):
     return next((i for i in items or [] if i.get("mako") == DROP_CARD and i.get("view") == "launcher"), {})
 
 
-def click_drop_card(st, wid, what):
-    """Waits for the shown launcher's drop card and clicks its middle with
-    the real pointer, then moves the pointer off it. Returns the time of the
+def click_drop_card(st, wid, what, card=None):
+    """Waits for the shown launcher's drop card (or the card `card`, a
+    selector such as TABLE_CARD) and clicks its middle with the real
+    pointer, then moves the pointer off it. Returns the time of the
     click, or None."""
     origin = window_origin(wid)
-    r = drop_card_of(launcher_shows(st, DROP_CARD, what)).get("rect")
+    card = card or DROP_CARD
+    items = launcher_shows(st, card, what)
+    r = next((i for i in items or [] if i.get("mako") == card and i.get("view") == "launcher"), {}).get("rect")
     if not (origin and isinstance(r, list) and len(r) == 4):
         check(f"the drop card's place is known ({what})", False, r)
         return None
@@ -34400,18 +34405,21 @@ def grid_cell_shown(st, entry, after, label, row, col):
 
 
 def scenario_table_open():
-    """W6 T3: a CSV, Parquet, Arrow and JSON file each open in the grid.
+    """W6 T3: a CSV, Parquet and Arrow file each open in the grid; a JSON
+    file opens as text (the Human, 2026-12-04; table-json has the rest).
 
     The same three rows (id, name, city) in each format, typed as a file:
     address: the first over the empty view (e1 in row e2), each next one in
     e1's place. For each: the reader opens it (Parquet and Arrow with their
-    count, CSV and JSON counted after the first rows); the grid shows the
+    count, CSV counted after the first rows); the grid shows the
     column letters A to C over the file's names, the row numbers 1 to 3
     down the left, and the rows' values, numbers aligned right; the count
     in the status ("3 rows · 3 columns · CSV"). The bar shows the file's
-    address, and the pane the file's name. The navigator saves e1 as a web
-    page (kind "page") at its file: address; relaunched and its row
-    selected, it opens in the grid again."""
+    address, and the pane the file's name. Then the same rows as
+    newline-delimited JSON, typed in e1's place, open as text in a web
+    page's view, never a table's; and the CSV is typed there again. The
+    navigator saves e1 as a web page (kind "page") at the CSV's file:
+    address; relaunched and its row selected, it opens in the grid again."""
     folder = table_folder()
     csv = folder / "people.csv"
     csv.write_text("id,name,city\n1,Ann,Oslo\n2,Bo,Lima\n3,Cy,Rome\n")
@@ -34419,7 +34427,7 @@ def scenario_table_open():
              ("Arrow", table_convert(csv, folder / "people.arrow"))]
     nd = folder / "people.ndjson"
     nd.write_text('{"id":1,"name":"Ann","city":"Oslo"}\n{"id":2,"name":"Bo","city":"Lima"}\n{"id":3,"name":"Cy","city":"Rome"}\n')
-    files.append(("JSON", nd))
+    nd_url = "file://" + str(nd)
     data = WORK / f"table-open-data-{time.time_ns()}"
     seen = {}
 
@@ -34442,10 +34450,19 @@ def scenario_table_open():
                          "pane": logged(lambda e: e["event"] == "pane" and ("e1", path.name) in [
                              (p.get("id"), p.get("title")) for r in e["detail"].get("rows", []) for p in row_pages(r)],
                              f"the pane names {path.name}", after=t)}
-
+        t = seen["t json"] = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": nd_url}):
+            return
+        seen["json"] = logged(is_event("entry-opened", entry="e1", kind="page"), "the JSON file in a web page's view", after=t)
+        seen["json loaded"] = seen["json"] and logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                                      and e["detail"]["url"] == nd_url, "the JSON file loaded as text", after=t)
+        typed_csv = time.time()
+        if not table_typed(st, csv, "e1", "people.csv again")[1]:
+            return
+        seen["t csv again"] = typed_csv
         seen["end"] = True
 
-    steps_run(None, drive, data_dir=data)
+    log = steps_run(None, drive, data_dir=data)
     label = "W6 table open"
     check(f"{label}: control: every file was opened", seen.get("end") is True, sorted(seen))
     want = {(r, c): v for r, line in enumerate([["1", "Ann", "Oslo"], ["2", "Bo", "Lima"], ["3", "Cy", "Rome"]])
@@ -34468,8 +34485,13 @@ def scenario_table_open():
               g.get("name") == "A1" and g.get("value") == "1", (g.get("name"), g.get("value")))
         check(f"{label}: {fmt}: the bar shows the file's address, and the pane its name",
               bool(s.get("bar")) and bool(s.get("pane")))
+    ev = events(log)
+    in_grid = [e for e in ev if e["event"] == "entry-opened" and e["detail"].get("kind") == "table"
+               and e["detail"].get("url") == nd_url]
+    check(f"{label}: a JSON file typed opens as text in a web page's view, never in the grid",
+          bool(seen.get("json")) and bool(seen.get("json loaded")) and in_grid == [], in_grid)
     pages = nav_pages(read_nav(data))
-    last = files[-1][1]
+    last = csv
     check(f"{label}: the table is saved as a web page at its file: address",
           {"id": "e1", "kind": "page", "url": "file://" + str(last)} in [{k: p.get(k) for k in ("id", "kind", "url")} for p in pages],
           pages)
@@ -34673,10 +34695,11 @@ def scenario_table_errors():
     whose row is an error row ("too long to show"), and it is the only
     error row there. Page Up three times brings the block's edge into view:
     every row there is cells with their values, row 1,024's word with
-    U+FFFD where the byte was. Then a file that isn't Parquet, and a
-    pretty-printed JSON file, typed in its place: the grid shows its error
-    page with the file's name and the reader's error, and the browser goes
-    on (a third file still opens)."""
+    U+FFFD where the byte was. Then a file that isn't Parquet, typed in its
+    place, and a pretty-printed JSON file, typed there (it opens as text)
+    and then opened with Open as Table from the ☰ menu: the grid shows its
+    error page with the file's name and the reader's error, and the
+    browser goes on (a third file still opens)."""
     folder = table_folder()
     path = folder / "broken.csv"
     with open(path, "wb") as f:
@@ -34719,9 +34742,24 @@ def scenario_table_errors():
         seen["edge"] = r and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1"
                                     and e["detail"]["type"] == "cell", "the third cell up answered", after=t) \
             and grid_probe(st, "edge")
-        for f in (bad, pretty):
-            t, failed = table_typed(st, f, "e1", f.name, kind="failed")
-            seen[f.name] = failed and {"reply": failed["detail"], "grid": grid_probe(st, f.name)}
+        t, failed = table_typed(st, bad, "e1", bad.name, kind="failed")
+        seen[bad.name] = failed and {"reply": failed["detail"], "grid": grid_probe(st, bad.name)}
+        # A JSON file opens as text; Open as Table, from the ☰ menu, asks
+        # the grid for it (table-json).
+        t = time.time()
+        if not (handled(st, "bar", {"type": "navigate", "input": "file://" + str(pretty)})
+                and logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                           and e["detail"]["url"] == "file://" + str(pretty), "pretty.json loaded as text", after=t)):
+            return
+        _, items = open_menu(st, wid, "Open as Table on pretty.json")
+        r = (items or {}).get("item-open-as-table", {}).get("rect")
+        if not r:
+            return
+        t = click_at(wid, r)
+        opened = logged(is_event("entry-opened", entry="e1", kind="table"), "pretty.json opened as a table", after=t)
+        failed = opened and logged(is_event("grid-ready", entry="e1"), "pretty.json's grid ready", after=t) \
+            and table_reply("e1", "failed", t, "pretty.json: the reader's failed")
+        seen[pretty.name] = failed and {"reply": failed["detail"], "grid": grid_probe(st, pretty.name)}
         t, opened = table_typed(st, good, "e1", good.name)
         seen["after"] = opened and table_reply("e1", "rows", t, "the third file's rows")
 
@@ -34865,6 +34903,299 @@ def scenario_table_scroll():
           counted is not None and isinstance(c.get("t key"), float) and counted["t"] > c["t key"] > c.get("t probe", 1e18),
           (c.get("t probe"), c.get("t key"), counted and counted["t"]))
     check(f"{label}: CSV: the count shows as counting… before it is known", status == "counting… · 3 columns · CSV", status)
+
+
+# The extensions the Table card's picker shows (grid.md, OPENS_BY_ITSELF).
+TABLE_CARD_ONLY = ["csv", "parquet", "pq", "arrow", "ipc", "feather"]
+
+
+def table_opened(entry, url, after, what):
+    """Waits for `entry` to open as a table on `url`, and its reader's
+    first rows. Returns the rows reply, or None."""
+    opened = logged(is_event("entry-opened", entry=entry, kind="table", url=url), what, after=after)
+    return opened and table_reply(entry, "rows", after, f"{what}: its rows")
+
+
+def scenario_table_ways_in():
+    """W6 T4: each way a CSV, Parquet or Arrow file reaches the grid (the
+    Human, 2026-12-04), as W4's markdown-ways-in does for a .md.
+
+    1. Dropped: people.csv, dragged from another program (the drag
+       source) onto the empty view's launcher, opens in the grid (e1).
+    2. Picked from the drop card: a click on New's launcher's drop card
+       (e3), answered by the picker's hook with people.parquet, opens it
+       in the grid there.
+    3. Picked from the Table card: a click on New's next launcher's Table
+       card (e5), the picker asked for table files only (the hook logs
+       the extensions it would show), answered with people.arrow, opens it
+       in the grid there.
+    4. Dropped on the address field: people.csv, from the drag source,
+       onto e5's bar field, opens in the grid in e5's place.
+    5. Followed from a local page: page.html, typed into a new lane (e7),
+       whose link over the whole page goes to people.csv; a click opens
+       it in the grid in e7's place, and the web page never loads it.
+    6. The same page's link to people.ndjson goes ahead in the web page's
+       view, as text: JSON opens in the grid only when asked."""
+    if not DRAG_SOURCE.exists():
+        check("table ways in: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    folder = table_folder()
+    csv = folder / "people.csv"
+    csv.write_text("id,name,city\n1,Ann,Oslo\n2,Bo,Lima\n3,Cy,Rome\n")
+    pq = table_convert(csv, folder / "people.parquet")
+    arrow = table_convert(csv, folder / "people.arrow")
+    nd = folder / "people.ndjson"
+    nd.write_text('{"id":1}\n{"id":2}\n')
+    if not (pq and arrow):
+        return
+    (folder / "page.html").write_text(
+        "<!doctype html><title>table link page</title>"
+        "<a href=\"people.csv\" style=\"position:fixed;inset:0;display:block\">to people.csv</a>")
+    (folder / "json.html").write_text(
+        "<!doctype html><title>json link page</title>"
+        "<a href=\"people.ndjson\" style=\"position:fixed;inset:0;display:block\">to people.ndjson</a>")
+    url = lambda p: "file://" + str(p)
+    src_out = WORK / f"table-source-{time.time_ns()}.log"
+    seen = {}
+
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
+    def drive(st):
+        wid = window_id()
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(csv)})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            if not (wid and fid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+                return
+            bo, fo = window_origin(wid), window_origin(fid[0])
+            native, on_launcher = (fo[0] + 200, fo[1] + 20), (bo[0] + 300, bo[1] + 600)
+            # 1. Dropped on the launcher.
+            n = len(source_says("source-dragend"))
+            t = time.time()
+            seen["dropped"] = drag_onto("launcher", *native, *on_launcher)
+            wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the drop")
+            seen["drop"] = table_opened("e1", url(csv), t, "the dropped CSV in the grid")
+            # 2. Picked from the drop card.
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New's launcher")):
+                return
+            t = click_drop_card(st, wid, "pick")
+            seen["pick"] = t and table_opened("e3", url(pq), t, "the picked Parquet file in the grid")
+            # 3. Picked from the Table card.
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's second launcher")):
+                return
+            t = click_drop_card(st, wid, "table card", card=TABLE_CARD)
+            seen["asked"] = t and logged(is_event("launcher-message", entry="e5", message="OpenTable"),
+                                         "the Table card's message", after=t)
+            seen["hook"] = t and logged(lambda e: e["event"] == "file-chooser" and e["detail"].get("state") == "hook",
+                                        "the picker asked for", after=t)
+            seen["card"] = t and table_opened("e5", url(arrow), t, "the Arrow file picked from the Table card in the grid")
+            # 4. Dropped on the address field.
+            at = field_drop_point(bar_rects(st, "w6 field"))
+            if not at:
+                return
+            n = len(source_says("source-dragend"))
+            t = time.time()
+            seen["field dropped"] = drag_onto("bar", *native, bo[0] + at[0], bo[1] + at[1])
+            wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the field drop")
+            seen["field"] = table_opened("e5", url(csv), t, "the CSV dropped on the field in the grid, in e5's place")
+            # 5. Followed from a local page.
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and made_home("e7", t, "New's third launcher")):
+                return
+            t = time.time()
+            if not handled(st, "bar", {"type": "navigate", "input": url(folder / "page.html")}):
+                return
+            seen["html"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                  and e["detail"]["entry"] == "e7" and e["detail"]["url"] == url(folder / "page.html"),
+                                  "the local page loaded in e7", after=t)
+            if not seen["html"]:
+                return
+            t = seen["t click"] = click_window(wid, 600, 400)
+            seen["handed"] = logged(is_event("markdown-open", entry="e7", url=url(csv)), "the page's link handed to main", after=t)
+            seen["followed"] = table_opened("e7", url(csv), t, "the followed CSV in the grid, in e7's place")
+            # 6. A local page's link to JSON: text, in the page's view.
+            t = time.time()
+            if not handled(st, "bar", {"type": "navigate", "input": url(folder / "json.html")}):
+                return
+            if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                          and e["detail"]["url"] == url(folder / "json.html"), "the JSON link page loaded", after=t):
+                return
+            t = seen["t json click"] = click_window(wid, 600, 400)
+            seen["json"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                  and e["detail"]["url"] == url(nd), "the linked JSON loaded as text in the page's view", after=t)
+            seen["end"] = time.time()
+        finally:
+            if src.poll() is None:
+                os.killpg(src.pid, 15)
+                if wait_proc(src, "the drag source, after SIGTERM", 10) is None:
+                    os.killpg(src.pid, 9)
+                    wait_proc(src, "the drag source, after SIGKILL", 10)
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_FILE_CHOICE": json.dumps([str(pq), str(arrow)])})
+    ev = events(log)
+    label = "W6 table ways in"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: a CSV dropped on the launcher opens in the grid", seen.get("dropped") is True and bool(seen.get("drop")))
+    check(f"{label}: a Parquet file picked from the drop card opens in the grid", bool(seen.get("pick")))
+    hook = (seen.get("hook") or {}).get("detail") or {}
+    check(f"{label}: the Table card asks for the picker showing table files only (CSV, Parquet, Arrow)",
+          bool(seen.get("asked")) and hook.get("only") == TABLE_CARD_ONLY, hook)
+    check(f"{label}: an Arrow file picked from the Table card opens in the grid", bool(seen.get("card")))
+    check(f"{label}: a CSV dropped on the address field opens in the grid", seen.get("field dropped") is True and bool(seen.get("field")))
+    in_web = [e for e in ev if e["event"] == "page-load" and e["detail"]["url"] == url(csv)]
+    check(f"{label}: a local page's link to a CSV opens it in the grid, in the page's place, never in the web view",
+          bool(seen.get("handed")) and bool(seen.get("followed")) and in_web == [], in_web)
+    as_table = [e for e in ev if e["event"] == "entry-opened" and e["detail"].get("url") == url(nd)]
+    check(f"{label}: a local page's link to JSON opens it as text in the page's view, not in the grid",
+          bool(seen.get("json")) and as_table == [], as_table)
+
+
+def scenario_table_json():
+    """W6 T4: a JSON file opens as text, and Open as Table shows it in the
+    grid (the Human, 2026-12-04), from the ☰ menu's View section (Linux's
+    View menu) and from the page's right-click menu.
+
+    1. people.json (newline-delimited) typed over the empty view (e1 in
+       row e2) loads in a web page's view, as text. Opened, the ☰ menu has
+       Open as Table enabled; chosen there, e1 opens in the grid on the
+       same address, its rows read, and the menu then greys it.
+    2. people.csv typed in a new lane (e3) opens in the grid by itself;
+       the ☰ menu greys Open as Table there.
+    3. people.jsonl typed in a new lane (e5) loads as text; its
+       right-click menu has Open as Table, which shows it in the grid.
+    4. people.json typed again in e1's place: as text again (typing takes
+       the mark off).
+    5. Relaunched with e5 chosen as table and saved as a web page at its
+       file: address, its row selected: e5 opens as text, a web page's
+       view. A JSON page shown as a table keeps nothing of it in the saved
+       navigator, pending the Human's ruling on how a relaunch should
+       keep it (the coordinator, 2026-12-04)."""
+    folder = table_folder()
+    rows = '{"id":1,"name":"Ann"}\n{"id":2,"name":"Bo"}\n{"id":3,"name":"Cy"}\n'
+    js, jl = folder / "people.json", folder / "people.jsonl"
+    js.write_text(rows)
+    jl.write_text(rows)
+    csv = folder / "people.csv"
+    csv.write_text("id,name\n1,Ann\n")
+    url = lambda p: "file://" + str(p)
+    data = WORK / f"table-json-data-{time.time_ns()}"
+    seen = {}
+
+    def as_text(entry, path, after, what):
+        opened = logged(is_event("entry-opened", entry=entry, kind="page"), f"{what} in a web page's view", after=after)
+        return opened and logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                 and e["detail"]["entry"] == entry and e["detail"]["url"] == url(path),
+                                 f"{what} loaded as text", after=after)
+
+    def menu_item(wid, what):
+        _, items = open_menu(st_ref["st"], wid, what)
+        return (items or {}).get("item-open-as-table")
+
+    st_ref = {}
+
+    def drive(st):
+        st_ref["st"] = st
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        # 1. Typed JSON: text; Open as Table from the ☰ menu.
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url(js)}):
+            return
+        seen["text"] = as_text("e1", js, t, "people.json")
+        if not seen["text"]:
+            return
+        item = menu_item(wid, "on people.json")
+        seen["item"] = item
+        if not (item and isinstance(item.get("rect"), list)):
+            return
+        t = seen["t menu"] = click_at(wid, item["rect"])
+        seen["menu chose"] = logged(is_event("open-as-table", entry="e1"), "Open as Table from the menu", after=t)
+        seen["menu grid"] = table_opened("e1", url(js), t, "people.json in the grid from the menu")
+        seen["menu grid view"] = grid_probe(st, "json from the menu")
+        seen["item after"] = menu_item(wid, "on people.json as a table")
+        xdo("key", "Escape")
+        # 2. A CSV: in the grid by itself, the item greyed.
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New's launcher")):
+            return
+        t, opened = table_typed(st, csv, "e3", "people.csv")
+        seen["csv"] = opened
+        seen["csv item"] = menu_item(wid, "on people.csv")
+        xdo("key", "Escape")
+        # 3. Typed JSONL: text; Open as Table from the right-click menu.
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's second launcher")):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url(jl)}):
+            return
+        seen["jl text"] = as_text("e5", jl, t, "people.jsonl")
+        if not seen["jl text"]:
+            return
+        before = visible_ids()
+        t = seen["t right"] = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "3")
+        if not wait_until(lambda: visible_ids() - before, "the right-click menu's window on screen", x=True,
+                          alive=CURRENT.get("proc")):
+            return
+        if not choose_menu_item("Open as Table", t):
+            return
+        seen["right chose"] = logged(is_event("open-as-table", entry="e5"), "Open as Table from the right-click menu", after=t)
+        seen["right grid"] = table_opened("e5", url(jl), t, "people.jsonl in the grid from the right-click menu")
+        # 4. Typed again: text again.
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e2"}):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url(js)}):
+            return
+        seen["again"] = as_text("e1", js, t, "people.json typed again")
+        seen["end"] = True
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    label = "W6 table json"
+    check(f"{label}: control: every step was reached", seen.get("end") is True, sorted(seen))
+    check(f"{label}: a JSON file typed opens as text in a web page's view", bool(seen.get("text")))
+    check(f"{label}: the ☰ menu's View section has Open as Table, enabled on a local JSON page shown as text",
+          bool(seen.get("item")) and not (seen.get("item") or {}).get("disabled"), seen.get("item"))
+    g = seen.get("menu grid view") or {}
+    check(f"{label}: Open as Table from the menu shows the JSON page in the grid, on the same address",
+          bool(seen.get("menu chose")) and bool(seen.get("menu grid")) and grid_cells(g).get((0, 1)) == "Ann",
+          grid_cells(g))
+    check(f"{label}: the menu greys Open as Table on the page once it is a table, and on a CSV's grid",
+          (seen.get("item after") or {}).get("disabled") is True and (seen.get("csv item") or {}).get("disabled") is True
+          and bool(seen.get("csv")), (seen.get("item after"), seen.get("csv item")))
+    check(f"{label}: Open as Table from the page's right-click menu shows it in the grid",
+          bool(seen.get("right chose")) and bool(seen.get("right grid")))
+    check(f"{label}: the JSON file typed again opens as text again", bool(seen.get("again")))
+    pages = nav_pages(read_nav(data))
+    saved = {p.get("id"): {k: p.get(k) for k in ("kind", "url")} for p in pages}
+    check(f"{label}: the page shown as a table is saved as a web page at its file: address, and nothing more",
+          saved.get("e5") == {"kind": "page", "url": url(jl)}
+          and [p for p in pages if p.get("id") == "e5" and set(p) - {"id", "title", "url", "kind", "zoom"}] == [], saved)
+    again = {}
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e6"}):
+            again["text"] = as_text("e5", jl, t, "e5 after a relaunch")
+        again["end"] = True
+
+    log2 = steps_run(None, relaunch, data_dir=data)
+    tables = [e for e in events(log2) if e["event"] == "entry-opened" and e["detail"].get("kind") == "table"]
+    check(f"{label}: relaunched, a JSON page shown as a table opens as text (pending the Human's ruling)",
+          bool(again.get("text")) and tables == [], tables)
 
 
 SCENARIOS = {
@@ -35068,6 +35399,8 @@ SCENARIOS = {
     "table-inert": scenario_table_inert,
     "table-errors": scenario_table_errors,
     "table-scroll": scenario_table_scroll,
+    "table-ways-in": scenario_table_ways_in,
+    "table-json": scenario_table_json,
 }
 
 

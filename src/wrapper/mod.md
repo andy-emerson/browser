@@ -455,6 +455,9 @@ What a page's view or shell reports:
   followed the link (`ViewNavigator::navigation`), so main can drop an
   answer that comes after the view committed another page; a Markdown
   page's carries none, its view showing one page for its life.
+- `OpenAsTable`: the user chose Open as Table from the page's right-click
+  menu, which offers it over a page whose address is a local JSON file's
+  (`grid::is_json`), for main to show the page in the grid (W6).
 - `OpenWeb`: a web address a Markdown page linked to, to open as a new
   lane (D225, D217); main checks it as an address.
 - `MarkdownBehind`: a Markdown file a local web page linked to that the
@@ -494,6 +497,7 @@ pub enum ViewEvent {
     Selection(String),
     Icon(Option<Vec<u8>>),
     OpenMarkdown { file: String, asked: Option<u64> },
+    OpenAsTable,
     OpenWeb(String),
     MarkdownBehind { link: String, file: String },
 }
@@ -1381,7 +1385,7 @@ pub fn build_content_view(
     } else {
         crate::wrapper::download_hooks(builder, downloads)
     };
-    let (menu, failed, marks, behind, link) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone());
+    let (menu, failed, marks, behind, link, table) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone(), to.clone());
     let navigate = {
         let (nav, reader) = (nav.clone(), Reader::new(markdown_thread));
         move |url| judge(&judged, &nav, &reader, url)
@@ -1414,6 +1418,7 @@ pub fn build_content_view(
             }
             shown.is_some()
         },
+        move || table.send(ViewEvent::OpenAsTable),
     )?;
     report_clicks(&view, to);
     report_dialogs(&view, to);
@@ -1945,8 +1950,8 @@ page's view, keep it, tell the event loop (`AppEvent::Born`), and answer
 WebKit with the view (`wrapper::created`), or refuse it (`Deny`). The
 request is logged.
 
-A new page for a Markdown file (a local page's `target=_blank` link to a
-`.md`, or its `window.open`) is refused before any view is made: the new
+A new page for a Markdown or a table file (a local page's `target=_blank`
+link to a `.md` or a `.csv`, or its `window.open`) is refused before any view is made: the new
 page's own navigation to the file would be refused (`judge`; it is no
 link followed in that page), and would leave an empty row. It is logged
 as `markdown-refused` (`NewWindow`), and the bar says so, as for a
@@ -1961,9 +1966,9 @@ fn open_new_window(to: &ViewSender, open: NewWindow) -> impl Fn(String, NewWindo
     let to = to.clone();
     move |url, features| {
         testlog::event!("new-window", { "entry": to.key.page, "url": url });
-        if viewer::markdown::is_markdown(&url) {
+        if let Some(file) = ViewerFile::of(&url) {
             testlog::event!("markdown-refused", { "entry": to.key.page, "url": url, "why": "NewWindow" });
-            to.send(ViewEvent::Refused(ui::Refused::PageMarkdownLink));
+            to.send(ViewEvent::Refused(file.refused()));
             return NewWindowResponse::Deny;
         }
         open(url, &features)
@@ -2328,7 +2333,7 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, reader: &Reader, url: St
         nav.borrow_mut().refused(&url);
         return false;
     }
-    if viewer::markdown::is_markdown(&url) {
+    if let Some(file) = ViewerFile::of(&url) {
         nav.borrow_mut().refused(&url);
         let (page, asked) = {
             let nav = nav.borrow();
@@ -2343,11 +2348,11 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, reader: &Reader, url: St
                 if followed {
                     stall_for_test(&url);
                 }
-                viewer::markdown::opens_from(page.as_deref(), &url, followed)
+                viewer::markdown::opens_from_as(page.as_deref(), &url, followed, file.kind())
             } else {
                 Err(viewer::markdown::Refusal::Busy)
             };
-            page_markdown(&to, &url, judged, asked, how == Followed::Behind);
+            page_markdown(&to, &url, judged, asked, how == Followed::Behind, file);
         };
         if followed {
             reader.run(Box::new(open));
@@ -2359,7 +2364,7 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, reader: &Reader, url: St
     true
 }
 
-fn page_markdown(to: &ViewSender, url: &str, judged: Result<String, viewer::markdown::Refusal>, asked: u64, behind: bool) {
+fn page_markdown(to: &ViewSender, url: &str, judged: Result<String, viewer::markdown::Refusal>, asked: u64, behind: bool, file: ViewerFile) {
     match judged {
         Ok(file) if behind => {
             testlog::event!("markdown-behind", { "entry": to.key.page, "url": file, "link": url });
@@ -2372,8 +2377,56 @@ fn page_markdown(to: &ViewSender, url: &str, judged: Result<String, viewer::mark
         Err(why) => {
             testlog::event!("markdown-refused", { "entry": to.key.page, "url": url, "why": format!("{why:?}") });
             if why != viewer::markdown::Refusal::Frame {
-                to.send(ViewEvent::Refused(ui::Refused::PageMarkdownLink));
+                to.send(ViewEvent::Refused(file.refused()));
             }
+        }
+    }
+}
+```
+
+A local page's link to a table file (`grid::is_table`: a CSV, Parquet or
+Arrow IPC file) is judged as one to a Markdown file is, by the same rule
+and on the same reader, and opens in the grid in the page's place, or
+behind (W6, the Human, 2026-12-04): it is sent as the same events
+(`OpenMarkdown`, `MarkdownBehind`, which carry a viewer's file, the
+Markdown viewer's or the grid's; main opens each address in the view
+its kind says) and logged under the same names. Without this a local
+page's link to a `.csv` would show the file as text in WebKit, and the
+page would reopen in the grid after a relaunch, since its saved address
+is the file's. A link to a JSON file goes ahead in the web page's view,
+as text, as a typed one does. `ViewerFile` says which kind a link's file
+is, the name it must have (`opens_from_as`), and which refusal the bar
+gives.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViewerFile {
+    Markdown,
+    Table,
+}
+
+impl ViewerFile {
+    fn of(url: &str) -> Option<ViewerFile> {
+        if viewer::markdown::is_markdown(url) {
+            Some(ViewerFile::Markdown)
+        } else if grid::is_table(url) {
+            Some(ViewerFile::Table)
+        } else {
+            None
+        }
+    }
+
+    fn kind(self) -> fn(&std::path::Path) -> bool {
+        match self {
+            ViewerFile::Markdown => viewer::markdown::is_md,
+            ViewerFile::Table => grid::opens_by_itself,
+        }
+    }
+
+    fn refused(self) -> ui::Refused {
+        match self {
+            ViewerFile::Markdown => ui::Refused::PageMarkdownLink,
+            ViewerFile::Table => ui::Refused::PageTableLink,
         }
     }
 }

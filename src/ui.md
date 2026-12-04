@@ -3043,8 +3043,9 @@ lane is named by its pages' addresses in order (`open-lane`,
 `remove-lane`, `urls`). The two shapes stay apart from the pane's,
 which names every favorite by `urls`. Main acts on either only if that
 favorite is in the list. Its drop card (W4) may ask for the system's file
-picker (`open-file`); like `terminal` it names nothing, and the file
-comes from the picker, never from the page.
+picker (`open-file`), and its Table card (W6) for the picker showing
+table files only (`open-table`); like `terminal` neither names anything,
+and the file comes from the picker, never from the page.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -3053,6 +3054,7 @@ pub enum LauncherMessage {
     Ready {},
     Terminal {},
     OpenFile {},
+    OpenTable {},
     OpenFavorite { url: String },
     RemoveFavorite { url: String },
     OpenLane { urls: Vec<String> },
@@ -3329,7 +3331,9 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
         LauncherMessage::OpenLane { urls } | LauncherMessage::RemoveLane { urls } => {
             (favorite_urls(urls) && urls.len() >= 2).then_some(message)
         }
-        LauncherMessage::Ready {} | LauncherMessage::Terminal {} | LauncherMessage::OpenFile {} => Some(message),
+        LauncherMessage::Ready {} | LauncherMessage::Terminal {} | LauncherMessage::OpenFile {} | LauncherMessage::OpenTable {} => {
+            Some(message)
+        }
     }
 }
 ```
@@ -4049,7 +4053,9 @@ in a notice instead ("The notices"):
   in its own folder or below, or a web page (W4, `wrapper/mod.md`, "The
   Markdown viewer"), said in a notice;
 - `PageMarkdownLink`: a local web page's link to a Markdown file outside
-  its own folder (W4), said in a notice.
+  its own folder (W4), said in a notice;
+- `PageTableLink`: the same for a link to a table file, which opens in
+  the grid only from the page's own folder or below (W6).
 
 The sentences are the ones the bar's notice gave before (`Reason::notice`
 for the policy's), so what the user reads is unchanged; the heading is
@@ -4065,6 +4071,7 @@ pub enum Refused {
     Folder,
     MarkdownLink,
     PageMarkdownLink,
+    PageTableLink,
 }
 
 impl Refused {
@@ -4072,7 +4079,7 @@ impl Refused {
         match self {
             Refused::NotAnAddress => "This isn't an address",
             Refused::Policy(_) => "This address was refused",
-            Refused::FromPage | Refused::MarkdownLink | Refused::PageMarkdownLink => "This link was refused",
+            Refused::FromPage | Refused::MarkdownLink | Refused::PageMarkdownLink | Refused::PageTableLink => "This link was refused",
             Refused::Folder => "This can't be opened here",
         }
     }
@@ -4085,6 +4092,7 @@ impl Refused {
             Refused::Folder => "This can't be opened here",
             Refused::MarkdownLink => "Only Markdown files in this file's folder, and web pages, open from here",
             Refused::PageMarkdownLink => "Only Markdown files in this page's folder open from here",
+            Refused::PageTableLink => "Only table files in this page's folder open from here",
         }
     }
 }
@@ -4125,7 +4133,12 @@ pub fn refusal(input: &str, why: Refused) -> Refusal {
     let given = || input.trim().to_string();
     let address = match why {
         Refused::NotAnAddress => given(),
-        Refused::Policy(_) | Refused::FromPage | Refused::Folder | Refused::MarkdownLink | Refused::PageMarkdownLink => {
+        Refused::Policy(_)
+        | Refused::FromPage
+        | Refused::Folder
+        | Refused::MarkdownLink
+        | Refused::PageMarkdownLink
+        | Refused::PageTableLink => {
             normalize_input(input).unwrap_or_else(given)
         }
     };
@@ -4885,6 +4898,7 @@ pub struct Ui {
     preview: Option<PaneMessage>,
     told_end: std::cell::Cell<bool>,
     suggest: Option<Suggesting>,
+    as_table: std::collections::HashMap<String, String>,
 }
 
 impl Ui {
@@ -4917,6 +4931,7 @@ impl Ui {
             preview: None,
             told_end: std::cell::Cell::new(false),
             suggest: None,
+            as_table: std::collections::HashMap::new(),
         }
     }
 
@@ -9933,6 +9948,49 @@ impl Ui {
 }
 ```
 
+### Open as Table
+
+A JSON file opens as text, in WebKit's own view (`grid.md`, "Which
+addresses"); Open as Table shows the page in the grid instead, from the
+View menu (`Command::OpenAsTable`) or the page's right-click menu
+(`wrapper/mod.md`, `ViewEvent::OpenAsTable`). `open_as_table` marks a
+page for the grid: one that is a web page whose address is a local JSON
+file's, and not marked already, which it says it marked. The mark holds the page's address, and
+holds only while the page's address is that one (`shows_as_table`), so a
+page the user takes elsewhere shows its next JSON file as text again;
+`not_as_table` takes it off, for an address typed or dropped on the bar,
+which opens as it would anywhere.
+
+The mark is this run's alone: nothing of it is saved. The navigator saves
+the page as any web page, at its `file:` address, so a relaunch opens it
+as text again. Keeping it a table across a relaunch needs the saved file
+to say so, which is a decision not yet taken (the Human, 2026-12-04).
+
+```rust
+impl Ui {
+    pub fn open_as_table(&mut self, id: &str) -> bool {
+        let Some(page) = self.rows.page(id) else { return false };
+        if page.kind != Kind::Page || !crate::grid::is_json(&page.url) {
+            return false;
+        }
+        if self.as_table.get(id) == Some(&page.url) {
+            return false;
+        }
+        let url = page.url.clone();
+        self.as_table.insert(id.to_string(), url);
+        true
+    }
+
+    pub fn shows_as_table(&self, page: &Page) -> bool {
+        page.kind == Kind::Page && self.as_table.get(&page.id) == Some(&page.url) && crate::grid::is_json(&page.url)
+    }
+
+    pub fn not_as_table(&mut self, id: &str) {
+        self.as_table.remove(id);
+    }
+}
+```
+
 ## The keys
 
 The browser's keys (D166) and, on the Mac, the menu items that carry them
@@ -9991,10 +10049,11 @@ pub enum Command {
     ShowHistory,
     ShowFavorites,
     ToggleLaneFavorite,
+    OpenAsTable,
 }
 
 impl Command {
-    pub const ALL: [Command; 28] = [
+    pub const ALL: [Command; 29] = [
         Command::Settings,
         Command::NewRow,
         Command::ReopenClosedRow,
@@ -10012,6 +10071,7 @@ impl Command {
         Command::ZoomIn,
         Command::ZoomOut,
         Command::ActualSize,
+        Command::OpenAsTable,
         Command::Back,
         Command::Forward,
         Command::Home,
@@ -10055,6 +10115,7 @@ impl Command {
             Command::ShowHistory => "show-history",
             Command::ShowFavorites => "show-favorites",
             Command::ToggleLaneFavorite => "toggle-lane-favorite",
+            Command::OpenAsTable => "open-as-table",
         }
     }
 
@@ -10207,7 +10268,7 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::FindNext => (Key::Char('g'), accel(false)),
         Command::FindPrevious => (Key::Char('g'), accel(true)),
         Command::UseSelectionForFind if mac => (Key::Char('e'), accel(false)),
-        Command::UseSelectionForFind | Command::ClearBrowsingData | Command::KeyboardShortcuts => return None,
+        Command::UseSelectionForFind | Command::ClearBrowsingData | Command::KeyboardShortcuts | Command::OpenAsTable => return None,
         Command::ZoomIn => (Key::Char('='), accel(false)),
         Command::ZoomOut => (Key::Char('-'), accel(false)),
         Command::ActualSize => (Key::Char('0'), accel(false)),
@@ -10584,6 +10645,8 @@ const MAC_MENUS: Menus = &[
             Some(Command::ZoomIn),
             Some(Command::ZoomOut),
             Some(Command::ActualSize),
+            None,
+            Some(Command::OpenAsTable),
         ],
     ),
     (
@@ -10619,6 +10682,7 @@ pub const BUTTON_MENU: Menus = &[
             Some(Command::ZoomIn),
             Some(Command::ZoomOut),
             Some(Command::ActualSize),
+            Some(Command::OpenAsTable),
         ],
     ),
     (
@@ -10687,6 +10751,7 @@ impl Command {
                 | C::ActualSize
                 | C::ToggleFavorite
                 | C::ToggleLaneFavorite
+                | C::OpenAsTable
         );
         match viewer {
             Viewer::Page => true,
@@ -10720,7 +10785,9 @@ and is Remove from Favorites while the shown page is starred
 (`starred`), as the star's own label says. Add Lane to Favorites applies
 where the selected lane can be one (`lane_target`), and is Remove Lane
 from Favorites while it is. Show History and Show Favorites always
-apply.
+apply. Open as Table, last in View on both, applies where the page shown
+is a web page whose address is a local JSON file's and isn't in the grid
+already (`open_as_table`, above); a table's own view has no use for it.
 
 `menu_applies` says whether a command's item is in this system's menus
 (the Mac's app menu's included) and applies now: what main asks before
@@ -10782,6 +10849,9 @@ impl Ui {
                     Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => web,
                     Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
                     Command::ToggleLaneFavorite => self.lane_target().is_some(),
+                    Command::OpenAsTable => {
+                        web && focused.is_some_and(|p| p.kind == Kind::Page && crate::grid::is_json(&p.url) && !self.shows_as_table(p))
+                    }
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
                         web && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
@@ -10848,6 +10918,7 @@ fn title(command: Command) -> &'static str {
         Command::ShowHistory => "Show History",
         Command::ShowFavorites => "Show Favorites",
         Command::ToggleLaneFavorite => "Add Lane to Favorites",
+        Command::OpenAsTable => "Open as Table",
     }
 }
 ```
@@ -11130,10 +11201,11 @@ from the window's, its top the bar's bottom, and as
 tall as its items (`menu_height`: `MENU_PADDING` above and below, each
 item `MENU_ROW`, a `MENU_SEPARATOR` between two sections; the page's CSS
 gives the same sizes), or as fits below the bar, the inset kept, when it
-scrolls. An item is 25 px tall, so the menu's 27 items fit a window of
-the first size, 800 px tall, unscrolled (it was 28 px with 24 items;
-M6 T36's three items would have made it scroll there, which every item
-one press away rules out: the Agent's choice, flagged). Clear Browsing Data… and Keyboard Shortcuts are panels centred
+scrolls. An item is 24 px tall, so the menu's 28 items fit a window of
+the first size, 800 px tall, unscrolled (it was 28 px with 24 items, and
+25 px with 27; M6 T36's three items, and W6's Open as Table, would each
+have made it scroll there, which every item one press away rules out:
+the Agent's choice, flagged). Clear Browsing Data… and Keyboard Shortcuts are panels centred
 across the window, `PANEL_GAP` below the bar, as a Mac sheet drops from
 the top of its window: Clear `CLEAR_WIDTH` by `CLEAR_HEIGHT`, which fit
 at the minimum size, and Shortcuts `SHORTCUTS_WIDTH` wide (narrower in a
@@ -11142,7 +11214,7 @@ narrow window, `PANEL_GAP` kept each side) and as tall as fits, up to
 
 ```rust
 pub const MENU_WIDTH: u32 = 300;
-pub const MENU_ROW: u32 = 25;
+pub const MENU_ROW: u32 = 24;
 pub const MENU_SEPARATOR: u32 = 9;
 pub const MENU_PADDING: u32 = 6;
 pub const PANEL_GAP: u32 = 12;
