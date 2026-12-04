@@ -4764,6 +4764,141 @@ fn action_url(action: &AnyObject) -> Option<String> {
 }
 ```
 
+### In front of the Markdown viewer's navigations
+
+`build_markdown` builds the Markdown viewer's view (`wrapper/mod.md`,
+"The Markdown viewer") with wry's navigation handler as its judge, and
+puts a smaller front piece, `MarkdownFront`, in front of wry's
+navigation delegate only, so that a link the user opens behind there
+(D166, D218) is told apart as on a content view: after a press in the
+view that could have made it (`watch_presses`, "Opened behind only after
+a press"), `behind_link` names it, and it is judged with the view's
+judge told so (`Followed::Behind`) and cancelled. The judge
+(`follow_markdown`) sends what it opens itself, so `open` does nothing.
+Every other action is passed on to wry's delegate, around which the
+judge is told whether it is a link activated in the main frame, as
+`FrontDelegate` does; were wry's gone, it is judged here and cancelled
+unless allowed. Every other call goes to wry's
+(`forwardingTargetForSelector:`). The view has no downloads, dialogs or
+window of its own to answer for, so nothing else of `FrontDelegate` is
+needed.
+
+It is held as `FrontDelegate` is ("Who holds it", above): weakly by the
+view, and by wry's navigation delegate through a tie (`MarkdownTie`),
+which takes it off the view when wry's delegate goes. Unchecked: not
+yet built or run on macOS.
+
+```rust
+pub fn build_markdown(
+    container: &Container,
+    builder: WebViewBuilder,
+    navigate: impl Fn(String) -> bool + 'static,
+    on_link: impl Fn(i64, &str) + 'static,
+) -> wry::Result<WebView> {
+    let navigate: Rc<dyn Fn(String) -> bool> = Rc::new(navigate);
+    let wry_judges = navigate.clone();
+    let view = container.build(builder.with_navigation_handler(move |url| wry_judges(url)))?;
+    let pressed = Rc::new(mako::ui::PressSeen::default());
+    watch_presses(&view, pressed.clone());
+    let behind = Behind { navigate, open: Box::new(|_| {}), log: Box::new(on_link), pressed };
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
+    let Some(navigation) = navigation else { return Ok(view) };
+    let ivars = MarkdownFrontIvars { navigation: objc2::rc::Weak::from_retained(&navigation), behind };
+    let front = MarkdownFront::alloc().set_ivars(ivars);
+    let front: Retained<MarkdownFront> = unsafe { msg_send![super(front), init] };
+    unsafe {
+        let _: () = msg_send![&*webview, setNavigationDelegate: &*front];
+    }
+    let tie = MarkdownTied::alloc().set_ivars(MarkdownTie { front, view: webview });
+    let tie: Retained<MarkdownTied> = unsafe { msg_send![super(tie), init] };
+    hold(&*navigation, &MARKDOWN_TIE_KEY, &*tie);
+    Ok(view)
+}
+
+struct MarkdownFrontIvars {
+    navigation: objc2::rc::Weak<AnyObject>,
+    behind: Behind,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "MakoMarkdownFront"]
+    #[ivars = MarkdownFrontIvars]
+    struct MarkdownFront;
+
+    impl MarkdownFront {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_navigation(&self, webview: &AnyObject, action: &AnyObject, decide: &block2::DynBlock<dyn Fn(isize)>) {
+            let behind = &self.ivars().behind;
+            if let Some(url) = behind_link(action, &*behind.log) {
+                if behind.pressed.take() {
+                    super::judging(super::Followed::Behind, || (behind.navigate)(url));
+                    return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
+                }
+                crate::testlog::event!("behind-unpressed", { "url": url.as_str() });
+            }
+            let followed = if followed_in_page(action) { super::Followed::Here } else { super::Followed::No };
+            let selector = sel!(webView:decidePolicyForNavigationAction:decisionHandler:);
+            super::judging(followed, || match self.navigation_answering(selector) {
+                Some(wry) => {
+                    let _: () = unsafe { msg_send![&*wry, webView: webview, decidePolicyForNavigationAction: action, decisionHandler: decide] };
+                }
+                None => {
+                    let allowed = action_url(action).is_some_and(|url| (behind.navigate)(url));
+                    let policy = if allowed { WK_NAVIGATION_ACTION_POLICY_ALLOW } else { WK_NAVIGATION_ACTION_POLICY_CANCEL };
+                    decide.call((policy,));
+                }
+            })
+        }
+
+        #[unsafe(method(respondsToSelector:))]
+        fn responds_to_selector(&self, selector: Sel) -> bool {
+            let own: bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
+            own || self.navigation_answering(selector).is_some()
+        }
+
+        #[unsafe(method(forwardingTargetForSelector:))]
+        fn forwarding_target_for_selector(&self, selector: Sel) -> *mut AnyObject {
+            // Handed to the autorelease pool, so it stays good for the call
+            // forwarded to it: the front holds wry's delegate only weakly.
+            self.navigation_answering(selector).map_or(std::ptr::null_mut(), Retained::autorelease_ptr)
+        }
+    }
+
+    unsafe impl NSObjectProtocol for MarkdownFront {}
+);
+
+impl MarkdownFront {
+    fn navigation_answering(&self, selector: Sel) -> Option<Retained<AnyObject>> {
+        self.ivars().navigation.load().filter(|n| unsafe { msg_send![&**n, respondsToSelector: selector] })
+    }
+}
+
+struct MarkdownTie {
+    #[allow(dead_code)]
+    front: Retained<MarkdownFront>,
+    view: Retained<WKWebView>,
+}
+
+impl Drop for MarkdownTie {
+    fn drop(&mut self) {
+        unsafe {
+            let _: () = msg_send![&*self.view, setNavigationDelegate: std::ptr::null::<AnyObject>()];
+        }
+    }
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "MakoMarkdownTie"]
+    #[ivars = MarkdownTie]
+    struct MarkdownTied;
+);
+
+static MARKDOWN_TIE_KEY: [u8; 1] = [0];
+```
+
 ### What the engine says of a page's loads
 
 For the manual check (T13 found a page on macOS still loading, and

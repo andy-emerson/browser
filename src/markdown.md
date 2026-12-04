@@ -25,7 +25,7 @@ use std::fmt::{self, Write as _};
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use comrak::html::{ChildRendering, Context};
@@ -95,17 +95,52 @@ an arena, the guard below checks the tree's `:::` blocks, and the tree is
 written out as HTML. comrak's parser is total: any text is a document, so
 there is no error to return.
 
+`to_html_and_links` is the same, and gives as well each link of the page
+that is written as a link, with its text (`link_texts`, below): the viewer
+names a lane a link opened behind by it (`Serving::link_text`).
+
 ```rust
 pub fn to_html(source: &str) -> String {
+    to_html_and_links(source).0
+}
+
+pub fn to_html_and_links(source: &str) -> (String, Vec<(String, String)>) {
     let options = options();
     let guarded = guard_fences(source, &options, rounds_for(source.len()));
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, &guarded.text, &guarded.options);
+    let links = link_texts(root);
     let state = State { ids: explicit_ids(root), maths: LatexToMathML::default() };
     let mut html = String::new();
     // Writing into a `String` can't fail, and none of our overrides fails.
     let _ = Html::format_document(root, &guarded.options, &mut html, state);
-    html
+    (html, links)
+}
+```
+
+`link_texts` is each link the page writes as one, in order: its address
+as written in the `href` (a kept link's own, a wiki link's made one;
+"Safe HTML out") and its text, the text and code inside it with each line
+break a space. A refused link is written as text, so it has none.
+
+```rust
+fn link_texts<'a>(root: &'a AstNode<'a>) -> Vec<(String, String)> {
+    let href = |node: &'a AstNode<'a>| match node.data().value {
+        NodeValue::Link(ref link) if is_web_address(&link.url) => Some(link.url.to_string()),
+        NodeValue::WikiLink(ref wiki) => wiki_href(&wiki.url),
+        _ => None,
+    };
+    let text = |node: &'a AstNode<'a>| -> String {
+        node.descendants()
+            .filter_map(|n| match n.data().value {
+                NodeValue::Text(ref t) => Some(t.to_string()),
+                NodeValue::Code(ref c) => Some(c.literal.clone()),
+                NodeValue::SoftBreak | NodeValue::LineBreak => Some(" ".to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    root.descendants().filter_map(|node| Some((href(node)?, text(node)))).collect()
 }
 ```
 
@@ -661,6 +696,16 @@ or a link or image judged. Each is resolved once and kept for the
 page's life, so the file the page was first read from is the one every
 later read must find (`render`).
 
+A page whose address is already the file a link resolved to (one opened
+behind and waiting, or opened in a page's place: `main.md`, "A Markdown
+page") is reached as `judged`: its address was the file's real path when
+the folder rule let it through, and must still be when the page is
+read. If the name now leads elsewhere (the file was swapped for a
+symbolic link out of the folder while the lane waited), the page is
+refused (`moved`) and nothing of the file it leads to is read. A page the
+user named (typed, dropped, picked) is not `judged`: its name may lead
+elsewhere, as a dotfiles manager's links do (`render`).
+
 ```rust
 #[derive(Debug, Clone)]
 pub struct Reach {
@@ -669,6 +714,7 @@ pub struct Reach {
     real: OnceLock<Option<PathBuf>>,
     folder: OnceLock<PathBuf>,
     page: String,
+    judged: bool,
 }
 
 impl Reach {
@@ -676,7 +722,15 @@ impl Reach {
         let file = Url::parse(url).ok().filter(|u| u.scheme() == "file")?.to_file_path().ok()?;
         let parent = file.parent()?.to_path_buf();
         let page = format!("{ORIGIN}{}", Url::from_file_path(&file).ok()?.path());
-        Some(Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page })
+        Some(Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page, judged: false })
+    }
+
+    pub fn judged(self) -> Reach {
+        Reach { judged: true, ..self }
+    }
+
+    pub fn moved(&self) -> bool {
+        self.judged && self.real() != Some(self.file.as_path())
     }
 
     fn folder(&self) -> &Path {
@@ -741,6 +795,7 @@ pub enum Refusal {
     Unasked,
     Unreadable,
     Busy,
+    Moved,
 }
 
 impl Reach {
@@ -1145,7 +1200,12 @@ pipe or a device (a page that is a link to `/dev/zero`) is never read,
 and a device never opened. The bound is the resolved file's own folder,
 not the page's: a page that is itself a link to a file elsewhere (a
 dotfiles manager's) is shown, as the file the user opened. Text that isn't UTF-8 is read with each bad byte as
-U+FFFD, as browsers show a text file.
+U+FFFD, as browsers show a text file. `render_and_links` gives the
+page's links with their text too (`to_html_and_links`).
+
+A `judged` page whose name now leads elsewhere (`moved`) is not
+rendered: `refused_page` says it was refused, and `Serving` answers it
+as such (`Answer::Moved`).
 
 ```rust
 pub const MAX_BYTES: u64 = 4 << 20;
@@ -1156,16 +1216,24 @@ impl Reach {
     }
 
     pub fn render(&self) -> String {
+        self.render_and_links().0
+    }
+
+    pub fn render_and_links(&self) -> (String, Vec<(String, String)>) {
         let opened = self.real().and_then(|real| {
             let (file, at) = open_in(real.parent()?, &self.file).ok()?;
             (at == real).then_some(file)
         });
-        let body = match opened.map(|file| read_capped(file, MAX_BYTES)) {
-            Some(Ok(Some(bytes))) => to_html(&String::from_utf8_lossy(&bytes)),
-            Some(Ok(None)) => "<p>This file is too large to show: it is over 4 MB.</p>\n".to_string(),
-            _ => "<p>This file couldn't be read.</p>\n".to_string(),
+        let (body, links) = match opened.map(|file| read_capped(file, MAX_BYTES)) {
+            Some(Ok(Some(bytes))) => to_html_and_links(&String::from_utf8_lossy(&bytes)),
+            Some(Ok(None)) => ("<p>This file is too large to show: it is over 4 MB.</p>\n".to_string(), Vec::new()),
+            _ => ("<p>This file couldn't be read.</p>\n".to_string(), Vec::new()),
         };
-        page_html(&self.title(), &body)
+        (page_html(&self.title(), &body), links)
+    }
+
+    pub fn refused_page(&self) -> String {
+        page_html(&self.title(), "<p>This file was refused: its name now leads to another file.</p>\n")
     }
 }
 ```
@@ -1347,6 +1415,13 @@ refusal of `Busy` is never `Serving`'s: the wrapper gives it when the
 view's reader can't take a request or a link, its thread not started
 or the view closed (`wrapper/mod.md`, "One reader per view").
 
+The page, served, is answered as `Moved` instead when its reach is
+`judged` and its name now leads elsewhere (`Reach::moved`): our page
+saying it was refused, with nothing of the file read; the wrapper says
+so in a notice. Each serving of the page keeps its links' texts, by the
+address each resolves to from the page (`link_text`), so a link opened
+behind is named by its text: the view runs no script that could say it.
+
 ```rust
 pub const MAX_IMAGE_BYTES: u64 = 32 << 20;
 pub const PAGE_BUDGET: u64 = 64 << 20;
@@ -1354,6 +1429,7 @@ pub const PAGE_BUDGET: u64 = 64 << 20;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Answer {
     Page(String),
+    Moved(String),
     Image(Vec<u8>, &'static str),
     Refused(Refusal),
 }
@@ -1363,12 +1439,26 @@ pub struct Serving {
     reach: Reach,
     asked: AtomicBool,
     left: AtomicU64,
+    texts: Mutex<HashMap<String, String>>,
 }
 
 impl Serving {
     pub fn new(reach: Reach) -> Serving {
-        Serving { reach, asked: AtomicBool::new(false), left: AtomicU64::new(PAGE_BUDGET) }
+        Serving { reach, asked: AtomicBool::new(false), left: AtomicU64::new(PAGE_BUDGET), texts: Mutex::default() }
     }
+
+    pub fn link_text(&self, address: &str) -> String {
+        self.texts.lock().ok().and_then(|t| t.get(address).cloned()).unwrap_or_default()
+    }
+
+    fn keep_texts(&self, links: Vec<(String, String)>) {
+        let Ok(page) = Url::parse(self.reach.page()) else { return };
+        let texts = links.into_iter().filter_map(|(href, text)| Some((page.join(&href).ok()?.to_string(), text)));
+        if let Ok(mut kept) = self.texts.lock() {
+            *kept = texts.collect();
+        }
+    }
+
 
     pub fn reach(&self) -> &Reach {
         &self.reach
@@ -1392,7 +1482,12 @@ impl Serving {
                 return Answer::Refused(Refusal::Unasked);
             }
             self.left.store(PAGE_BUDGET, Ordering::SeqCst);
-            return Answer::Page(self.reach.render());
+            if self.reach.moved() {
+                return Answer::Moved(self.reach.refused_page());
+            }
+            let (page, links) = self.reach.render_and_links();
+            self.keep_texts(links);
+            return Answer::Page(page);
         }
         let (file, _, kind) = match self.reach.image(address) {
             Ok(image) => image,

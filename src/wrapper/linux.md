@@ -677,6 +677,26 @@ fn judge_navigations(
 }
 ```
 
+`build_markdown` builds the Markdown viewer's view (`wrapper/mod.md`,
+"The Markdown viewer") with its navigations judged here as a content
+view's are (`judge_navigations`), so a link the user opens behind there
+is told apart too. Its judge (`follow_markdown`) never lets a link
+opened behind go ahead, and sends what it opens itself, so there is
+nothing to hand on (`behind` does nothing).
+
+```rust
+pub fn build_markdown(
+    container: &Container,
+    builder: WebViewBuilder,
+    navigate: impl Fn(String) -> bool + 'static,
+    on_link: impl Fn(i64, &str) + 'static,
+) -> wry::Result<WebView> {
+    let view = container.build(builder)?;
+    judge_navigations(&view, navigate, |_| {}, on_link);
+    Ok(view)
+}
+```
+
 ### Downloading from the link menu
 
 WebKit's own right-click menu (D142) has Download items: Download Linked

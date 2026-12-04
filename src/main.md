@@ -334,7 +334,10 @@ once the loop has ended, when there is no one left to tell.
   been handled and their load's end not yet; and `blank_titles`, the
   pages whose view reported a blank title, whose old title is kept
   until a title comes or the page is found to have none
-  (`title_changed`, under "Events from a page's view");
+  (`title_changed`, under "Events from a page's view"); `judged`, the
+  Markdown pages whose address is the file a link resolved to, with that
+  address and the refusal a link of that kind gets, which are checked
+  again as they open ("A Markdown page");
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
@@ -410,6 +413,7 @@ struct Browser {
     from_launcher: std::collections::HashSet<String>,
     loads: std::collections::HashSet<String>,
     blank_titles: std::collections::HashSet<String>,
+    judged: HashMap<String, (String, ui::Refused)>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -888,6 +892,7 @@ impl Browser {
             from_launcher: Default::default(),
             loads: Default::default(),
             blank_titles: Default::default(),
+            judged: HashMap::new(),
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -3653,24 +3658,32 @@ new page's id. A link text that arrives after the row is made
 address, and no page that already has a title or a view, nor one another
 view opened (`ui::Navigator::name_behind`).
 
-A local page's link to a Markdown file opened behind comes instead as
-the file it resolved to (`ViewEvent::MarkdownBehind`), which the page's
-judge has let through by the folder rule (`wrapper/mod.md`, `judge`;
-D88): a `file:` address no other link may hand the browser. So
+A local page's or a Markdown page's link to a Markdown file opened
+behind comes instead as the file it resolved to
+(`ViewEvent::MarkdownBehind`), which the page's judge has let through by
+the folder rule (`wrapper/mod.md`, `judge` and `follow_markdown`; D88):
+a `file:` address no other link may hand the browser. So
 `open_markdown_behind` checks it once more as an address, as
 `open_markdown_here` does, and makes the same waiting lane, named by the
 link's text (taken by the link's address); selected, the page opens in
 the Markdown viewer, as any page with a Markdown file's address does ("A
-Markdown page"). A link text that arrives later names it by the file's
-address, so it misses a link whose address isn't the file's own (one
-through a symbolic link, say): that lane shows its address until it
-loads.
+Markdown page"), checked again as `judged` (noted with the refusal a
+link from that kind of page gets). A link text that arrives later names
+it by the file's address, so it misses a local web page's link whose
+address isn't the file's own (one through a symbolic link, say): that
+lane shows its address until it loads. A Markdown page's always comes
+later, by the file's address (`LinkLabel`).
 
 ```rust
 impl Browser {
     fn open_markdown_behind(&mut self, id: &str, file: &str, title: &str) {
         let Ok(url) = self.user_address(file, false) else { return };
         let Some(page) = self.ui.rows.open_behind(id, &url, title) else { return };
+        let why = match self.running.get(id) {
+            Some(Running::Markdown(_)) => ui::Refused::MarkdownLink,
+            _ => ui::Refused::PageMarkdownLink,
+        };
+        self.judged.insert(page.clone(), (url.clone(), why));
         testlog::event!("open-behind", { "entry": id, "url": url, "page": page, "title": title, "markdown": true });
         self.apply();
     }
@@ -4853,14 +4866,31 @@ long as the page lives (`Maker::store_for`); so an image from the web is
 judged as a web page's would be. Then the page is loaded, on the view's
 own scheme (`Reach::page`).
 
-The four ways a `.md` file comes all end here: a drop on the launcher,
+The five ways a `.md` file comes all end here: a drop on the launcher,
 or a file picked from its drop card (`dropped`, which puts the address
 in the launcher's page and lets `apply` open it), an address typed
 (`navigate_user`, which gives the page a new view rather than loading
-the file in a web page's), and a link followed, from a local web page
+the file in a web page's), a link followed, from a local web page
 (`wrapper::build_content_view`'s `judge`) or from another Markdown page
 (`wrapper::build_markdown_view`), both sent as `ViewEvent::OpenMarkdown`
-(`open_markdown_here`, below).
+(`open_markdown_here`, below), and a link from either opened behind,
+sent as `ViewEvent::MarkdownBehind`, whose lane opens here once selected
+(`open_markdown_behind`, under "The browser's commands").
+
+The last two give the page the address of the file the link resolved to,
+which the folder rule let through then, and note it in `judged` with the
+refusal a link of that kind gets (`ui::Refused::MarkdownLink` from a
+Markdown page, `PageMarkdownLink` from a web page). Such a page is
+opened as `judged` (`markdown::Reach::judged`) for as long as it keeps
+that address: its name must still be the file it was, or the page is
+refused, with that refusal's notice (`markdown::Answer::Moved`). So a
+lane that waited while its file was swapped for a symbolic link out of
+the folder shows nothing of where it leads. The check is made as the
+page is read, on the view's reader, as every read of the file is. A
+page the user named (typed, dropped or picked) isn't `judged`: its name
+may lead elsewhere, as a dotfiles manager's links do. `judged` is held
+for the session only: a page restored from the navigator's file after a
+relaunch can't be told from one the user named, so it opens as named.
 
 What a web page has and a Markdown page doesn't: Back and Forward
 (opening a linked file replaces the page's view, so there is no history
@@ -4875,7 +4905,12 @@ impl Browser {
     fn open_markdown(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let Some(reach) = viewer::markdown::Reach::of(url) else { return false };
         let page = reach.page().to_string();
-        let (view, reader) = match wrapper::build_markdown_view(&self.container, to, reach) {
+        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, why)| why);
+        let (reach, moved) = match judged {
+            Some(why) => (reach.judged(), why),
+            None => (reach, ui::Refused::MarkdownLink),
+        };
+        let (view, reader) = match wrapper::build_markdown_view(&self.container, to, reach, moved) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "markdown view failed", e);
@@ -4897,7 +4932,7 @@ impl Browser {
             return false;
         }
         self.running.insert(id.to_string(), Running::Markdown(MarkdownView { gen, view, _store: store, _reader: reader }));
-        testlog::event!("entry-opened", { "entry": id, "kind": "markdown", "url": url, "page": page });
+        testlog::event!("entry-opened", { "entry": id, "kind": "markdown", "url": url, "page": page, "judged": judged.is_some() });
         true
     }
 }
@@ -4947,6 +4982,8 @@ impl Browser {
             return;
         }
         testlog::event!("markdown-here", { "entry": id, "url": url });
+        let why = if asked.is_some() { ui::Refused::PageMarkdownLink } else { ui::Refused::MarkdownLink };
+        self.judged.insert(id.to_string(), (url.clone(), why));
         self.ui.rows.set_url(id, &url);
         self.ui.rows.set_title(id, "");
         self.stop(id);

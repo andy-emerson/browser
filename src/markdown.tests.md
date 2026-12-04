@@ -1321,6 +1321,73 @@ fn the_page_is_served_only_for_a_navigation_to_it() {
     assert_eq!(serving.link(&format!("{page}#a")), Link::Here);
     assert!(matches!(serving.answer(&page), Answer::Page(_)), "a reload after a heading's link");
 }
+```
+
+A `judged` page (one whose address is the file a link resolved to) is
+served while its name is still that file, and refused as `Moved` once
+the name leads elsewhere: swapped for a symbolic link out of the folder,
+nothing of the file it leads to is served. The same name reached as one
+the user gave (not `judged`) is shown, as a dotfiles manager's link is.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn a_judged_page_is_refused_once_its_name_leads_elsewhere() {
+    let tree = Tree::new("judged", false);
+    let notes = tree.0.join("notes").canonicalize().unwrap();
+    let b = Url::from_file_path(notes.join("b.md")).unwrap().to_string();
+    let served = |reach: Reach| {
+        let serving = Serving::new(reach);
+        let page = serving.reach().page().to_string();
+        assert_eq!(serving.link(&page), Link::Here);
+        serving.answer(&page)
+    };
+    let judged = || Reach::of(&b).unwrap().judged();
+    assert!(!judged().moved());
+    assert!(matches!(served(judged()), Answer::Page(p) if p.contains("<h1 id=\"b\">B</h1>")));
+    std::fs::remove_file(notes.join("b.md")).unwrap();
+    std::os::unix::fs::symlink("../secret.md", notes.join("b.md")).unwrap();
+    assert!(judged().moved());
+    match served(judged()) {
+        Answer::Moved(page) => {
+            has(&page, "This file was refused");
+            lacks(&page, "secret");
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    assert!(!Reach::of(&b).unwrap().moved(), "a name the user gave may lead elsewhere");
+    assert!(matches!(served(Reach::of(&b).unwrap()), Answer::Page(p) if p.contains("secret")));
+}
+```
+
+Each link the page writes keeps its text, by the address it resolves to
+from the page, once the page is served: a relative link, a web address
+(written as a bare address too) and a wiki link. A refused link (a
+`javascript:` one) is written as text, so it keeps none, and an address
+the page doesn't link has none.
+
+```rust
+#[test]
+fn a_served_page_keeps_its_links_texts() {
+    let tree = Tree::new("link-texts", false);
+    std::fs::write(
+        tree.0.join("notes/a.md"),
+        "[Notes *B*](b.md) and [`code`\nnext](sub/c.md) <https://example.com/x> [[sub/c|See C]] [no](javascript:x)\n",
+    )
+    .unwrap();
+    let serving = Serving::new(tree.reach());
+    let page = serving.reach().page().to_string();
+    assert_eq!(serving.link_text(&tree.at("b.md")), "", "nothing before the page is served");
+    serving.link(&page);
+    assert!(matches!(serving.answer(&page), Answer::Page(_)));
+    assert_eq!(serving.link_text(&tree.at("b.md")), "Notes B");
+    assert_eq!(serving.link_text(&tree.at("sub/c.md")), "See C", "the last link to an address names it");
+    assert_eq!(serving.link_text("https://example.com/x"), "https://example.com/x");
+    assert_eq!(serving.link_text("javascript:x"), "");
+    assert_eq!(serving.link_text(&tree.at("notes.txt")), "");
+    let (_, links) = to_html_and_links("[`code`\nnext](sub/c.md)");
+    assert_eq!(links, vec![("sub/c.md".to_string(), "code next".to_string())]);
+}
 
 #[test]
 fn images_share_the_pages_budget() {
@@ -1333,7 +1400,7 @@ fn images_share_the_pages_budget() {
     let image = |name: &str| match serving.answer(&tree.at(name)) {
         Answer::Image(bytes, kind) => Ok((bytes.len(), kind)),
         Answer::Refused(why) => Err(why),
-        Answer::Page(_) => panic!("{name} served as the page"),
+        Answer::Page(_) | Answer::Moved(_) => panic!("{name} served as the page"),
     };
     serving.link(&page);
     assert!(matches!(serving.answer(&page), Answer::Page(_)));
