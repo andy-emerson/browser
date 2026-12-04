@@ -1406,9 +1406,15 @@ impl Serving {
             Err(_) => return Answer::Refused(Refusal::Unreadable),
         };
         let len = bytes.len() as u64;
-        match self.left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(len)) {
-            Ok(_) => Answer::Image(bytes, kind),
-            Err(_) => Answer::Refused(Refusal::Budget),
+        let mut left = self.left.load(Ordering::SeqCst);
+        loop {
+            let Some(rest) = left.checked_sub(len) else {
+                return Answer::Refused(Refusal::Budget);
+            };
+            match self.left.compare_exchange_weak(left, rest, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Answer::Image(bytes, kind),
+                Err(now) => left = now,
+            }
         }
     }
 }
