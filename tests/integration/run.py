@@ -4409,8 +4409,8 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
 
 def scenario_shell_end():
     """D53: a shell that ends by itself closes its terminal as the close
-    button does; an error end gets a one-line bar notice (behind the notice
-    icon since M5 T9, D141), a clean one none;
+    button does; an error end gets a one-line notice (in the notice pane,
+    counted by the bell, the Human, 2026-12-04), a clean one none;
     a terminal whose shell ended is never replaced automatically, so a shell
     that ends at once can't start an endless cycle of new terminals."""
     cases = []  # (label, shell, error?, pidfile)
@@ -5934,9 +5934,9 @@ def deep_file():
 
 
 def scenario_icon_notices():
-    """M5 T9 round 2: the notices that aren't error pages go behind the
-    notice icon, the field holding the page's own address, never what was
-    refused:
+    """M5 T9 round 2: the notices that aren't error pages go to the notice
+    pane, counted by the bell, the field holding the page's own address,
+    never what was refused:
 
     1. A page's own refused navigation (ViewEvent::Refused): /nav sends its
        page to a public http:// address (D9). The bar's notice is the
@@ -9975,7 +9975,7 @@ def scenario_outside_drops():
                 screenshot("drops-launcher-folder")
             # 11. Drops the launcher refuses, each saying why (M5 T9, D141):
             # text that isn't an address (the text, and the over-long URL)
-            # behind the bar's notice icon, the launcher left as it was
+            # as notices in the notice pane, the launcher left as it was
             # (round 2, Q40's provisional default (b): a page's text never
             # reaches the field or our page); the javascript: link, an
             # address the policy refuses, with its error page in the
@@ -9987,7 +9987,7 @@ def scenario_outside_drops():
                     drags("launcher-refused", 300, 600, kinds=(kind,))
                     if kind != "js":
                         wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"] == notice,
-                                 f"the bar's notice icon for the refused {kind} drop", after=t)
+                                 f"the notice for the refused {kind} drop, counted by the bell", after=t)
                     elif wait_for(before, lambda e: e["event"] == "error-page" and e["detail"]["entry"] == got[0]
                                   and e["detail"]["reason"].startswith(notice),
                                   f"the error page for the refused {kind} drop", after=t):
@@ -10376,7 +10376,7 @@ def scenario_outside_drops():
         notices = [e["detail"] for e in ev if e["event"] == "address" and e["t"] >= a
                    and (b is None or e["t"] < b) and e["detail"]["notice"]]
         check("T4, M5 T9 round 2: of the drops the launcher refuses, the text that isn't an address and the over-long "
-              "URL each go behind the bar's notice icon, in order, the field holding no dropped text (the launcher's "
+              "URL each go to the notice pane, in order, the field holding no dropped text (the launcher's "
               "empty field)", [(d["notice"], d["url"]) for d in notices] == [(NOT_AN_ADDRESS, ""), (NOT_AN_ADDRESS, "")],
               notices)
         check("M5 T9: the javascript: link, which the policy refuses, shows the error page in the launcher's place, "
@@ -17614,8 +17614,8 @@ def shield_shown(items):
 # didn't place it), New, the address field, the shield, Downloads, and on
 # Linux the ☰ menu (M5 part 2 T9a, D180: at the bar's right end, after
 # Downloads). The shield is a button of
-# the bar outside the field, right of it, first; the notice icon stays
-# inside the field at its right end (D141; D171 doesn't move it). The
+# the bar outside the field, right of it, first; the bell is the bar's
+# last button, after ☰ (the Human, 2026-12-04). The
 # rows-pane button is button#rows; its icon is a sidebar (D180), not ☰.
 # The bar has no Settings button (M6 T20; the Human, 2026-11-24): the ☰
 # menu's Settings… is the way there, and ☰ is last on the Mac's bar too.
@@ -20942,7 +20942,7 @@ def scenario_bar_drops():
     2c. Two files dragged at once, the first a real file whose file: URL
        is over 8 KiB (deep_file), so its address is refused as a typed one
        is (not an address): the bar takes only the first, which, dropped,
-       goes behind the notice icon as any dropped text that isn't an
+       goes to the notice pane as any dropped text that isn't an
        address does (M5 T9, Q40): no error page, no load in e3, and the
        second file is never opened.
     3. (D20) a javascript: URL from outside, as text and a URI list, is
@@ -31193,7 +31193,7 @@ def scenario_trust_during_drag():
 # ------------------------------------------------------------------ M6 T16: favorites
 #
 # The favorites (M6 T16; ui.md, "The favorites"): the bar's star, at the
-# address field's right just left of the notice icon (button#star,
+# address field's right end, inside it (button#star,
 # aria-pressed "true" while the shown page is a favorite, disabled where
 # the active viewer can't be starred), stars or unstars the shown page;
 # its message is the bar's `toggle-favorite` (chrome-message
@@ -31299,7 +31299,7 @@ def star_state(raw):
 
 def star_button():
     """The star as the bar's page ships it: its aria-label, and whether it
-    is inside the address field's div.field (the notice icon's place, D141)."""
+    is inside the address field's div.field, at its right end."""
     from html.parser import HTMLParser
 
     class Find(HTMLParser):
@@ -31760,7 +31760,7 @@ def scenario_favorites():
        and loaded, its title known: the star is in the address field (the
        page's markup: inside div.field, aria-label "Add to Favorites"),
        visible, enabled, not pressed; the bar's order of controls is still
-       D171's (the star, like the notice icon, is inside the field). A real
+       D171's (the star is inside the field). A real
        click on it sends the bar's toggle-favorite; the browser stars FAV_A
        without its fragment, writes favorites.toml (one favorite, FAV_A,
        titled "hist fava"), and the bar shows it pressed. Ctrl+D with the
