@@ -11568,6 +11568,45 @@ fn the_find_bar_hangs_over_its_page() {
 }
 ```
 
+The notice pane floats over the right edge of the page area, where the
+find bar of the page under it would be. While it is open and would
+cover the bar, the bar is placed `FIND_INSET` in from the pane's left
+edge, its width kept, or clamped to the room left of the pane; a page
+with no room left of the pane keeps the bar in its own place (raised
+over the pane by main). A bar the pane doesn't cover (the left page of
+a pair) stays where it was. This fails if the bar is left under the
+pane, loses width it has room for, or spills left of its page.
+
+```rust
+#[test]
+fn the_find_bar_moves_out_from_under_the_notice_pane() {
+    let pane = notices_panel(1200, 800);
+    let page = Rect { x: 0, y: BAR_HEIGHT, width: 1200, height: 756 };
+    let beside = find_bar_beside(page, Some(pane));
+    assert_eq!(beside, Rect { x: 900 - 8 - 360, y: BAR_HEIGHT, width: 360, height: 40 }, "left of the pane, as wide");
+    assert!(beside.x + beside.width <= pane.x, "nothing of it under the pane");
+    assert_eq!(find_bar_beside(page, None), find_bar(page), "no pane: in its own place");
+    let left = Rect { x: 0, y: BAR_HEIGHT, width: 600, height: 756 };
+    assert_eq!(find_bar_beside(left, Some(pane)), find_bar(left), "not covered: where it was");
+    let narrow = Rect { x: 0, y: BAR_HEIGHT, width: 600, height: 356 };
+    let small = notices_panel(600, 400);
+    assert_eq!(find_bar_beside(narrow, Some(small)), Rect { x: 8, y: BAR_HEIGHT, width: 284, height: 40 }, "clamped to the room left of the pane");
+    let under = Rect { x: 300, y: BAR_HEIGHT, width: 300, height: 356 };
+    assert_eq!(find_bar_beside(under, Some(small)), find_bar(under), "no room beside it: its own place, over the pane");
+    let sliver = Rect { x: 290, y: BAR_HEIGHT, width: 310, height: 356 };
+    assert_eq!(find_bar_beside(sliver, Some(small)), find_bar(sliver), "too little room beside it: the same");
+
+    let mut ui = Ui::new(Navigator::from_rows(vec![row("r1", page_of("a1"), None)]), String::new());
+    assert!(ui.rows.select("r1"));
+    assert!(ui.find.open("a1", 1));
+    assert_eq!(ui.layout(1200, 800).find, Some(find_bar(page)));
+    ui.set_notices_open(true);
+    let open = ui.layout(1200, 800);
+    assert_eq!((open.find, open.notices), (Some(beside), Some(pane)), "the layout places it beside the open pane");
+    assert!(ui.find.keyboard(), "and it keeps the keyboard");
+}
+```
+
 `page_of` is a web page with an id, for the find bar's rows.
 
 ```rust

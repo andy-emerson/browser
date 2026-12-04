@@ -107,7 +107,7 @@ can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command`,
-`mark_keyboard` and `watch_full_screen`), `place`, `raise`, `Divider`
+`mark_keyboard` and `watch_full_screen`), `place`, `raise`, `raise_dialogs`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
 `Finder` and `print`, `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,

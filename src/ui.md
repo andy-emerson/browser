@@ -2220,8 +2220,9 @@ An arrangement is a rectangle for every view on screen:
   bar's Downloads button over the pages (and the pane), which keep their
   places (`downloads_panel`).
 - `find`: the find bar (D139), a trusted view of its own over the top
-  right of the page it finds in, or `None` while it is closed (`find_bar`,
-  under "Find, zoom and printing"). The downloads panel lies over it.
+  right of the page it finds in, left of the notice pane where that would
+  cover it, or `None` while it is closed (`find_bar_beside`, under "Find,
+  zoom and printing"). The downloads panel lies over it.
 - `popup`: the ☰ menu, Clear Browsing Data… or Keyboard Shortcuts
   (D180), whichever is open, in a trusted view of its own over the
   others, or `None` while none is (`popup_panel`, under "The keys"). It
@@ -2231,10 +2232,10 @@ An arrangement is a rectangle for every view on screen:
   It is placed under the field (`suggest_panel`) and never takes the
   keyboard: the keys stay in the field.
 - `notices`: the notice pane (the Human, 2026-12-04), a trusted view of
-  its own down the window's right side, below the bar, or `None` while it
-  is closed. It always floats over the right edge of the page area, as
-  the panels do (`notices_panel`): it never pushes or narrows the pages,
-  whether or not the Sidebar is open.
+  its own at the window's right edge, from the bar's bottom to the
+  window's, or `None` while it is closed. It floats over the right edge
+  of the page area, as the panels do (`notices_panel`): it never pushes
+  or narrows the pages, whether or not the Sidebar is open.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3602,13 +3603,16 @@ For `PageNotOpened` the state is one page's, so it is one per page
 
 A kind without a condition tells of an event, which can come again.
 Identical notices merge into one with a count (the Human, 2026-12-04):
-one the same as a notice still open (the same kind, the same text, the
-same subject: equal `NoticeKind`s, which hold all three) adds nothing
-new, but counts that one up (`count`, shown as "×12" on its line),
-moves it to the newest place and gives it the new time. Acknowledging
-it removes it whatever its count. So a page that is refused again and
-again, a redirect loop to a refused address, makes one notice, not a
-list it fills.
+one the same as a notice still open (the same kind and the same text:
+equal `NoticeKind`s, each of which holds only what its title and its
+text are made from) adds nothing new, but counts that one up (`count`,
+shown as "×12" on its line), moves it to the newest place and gives it
+the new time. Acknowledging it removes it whatever its count. A
+refusal's kind holds its reason, not the address refused: its title and
+text are the reason's fixed heading and sentence (`Refused`), so
+refusals for the same reason merge whatever addresses they were for.
+So a page that is refused again and again, a redirect loop to a refused
+address, makes one notice, not a list it fills.
 
 The pane's own notice (a damaged file read at launch, a save that
 failed) stays in the Sidebar, where it was: it is the Sidebar's state,
@@ -5124,7 +5128,7 @@ impl Ui {
         let notices = self.notices_open.then(|| notices_panel(window_width, window_height));
         let a = arrange(window_width, window_height, self.pane_open(), content);
         let focused = rows.focused_page().map(|p| p.id.as_str());
-        let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
+        let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar_beside(r, notices));
         Arrangement { downloads, find, popup, suggest, notices, ..a }
     }
 
@@ -11362,6 +11366,28 @@ pub fn find_bar(page: Rect) -> Rect {
     let width = FIND_WIDTH.min(page.width.saturating_sub(2 * FIND_INSET));
     let x = (page.x + page.width).saturating_sub(FIND_INSET + width);
     Rect { x, y: page.y, width, height: FIND_HEIGHT }
+}
+```
+
+The notice pane floats over the right edge of the page area (the
+Human, 2026-12-04), where the find bar of the page under it would be.
+So while the pane is open and would cover the bar (`notices`, the
+pane's place), the bar is placed by the same rule over the part of the
+page left of the pane: `FIND_INSET` in from the pane's left edge, its
+width kept, less where that part is too narrow for it, so the whole bar
+shows beside the pane. A page with no room left of the pane for any of
+the bar (wholly under the pane, or as good as) keeps the bar in its
+own place, which is over the pane: the bar is raised above the pane
+(`main.md`, "Arranging the views"), so it still shows. `find_bar_beside`
+is the bar's place over a page's, with the pane where it is.
+
+```rust
+pub fn find_bar_beside(page: Rect, notices: Option<Rect>) -> Rect {
+    let over = find_bar(page);
+    let covered = |n: &Rect| over.x < n.x + n.width && n.x < over.x + over.width;
+    let Some(n) = notices.filter(covered) else { return over };
+    let beside = find_bar(Rect { width: n.x.saturating_sub(page.x), ..page });
+    if beside.width > 0 { beside } else { over }
 }
 ```
 

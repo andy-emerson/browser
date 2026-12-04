@@ -5484,14 +5484,15 @@ impl Browser {
 The bar is always shown, each divider is placed where the layout puts it,
 the first between the first two pages, and one the layout has no place
 for is hidden; the pane is shown where the layout puts it, or hidden if
-the layout has none; and so are the find bar, the notice pane, and then
-the downloads panel, each put over every other view as it is shown
-(`wrapper::raise`), since views made later (a new page's, a dialog's
-panel, a placeholder card) lie over them: the notice pane over the find
-bar, which is a page's, and the panels over the notice pane, which they
-drop over (`place_bar_and_pane`). A raised view is on top for the
-pointer too, so a press on the notice pane goes to it, not to the page
-beneath. Then `place_pages` puts the
+the layout has none; and so are the find bar, the notice pane, the
+downloads panel, the suggestion list and the popup. Once all are placed,
+those shown are put over every other view (`wrapper::raise`, in
+`raise_over`'s order, below), since views made later (a new page's, a
+dialog's panel, a placeholder card) lie over them: the pages' dialogs
+over the notice pane, the find bar over both, and the panels and the
+suggestion list over all of them (`place_bar_and_pane`). A raised view is
+on top for the pointer too, so a press on the notice pane goes to it,
+not to the page beneath. Then `place_pages` puts the
 selected row's pages in their places, in order, or with nothing selected
 the empty view's launcher in the content area. Every other running
 view is moved off the window to the left rather than hidden: WebKit
@@ -5543,7 +5544,6 @@ impl Browser {
             Some(r) => {
                 wrapper::set_bounds(&self.finder, r);
                 let _ = self.finder.set_visible(true);
-                wrapper::raise(&self.finder);
             }
             None => {
                 let _ = self.finder.set_visible(false);
@@ -5553,7 +5553,6 @@ impl Browser {
             Some(r) => {
                 wrapper::set_bounds(&self.notices, r);
                 let _ = self.notices.set_visible(true);
-                wrapper::raise(&self.notices);
             }
             None => {
                 let _ = self.notices.set_visible(false);
@@ -5563,7 +5562,6 @@ impl Browser {
             Some(r) => {
                 wrapper::set_bounds(&self.panel, r);
                 let _ = self.panel.set_visible(true);
-                wrapper::raise(&self.panel);
             }
             None => {
                 let _ = self.panel.set_visible(false);
@@ -5573,7 +5571,6 @@ impl Browser {
             Some(r) => {
                 wrapper::set_bounds(&self.suggest, r);
                 let _ = self.suggest.set_visible(true);
-                wrapper::raise(&self.suggest);
             }
             None => {
                 let _ = self.suggest.set_visible(false);
@@ -5583,7 +5580,6 @@ impl Browser {
             Some(r) if self.popup_shown.get() => {
                 wrapper::set_bounds(&self.popup, r);
                 let _ = self.popup.set_visible(true);
-                wrapper::raise(&self.popup);
             }
             Some(r) => {
                 wrapper::set_bounds_offscreen(&self.popup, r);
@@ -5593,6 +5589,7 @@ impl Browser {
                 let _ = self.popup.set_visible(false);
             }
         }
+        self.raise_over(a);
     }
 
     fn place_pages(&self, shown: &[String], places: &[Rect], area: Rect, focus: Option<&String>) {
@@ -5817,8 +5814,8 @@ impl Browser {
 find bar, the notice pane, the downloads panel and the popup, when they
 are shown, drawn above it (the coordinator's ruling, T3): the outline
 leaves their places out (`Container::keep_clear`, which Linux's painting
-needs), and each is raised again after the outline is set, in that
-order, the popup last
+needs), and the views over the pages are raised again after the outline
+is set, in `raise_over`'s order, the popup last
 (`wrapper::raise`; each arrangement first tells the container it begins,
 `Container::arranging`, so that macOS's raise knows the order of this
 arrangement's raises). On macOS the outline is put below the raised
@@ -5837,24 +5834,52 @@ impl Browser {
         self.container.outline(outline);
         let popup = self.shown_popup(a);
         self.container.keep_clear([a.find, a.notices, a.downloads, popup]);
-        if a.find.is_some() {
-            wrapper::raise(&self.finder);
-            if a.downloads.is_none() && popup.is_none() && self.ui.find.keyboard() {
-                wrapper::focus(&self.finder);
-            }
-        }
-        if a.notices.is_some() {
-            wrapper::raise(&self.notices);
+        self.raise_over(a);
+        if a.find.is_some() && a.downloads.is_none() && popup.is_none() && self.ui.find.keyboard() {
+            wrapper::focus(&self.finder);
         }
         if a.downloads.is_some() {
-            wrapper::raise(&self.panel);
             wrapper::focus(&self.panel);
         }
         if popup.is_some() {
-            wrapper::raise(&self.popup);
             wrapper::focus(&self.popup);
         }
         outline
+    }
+}
+```
+
+`raise_over` is the one place the views over the pages are put in their
+order, bottom to top, each over the ones before it: the notice pane;
+the pages' dialogs (`wrapper::raise_dialogs`), each its page's and to be
+answered there, so never under the pane; the find bar, beside the pane
+(`ui::find_bar_beside`) and over the pane only on a page with no room
+beside it; the downloads panel; the suggestion list, which the user is
+typing into, so over the pane and the downloads panel too; and the popup.
+Only the views shown are raised (the popup once its page has drawn,
+`shown_popup`), and the dialogs always. Both `place_bar_and_pane` and
+`draw_outline` raise through it, so a later raise can't put a view back
+under one that should be under it.
+
+```rust
+impl Browser {
+    fn raise_over(&self, a: &ui::Arrangement) {
+        if a.notices.is_some() {
+            wrapper::raise(&self.notices);
+        }
+        wrapper::raise_dialogs();
+        if a.find.is_some() {
+            wrapper::raise(&self.finder);
+        }
+        if a.downloads.is_some() {
+            wrapper::raise(&self.panel);
+        }
+        if a.suggest.is_some() {
+            wrapper::raise(&self.suggest);
+        }
+        if self.shown_popup(a).is_some() {
+            wrapper::raise(&self.popup);
+        }
     }
 }
 ```

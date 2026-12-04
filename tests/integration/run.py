@@ -30254,8 +30254,8 @@ def scenario_trust_at_launch():
 # ------------------------------------------------- the notice pane
 
 # The notice pane (the Human, 2026-12-04; ui.md, "The notices"): every
-# notice in a pane of its own down the window's right side, the bell at
-# the bar's right end opening and closing it.
+# notice in a pane of its own floating over the right edge of the page
+# area, the bell at the bar's right end opening and closing it.
 NOTICE_TAL = "Your trust-at-launch setting couldn't be read, so Mako started untrusted."
 TAL_TITLE = "Started untrusted"
 
@@ -30377,7 +30377,7 @@ def check_launch_pane(label, seen, ev):
     arr = [a for a in arranges(ev) if a.get("notices")]
     first = arr[0] if arr else {}
     n, area = first.get("notices"), first.get("area")
-    check(f"{label}: the notice pane opens by itself at launch, down the right side, over the content",
+    check(f"{label}: the notice pane opens by itself at launch, floating over the content's right edge",
           bool(seen.get("pane")) and isinstance(n, list) and isinstance(area, list) and n[0] + n[2] == 1200
           and n[1] == 44 and n[2] == 300 and area[0] + area[2] == 1200, (n, area))
     opened = [e for e in ev if e["event"] == "notices-pane" and e["detail"]["open"]]
@@ -30977,6 +30977,197 @@ def scenario_notice_float():
     check(f"{label}: at 600 by 400 with the Sidebar, the pane covers the whole page area, which keeps its width",
           bool(seen.get("narrow")) and nc.get("pages") == [[300, 44, 300, 356]] and no.get("pages") == nc.get("pages")
           and no.get("notices") == [300, 44, 300, 356] and no.get("pane") is True, (nc.get("pages"), no.get("pages"), no.get("notices")))
+
+
+def scenario_notice_suggest():
+    """The suggestion list is over the notice pane: a list the user is
+    typing into wins (the coordinator's brief, W2 T5). The pane opens by
+    itself at launch (MAKO_TEST_EXTRA_NOTICE=1); one favorite (Alpha,
+    /suggest-alpha) is saved. Its prefix typed into the address field
+    opens the list, whose right part (x 900 to 1036) lies over the pane's
+    left part. Once the list and the outline are drawn, a real click on
+    the list's first row where it overlaps the pane opens Alpha, and the
+    pane gets no press.
+
+    Fails on the code before: the outline raised the pane again after the
+    list, so the click went to the pane and nothing opened."""
+    reset_server_log()
+    label = "notice suggest"
+    data = WORK / f"notice-suggest-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "favorites.toml").write_text(
+        'version = 1\n\n[[favorite]]\nurl = "http://localhost:8080/suggest-alpha"\ntitle = "Alpha"\n')
+    prefix = "localhost:8080/suggest"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        seen["launch"] = logged(is_event("notices-pane", open=True, launch=True), "the pane to open at launch")
+        if not logged(lambda e: e["event"] == "suggest-message" and e["detail"]["message"] == "Ready",
+                      "the suggestion list's page to be ready"):
+            return
+        click_field(wid)
+        t = time.time()
+        xdo("type", "--delay", "50", prefix)  # --delay: input pacing, not a wait
+        seen["arranged"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("suggest")
+                                  and e["detail"].get("notices"), "the list arranged with the pane open", after=t)
+        seen["list"] = logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == prefix
+                              and e["detail"].get("open") is True and (e["detail"].get("rows") or 0) >= 1,
+                              "the list of the favorite", after=t)
+        if not (seen["arranged"] and seen["list"]):
+            return
+        watch_on(time.time(), 0.5)  # the list and the outline drawn, every raise done
+        rows = our_items(st, "suggest-rects", "the favorite's row") or []
+        row = seen["row"] = next((i for i in rows if i.get("mako") == "row-0"), None)
+        r = (row or {}).get("rect")
+        if not isinstance(r, list):
+            return
+        x, y = 968, int(r[1] + r[3] / 2)
+        seen["point"] = (x, y)
+        t = seen["t click"] = time.time()
+        xdo("mousemove", "--window", wid, str(x), str(y), "click", "1")
+        seen["opened"] = logged(lambda e: e["event"] == "suggest-open"
+                                and str(e["detail"].get("url", "")).endswith("/suggest-alpha"),
+                                "the click on the row to open Alpha", after=t)
+        watch_on(t, 0.5)  # the subject: the pane gets no press
+
+    log = steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
+    ev = events(log)
+    arr = (seen.get("arranged") or {}).get("detail") or {}
+    sg, n = arr.get("suggest"), arr.get("notices")
+    r = (seen.get("row") or {}).get("rect")
+    pt = seen.get("point")
+    check(f"{label}: control: the pane open at launch, the list open over it, its first row under the point",
+          bool(seen.get("launch")) and isinstance(sg, list) and isinstance(n, list) and sg[0] + sg[2] > n[0]
+          and isinstance(r, list) and bool(pt) and r[0] <= pt[0] < r[0] + r[2] and n[0] <= pt[0] < n[0] + n[2],
+          (sg, n, r, pt))
+    t = seen.get("t click") or 1e18
+    pane = [e for e in ev if e["event"] == "notices-message" and e["t"] >= t and e["detail"]["message"] != "Ready"]
+    check(f"{label}: a click on the list where it lies over the pane is the list's: Alpha opens, the pane gets nothing",
+          bool(seen.get("opened")) and pane == [], (seen.get("opened"), pane))
+
+
+def scenario_notice_find():
+    """The find bar sits beside the notice pane, not under it (the
+    coordinator's brief, W2 T5). The find page (FIND_A) alone in its row;
+    the pane opens by itself at launch (MAKO_TEST_EXTRA_NOTICE=1).
+
+    1. A click on the page, then Ctrl+F: the find bar opens 8 px in from
+       the pane's left edge, its full 360 px wide, and has the keyboard:
+       "apple" typed finds three.
+    2. At 600 by 400, the pane over the page's right half: the bar is
+       clamped to the room left of the pane (8 px in from both), and still
+       has the keyboard: "s" typed makes "apples", which finds none.
+
+    Fails on the code before: the bar was 8 px in from the page's right
+    edge, under the pane."""
+    reset_server_log()
+    label = "notice find"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        sel = wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and logged(loaded("e1"), "the find page to load", after=sel["t"])):
+            return
+        seen["launch"] = logged(is_event("notices-pane", open=True, launch=True), "the pane to open at launch")
+        t = time.time()
+        xdo("mousemove", "--window", wid, "300", "400", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        t = time.time()
+        xdo("key", "ctrl+f")
+        seen["placed"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("find"), "the find bar placed", after=t)
+        seen["focus"] = logged(is_event("find-focus"), "the find bar given the keyboard", after=t)
+        if not (seen["placed"] and seen["focus"] and logged(
+                lambda e: e["event"] == "find-message" and e["detail"]["message"] == "Ready", "the find bar ready")):
+            return
+        t = time.time()
+        xdo("type", "--delay", "60", "apple")  # --delay: input pacing, not a wait
+        seen["found"] = find_says("apple", "3 matches", t)
+        # The pointer inside what stays of the window: left below it, the
+        # window lost the keyboard as it shrank (seen: window-focused
+        # false, the next key lost; no window manager here).
+        xdo("mousemove", "--window", wid, "150", "250")
+        t = time.time()
+        xdo("windowsize", wid, "600", "400")
+        seen["narrow"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["area"][2] == 600
+                                and e["detail"].get("find") and e["detail"].get("notices"),
+                                "arranged at 600 wide, the bar and the pane open", after=t)
+        if not seen["narrow"]:
+            return
+        t = time.time()
+        xdo("type", "--delay", "60", "s")  # --delay: input pacing, not a wait
+        seen["none"] = find_says("apples", "No matches", t)
+
+    log = steps_run(None, drive, data_dir=one_page_row(FIND_A), extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
+    wide = (seen.get("placed") or {}).get("detail") or {}
+    narrow = (seen.get("narrow") or {}).get("detail") or {}
+    check(f"{label}: control: the pane opened at launch over the page's right edge",
+          bool(seen.get("launch")) and wide.get("notices") == [900, 44, 300, 756] and wide.get("pages") == [[0, 44, 1200, 756]],
+          (wide.get("notices"), wide.get("pages")))
+    check(f"{label}: the find bar opens 8 px left of the pane, its full width, and takes the keys",
+          wide.get("find") == [900 - 8 - 360, 44, 360, 40] and bool(seen.get("focus")) and bool(seen.get("found")),
+          (wide.get("find"), bool(seen.get("found"))))
+    check(f"{label}: at 600 wide it is clamped to the room left of the pane, and keeps the keys",
+          narrow.get("notices") == [300, 44, 300, 356] and narrow.get("find") == [8, 44, 284, 40] and bool(seen.get("none")),
+          (narrow.get("notices"), narrow.get("find"), bool(seen.get("none"))))
+
+
+def scenario_notice_dialog():
+    """A page's dialog is over the notice pane, so it can be answered (the
+    coordinator's brief, W2 T5). A page asking a confirm on a click
+    (/dialogs?kind=confirm) alone in its row; the pane opens by itself at
+    launch (MAKO_TEST_EXTRA_NOTICE=1). A click on the page asks; then the
+    window goes to 600 by 400, an arrangement that raises the pane, which
+    now lies over the page's right half and the box's OK button. A real
+    click on OK answers the page true.
+
+    Fails on the code before: the arrangement raised the pane over the
+    dialog's panel, so the click went to the pane and the page got no
+    answer."""
+    reset_server_log()
+    label = "notice dialog"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        sel = wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and logged(loaded("e1"), "the asking page to load", after=sel["t"])):
+            return
+        seen["launch"] = logged(is_event("notices-pane", open=True, launch=True), "the pane to open at launch")
+        t = time.time()
+        xdo("mousemove", "--window", wid, "300", "400", "click", "1")
+        seen["box"] = dialog_box_event(t, "confirm")
+        if not seen["box"]:
+            return
+        t = seen["t resize"] = time.time()
+        xdo("windowsize", wid, "600", "400")
+        seen["narrow"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["area"][2] == 600
+                                and e["detail"].get("notices"), "arranged at 600 wide, the pane open", after=t)
+        if not (seen["narrow"] and dialog_parts(t)):
+            return
+        watch_on(time.time(), 0.5)  # the box laid out again at its new place, every raise done
+        parts = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "dialog-parts" and e["t"] >= t]
+        ok = seen["ok"] = (parts[-1].get("buttons") or [None])[-1] if parts else None
+        if not isinstance(ok, list):
+            return
+        t = seen["t click"] = time.time()
+        xdo("mousemove", "--window", wid, str(ok[0] + ok[2] // 2), str(ok[1] + ok[3] // 2), "click", "1")
+        seen["answer"] = wait_server(lambda p: p.startswith("/report/dialog?kind=confirm&"), "the page's answer", after=t)
+
+    log = steps_run(None, drive, data_dir=one_page_row("https://public.test:8443/dialogs?kind=confirm"),
+                    extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
+    n = ((seen.get("narrow") or {}).get("detail") or {}).get("notices")
+    ok = seen.get("ok")
+    check(f"{label}: control: the box asked, and at 600 wide its OK button lies under the pane's place",
+          bool(seen.get("launch")) and bool(seen.get("box")) and n == [300, 44, 300, 356] and isinstance(ok, list)
+          and ok[0] >= n[0] and ok[1] >= n[1], (n, ok))
+    answer = seen.get("answer") or {}
+    check(f"{label}: a click on OK, there, answers the page (true): the dialog is over the pane",
+          answer.get("path") == "/report/dialog?kind=confirm&r=true", answer.get("path"))
 
 
 def scenario_notice_shots():
@@ -33655,6 +33846,9 @@ SCENARIOS = {
     "notice-shots": scenario_notice_shots,
     "notice-merge": scenario_notice_merge,
     "notice-float": scenario_notice_float,
+    "notice-suggest": scenario_notice_suggest,
+    "notice-find": scenario_notice_find,
+    "notice-dialog": scenario_notice_dialog,
     "appearance": scenario_appearance,
     "trust-fixed-history": scenario_trust_fixed_history,
     "trust-fixed-site-data": scenario_trust_fixed_site_data,

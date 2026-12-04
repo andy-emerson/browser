@@ -301,8 +301,8 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32, seen: bool
 ### Over the others
 
 The views tile the window (`ui.md`), all but the ones over the pages:
-the downloads panel (D172), the find bar, the popup and the notice
-pane. GTK stacks a widget's window made later over
+the downloads panel (D172), the find bar, the popup, the suggestion list
+and the notice pane. GTK stacks a widget's window made later over
 its siblings, and a page's view, a dialog's panel and a divider can be
 made after a panel's view, which is made at launch, so `raise` puts a
 view's window over every sibling's, which puts the view on top both for
@@ -317,6 +317,26 @@ realized when first shown.
 pub fn raise(view: &WebView) {
     if let Some(window) = view.webview().window() {
         window.raise();
+    }
+}
+```
+
+`raise_dialogs` puts every page's dialog panel (under "Dialogs") over its
+siblings in the same way. Main raises the dialogs right after the notice
+pane in each arrangement (`raise_over`, in `main.md`): a panel made after
+the pane is over it already, but the pane's next raise would put it back
+under, and a dialog under the pane couldn't be answered. Every view's
+panel is raised, its page shown or not: a panel off the window covers
+nothing.
+
+```rust
+pub fn raise_dialogs() {
+    let panels: Vec<gtk::Layout> =
+        DIALOGS.with(|d| d.borrow().values().filter_map(|dialogs| dialogs.panel.borrow().clone()).collect());
+    for panel in panels {
+        if let Some(window) = panel.window() {
+            window.raise();
+        }
     }
 }
 ```

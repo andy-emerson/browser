@@ -482,10 +482,11 @@ the downloads panel (D172), the find bar and the popup. AppKit draws a view's la
 earlier ones, and wry adds each web view to the window's content view as
 it is built (`build_as_child`), so a page's view built after a panel's,
 which is made at launch, would cover it. Main calls `raise` for the
-find bar, the panels and the popup each time it shows one and each time
-the outline is set while one is shown (`draw_outline`, in `main.md`:
-the outline first, then the find bar, the downloads panel and the
-popup, in that order, each over the one before). `raise` remembers each view it is
+find bar, the notice pane, the panels, the suggestion list and the popup
+each time it arranges the views and each time the outline is set while
+one is shown (`draw_outline`, in `main.md`: the outline first, then the
+views over the pages in `raise_over`'s order, each over the one before,
+the popup last). `raise` remembers each view it is
 given (`RAISED`, held weakly), which the outline then stays below
 (above), and each view given since the arrangement began
 (`THIS_PASS`, emptied by `Container::arranging`, which main calls first
@@ -504,9 +505,9 @@ move a view may take its first responder, which main gives back. The
 drop targets laid over the bar and a launcher (`Over`, under "Dialogs";
 "Taking drops on the launcher and the bar") are left where they are,
 over their own views. Unchecked on a Mac: that a move keeps the view's
-first responder and its page, and that the find bar, the notice pane,
-the panel and the popup stay over the outline and the pages, in that
-order.
+first responder and its page, and that the notice pane, the find bar,
+the panel, the suggestion list and the popup stay over the outline and
+the pages, in that order.
 
 ```rust
 thread_local! {
@@ -558,6 +559,16 @@ impl Container {
         THIS_PASS.with(|pass| pass.borrow_mut().clear());
     }
 }
+```
+
+`raise_dialogs` does nothing here. A page's dialog panel is a subview of
+the page's own view (under "Dialogs"), so it is above or below the
+notice pane as its page is, and raising it would mean raising the page
+over the pane. So on macOS a dialog of a page under the pane is still
+covered by it where they overlap: unchecked on a Mac, and left open.
+
+```rust
+pub fn raise_dialogs() {}
 ```
 
 ### The divider
