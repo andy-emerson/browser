@@ -6855,17 +6855,19 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
 The pane is sent every row, with the selected one marked, each page with
 its detail line and whether it runs, and the notice. A web page with no
 address yet, added to the sample as `r5`, has the detail "Empty"; a local
-file, `r6`, shows its address while it is not running (D218), and "Local
-file" once it is, not "Empty", although it has no host either
-(D90); and a launcher, `r7`, is titled "New", whatever title its page
+file, `r6`, has "Local file", running or not, not "Empty", although it
+has no host either (D90); and a launcher, `r7`, is titled "New", whatever title its page
 holds, with the detail "Launcher", the kind of thing it is (Q17). All
 three are loose rows put between the sample's loose rows and its section.
 A row in a section is sent with the section's id, a loose row with none;
 the sections are sent in the list's order, each with its name, whether it
 is collapsed and the index of the row where it starts, an empty one's
-the row after it. This fails if a row is marked wrongly, a detail line or
-a section is wrong, or the state is not the rows and sections in the
-list's order.
+the row after it. A web page that is not running (D218) has its host as
+its detail line, as a running one does, and its full address as its
+`tooltip`; a running page, a page with no address and a launcher have
+none (the Human, 2026-12-04). This fails if a row is marked wrongly, a
+detail line, a tooltip or a section is wrong, or the state is not the
+rows and sections in the list's order.
 
 ```rust
 #[test]
@@ -6881,7 +6883,7 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     assert_eq!(s.notice, "a notice");
     let rows: Vec<(&str, bool)> = s.rows.iter().map(|r| (r.id.as_str(), r.selected)).collect();
     assert_eq!(rows, [("r1", false), ("r4", false), ("r5", false), ("r6", false), ("r7", false), ("r2", true), ("r3", false)]);
-    let pane_page = |id: &str, detail: &str, kind: Kind, running, active| PanePage {
+    let pane_page = |id: &str, detail: &str, tooltip: &str, kind: Kind, running, active| PanePage {
         id: id.into(),
         title: id.into(),
         detail: detail.into(),
@@ -6890,13 +6892,14 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
         active,
         icon: String::new(),
         can_add_favorite: kind == Kind::Page && detail != "Empty",
+        tooltip: tooltip.into(),
     };
-    assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", Kind::Terminal, false, false)]);
+    assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", "", Kind::Terminal, false, false)]);
     assert_eq!(
         s.rows[5].pages,
         [
-            pane_page("e1", "https://e1.example/", Kind::Page, false, true),
-            pane_page("e2", "e2.example", Kind::Page, true, false),
+            pane_page("e1", "e1.example", "https://e1.example/", Kind::Page, false, true),
+            pane_page("e2", "e2.example", "", Kind::Page, true, false),
         ]
     );
     assert_eq!((s.rows[5].section.as_str(), s.rows[6].section.as_str(), s.rows[0].section.as_str()), ("s1", "s1", ""));
@@ -6910,9 +6913,10 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     assert_eq!(s.rows.len(), 7);
     assert_eq!((s.sections[0].name.as_str(), s.sections[0].at), ("First", 0));
     assert_eq!(s.sections[1], section("s1", "Local", true, 5));
-    assert_eq!(s.rows[2].pages, [pane_page("p3", "Empty", Kind::Page, false, false)]);
-    assert_eq!(s.rows[3].pages, [pane_page("p4", "file:///home/u/notes/index.html", Kind::Page, false, false)]);
-    assert_eq!(ui.pane(|_| true).rows[3].pages[0].detail, "Local file", "a running local file");
+    assert_eq!(s.rows[2].pages, [pane_page("p3", "Empty", "", Kind::Page, false, false)]);
+    assert_eq!(s.rows[3].pages, [pane_page("p4", "Local file", "file:///home/u/notes/index.html", Kind::Page, false, false)]);
+    let running = &ui.pane(|_| true).rows[3].pages[0];
+    assert_eq!((running.detail.as_str(), running.tooltip.as_str()), ("Local file", ""), "a running local file");
     assert_eq!(
         s.rows[4].pages,
         [PanePage {
@@ -6924,6 +6928,7 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
             active: false,
             icon: String::new(),
             can_add_favorite: false,
+            tooltip: String::new(),
         }]
     );
 }

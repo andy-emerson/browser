@@ -7627,9 +7627,11 @@ def scenario_open_behind():
     check("open behind: neither page is loaded while its row waits (no view, nothing asked of the server)",
           tm is not None and not opened and not fetched, (opened, fetched))
     waiting = next((p for r in pane.get("rows") or [] for p in row_pages(r)
-                    if p.get("detail") == "http://localhost:8080/keys?name=BG1"), None)
-    check("open behind: the waiting lane's pill shows the link text and the address, and the page is not running (D218)",
-          waiting is not None and waiting.get("title") == "first" and waiting.get("running") is False, waiting)
+                    if p.get("tooltip") == "http://localhost:8080/keys?name=BG1"), None)
+    check("open behind: the waiting lane's pill shows the link text and the site's name, its address on hover, "
+          "and the page is not running (D218; the Human, 2026-12-04)",
+          waiting is not None and waiting.get("title") == "first" and waiting.get("detail") == "localhost"
+          and waiting.get("running") is False, waiting)
     check("open behind: the first loads once its row is selected", seen.get("selected_loaded")
           and any(e["path"] == "/keys?name=BG1" for e in srv), seen.get("selected_loaded"))
     check("open behind: control: a plain click on a link navigates the page itself", seen.get("plain"), seen.get("plain"))
@@ -7661,7 +7663,9 @@ def scenario_open_behind():
 def scenario_add_unvisited():
     """D218: dragging a page favorite onto the Open tab adds an unloaded
     lane there. The stand-in server sees no request for that page until
-    the lane is selected, and the favorite stays in the list."""
+    the lane is selected, and the favorite stays in the list. The lane's
+    pill reads the favorite's title over the site's name, and its full
+    address shows on hover, as the pill's tooltip (the Human, 2026-12-04)."""
     label = "add unvisited"
     url = "http://localhost:8080/keys?name=UNVISITED"
     data = WORK / f"add-unvisited-{time.time_ns()}"
@@ -7693,13 +7697,18 @@ def scenario_add_unvisited():
         seen["added"] = logged(lambda e: e["event"] == "lane-added" and e["detail"].get("urls") == [url],
                                "the lane added", after=began)
         seen["pane"] = logged(lambda e: e["event"] == "pane" and e["detail"].get("tab") == "open"
-                              and any(p.get("title") == "Unvisited" and p.get("detail") == url and p.get("running") is False
+                              and any(p.get("title") == "Unvisited" and p.get("tooltip") == url and p.get("running") is False
                                       for r in (e["detail"].get("rows") or []) for p in row_pages(r) if not r.get("selected")),
                               "the unloaded lane on Open", after=began)
         if not seen["pane"]:
             return
         rows = seen["pane"]["detail"]["rows"]
-        new = next(r for r in rows if any(p.get("detail") == url for p in row_pages(r)))
+        new = next(r for r in rows if any(p.get("tooltip") == url for p in row_pages(r)))
+        seen["sent"] = [(p.get("title"), p.get("detail"), p.get("tooltip")) for p in row_pages(new)]
+        pid = row_pages(new)[0]["id"]
+        raw = shows(lambda: pane_raw(st, f"unloaded pill {time.time_ns()}"),
+                    lambda r: ((r or {}).get(f"pill {pid}") or {}).get("visible") is True, "the unloaded lane's pill")
+        seen["hover"] = ((raw or {}).get(f"pill {pid}") or {}).get("title")
         seen["unselected"] = new.get("selected") is not True and any(r.get("selected") and r.get("id") == "e2" for r in rows)
         seen["quiet"] = not any(e["path"].startswith("/keys?name=UNVISITED") for e in server_log())
         seen["still"] = url in (data / "favorites.toml").read_text()
@@ -7712,6 +7721,9 @@ def scenario_add_unvisited():
     steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
     check(f"{label}: the Favorites tab lists the favorite", bool(seen.get("fav")))
     check(f"{label}: dropping it on Open adds an unloaded lane", bool(seen.get("added")) and bool(seen.get("pane")))
+    check(f"{label}: its pill's second line is the site's name, its address its tooltip (the Human, 2026-12-04)",
+          seen.get("sent") == [("Unvisited", "localhost", url)] and seen.get("hover") == url,
+          (seen.get("sent"), seen.get("hover")))
     check(f"{label}: that lane is not selected, and the page's lane stays selected", bool(seen.get("unselected")))
     check(f"{label}: the server was not asked for the page while the lane waited", bool(seen.get("quiet")))
     check(f"{label}: the favorite stays in favorites.toml", bool(seen.get("still")))
@@ -7760,10 +7772,11 @@ def saved_page_of(data, url):
 
 
 def pane_page(detail, url):
-    """A pane state's page of `url` and its row: (row, page), or (None, None)."""
+    """A pane state's unloaded page of `url` (its `tooltip`, the address
+    while it is not running) and its row: (row, page), or (None, None)."""
     for r in (detail or {}).get("rows") or []:
         for p in row_pages(r):
-            if p.get("detail") == url:
+            if p.get("tooltip") == url:
                 return r, p
     return None, None
 
@@ -7826,8 +7839,9 @@ def scenario_unvisited_relaunch():
 
     steps_run(None, run2, data_dir=data)
     (_, lp), (_, fp) = seen2.get("link") or (None, None), seen2.get("fav") or (None, None)
-    check(f"{label}: relaunched, both lanes are listed with their titles, not running",
+    check(f"{label}: relaunched, both lanes are listed with their titles over the site's name, not running",
           bool(lp) and bool(fp) and lp.get("title") == "first" and fp.get("title") == "Kept favorite"
+          and lp.get("detail") == fp.get("detail") == "localhost"
           and lp.get("running") is False and fp.get("running") is False, (lp, fp))
     check(f"{label}: relaunched, the server is asked for neither until one is selected", seen2.get("quiet") == [], seen2.get("quiet"))
     check(f"{label}: selecting the link's lane loads it, and the favorite's still waits",

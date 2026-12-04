@@ -361,6 +361,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const name = page.title || page.detail;
     el.querySelector(".title").textContent = name;
     el.querySelector(".detail").textContent = page.detail;
+    // An unloaded web page's full address, on hover (ui.md, PanePage's
+    // `tooltip`); none when Rust sends none.
+    if (typeof page.tooltip === "string" && page.tooltip) el.title = page.tooltip;
     const close = el.querySelector(".close");
     close.dataset.mako = "close " + page.id;
     close.setAttribute("aria-label", "Close " + name);

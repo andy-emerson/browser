@@ -3933,8 +3933,8 @@ pub struct PaneSection {
 
 A page has its id, its title, a `detail` line (the page's host, "Local
 file" for a `file:` page, "Empty" for any other page with no host,
-"Launcher" for a launcher, or "Terminal" for a terminal; until a web page
-is running, the line is its address, D218), its `kind`
+"Launcher" for a launcher, or "Terminal" for a terminal; running or
+not), its `kind`
 (`page`, `terminal` or `launcher`, the page's own, which the pane uses
 where the detail line would be the wrong test: a host is not a kind),
 whether it is
@@ -3949,6 +3949,9 @@ load that failed"), with no icon, and still its own kind.
 would add it: a page the star could add (`favorite_of`) that is not a
 one-page favorite yet. The Favorites tab's highlight reads these flags
 and lights only for a drop Rust will accept.
+`tooltip` is what the pill shows on hover: a web page's full address
+while it is not running (D218; the Human, 2026-12-04), so an unloaded
+lane says where it will go; empty otherwise, for no tooltip.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3961,6 +3964,7 @@ pub struct PanePage {
     pub active: bool,
     pub icon: String,
     pub can_add_favorite: bool,
+    pub tooltip: String,
 }
 ```
 
@@ -5222,9 +5226,10 @@ drag is over (main builds what is then shown), never because a drag
 passed over it, so a card is up only during a press or a drag. `card_places` is each such
 place: the page and its rectangle, for the pages `viewless` names, in the
 order shown. A page under an error page has that page in its place, not
-a card. `card` is what its card shows (`Card`): the page's title and the
-line under it, as its pill has them (`pane`, under "The state sent to the
-views"). It has no icon: a page's icon is kept only while its view runs
+a card. `card` is what its card shows (`Card`): the page's title, as its
+pill has it (`pane`, under "The state sent to the views"), and the line
+under it, a web page's address, or for any other page its pill's line
+(`card_detail`). It has no icon: a page's icon is kept only while its view runs
 (D170, `set_icon`), and a page with a card has none, so the card draws
 the pill's empty square in its place, and nothing is fetched for it. A
 card for a lane the drag is adding (D218) reads that lane from the
@@ -5245,7 +5250,7 @@ impl Ui {
     pub fn card(&self, id: &str) -> Option<Card> {
         let trial = self.previewed();
         let p = trial.as_ref().and_then(|n| n.page(id)).or_else(|| self.rows.page(id))?;
-        Some(Card { title: pill_title(p), detail: pill_detail_for(p, false) })
+        Some(Card { title: pill_title(p), detail: card_detail(p) })
     }
 }
 ```
@@ -5503,7 +5508,7 @@ impl Ui {
 
     pub fn pane(&self, running: impl Fn(&str) -> bool) -> PaneState {
         let active = self.rows.focused_page().map(|p| p.id.clone());
-        let own = |p: &Page| (pill_title(p), pill_detail_for(p, running(&p.id)), self.icons.get(&p.id).cloned().unwrap_or_default());
+        let own = |p: &Page| (pill_title(p), pill_detail(p), self.icons.get(&p.id).cloned().unwrap_or_default());
         let page = |p: &Page| {
             let (title, detail, icon) = match self.errors.get(&p.id) {
                 Some(error) => (error.title.clone(), error.detail.clone(), String::new()),
@@ -5518,6 +5523,7 @@ impl Ui {
                 active: active.as_deref() == Some(p.id.as_str()),
                 icon,
                 can_add_favorite: self.can_add_page(p),
+                tooltip: unloaded_address(p, running(&p.id)).unwrap_or_default().to_string(),
             }
         };
         let mut rows = Vec::new();
@@ -5562,12 +5568,15 @@ A page's own title and the line under it, which its pill shows unless an
 error page is over it, and its placeholder card always shows (`card`; a
 page with an error page has that page in its place, never a card): a
 launcher's title is "New", and the line is the page's kind or where it
-is from, as `PanePage` says. Until a web page is running it has not been
-loaded (D201), so its pill's detail is the address itself and its title
-is whatever was known without a visit: the link text, or the history or
-favorite title (D218). Once it runs, the detail is the host line
-`pill_detail` names. A card is only drawn for a page with no view, so it
-uses that unloaded line.
+is from, as `PanePage` says: for a web page, the host line `pill_detail`
+names, running or not. Until a web page is running it has not been
+loaded (D201), so its title is whatever was known without a visit: the
+link text, or the history or favorite title (D218), and its pill's
+tooltip is its full address (`unloaded_address`; the Human, 2026-12-04:
+the second line is the site's name, as for any page, and the address
+shows on hover). A card is only drawn for a page with no view, and its
+line is that address (`card_detail`): the ruling names the Sidebar's
+line only.
 
 ```rust
 fn pill_title(p: &Page) -> String {
@@ -5575,6 +5584,14 @@ fn pill_title(p: &Page) -> String {
         Kind::Launcher => "New".to_string(),
         Kind::Terminal | Kind::Page => p.title.clone(),
     }
+}
+
+fn unloaded_address(p: &Page, running: bool) -> Option<&str> {
+    (!running && p.kind == Kind::Page && !p.url.is_empty()).then_some(p.url.as_str())
+}
+
+fn card_detail(p: &Page) -> String {
+    unloaded_address(p, false).map_or_else(|| pill_detail(p), str::to_string)
 }
 
 fn pill_detail(p: &Page) -> String {
@@ -5586,14 +5603,6 @@ fn pill_detail(p: &Page) -> String {
             Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
             Err(_) => "Empty".to_string(),
         },
-    }
-}
-
-fn pill_detail_for(p: &Page, running: bool) -> String {
-    if !running && p.kind == Kind::Page && !p.url.is_empty() {
-        p.url.clone()
-    } else {
-        pill_detail(p)
     }
 }
 ```
