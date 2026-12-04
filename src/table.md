@@ -11,7 +11,9 @@ yet). It opens one file and answers what the grid asks of it:
 
 It reads four formats: CSV (comma-separated, a header line first),
 Parquet, newline-delimited JSON (one object per line) and the Arrow IPC
-file format (also called Feather 2). Nothing here holds a whole file in
+file format (also called Feather 2). Which of them the browser shows here by itself
+is the grid's to say (`grid.md`, "Which addresses": JSON only when the
+user asks). Nothing here holds a whole file in
 memory (see "The memory budget"), and nothing here panics on a file: a
 file is data from anywhere, so a bad, truncated or wrong-format file is an
 `Error` value.

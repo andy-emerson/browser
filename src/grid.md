@@ -1,14 +1,16 @@
 # Grid: the table viewer's page and the reader behind it
 
-A CSV, Parquet, newline-delimited JSON or Arrow IPC file opens as a page
-of its own kind: a grid laid out as Excel's (W6, D228). The grid page
+A CSV, Parquet or Arrow IPC file opens as a page of its own kind, and a
+newline-delimited JSON file does when the user asks (Open as Table): a
+grid laid out as Excel's (W6, D228). The grid page
 (`assets/table/table.html`) is one of our own trusted pages, as the
 terminal's is, and the file stays in Rust: the page is sent the file's
 columns, its row count, and only the rows it shows, and asks for more as
 they come into view. This module is everything of that which needs no
 view, so it is tested directly (`grid.tests.md`):
 
-- **Which addresses** open in the grid (`table_path`).
+- **Which addresses** open in the grid (`table_path`), and which of them
+  by themselves (`is_table`) or only when asked (`is_json`).
 - **The page's messages**, a closed set read as every trusted page's are
   (`GridMessage`, `parse_grid`), and **the replies** sent back (`Reply`,
   `Reply::script`).

@@ -3273,8 +3273,9 @@ as a local file page reads its own folder and below (D88). Keyed to the
 view, an answer that comes after that launcher was replaced (the user
 typed an address while the picker was up) is dropped by `is_current`,
 as a late drop would be. A cancel does nothing. Files come in by upload
-(D226): the file opens where a dropped file does, and a Markdown file
-in the Markdown viewer ("A Markdown page"). The Table card (W6), beside it, opens the same picker titled Open Table,
+(D226): the file opens where a dropped file does, a Markdown file in the
+Markdown viewer ("A Markdown page"), and a CSV, Parquet or Arrow file in
+the grid ("A table"). The Table card (W6), beside it, opens the same picker titled Open Table,
 showing only the files that open in the grid by themselves (CSV, Parquet
 and Arrow IPC: `grid::OPENS_BY_ITSELF`); the file picked comes the same
 way, as a drop, and opens in the grid ("A table"). JSON isn't offered
@@ -5010,16 +5011,30 @@ impl Browser {
 
 ### A table
 
-A web page whose address is a table file's (`grid::is_table`: a `file:`
-address ending in `.csv`, `.parquet`, `.json`, `.ndjson`, `.arrow` or
-`.ipc`, and the reader's other names for them) opens in the grid (W6,
-D228): one of our own views (`wrapper::build_table`), whose page
+A web page whose address is a CSV, Parquet or Arrow IPC file's
+(`grid::is_table`: a `file:` address ending in `.csv`, `.parquet`,
+`.arrow` or `.ipc`, and the reader's other names for them) opens in the
+grid (W6, D228), and so does one whose address is a JSON file's that the
+user asked to see as a table this run (`Ui::shows_as_table`, below): one
+of our own views (`wrapper::build_table`), whose page
 (`assets/table/table.html`) is laid out as Excel's, and a reader
 (`grid::Reader`), a thread that holds the file and answers the page. It
 stays a web page in the navigator, with that address, so the file saves
-it as a typed `file:` page always was, and a relaunch opens it in the
-grid again: no new kind of page is written (`ui.md`'s `Kind` is
-unchanged). The page's title is the file's name, set here, as nothing
+it as a typed `file:` page always was, and a relaunch opens a CSV,
+Parquet or Arrow file in the grid again, and a JSON file as text: no new
+kind of page is written (`ui.md`'s `Kind` is unchanged).
+
+Every way a table file comes ends here, in `open`, as a Markdown file's
+does: typed, or dropped on the address field (`navigate_user`, which
+gives the page a new view rather than loading the file in a web page's);
+dropped on the launcher, or picked from its drop card or its Table card
+(`dropped`, which puts the address in the launcher's page and lets
+`apply` open it); and a link followed from a local web page, judged by
+D88's folder rule as one to a `.md` is (`wrapper::build_content_view`'s
+`judge`, sent as `ViewEvent::OpenMarkdown` or `MarkdownBehind`, and
+opened by `open_markdown_here` or as a waiting lane). A JSON file comes
+the same ways and opens as text, in a web page's view, until Open as
+Table (`open_as_table`, below; the Human, 2026-12-04). The page's title is the file's name, set here, as nothing
 else gives it one, made inert as the grid's texts are (`grid::inert`): a
 name's control and bidirectional characters show as their stand-ins in
 the pane, and an ordinary name is unchanged.

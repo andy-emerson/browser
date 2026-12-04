@@ -612,6 +612,41 @@ EOF
 head -c 5000000 /dev/zero | tr '\0' 'a' > huge.md
 ```
 
+For the table grid's steps (232 to 246), make a folder of tables beside them (run it again to rewrite them):
+
+```sh
+mkdir -p ~/mako-test/tables && cd ~/mako-test/tables
+printf 'id,name,city\n1,Ann,Oslo\n2,Bo,Lima\n3,Cy,Rome\n' > people.csv
+printf '{"id":1,"name":"Ann"}\n{"id":2,"name":"Bo"}\n{"id":3,"name":"Cy"}\n' > people.json
+printf '{\n  "a": 1\n}\n' > pretty.json
+printf 'this is not a parquet file' > bad.parquet
+printf 'a,b\n1,outside\n' > ../outside.csv
+python3 - <<'EOF'
+with open("big.csv", "w") as f:
+    f.write("n,square,word\n")
+    for n in range(1_000_000):
+        f.write(f"{n},{n * n},w{n}\n")
+with open("odd.csv", "w", encoding="utf-8") as f:
+    f.write("what,text\n")
+    f.write("bell,ring\u0007ring\n")
+    f.write("bidi,abc‮def\n")
+    f.write("long," + "x" * 12000 + "\n")
+EOF
+cat > index.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Tables</title>
+<p><a href="people.csv">People, a CSV file</a></p>
+<p><a href="people.json">People, a JSON file</a></p>
+<p><a href="../outside.csv">A CSV outside this folder</a></p>
+EOF
+```
+
+Then, in the `code` folder, write the same people as Parquet and as Arrow with the tests' own writer:
+
+```sh
+cargo run -q --example table_fixture ~/mako-test/tables/people.csv ~/mako-test/tables/people.parquet
+cargo run -q --example table_fixture ~/mako-test/tables/people.csv ~/mako-test/tables/people.arrow
+```
+
 Copy any PDF into `~/mako-test` as `test.pdf`. Then serve the folder, and leave this terminal open:
 
 ```sh
@@ -1070,6 +1105,28 @@ A `.md` file opens as a page of our own, drawn from its Markdown (D47, D225): no
 | 229 | Both | Type the address of `notes/huge.md` (5 MB). | The page reads "This file is too large to show: it is over 4 MB." The browser stays responsive. |
 | 230 | Both | On `read.md`, look in light and in dark mode (macOS: System Settings › Appearance; the page follows the system). Select some text. | The text sits in a centred column about 60 characters wide, in the system's font, code in its monospace. Everything is greys, with no colour, the selection and the links (underlined in grey) too: the accent colour shows nowhere. The callouts are told apart by a glyph, not a colour: NOTE an italic i and TIP a ✓, each in a ring; IMPORTANT a ! in a box; WARNING a ! and CAUTION a ✕, filled. The task boxes are drawn: the first empty, the second filled. In dark mode the page is dark, its greys light on dark. |
 | 231 | macOS | On `read.md`, turn VoiceOver on (⌘F5), press VO-U (Control-Option-U) for the rotor, and go to Headings. Close it, and press VO-⌘H a few times. | The rotor lists the headings "Read me", "Links", "Images", "Raw HTML", "The look" and "A third-level heading", each read with its level (1, 2 or 3). VO-⌘H moves through them in order. Note anything read that isn't on the page. |
+
+### The table grid (W6)
+
+A CSV, Parquet or Arrow file opens as a page of our own, a grid laid out as Excel's: column letters over the file's column names, row numbers down the left, a selected cell, and the query bar where Excel's formula bar is, showing the selected cell's value. A JSON file opens as text, as in any browser; Open as Table shows it in the grid. The rows stay in the browser and are sent to the page as they come into view. Below, `/Users/you` is your home folder's path (Linux: `/home/you`). The Mac's own parts (its menu bar, its right-click menu, its open panel) are written but have never been built or run on a Mac.
+
+| # | On | Do | Expect |
+|---|---|---|---|
+| 232 | Both | Click New. From the file manager, drag `tables/people.csv` onto the launcher. | It opens in the launcher's row as a grid, not as text and not as a download: the letters A, B and C over `id`, `name` and `city`, the row numbers 1 to 3 down the left, the numbers aligned right. The status line at the bottom reads "3 rows · 3 columns · CSV". The pill's title is `people.csv`, and the bar shows the file's `file:` address. |
+| 233 | Both | Click New. Beside Open File…, click the Table card ("Table", "CSV, Parquet or Arrow"). Look at what the picker lists, then pick `tables/people.parquet`. | The launcher's cards are alike in size and greys; the Table card's face is a small ruled sheet. The system's file picker opens, titled Open Table (macOS: the open panel, as a sheet), listing only `people.csv`, `people.parquet`, `people.arrow`, `big.csv`, `odd.csv` and `bad.parquet`, with the folders: not the JSON files or `index.html`. The Parquet file opens in the grid: the same three rows, "3 rows · 3 columns · Parquet". |
+| 234 | Both | Click New, click the Open File… card, and pick `tables/people.arrow`. | It opens in the grid: the same three rows, "3 rows · 3 columns · Arrow". |
+| 235 | Both | Open `example.com`. From the file manager, drag `tables/people.csv` onto the address field. | It opens in the grid in example.com's place, as in step 232. |
+| 236 | Both | Type `file:///Users/you/mako-test/tables/people.parquet` and press Return. | It opens in the grid, as in step 233. |
+| 237 | Both | Type `file:///Users/you/mako-test/tables/index.html`, and click "People, a CSV file". Type the page's address again, and click "A CSV outside this folder". | The first link opens `people.csv` in the grid in the page's place (D88: a file of the page's folder), never as its text. The second opens nothing: the page stays, and the notice icon says "Only table files in this page's folder open from here". |
+| 238 | Both | Type the address of `tables/big.csv` (a million rows). As soon as the first rows show, press ⌘↓ (Linux: Ctrl+End). Then scroll up and down quickly with the trackpad or the wheel, and drag the scroll bar to the middle. | The first rows show at once, and the status reads "counting…" until the count is known (within a few seconds), then "1,000,000 rows · 3 columns · CSV". ⌘↓ (Ctrl+End) goes to the last row once it is counted: row number 1,000,000, `n` 999999 and `word` `w999999`. Scrolling stays smooth; rows that come into view fill in within a moment, and none stays blank. The browser stays responsive throughout. |
+| 239 | Both | On `people.csv`, click the cell holding `Bo`. Press → , then ↓, then Home, then ⌘↑ (Linux: Ctrl+Home). | The clicked cell is outlined, and its column letter (B) and row number (2) are marked. The name box at the left of the query bar reads `B2` and the bar `Bo`. Each key moves the selection and the bar follows it: `C2` `Lima`, `C3` `Rome`, `A3` `3`, then `A1` `1`. |
+| 240 | Both | Type the address of `tables/odd.csv`. Click each cell of the `text` column in turn. | Row 1 reads `ring␇ring`: the bell shows as the symbol ␇ and does nothing. Row 2 reads `abc⟨U+202E⟩def`, with `def` in its own order, not reversed: the direction character shows as its name and turns nothing around. The query bar shows each the same way. Row 3's text is cut, ending in `…`, with a small grey mark in the cell's corner; selected, the bar shows the value up to the cut, and says "(cut: the value is longer than the 10,000 characters shown)". |
+| 241 | Both | Type the address of `tables/bad.parquet`. Then type the address of `tables/people.csv`. | The grid's error page: "This file can’t be opened", the file's name, and the reader's own error, in the grid's greys. The browser goes on, and `people.csv` then opens in the grid. |
+| 242 | Both | Type the address of `tables/people.json`. Open the View menu (Linux: the ☰ menu, its View section) and choose Open as Table. Open the menu again. Then type the address of `tables/people.csv` and open the menu once more. Last, type the address of `tables/pretty.json` and choose Open as Table there. | `people.json` opens as text, as WebKit shows a JSON file, not in the grid. Open as Table, last in View, is enabled there; chosen, the page shows in the grid in its place at the same address: "3 rows · 2 columns · JSON". Once it is a table the item is greyed, and it is greyed on `people.csv`'s grid. `pretty.json` (one object over several lines) opens as text, and Open as Table shows the grid's error page, saying it isn't newline-delimited JSON. |
+| 243 | Both | Type the address of `tables/people.json` again. Right-click its text, and choose Open as Table. Then type `file:///Users/you/mako-test/tables/index.html` and click "People, a JSON file". | Typed again, it is text again. The right-click menu ends with Open as Table, after a line; chosen, the page shows in the grid as in step 242 (macOS: unchecked). The link from the local page opens `people.json` as text, in the page's view. |
+| 244 | Both | With `people.json` shown as a table (step 243), quit the browser and start it again. Select its lane. | It opens as text, not as a table. This is how it is for now, pending the Human's ruling: Open as Table lasts until the browser quits, and nothing of it is saved. `people.csv`, `people.parquet` and `people.arrow` lanes open in the grid again. |
+| 245 | Both | Look at `people.csv`, `big.csv` and the launcher's Table card in light and in dark mode (macOS: System Settings › Appearance). | The grid is drawn in the Sidebar's greys: the column letters, names and row numbers on a grey band, thin grey gridlines, the selected cell outlined in grey, and the query bar over the grid. Nothing has colour: the accent colour shows nowhere. In dark mode the grid is dark, its text light. |
+| 246 | macOS | Open the View menu in the menu bar on `people.json` (as text), then on `people.csv`. | Open as Table is View's last item, after a line, with no key; enabled on the JSON page, greyed on the CSV's grid, as on Linux's ☰ menu (step 242). |
 
 ### A known limitation
 
