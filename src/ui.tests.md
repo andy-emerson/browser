@@ -12617,8 +12617,8 @@ fn the_bar_fits_at_the_minimum_width() {
 ```
 
 The bar's last button works as each system expects (`MenuButton`; the
-Human, 2026-11-24): ☰ on Linux, the gear on the Mac (`index.html` shows
-`gear-a.svg` when the button opens Settings). On Linux it is the menu's:
+Human, 2026-11-24): ☰ on Linux, the gear on the Mac (each system's bar
+page is served with its own icon, `wrapper::bar_page`). On Linux it is the menu's:
 named Menu, it takes `toggle-menu` and not `open-settings`, so the
 Settings window opens only from its menu's Settings… (or Ctrl+,). On the
 Mac it is Settings: named so, its tooltip giving the Mac's key for

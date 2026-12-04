@@ -1040,7 +1040,8 @@ fn serve(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
 ```
 
 `bundled` is the whole list of files the scheme serves, each compiled into
-the browser with `include_bytes!`, so nothing is read from disk at run time.
+the browser with `include_bytes!` (the bar's with its system's icon drawn
+in, `bar_page`, below), so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
@@ -1075,7 +1076,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         concat!("default-src 'none'; style-src ", origin!(), " 'unsafe-inline'; script-src ", origin!(), " 'unsafe-inline'");
     const HTML: &str = "text/html; charset=utf-8";
     Some(match path {
-        BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
+        BAR_PAGE => (bar_page_source().as_bytes(), HTML, PAGE_CSP),
         PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PANE_CSP),
         DOWNLOADS_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
         // D216: the same page, drawn as the list under the address field when the path is this.
@@ -1095,6 +1096,42 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         "/terminal/xterm.css" => (include_bytes!("../../assets/terminal/vendor/xterm.css"), "text/css", TERMINAL_CSP),
         _ => return None,
     })
+}
+```
+
+The bar's page is the one bundled file that differs by system: its last
+button holds its own system's icon and no other (the Human, 2026-12-04),
+☰'s three lines on Linux (`assets/chrome/icons/menu-lines.svg`), the gear
+on the Mac (`assets/chrome/icons/gear-a.svg`). The page ships an empty
+place for it (`MENU_ICON`, inside `svg#menu-icon`), and `bar_page`
+draws the icon's shapes there (`drawing`: what is inside the file's
+`<svg>` element, after the file's comment), so neither system's page holds the other's icon, and
+nothing in the page swaps it. `bar_page_source` is this build's page,
+made once.
+
+```rust
+const MENU_ICON: &str = "<!--menu-icon-->";
+
+fn bar_page(mac: bool) -> String {
+    let icon = if mac { include_str!("../../assets/chrome/icons/gear-a.svg") } else { include_str!("../../assets/chrome/icons/menu-lines.svg") };
+    let page = std::str::from_utf8(include_bytes!("../../assets/chrome/index.html")).expect("the bar's page is UTF-8");
+    assert_eq!(page.matches(MENU_ICON).count(), 1, "the bar's page has one place for its menu icon");
+    page.replacen(MENU_ICON, drawing(icon), 1)
+}
+
+fn drawing(svg: &str) -> &str {
+    let svg = svg.rfind("-->").map_or(svg, |end| &svg[end + 3..]);
+    let start = svg.find("<svg").and_then(|at| svg[at..].find('>').map(|end| at + end + 1));
+    let end = svg.rfind("</svg>");
+    match (start, end) {
+        (Some(start), Some(end)) if start <= end => svg[start..end].trim(),
+        _ => panic!("an icon file is one <svg> element"),
+    }
+}
+
+pub fn bar_page_source() -> &'static str {
+    static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PAGE.get_or_init(|| bar_page(cfg!(target_os = "macos")))
 }
 ```
 

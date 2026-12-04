@@ -17914,8 +17914,9 @@ def menu_greyed(items):
     return {k[5:] for k, i in (items or {}).items() if isinstance(k, str) and k.startswith("item-") and i.get("disabled")}
 
 
-def menu_button_icon():
-    """The ☰ button (button#menu) as the bar's page ships it: its
+def menu_button_icon(html):
+    """The ☰ button (button#menu) in `html`, the bar's page as it is served
+    (the bar-source step: Rust draws the system's icon in): its
     aria-label, and whether its icon is three horizontal lines (D180: the
     one ☰ on Linux, a stroke icon like the others'). Returns (label, ok,
     the shapes)."""
@@ -17944,7 +17945,7 @@ def menu_button_icon():
             self.handle_endtag(tag)
 
     f = Find()
-    f.feed((ROOT / "assets" / "chrome" / "index.html").read_text())
+    f.feed(html or "")
     ds = " ".join(a.get("d", "") for t, a in f.shapes if t == "path")
     lines = re.findall(r"M\s*[\d.]+\s+[\d.]+\s*h\s*1[2-9]", ds)
     only_paths = all(t == "path" for t, _ in f.shapes)
@@ -17985,6 +17986,8 @@ def scenario_menu():
         if not (wid and bar_ready()):
             return
         seen["bar"] = bar_rects(st, "menu bar")
+        t = st.send("bar-source", "")
+        seen["source"] = logged(lambda e: e["event"] == "bar-source", "the bar's page as served", after=t)
         arr, items = open_menu(st, wid, "empty")
         if not arr:
             return
@@ -18116,9 +18119,15 @@ def scenario_menu():
           "a button and 8 px from the window's right",
           isinstance(m, list) and isinstance(d, list) and m[0] >= d[0] + d[2] and abs(m[0] + m[2] - (1200 - 8 - 38)) <= 1,
           (m, d))
-    name, icon, shapes = menu_button_icon()
+    source = ((seen.get("source") or {}).get("detail") or {}).get("html") or ""
+    name, icon, shapes = menu_button_icon(source)
     check(f"{label}: it is named \"Menu\", its icon three lines (☰) and nothing else, strokes as the other icons",
           name == "Menu" and icon, (name, shapes))
+    gear = re.search(r'<path d="([^"]+)"', GEAR_ICON.read_text().split("-->")[-1])
+    check(f"{label}: the bar's page as served holds no gear on Linux, in its markup or its scripts, "
+          "and no empty place for an icon (the Human, 2026-12-04)",
+          bool(source) and gear is not None and gear.group(1)[:40] not in source and "menu-gear" not in source
+          and "<!--menu-icon-->" not in source, (len(source), "menu-gear" in source))
     drawn = bar.get("svg#menu-icon", (None, None))
     check(f"{label}: as shown, the button holds that one icon, and no gear, hidden or not (the Human, 2026-12-04)",
           drawn[0] is not None and drawn[1] is True and "svg#menu-gear" not in bar, (drawn, sorted(k for k in bar if "menu" in str(k))))

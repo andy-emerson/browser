@@ -246,6 +246,40 @@ fn a_button_of_any_number_is_held() {
 }
 ```
 
+## The bar's menu icon, by system
+
+Each system's bar page holds its own icon and no other (the Human,
+2026-12-04): served on Linux, the last button holds ☰'s three lines
+and nothing of the gear's drawing, in its markup or in a script; on the
+Mac the gear and no lines; the place for it is filled, and this build's
+page (`bar_page_source`, which `bundled` serves) is its own system's.
+This fails if a page carries the other system's icon, even unused, or
+the icon is left to be drawn at run time.
+
+```rust
+#[test]
+fn each_systems_bar_page_holds_its_own_icon_alone() {
+    let gear = drawing(include_str!("../../assets/chrome/icons/gear-a.svg"));
+    let lines = drawing(include_str!("../../assets/chrome/icons/menu-lines.svg"));
+    assert!(gear.contains("<circle") && gear.starts_with("<path d=\"M9.67"), "control: the gear's shapes: {gear}");
+    assert_eq!(lines.matches("<path").count(), 3, "control: three lines: {lines}");
+    let gear_path = &gear[..gear.find("\"/>").unwrap()];
+    let button = |page: &str| {
+        let at = page.find("<svg id=\"menu-icon\"").expect("the button's icon");
+        page[at..at + page[at..].find("</svg>").unwrap()].to_string()
+    };
+    let linux = bar_page(false);
+    assert!(button(&linux).contains(lines), "{}", button(&linux));
+    assert!(!linux.contains(gear_path) && !linux.contains("M9.67 5.61") && !linux.contains(MENU_ICON), "Linux's page has no gear, in markup or script");
+    let mac = bar_page(true);
+    assert!(button(&mac).contains(gear), "{}", button(&mac));
+    assert!(!mac.contains(lines) && !mac.contains(MENU_ICON), "the Mac's page has no ☰");
+    let this = if cfg!(target_os = "macos") { &mac } else { &linux };
+    assert_eq!(bar_page_source(), this.as_str());
+    assert_eq!(bundled(BAR_PAGE).map(|(body, _, _)| body), Some(this.as_bytes()), "what the scheme serves");
+}
+```
+
 ## The bundled pages' policies
 
 The pane shows each page's icon as a `data:` image (D170, M5 part 2 T8),

@@ -8130,6 +8130,8 @@ message goes through. The targets are:
 - `bar` and `pane`: a message as if from the bar or the pane.
 - `pane-rects` and `bar-rects`: log where the pane's or the bar's elements
   are (`log_rects`); `notices-rects` the notice pane's, its place added.
+- `bar-source`: logs the bar's page as it is served (`bar-source`, its
+  `html`), its system's icon drawn in (`wrapper::bar_page_source`).
 - `notices`: a message as if from the notice pane.
 - `pane-drag`: makes drags in the pane of the pointer's own events, fired
   in the page, and logs what the pane showed and sent (`pane_drag`).
@@ -8222,6 +8224,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "pane-rects" => log_rects(&browser.pane, "pane-rects", message.as_str().unwrap_or("").to_string(), None),
         "pane-drag" => pane_drag(browser, message),
         "bar-rects" => log_rects(&browser.bar, "bar-rects", message.as_str().unwrap_or("").to_string(), None),
+        "bar-source" => testlog::event!("bar-source", { "html": wrapper::bar_page_source() }),
         "notices" => {
             if let Some(m) = mako::ui::parse_notices(&raw) {
                 browser.handle_notices(m);
