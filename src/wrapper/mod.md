@@ -725,7 +725,9 @@ fn bar_drops(send: impl Fn(AppEvent) + 'static) -> Drops {
 The pane also reports a press on it (`wrapper::on_click`, as a page's
 view does) as `PaneClicked`, which closes the downloads panel, as a press
 anywhere outside it does (D172); its page sends no message for a press
-that changes nothing.
+that changes nothing. A press there also hides the pane's tooltips until
+the pointer moves (`quiet_tooltips`), so a click on an unloaded lane's
+pill, which starts it running, never brings up its address after.
 
 ```rust
 pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
@@ -737,6 +739,7 @@ pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry
     })?;
     // Fails only once the event loop has ended; nothing to do then.
     crate::wrapper::on_click(&view, move || drop(to.send_event(AppEvent::PaneClicked)));
+    crate::wrapper::quiet_tooltips(&view);
     Ok(view)
 }
 ```

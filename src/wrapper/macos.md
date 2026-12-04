@@ -1130,6 +1130,15 @@ fn keys_go_to(webview: &WKWebView, event: &NSEvent) -> bool {
 }
 ```
 
+`quiet_tooltips` does nothing on macOS. AppKit hides a view's tooltip on
+a press and shows one again only after the pointer moves. Unchecked on a
+Mac: that a quick click on an unloaded lane's pill leaves no tooltip up
+with its address (on Linux it did, W2).
+
+```rust
+pub fn quiet_tooltips(_view: &WebView) {}
+```
+
 `watch_menus` says whether one of a view's own menus is up, which on
 Linux matters because its grab is reported as the window losing the
 keyboard. On macOS a context menu leaves the window key, so a menu's

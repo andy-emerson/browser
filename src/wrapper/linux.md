@@ -1025,6 +1025,44 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
 }
 ```
 
+`quiet_tooltips` keeps a press in the pane from showing a tooltip that
+no longer holds. WebKit reads an element's `title` only as the pointer
+moves, and answers each move later, from its web process. GTK hides a
+tooltip on a press, until the pointer moves again. But when the press
+comes right after the pointer arrives, WebKit's answer for the arrival
+comes after the press, and GTK then shows that answer. By then the press
+may have changed what is under the pointer. A click on an unloaded
+lane's pill selects it and starts it running, and a running pill has no
+tooltip (`ui.md`, PanePage's `tooltip`). The press would still bring up
+the old address, which stays until the pointer moves or a key is
+pressed (W2: `fullscreen-focus`'s hidden case, whose click in the pane
+left the address's tooltip up as a second top-level window). So from a
+press until the pointer next moves, the view's `query-tooltip` is
+stopped before WebKit's own handler can answer it, and no tooltip shows.
+The next move is answered from the page as it is by then.
+
+```rust
+pub fn quiet_tooltips(view: &WebView) {
+    let webview = view.webview();
+    let pressed: Rc<Cell<bool>> = Rc::default();
+    let (press, moved, asked) = (pressed.clone(), pressed.clone(), pressed);
+    webview.connect_button_press_event(move |_, _| {
+        press.set(true);
+        glib::Propagation::Proceed
+    });
+    webview.connect_motion_notify_event(move |_, _| {
+        moved.set(false);
+        glib::Propagation::Proceed
+    });
+    webview.connect_query_tooltip(move |w, _, _, _, _| {
+        if asked.get() {
+            w.stop_signal_emission_by_name("query-tooltip");
+        }
+        false
+    });
+}
+```
+
 `watch_menus` follows a view's own menus (WebKit's, for our views):
 whether one is up. Its right-click menu, from WebKit's `context-menu` (as
 it is about to show; returning `false` lets it show) to
