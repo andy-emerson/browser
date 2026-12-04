@@ -5723,8 +5723,8 @@ def scenario_notice_icon():
     acknowledge-only notice; the notice pane, closed, stays closed (only a
     launch's notices open it), and the bell counts it: Notifications, 1
     open, badge 1. A real click on the bell opens the pane down the right
-    side, pushing the content aside (the area ends where the pane starts),
-    and gives it the keyboard; the notice is there with its ✓. A click on
+    side, over the content (the area keeps the window's width, the Human,
+    2026-12-04), and gives it the keyboard; the notice is there with its ✓. A click on
     the address field (the user's next action) leaves it: no timer and no
     action takes a notice away. A second click on the bell closes the
     pane (the area its old width again), a third opens it, and its ✓
@@ -5800,9 +5800,9 @@ def scenario_notice_icon():
     a0 = (seen.get("click0") or {}).get("detail") or {}
     a1 = (seen.get("click1") or {}).get("detail") or {}
     n, area = a0.get("notices"), a0.get("area")
-    check(f"{label}: a click on the bell opens the pane at the right, pushing the content aside, with the keyboard",
+    check(f"{label}: a click on the bell opens the pane at the right, over the content, with the keyboard",
           isinstance(n, list) and isinstance(area, list) and n[0] + n[2] == 1200 and n[2] == 300
-          and area[0] + area[2] == n[0] and all(p[0] + p[2] <= n[0] for p in a0.get("pages") or [])
+          and area[0] + area[2] == 1200
           and bool(seen.get("focus")) and (seen.get("bar open", {}).get("button#bell") or {}).get("expanded") == "true",
           (n, area, a0.get("pages")))
     o = seen.get("open") or {}
@@ -5813,7 +5813,7 @@ def scenario_notice_icon():
             and e["event"] in ("notice-gone", "notice-acknowledged", "notices-acknowledged")]
     check(f"{label}: a click on the address field leaves the notice (no next-action clearing)",
           shown_ids(af) == [nid] and gone == [], (shown_ids(af), gone))
-    check(f"{label}: a second click closes the pane (the area its full width), a third opens it",
+    check(f"{label}: a second click closes the pane (the area its full width still), a third opens it",
           a1.get("notices") is None and isinstance(a1.get("area"), list) and a1["area"][0] + a1["area"][2] == 1200
           and bool(seen.get("click2")), a1.get("area"))
     af = seen.get("after") or {}
@@ -5843,11 +5843,11 @@ def scenario_notice_keyboard():
     keyboard: the launcher's field keeps it. Each notice is read out once
     by the bar's live region. Tab from the field reaches the bell; Enter
     closes the pane, Enter again opens it with the keyboard. In the pane,
-    Tab goes Newest first, Oldest first, Acknowledge All, then each
-    notice's line and its ✓, in the order shown. Enter on the first ✓
-    acknowledges it, and the keyboard lands on the line now in its place;
-    Enter on that line expands it; Tab to its ✓ and Enter: none left, and
-    the keyboard lands on Newest first."""
+    Tab goes Sort, Acknowledge All, then each notice's line and its ✓, in
+    the order shown. Enter on the first ✓ acknowledges it, and the
+    keyboard lands on the line now in its place; Enter on that line
+    expands it; Tab to its ✓ and Enter: none left, and the keyboard lands
+    on Sort (Acknowledge All, greyed out, can't take it)."""
     seen = {}
 
     def focused(items):
@@ -5874,7 +5874,7 @@ def scenario_notice_keyboard():
         seen["opened"] = logged(is_event("notices-pane", open=True, launch=False), "Enter again to open it", after=t)
         seen["focus"] = logged(is_event("notices-focus"), "the pane to take the keyboard", after=t)
         seen["order"] = []
-        for n in range(5):
+        for n in range(4):
             xdo("key", "Tab")
             items = notices_until(st, f"kb pane {n}", lambda i: focused(i) is not None, tries=10)
             seen["order"].append(focused(items))
@@ -5906,8 +5906,8 @@ def scenario_notice_keyboard():
           bool(seen.get("at")) and (seen.get("bar", {}).get("button#bell") or {}).get("label") == "Notifications, 2 open", seen.get("at"))
     check(f"{label}: Enter on the bell closes the pane, Enter again opens it with the keyboard",
           bool(seen.get("closed")) and bool(seen.get("opened")) and bool(seen.get("focus")), [])
-    want = ["button#sort-newest", "button#sort-oldest", "button#ack-all", f"notice-line-{ids[0]}", f"notice-ack-{ids[0]}"]
-    check(f"{label}: Tab in the pane: Newest first, Oldest first, Acknowledge All, then the first notice's line and its ✓",
+    want = ["button#sort", "button#ack-all", f"notice-line-{ids[0]}", f"notice-ack-{ids[0]}"]
+    check(f"{label}: Tab in the pane: Sort, Acknowledge All, then the first notice's line and its ✓",
           seen.get("order") == want, (seen.get("order"), want))
     check(f"{label}: Enter on a ✓ acknowledges it, and the keyboard lands on the line now in its place",
           seen.get("on ack") == f"notice-ack-{ids[0]}" and bool(seen.get("acked")) and seen.get("landed") == f"notice-line-{ids[1]}",
@@ -5915,8 +5915,9 @@ def scenario_notice_keyboard():
     x = seen.get("expanded") or {}
     check(f"{label}: Enter on a line expands it", (x.get(f"notice-line-{ids[1]}") or {}).get("expanded") == "true", x.get(f"notice-line-{ids[1]}"))
     last = seen.get("last") or {}
-    check(f"{label}: with the last one acknowledged, the keyboard lands on Newest first, and the pane says No notifications",
-          bool(seen.get("acked2")) and focused(last) == "button#sort-newest" and visible(last, "div#empty"),
+    check(f"{label}: with the last one acknowledged, the keyboard lands on Sort, and the pane says No notifications",
+          bool(seen.get("acked2")) and focused(last) == "button#sort" and visible(last, "div#empty")
+          and (last.get("button#ack-all") or {}).get("disabled") is True,
           (focused(last), last.get("div#empty")))
 
 
@@ -30254,8 +30255,8 @@ def scenario_trust_at_launch():
 # ------------------------------------------------- the notice pane
 
 # The notice pane (the Human, 2026-12-04; ui.md, "The notices"): every
-# notice in a pane of its own down the window's right side, the bell at
-# the bar's right end opening and closing it.
+# notice in a pane of its own floating over the right edge of the page
+# area, the bell at the bar's right end opening and closing it.
 NOTICE_TAL = "Your trust-at-launch setting couldn't be read, so Mako started untrusted."
 TAL_TITLE = "Started untrusted"
 
@@ -30371,15 +30372,15 @@ def notice_launch(st, seen, count=1):
 
 
 def check_launch_pane(label, seen, ev):
-    """The notice pane opened once at launch by itself, beside the content
-    (pushing it: the content area ends where the pane starts), and took no
-    keyboard."""
+    """The notice pane opened once at launch by itself, floating over the
+    right edge of the content (the content area still the window's whole
+    width: the Human, 2026-12-04), and took no keyboard."""
     arr = [a for a in arranges(ev) if a.get("notices")]
     first = arr[0] if arr else {}
     n, area = first.get("notices"), first.get("area")
-    check(f"{label}: the notice pane opens by itself at launch, down the right side, pushing the content aside",
+    check(f"{label}: the notice pane opens by itself at launch, floating over the content's right edge",
           bool(seen.get("pane")) and isinstance(n, list) and isinstance(area, list) and n[0] + n[2] == 1200
-          and n[1] == 44 and n[2] == 300 and area[0] + area[2] == n[0], (n, area))
+          and n[1] == 44 and n[2] == 300 and area[0] + area[2] == 1200, (n, area))
     opened = [e for e in ev if e["event"] == "notices-pane" and e["detail"]["open"]]
     check(f"{label}: ... once, and without taking the keyboard",
           len(opened) == 1 and not any(e["event"] == "notices-focus" for e in ev), opened)
@@ -30396,7 +30397,7 @@ def scenario_notice_trust_now():
        Sidebar gets no notice for it.
     2. The pane shows the one notice collapsed: its icon, "Started
        untrusted" and its time; no ✓ and no buttons (it needs an answer);
-       no Acknowledge All. The bell: "Notifications, 1 open", badge 1.
+       Acknowledge All greyed out. The bell: "Notifications, 1 open", badge 1.
     3. A real click on its line expands it: its details, then Trust now
        and Settings.
     4. A real click on Trust now flips the switch to trusted, as the
@@ -30445,11 +30446,11 @@ def scenario_notice_trust_now():
     check_launch_pane(label, seen, ev)
     tal = (seen.get("ids") or [None])[0]
     c = seen.get("collapsed") or {}
-    check(f"{label}: the notice is one collapsed line: its title and time, no ✓, no buttons, no Acknowledge All",
+    check(f"{label}: the notice is one collapsed line: its title and time, no ✓, no buttons, Acknowledge All greyed out",
           shown_ids(c) == [tal] and (c.get(f"notice-title-{tal}") or {}).get("text") == TAL_TITLE
           and re.fullmatch(r"\d\d:\d\d", (c.get(f"notice-when-{tal}") or {}).get("text") or "") is not None
           and f"notice-ack-{tal}" not in c and not visible(c, f"notice-act-{tal}-trust-now")
-          and not visible(c, f"notice-detail-{tal}") and not visible(c, "button#ack-all")
+          and not visible(c, f"notice-detail-{tal}") and (c.get("button#ack-all") or {}).get("disabled") is True
           and (c.get(f"notice-line-{tal}") or {}).get("expanded") == "false",
           {k: (v.get("visible"), v.get("text")) for k, v in c.items() if k and k.startswith("notice")})
     b = seen.get("bar") or {}
@@ -30572,10 +30573,16 @@ def scenario_notice_relevance():
 def scenario_notice_sort():
     """Two notices (the trust-at-launch one and, after it, the test hooks'
     acknowledge-only refusal, MAKO_TEST_EXTRA_NOTICE): newest first by
-    default, the refusal on top; Oldest first (a real click) reverses
-    them, and Newest first puts them back; the refusal's line has a ✓, the
-    trust-at-launch one none. A screenshot of the pane with the
-    trust-at-launch notice expanded is taken (notice-sort.png)."""
+    default, the refusal on top. The order is one button at the pane's
+    top (the Human, 2026-12-04): Sort, its arrow pointing down and its
+    label "Newest first", named for what it is and what a click does. A
+    real click on it reverses the list and flips it (arrow up, "Oldest
+    first"); a second click puts both back. The refusal's line has a ✓,
+    the trust-at-launch one none. A screenshot of the pane with the
+    trust-at-launch notice expanded is taken (notice-sort.png).
+
+    Fails on the code before: the order was a two-part switch
+    (button#sort-newest, button#sort-oldest), and there is no button#sort."""
     reset_server_log()
     label = "notice sort"
     data = WORK / f"notice-sort-{time.time_ns()}"
@@ -30587,13 +30594,15 @@ def scenario_notice_sort():
         if not wid:
             return
         seen["newest"] = notices_items(st, "so newest")
-        t = click_item(wid, seen["newest"].get("button#sort-oldest"))
-        seen["sorted"] = t and logged(is_event("notices-sort", newest=False), "Oldest first", after=t)
+        t = click_item(wid, seen["newest"].get("button#sort"))
+        seen["sorted"] = t and logged(is_event("notices-sort", newest=False), "Sort to oldest first", after=t)
         seen["oldest state"] = t and notices_sent(t, lambda d: d["newest"] is False, "the pane sent oldest first")
-        seen["oldest"] = notices_until(st, "so oldest", lambda i: shown_ids(i) == sorted(shown_ids(i)) and len(shown_ids(i)) == 2)
-        t = click_item(wid, seen["oldest"].get("button#sort-newest"))
+        seen["oldest"] = notices_until(st, "so oldest", lambda i: shown_ids(i) == sorted(shown_ids(i)) and len(shown_ids(i)) == 2
+                                       and (i.get("span#sort-label") or {}).get("text") == "Oldest first")
+        t = click_item(wid, seen["oldest"].get("button#sort"))
         seen["back"] = t and notices_sent(t, lambda d: d["newest"] is True, "the pane sent newest first")
-        seen["again"] = notices_until(st, "so again", lambda i: shown_ids(i) == sorted(shown_ids(i), reverse=True))
+        seen["again"] = notices_until(st, "so again", lambda i: shown_ids(i) == sorted(shown_ids(i), reverse=True)
+                                      and (i.get("span#sort-label") or {}).get("text") == "Newest first")
         tal = seen["ids"][-1]
         click_item(wid, seen["again"].get(f"notice-line-{tal}"))
         notices_until(st, "so expanded", lambda i: visible(i, f"notice-act-{tal}-trust-now"))
@@ -30603,31 +30612,41 @@ def scenario_notice_sort():
     steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
     ids = seen.get("ids") or []
     n = seen.get("newest") or {}
+
+    def sort_shows(items, text, down):
+        b = items.get("button#sort") or {}
+        other = "oldest" if down else "newest"
+        return ((items.get("span#sort-label") or {}).get("text") == text and visible(items, "svg#sort-down") is down
+                and visible(items, "svg#sort-up") is (not down) and b.get("label") == f"{text}. Click for {other} first"
+                and b.get("visible") is True and b.get("disabled") is False)
     check(f"{label}: control: two notices, the refusal after the trust-at-launch one", len(ids) == 2 and ids[0] > ids[1], ids)
     newer, older = (ids + [None, None])[:2]
-    check(f"{label}: newest first by default: the refusal on top, the switch on Newest first",
-          shown_ids(n) == [newer, older] and (n.get("button#sort-newest") or {}).get("pressed") == "true"
-          and (n.get("button#sort-oldest") or {}).get("pressed") == "false", (shown_ids(n), n.get("button#sort-newest")))
+    check(f"{label}: newest first by default: the refusal on top; Sort says Newest first, its arrow down, named for its click",
+          shown_ids(n) == [newer, older] and sort_shows(n, "Newest first", True) and "button#sort-oldest" not in n,
+          (shown_ids(n), n.get("button#sort"), n.get("span#sort-label")))
     check(f"{label}: the acknowledge-only refusal has a ✓ (Acknowledge: its title); the other none",
           visible(n, f"notice-ack-{newer}") and (n.get(f"notice-ack-{newer}") or {}).get("label") == "Acknowledge: This isn't an address"
           and f"notice-ack-{older}" not in n and (n.get(f"notice-title-{newer}") or {}).get("text") == "This isn't an address",
           (n.get(f"notice-ack-{newer}"), n.get(f"notice-title-{newer}")))
     o = seen.get("oldest") or {}
-    check(f"{label}: Oldest first reverses them",
+    check(f"{label}: a click on Sort reverses them, and it says Oldest first, its arrow up",
           bool(seen.get("sorted")) and (seen.get("oldest state") or {}).get("ids") == [older, newer]
-          and shown_ids(o) == [older, newer] and (o.get("button#sort-oldest") or {}).get("pressed") == "true",
-          (seen.get("oldest state"), shown_ids(o)))
-    check(f"{label}: ... and Newest first puts them back", bool(seen.get("back")) and shown_ids(seen.get("again") or {}) == [newer, older],
-          shown_ids(seen.get("again") or {}))
+          and shown_ids(o) == [older, newer] and sort_shows(o, "Oldest first", False),
+          (seen.get("oldest state"), shown_ids(o), o.get("button#sort")))
+    a = seen.get("again") or {}
+    check(f"{label}: ... and a second click puts both back", bool(seen.get("back")) and shown_ids(a) == [newer, older]
+          and sort_shows(a, "Newest first", True), (shown_ids(a), a.get("button#sort")))
 
 
 def scenario_notice_acknowledge():
     """Three notices: the trust-at-launch one (it needs an answer) and two
-    acknowledge-only refusals (MAKO_TEST_EXTRA_NOTICE=2). Acknowledge All
-    shows at the top while an acknowledge-only one is open. A real click
-    on the newest's ✓ removes it alone; Acknowledge All then removes the
-    other refusal and keeps the trust-at-launch notice, and is gone itself;
-    the bell counts 3, 2, then 1."""
+    acknowledge-only refusals (MAKO_TEST_EXTRA_NOTICE=2). Acknowledge All,
+    beside Sort at the top, can be pressed while an acknowledge-only one
+    is open. A real click on the newest's ✓ removes it alone; Acknowledge
+    All then removes the other refusal and keeps the trust-at-launch
+    notice, and is greyed out itself (disabled, still shown: the Human,
+    2026-12-04); the bell counts 3, 2, then 1. A real click on it greyed
+    out does nothing."""
     reset_server_log()
     label = "notice acknowledge"
     data = WORK / f"notice-acknowledge-{time.time_ns()}"
@@ -30648,15 +30667,22 @@ def scenario_notice_acknowledge():
         t = click_item(wid, seen["two"].get("button#ack-all"))
         seen["all"] = t and logged(is_event("notices-acknowledged", count=1), "Acknowledge All", after=t)
         seen["bell1"] = t and bell_at(t, 1, "the bell to count 1")
-        seen["left"] = notices_until(st, "ak left", lambda i: len(shown_ids(i)) == 1 and not visible(i, "button#ack-all"))
+        seen["left"] = notices_until(st, "ak left", lambda i: len(shown_ids(i)) == 1
+                                     and (i.get("button#ack-all") or {}).get("disabled") is True)
         seen["bar1"] = bell_bar(st, "ak bar 1")
+        t = seen["greyed click"] = click_item(wid, seen["left"].get("button#ack-all"))
+        watch_on(t or time.time(), 0.5)  # the subject: the greyed-out button sends nothing
 
     steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_EXTRA_NOTICE": "2"})
     ids = seen.get("ids") or []
     th = seen.get("three") or {}
     check(f"{label}: control: three notices, the trust-at-launch one oldest", len(ids) == 3 and ids[-1] == min(ids), ids)
-    check(f"{label}: Acknowledge All shows while an acknowledge-only notice is open; the bell counts 3",
-          visible(th, "button#ack-all") and (seen.get("bar3", {}).get("span#bell-badge") or {}).get("text") == "3"
+    ak = th.get("button#ack-all") or {}
+    st_ = th.get("button#sort") or {}
+    check(f"{label}: Acknowledge All, beside Sort, can be pressed while an acknowledge-only notice is open; the bell counts 3",
+          visible(th, "button#ack-all") and ak.get("disabled") is False and isinstance(ak.get("rect"), list)
+          and isinstance(st_.get("rect"), list) and ak["rect"][1] == st_["rect"][1] and ak["rect"][0] > st_["rect"][0]
+          and (seen.get("bar3", {}).get("span#bell-badge") or {}).get("text") == "3"
           and (seen.get("bar3", {}).get("button#bell") or {}).get("label") == "Notifications, 3 open",
           (th.get("button#ack-all"), seen.get("bar3", {}).get("button#bell")))
     two = seen.get("two") or {}
@@ -30666,8 +30692,11 @@ def scenario_notice_acknowledge():
     check(f"{label}: Acknowledge All removes the acknowledge-only one left and keeps the one that needs an answer",
           bool(seen.get("all")) and bool(ids) and shown_ids(left) == ids[-1:]
           and (left.get(f"notice-title-{ids[-1]}") or {}).get("text") == TAL_TITLE, shown_ids(left))
-    check(f"{label}: ... and is gone itself; the bell counts 1",
-          not visible(left, "button#ack-all") and bool(seen.get("bell1"))
+    pressed = [e for e in events(CURRENT["log"]) if seen.get("greyed click") and e["t"] >= seen["greyed click"]
+               and e["event"] == "notices-message"]
+    check(f"{label}: ... and is greyed out itself (shown, disabled), and a click on it sends nothing; the bell counts 1",
+          visible(left, "button#ack-all") and (left.get("button#ack-all") or {}).get("disabled") is True
+          and bool(seen.get("greyed click")) and pressed == [] and bool(seen.get("bell1"))
           and (seen.get("bar1", {}).get("button#bell") or {}).get("label") == "Notifications, 1 open",
           (left.get("button#ack-all"), seen.get("bar1", {}).get("button#bell")))
 
@@ -30754,10 +30783,400 @@ def scenario_notice_launch_reads():
             check(f"{label}: ... and is left as it is", written == text, written)
 
 
+REPEAT_TARGET = "http://public.test:8080/nav-target-http"
+REPEAT_PAGE = "https://public.test:8443/nav-repeat?n=12&to=" + REPEAT_TARGET
+
+
+def repeated_refusals(after=0):
+    """Waits for the /nav-repeat page's twelfth refused navigation to be a
+    notice; that notice-added event, or None."""
+    return logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "refused"
+                  and e["detail"]["count"] == 12, "the twelfth refusal's notice", after=after)
+
+
+def scenario_notice_merge():
+    """Identical notices merge into one with a count (the Human,
+    2026-12-04). A page (REPEAT_PAGE) sends itself twelve times to a
+    plain-HTTP public address, which the browser refuses each time,
+    leaving the page where it is: twelve refusals, the same kind, text
+    and page. They make one notice: every notice-added names the same id,
+    counting 1 to 12; the bell counts 1; the pane, opened by a real click
+    on the bell, shows one line with "×12" on it. Its ✓ removes it, count
+    and all: the bell counts none.
+
+    Fails on the code before: twelve notices, twelve lines, the bell at 12."""
+    reset_server_log()
+    label = "notice merge"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        seen["last"] = repeated_refusals()
+        seen["done"] = wait_until(lambda: "/report/nav-repeat-done" in paths(), "the page to have sent all twelve")
+        watch_on(time.time(), 0.5)  # the subject: no notice after the twelfth
+        seen["bell"] = bell_at(0, 1, "the bell to count 1")
+        t = click_item(wid, bell_bar(st, "mg bar").get("button#bell"))
+        seen["opened"] = t and logged(is_event("notices-pane", open=True), "the bell to open the pane", after=t)
+        nid = seen["last"] and seen["last"]["detail"]["id"]
+        seen["items"] = notices_until(st, "mg open", lambda i: visible(i, f"notice-count-{nid}"))
+        t = click_item(wid, seen["items"].get(f"notice-ack-{nid}"))
+        seen["acked"] = t and logged(is_event("notice-acknowledged", id=nid), "its ✓", after=t)
+        seen["none"] = t and bell_at(t, 0, "the bell to count none")
+
+    log = steps_run(REPEAT_PAGE, drive)
+    ev = events(log)
+    added = [e["detail"] for e in ev if e["event"] == "notice-added"]
+    refused = [e["detail"] for e in ev if e["event"] == "navigation" and e["detail"].get("url", "").startswith(REPEAT_TARGET)]
+    check(f"{label}: control: the page's navigation was refused twelve times",
+          sum(1 for d in refused if d.get("decision") == "Refuse(PlainHttp)") >= 12 and bool(seen.get("done")), len(refused))
+    ids = {a["id"] for a in added}
+    check(f"{label}: twelve identical refusals are one notice, counted 1 to 12",
+          len(added) == 12 and len(ids) == 1 and [a["count"] for a in added] == list(range(1, 13))
+          and all(a["kind"] == "refused" and a["detail"] == PLAIN_HTTP_REFUSED for a in added),
+          [(a["id"], a["count"]) for a in added])
+    nid = next(iter(ids), None)
+    states = [e["detail"]["ids"] for e in ev if e["event"] == "notices"]
+    it = seen.get("items") or {}
+    check(f"{label}: the bell counts 1, and the pane shows one line with ×12 on it",
+          bool(seen.get("bell")) and bool(seen.get("opened")) and shown_ids(it) == [nid]
+          and (it.get(f"notice-count-{nid}") or {}).get("text") == "×12" and all(len(x) <= 1 for x in states),
+          (shown_ids(it), it.get(f"notice-count-{nid}"), states[-3:]))
+    check(f"{label}: its ✓ removes it, whatever its count: the bell counts none",
+          bool(seen.get("acked")) and bool(seen.get("none")), [])
+
+
+def scenario_notice_float():
+    """The notice pane floats over the right edge of the page area (the
+    Human, 2026-12-04): it never pushes or narrows a page, with or
+    without the Sidebar, at 1200 and at 600 px wide; it draws above the
+    page and takes the presses on it; a press on the page leaves it open;
+    the bell and Escape close it.
+
+    A red page (/red) and one acknowledge-only notice at launch
+    (MAKO_TEST_EXTRA_NOTICE=1), so the pane opens by itself.
+
+    1. The page's place, as arranged, is the same with the pane open at
+       launch, closed by the bell, and opened again by it: the content
+       area's whole width, under the pane's right 300 px.
+    2. On screen, a point in the pane's empty part is the pane's grey,
+       not the page's red, and a point left of it is red.
+    3. A real click on the notice's line expands it; the page is not
+       pressed (no view-clicked).
+    4. A real click on the page (left of the pane) is the page's
+       (view-clicked) and the pane stays open.
+    5. Escape, with the pane holding the keyboard (opened by the bell),
+       closes it, and the keyboard is on the bell.
+    6. The Sidebar opened: the bell opens the pane over the page as
+       before, the page's place unchanged (the area right of the Sidebar),
+       and both panes are open at once.
+    7. At 600 by 400 with the Sidebar open: the pane covers all of the
+       page area, which keeps its width; closed and open, the page's
+       place is the same.
+
+    Fails on the code before: the pane pushed the content area aside (the
+    area ended where it began), closed, the page widened again, and Escape
+    did nothing."""
+    reset_server_log()
+    label = "notice float"
+    seen = {}
+
+    def last_arrange():
+        a = arranges(events(CURRENT["log"]))
+        return a[-1] if a else {}
+
+    def bell(st, wid, want, what):
+        """A real click on the bell; the arrangement it made (its detail),
+        or None."""
+        b = bell_bar(st, f"fl bell {what}").get("button#bell") or {}
+        t = click_item(wid, b)
+        e = t and logged(lambda e: e["event"] == "arrange" and bool(e["detail"].get("notices")) is want,
+                         f"the bell to {'open' if want else 'close'} the pane ({what})", after=t)
+        if e:
+            seen[f"t {what}"] = e["t"]
+        return e and e["detail"]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the red page to load")):
+            return
+        seen["launch"] = logged(is_event("notices-pane", open=True, launch=True), "the pane to open at launch")
+        watch_on(time.time(), 0.5)  # the page drawn under the pane
+        seen["at launch"] = last_arrange()
+        seen["px"] = shows(lambda: window_pixels(wid, [(1100, 700), (500, 400)]),
+                           lambda v: v == ["rgb(244,244,244)", "rgb(255,0,0)"], "the pane drawn over the red page")
+        screenshot("notice-float-launch")
+        items = notices_items(st, "fl items")
+        nid = next(iter(shown_ids(items)), None)
+        t = seen["t line"] = click_item(wid, items.get(f"notice-line-{nid}"))
+        seen["expanded"] = t and notices_until(st, "fl expanded", lambda i: visible(i, f"notice-detail-{nid}"))
+        watch_on(time.time(), 0.3)  # the subject: no press reaches the page
+        seen["t line end"] = time.time()
+        t = seen["t page"] = time.time()
+        xdo("mousemove", "--window", wid, "400", "400", "click", "1")
+        seen["page click"] = logged(is_event("view-clicked", page="e1"), "the click on the page", after=t)
+        watch_on(time.time(), 0.5)  # the subject: the pane stays
+        seen["after page"] = last_arrange()
+        seen["t before close"] = time.time()
+        seen["closed"] = bell(st, wid, False, "close")
+        seen["opened"] = bell(st, wid, True, "open")
+        seen["focus"] = seen["opened"] and logged(is_event("notices-focus"), "the pane to take the keyboard",
+                                                  after=seen["t open"])
+        t = time.time()
+        xdo("key", "Escape")
+        seen["escaped"] = logged(lambda e: e["event"] == "arrange" and not e["detail"].get("notices"), "Escape to close the pane", after=t)
+        seen["bell focus"] = seen["escaped"] and wait_until(
+            lambda: (bell_bar(st, f"fl esc {time.time()}").get("button#bell") or {}).get("focused"), "the bell to have the keyboard")
+        t = time.time()
+        sidebar = handled(st, "bar", {"type": "toggle-pane"}) and logged(
+            lambda e: e["event"] == "arrange" and e["detail"]["pane"] is True, "the Sidebar to open", after=t)
+        if not sidebar:
+            return
+        seen["sidebar closed"] = sidebar["detail"]
+        seen["sidebar open"] = bell(st, wid, True, "with the Sidebar")
+        t = time.time()
+        xdo("windowsize", wid, "600", "400")
+        seen["narrow"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["area"][0] + e["detail"]["area"][2] == 600
+                                and bool(e["detail"].get("notices")), "arranged at 600 wide, the pane open", after=t)
+        if not seen["narrow"]:
+            return
+        seen["narrow closed"] = bell(st, wid, False, "narrow close")
+        seen["narrow open"] = bell(st, wid, True, "narrow open")
+
+    log = steps_run("http://localhost:8080/red", drive, extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
+    ev = events(log)
+    def d(k):
+        return seen.get(k) or {}
+    launch, closed, opened = d("at launch"), d("closed"), d("opened")
+    n = launch.get("notices")
+    check(f"{label}: control: the pane opened at launch over the red page",
+          bool(seen.get("launch")) and launch.get("shown") == ["e1"] and n == [900, 44, 300, 756], (launch.get("shown"), n))
+    check(f"{label}: the page keeps the whole area under the pane: the same place open at launch, closed, and open again",
+          launch.get("pages") == [[0, 44, 1200, 756]] and closed.get("pages") == launch.get("pages")
+          and opened.get("pages") == launch.get("pages") and closed.get("area") == launch.get("area") == opened.get("area")
+          and opened.get("notices") == n, (launch.get("pages"), closed.get("pages"), opened.get("pages")))
+    px = seen.get("px") or [None, None]
+    check(f"{label}: on screen the pane is drawn over the page: its grey in the pane, the page's red beside it",
+          px[0] == "rgb(244,244,244)" and px[1] == "rgb(255,0,0)", px)
+    t0, t1 = seen.get("t line"), seen.get("t line end")
+    pressed = [e for e in ev if e["event"] == "view-clicked" and t0 and t1 and t0 <= e["t"] <= t1]
+    check(f"{label}: a click on the pane goes to the pane (the line expands), not to the page under it",
+          bool(seen.get("expanded")) and pressed == [], pressed)
+    shut = [e for e in ev if e["event"] == "notices-pane" and not e["detail"]["open"] and seen.get("t page")
+            and e["t"] >= seen["t page"] and e["t"] < seen.get("t before close", 1e18)]
+    check(f"{label}: a click on the page is the page's, and the pane stays open",
+          bool(seen.get("page click")) and shut == [] and bool(d("after page").get("notices")), shut)
+    check(f"{label}: Escape, the pane holding the keyboard, closes it and gives the keyboard to the bell",
+          bool(seen.get("focus")) and bool(seen.get("escaped")) and bool(seen.get("bell focus"))
+          and any(e["event"] == "notices-message" and e["detail"]["message"] == "Close" for e in ev), [])
+    sc, so = d("sidebar closed"), d("sidebar open")
+    check(f"{label}: with the Sidebar open, the bell opens the pane over the page, which keeps its place; both panes open",
+          sc.get("pane") is True and so.get("pane") is True and sc.get("pages") == [[300, 44, 900, 756]]
+          and so.get("pages") == sc.get("pages") and so.get("notices") == [900, 44, 300, 756], (sc.get("pages"), so.get("pages")))
+    nc, no = d("narrow closed"), d("narrow open")
+    check(f"{label}: at 600 by 400 with the Sidebar, the pane covers the whole page area, which keeps its width",
+          bool(seen.get("narrow")) and nc.get("pages") == [[300, 44, 300, 356]] and no.get("pages") == nc.get("pages")
+          and no.get("notices") == [300, 44, 300, 356] and no.get("pane") is True, (nc.get("pages"), no.get("pages"), no.get("notices")))
+
+
+def scenario_notice_suggest():
+    """The suggestion list is over the notice pane: a list the user is
+    typing into wins (the coordinator's brief, W2 T5). The pane opens by
+    itself at launch (MAKO_TEST_EXTRA_NOTICE=1); one favorite (Alpha,
+    /suggest-alpha) is saved. Its prefix typed into the address field
+    opens the list, whose right part (x 900 to 1036) lies over the pane's
+    left part. Once the list and the outline are drawn, a real click on
+    the list's first row where it overlaps the pane opens Alpha, and the
+    pane gets no press.
+
+    Fails on the code before: the outline raised the pane again after the
+    list, so the click went to the pane and nothing opened."""
+    reset_server_log()
+    label = "notice suggest"
+    data = WORK / f"notice-suggest-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "favorites.toml").write_text(
+        'version = 1\n\n[[favorite]]\nurl = "http://localhost:8080/suggest-alpha"\ntitle = "Alpha"\n')
+    prefix = "localhost:8080/suggest"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        seen["launch"] = logged(is_event("notices-pane", open=True, launch=True), "the pane to open at launch")
+        if not logged(lambda e: e["event"] == "suggest-message" and e["detail"]["message"] == "Ready",
+                      "the suggestion list's page to be ready"):
+            return
+        click_field(wid)
+        t = time.time()
+        xdo("type", "--delay", "50", prefix)  # --delay: input pacing, not a wait
+        seen["arranged"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("suggest")
+                                  and e["detail"].get("notices"), "the list arranged with the pane open", after=t)
+        seen["list"] = logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == prefix
+                              and e["detail"].get("open") is True and (e["detail"].get("rows") or 0) >= 1,
+                              "the list of the favorite", after=t)
+        if not (seen["arranged"] and seen["list"]):
+            return
+        watch_on(time.time(), 0.5)  # the list and the outline drawn, every raise done
+        rows = our_items(st, "suggest-rects", "the favorite's row") or []
+        row = seen["row"] = next((i for i in rows if i.get("mako") == "row-0"), None)
+        r = (row or {}).get("rect")
+        if not isinstance(r, list):
+            return
+        x, y = 968, int(r[1] + r[3] / 2)
+        seen["point"] = (x, y)
+        t = seen["t click"] = time.time()
+        xdo("mousemove", "--window", wid, str(x), str(y), "click", "1")
+        seen["opened"] = logged(lambda e: e["event"] == "suggest-open"
+                                and str(e["detail"].get("url", "")).endswith("/suggest-alpha"),
+                                "the click on the row to open Alpha", after=t)
+        watch_on(t, 0.5)  # the subject: the pane gets no press
+
+    log = steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
+    ev = events(log)
+    arr = (seen.get("arranged") or {}).get("detail") or {}
+    sg, n = arr.get("suggest"), arr.get("notices")
+    r = (seen.get("row") or {}).get("rect")
+    pt = seen.get("point")
+    check(f"{label}: control: the pane open at launch, the list open over it, its first row under the point",
+          bool(seen.get("launch")) and isinstance(sg, list) and isinstance(n, list) and sg[0] + sg[2] > n[0]
+          and isinstance(r, list) and bool(pt) and r[0] <= pt[0] < r[0] + r[2] and n[0] <= pt[0] < n[0] + n[2],
+          (sg, n, r, pt))
+    t = seen.get("t click") or 1e18
+    pane = [e for e in ev if e["event"] == "notices-message" and e["t"] >= t and e["detail"]["message"] != "Ready"]
+    check(f"{label}: a click on the list where it lies over the pane is the list's: Alpha opens, the pane gets nothing",
+          bool(seen.get("opened")) and pane == [], (seen.get("opened"), pane))
+
+
+def scenario_notice_find():
+    """The find bar sits beside the notice pane, not under it (the
+    coordinator's brief, W2 T5). The find page (FIND_A) alone in its row;
+    the pane opens by itself at launch (MAKO_TEST_EXTRA_NOTICE=1).
+
+    1. A click on the page, then Ctrl+F: the find bar opens 8 px in from
+       the pane's left edge, its full 360 px wide, and has the keyboard:
+       "apple" typed finds three.
+    2. At 600 by 400, the pane over the page's right half: the bar is
+       clamped to the room left of the pane (8 px in from both), and still
+       has the keyboard: "s" typed makes "apples", which finds none.
+
+    Fails on the code before: the bar was 8 px in from the page's right
+    edge, under the pane."""
+    reset_server_log()
+    label = "notice find"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        sel = wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and logged(loaded("e1"), "the find page to load", after=sel["t"])):
+            return
+        seen["launch"] = logged(is_event("notices-pane", open=True, launch=True), "the pane to open at launch")
+        t = time.time()
+        xdo("mousemove", "--window", wid, "300", "400", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        t = time.time()
+        xdo("key", "ctrl+f")
+        seen["placed"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("find"), "the find bar placed", after=t)
+        seen["focus"] = logged(is_event("find-focus"), "the find bar given the keyboard", after=t)
+        if not (seen["placed"] and seen["focus"] and logged(
+                lambda e: e["event"] == "find-message" and e["detail"]["message"] == "Ready", "the find bar ready")):
+            return
+        t = time.time()
+        xdo("type", "--delay", "60", "apple")  # --delay: input pacing, not a wait
+        seen["found"] = find_says("apple", "3 matches", t)
+        # The pointer inside what stays of the window: left below it, the
+        # window lost the keyboard as it shrank (seen: window-focused
+        # false, the next key lost; no window manager here).
+        xdo("mousemove", "--window", wid, "150", "250")
+        t = time.time()
+        xdo("windowsize", wid, "600", "400")
+        seen["narrow"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["area"][2] == 600
+                                and e["detail"].get("find") and e["detail"].get("notices"),
+                                "arranged at 600 wide, the bar and the pane open", after=t)
+        if not seen["narrow"]:
+            return
+        t = time.time()
+        xdo("type", "--delay", "60", "s")  # --delay: input pacing, not a wait
+        seen["none"] = find_says("apples", "No matches", t)
+
+    log = steps_run(None, drive, data_dir=one_page_row(FIND_A), extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
+    wide = (seen.get("placed") or {}).get("detail") or {}
+    narrow = (seen.get("narrow") or {}).get("detail") or {}
+    check(f"{label}: control: the pane opened at launch over the page's right edge",
+          bool(seen.get("launch")) and wide.get("notices") == [900, 44, 300, 756] and wide.get("pages") == [[0, 44, 1200, 756]],
+          (wide.get("notices"), wide.get("pages")))
+    check(f"{label}: the find bar opens 8 px left of the pane, its full width, and takes the keys",
+          wide.get("find") == [900 - 8 - 360, 44, 360, 40] and bool(seen.get("focus")) and bool(seen.get("found")),
+          (wide.get("find"), bool(seen.get("found"))))
+    check(f"{label}: at 600 wide it is clamped to the room left of the pane, and keeps the keys",
+          narrow.get("notices") == [300, 44, 300, 356] and narrow.get("find") == [8, 44, 284, 40] and bool(seen.get("none")),
+          (narrow.get("notices"), narrow.get("find"), bool(seen.get("none"))))
+
+
+def scenario_notice_dialog():
+    """A page's dialog is over the notice pane, so it can be answered (the
+    coordinator's brief, W2 T5). A page asking a confirm on a click
+    (/dialogs?kind=confirm) alone in its row; the pane opens by itself at
+    launch (MAKO_TEST_EXTRA_NOTICE=1). A click on the page asks; then the
+    window goes to 600 by 400, an arrangement that raises the pane, which
+    now lies over the page's right half and the box's OK button. A real
+    click on OK answers the page true.
+
+    Fails on the code before: the arrangement raised the pane over the
+    dialog's panel, so the click went to the pane and the page got no
+    answer."""
+    reset_server_log()
+    label = "notice dialog"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        sel = wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and logged(loaded("e1"), "the asking page to load", after=sel["t"])):
+            return
+        seen["launch"] = logged(is_event("notices-pane", open=True, launch=True), "the pane to open at launch")
+        t = time.time()
+        xdo("mousemove", "--window", wid, "300", "400", "click", "1")
+        seen["box"] = dialog_box_event(t, "confirm")
+        if not seen["box"]:
+            return
+        t = seen["t resize"] = time.time()
+        xdo("windowsize", wid, "600", "400")
+        seen["narrow"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["area"][2] == 600
+                                and e["detail"].get("notices"), "arranged at 600 wide, the pane open", after=t)
+        if not (seen["narrow"] and dialog_parts(t)):
+            return
+        watch_on(time.time(), 0.5)  # the box laid out again at its new place, every raise done
+        parts = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "dialog-parts" and e["t"] >= t]
+        ok = seen["ok"] = (parts[-1].get("buttons") or [None])[-1] if parts else None
+        if not isinstance(ok, list):
+            return
+        t = seen["t click"] = time.time()
+        xdo("mousemove", "--window", wid, str(ok[0] + ok[2] // 2), str(ok[1] + ok[3] // 2), "click", "1")
+        seen["answer"] = wait_server(lambda p: p.startswith("/report/dialog?kind=confirm&"), "the page's answer", after=t)
+
+    log = steps_run(None, drive, data_dir=one_page_row("https://public.test:8443/dialogs?kind=confirm"),
+                    extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
+    n = ((seen.get("narrow") or {}).get("detail") or {}).get("notices")
+    ok = seen.get("ok")
+    check(f"{label}: control: the box asked, and at 600 wide its OK button lies under the pane's place",
+          bool(seen.get("launch")) and bool(seen.get("box")) and n == [300, 44, 300, 356] and isinstance(ok, list)
+          and ok[0] >= n[0] and ok[1] >= n[1], (n, ok))
+    answer = seen.get("answer") or {}
+    check(f"{label}: a click on OK, there, answers the page (true): the dialog is over the pane",
+          answer.get("path") == "/report/dialog?kind=confirm&r=true", answer.get("path"))
+
+
 def scenario_notice_shots():
     """For the eye, no check of its own beyond its controls: the notice
-    pane open with two notices, the trust-at-launch one expanded, in the
-    light and the dark scheme (Appearance in settings.toml), screenshots
+    pane, opened at launch by the trust-at-launch notice, over a page
+    (REPEAT_PAGE) whose twelve refused navigations make one notice with a
+    count (×12), the trust-at-launch one expanded, in the light and the
+    dark scheme (Appearance in settings.toml), screenshots
     notice-pane-light.png and notice-pane-dark.png, each the window."""
     for scheme in ["light", "dark"]:
         data = WORK / f"notice-shots-{scheme}-{time.time_ns()}"
@@ -30765,10 +31184,13 @@ def scenario_notice_shots():
         seen = {}
 
         def drive(st, seen=seen, scheme=scheme):
-            wid = notice_launch(st, seen, count=2)
-            if not wid:
+            wid = window_id()
+            if not (wid and bar_ready() and repeated_refusals()):
                 return
-            tal = seen["ids"][-1]
+            tal = next((e["detail"]["id"] for e in events(CURRENT["log"]) if e["event"] == "notice-added"
+                        and e["detail"]["kind"] == "trust-at-launch"), None)
+            seen["ids"] = [tal]
+            notices_until(st, f"shot {scheme} two", lambda i: len(shown_ids(i)) == 2)
             click_item(wid, notices_items(st, f"shot {scheme}").get(f"notice-line-{tal}"))
             seen["items"] = notices_until(st, f"shot {scheme} open", lambda i: visible(i, f"notice-act-{tal}-trust-now"))
             watch_on(time.time(), 1.0)  # for the eye only: the window drawn
@@ -30776,9 +31198,11 @@ def scenario_notice_shots():
                            env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}, capture_output=True)
 
         ART.mkdir(parents=True, exist_ok=True)
-        steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
-        check(f"notice shots: control: the {scheme} pane shown with its notice expanded",
-              visible(seen.get("items") or {}, f"notice-act-{(seen.get('ids') or [0])[-1]}-trust-now")
+        steps_run(REPEAT_PAGE, drive, data_dir=data)
+        it = seen.get("items") or {}
+        check(f"notice shots: control: the {scheme} pane shown with two notices, one ×12, one expanded",
+              visible(it, f"notice-act-{(seen.get('ids') or [0])[-1]}-trust-now") and len(shown_ids(it)) == 2
+              and any(v.get("text") == "×12" and v.get("visible") for k, v in it.items() if str(k).startswith("notice-count-"))
               and (ART / f"notice-pane-{scheme}.png").exists(), ART)
 
 
@@ -34567,6 +34991,11 @@ SCENARIOS = {
     "notice-acknowledge": scenario_notice_acknowledge,
     "notice-launch-reads": scenario_notice_launch_reads,
     "notice-shots": scenario_notice_shots,
+    "notice-merge": scenario_notice_merge,
+    "notice-float": scenario_notice_float,
+    "notice-suggest": scenario_notice_suggest,
+    "notice-find": scenario_notice_find,
+    "notice-dialog": scenario_notice_dialog,
     "appearance": scenario_appearance,
     "trust-fixed-history": scenario_trust_fixed_history,
     "trust-fixed-site-data": scenario_trust_fixed_site_data,

@@ -107,7 +107,7 @@ can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command`,
-`mark_keyboard`, `watch_full_screen` and `choose_file`), `place`, `raise`, `Divider`
+`mark_keyboard`, `watch_full_screen` and `choose_file`), `place`, `raise`, `raise_dialogs`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
 `Finder` and `print`, `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
@@ -817,7 +817,8 @@ pub fn build_suggest(container: &Container, proxy: EventLoopProxy<AppEvent>) -> 
 
 The notice pane (the Human, 2026-12-04; `ui.md`, "The notices") is every
 notice, in a view of its own that main places down the window's right
-side while it is open, as the Sidebar is on the left. Its messages are
+side while it is open, over the pages' right edge, and raises above
+them (`raise`). Its messages are
 its own (`ui::parse_notices`): no other view can answer or acknowledge a
 notice, and it can send nothing else. A press on it is reported
 (`wrapper::on_click`) as `NoticesPressed`, which closes the downloads
