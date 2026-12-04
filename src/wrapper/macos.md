@@ -1540,6 +1540,54 @@ impl ViewWindow {
 }
 ```
 
+## The file picker
+
+The launcher's drop card (W4) opens AppKit's own open panel
+(`NSOpenPanel`), choosing one file, no folders, run as a sheet on the
+browser's window (`beginSheetModalForWindow:completionHandler:`), as
+the folder chooser above is on the Settings window. Its answer comes to
+the completion handler: the file's path for `NSModalResponseOK` (1), if
+its URL is a file's, none otherwise; it is handed on (`done`). One sheet
+at a time on the window (`attachedSheet`): a second click while one is up
+does nothing, logged as skipped. Public API only (D160). The test log has
+`file-chooser` as it shows (`open`) and as it is answered (`closed`).
+
+Unchecked on a Mac: all of it, written from Apple's documentation.
+
+```rust
+impl Container {
+    pub fn choose_file(&self, title: &str, done: impl Fn(Option<PathBuf>) + 'static) {
+        let window = self.window.ns_window() as *mut AnyObject;
+        let sheet: *mut AnyObject = unsafe { msg_send![window, attachedSheet] };
+        if !sheet.is_null() {
+            crate::testlog::event!("file-chooser", { "state": "skipped" });
+            return;
+        }
+        unsafe {
+            let panel: Retained<AnyObject> = msg_send![objc2::class!(NSOpenPanel), openPanel];
+            let _: () = msg_send![&*panel, setCanChooseFiles: true];
+            let _: () = msg_send![&*panel, setCanChooseDirectories: false];
+            let _: () = msg_send![&*panel, setAllowsMultipleSelection: false];
+            let _: () = msg_send![&*panel, setMessage: &*NSString::from_str(title)];
+            let answered = panel.clone();
+            let handler = RcBlock::new(move |response: isize| {
+                let file = if response == 1 {
+                    let url: *mut NSURL = msg_send![&*answered, URL];
+                    url.as_ref().filter(|u| u.isFileURL()).and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string()))
+                } else {
+                    None
+                };
+                let path = file.as_ref().map(|p| p.display().to_string());
+                crate::testlog::event!("file-chooser", { "state": "closed", "path": path });
+                done(file);
+            });
+            let _: () = msg_send![&*panel, beginSheetModalForWindow: window, completionHandler: &*handler];
+        }
+        crate::testlog::event!("file-chooser", { "state": "open" });
+    }
+}
+```
+
 ## The keys
 
 The browser's keys are its menu items' key equivalents here (under "The
@@ -1579,7 +1627,7 @@ pub fn guard_drags(
     view: &WebView,
     _on_refused: impl Fn() + 'static,
     _on_over: impl Fn() + 'static,
-    takes: Option<super::Drops>,
+    takes: Option<super::Takes>,
 ) {
     hook_link_menu(view);
     if let Some(takes) = takes {
@@ -1728,9 +1776,9 @@ may put off a little after wry takes it out of the window, the target
 takes nothing once its web view is out of the window (`carried`).
 
 ```rust
-fn take_natively(view: &WebView, takes: super::Drops) {
+fn take_natively(view: &WebView, takes: super::Takes) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let ivars = DropTargetIvars { takes, view: objc2::rc::Weak::from_retained(&webview) };
+    let ivars = DropTargetIvars { takes: takes.take, over: takes.over, view: objc2::rc::Weak::from_retained(&webview) };
     let target = webview.mtm().alloc::<DropTarget>().set_ivars(ivars);
     let target: Retained<DropTarget> = unsafe { msg_send![super(target), initWithFrame: webview.frame()] };
     let types = unsafe { [NSPasteboardTypeURL, NSPasteboardTypeFileURL, NSPasteboardTypeString] };
@@ -1760,11 +1808,16 @@ static OVER_KEY: [u8; 1] = [0];
 
 `DropTarget` is that view. As a drag enters and moves it says "copy" if
 it would hand `takes` anything (`carried`), and at the drop it hands it
-over and answers whether `takes` took it.
+over and answers whether `takes` took it. A drag it would take entering
+tells `over` so (`Takes::over`, the launcher's drop card, W4); the drag
+leaving it (`draggingExited:`), dropped (`performDragOperation:`) or
+ended (`draggingEnded:`) tells it the drag is gone. Unchecked on a Mac:
+the outline written from AppKit's documentation of these calls.
 
 ```rust
 struct DropTargetIvars {
     takes: super::Drops,
+    over: Rc<dyn Fn(bool)>,
     view: objc2::rc::Weak<WKWebView>,
 }
 ```
@@ -1790,7 +1843,20 @@ define_class!(
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, drag: &AnyObject) -> NSDragOperation {
             crate::testlog::event!("drag-on-drop-target", {});
+            if self.carried(drag).is_some() {
+                (self.ivars().over)(true);
+            }
             self.operation(drag)
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _drag: Option<&AnyObject>) {
+            (self.ivars().over)(false);
+        }
+
+        #[unsafe(method(draggingEnded:))]
+        fn dragging_ended(&self, _drag: Option<&AnyObject>) {
+            (self.ivars().over)(false);
         }
 
         #[unsafe(method(draggingUpdated:))]
@@ -1800,6 +1866,7 @@ define_class!(
 
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, drag: &AnyObject) -> bool {
+            (self.ivars().over)(false);
             match self.carried(drag) {
                 Some(carried) => (self.ivars().takes)(carried),
                 None => false,
@@ -1860,7 +1927,7 @@ keeps every drag from WebKit and the page, and hands nothing to `takes`
 only logged.
 
 ```rust
-pub fn take_drops<'a>(builder: WebViewBuilder<'a>, _takes: &super::Drops) -> WebViewBuilder<'a> {
+pub fn take_drops<'a>(builder: WebViewBuilder<'a>, _takes: &super::Takes) -> WebViewBuilder<'a> {
     builder.with_drag_drop_handler(move |event| {
         if let wry::DragDropEvent::Drop { paths, .. } = event {
             crate::testlog::event!("drop-via-wry", { "paths": paths.len() });
@@ -2272,6 +2339,50 @@ nothing here needs to.
 
 ```rust
 pub fn harden_content_view(_view: &WebView) {}
+```
+
+## The Markdown viewer's switches
+
+`no_scripts` turns JavaScript off in the Markdown viewer's view
+(`wrapper/mod.md`, "The Markdown viewer") before it loads anything, by
+both of WebKit's switches on its configuration: the page's content
+JavaScript (`WKWebpagePreferences.allowsContentJavaScript`, public since
+macOS 11, on the configuration's `defaultWebpagePreferences`), and
+JavaScript as a whole (`WKPreferences.javaScriptEnabled`, deprecated
+since macOS 11 but still honoured, from Apple's documentation), which
+the browser's own scripts in the view need not: it runs none there. A
+view's `configuration` is a copy, but its preferences objects are the
+view's own, as `build_content` found of `preferences` (above); that the
+web-page preferences are shared the same way is unchecked, and is why
+the older switch is set too. A view built by wry with no configuration
+of ours has preferences of its own, so no other view's switches change.
+
+Unchecked on a Mac: all of it, written from Apple's documentation. Each
+answer's policy (`markdown::CSP`, which names no script source) holds
+whatever the switches do.
+
+```rust
+pub fn no_scripts(view: &WebView) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    unsafe {
+        let configuration = webview.configuration();
+        let _: () = msg_send![&*configuration.preferences(), setJavaScriptEnabled: false];
+        let page: Retained<AnyObject> = msg_send![&*configuration, defaultWebpagePreferences];
+        let _: () = msg_send![&*page, setAllowsContentJavaScript: false];
+    }
+}
+```
+
+`respond_from_thread` hands the Markdown viewer's answer, made on a
+thread of its own, to the engine on the main thread: WebKit's
+`WKURLSchemeTask` is answered there, and wry 0.57.1's responder calls it
+on whatever thread it is given (`wkwebview/class/url_scheme_handler.rs`),
+so the call is sent to the main queue (`dispatch2`). Unchecked on a Mac.
+
+```rust
+pub fn respond_from_thread(responder: wry::RequestAsyncResponder, response: wry::http::Response<std::borrow::Cow<'static, [u8]>>) {
+    dispatch2::DispatchQueue::main().exec_async(move || responder.respond(response));
+}
 ```
 
 ## A page closing its window
@@ -4336,8 +4447,12 @@ which judges it as before (wry 0.57.1 answers it, its navigation
 handler). Were wry's delegate gone, or not answering, the action is
 judged here with the same judge, and cancelled if it has no address or
 is refused: never allowed unjudged (review round 2).
-Every other call, the navigation's response among them,
-goes straight to wry's (`forwardingTargetForSelector:`).
+The judge is told, around the whole decision, whether the action is a
+link activated in the main frame (`followed_in_page`, `wrapper::judging`:
+a local page's link to a Markdown file needs it; `wrapper/mod.md`,
+`judge`); unchecked, not yet built or run on macOS. Every other call, the
+navigation's response among them, goes straight to wry's
+(`forwardingTargetForSelector:`).
 
 ```rust
 define_class!(
@@ -4394,26 +4509,28 @@ define_class!(
 
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide_navigation(&self, webview: &AnyObject, action: &AnyObject, decide: &block2::DynBlock<dyn Fn(isize)>) {
-            let behind = &self.ivars().behind;
-            if let Some(url) = behind_link(action, &*behind.log) {
-                if behind.pressed.take() {
-                    if (behind.navigate)(url.clone()) {
-                        (behind.open)(url);
+            super::judging(followed_in_page(action), || {
+                let behind = &self.ivars().behind;
+                if let Some(url) = behind_link(action, &*behind.log) {
+                    if behind.pressed.take() {
+                        if (behind.navigate)(url.clone()) {
+                            (behind.open)(url);
+                        }
+                        return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
                     }
-                    return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
+                    crate::testlog::event!("behind-unpressed", { "url": url.as_str() });
                 }
-                crate::testlog::event!("behind-unpressed", { "url": url.as_str() });
-            }
-            match self.navigation_answering(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)) {
-                Some(wry) => {
-                    let _: () = unsafe { msg_send![&*wry, webView: webview, decidePolicyForNavigationAction: action, decisionHandler: decide] };
+                match self.navigation_answering(sel!(webView:decidePolicyForNavigationAction:decisionHandler:)) {
+                    Some(wry) => {
+                        let _: () = unsafe { msg_send![&*wry, webView: webview, decidePolicyForNavigationAction: action, decisionHandler: decide] };
+                    }
+                    None => {
+                        let allowed = action_url(action).is_some_and(|url| (behind.navigate)(url));
+                        let policy = if allowed { WK_NAVIGATION_ACTION_POLICY_ALLOW } else { WK_NAVIGATION_ACTION_POLICY_CANCEL };
+                        decide.call((policy,));
+                    }
                 }
-                None => {
-                    let allowed = action_url(action).is_some_and(|url| (behind.navigate)(url));
-                    let policy = if allowed { WK_NAVIGATION_ACTION_POLICY_ALLOW } else { WK_NAVIGATION_ACTION_POLICY_CANCEL };
-                    decide.call((policy,));
-                }
-            }
+            })
         }
 
         #[unsafe(method(webViewDidClose:))]
@@ -4629,6 +4746,12 @@ fn mods_of(flags: objc2_app_kit::NSEventModifierFlags) -> mako::ui::Mods {
         alt: flags.contains(F::Option),
         command: flags.contains(F::Command),
     }
+}
+
+fn followed_in_page(action: &AnyObject) -> bool {
+    let kind: isize = unsafe { msg_send![action, navigationType] };
+    let frame: Option<Retained<AnyObject>> = unsafe { msg_send![action, targetFrame] };
+    kind == WK_NAVIGATION_TYPE_LINK_ACTIVATED && frame.is_some_and(|f| unsafe { msg_send![&*f, isMainFrame] })
 }
 
 fn action_url(action: &AnyObject) -> Option<String> {

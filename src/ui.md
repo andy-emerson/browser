@@ -3041,7 +3041,9 @@ is named by its address (`open-favorite`, `remove-favorite`, `url`). A
 lane is named by its pages' addresses in order (`open-lane`,
 `remove-lane`, `urls`). The two shapes stay apart from the pane's,
 which names every favorite by `urls`. Main acts on either only if that
-favorite is in the list.
+favorite is in the list. Its drop card (W4) may ask for the system's file
+picker (`open-file`); like `terminal` it names nothing, and the file
+comes from the picker, never from the page.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -3049,6 +3051,7 @@ favorite is in the list.
 pub enum LauncherMessage {
     Ready {},
     Terminal {},
+    OpenFile {},
     OpenFavorite { url: String },
     RemoveFavorite { url: String },
     OpenLane { urls: Vec<String> },
@@ -3325,7 +3328,7 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
         LauncherMessage::OpenLane { urls } | LauncherMessage::RemoveLane { urls } => {
             (favorite_urls(urls) && urls.len() >= 2).then_some(message)
         }
-        LauncherMessage::Ready {} | LauncherMessage::Terminal {} => Some(message),
+        LauncherMessage::Ready {} | LauncherMessage::Terminal {} | LauncherMessage::OpenFile {} => Some(message),
     }
 }
 ```
@@ -4024,7 +4027,7 @@ An address the user asked for and the browser refused (D141) is shown the
 way other browsers show one: our own error page in the view, in the page's
 place, while the address field keeps the address (`main.md`, "Refused
 addresses"). Nothing on it comes from a page. Three things are refused
-this way, each with its own heading (`Refused`), and a fourth is refused
+this way, each with its own heading (`Refused`), and the rest are refused
 in a notice instead ("The notices"):
 
 - `NotAnAddress`: blank text, text that is an address but not one
@@ -4041,6 +4044,11 @@ in a notice instead ("The notices"):
   Every route gives it to a notice, with its sentence (`main.md`,
   `navigate_user` and `dropped`), never to the error page; its heading
   is its sentence, only so the match is whole.
+- `MarkdownLink`: a Markdown page's link to anything but a Markdown file
+  in its own folder or below, or a web page (W4, `wrapper/mod.md`, "The
+  Markdown viewer"), said in a notice;
+- `PageMarkdownLink`: a local web page's link to a Markdown file outside
+  its own folder (W4), said in a notice.
 
 The sentences are the ones the bar's notice gave before (`Reason::notice`
 for the policy's), so what the user reads is unchanged; the heading is
@@ -4054,6 +4062,8 @@ pub enum Refused {
     Policy(crate::viewer::Reason),
     FromPage,
     Folder,
+    MarkdownLink,
+    PageMarkdownLink,
 }
 
 impl Refused {
@@ -4061,7 +4071,7 @@ impl Refused {
         match self {
             Refused::NotAnAddress => "This isn't an address",
             Refused::Policy(_) => "This address was refused",
-            Refused::FromPage => "This link was refused",
+            Refused::FromPage | Refused::MarkdownLink | Refused::PageMarkdownLink => "This link was refused",
             Refused::Folder => "This can't be opened here",
         }
     }
@@ -4072,6 +4082,8 @@ impl Refused {
             Refused::Policy(reason) => reason.notice(),
             Refused::FromPage => "Refused: a page's link can't open a file, data or blob address here",
             Refused::Folder => "This can't be opened here",
+            Refused::MarkdownLink => "Only Markdown files in this file's folder, and web pages, open from here",
+            Refused::PageMarkdownLink => "Only Markdown files in this page's folder open from here",
         }
     }
 }
@@ -4112,7 +4124,9 @@ pub fn refusal(input: &str, why: Refused) -> Refusal {
     let given = || input.trim().to_string();
     let address = match why {
         Refused::NotAnAddress => given(),
-        Refused::Policy(_) | Refused::FromPage | Refused::Folder => normalize_input(input).unwrap_or_else(given),
+        Refused::Policy(_) | Refused::FromPage | Refused::Folder | Refused::MarkdownLink | Refused::PageMarkdownLink => {
+            normalize_input(input).unwrap_or_else(given)
+        }
     };
     Refusal { heading: why.heading(), address: shown_safely(&address), reason: why.reason().into() }
 }
@@ -5889,6 +5903,16 @@ with no mark waits for the next save.
   (`asked`, below), until that load commits, fails or is stopped. It is
   how a page swapped for a blank one is told (below).
 
+It also counts the view's commits (`navigation`): a navigation id, new
+for every page the view commits, a reload or a return to the same
+address included. Work started for the page showing and answered later
+(a local page's link to a `.md` file, judged off the browser's thread,
+`wrapper/mod.md`, `judge`) carries the id it was started under, and is
+acted on only while the view's id is still that one, so a late answer
+never acts on the page that replaced the one that asked. The address
+alone wouldn't tell them apart: a page left and come back to has the
+same address.
+
 ```rust
 #[derive(Default)]
 pub struct ViewNavigator {
@@ -5896,6 +5920,7 @@ pub struct ViewNavigator {
     user: Vec<Option<String>>,
     dropped: Option<String>,
     asked: Option<String>,
+    commits: u64,
 }
 ```
 
@@ -5913,13 +5938,14 @@ address: a failure after a redirect is reported at the redirected
 address, and a page's own navigation that ends the browser's load
 reports that load failed, so no failure leaves it standing. `ended` is
 the page's web process ending, which ends its loads too. `committed`
-gives the page showing, if any.
+gives the page showing, if any, and `navigation` its navigation id.
 
 ```rust
 impl ViewNavigator {
     pub fn commit(&mut self, url: &str) -> bool {
         let first = self.committed.is_none();
         self.committed = Some(url.to_string());
+        self.commits = self.commits.wrapping_add(1);
         let marked = !self.user.is_empty();
         self.user.clear();
         self.asked = None;
@@ -5951,6 +5977,10 @@ impl ViewNavigator {
 
     pub fn committed(&self) -> Option<&str> {
         self.committed.as_deref()
+    }
+
+    pub fn navigation(&self) -> u64 {
+        self.commits
     }
 }
 ```

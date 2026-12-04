@@ -5111,8 +5111,9 @@ fn a_preview_names_a_drop_or_nothing() {
 
 ### The launcher's messages
 
-The launcher (D118) may say it is `ready`, or that the user chose
-`terminal`. Each parses; with a field beside the type, of another case,
+The launcher (D118) may say it is `ready`, that the user chose
+`terminal`, or that the user asked for the file picker (`open-file`, W4),
+which names no file. Each parses; with a field beside the type, of another case,
 another view's message, not an object, or over the size limit, it is
 dropped, and the launcher's messages are not accepted from the bar, the
 pane or a terminal. This fails if the launcher can send anything more, or
@@ -5123,6 +5124,7 @@ another view can send the launcher's.
 fn the_launchers_messages_parse_and_nothing_else_does() {
     assert_eq!(parse_launcher(r#"{"type":"ready"}"#), Some(LauncherMessage::Ready {}));
     assert_eq!(parse_launcher(r#"{"type":"terminal"}"#), Some(LauncherMessage::Terminal {}));
+    assert_eq!(parse_launcher(r#"{"type":"open-file"}"#), Some(LauncherMessage::OpenFile {}));
     let padded = format!(r#"{{"type":"terminal"{}}}"#, " ".repeat(MAX_MESSAGE_BYTES));
     for raw in [
         r#"{"type":"terminal","page":"e1"}"#,
@@ -5134,6 +5136,8 @@ fn the_launchers_messages_parse_and_nothing_else_does() {
         r#"["terminal"]"#,
         r#""terminal""#,
         r#"{"type":"terminal","type":"terminal"}"#,
+        r#"{"type":"open-file","path":"/etc/passwd"}"#,
+        r#"{"type":"open-file","url":"file:///etc/passwd"}"#,
         padded.as_str(),
     ] {
         assert_eq!(parse_launcher(raw), None, "{raw:.60}");
@@ -7176,6 +7180,32 @@ fn the_committed_page_is_the_last_commit() {
     n.commit("https://a.example/");
     n.commit("https://b.example/");
     assert_eq!(n.committed(), Some("https://b.example/"));
+}
+```
+
+The navigation id an answer carries matches the view's only while
+nothing has committed since it was taken: another page, the same
+address again (a page left and come back to, or reloaded), and a
+navigation that is only marked, refused or failed (nothing committed)
+leaves it. This fails if a late answer for a page the view has left
+could still be acted on, or a page's own answer is dropped for nothing.
+
+```rust
+#[test]
+fn a_navigation_id_is_new_with_every_commit_and_only_then() {
+    let mut n = ViewNavigator::default();
+    n.commit("file:///notes/late.html");
+    let asked = n.navigation();
+    n.user_started(Some("file:///notes/other.html"));
+    n.refused("file:///notes/b.md");
+    n.failed("file:///notes/other.html");
+    assert_eq!(n.navigation(), asked, "nothing committed: the page that asked is still showing");
+    n.commit("file:///notes/other.html");
+    assert_ne!(n.navigation(), asked, "another page");
+    let other = n.navigation();
+    n.commit("file:///notes/late.html");
+    assert_ne!(n.navigation(), asked, "the same address again is a new page");
+    assert_ne!(n.navigation(), other);
 }
 ```
 

@@ -429,6 +429,18 @@ version of it from the repository's history, alone, to compare with.
 pub mod blocklist;
 ```
 
+### Markdown pages
+
+A `.md` file opens as a rendered page (D47, D225). Turning its text into
+HTML is `markdown` (`markdown.md`), a module of its own for the same
+reason as the converter's: it uses nothing of the viewer, or of GTK and
+WebKit, so its tests run without a display.
+
+```rust
+#[path = "markdown.rs"]
+pub mod markdown;
+```
+
 ### A page's icon
 
 A page's icon is shown in its pill (D170). On Linux WebKitGTK finds it

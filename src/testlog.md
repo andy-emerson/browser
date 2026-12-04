@@ -69,14 +69,22 @@ its detail only when `enabled()` says logging is on calls `write` itself, as
 
 `write` gets the file as `&'static File` and writes through the shared reference
 (`std::io::Write` is implemented for `&File`), so no lock or `mut` static
-is needed.
+is needed. Events come from more than one thread (the Markdown viewer's
+answers its requests on one reader thread per view, `wrapper/mod.md`,
+"One reader per view"),
+so each line is made whole first and handed to the system in one write:
+the file is opened for appending, so each write starts at the end
+(POSIX), and a line this short is written whole by one call in practice
+(seen on Linux), so two threads' lines don't interleave. `writeln!`
+straight to the file wrote a line in pieces, and the `markdown-ways-in`
+scenario once read a line broken by another thread's in the middle.
 
 ```rust
 pub fn write(name: &str, detail: serde_json::Value) {
     let Some(mut f) = file() else { return };
     let t = mako::ui::Clock::unix_secs();
     let line = serde_json::json!({ "event": name, "detail": detail, "t": t });
-    let _ = writeln!(f, "{line}");
+    let _ = f.write_all(format!("{line}\n").as_bytes());
 }
 ```
 
