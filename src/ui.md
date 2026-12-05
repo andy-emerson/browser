@@ -206,15 +206,22 @@ moves of a page name, is counted from 0, the leftmost.
 pub const MAX_PAGES: usize = 3;
 ```
 
-A page has an id, a title, a URL, its kind, and its zoom level where the
+A page has an id, a title, a URL, its kind, its zoom level where the
 user zoomed it away from the default (`zoom`, under "Zoom"), which only a
-web page holds. Every field but the zoom is required in the file, and a
-key the format doesn't define makes the file damaged
-(`deny_unknown_fields`). A page at the default has no zoom, and the file
-leaves it out, so a page saved by a build before zoom was saved reads at
-the default. A page whose kind changes in its place (Home, the launcher's
-Terminal button) is made anew, with no zoom; one whose address the user
-types keeps it, as the page it is.
+web page holds, and its `link` mark, also a web page's only: the page was
+made from a link to the Markdown file at its address, and must be checked
+again as it opens (`LinkFrom`, below). Every field but the zoom and the mark
+is required in the file, and a key the format doesn't define makes the
+file damaged (`deny_unknown_fields`). A page at the default has no zoom,
+and one with no mark none, and the file leaves each out, so a page saved
+by a build before either was saved reads without it. A page whose kind
+changes in its place (Home, the launcher's Terminal button) is made anew,
+with no zoom; one whose address the user types keeps it, as the page it
+is. The mark is the one main last saved: main holds the marks of a run
+(`judged`, in `main.md`), sets them on the pages as it saves
+(`set_links`, under "The file") and takes them from the pages read at
+launch (`links`), so a page made anew here starts with none and is given
+its mark, if it has one, at the next save.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -226,6 +233,41 @@ pub struct Page {
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<LinkFrom>,
+}
+```
+
+`LinkFrom` is which kind of page's link the page was made from, which is
+which refusal it gets if its file now leads elsewhere (`Refused`, under
+"The error page"): `markdown`, a Markdown page's
+(`Refused::MarkdownLink`), or `page`, a web page's
+(`Refused::PageMarkdownLink`). The two are the only marks: any other
+refusal is no link's, and has none (`of`).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkFrom {
+    Markdown,
+    Page,
+}
+
+impl LinkFrom {
+    pub fn refused(self) -> Refused {
+        match self {
+            LinkFrom::Markdown => Refused::MarkdownLink,
+            LinkFrom::Page => Refused::PageMarkdownLink,
+        }
+    }
+
+    pub fn of(why: Refused) -> Option<LinkFrom> {
+        match why {
+            Refused::MarkdownLink => Some(LinkFrom::Markdown),
+            Refused::PageMarkdownLink => Some(LinkFrom::Page),
+            _ => None,
+        }
+    }
 }
 ```
 
@@ -867,7 +909,7 @@ impl Navigator {
     pub fn choose_terminal(&mut self, id: &str) -> bool {
         match self.page_mut(id) {
             Some(p) if p.is_launcher() => {
-                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None };
+                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None, link: None };
                 true
             }
             _ => false,
@@ -877,7 +919,7 @@ impl Navigator {
     pub fn back_to_launcher(&mut self, id: &str) -> bool {
         match self.page_mut(id) {
             Some(p) if p.kind == Kind::Page => {
-                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None };
+                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None, link: None };
                 true
             }
             _ => false,
@@ -887,14 +929,14 @@ impl Navigator {
     pub fn typed(&mut self, url: &str) -> String {
         let Some((s, at)) = self.focus_at() else { return self.push(Kind::Page, url) };
         let p = &mut self.row_mut(s).pages[at];
-        *p = Page { id: p.id.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page, zoom: p.zoom };
+        *p = Page { id: p.id.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page, zoom: p.zoom, link: None };
         p.id.clone()
     }
 
     fn push(&mut self, kind: Kind, url: &str) -> String {
         let page = self.new_id();
         let id = self.new_id();
-        let p = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind, zoom: None };
+        let p = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind, zoom: None, link: None };
         let place = Spot { section: None, at: 0 };
         self.insert_row(place, Row::lone(id.clone(), p));
         self.selected = Some((id, 0));
@@ -966,7 +1008,7 @@ impl Navigator {
         let Some(s) = self.spot_of(opener) else { return false };
         let id = self.new_id();
         self.openers.insert(page.clone(), opener.to_string());
-        let p = Page { id: page, title: String::new(), url: url.to_string(), kind: Kind::Page, zoom: None };
+        let p = Page { id: page, title: String::new(), url: url.to_string(), kind: Kind::Page, zoom: None, link: None };
         self.insert_row(Spot { at: s.at + 1, ..s }, Row::lone(id.clone(), p));
         self.selected = Some((id, 0));
         true
@@ -998,7 +1040,7 @@ impl Navigator {
         }
         let s = self.spot_of(id).expect("the launcher's row exists");
         for (n, url) in rest.iter().enumerate() {
-            let page = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page, zoom: None };
+            let page = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page, zoom: None, link: None };
             let row = Row::lone(self.new_id(), page);
             self.insert_row(Spot { at: s.at + 1 + n, ..s }, row);
         }
@@ -1031,7 +1073,7 @@ impl Navigator {
         }
         let s = self.spot_of(id).expect("the launcher's row exists");
         for url in rest.iter().take(MAX_PAGES - 1) {
-            let page = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page, zoom: None };
+            let page = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page, zoom: None, link: None };
             let r = self.row_mut(s);
             let at = r.pages.len();
             r.insert_page(at, page);
@@ -1070,7 +1112,7 @@ impl Navigator {
         let others = self.row(s).pages.len() - 1;
         let room = MAX_PAGES.saturating_sub(others).saturating_sub(1);
         for (n, url) in rest.iter().take(room).enumerate() {
-            let page = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page, zoom: None };
+            let page = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page, zoom: None, link: None };
             self.row_mut(s).insert_page(at + 1 + n, page);
         }
         self.selected = Some((row, at));
@@ -1535,7 +1577,7 @@ impl Navigator {
     pub fn reopen(&mut self) -> Option<String> {
         let c = self.reopenable.pop()?;
         let id = self.new_id();
-        let page = Page { id: id.clone(), zoom: None, ..c.page };
+        let page = Page { id: id.clone(), zoom: None, link: None, ..c.page };
         match self.spot(&c.row) {
             Some(s) if self.row(s).pages.len() < MAX_PAGES => {
                 let at = self.row_mut(s).insert_page(c.at, page);
@@ -1585,7 +1627,7 @@ impl Navigator {
     pub fn home(&mut self, id: &str) -> bool {
         match self.page_mut(id) {
             Some(p) if !p.is_launcher() => {
-                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None };
+                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None, link: None };
                 true
             }
             _ => false,
@@ -1622,7 +1664,7 @@ impl Navigator {
         let page = self.new_id();
         let row = self.new_id();
         self.openers.insert(page.clone(), opener.to_string());
-        let p = Page { id: page.clone(), title: bounded_title(title), url: url.to_string(), kind: Kind::Page, zoom: None };
+        let p = Page { id: page.clone(), title: bounded_title(title), url: url.to_string(), kind: Kind::Page, zoom: None, link: None };
         self.insert_row(Spot { at: to, ..s }, Row::lone(row, p));
         Some(page)
     }
@@ -1690,6 +1732,7 @@ impl Navigator {
                 url: url.clone(),
                 kind: Kind::Page,
                 zoom: None,
+                link: None,
             })
             .collect();
         let row = Row { id: self.new_id(), dividers: Vec::new(), pages: row_pages };
@@ -6180,10 +6223,12 @@ impl ViewNavigator {
 
 ## The file
 
-The navigator is saved as `navigator.toml`, version 5 (M6, as the Human
+The navigator is saved as `navigator.toml`, version 6 (M6, as the Human
 ruled it on 2026-11-24: the rows, their sections and the window are kept
 over a restart; every launch starts at the launcher, with nothing
-selected and nothing loaded, D54). It holds:
+selected and nothing loaded, D54; and W4, as the Human ruled it on
+2026-12-04: a lane made from a link stays checked over a restart). It
+holds:
 
 - `version`, first;
 - `pane`, whether the menu pane is open, left out while it is closed;
@@ -6199,13 +6244,15 @@ selected and nothing loaded, D54). It holds:
   and its pages, one to three, as one `[[item.page]]` table each, in order, the first on the
   left; a page is an `id`, a `title`, a `url` and a `kind` (`page`,
   `terminal` or `launcher`), and a web page zoomed away from the default
-  has its `zoom`, the level (under "Zoom"). A section has its `id`, its `name`, whether
+  has its `zoom`, the level (under "Zoom"), and one made from a link to
+  the Markdown file at its address its `link`, `markdown` or `page`
+  (`LinkFrom`, under "Pages, rows and sections"). A section has its `id`, its `name`, whether
   it is `collapsed`, and its rows, none or more, as one `[[item.row]]`
   table each, in order, shaped as a loose row is but for the `kind`, with
   their pages as `[[item.row.page]]` tables.
 
 ```toml
-version = 5
+version = 6
 pane = true
 tab = "history"
 
@@ -6246,9 +6293,16 @@ id = "e5"
 title = "Notes"
 url = "http://localhost:5173/"
 kind = "page"
+
+[[item.row.page]]
+id = "e7"
+title = "Plan"
+url = "file:///home/me/notes/plan.md"
+kind = "page"
+link = "markdown"
 ```
 
-So the file changes when the rows, the sections, a page's zoom, the
+So the file changes when the rows, the sections, a page's zoom or mark, the
 pane, its tab, the window's frame or the trust switch do, and only then: after a relaunch the rows
 are as they were at quit, none selected and none loaded, and the window
 is where it was (the Human's ruling of 2026-11-24). The selection and
@@ -6262,29 +6316,41 @@ A version-5 file written before that ruling may hold `selected` and
 `focused` at the top and `dividers` in a row: they are read and ignored,
 whatever their values, so such a file opens at the launcher with every
 split even, and the next save that writes anything writes it without
-them. The version stays 5: no reader takes a file without them for
+them. The version stayed 5: no reader takes a file without them for
 anything but what it is, since each was optional.
 
-`pane`, `tab`, `[window]`, `zoom` and `trusted` may each be left out: a file
+A page's `link` is version 6's one change from version 5. A build before
+it would read a mark as a key it doesn't know and set the file aside,
+and one that read past it would open the lane unchecked; so the version
+is new, and a build before it sets a version-6 file aside as a version
+it doesn't know (D31). A version-5 file is read as version 6 with no
+marks: every page in it was saved before a mark could be, and opens as
+one the user named. A `link` that isn't `markdown` or `page` damages the
+file (D31), as a page's unknown kind does: a mark is a check to be made,
+and the browser never drops one it can't read and opens the lane
+unchecked. A mark on a page that isn't a web page is dropped, as a zoom
+there is: it could never be checked.
+
+`pane`, `tab`, `[window]`, `zoom`, `link` and `trusted` may each be left out: a file
 without them reads with the pane closed on its Open tab, no frame,
-every page at the default and the switch off. The tab came after version 5 was first
-written, in the same unreleased milestone, so it stays version 5, as
+every page at the default and unmarked, and the switch off. The tab came after version 5 was first
+written, in the same unreleased milestone, so it stayed version 5, as
 the pane and the frame did (M6 T3): a build before it refuses a file
 holding it as a key it doesn't know (D31), and keeps the file aside. A
 `tab` that isn't one of the three is the Open tab (`lenient_tab`), as a
 `[window]` that isn't a frame is no frame: it is where the pane was
 looking, not the user's work.
 
-The versions before it are read and converted, and the next save that
-writes anything writes version 5; a browser built before version 5
+The versions before 5 are read and converted, and the next save that
+writes anything writes version 6; a browser built before version 5
 refuses a version-5 file as a format version it doesn't know, and keeps
-it aside (D31). Each older version gave each row a `folder`, a name or
+it aside (D31). Each version before 5 gave each row a `folder`, a name or
 empty, which was never shown as one: a row in a folder becomes a row of
 the section of that name, the rows of one folder making one section, the
 sections in the order their folders first appear, each where its first
 row was; a row with an empty folder is a loose row. The new sections get
-new ids. Old files hold no zoom, pane or frame: every page is at the
-default zoom (a `zoom` an old file holds anyway, written by hand, is dropped), the
+new ids. Old files hold no zoom, mark, pane or frame: every page is at the
+default zoom and unmarked (a `zoom` or `link` an old file holds anyway, written by hand, is dropped), the
 pane is closed and the window opens at its first size.
 
 - Version 4 (D177) is version 5's rows as a flat list: one `[[row]]` table
@@ -6300,7 +6366,7 @@ pane is closed and the window opens at its first size.
   entry becoming the row's one page, with the entry's folder as the row's.
   Each converted row gets a fresh id.
 
-Nothing writes versions 1 to 4 any more.
+Nothing writes versions 1 to 5 any more.
 
 A file that can't be used is `Damaged`, with what is wrong; `NavigatorFile`,
 below, keeps it aside (D31).
@@ -6310,13 +6376,13 @@ below, keeps it aside (D31).
 pub struct Damaged(pub String);
 ```
 
-The version written. Versions 1 to 4 are read too.
+The version written. Versions 1 to 5 are read too.
 
 ```rust
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 ```
 
-`to_toml` writes version 5, version first: the pane, its tab and the frame, and
+`to_toml` writes version 6, version first: the pane, its tab and the frame, and
 the items, without their splits (`Row::dividers` isn't serialized). The
 data is strings, numbers, booleans and enums, so the `expect` treats a
 failure as a bug.
@@ -6326,6 +6392,30 @@ impl Navigator {
     pub fn to_toml(&self) -> String {
         let file = File { version: FORMAT_VERSION, pane: self.pane, tab: self.tab, window: self.frame, trusted: self.trusted, items: self.items.clone() };
         toml::to_string(&file).expect("navigator serializes")
+    }
+}
+```
+
+`set_links` marks the pages as main saves, from its `judged`: each
+noted page's address and refusal, by page id. A web page is marked only
+while its address is the one noted: one that has gone elsewhere has no
+mark, as `judged` already checks it only at that address. Any other page
+has none, since it could never be checked, and so has a refusal that is
+no link's (`LinkFrom::of`). `links` is each marked page's id, address
+and mark, which main takes back into `judged` when it reads the file at
+launch.
+
+```rust
+impl Navigator {
+    pub fn set_links(&mut self, judged: &std::collections::HashMap<String, (String, Refused)>) {
+        for p in self.all_mut().flat_map(|r| &mut r.pages) {
+            let noted = judged.get(&p.id).filter(|(at, _)| *at == p.url && p.kind == Kind::Page);
+            p.link = noted.and_then(|&(_, why)| LinkFrom::of(why));
+        }
+    }
+
+    pub fn links(&self) -> impl Iterator<Item = (&str, &str, LinkFrom)> {
+        self.all().flat_map(|r| &r.pages).filter_map(|p| Some((p.id.as_str(), p.url.as_str(), p.link?)))
     }
 }
 ```
@@ -6364,14 +6454,15 @@ fn without_settings(items: Vec<ReadItem>) -> Vec<Item> {
 `from_toml` reads the version first, ignoring the rest, to choose the
 format, and refuses any version it doesn't know.
 
-A version-5 file (`from_version_5`) is read as written, without a page
+A version-6 or version-5 file (`from_items_file`) is read as written, without a page
 of the old kind `settings` (`without_settings`). Every id must be one `valid_id` accepts, and every row
 must hold one to three pages (`check_rows`), or the file is damaged. What
 can be put right is, rather than the file refused: an id that repeats one
 before it, of a page, a row or a section, gets a new id (`renew_ids`); a
 section's name is bounded; a
 zoom on a page that isn't a web page, or one outside the zoom's levels
-(`good_zoom`), is dropped; a `[window]` that isn't a frame (a key
+(`good_zoom`), is dropped, and so is a mark on a page that isn't a web
+page, or any mark in a version-5 file; a `[window]` that isn't a frame (a key
 missing or unknown, a number of the wrong kind, a size below zero) is no
 frame (`lenient_frame`), and a tab that isn't one is the Open tab
 (`lenient_tab`). The navigator then has the file's pane, its tab and its
@@ -6401,12 +6492,13 @@ impl Navigator {
             2 => Navigator::from_old(converted(text)?, true, true),
             3 => Navigator::from_old(converted(text)?, false, true),
             4 => Navigator::from_old(version_4(text)?, false, true),
-            FORMAT_VERSION => Navigator::from_version_5(text),
+            5 => Navigator::from_items_file(text, false),
+            FORMAT_VERSION => Navigator::from_items_file(text, true),
             v => Err(Damaged(format!("unknown format version {v}"))),
         }
     }
 
-    fn from_version_5(text: &str) -> Result<Navigator, Damaged> {
+    fn from_items_file(text: &str, marks: bool) -> Result<Navigator, Damaged> {
         let file: FileRead = toml::from_str(text).map_err(damaged)?;
         let items = without_settings(file.items);
         if let Some(id) = items.iter().flat_map(Item::ids).find(|id| !valid_id(id)) {
@@ -6420,8 +6512,13 @@ impl Navigator {
                 s.name = bounded_name(&s.name);
             }
         }
-        for p in n.all_mut().flat_map(|r| &mut r.pages).filter(|p| !good_zoom(p)) {
-            p.zoom = None;
+        for p in n.all_mut().flat_map(|r| &mut r.pages) {
+            if !good_zoom(p) {
+                p.zoom = None;
+            }
+            if !(marks && p.kind == Kind::Page) {
+                p.link = None;
+            }
         }
         n.pane = file.pane;
         n.tab = file.tab;
@@ -6445,6 +6542,7 @@ impl Navigator {
         }
         for p in rows.iter_mut().flat_map(|(_, r)| &mut r.pages) {
             p.zoom = None;
+            p.link = None;
         }
         let mut n = Navigator::from_items(sectioned(rows));
         n.renew_ids();
@@ -6512,7 +6610,7 @@ struct Version {
 }
 ```
 
-A version-5 file is the version, the pane, its tab, the window's frame, the
+A version-6 or version-5 file is the version, the pane, its tab, the window's frame, the
 trust switch, and the
 items, each written as an `[[item]]` table
 (`Item`, with its rows and pages as `Row` and `Page` write them, `File`);
@@ -6598,6 +6696,8 @@ struct ReadPage {
     kind: ReadKind,
     #[serde(default)]
     zoom: Option<f64>,
+    #[serde(default)]
+    link: Option<LinkFrom>,
 }
 
 #[derive(Deserialize)]
@@ -6624,7 +6724,7 @@ impl ReadPage {
             ReadKind::Launcher => Kind::Launcher,
             ReadKind::Settings => return None,
         };
-        Some(Page { id: self.id, title: self.title, url: self.url, kind, zoom: self.zoom })
+        Some(Page { id: self.id, title: self.title, url: self.url, kind, zoom: self.zoom, link: self.link })
     }
 }
 
@@ -6766,7 +6866,7 @@ struct Entry {
 
 fn version_1(text: &str) -> Result<Vec<(String, ReadRow)>, Damaged> {
     let file: Version1 = toml::from_str(text).map_err(damaged)?;
-    let page = |e: Entry| ReadPage { id: e.id, title: e.title, url: e.url, kind: e.kind, zoom: None };
+    let page = |e: Entry| ReadPage { id: e.id, title: e.title, url: e.url, kind: e.kind, zoom: None, link: None };
     let row = |e: Entry| (e.folder.clone(), ReadRow::new(String::new(), vec![page(e)]));
     Ok(file.entries.into_iter().map(row).collect())
 }
@@ -6784,7 +6884,7 @@ fn damaged(e: toml::de::Error) -> Damaged {
 
 In an older file, besides what serde checks, every id read must be one
 `valid_id` accepts and used once, since every operation finds rows and
-pages by id (a version-5 file has its repeated ids renewed instead).
+pages by id (a version-5 or version-6 file has its repeated ids renewed instead).
 
 ```rust
 fn check_ids<'a>(ids: impl Iterator<Item = &'a String>) -> Result<(), Damaged> {
@@ -6955,9 +7055,9 @@ pub struct SetAside {
 ```
 
 `read` reads the navigator from `navigator.toml` (`from_toml`, which also
-reads versions 1 to 4). A file of an older version is read, not rewritten:
-the text kept as saved is the navigator as version 5 writes it, so the
-file is written, in version 5, at the first save after what it holds
+reads versions 1 to 5). A file of an older version is read, not rewritten:
+the text kept as saved is the navigator as version 6 writes it, so the
+file is written, in version 6, at the first save after what it holds
 changes. No file is an empty navigator, and nothing saved yet. A
 file that can't be read, or can't be parsed, is damaged, and `set_aside`
 keeps it aside, not lost (D31): it is renamed with a timestamp, the
@@ -8938,7 +9038,7 @@ pub fn favorite_urls(urls: &[String]) -> bool {
 `favorites.toml` is TOML, as the browser's other files are, with its
 format's version first (D31's way). Version 3, which is what is written,
 is one `[[item]]` table per item of the list, in order, the same shape
-`navigator.toml` version 5 uses for lanes and sections: a loose favorite,
+`navigator.toml` versions 5 and 6 use for lanes and sections: a loose favorite,
 `kind = "favorite"`, or a section, `kind = "section"`. A one-page
 favorite is its `url` and `title`, as in version 1; a lane is its pages,
 one `[[item.page]]` table each, in order. A section has its `id`, its
@@ -9069,7 +9169,7 @@ or isn't in its starred form (one edited by hand to `javascript:`, say,
 which the lists would otherwise open as the user's), a favorite in
 the list twice, or a section id `valid_id` refuses, is damaged, with the
 reason. A section id that repeats one before it, or is empty, gets a new
-id (`renew`), as a version-5 navigator file does, and a section's name
+id (`renew`), as a version-5 or version-6 navigator file does, and a section's name
 is bounded. The id counter then starts above every id kept, and a file
 whose highest id leaves no room for another (`LAST_ID`) is damaged.
 

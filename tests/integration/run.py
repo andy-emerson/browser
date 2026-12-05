@@ -3315,11 +3315,14 @@ def read_nav(data):
 
 # The navigator file's version the browser writes. M6's T1 made it 5: the
 # list as items, each a loose row or a section with its rows, and the
-# selection, the focus and each row's split; version 4 (D177, rows of up to
-# three pages as [[row.page]] tables) and the versions before it are read
-# and converted. The scenarios' own files are written in version 2
-# (write_rows), which the browser reads too.
-NAV_VERSION = 5
+# selection, the focus and each row's split; W4 made it 6, version 5 with a
+# link-made page's `link` mark (the Human, 2026-12-04). Version 4 (D177,
+# rows of up to three pages as [[row.page]] tables) and the versions before
+# it are read and converted. The scenarios' own files are written in
+# version 2 (write_rows) or 5 (write_items), which the browser reads too.
+# ITEM_VERSIONS are the versions whose list is items.
+NAV_VERSION = 6
+ITEM_VERSIONS = (5, NAV_VERSION)
 
 
 def nav_row_tables(nav):
@@ -3327,7 +3330,7 @@ def nav_row_tables(nav):
     rows and sections' rows, or an older file's [[row]] tables."""
     if not isinstance(nav, dict):
         return []
-    if nav.get("version") != NAV_VERSION:
+    if nav.get("version") not in ITEM_VERSIONS:
         return [r for r in nav.get("row", []) if isinstance(r, dict)]
     out = []
     for item in nav.get("item", []):
@@ -3340,9 +3343,9 @@ def nav_rows(nav):
     """A parsed version-2 to -5 file's rows as (row id, [page, ...]),
     first on the left; each page a dict with id, title, url and kind. None
     if `nav` is none of them."""
-    if not nav or nav.get("version") not in (2, 3, 4, NAV_VERSION):
+    if not nav or nav.get("version") not in (2, 3, 4) + ITEM_VERSIONS:
         return None
-    if nav.get("version") in (4, NAV_VERSION):
+    if nav.get("version") in (4,) + ITEM_VERSIONS:
         return [(r.get("id"), list(r.get("page") or [])) for r in nav_row_tables(nav)]
     return [(r.get("id"), [r["left"]] + ([r["right"]] if r.get("right") else [])) for r in nav.get("row", [])]
 
@@ -11844,9 +11847,9 @@ def write_items(data, items):
 
 
 def nav_items(nav):
-    """A parsed version-5 file's items as [("row", id) or ("section", id,
+    """A parsed version-5 or -6 file's items as [("row", id) or ("section", id,
     name, collapsed, [row id, ...])], or None."""
-    if not isinstance(nav, dict) or nav.get("version") != NAV_VERSION:
+    if not isinstance(nav, dict) or nav.get("version") not in ITEM_VERSIONS:
         return None
     out = []
     for i in nav.get("item", []):
@@ -15756,8 +15759,9 @@ def scenario_relaunch_restores():
 
     # Run 3: a version-5 file written before the rulings, holding the
     # selection, the focus and a dragged split, starts the same way, and
-    # the split is even when the row is chosen.
-    earlier = text1.replace("version = 5\n", 'version = 5\nselected = "e8"\nfocused = "e9"\n', 1) \
+    # the split is even when the row is chosen. Run 1's file holds no
+    # link-made page, so it is version 5's text but for its version.
+    earlier = text1.replace(f"version = {NAV_VERSION}\n", 'version = 5\nselected = "e8"\nfocused = "e9"\n', 1) \
                    .replace('id = "e8"\n', 'id = "e8"\ndividers = [0.3]\n', 1)
     write_v5(data, earlier)
     reset_server_log()
@@ -33989,6 +33993,118 @@ def scenario_markdown_viewer_behind():
           and secret == [], (b_open, b_req, secret))
 
 
+def scenario_markdown_behind_relaunch():
+    """A lane made from a page's link stays checked over a restart (the
+    Human, 2026-12-04: nothing changes over a restart; navigator.toml
+    version 6's `link` mark).
+
+    Run 1: notes/relaunch.html, typed into the first row, has two links,
+    each over half the page: b.md ("Notes B") above, c.md ("Notes C")
+    below, both in its folder. A middle click on each opens it behind
+    (open-behind, markdown); the run quits without selecting either. Its
+    file holds both lanes marked `link = "page"` (a web page's link), and
+    the page they came from unmarked.
+
+    Between the runs b.md is swapped for a symbolic link to ../secret.md.
+
+    Run 2, on that file: c.md's lane, selected, opens in the viewer
+    judged, its page served (control). b.md's lane, selected, opens
+    judged and its page is refused as Moved, with the notice a web page's
+    Markdown link gets ("Only Markdown files in this page's folder open
+    from here", Refused::PageMarkdownLink); nothing of secret.md is
+    served."""
+    label = "markdown behind relaunch"
+    reset_server_log()
+    root = markdown_tree("behind-relaunch")
+    notes = root / "notes"
+    (notes / "c.md").write_text("# Page C\n")
+    (notes / "relaunch.html").write_text(
+        "<!doctype html><title>relaunch page</title>"
+        "<a href=\"b.md\" style=\"position:fixed;left:0;right:0;top:0;height:50%;display:block\">Notes B</a>"
+        "<a href=\"c.md\" style=\"position:fixed;left:0;right:0;top:50%;bottom:0;display:block\">Notes C</a>")
+    page_url = "file://" + str(notes / "relaunch.html")
+    b_url, c_url = "file://" + str(notes / "b.md"), "file://" + str(notes / "c.md")
+    at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
+    refusal = "Only Markdown files in this page's folder open from here"
+    data = WORK / f"md-behind-relaunch-{time.time_ns()}"
+    seen = {}
+
+    def run1(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": page_url}):
+            return
+        up = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                    and e["detail"]["url"] == page_url, "relaunch.html loaded", after=t)
+        if not up:
+            return
+        entry = up["detail"]["entry"]
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+        r = arranged_pages(a)[0]
+        for name, url, fy in (("b", b_url, 4), ("c", c_url, 4 / 3)):
+            t = time.time()
+            xdo("mousemove", "--window", wid, str(r[0] + r[2] // 2), str(int(r[1] + r[3] / fy)), "click", "2")
+            seen[f"{name} behind"] = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == entry
+                                            and e["detail"]["url"] == url and e["detail"].get("markdown") is True,
+                                            f"{name}.md opened behind", after=t)
+            if not seen[f"{name} behind"]:
+                return
+        seen["saved"] = logged(lambda e: e["event"] == "navigator-saved", "the lanes saved", after=t)
+        seen["end"] = time.time()
+
+    log1 = steps_run(None, run1, data_dir=data)
+    ev1 = events(log1)
+    opened1 = [e["detail"] for e in ev1 if e["event"] == "entry-opened" and e["detail"].get("kind") == "markdown"]
+    check(f"{label}: control: run 1 opened both links behind, and opened neither in the viewer",
+          seen.get("end") is not None and opened1 == [], (sorted(seen), opened1))
+    kept = {name: saved_page_of(data, url) or {} for name, url in (("b", b_url), ("c", c_url), ("page", page_url))}
+    check(f"{label}: run 1's file is version {NAV_VERSION}, both lanes marked as a web page's link, the page unmarked",
+          (read_nav(data) or {}).get("version") == NAV_VERSION and kept["b"].get("link") == "page"
+          and kept["c"].get("link") == "page" and bool(kept["page"]) and "link" not in kept["page"], kept)
+
+    (notes / "b.md").unlink()
+    (notes / "b.md").symlink_to("../secret.md")
+    seen2 = {}
+
+    def run2(st):
+        if not (window_id() and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        if not handled(st, "bar", {"type": "toggle-pane"}):
+            return
+        pane = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], b_url)[1] is not None
+                      and pane_page(e["detail"], c_url)[1] is not None, "both lanes listed")
+        if not pane:
+            return
+        for name, url in (("c", c_url), ("b", b_url)):
+            row, page = pane_page(pane["detail"], url)
+            t = seen2[f"t select {name}"] = time.time()
+            if not handled(st, "pane", {"type": "select", "row": row["id"]}):
+                return
+            seen2[f"{name} opened"] = logged(is_event("entry-opened", entry=page["id"], kind="markdown", url=url),
+                                             f"{name}.md's lane opens in the viewer", after=t)
+            seen2[f"{name} served"] = logged(lambda e: e["event"] == "markdown-request"
+                                             and e["detail"]["url"] == at + f"{name}.md", f"{name}.md's page answered",
+                                             after=t)
+        seen2["b notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal,
+                                   "the moved page's notice", after=seen2["t select b"])
+        seen2["end"] = time.time()
+
+    log2 = steps_run(None, run2, data_dir=data)
+    ev2 = events(log2)
+    check(f"{label}: control: every step of run 2 was reached", seen2.get("end") is not None, sorted(seen2))
+    c_open, c_req = [(seen2.get(k) or {}).get("detail") or {} for k in ("c opened", "c served")]
+    check(f"{label}: control: relaunched, a lane whose file is unchanged opens, judged, its page served",
+          c_open.get("judged") is True and c_req.get("status") == 200 and c_req.get("refused") is None, (c_open, c_req))
+    b_open, b_req = [(seen2.get(k) or {}).get("detail") or {} for k in ("b opened", "b served")]
+    secret = [e["detail"] for e in ev2 if e["event"] == "markdown-request" and "secret" in e["detail"]["url"]]
+    check(f"{label}: relaunched, a lane whose file now leads out of the folder is refused when selected, "
+          "with a web page's link's notice",
+          b_open.get("judged") is True and b_req.get("refused") == "Moved" and bool(seen2.get("b notice"))
+          and secret == [], (b_open, b_req, secret))
+
+
 def pane_raw(st, label):
     """Sends ["pane-rects", label] and waits for its answer: the raw
     items, by name ({name: item}), or None."""
@@ -34977,6 +35093,7 @@ SCENARIOS = {
     "markdown-from-page": scenario_markdown_from_page,
     "markdown-behind": scenario_markdown_behind,
     "markdown-viewer-behind": scenario_markdown_viewer_behind,
+    "markdown-behind-relaunch": scenario_markdown_behind_relaunch,
     "markdown-stall": scenario_markdown_stall,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,

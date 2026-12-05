@@ -337,7 +337,8 @@ once the loop has ended, when there is no one left to tell.
   (`title_changed`, under "Events from a page's view"); `judged`, the
   Markdown pages whose address is the file a link resolved to, with that
   address and the refusal a link of that kind gets, which are checked
-  again as they open ("A Markdown page");
+  again as they open, kept over a restart in the navigator's file ("A
+  Markdown page");
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
@@ -668,7 +669,8 @@ struct TerminalView {
 `launch` gets everything the browser needs before it shows anything, in
 this order: the data folder with the old site-data folder deleted, the
 navigator from its file (`ui::NavigatorFile::read`), logging a damaged
-file set aside, the window, opened where the file says (`open_window`),
+file set aside, with `judged` taken from its pages' marks (`ui::Navigator::links`;
+"A Markdown page"), the window, opened where the file says (`open_window`),
 the container for the views, the content rules, the block lists' rules
 kept from before (`Lists::open`), the history of trusted visits (`ui::History::open`), logging a damaged
 file set aside too, and the settings (`ui::SettingsFile::read`, D180),
@@ -746,6 +748,8 @@ impl Browser {
         if let Some(a) = &aside {
             testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
         }
+        let judged: HashMap<String, (String, ui::Refused)> =
+            rows.links().map(|(id, url, link)| (id.to_string(), (url.to_string(), link.refused()))).collect();
         let window = open_window(event_loop, rows.frame());
         let container = wrapper::Container::new(&window);
         let commands = proxy.clone();
@@ -892,7 +896,7 @@ impl Browser {
             from_launcher: Default::default(),
             loads: Default::default(),
             blank_titles: Default::default(),
-            judged: HashMap::new(),
+            judged,
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -4908,9 +4912,13 @@ lane that waited while its file was swapped for a symbolic link out of
 the folder shows nothing of where it leads. The check is made as the
 page is read, on the view's reader, as every read of the file is. A
 page the user named (typed, dropped or picked) isn't `judged`: its name
-may lead elsewhere, as a dotfiles manager's links do. `judged` is held
-for the session only: a page restored from the navigator's file after a
-relaunch can't be told from one the user named, so it opens as named.
+may lead elsewhere, as a dotfiles manager's links do. `judged` outlives
+a restart (the Human, 2026-12-04: nothing changes over a restart): each
+save marks the page with its kind of link while its address is still the
+one noted (`link`, in `ui.md`'s navigator file), and the launch takes
+`judged` back from the marks, so a lane restored after a relaunch is
+checked as it opens, as it was before. A page that has gone elsewhere
+loses its mark at the next save.
 
 What a web page has and a Markdown page doesn't: Back and Forward
 (opening a linked file replaces the page's view, so there is no history
@@ -6683,7 +6691,9 @@ the user's actions (`apply`), a zoom (`zoom`) and opening or closing the pane
 on a termination signal. Each save first takes the window's frame
 (`frame`, kept as it was while the window is full screen, maximized or
 minimized), so a window moved or resized is written with the next save,
-at quit at the latest. A change a page makes by itself (its
+at quit at the latest; and gives each page its mark from `judged`
+(`ui::Navigator::set_links`), while the page's address is still the one
+noted there ("A Markdown page"). A change a page makes by itself (its
 address, its title) only changes the rows in memory, so it is written with
 the next save. An unchanged navigator is never rewritten. A write that
 fails is reported on standard error and in the test log, and the first
@@ -6695,6 +6705,7 @@ impl Browser {
         if let Some(f) = frame(&self.window) {
             self.ui.rows.set_frame(f);
         }
+        self.ui.rows.set_links(&self.judged);
         match self.file.save(&self.ui.rows) {
             ui::Saved::Unchanged => {}
             ui::Saved::Written => testlog::event!("navigator-saved", {}),
