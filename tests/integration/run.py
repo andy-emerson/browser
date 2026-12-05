@@ -18941,9 +18941,10 @@ def scenario_clear_browsing_data():
 # checked here against the keys the D166 table gives.
 SHORTCUT_PAGE_KEYS = [
     ("settings", "Ctrl+,"), ("new-row", "Ctrl+T"), ("reopen-closed-row", "Ctrl+Shift+T"), ("open-address", "Ctrl+L"), ("close-row", "Ctrl+W"),
-    ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
+    ("download-markdown", "Ctrl+S"), ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
     ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
-    ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("back", "Alt+Left"),
+    ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("toggle-preview", "Ctrl+Shift+P"),
+    ("back", "Alt+Left"),
     ("forward", "Alt+Right"), ("home", "Alt+Home"), ("show-history", "Ctrl+H"), ("show-favorites", "Ctrl+B"),
     ("toggle-favorite", "Ctrl+D"), ("toggle-lane-favorite", "Ctrl+Shift+D"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
     ("previous-row", "Ctrl+Shift+Tab or Ctrl+Page Up"),
