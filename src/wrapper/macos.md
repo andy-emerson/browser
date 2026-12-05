@@ -899,7 +899,7 @@ pub fn build_content(
     let pressed = Rc::new(mako::ui::PressSeen::default());
     watch_presses(&view, pressed.clone());
     let behind = Behind { navigate, open: Box::new(behind), log: Box::new(on_link), pressed };
-    front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, ended, Box::new(sent));
+    front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, (ended, Box::new(sent)));
     if opener.is_none() {
         add_anchoring(&view)?;
     }
@@ -4087,8 +4087,7 @@ fn front_delegates(
     judge: impl Fn(String) -> bool + 'static,
     behind: Behind,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
-    nav: Rc<RefCell<mako::ui::ViewNavigator>>,
-    sent: Box<dyn Fn(String, String)>,
+    (nav, sent): (Rc<RefCell<mako::ui::ViewNavigator>>, Box<dyn Fn(String, String)>),
 ) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
