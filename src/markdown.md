@@ -1758,6 +1758,10 @@ dotfiles manager's) is shown, as the file the user opened. Text that isn't UTF-8
 U+FFFD, as browsers show a text file. `render_and_links` gives the
 page's links with their text too (`to_html_and_links`).
 
+A page being edited (W5) is rendered from its text instead
+(`render_text_and_links`): the editor's text, held in Rust, with the same
+page around it, and no file read.
+
 A `judged` page whose name now leads elsewhere (`moved`) is not
 rendered: `refused_page` says it was refused, and `Serving` answers it
 as such (`Answer::Moved`).
@@ -1775,15 +1779,38 @@ impl Reach {
     }
 
     pub fn render_and_links(&self) -> (String, Vec<(String, String)>) {
+        let (body, links) = match self.read() {
+            Read::Bytes(bytes) => to_html_and_links(&String::from_utf8_lossy(&bytes)),
+            Read::TooLarge => ("<p>This file is too large to show: it is over 4 MB.</p>\n".to_string(), Vec::new()),
+            Read::Unreadable => ("<p>This file couldn't be read.</p>\n".to_string(), Vec::new()),
+        };
+        (page_html(&self.title(), &body), links)
+    }
+
+    pub fn read(&self) -> Read {
         let opened = self.real().and_then(|real| {
             let (file, at) = open_in(real.parent()?, &self.file).ok()?;
             (at == real).then_some(file)
         });
-        let (body, links) = match opened.map(|file| read_capped(file, MAX_BYTES)) {
-            Some(Ok(Some(bytes))) => to_html_and_links(&String::from_utf8_lossy(&bytes)),
-            Some(Ok(None)) => ("<p>This file is too large to show: it is over 4 MB.</p>\n".to_string(), Vec::new()),
-            _ => ("<p>This file couldn't be read.</p>\n".to_string(), Vec::new()),
-        };
+        match opened.map(|file| read_capped(file, MAX_BYTES)) {
+            Some(Ok(Some(bytes))) => Read::Bytes(bytes),
+            Some(Ok(None)) => Read::TooLarge,
+            _ => Read::Unreadable,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Read {
+    Bytes(Vec<u8>),
+    TooLarge,
+    Unreadable,
+}
+
+impl Reach {
+
+    pub fn render_text_and_links(&self, text: &str) -> (String, Vec<(String, String)>) {
+        let (body, links) = to_html_and_links(text);
         (page_html(&self.title(), &body), links)
     }
 
@@ -1792,6 +1819,10 @@ impl Reach {
     }
 }
 ```
+
+`read` is the file's bytes as `render` reads them, by the same steps and
+bounds, or why there are none: the editor reads its text with it (W5),
+on the view's reader, so a file is edited by the rules it is shown by.
 
 `read_capped` reads whole what it is given, or `None` if that holds more
 than `max` bytes; it reads at most one byte past `max`, so a file that
@@ -1972,6 +2003,12 @@ many.
   image cost more than the budget. One image is at most
   `MAX_IMAGE_BYTES` (32 MiB; `TooLarge`).
 
+- **The text, when the page is being edited** (W5, `editor.md`): main
+  gives the serving the editor's text (`set_text`), and the page is
+  rendered from that, not read from the file, until it is taken away. The
+  images and every other rule are as for the file's own page: the same
+  folder, the same budget, the same policy, and no script.
+
 `Serving::link` is `Reach::link` with that first rule; `link_now` is
 `Reach::link_now` with it, the part the browser's thread may ask. A
 refusal of `Busy` is never `Serving`'s: the wrapper gives it when the
@@ -2003,11 +2040,22 @@ pub struct Serving {
     asked: AtomicBool,
     left: AtomicU64,
     texts: Mutex<HashMap<String, String>>,
+    text: Mutex<Option<std::sync::Arc<str>>>,
 }
 
 impl Serving {
     pub fn new(reach: Reach) -> Serving {
-        Serving { reach, asked: AtomicBool::new(false), left: AtomicU64::new(PAGE_BUDGET), texts: Mutex::default() }
+        Serving { reach, asked: AtomicBool::new(false), left: AtomicU64::new(PAGE_BUDGET), texts: Mutex::default(), text: Mutex::default() }
+    }
+
+    pub fn set_text(&self, text: Option<std::sync::Arc<str>>) {
+        if let Ok(mut held) = self.text.lock() {
+            *held = text;
+        }
+    }
+
+    pub fn text(&self) -> Option<std::sync::Arc<str>> {
+        self.text.lock().ok().and_then(|t| t.clone())
     }
 
     pub fn link_text(&self, address: &str) -> String {
@@ -2048,7 +2096,10 @@ impl Serving {
             if self.reach.moved() {
                 return Answer::Moved(self.reach.refused_page());
             }
-            let (page, links) = self.reach.render_and_links();
+            let (page, links) = match self.text() {
+                Some(text) => self.reach.render_text_and_links(&text),
+                None => self.reach.render_and_links(),
+            };
             self.keep_texts(links);
             return Answer::Page(page);
         }

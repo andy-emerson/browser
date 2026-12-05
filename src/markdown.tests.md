@@ -1642,6 +1642,38 @@ fn the_page_is_served_only_for_a_navigation_to_it() {
 }
 ```
 
+A page being edited is rendered from the editor's text (W5): given the
+text, the page served is that text's, not the file's, its raw HTML still
+cleaned and its images still judged by the folder; taken away, the file
+is read again. Its links' texts are the text's. This fails if the text is
+ignored, or outlives being taken away, or skips the cleaning.
+
+```rust
+#[test]
+fn a_page_being_edited_is_rendered_from_its_text() {
+    let tree = Tree::new("serve-text", false);
+    let serving = Serving::new(tree.reach());
+    let page = serving.reach().page().to_string();
+    let served = || {
+        serving.link(&page);
+        match serving.answer(&page) {
+            Answer::Page(html) => html,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(served().contains("<h1 id=\"a\">A</h1>"), "control: the file");
+    serving.set_text(Some("# Edited\n\n[to B](b.md) <script>x()</script>\n".into()));
+    let html = served();
+    assert!(html.contains("<h1 id=\"edited\">Edited</h1>") && !html.contains(">A</h1>"), "{html}");
+    assert!(!html.contains("<script>x"), "{html}");
+    assert_eq!(serving.link_text(&tree.at("b.md")), "to B");
+    assert_eq!(serving.answer(&tree.at("pic.png")), Answer::Image(b"p".to_vec(), "image/png"));
+    assert_eq!(serving.answer(&tree.at("../secret.png")), Answer::Refused(Refusal::Outside));
+    serving.set_text(None);
+    assert!(served().contains("<h1 id=\"a\">A</h1>"), "the file again");
+}
+```
+
 A `judged` page (one whose address is the file a link resolved to) is
 served while its name is still that file, and refused as `Moved` once
 the name leads elsewhere: swapped for a symbolic link out of the folder,

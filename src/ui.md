@@ -255,6 +255,113 @@ impl LinkFrom {
 }
 ```
 
+A Markdown page (W4) shows its file one of four ways, its `Mode` (W5,
+the Human's rulings E3, E6, E7, 2026-12-05):
+
+- `preview`, the viewer's page under the Markdown bar: what a Markdown
+  page has always been, and what one with no mode is;
+- `edit`, the editor: the bar, and the file's text in a text area;
+- `split-edit` and `split-preview`, a split's two halves: two pages side
+  by side in one lane, the editor (its bar's Edit and Preview greyed) on
+  the left and the preview, with no bar, right beside it on its right.
+
+Like a page's link mark, the mode is not the page's: main holds it, by
+page id with the address it was set at (`Modes`), and the file writes it
+beside the page (E5: a split's layout is kept over a restart, each half
+with its mode). A page that has gone to another address has no mode
+there, so it is a preview again.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    #[default]
+    Preview,
+    Edit,
+    SplitEdit,
+    SplitPreview,
+}
+
+pub type Modes = std::collections::HashMap<String, (String, Mode)>;
+
+pub fn mode_of(modes: &Modes, page: &Page) -> Mode {
+    modes.get(&page.id).filter(|(at, _)| *at == page.url).map_or(Mode::Preview, |&(_, mode)| mode)
+}
+```
+
+A split is a `split-edit` page with its `split-preview` page right after
+it in the same lane, at the same address. Anything that breaks the pair
+leaves each half as itself, alone (the Human, 2026-12-05: closing the
+preview leaves the editor page, in Edit; closing the editor leaves the
+preview page, in Preview): `unsplit` turns a `split-edit` page with no
+preview beside it into `edit`, and a `split-preview` page with no editor
+beside it into `preview`, and forgets the modes of pages that are gone or
+at another address. Closing a half is one way to break a pair; moving one
+half to another lane, or a page between them, breaks it the same way, by
+the same rule (the Agent's reading of the ruling: the rule names closing,
+and a split's halves are only a split side by side). It gives the pages
+whose mode changed, for main to show them in their new mode.
+
+```rust
+impl Navigator {
+    pub fn unsplit(&self, modes: &mut Modes) -> Vec<String> {
+        let mut changed = Vec::new();
+        let mut kept = Modes::new();
+        for row in self.all() {
+            for (at, page) in row.pages.iter().enumerate() {
+                let mode = mode_of(modes, page);
+                let beside = |at: Option<usize>, want: Mode| {
+                    at.and_then(|at| row.pages.get(at)).is_some_and(|p| p.url == page.url && mode_of(modes, p) == want)
+                };
+                let now = match mode {
+                    Mode::SplitEdit if !beside(Some(at + 1), Mode::SplitPreview) => Mode::Edit,
+                    Mode::SplitPreview if !beside(at.checked_sub(1), Mode::SplitEdit) => Mode::Preview,
+                    other => other,
+                };
+                if now != mode {
+                    changed.push(page.id.clone());
+                }
+                if now != Mode::Preview {
+                    kept.insert(page.id.clone(), (page.url.clone(), now));
+                }
+            }
+        }
+        *modes = kept;
+        changed
+    }
+}
+```
+
+`split_beside` makes a split's preview: a new page right after `id` in
+its lane, at its address and with its title, if the lane has room (D177:
+at most `MAX_PAGES`), and gives its id. Its row stays selected, with the
+editor focused. The modes are main's to set.
+
+```rust
+impl Navigator {
+    pub fn split_beside(&mut self, id: &str) -> Option<String> {
+        let s = self.spot_of(id)?;
+        let at = self.row(s).place_of(id)?;
+        if self.row(s).pages.len() >= MAX_PAGES {
+            return None;
+        }
+        let editor = self.row(s).pages[at].clone();
+        let page = Page { id: self.new_id(), title: editor.title, url: editor.url, kind: Kind::Page, zoom: None };
+        let new = page.id.clone();
+        self.row_mut(s).insert_page(at + 1, page);
+        let row = self.row(s).id.clone();
+        if self.selected.as_ref().is_some_and(|(r, _)| *r == row) {
+            self.selected = Some((row, at));
+        }
+        Some(new)
+    }
+
+    pub fn lane_has_room(&self, id: &str) -> bool {
+        self.spot_of(id).is_some_and(|s| self.row(s).pages.len() < MAX_PAGES)
+    }
+}
+```
+
 `is_launcher` says whether a page is the launcher, by its kind alone.
 
 ```rust
@@ -2628,6 +2735,35 @@ pub const MIN_WIDTH: u32 = 600;
 pub const MIN_HEIGHT: u32 = 320;
 ```
 
+### A Markdown page's two views
+
+A Markdown page (W5) has up to two views in its place, by its mode
+(`Mode`): the editor's page, whose top is the Markdown bar (Edit ·
+Preview, Split, Download; E3, E6), and the viewer's page, the preview.
+`markdown_places` is where each goes in the page's place, or `None` for
+one not shown: in Edit and in a split's editor, the editor fills it; in
+Preview, the editor's page is cut to its bar, `MARKDOWN_BAR_HEIGHT` tall
+at the top (the page then shows its bar alone, `assets/editor/editor.html`),
+and the preview fills the rest; a split's preview fills it, with no bar
+(E7). A place shorter than the bar gives the bar all of it. The bar's
+height must agree with the page's own (`#bar`, 40 px).
+
+```rust
+pub const MARKDOWN_BAR_HEIGHT: u32 = 40;
+
+pub fn markdown_places(place: Rect, mode: Mode) -> (Option<Rect>, Option<Rect>) {
+    match mode {
+        Mode::Edit | Mode::SplitEdit => (Some(place), None),
+        Mode::SplitPreview => (None, Some(place)),
+        Mode::Preview => {
+            let bar = MARKDOWN_BAR_HEIGHT.min(place.height);
+            let rest = Rect { y: place.y + bar, height: place.height - bar, ..place };
+            (Some(Rect { height: bar, ..place }), Some(rest))
+        }
+    }
+}
+```
+
 ### A split and its dividers
 
 Between each two neighbouring pages of a split is a divider, a thin native
@@ -3498,6 +3634,8 @@ pub struct ChromeState {
     pub menu_button: MenuButtonState,
     #[serde(skip)]
     pub markdown: bool,
+    #[serde(skip)]
+    pub markdown_mode: Option<Mode>,
 }
 ```
 
@@ -5667,6 +5805,7 @@ pub struct BarPage {
     pub refused: bool,
     pub can_reload: bool,
     pub markdown: bool,
+    pub markdown_mode: Option<Mode>,
 }
 ```
 
@@ -5798,6 +5937,7 @@ impl Ui {
             can_reload: page.can_reload,
             menu_button: menu_button_state(SYSTEM),
             markdown: ours && page.markdown,
+            markdown_mode: page.markdown_mode.filter(|_| ours && page.markdown),
         };
         if !forced && self.last_bar.as_ref() == Some(&state) {
             return None;
@@ -6448,12 +6588,13 @@ impl ViewNavigator {
 
 ## The file
 
-The navigator is saved as `navigator.toml`, version 6 (M6, as the Human
+The navigator is saved as `navigator.toml`, version 7 (M6, as the Human
 ruled it on 2026-11-24: the rows, their sections and the window are kept
 over a restart; every launch starts at the launcher, with nothing
-selected and nothing loaded, D54; and W4, as the Human ruled it on
-2026-12-04: a lane made from a link stays checked over a restart). It
-holds:
+selected and nothing loaded, D54; W4, as the Human ruled it on
+2026-12-04: a lane made from a link stays checked over a restart; and W5,
+E5, as the Human ruled it on 2026-12-05: a split's layout is kept over a
+restart, each half with its mode). It holds:
 
 - `version`, first;
 - `pane`, whether the menu pane is open, left out while it is closed;
@@ -6469,9 +6610,11 @@ holds:
   and its pages, one to three, as one `[[item.page]]` table each, in order, the first on the
   left; a page is an `id`, a `title`, a `url` and a `kind` (`page`,
   `terminal` or `launcher`), and a web page zoomed away from the default
-  has its `zoom`, the level (under "Zoom"), and one made from a link to
+  has its `zoom`, the level (under "Zoom"), one made from a link to
   the Markdown file at its address its `link`, `markdown` or `page`
-  (`LinkFrom`, under "Pages, rows and sections"). A section has its `id`, its `name`, whether
+  (`LinkFrom`, under "Pages, rows and sections"), and a Markdown page in
+  a mode other than Preview its `mode`, `edit`, `split-edit` or
+  `split-preview` (`Mode`, there). A section has its `id`, its `name`, whether
   it is `collapsed`, and its rows, none or more, as one `[[item.row]]`
   table each, in order, shaped as a loose row is but for the `kind`, with
   their pages as `[[item.row.page]]` tables.
@@ -6544,6 +6687,16 @@ split even, and the next save that writes anything writes it without
 them. The version stayed 5: no reader takes a file without them for
 anything but what it is, since each was optional.
 
+A page's `mode` is version 7's one change from version 6, made the way
+`link` was: a build before it would read a mode as a key it doesn't know
+and set the file aside, so the version is new. A version-6 file is read
+as version 7 with no modes: every Markdown page in it opens in Preview,
+as it did when it was saved, and a `mode` in it, whatever its value, is
+ignored. In a version-7 file a `mode` that isn't one of the three is no
+mode (`lenient_mode`), and the rest of the file reads; a mode on a page
+that isn't a Markdown page is dropped, and a split's half whose other
+half isn't beside it is itself (`unsplit`).
+
 A page's `link` is version 6's one change from version 5. A build before
 it would read a mark as a key it doesn't know and set the file aside,
 and one that read past it would open the lane unchecked; so the version
@@ -6569,7 +6722,7 @@ holding it as a key it doesn't know (D31), and keeps the file aside. A
 looking, not the user's work.
 
 The versions before 5 are read and converted, and the next save that
-writes anything writes version 6; a browser built before version 5
+writes anything writes version 7; a browser built before version 5
 refuses a version-5 file as a format version it doesn't know, and keeps
 it aside (D31). Each version before 5 gave each row a `folder`, a name or
 empty, which was never shown as one: a row in a folder becomes a row of
@@ -6603,10 +6756,10 @@ below, keeps it aside (D31).
 pub struct Damaged(pub String);
 ```
 
-The version written. Versions 1 to 5 are read too.
+The version written. Versions 1 to 6 are read too.
 
 ```rust
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
 ```
 
 `Marks` are the pages made from a link: by page id, the address the
@@ -6618,13 +6771,16 @@ own, so there is one place a mark is kept.
 pub type Marks = std::collections::HashMap<String, (String, LinkFrom)>;
 ```
 
-`to_toml_marked` writes version 6, version first: the pane, its tab and
+`to_toml_saved` writes version 7, version first: the pane, its tab and
 the frame, and the items, without their splits, through the writing
 types (`WriteItem` and the rest, under "The formats"), each web page
 with its mark from `marks` while its address is the one noted: a page
 that has gone elsewhere is written with none, as `judged` checks it only
 at that address, and a page that isn't a web page never has one, since
-it could never be checked. `to_toml` is the same with no marks. The data
+it could never be checked; and each Markdown page with its mode from
+`modes` while its address is the one the mode was set at, Preview
+written as none. `to_toml_marked` is the same with no modes, and
+`to_toml` with no marks either. The data
 is strings, numbers, booleans and enums, so the `expect` treats a
 failure as a bug.
 
@@ -6635,16 +6791,20 @@ impl Navigator {
     }
 
     pub fn to_toml_marked(&self, marks: &Marks) -> String {
+        self.to_toml_saved(marks, &Modes::new())
+    }
+
+    pub fn to_toml_saved(&self, marks: &Marks, modes: &Modes) -> String {
         let items = self
             .items
             .iter()
             .map(|item| match item {
-                Item::Row(r) => WriteItem::Row(WriteRow::of(r, marks)),
+                Item::Row(r) => WriteItem::Row(WriteRow::of(r, marks, modes)),
                 Item::Section(s) => WriteItem::Section(WriteSection {
                     id: &s.id,
                     name: &s.name,
                     collapsed: s.collapsed,
-                    rows: s.rows.iter().map(|r| WriteRow::of(r, marks)).collect(),
+                    rows: s.rows.iter().map(|r| WriteRow::of(r, marks, modes)).collect(),
                 }),
             })
             .collect();
@@ -6654,9 +6814,10 @@ impl Navigator {
 }
 
 impl<'a> WriteRow<'a> {
-    fn of(r: &'a Row, marks: &Marks) -> WriteRow<'a> {
+    fn of(r: &'a Row, marks: &Marks, modes: &Modes) -> WriteRow<'a> {
         let link = |p: &Page| marks.get(&p.id).filter(|(at, _)| *at == p.url && p.kind == Kind::Page).map(|&(_, l)| l);
-        let page = |p: &'a Page| WritePage { id: &p.id, title: &p.title, url: &p.url, kind: p.kind, zoom: p.zoom, link: link(p) };
+        let mode = |p: &Page| Some(mode_of(modes, p)).filter(|&m| m != Mode::Preview && markdown_page(p));
+        let page = |p: &'a Page| WritePage { id: &p.id, title: &p.title, url: &p.url, kind: p.kind, zoom: p.zoom, link: link(p), mode: mode(p) };
         WriteRow { id: &r.id, pages: r.pages.iter().map(page).collect() }
     }
 }
@@ -6693,11 +6854,12 @@ fn without_settings(items: Vec<ReadItem>) -> Vec<Item> {
 }
 ```
 
-`read_toml` reads the version first, ignoring the rest, to choose the
-format, and refuses any version it doesn't know. It gives the navigator
-and the marks the file holds; `from_toml` is the navigator alone.
+`read_toml_saved` reads the version first, ignoring the rest, to choose the
+format, and refuses any version it doesn't know. It gives the navigator,
+the marks and the modes the file holds; `read_toml` is the navigator and
+the marks, and `from_toml` the navigator alone.
 
-A version-6 or version-5 file (`from_items_file`) is read as written, without a page
+A version-7, -6 or -5 file (`from_items_file`) is read as written, without a page
 of the old kind `settings` (`without_settings`). Every id must be one `valid_id` accepts, and every row
 must hold one to three pages (`check_rows`), or the file is damaged. What
 can be put right is, rather than the file refused: an id that repeats one
@@ -6734,21 +6896,27 @@ impl Navigator {
     }
 
     pub fn read_toml(text: &str) -> Result<(Navigator, Marks), Damaged> {
-        let unmarked = |n: Result<Navigator, Damaged>| n.map(|n| (n, Marks::new()));
+        Navigator::read_toml_saved(text).map(|(n, marks, _)| (n, marks))
+    }
+
+    pub fn read_toml_saved(text: &str) -> Result<(Navigator, Marks, Modes), Damaged> {
+        let unmarked = |n: Result<Navigator, Damaged>| n.map(|n| (n, Marks::new(), Modes::new()));
         match toml::from_str::<Version>(text).map_err(damaged)?.version {
             1 => unmarked(Navigator::from_old(version_1(text)?, true, false)),
             2 => unmarked(Navigator::from_old(converted(text)?, true, true)),
             3 => unmarked(Navigator::from_old(converted(text)?, false, true)),
             4 => unmarked(Navigator::from_old(version_4(text)?, false, true)),
-            5 => Navigator::from_items_file(text, false),
-            FORMAT_VERSION => Navigator::from_items_file(text, true),
+            5 => Navigator::from_items_file(text, false, false),
+            6 => Navigator::from_items_file(text, true, false),
+            FORMAT_VERSION => Navigator::from_items_file(text, true, true),
             v => Err(Damaged(format!("unknown format version {v}"))),
         }
     }
 
-    fn from_items_file(text: &str, marked: bool) -> Result<(Navigator, Marks), Damaged> {
+    fn from_items_file(text: &str, marked: bool, moded: bool) -> Result<(Navigator, Marks, Modes), Damaged> {
         let file: FileRead = toml::from_str(text).map_err(damaged)?;
         let links = if marked { read_links(&file.items) } else { Vec::new() };
+        let read_modes = if moded { read_page_modes(&file.items) } else { Vec::new() };
         let items = without_settings(file.items);
         if let Some(id) = items.iter().flat_map(Item::ids).find(|id| !valid_id(id)) {
             return Err(Damaged(format!("bad id {id:?}")));
@@ -6769,7 +6937,9 @@ impl Navigator {
         n.frame = file.window;
         n.trusted = file.trusted;
         let marks = marks_of(&n, links);
-        Ok((continues(n)?, marks))
+        let mut modes = modes_of(&n, read_modes);
+        n.unsplit(&mut modes);
+        Ok((continues(n)?, marks, modes))
     }
 
     fn from_old(rows: Vec<(String, ReadRow)>, launchers: bool, row_ids: bool) -> Result<Navigator, Damaged> {
@@ -6809,6 +6979,27 @@ fn read_links(items: &[ReadItem]) -> Vec<Option<LinkFrom>> {
         ReadItem::Section(s) => s.rows.as_slice(),
     });
     rows.flat_map(|r| &r.pages).filter(|p| !matches!(p.kind, ReadKind::Settings)).map(|p| p.link).collect()
+}
+
+fn read_page_modes(items: &[ReadItem]) -> Vec<Option<Mode>> {
+    let rows = items.iter().flat_map(|item| match item {
+        ReadItem::Row(r) => std::slice::from_ref(r),
+        ReadItem::Section(s) => s.rows.as_slice(),
+    });
+    rows.flat_map(|r| &r.pages).filter(|p| !matches!(p.kind, ReadKind::Settings)).map(|p| p.mode).collect()
+}
+
+fn modes_of(n: &Navigator, read: Vec<Option<Mode>>) -> Modes {
+    let pages = n.all().flat_map(|r| &r.pages);
+    pages
+        .zip(read)
+        .filter(|(p, _)| markdown_page(p))
+        .filter_map(|(p, mode)| Some((p.id.clone(), (p.url.clone(), mode.filter(|&m| m != Mode::Preview)?))))
+        .collect()
+}
+
+fn markdown_page(p: &Page) -> bool {
+    p.kind == Kind::Page && crate::viewer::markdown::is_markdown(&p.url)
 }
 
 fn marks_of(n: &Navigator, links: Vec<Option<LinkFrom>>) -> Marks {
@@ -6880,15 +7071,15 @@ struct Version {
 }
 ```
 
-A version-6 or version-5 file is the version, the pane, its tab, the window's frame, the
+A version-7, -6 or -5 file is the version, the pane, its tab, the window's frame, the
 trust switch, and the
 items, each written as an `[[item]]` table, with its rows and pages,
-each page with its mark (`File`, `WriteItem`, `WriteSection`,
+each page with its mark and mode (`File`, `WriteItem`, `WriteSection`,
 `WriteRow`, `WritePage`, borrowing the navigator's items and taking the
 marks beside them); read, it is the same tables (`FileRead`, `ReadItem`,
 `ReadSection`, `ReadRow`, `ReadPage`), but that a page's kind may also
 be `settings` (`ReadKind`), which `without_settings` leaves out, that a
-page's `link` is read leniently (`lenient_link`), and that the keys no
+page's `link` and `mode` are read leniently (`lenient_link`, `lenient_mode`), and that the keys no
 longer written, `selected` and `focused` at the top and `dividers` in a
 row, are taken as any value and ignored (`serde::de::IgnoredAny`). Other
 unknown keys are refused, at the top and in an item, a section, a row or
@@ -6943,6 +7134,8 @@ struct WritePage<'a> {
     zoom: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<LinkFrom>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<Mode>,
 }
 
 #[derive(Deserialize)]
@@ -7005,6 +7198,8 @@ struct ReadPage {
     zoom: Option<f64>,
     #[serde(default, deserialize_with = "lenient_link")]
     link: Option<LinkFrom>,
+    #[serde(default, deserialize_with = "lenient_mode")]
+    mode: Option<Mode>,
 }
 
 #[derive(Deserialize)]
@@ -7081,6 +7276,19 @@ whatever it held (`read_toml`), so it never damages one.
 fn lenient_link<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<LinkFrom>, D::Error> {
     let value = toml::Value::deserialize(d)?;
     Ok(Some(LinkFrom::deserialize(value).unwrap_or(LinkFrom::Markdown)))
+}
+```
+
+`lenient_mode` reads a page's `mode` the same way, and what it can't read
+is no mode: the page opens as a preview, as every Markdown page did
+before W5, which reads its file and nothing else; a split's other half
+is then alone, and `unsplit` makes it itself. A version-6 or older file's
+`mode` is dropped whatever it held.
+
+```rust
+fn lenient_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Mode>, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    Ok(Mode::deserialize(value).ok())
 }
 ```
 
@@ -7190,7 +7398,7 @@ struct Entry {
 
 fn version_1(text: &str) -> Result<Vec<(String, ReadRow)>, Damaged> {
     let file: Version1 = toml::from_str(text).map_err(damaged)?;
-    let page = |e: Entry| ReadPage { id: e.id, title: e.title, url: e.url, kind: e.kind, zoom: None, link: None };
+    let page = |e: Entry| ReadPage { id: e.id, title: e.title, url: e.url, kind: e.kind, zoom: None, link: None, mode: None };
     let row = |e: Entry| (e.folder.clone(), ReadRow::new(String::new(), vec![page(e)]));
     Ok(file.entries.into_iter().map(row).collect())
 }
@@ -7378,12 +7586,12 @@ pub struct SetAside {
 }
 ```
 
-`read` reads the navigator from `navigator.toml` (`from_toml`, which also
-reads versions 1 to 5). A file of an older version is read, not rewritten:
-the text kept as saved is the navigator as version 6 writes it, so the
-file is written, in version 6, at the first save after what it holds
-changes. It gives the marks the file holds too (`read_toml`), which main
-takes as its `judged`. No file is an empty navigator, and nothing saved yet. A
+`read` reads the navigator from `navigator.toml` (`read_toml_saved`, which also
+reads versions 1 to 6). A file of an older version is read, not rewritten:
+the text kept as saved is the navigator as version 7 writes it, so the
+file is written, in version 7, at the first save after what it holds
+changes. It gives the marks and the modes the file holds too, which main
+takes as its `judged` and its `modes`. No file is an empty navigator, and nothing saved yet. A
 file that can't be read, or can't be parsed, is damaged, and `set_aside`
 keeps it aside, not lost (D31): it is renamed with a timestamp, the
 navigator starts empty, and the pane says so. If it can't even be moved
@@ -7391,16 +7599,20 @@ aside, saving is off, so the file is never written over.
 
 ```rust
 impl NavigatorFile {
-    pub fn read(dir: &Path) -> (NavigatorFile, Navigator, Marks, Option<SetAside>) {
+    pub fn read(dir: &Path) -> (NavigatorFile, Navigator, Marks, Modes, Option<SetAside>) {
         let file = |saved, saving: bool| NavigatorFile { dir: saving.then(|| dir.to_path_buf()), saved, failure_reported: false };
-        let why = match std::fs::read_to_string(dir.join(NAVIGATOR_FILE)).map(|text| Navigator::read_toml(&text)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(None, true), Navigator::new(), Marks::new(), None),
+        let why = match std::fs::read_to_string(dir.join(NAVIGATOR_FILE)).map(|text| Navigator::read_toml_saved(&text)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return (file(None, true), Navigator::new(), Marks::new(), Modes::new(), None);
+            }
             Err(e) => e.to_string(),
             Ok(Err(damaged)) => damaged.0,
-            Ok(Ok((rows, marks))) => return (file(Some(rows.to_toml_marked(&marks)), true), rows, marks, None),
+            Ok(Ok((rows, marks, modes))) => {
+                return (file(Some(rows.to_toml_saved(&marks, &modes)), true), rows, marks, modes, None);
+            }
         };
         let aside = set_aside(dir, &why);
-        (file(None, aside.saving), Navigator::new(), Marks::new(), Some(aside))
+        (file(None, aside.saving), Navigator::new(), Marks::new(), Modes::new(), Some(aside))
     }
 }
 ```
@@ -7444,14 +7656,14 @@ pub enum Saved {
 }
 ```
 
-`save` writes the navigator, with main's marks (`to_toml_marked`), only
+`save` writes the navigator, with main's marks and modes (`to_toml_saved`), only
 when what the file holds changed: its text is compared with `saved`. A write that fails leaves the change unsaved in memory, and
 the next save tries again.
 
 ```rust
 impl NavigatorFile {
-    pub fn save(&mut self, rows: &Navigator, marks: &Marks) -> Saved {
-        let text = rows.to_toml_marked(marks);
+    pub fn save(&mut self, rows: &Navigator, marks: &Marks, modes: &Modes) -> Saved {
+        let text = rows.to_toml_saved(marks, modes);
         let Some(dir) = &self.dir else { return Saved::Unchanged };
         if self.saved.as_ref() == Some(&text) {
             return Saved::Unchanged;
@@ -10469,10 +10681,11 @@ pub enum Command {
     ShowHistory,
     ShowFavorites,
     ToggleLaneFavorite,
+    TogglePreview,
 }
 
 impl Command {
-    pub const ALL: [Command; 28] = [
+    pub const ALL: [Command; 29] = [
         Command::Settings,
         Command::NewRow,
         Command::ReopenClosedRow,
@@ -10490,6 +10703,7 @@ impl Command {
         Command::ZoomIn,
         Command::ZoomOut,
         Command::ActualSize,
+        Command::TogglePreview,
         Command::Back,
         Command::Forward,
         Command::Home,
@@ -10533,6 +10747,7 @@ impl Command {
             Command::ShowHistory => "show-history",
             Command::ShowFavorites => "show-favorites",
             Command::ToggleLaneFavorite => "toggle-lane-favorite",
+            Command::TogglePreview => "toggle-preview",
         }
     }
 
@@ -10645,7 +10860,11 @@ Show Bookmarks, beside its ⌘Y) and Ctrl+B on Linux (Firefox's
 bookmarks sidebar, the form the tab takes; Chrome there has none for
 its bookmarks but its manager's Ctrl+Shift+O); Add Lane to Favorites is
 ⇧⌘D and Ctrl+Shift+D, Chrome's and Firefox's Bookmark All Tabs, beside
-the star's ⌘D. No other command has Y or B, nor D with Shift. In a
+the star's ⌘D. No other command has Y or B, nor D with Shift. W5's
+Edit/Preview toggle on a Markdown page is ⇧⌘P on the Mac and
+Ctrl+Shift+P on Linux, GitHub's key for its own Edit/Preview toggle
+(the Human, 2026-12-05, by D166: the habits of the active viewer's
+users); no other command has P with Shift (Print is P without it). In a
 terminal on Linux Ctrl+H is the shell's erase and stays the
 terminal's, as every key but the way out does. `command` is the command a key is, if any:
 exactly that key and those modifiers, or the command's second key
@@ -10696,6 +10915,7 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::ShowFavorites if mac => (Key::Char('b'), mods(false, false, true, true)),
         Command::ShowFavorites => (Key::Char('b'), accel(false)),
         Command::ToggleLaneFavorite => (Key::Char('d'), accel(true)),
+        Command::TogglePreview => (Key::Char('p'), accel(true)),
     };
     Some(Chord { key, mods })
 }
@@ -11062,6 +11282,8 @@ const MAC_MENUS: Menus = &[
             Some(Command::ZoomIn),
             Some(Command::ZoomOut),
             Some(Command::ActualSize),
+            None,
+            Some(Command::TogglePreview),
         ],
     ),
     (
@@ -11097,6 +11319,7 @@ pub const BUTTON_MENU: Menus = &[
             Some(Command::ZoomIn),
             Some(Command::ZoomOut),
             Some(Command::ActualSize),
+            Some(Command::TogglePreview),
         ],
     ),
     (
@@ -11165,6 +11388,7 @@ impl Command {
                 | C::ActualSize
                 | C::ToggleFavorite
                 | C::ToggleLaneFavorite
+                | C::TogglePreview
         );
         match viewer {
             Viewer::Page => true,
@@ -11262,6 +11486,7 @@ impl Ui {
                     Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => view,
                     Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
                     Command::ToggleLaneFavorite => self.lane_target().is_some(),
+                    Command::TogglePreview => bar.is_some_and(|b| matches!(b.markdown_mode, Some(Mode::Edit | Mode::Preview))),
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
                         view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
@@ -11287,6 +11512,7 @@ impl Ui {
             Command::ShowDownloads if self.downloads.is_open() => "Hide Downloads",
             Command::ToggleFavorite if self.last_bar.as_ref().is_some_and(|b| b.starred) => "Remove from Favorites",
             Command::ToggleLaneFavorite if self.lane_starred() => "Remove Lane from Favorites",
+            Command::TogglePreview if self.last_bar.as_ref().is_some_and(|b| b.markdown_mode != Some(Mode::Edit)) => "Show Editor",
             _ => title(command),
         }
     }
@@ -11328,6 +11554,7 @@ fn title(command: Command) -> &'static str {
         Command::ShowHistory => "Show History",
         Command::ShowFavorites => "Show Favorites",
         Command::ToggleLaneFavorite => "Add Lane to Favorites",
+        Command::TogglePreview => "Show Preview",
     }
 }
 ```
@@ -11483,6 +11710,7 @@ pub fn shortcuts(system: System) -> Shortcuts {
                         Command::ShowDownloads => "Show or Hide Downloads",
                         Command::ToggleFavorite => "Add to or Remove from Favorites",
                         Command::ToggleLaneFavorite => "Add Lane to or Remove Lane from Favorites",
+                        Command::TogglePreview => "Show Markdown's Editor or Preview",
                         _ => title(c),
                     },
                     key: reach.join(" or "),

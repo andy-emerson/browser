@@ -75,6 +75,7 @@ use tao::window::{Window, WindowBuilder};
 use wry::{NewWindowFeatures, NewWindowResponse, WebView};
 
 use mako::ui::{ChromeMessage, Kind, LauncherMessage, PaneMessage, Rect, ViewNavigator};
+use mako::viewer::editor::{self, Ask, EditorMessage};
 use mako::viewer::{Ended, Pty, TerminalMessage, ToPage};
 use mako::{ui, viewer};
 use wrapper::{AppEvent, ListsEvent, ViewEvent};
@@ -338,7 +339,10 @@ once the loop has ended, when there is no one left to tell.
   Markdown pages whose address is the file a link resolved to, with that
   address and the kind of link (`ui::Marks`), which are checked again as
   they open, kept over a restart in the navigator's file ("A Markdown
-  page"); and `typed_sign_in`, the name and password split from an
+  page"); `modes`, each Markdown page's mode (Edit, Preview, or a split's
+  half, `ui::Modes`), kept over a restart in the navigator's file too, and
+  `docs`, each edited file's text, by its address ("The Markdown
+  editor"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
   hands it to that page's load (`load_user`);
 - `backgrounds`, the background the engine last reported for each view
@@ -418,6 +422,8 @@ struct Browser {
     loads: std::collections::HashSet<String>,
     blank_titles: std::collections::HashSet<String>,
     judged: ui::Marks,
+    modes: ui::Modes,
+    docs: HashMap<String, Doc>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -523,13 +529,13 @@ struct Born {
 
 ### Running views
 
-A page's running view is a web page's, a Markdown page's (W4), a
+A page's running view is a web page's, a Markdown page's (W4; boxed, since it holds up to two views), a
 launcher's or a terminal's.
 
 ```rust
 enum Running {
     Page(PageView),
-    Markdown(MarkdownView),
+    Markdown(Box<MarkdownView>),
     Launcher(LauncherView),
     Terminal(TerminalView),
 }
@@ -559,7 +565,7 @@ impl Running {
     fn view(&self) -> &WebView {
         match self {
             Running::Page(p) => &p.view,
-            Running::Markdown(m) => &m.view,
+            Running::Markdown(m) => m.main(),
             Running::Launcher(l) => &l.view,
             Running::Terminal(t) => &t.view,
         }
@@ -571,7 +577,7 @@ impl Running {
                 let _ = bar.focus();
             }
             Running::Page(p) => wrapper::focus(&p.view),
-            Running::Markdown(m) => wrapper::focus(&m.view),
+            Running::Markdown(m) => m.focus(),
             Running::Terminal(t) => {
                 wrapper::focus(&t.view);
                 let _ = t.view.evaluate_script(&ToPage::Focus.script());
@@ -624,20 +630,72 @@ impl PageView {
 }
 ```
 
-A Markdown page's running view (W4; "A Markdown page") holds its
-generation, the web view, the rule store that governs it, kept for
-as long as the page lives, as a web page's is, and its reader
-(`wrapper::MarkdownReader`), the one thread that reads its files, which
-dropping the view closes (`wrapper/mod.md`, "One reader per view"). It
-has no navigator: its address is the page's in the rows, which changes
-only when main opens another file in its place, in a new view.
+A Markdown page's running view (W4, W5; "A Markdown page", "The
+Markdown editor") holds its generation, its file's address (`url`), what
+it may load (`reach`, and `moved`, the notice a page made from a link
+gets if its name now leads elsewhere), the sender its views' events go
+through (`to`), and its reader (`wrapper::MarkdownReader`), the one
+thread that reads its files, which dropping the view closes
+(`wrapper/mod.md`, "One reader per view"). It has up to two views, by its
+mode (`ui::Mode`, kept as `mode`): the preview, the viewer's own view, with
+the rule store that governs it, kept for as long as it lives, as a web
+page's is, its serving (`markdown::Serving`, which main gives the
+editor's text) and its renders (`editor::Renders`, E2); and the editor's
+page, our own view, with what Rust knows of its text (`editor::PageText`),
+whether its page has said it is ready, and the bar's state it was last
+sent. Each is built when the mode first needs it, and kept while the page
+lives. It has no navigator: its address is the page's in the rows, which
+changes only when main opens another file in its place, in a new view.
+
+`main` is the view that stands for the page (placed, focused, read for
+full screen): the editor in Edit and a split's editor, the preview
+otherwise; `focus` gives it the keyboard, and the editor's text area with
+it.
 
 ```rust
 struct MarkdownView {
     gen: u64,
+    url: String,
+    reach: viewer::markdown::Reach,
+    moved: ui::Refused,
+    to: wrapper::ViewSender,
+    reader: wrapper::MarkdownReader,
+    mode: ui::Mode,
+    preview: Option<Preview>,
+    editor: Option<EditorView>,
+}
+
+struct Preview {
     view: WebView,
     _store: Rc<Store>,
-    _reader: wrapper::MarkdownReader,
+    serving: std::sync::Arc<viewer::markdown::Serving>,
+    renders: editor::Renders,
+}
+
+struct EditorView {
+    view: WebView,
+    text: editor::PageText,
+    ready: bool,
+    bar: Option<editor::Bar>,
+}
+
+impl MarkdownView {
+    fn main(&self) -> &WebView {
+        let editing = matches!(self.mode, ui::Mode::Edit | ui::Mode::SplitEdit);
+        match (&self.editor, &self.preview) {
+            (Some(e), _) if editing => &e.view,
+            (_, Some(p)) => &p.view,
+            (Some(e), None) => &e.view,
+            (None, None) => unreachable!("a Markdown page's view has one of its two views from its opening (`sync_markdown`)"),
+        }
+    }
+
+    fn focus(&self) {
+        wrapper::focus(self.main());
+        if let Some(e) = self.editor.as_ref().filter(|_| matches!(self.mode, ui::Mode::Edit | ui::Mode::SplitEdit)) {
+            let _ = e.view.evaluate_script("window.makoEditor && window.makoEditor.focus();");
+        }
+    }
 }
 ```
 
@@ -747,7 +805,7 @@ impl Browser {
     fn launch(event_loop: &EventLoop<AppEvent>, proxy: EventLoopProxy<AppEvent>, menus: wrapper::MenuBar) -> Browser {
         let (data, move_notice) = data_dir();
         delete_old_site_data(&data);
-        let (file, rows, judged, aside) = ui::NavigatorFile::read(&data);
+        let (file, rows, judged, modes, aside) = ui::NavigatorFile::read(&data);
         if let Some(a) = &aside {
             testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
         }
@@ -899,6 +957,8 @@ impl Browser {
             loads: Default::default(),
             blank_titles: Default::default(),
             judged,
+            modes,
+            docs: HashMap::new(),
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -2885,6 +2945,9 @@ impl Browser {
             ViewEvent::MarkdownBehind { link, file } => {
                 self.open_markdown_behind(id, &file, &wrapper::take_link_title(key, &link));
             }
+            ViewEvent::Editor(message) => self.handle_editor(id, message),
+            ViewEvent::MarkdownRead { url, read } => self.markdown_read(&url, read),
+            ViewEvent::Rendered => self.rendered(id),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
             ViewEvent::Icon(png) => {
@@ -3601,6 +3664,7 @@ impl Browser {
             C::ShowHistory => self.show_tab(ui::Tab::History),
             C::ShowFavorites => self.show_tab(ui::Tab::Favorites),
             C::ToggleLaneFavorite => self.toggle_lane_favorite(),
+            C::TogglePreview => self.toggle_preview(),
         }
     }
 
@@ -4600,6 +4664,12 @@ anything build a view while a drag goes on in the pane (S4): an action
 that comes then (a page opening a new one) leaves its pages to the end of
 the drag, which builds what is then shown.
 
+A split's half left alone by the change (its other half closed or moved
+away) is itself again (`ui::Navigator::unsplit`, the Human's ruling of
+2026-12-05), each running Markdown page's views follow its mode, and a
+file's edited text no page shows any more is dropped ("The Markdown
+editor").
+
 Then the views are arranged, the navigator saved, and the bar and the pane
 told what changed. The arrangement gives the focused page the keyboard
 (`arrange`), but for a press on a row in the pane and a section's own
@@ -4637,6 +4707,7 @@ impl Browser {
     }
 
     fn apply_as(&mut self, keyboard: bool, build: bool) {
+        self.ui.rows.unsplit(&mut self.modes);
         let selected = self.ui.rows.selected().is_some();
         let gone: Vec<String> = self
             .running
@@ -4657,6 +4728,8 @@ impl Browser {
             self.clear_refusal(&slot);
         }
         let failed = if build && !self.ui.dragging() { self.open_shown() } else { Vec::new() };
+        self.sync_all_markdown();
+        self.prune_docs();
         self.arrange_for(keyboard);
         self.save();
         self.push_pane();
@@ -4981,8 +5054,18 @@ What a web page has and a Markdown page doesn't: Back and Forward
 to go back through), find, zoom and printing (each acts on a web page's
 view only, and does nothing here), and the outline's own grey (the
 default grey is used: reading the page's background needs a script). A
-Reload renders the file again (`reload_markdown`, from `act`): the view
-asks for its page again, and the handler reads and renders the file.
+Reload renders the page again (`reload_markdown`, from `act`): the
+preview asks for its page again, and the handler reads and renders the
+file, or, while the file is being edited, renders the text being edited
+without reading the file (E8, "The Markdown editor").
+
+A Markdown page's view is its preview and, but in a split's preview, the
+editor's page above it or in its place, by its mode (W5, "The Markdown
+editor"); `open_markdown` makes the page's running view, with its own
+reader, and has `sync_markdown_view` build what its mode shows.
+`build_preview` builds the preview: the viewer's view, given the content
+rules as above and the text it renders from (the editor's, if the file
+is being edited, else none), and loaded.
 
 ```rust
 impl Browser {
@@ -4994,30 +5077,48 @@ impl Browser {
             Some(why) => (reach.judged(), why),
             None => (reach, ui::Refused::MarkdownLink),
         };
-        let (view, reader) = match wrapper::build_markdown_view(&self.container, to, reach, moved) {
+        let view = MarkdownView {
+            gen,
+            url: url.to_string(),
+            reach,
+            moved,
+            to: to.clone(),
+            reader: wrapper::MarkdownReader::new(),
+            mode: ui::Mode::Preview,
+            preview: None,
+            editor: None,
+        };
+        if !self.sync_markdown_view(id, view, true) {
+            return false;
+        }
+        testlog::event!("entry-opened", { "entry": id, "kind": "markdown", "url": url, "page": page, "judged": judged.is_some() });
+        true
+    }
+
+    fn build_preview(&mut self, id: &str, m: &MarkdownView, text: Option<std::sync::Arc<str>>) -> Option<Preview> {
+        let (view, serving) = match wrapper::build_markdown_view(&self.container, &m.to, m.reach.clone(), m.moved, &m.reader) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "markdown view failed", e);
-                return false;
+                return None;
             }
         };
         let own = match wrapper::rule_store(&view) {
             Ok(own) => own,
             Err(e) => {
                 open_failed(id, "content rules failed to apply", e);
-                return false;
+                return None;
             }
         };
         self.maker.rules.add_to(&own);
         let store = self.maker.store_for(own, None);
         self.maker.governing.borrow_mut().insert(id.to_string(), Rc::downgrade(&store));
-        if let Err(e) = wrapper::load_url(&view, &page) {
+        serving.set_text(text);
+        if let Err(e) = wrapper::load_url(&view, m.reach.page()) {
             open_failed(id, "markdown page failed to load", e);
-            return false;
+            return None;
         }
-        self.running.insert(id.to_string(), Running::Markdown(MarkdownView { gen, view, _store: store, _reader: reader }));
-        testlog::event!("entry-opened", { "entry": id, "kind": "markdown", "url": url, "page": page, "judged": judged.is_some() });
-        true
+        Some(Preview { view, _store: store, serving, renders: editor::Renders::default() })
     }
 }
 ```
@@ -5074,15 +5175,416 @@ impl Browser {
         self.apply();
     }
 
-    fn reload_markdown(&self) -> bool {
-        let Some(Running::Markdown(m)) = self.focused().and_then(|id| self.running.get(&id)) else { return false };
-        let _ = m.view.reload();
+    fn reload_markdown(&mut self) -> bool {
+        let Some(id) = self.focused() else { return false };
+        let text = match self.running.get(&id) {
+            Some(Running::Markdown(m)) => self.doc_text(&m.url),
+            _ => return false,
+        };
+        if let Some(Running::Markdown(m)) = self.running.get_mut(&id) {
+            if let Some(p) = &mut m.preview {
+                render(&id, p, text, false);
+            }
+        }
         true
     }
 
     fn open_web_lane(&mut self, url: &str) {
         testlog::event!("markdown-web", { "url": url });
         self.open_lane(&[url.to_string()]);
+    }
+}
+```
+
+### The Markdown editor
+
+A Markdown page can be edited (W5, D226; `viewer::editor`, "The Markdown
+editor: the text, held in Rust"). Its mode (`ui::Mode`, kept in `modes`
+by page id and saved with the navigator, E5) says what it shows: the
+preview under the Markdown bar, the editor, or one half of a split. Its
+views follow its mode (`sync_markdown`), each built when first needed and
+kept while the page lives:
+
+- **Preview** (every Markdown page's first mode): the editor's page cut
+  to its bar at the top, and the preview, the viewer's own view (W4),
+  under it (`ui::markdown_places`). The preview renders when the user
+  switches to it, not as the text changes (E7): from the text being
+  edited, if the file is being edited anywhere, else from the file.
+- **Edit**: the editor's page, its bar and the text area, filling the
+  page's place.
+- **A split** (E7): two pages side by side in one lane, the editor on the
+  left (its bar's Edit and Preview greyed; Split unsplits it), and the
+  preview on the right, with no bar, which redraws as the text changes,
+  by E2's rule (`editor::Renders`: at most one render running, exactly one
+  more after it for changes made during it, no timer). Split is greyed
+  where the lane holds three pages already (D177). Closing either half,
+  or moving it away, leaves the other as itself (`ui::Navigator::unsplit`,
+  in `apply_as`). Download is greyed until it is built (task 3).
+
+**One text per file** (E4). The text being edited is `docs`', by the
+file's address: read once, on the page's reader, the first time a page of
+that file goes to Edit (`ensure_doc`, `wrapper::read_for_editing`), with
+line feeds alone and the file's line endings remembered (E9,
+`editor::Buffer::from_file`). Every page of that file edits and previews
+that one text; the pages never talk to each other, and Rust sends each
+editor page the text when another changed it (`edited`). A file's text is
+dropped when no page of the rows shows the file any more (`prune_docs`):
+until closing with edits asks first (task 4), those edits are lost then,
+and at quit (D226). Nothing of it is ever written.
+
+**Reload** (E8) renders the page's preview again from the text being
+edited, if any, without reading the file (`reload_markdown`, above); in
+a split it is a render as any other, by E2's rule.
+
+The test log names each step: `markdown-mode` (a page's mode, and the
+mode it had), `editor-ready` (an editor's page loaded), `markdown-doc` (a file's text read, or why not),
+`editor` (what Rust answered an editor's message: `changed`, `sent`,
+`stale` or nothing, `asked`), `render-start` and `render-end` (a
+preview's render, and whether it is a split's, `live`), and
+`markdown-render` (the page served, `wrapper/mod.md`).
+
+```rust
+enum Doc {
+    Reading { page: String, gen: u64 },
+    Ready { buffer: editor::Buffer, endings: editor::LineEndings },
+    Failed(String),
+}
+
+impl Browser {
+    fn doc_text(&self, url: &str) -> Option<std::sync::Arc<str>> {
+        match self.docs.get(url) {
+            Some(Doc::Ready { buffer, .. }) => Some(buffer.text().into()),
+            _ => None,
+        }
+    }
+
+    fn doc_notice(&self, url: &str) -> &str {
+        match self.docs.get(url) {
+            Some(Doc::Failed(why)) => why,
+            _ => "",
+        }
+    }
+}
+```
+
+`sync_markdown` brings a running Markdown page's views to its mode, as
+above, and sends its editor page the bar's state when that changed.
+`sync_markdown_view` does it for a view not yet running (`open_markdown`)
+or taken out of `running` for it: it builds the editor's page unless the
+page is a split's preview, and the preview in Preview and a split's
+preview, and renders the preview when the page switches to it from an
+editing mode. It puts the view in `running` if it has either view, and
+says whether it did. A view that fails to build is reported as any
+view's (`open_failed`), and the page goes on with the other.
+
+```rust
+impl Browser {
+    fn sync_markdown(&mut self, id: &str) {
+        if let Some(Running::Markdown(m)) = self.running.remove(id) {
+            self.sync_markdown_view(id, *m, false);
+        }
+    }
+
+    fn sync_all_markdown(&mut self) {
+        let ids: Vec<String> = self.running.iter().filter(|(_, r)| matches!(r, Running::Markdown(_))).map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            self.sync_markdown(&id);
+        }
+    }
+
+    fn sync_markdown_view(&mut self, id: &str, mut m: MarkdownView, opening: bool) -> bool {
+        use ui::Mode;
+        let mode = self.ui.rows.page(id).map_or(Mode::Preview, |p| ui::mode_of(&self.modes, p));
+        let was = m.mode;
+        m.mode = mode;
+        if opening || was != mode {
+            testlog::event!("markdown-mode", { "entry": id, "mode": mode, "was": was, "opening": opening });
+        }
+        let editing = |mode| matches!(mode, Mode::Edit | Mode::SplitEdit);
+        if editing(mode) {
+            self.ensure_doc(id, &m);
+        }
+        if mode != Mode::SplitPreview && m.editor.is_none() {
+            match wrapper::build_editor(&self.container, &m.to) {
+                Ok(view) => m.editor = Some(EditorView { view, text: editor::PageText::default(), ready: false, bar: None }),
+                Err(e) => open_failed(id, "markdown editor failed", e),
+            }
+        }
+        if matches!(mode, Mode::Preview | Mode::SplitPreview) {
+            let text = self.doc_text(&m.url);
+            let live = mode == Mode::SplitPreview;
+            match &mut m.preview {
+                Some(p) if !opening && editing(was) => render(id, p, text, live),
+                Some(_) => {}
+                None => {
+                    if let Some(mut p) = self.build_preview(id, &m, text) {
+                        if live {
+                            p.renders.changed();
+                        }
+                        testlog::event!("render-start", { "entry": id, "live": live, "first": true });
+                        m.preview = Some(p);
+                    }
+                }
+            }
+        }
+        if m.editor.is_none() && m.preview.is_none() {
+            return false;
+        }
+        let bar = editor::Bar::of(mode, self.ui.rows.lane_has_room(id), self.doc_notice(&m.url));
+        if let Some(e) = m.editor.as_mut().filter(|e| e.ready && e.bar.as_ref() != Some(&bar)) {
+            let _ = e.view.evaluate_script(&editor::ToEditor::Bar(bar.clone()).script());
+            e.bar = Some(bar);
+        }
+        self.running.insert(id.to_string(), Running::Markdown(Box::new(m)));
+        true
+    }
+}
+```
+
+`render` starts one render of a preview: the text to render from (the
+file's, with none), and the view asked to load its page again, which its
+handler then renders (`markdown::Serving`). A split's (`live`) follows E2
+(`Renders::changed`): with one running, it only notes that one more is
+due. `rendered` is the end of one, when the view was served its page
+(`ViewEvent::Rendered`): if one more is due, it starts now, from the text
+as it is now. The engine's reload keeps the page's scroll position, so a
+preview stays where the user had scrolled it as it redraws (E2; the
+preview runs no script that could keep it).
+
+```rust
+fn render(id: &str, p: &mut Preview, text: Option<std::sync::Arc<str>>, live: bool) {
+    if live && !p.renders.changed() {
+        testlog::event!("render-held", { "entry": id });
+        return;
+    }
+    testlog::event!("render-start", { "entry": id, "live": live, "first": false });
+    p.serving.set_text(text);
+    let _ = p.view.reload();
+}
+
+impl Browser {
+    fn rendered(&mut self, id: &str) {
+        let Some(Running::Markdown(m)) = self.running.get(id) else { return };
+        let text = self.doc_text(&m.url);
+        let Some(Running::Markdown(m)) = self.running.get_mut(id) else { return };
+        let Some(p) = m.preview.as_mut().filter(|p| p.renders.running()) else { return };
+        testlog::event!("render-end", { "entry": id });
+        if p.renders.ended() {
+            testlog::event!("render-start", { "entry": id, "live": true, "first": false });
+            p.serving.set_text(text);
+            let _ = p.view.reload();
+        }
+    }
+}
+```
+
+`ensure_doc` starts reading a file's text for the editor, unless it is
+read, being read, or couldn't be: a read whose page has stopped since
+(its answer would come to a view that is gone, and be dropped) is started
+again. `markdown_read` takes the answer: the text, as the editor holds it
+(`Buffer::from_file`), or why there is none; each ready editor page of
+that file is sent it, and its bar the notice, if any.
+
+```rust
+impl Browser {
+    fn ensure_doc(&mut self, id: &str, m: &MarkdownView) {
+        let alive = |page: &String, gen: u64| (page == id && gen == m.gen) || self.running.get(page).is_some_and(|r| r.gen() == gen);
+        match self.docs.get(&m.url) {
+            Some(Doc::Reading { page, gen }) if !alive(page, *gen) => {}
+            Some(_) => return,
+            None => {}
+        }
+        self.docs.insert(m.url.clone(), Doc::Reading { page: id.to_string(), gen: m.gen });
+        wrapper::read_for_editing(&m.reader, m.reach.clone(), m.url.clone(), &m.to);
+    }
+
+    fn markdown_read(&mut self, url: &str, read: Result<Vec<u8>, String>) {
+        if !matches!(self.docs.get(url), Some(Doc::Reading { .. })) {
+            return;
+        }
+        let doc = match read {
+            Ok(bytes) => match editor::Buffer::from_file(&bytes) {
+                Some((buffer, endings)) => Doc::Ready { buffer, endings },
+                None => Doc::Failed("This file is too large to edit: it is over 4 MB.".to_string()),
+            },
+            Err(why) => Doc::Failed(why),
+        };
+        let crlf = matches!(doc, Doc::Ready { endings: editor::LineEndings::Crlf, .. });
+        testlog::event!("markdown-doc", { "url": url, "ready": matches!(doc, Doc::Ready { .. }), "crlf": crlf });
+        self.docs.insert(url.to_string(), doc);
+        if let Some(Doc::Ready { buffer, .. }) = self.docs.get(url) {
+            for r in self.running.values_mut() {
+                let Running::Markdown(m) = r else { continue };
+                if let Some(e) = m.editor.as_mut().filter(|e| e.ready && m.url == url) {
+                    let _ = e.view.evaluate_script(&e.text.text(buffer).script());
+                }
+            }
+        }
+        self.sync_all_markdown();
+    }
+
+    fn prune_docs(&mut self) {
+        let rows = self.ui.rows.rows();
+        self.docs.retain(|url, _| rows.iter().flat_map(|r| &r.pages).any(|p| p.url == *url));
+    }
+}
+```
+
+`handle_editor` is one message from a page's editor (`ViewEvent::Editor`),
+as it read, or `None`. With the file's text, Rust answers it
+(`PageText::answer`): the page is sent what it is owed, an edit applied
+goes to the file's other pages (`edited`), and a button is acted on
+(`ask`). Before the text is read, or where it couldn't be, an edit can't
+come (the text area takes no typing until it has a text) and is
+dropped; the buttons still act. `ready` marks the page ready, so it is
+sent the bar's state, and the text once there is one.
+
+```rust
+impl Browser {
+    fn handle_editor(&mut self, id: &str, message: Option<EditorMessage>) {
+        let Some(Running::Markdown(m)) = self.running.get_mut(id) else { return };
+        let Some(e) = m.editor.as_mut() else { return };
+        if matches!(message, Some(EditorMessage::Ready {})) {
+            testlog::event!("editor-ready", { "entry": id });
+            e.ready = true;
+            e.bar = None;
+        }
+        let answer = match self.docs.get_mut(&m.url) {
+            Some(Doc::Ready { buffer, endings }) => {
+                let answer = e.text.answer(buffer, message);
+                testlog::event!("editor", {
+                    "entry": id, "answer": answer_name(&answer), "epoch": e.text.epoch(), "crlf": *endings == editor::LineEndings::Crlf,
+                });
+                answer
+            }
+            _ => match message.as_ref().and_then(asked) {
+                Some(ask) => editor::Answer::Asked(ask),
+                None => editor::Answer::Nothing,
+            },
+        };
+        let url = m.url.clone();
+        match answer {
+            editor::Answer::Send(to) => {
+                let _ = e.view.evaluate_script(&to.script());
+            }
+            editor::Answer::Changed => self.edited(id, &url),
+            editor::Answer::Asked(ask) => self.ask(id, ask),
+            editor::Answer::Nothing => {}
+        }
+        self.sync_markdown(id);
+    }
+
+    fn edited(&mut self, id: &str, url: &str) {
+        let Some(Doc::Ready { buffer, .. }) = self.docs.get(url) else { return };
+        let text: std::sync::Arc<str> = buffer.text().into();
+        for (page, r) in self.running.iter_mut() {
+            let Running::Markdown(m) = r else { continue };
+            if m.url != url {
+                continue;
+            }
+            if page != id {
+                if let Some(e) = m.editor.as_mut().filter(|e| e.ready) {
+                    let _ = e.view.evaluate_script(&e.text.text(buffer).script());
+                }
+            }
+            if m.mode == ui::Mode::SplitPreview {
+                if let Some(p) = m.preview.as_mut() {
+                    render(page, p, Some(text.clone()), true);
+                }
+            }
+        }
+    }
+}
+
+fn asked(message: &EditorMessage) -> Option<Ask> {
+    match message {
+        EditorMessage::ShowEdit {} => Some(Ask::Edit),
+        EditorMessage::ShowPreview {} => Some(Ask::Preview),
+        EditorMessage::Split {} => Some(Ask::Split),
+        EditorMessage::Download {} => Some(Ask::Download),
+        EditorMessage::Ready {} | EditorMessage::Edit { .. } => None,
+    }
+}
+
+fn answer_name(answer: &editor::Answer) -> &'static str {
+    match answer {
+        editor::Answer::Nothing => "nothing",
+        editor::Answer::Changed => "changed",
+        editor::Answer::Send(_) => "sent",
+        editor::Answer::Asked(_) => "asked",
+    }
+}
+```
+
+`ask` acts on the bar's buttons, by the page's mode, and on nothing a
+greyed button would do (the page greys them, but Rust decides):
+
+- **Edit** from Preview, and **Preview** from Edit: the page's mode
+  changes (`set_mode`). `toggle_preview` is the same, from the key and
+  the menu item (⇧⌘P, Ctrl+Shift+P; `ui::Command::TogglePreview`), on the
+  focused page.
+- **Split** from either: the page becomes a split's editor, and a new
+  page of the same file, right after it in its lane, the split's preview
+  (`ui::Navigator::split_beside`), if the lane has room. From a split's
+  editor it unsplits: the preview beside it is closed, as its × would
+  close it, and the editor is left in Edit (`unsplit`).
+- **Download**: not built yet (task 3), so nothing.
+
+```rust
+impl Browser {
+    fn ask(&mut self, id: &str, ask: Ask) {
+        use ui::Mode;
+        let Some(page) = self.ui.rows.page(id) else { return };
+        let (mode, url) = (ui::mode_of(&self.modes, page), page.url.clone());
+        testlog::event!("editor-ask", { "entry": id, "ask": format!("{ask:?}"), "mode": mode });
+        match (ask, mode) {
+            (Ask::Edit, Mode::Preview) => self.set_mode(id, Mode::Edit),
+            (Ask::Preview, Mode::Edit) => self.set_mode(id, Mode::Preview),
+            (Ask::Split, Mode::SplitEdit) => {
+                let beside = self.ui.rows.rows().into_iter().find_map(|r| {
+                    let at = r.pages.iter().position(|p| p.id == id)?;
+                    r.pages.get(at + 1).map(|p| p.id.clone())
+                });
+                if let Some(preview) = beside {
+                    self.close_page(&preview);
+                }
+            }
+            (Ask::Split, Mode::Edit | Mode::Preview) => {
+                if let Some(new) = self.ui.rows.split_beside(id) {
+                    self.modes.insert(id.to_string(), (url.clone(), Mode::SplitEdit));
+                    self.modes.insert(new.clone(), (url, Mode::SplitPreview));
+                    testlog::event!("markdown-split", { "editor": id, "preview": new });
+                    self.apply();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn set_mode(&mut self, id: &str, mode: ui::Mode) {
+        let Some(url) = self.ui.rows.page(id).map(|p| p.url.clone()) else { return };
+        if mode == ui::Mode::Preview {
+            self.modes.remove(id);
+        } else {
+            self.modes.insert(id.to_string(), (url, mode));
+        }
+        self.sync_markdown(id);
+        self.save();
+        self.arrange();
+        self.push_bar();
+    }
+
+    fn toggle_preview(&mut self) {
+        let Some(page) = self.ui.rows.focused_page() else { return };
+        if !matches!(self.running.get(&page.id), Some(Running::Markdown(_))) {
+            return;
+        }
+        let id = page.id.clone();
+        match ui::mode_of(&self.modes, page) {
+            ui::Mode::Edit => self.set_mode(&id, ui::Mode::Preview),
+            ui::Mode::Preview => self.set_mode(&id, ui::Mode::Edit),
+            ui::Mode::SplitEdit | ui::Mode::SplitPreview => {}
+        }
     }
 }
 ```
@@ -5987,12 +6489,31 @@ impl Browser {
             } else {
                 shown.iter().position(|s| s == id).and_then(|i| places.get(i).copied())
             };
+            let active = if id == EMPTY { shown.is_empty() } else { Some(id) == focus };
+            if let Running::Markdown(m) = running {
+                self.place_markdown(m, place.filter(|_| !covered), area, active && !covered);
+                continue;
+            }
             match place.filter(|_| !covered) {
                 Some(r) => wrapper::set_bounds(running.view(), r),
                 None => wrapper::set_bounds_offscreen(running.view(), area),
             }
-            let active = if id == EMPTY { shown.is_empty() } else { Some(id) == focus };
             self.container.set_focusable(running.view(), active && !covered);
+        }
+    }
+
+    fn place_markdown(&self, m: &MarkdownView, place: Option<Rect>, area: Rect, active: bool) {
+        let (bar, page) = match place {
+            Some(r) => ui::markdown_places(r, m.mode),
+            None => (None, None),
+        };
+        for (view, at) in [(m.editor.as_ref().map(|e| &e.view), bar), (m.preview.as_ref().map(|p| &p.view), page)] {
+            let Some(view) = view else { continue };
+            match at {
+                Some(r) => wrapper::set_bounds(view, r),
+                None => wrapper::set_bounds_offscreen(view, area),
+            }
+            self.container.set_focusable(view, active && std::ptr::eq(view, m.main()));
         }
     }
 
@@ -6520,9 +7041,9 @@ impl Browser {
         });
         let page = page.or_else(|| {
             let id = self.focused()?;
-            let Some(Running::Markdown(_)) = self.running.get(&id) else { return None };
+            let Some(Running::Markdown(m)) = self.running.get(&id) else { return None };
             let url = self.ui.rows.page(&id)?.url.clone();
-            Some(ui::BarPage { url, markdown: true, ..ui::BarPage::default() })
+            Some(ui::BarPage { url, markdown: true, markdown_mode: Some(m.mode), ..ui::BarPage::default() })
         });
         let page = page.or_else(|| {
             let terminal = self.ui.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
@@ -6786,7 +7307,7 @@ impl Browser {
         if let Some(f) = frame(&self.window) {
             self.ui.rows.set_frame(f);
         }
-        match self.file.save(&self.ui.rows, &self.judged) {
+        match self.file.save(&self.ui.rows, &self.judged, &self.modes) {
             ui::Saved::Unchanged => {}
             ui::Saved::Written => testlog::event!("navigator-saved", {}),
             ui::Saved::Failed { error, notice } => {
@@ -8666,6 +9187,8 @@ message goes through. The targets are:
   `full-screen-handback` with whether the view then holds it, and is then
   handled as refused full screen (`full_screen_changed` with `Refused`),
   as macOS's watch reports it; Linux never does.
+- `editor-rects` and `editor-text`: a Markdown page's editor's elements
+  and its text area's text (`editor_probe`, below).
 - `clear`: clears what its message names, `history`, `cookies` (with
   site data) or `cache`, as Clear Browsing Data… does (D180, under "Trust"); any other
   message does nothing.
@@ -8808,8 +9331,39 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             Some("cache") => browser.clear_web_data(wrapper::WebData::Cache),
             _ => {}
         },
+        "editor-rects" | "editor-text" => editor_probe(browser, target, &message),
         _ => {}
     }
+}
+```
+
+`editor_probe` is the two steps of a Markdown page's editor (W5), named
+by `page`, with `label`: `editor-rects` logs where its page's elements
+are in the window, as `pane-rects` does (its place is the page's, cut by
+its mode, `ui::markdown_places`; off the window, none), and `editor-text`
+logs the text its text area holds (`editor-text`, with the label), so a
+test can see the page's copy beside Rust's. A page with no editor logs
+nothing.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn editor_probe(browser: &mut Browser, target: &str, message: &serde_json::Value) {
+    let page = message.get("page").and_then(|p| p.as_str()).unwrap_or("");
+    let label = message.get("label").and_then(|l| l.as_str()).unwrap_or("").to_string();
+    let Some(Running::Markdown(m)) = browser.running.get(page) else { return };
+    let Some(e) = &m.editor else { return };
+    if target == "editor-text" {
+        let _ = e.view.evaluate_script_with_callback("document.getElementById('text').value", move |json| {
+            let text: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+            testlog::event!("editor-text", { "label": label, "text": text });
+        });
+        return;
+    }
+    let (w, h) = size(&browser.window);
+    let a = browser.ui.layout(w, h);
+    let shown = browser.ui.rows.shown();
+    let at = shown.iter().position(|s| s == page).and_then(|i| a.pages.get(i).copied()).and_then(|r| ui::markdown_places(r, m.mode).0);
+    log_rects(&e.view, "editor-rects", label, at);
 }
 ```
 
@@ -9100,7 +9654,7 @@ fn log_focus_probe(browser: &Browser, label: String) {
     for (id, running) in &browser.running {
         let ready = match running {
             Running::Page(p) => !wrapper::current_url(&p.view).is_empty(),
-            Running::Markdown(m) => !wrapper::current_url(&m.view).is_empty(),
+            Running::Markdown(m) => !wrapper::current_url(m.main()).is_empty(),
             Running::Launcher(l) => l.ready,
             Running::Terminal(t) => t.session.is_ready(),
         };

@@ -10,9 +10,9 @@ use super::*;
 
 ## The page's messages
 
-The closed set: each message reads as itself, and anything else is
-dropped. Fails if a message gains a field, loses `deny_unknown_fields`,
-or a position takes a negative, fractional or too-large number.
+The closed set: each message reads as itself, and anything else doesn't.
+Fails if a message gains a field, loses `deny_unknown_fields`, or a
+position takes a negative, fractional or too-large number.
 
 ```rust
 #[test]
@@ -22,11 +22,16 @@ fn the_editors_messages_are_a_closed_set() {
         parse_editor(r#"{"type":"edit","epoch":2,"at":3,"remove":1,"insert":"é","length":9}"#),
         Some(EditorMessage::Edit { epoch: 2, at: 3, remove: 1, insert: "é".into(), length: 9 })
     );
+    assert_eq!(parse_editor(r#"{"type":"show-edit"}"#), Some(EditorMessage::ShowEdit {}));
+    assert_eq!(parse_editor(r#"{"type":"show-preview"}"#), Some(EditorMessage::ShowPreview {}));
+    assert_eq!(parse_editor(r#"{"type":"split"}"#), Some(EditorMessage::Split {}));
+    assert_eq!(parse_editor(r#"{"type":"download"}"#), Some(EditorMessage::Download {}));
     for dropped in [
         "",
         "not json",
         r#"["ready"]"#,
         r#"{"type":"ready","extra":1}"#,
+        r#"{"type":"split","page":"e1"}"#,
         r#"{"type":"save"}"#,
         r#"{"type":"navigate","input":"https://example.com"}"#,
         r#"{"type":"edit","epoch":0,"at":0,"remove":0,"insert":"x"}"#,
@@ -35,6 +40,7 @@ fn the_editors_messages_are_a_closed_set() {
         r#"{"type":"edit","epoch":0,"at":4294967296,"remove":0,"insert":"x","length":1}"#,
         r#"{"type":"edit","epoch":0,"at":0,"remove":0,"insert":7,"length":1}"#,
         r#"{"type":"edit","epoch":0,"at":0,"remove":0,"insert":"x","length":1,"length":2}"#,
+        r#"{"type":"edit","epoch":0,"at":0,"remove":0,"insert":"\ud800","length":1}"#,
     ] {
         assert_eq!(parse_editor(dropped), None, "{dropped:?}");
     }
@@ -76,6 +82,60 @@ fn a_buffer_holds_at_most_the_cap() {
 }
 ```
 
+### A file's line endings
+
+A file is made the text a text area holds (E9): `\r\n` and a `\r` alone
+are each one `\n`, and whether the file had `\r\n` lines is remembered.
+Bad UTF-8 reads as U+FFFD, and a file that would be over the cap once
+read makes no buffer. Fails if a carriage return is left in the text, or
+the file's endings are forgotten.
+
+```rust
+#[test]
+fn a_file_is_read_with_line_feeds_alone_and_its_endings_kept() {
+    let (b, endings) = Buffer::from_file(b"# A\r\n\r\nb\rc\n").unwrap();
+    assert_eq!((b.text(), endings), ("# A\n\nb\nc\n", LineEndings::Crlf));
+    let (b, endings) = Buffer::from_file(b"# A\n\nb\n").unwrap();
+    assert_eq!((b.text(), endings), ("# A\n\nb\n", LineEndings::Lf));
+    let (b, endings) = Buffer::from_file(b"a\rb").unwrap();
+    assert_eq!((b.text(), endings), ("a\nb", LineEndings::Lf), "a lone \\r is a line feed, and the file had no \\r\\n");
+    assert_eq!(Buffer::from_file(b"a\xffb").map(|(b, _)| b.text().to_string()), Some("a\u{fffd}b".into()));
+    assert!(Buffer::from_file(&vec![0xff; MAX_BYTES / 2]).is_none(), "three bytes of U+FFFD for each bad one");
+}
+```
+
+The refusal loop a CRLF file made (the review of 9a71d7a): the page's
+text area holds the text with line feeds alone, so its every edit gave a
+length Rust's `\r\n` text didn't have, and was refused, and answered
+with the `\r\n` text, which the page made line feeds again. `Page` (below)
+stands for the page; its text area's own change to the text Rust sends
+is `normalize`. Read with `from_file`, a CRLF file's edits apply, with no
+answer; the control, the same file made a buffer as it was, refuses the
+page's first edit. Fails if the file's text is given to the page with its
+carriage returns.
+
+```rust
+#[test]
+fn a_crlf_file_edits_with_no_refusal() {
+    let file = b"# Notes\r\n\r\nOne line.\r\nTwo.\r\n";
+    let (mut rust, _) = Buffer::from_file(file).unwrap();
+    let mut page = Page::new(&mut rust);
+    for n in 0..5 {
+        let end = page.text.len();
+        assert_eq!(page.send(&mut rust, end, 0, &units("x\n")), Answer::Changed, "edit {n}");
+    }
+    assert!(page.same_as(&rust));
+    assert_eq!(rust.text(), "# Notes\n\nOne line.\nTwo.\nx\nx\nx\nx\nx\n");
+
+    let mut raw = Buffer::new(String::from_utf8(file.to_vec()).unwrap()).unwrap();
+    let mut page = Page::new(&mut raw);
+    let end = page.text.len();
+    assert!(matches!(page.send(&mut raw, end, 0, &units("x")), Answer::Send(_)), "control: the CRLF text refuses it");
+}
+```
+
+### An edit
+
 Edits in UTF-16 code units, as the page counts: an insert, a removal and
 a replacement, at the start, the middle and the end, past characters of
 one, two, three and four bytes of UTF-8 (the last two code units). Fails
@@ -86,15 +146,15 @@ if positions are read as bytes or as characters.
 fn edits_count_positions_as_the_pages_script_does() {
     let mut b = Buffer::new("aé€😀z".to_string()).unwrap();
     // a=1, é=1, €=1, 😀=2, z=1: 6 code units.
-    b.edit(0, 5, 0, "!", 7).unwrap();
+    b.edit(5, 0, "!", 7).unwrap();
     assert_eq!(b.text(), "aé€😀!z");
-    b.edit(0, 3, 2, "", 5).unwrap();
+    b.edit(3, 2, "", 5).unwrap();
     assert_eq!(b.text(), "aé€!z");
-    b.edit(0, 0, 1, "A", 5).unwrap();
+    b.edit(0, 1, "A", 5).unwrap();
     assert_eq!(b.text(), "Aé€!z");
-    b.edit(0, 5, 0, "\n", 6).unwrap();
+    b.edit(5, 0, "\n", 6).unwrap();
     assert_eq!(b.text(), "Aé€!z\n");
-    b.edit(0, 1, 2, "😀😀", 8).unwrap();
+    b.edit(1, 2, "😀😀", 8).unwrap();
     assert_eq!(b.text(), "A😀😀!z\n");
 }
 ```
@@ -106,18 +166,17 @@ is lost, or a refused edit is half applied.
 #[test]
 fn a_refused_edit_changes_nothing() {
     let start = Buffer::new("ab😀".to_string()).unwrap();
-    let cases: [(u64, u32, u32, &str, u32, Dropped); 7] = [
-        (1, 0, 0, "x", 5, Dropped::Stale),
-        (0, 5, 0, "x", 6, Dropped::Outside),
-        (0, 3, 3, "", 1, Dropped::Outside),
-        (0, u32::MAX, 1, "", 0, Dropped::Outside),
-        (0, 3, 0, "x", 5, Dropped::Split),
-        (0, 2, 1, "", 3, Dropped::Split),
-        (0, 0, 0, "x", 4, Dropped::Mismatch),
+    let cases: [(u32, u32, &str, u32, Dropped); 6] = [
+        (5, 0, "x", 6, Dropped::Outside),
+        (3, 3, "", 1, Dropped::Outside),
+        (u32::MAX, 1, "", 0, Dropped::Outside),
+        (3, 0, "x", 5, Dropped::Split),
+        (2, 1, "", 3, Dropped::Split),
+        (0, 0, "x", 4, Dropped::Mismatch),
     ];
-    for (epoch, at, remove, insert, length, why) in cases {
+    for (at, remove, insert, length, why) in cases {
         let mut b = start.clone();
-        assert_eq!(b.edit(epoch, at, remove, insert, length), Err(why), "{at} {remove} {insert:?}");
+        assert_eq!(b.edit(at, remove, insert, length), Err(why), "{at} {remove} {insert:?}");
         assert_eq!(b, start, "{why:?} left the buffer as it was");
     }
 }
@@ -133,46 +192,216 @@ removed part.
 fn an_edit_may_bring_the_text_to_the_cap_but_not_past_it() {
     let mut b = Buffer::new("a".repeat(MAX_BYTES - 1)).unwrap();
     let units = (MAX_BYTES - 1) as u32;
-    b.edit(0, units, 0, "b", units + 1).unwrap();
+    b.edit(units, 0, "b", units + 1).unwrap();
     assert_eq!(b.text().len(), MAX_BYTES);
     let full = b.clone();
-    assert_eq!(b.edit(0, 0, 0, "c", units + 2), Err(Dropped::TooLarge));
+    assert_eq!(b.edit(0, 0, "c", units + 2), Err(Dropped::TooLarge));
     assert_eq!(b, full);
-    b.edit(0, 0, 1, "c", units + 1).unwrap();
+    b.edit(0, 1, "c", units + 1).unwrap();
     assert_eq!(b.text().len(), MAX_BYTES);
-    assert_eq!(b.edit(0, 0, 1, "éé", units + 2), Err(Dropped::TooLarge));
+    assert_eq!(b.edit(0, 1, "éé", units + 2), Err(Dropped::TooLarge));
 }
 ```
 
-## Answering the page
+## A page's copy and its answers
 
-`ready` gets the text; an edit applied or stale gets nothing; any other
-refusal starts a new epoch and sends the text with it, after which the
-page's edits made before it are stale and its edits on the new epoch
-apply. Fails if a refusal doesn't move the epoch (so the page's later
-edits would land on a text they weren't made on), or a stale edit is
-answered (so a burst of them would send the whole text again for each).
+`Page` stands for an editor page: its text in UTF-16 code units, as its
+script holds it (so it can hold half a character), changed by each edit
+it makes, and replaced by the text Rust sends as its text area takes a
+text (`normalize`: every `\r\n`, then every `\r`, a `\n`); and Rust's
+`PageText` for it. Its edits are written as its script's
+`JSON.stringify` writes them: every unit past ASCII as an escape, half a
+character included. Each is read as the bridge reads it
+(`parse_editor`), and answered.
+
+```rust
+struct Page {
+    text: Vec<u16>,
+    epoch: u64,
+    rust: PageText,
+}
+
+fn normalize(text: &str) -> Vec<u16> {
+    units(&text.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+impl Page {
+    fn new(buffer: &mut Buffer) -> Page {
+        let mut page = Page { text: Vec::new(), epoch: 0, rust: PageText::default() };
+        let answer = page.rust.answer(buffer, parse_editor(r#"{"type":"ready"}"#));
+        page.take(answer);
+        page
+    }
+
+    fn take(&mut self, answer: Answer) {
+        if let Answer::Send(ToEditor::Text { text, epoch }) = answer {
+            self.text = normalize(&text);
+            self.epoch = epoch;
+        }
+    }
+
+    fn take_text(&mut self, text: ToEditor) {
+        self.take(Answer::Send(text));
+    }
+
+    fn edit(&mut self, buffer: &mut Buffer, at: usize, remove: usize, insert: &[u16]) {
+        let answer = self.send(buffer, at, remove, insert);
+        self.take(answer);
+    }
+
+    // The edit, with Rust's answer not yet taken.
+    fn send(&mut self, buffer: &mut Buffer, at: usize, remove: usize, insert: &[u16]) -> Answer {
+        self.text.splice(at..at + remove, insert.iter().copied());
+        let plain = |u: u16| (0x20..0x80).contains(&u) && u != u16::from(b'"') && u != u16::from(b'\\');
+        let json: String = insert.iter().map(|&u| if plain(u) { (u as u8 as char).to_string() } else { format!("\\u{u:04x}") }).collect();
+        let raw = format!(
+            r#"{{"type":"edit","epoch":{},"at":{at},"remove":{remove},"insert":"{json}","length":{}}}"#,
+            self.epoch,
+            self.text.len()
+        );
+        self.rust.answer(buffer, parse_editor(&raw))
+    }
+
+    fn same_as(&self, buffer: &Buffer) -> bool {
+        String::from_utf16(&self.text).ok().as_deref() == Some(buffer.text())
+    }
+}
+
+fn units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+```
+
+`ready` is answered with the text in a new epoch; an edit applied is
+`Changed`, with nothing sent; a refused one is answered with the text in
+the next epoch, after which an edit the page made before that text came
+is stale and dropped with no answer, and its edits on the new text
+apply. An edit from a page that has had no text yet never applies. The
+buttons are asked of main. Fails if a refusal doesn't move the epoch (so
+the page's later edits would land on a text they weren't made on), or a
+stale edit is answered (so a burst of them would send the whole text
+again for each).
 
 ```rust
 #[test]
-fn a_refusal_starts_an_epoch_and_sends_the_text() {
-    let mut b = Buffer::new("ab".to_string()).unwrap();
-    let edit = |epoch, at, insert: &str, length| EditorMessage::Edit { epoch, at, remove: 0, insert: insert.into(), length };
-    assert_eq!(b.message(EditorMessage::Ready {}), Some(ToEditor::Text { text: "ab".into(), epoch: 0 }));
-    assert_eq!(b.message(edit(0, 2, "c", 3)), None);
-    // The page's next edit is refused, and the one it made after on its own copy is stale.
-    assert_eq!(b.message(edit(0, 9, "d", 4)), Some(ToEditor::Text { text: "abc".into(), epoch: 1 }));
-    assert_eq!(b.message(edit(0, 4, "e", 5)), None);
-    assert_eq!(b.text(), "abc");
-    assert_eq!(b.message(edit(1, 3, "d", 4)), None);
-    assert_eq!((b.text(), b.epoch()), ("abcd", 1));
+fn every_whole_text_starts_an_epoch() {
+    let mut buffer = Buffer::new("ab".to_string()).unwrap();
+    let mut rust = PageText::default();
+    let edit = |epoch, at, insert: &str, length| Some(EditorMessage::Edit { epoch, at, remove: 0, insert: insert.into(), length });
+    assert_eq!(rust.answer(&mut buffer, edit(0, 2, "c", 3)), Answer::Nothing, "before the page has a text");
+    assert_eq!(rust.answer(&mut buffer, Some(EditorMessage::Ready {})), Answer::Send(ToEditor::Text { text: "ab".into(), epoch: 1 }));
+    assert_eq!(rust.answer(&mut buffer, edit(1, 2, "c", 3)), Answer::Changed);
+    assert_eq!(rust.answer(&mut buffer, edit(1, 9, "d", 4)), Answer::Send(ToEditor::Text { text: "abc".into(), epoch: 2 }));
+    assert_eq!(rust.answer(&mut buffer, edit(1, 4, "e", 5)), Answer::Nothing, "made before the text came");
+    assert_eq!(buffer.text(), "abc");
+    assert_eq!(rust.answer(&mut buffer, edit(2, 3, "d", 4)), Answer::Changed);
+    assert_eq!((buffer.text(), rust.epoch()), ("abcd", 2));
+    for (message, ask) in [
+        (EditorMessage::ShowEdit {}, Ask::Edit),
+        (EditorMessage::ShowPreview {}, Ask::Preview),
+        (EditorMessage::Split {}, Ask::Split),
+        (EditorMessage::Download {}, Ask::Download),
+    ] {
+        assert_eq!(rust.answer(&mut buffer, Some(message)), Answer::Asked(ask));
+    }
 }
 ```
+
+One text per file (E4): two pages of one file share one buffer, and
+neither talks to the other. A's edit is `Changed`; Rust sends B the text,
+in B's next epoch, and an edit B made before it came is dropped; B's
+edits on it apply, and A is sent them in turn. The two pages and the
+buffer end the same. Fails if the pages' epochs are shared, or B's stale
+edit lands on the text.
+
+```rust
+#[test]
+fn two_pages_of_one_file_share_its_text_through_rust() {
+    let mut buffer = Buffer::new("ab".to_string()).unwrap();
+    let mut a = Page::new(&mut buffer);
+    let mut b = Page::new(&mut buffer);
+    assert_eq!(a.send(&mut buffer, 2, 0, &units("c")), Answer::Changed);
+    let to_b = b.rust.text(&buffer);
+    assert_eq!(b.send(&mut buffer, 1, 1, &units("z")), Answer::Nothing, "B's edit made before A's text came");
+    assert_eq!(buffer.text(), "abc");
+    b.take_text(to_b);
+    b.edit(&mut buffer, 0, 0, &units("z"));
+    let to_a = a.rust.text(&buffer);
+    a.take_text(to_a);
+    assert_eq!(buffer.text(), "zabc");
+    assert!(a.same_as(&buffer) && b.same_as(&buffer));
+}
+```
+
+### Nothing from the page goes unanswered
+
+The review of a5e7fe7: an edit Rust couldn't read was dropped with no
+answer, leaving the page's copy changed and Rust's not; an edit after it
+that changed no length then passed every check while the texts differed.
+Each case ends with the page's copy and Rust's the same. Fails if any
+message Rust can't read, or an insert over the cap, is dropped without
+Rust's text being sent.
+
+```rust
+#[test]
+fn an_insert_over_the_cap_is_answered_with_rusts_text() {
+    let mut buffer = Buffer::new("abc".to_string()).unwrap();
+    let mut page = Page::new(&mut buffer);
+    page.edit(&mut buffer, 1, 0, &units(&"x".repeat(MAX_BYTES + 1)));
+    assert!(page.same_as(&buffer) && buffer.text() == "abc" && page.epoch == 2);
+}
+
+#[test]
+fn a_message_too_large_to_read_is_answered_with_rusts_text() {
+    let mut buffer = Buffer::new("abc".to_string()).unwrap();
+    let mut page = Page::new(&mut buffer);
+    // All in escapes, past the size a message may have.
+    page.edit(&mut buffer, 0, 0, &vec![0x00e9; MAX_BYTES + 200]);
+    assert!(page.same_as(&buffer) && buffer.text() == "abc" && page.epoch == 2);
+}
+
+#[test]
+fn half_a_character_is_answered_with_rusts_text() {
+    let mut buffer = Buffer::new("abc".to_string()).unwrap();
+    let mut page = Page::new(&mut buffer);
+    page.edit(&mut buffer, 1, 0, &[0xd800]);
+    assert!(page.same_as(&buffer) && page.epoch == 2);
+}
+
+#[test]
+fn a_paste_over_a_selection_of_its_own_length_never_drifts() {
+    let mut buffer = Buffer::new("abcd".to_string()).unwrap();
+    let mut page = Page::new(&mut buffer);
+    // "b" pasted over by half a character: one unit for one, so the length holds.
+    let first = page.send(&mut buffer, 1, 1, &[0xdc00]);
+    // Then, before Rust's answer comes, an edit that changes no length,
+    // which would pass on a drifted copy.
+    let second = page.send(&mut buffer, 3, 1, &units("e"));
+    page.take(first);
+    page.take(second);
+    assert!(page.same_as(&buffer), "{:?} / {:?}", String::from_utf16_lossy(&page.text), buffer.text());
+    assert_eq!(buffer.text(), "abcd");
+    page.edit(&mut buffer, 3, 1, &units("e"));
+    assert_eq!((buffer.text(), page.same_as(&buffer)), ("abce", true));
+}
+
+#[test]
+fn any_message_that_does_not_read_is_answered() {
+    for raw in ["", "not json", r#"{"type":"save"}"#, r#"{"type":"ready","extra":1}"#] {
+        let mut buffer = Buffer::new("ab".to_string()).unwrap();
+        let mut rust = PageText::default();
+        assert_eq!(rust.answer(&mut buffer, parse_editor(raw)), Answer::Send(ToEditor::Text { text: "ab".into(), epoch: 1 }), "{raw:?}");
+    }
+}
+```
+
+## What the page is sent
 
 The text goes to the page as a string literal its script reads as the
 same text, whatever it holds: a quote, a backslash, a `</script>`, a
 line break and the line and paragraph separators. Read back here as JSON,
-which the call's argument is. Fails if the text is pasted in unescaped.
+which the call's argument is. The bar's state goes the same way. Fails
+if the text is pasted in unescaped.
 
 ```rust
 #[test]
@@ -186,115 +415,70 @@ fn the_text_reaches_the_page_as_it_is() {
     let value: serde_json::Value = serde_json::from_str(call).unwrap();
     assert_eq!(value["text"], text);
     assert_eq!(value["epoch"], 7);
+    let script = ToEditor::Bar(Bar::of(Mode::Edit, true, "it's \"big\"")).script();
+    let call = script.strip_prefix("window.makoEditor && window.makoEditor.bar(").and_then(|s| s.strip_suffix(");")).expect(&script);
+    let value: serde_json::Value = serde_json::from_str(call).unwrap();
+    assert_eq!(value["notice"], "it's \"big\"");
 }
 ```
 
-## Nothing from the page goes unanswered
-
-The review of a5e7fe7: an edit Rust couldn't read was dropped with no
-answer, leaving the page's copy changed and Rust's not; an edit after it
-that changed no length then passed every check while the texts differed.
-`Page` stands for the editor page: its text in UTF-16 code units, as its
-script holds it (so it can hold half a character), changed by each edit
-it makes, and replaced by the text Rust sends. Each case ends with the
-page's copy and Rust's the same. Fails if any message Rust can't read, or
-an insert over the cap, is dropped without Rust's text being sent.
+The bar's buttons by mode (E7): unsplit, Edit · Preview act and Split
+does while the lane has room; a split's editor has Edit · Preview greyed
+and Split acting, to unsplit, whatever the room; Download is greyed
+(task 3). Fails if a split's editor can toggle, or Split is offered in a
+full lane.
 
 ```rust
-struct Page {
-    text: Vec<u16>,
-    epoch: u64,
+#[test]
+fn the_bars_buttons_follow_the_mode() {
+    let b = |mode, room| {
+        let bar = Bar::of(mode, room, "");
+        (bar.mode, bar.toggle, bar.split, bar.download)
+    };
+    assert_eq!(b(Mode::Edit, true), ("edit", true, true, false));
+    assert_eq!(b(Mode::Preview, true), ("preview", true, true, false));
+    assert_eq!(b(Mode::Edit, false), ("edit", true, false, false), "a full lane");
+    assert_eq!(b(Mode::SplitEdit, false), ("split", false, true, false), "a split unsplits, full or not");
 }
+```
 
-impl Page {
-    fn new(rust: &mut Buffer) -> Page {
-        let mut page = Page { text: Vec::new(), epoch: 0 };
-        page.take(rust.receive(r#"{"type":"ready"}"#));
-        page
+## When a split's preview renders
+
+E2's rule: a change with no render running starts one; changes while one
+runs start none, and its end starts exactly one more, however many came;
+an end with no change during it starts nothing. Never two at once:
+across a run of changes and ends, a render is started only when none is
+running. Fails if a burst during a render makes more than one render
+after it, or none, or a render starts while one runs.
+
+```rust
+#[test]
+fn a_burst_during_a_render_makes_exactly_one_more() {
+    let mut r = Renders::default();
+    assert!(r.changed(), "the first change starts a render");
+    for _ in 0..50 {
+        assert!(!r.changed(), "no render starts while one runs");
     }
+    assert!(r.ended(), "its end starts one more");
+    assert!(r.running());
+    assert!(!r.ended(), "that one's end, with no change during it, starts nothing");
+    assert!(!r.running());
+    assert!(!r.ended(), "an end with none running starts nothing");
 
-    fn take(&mut self, answer: Option<ToEditor>) {
-        if let Some(ToEditor::Text { text, epoch }) = answer {
-            self.text = text.encode_utf16().collect();
-            self.epoch = epoch;
+    let mut running = false;
+    let mut starts = 0;
+    for step in 0..1000 {
+        let ending = step % 7 == 3;
+        let start = if ending { r.ended() } else { r.changed() };
+        if ending {
+            running = start;
+        } else if start {
+            assert!(!running, "step {step}: a render started while one ran");
+            running = true;
         }
+        starts += usize::from(start);
+        assert_eq!(r.running(), running, "step {step}");
     }
-
-    // The page's edit, written as its script's JSON.stringify writes it:
-    // every unit past ASCII as an escape, half a character included.
-    fn edit(&mut self, rust: &mut Buffer, at: usize, remove: usize, insert: &[u16]) {
-        let answer = self.send(rust, at, remove, insert);
-        self.take(answer);
-    }
-
-    // The same, with Rust's answer still on its way.
-    fn send(&mut self, rust: &mut Buffer, at: usize, remove: usize, insert: &[u16]) -> Option<ToEditor> {
-        self.text.splice(at..at + remove, insert.iter().copied());
-        let json: String = insert.iter().map(|&u| if u < 0x80 { (u as u8 as char).to_string() } else { format!("\\u{u:04x}") }).collect();
-        let raw = format!(
-            r#"{{"type":"edit","epoch":{},"at":{at},"remove":{remove},"insert":"{json}","length":{}}}"#,
-            self.epoch,
-            self.text.len()
-        );
-        rust.receive(&raw)
-    }
-
-    fn same_as(&self, rust: &Buffer) -> bool {
-        String::from_utf16(&self.text).ok().as_deref() == Some(rust.text())
-    }
-}
-
-fn units(s: &str) -> Vec<u16> {
-    s.encode_utf16().collect()
-}
-
-#[test]
-fn an_insert_over_the_cap_is_answered_with_rusts_text() {
-    let mut rust = Buffer::new("abc".to_string()).unwrap();
-    let mut page = Page::new(&mut rust);
-    page.edit(&mut rust, 1, 0, &units(&"x".repeat(MAX_BYTES + 1)));
-    assert!(page.same_as(&rust) && rust.text() == "abc" && page.epoch == 1);
-}
-
-#[test]
-fn a_message_too_large_to_read_is_answered_with_rusts_text() {
-    let mut rust = Buffer::new("abc".to_string()).unwrap();
-    let mut page = Page::new(&mut rust);
-    // All in escapes, past the size a message may have.
-    page.edit(&mut rust, 0, 0, &vec![0x00e9; MAX_BYTES + 200]);
-    assert!(page.same_as(&rust) && rust.text() == "abc" && page.epoch == 1);
-}
-
-#[test]
-fn half_a_character_is_answered_with_rusts_text() {
-    let mut rust = Buffer::new("abc".to_string()).unwrap();
-    let mut page = Page::new(&mut rust);
-    page.edit(&mut rust, 1, 0, &[0xd800]);
-    assert!(page.same_as(&rust) && page.epoch == 1);
-}
-
-#[test]
-fn a_paste_over_a_selection_of_its_own_length_never_drifts() {
-    let mut rust = Buffer::new("abcd".to_string()).unwrap();
-    let mut page = Page::new(&mut rust);
-    // "b" pasted over by half a character: one unit for one, so the length holds.
-    let first = page.send(&mut rust, 1, 1, &[0xdc00]);
-    // Then, before Rust's answer comes, an edit that changes no length,
-    // which would pass on a drifted copy.
-    let second = page.send(&mut rust, 3, 1, &units("e"));
-    page.take(first);
-    page.take(second);
-    assert!(page.same_as(&rust), "{:?} / {:?}", String::from_utf16_lossy(&page.text), rust.text());
-    assert_eq!(rust.text(), "abcd");
-    page.edit(&mut rust, 3, 1, &units("e"));
-    assert_eq!((rust.text(), page.same_as(&rust)), ("abce", true));
-}
-
-#[test]
-fn any_message_that_does_not_read_is_answered() {
-    for raw in ["", "not json", r#"{"type":"save"}"#, r#"{"type":"ready","extra":1}"#] {
-        let mut rust = Buffer::new("ab".to_string()).unwrap();
-        assert_eq!(rust.receive(raw), Some(ToEditor::Text { text: "ab".into(), epoch: 1 }), "{raw:?}");
-    }
+    assert!(starts > 100, "control: renders were started ({starts})");
 }
 ```

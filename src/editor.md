@@ -4,20 +4,29 @@ A Markdown page can be edited (W5, D226): its text in a plain text area
 in a page of our own (E1, the Human, 2026-12-04: monospace, Tab to
 indent, the engine's own undo), `assets/editor/editor.html`. That page is
 a trusted view, as the terminal's is: bundled, with a message bridge whose
-every message is read into a closed set before Rust acts on it (D7). This
-module is what Rust holds and reads: the document's text, the editor
-page's messages, and what is sent back to the page. It uses nothing of GTK
-and WebKit, so its tests (`editor.tests.md`) run without a display.
+every message is read into a closed set before Rust acts on it (D7). Its
+top is the Markdown page's bar (E3, E6): Edit · Preview, Split and
+Download. This module is what Rust holds and decides: a file's text,
+each editor page's copy of it, the page's messages and what is sent back,
+and when a split's preview renders. It uses nothing of GTK and WebKit, so
+its tests (`editor.tests.md`) run without a display.
 
-**The text is Rust's.** The page shows the text and sends each change as
-an edit; Rust applies it to its own copy (`Buffer`), which is the one the
-preview renders and a download writes. The page's copy is a view of it:
-when Rust refuses an edit, it sends the page its own text, and the page
-shows that (`Buffer::message`).
+**One text per file** (E4, the Human, 2026-12-05). A file's edits are
+one `Buffer`, shared by every page showing that file (main holds them by
+the file's address, `main.md`, "The Markdown editor"). Each editor page
+has its own `PageText`: what Rust knows of the text that page shows. The
+pages never talk to each other: each talks to Rust, and Rust sends each
+the text when another changed it.
+
+**The text is Rust's.** A page shows the text and sends each change as
+an edit; Rust applies it to the buffer, which is the one the preview
+renders and a download writes. The page's copy is a view of it: when Rust
+refuses an edit, it sends the page the buffer's text, and the page shows
+that (`PageText::answer`).
 
 **The document never touches disk.** Nothing here reads or writes a file:
-the text comes in as a string (`Buffer::new`, from the file main had read
-on the view's reader) and goes out as one. Saving is downloading
+the text comes in as the bytes main had read on the view's reader
+(`Buffer::from_file`) and goes out as a string. Saving is downloading
 (D226), which is not this module's.
 
 **The cap** is the viewer's (`markdown::MAX_BYTES`, 4 MiB, of UTF-8): the
@@ -27,6 +36,8 @@ the text larger is refused.
 
 ```rust
 use serde::{Deserialize, Serialize};
+
+use crate::ui::Mode;
 
 pub const MAX_BYTES: usize = super::markdown::MAX_BYTES as usize;
 ```
@@ -46,11 +57,17 @@ and send an edit (`edit`):
 - `length`: the page's whole text's length after the change, in the same
   units, so that a page whose copy has drifted from Rust's is caught
   (`Dropped::Mismatch`);
-- `epoch`: which of Rust's copies the change was made on (below).
+- `epoch`: which of Rust's texts the change was made on (below).
 
 A position is a `u32`: the cap is 4 MiB of UTF-8, at most 4 Mi code units,
 so a larger number, a negative one or a fraction is no position, and the
-message is dropped as it is read.
+message doesn't read.
+
+Its bar's buttons are messages too, naming nothing: Edit and Preview
+(`show-edit`, `show-preview`), Split (`split`) and Download
+(`download`). Whether a button may act now (Edit and Preview are greyed
+in a split, Download until it is built) is main's to check, by the
+page's mode, not the page's to say.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -58,6 +75,10 @@ message is dropped as it is read.
 pub enum EditorMessage {
     Ready {},
     Edit { epoch: u64, at: u32, remove: u32, insert: String, length: u32 },
+    ShowEdit {},
+    ShowPreview {},
+    Split {},
+    Download {},
 }
 ```
 
@@ -78,32 +99,18 @@ pub fn parse_editor(raw: &str) -> Option<EditorMessage> {
 
 ## The buffer
 
-`Buffer` is a document's text, its length in UTF-16 code units (`units`,
-kept as edits come, so no edit counts the whole text), and its `epoch`.
-
-**Epochs.** Edits come in the order the page made them, each made on the
-text as the page had it after the one before. While Rust applies every
-one, the two copies stay the same. When Rust refuses one, the edits the
-page made after it were made on a text Rust never had, so they must be
-refused too, however well-formed each is. So every refusal (but of a
-stale edit) starts a new epoch, and sends the page Rust's text with it
-(`message`); the page takes that text, and its later edits carry the new
-epoch. An edit of an older epoch is stale (`Dropped::Stale`): it was made
-before the page had Rust's text, so it is dropped with no answer, since
-the text that replaces it is already on its way. No edit is applied to a
-text it wasn't made on.
+`Buffer` is a file's text and its length in UTF-16 code units (`units`,
+kept as edits come, so no edit counts the whole text).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Buffer {
     text: String,
     units: usize,
-    epoch: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dropped {
-    Stale,
     Outside,
     Split,
     TooLarge,
@@ -111,8 +118,7 @@ pub enum Dropped {
 }
 ```
 
-A buffer is made from a text within the cap, at epoch 0; a larger one
-makes none.
+A buffer is made from a text within the cap; a larger one makes none.
 
 ```rust
 impl Buffer {
@@ -120,15 +126,11 @@ impl Buffer {
         if text.len() > MAX_BYTES {
             return None;
         }
-        Some(Buffer { units: utf16_len(&text), text, epoch: 0 })
+        Some(Buffer { units: utf16_len(&text), text })
     }
 
     pub fn text(&self) -> &str {
         &self.text
-    }
-
-    pub fn epoch(&self) -> u64 {
-        self.epoch
     }
 }
 
@@ -137,9 +139,42 @@ fn utf16_len(text: &str) -> usize {
 }
 ```
 
+### A file's line endings
+
+The text is edited with line feeds alone (E9, the Human, 2026-12-05).
+A text area holds only line feeds: the engine turns a carriage return and
+line feed, and a carriage return alone, into one line feed as it takes a
+text (the HTML standard's "normalize newlines"), so a page given a file
+of `\r\n` lines would hold a shorter text than Rust's, and every edit it
+sent would be refused as drifted, and answered, and refused again. So
+`from_file` makes the text as the page will hold it: the bytes read as
+UTF-8, each bad byte as U+FFFD, as the viewer reads them; every `\r\n`,
+then every `\r` left, made `\n`. It remembers whether the file had
+`\r\n` lines (`LineEndings::Crlf`), for a download to write them back
+(task 3); a file with none is `Lf`. A text over the cap once read
+(U+FFFD takes three bytes where a bad byte took one) makes none.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineEndings {
+    Lf,
+    Crlf,
+}
+
+impl Buffer {
+    pub fn from_file(bytes: &[u8]) -> Option<(Buffer, LineEndings)> {
+        let read = String::from_utf8_lossy(bytes);
+        let endings = if read.contains("\r\n") { LineEndings::Crlf } else { LineEndings::Lf };
+        let text = if read.contains('\r') { read.replace("\r\n", "\n").replace('\r', "\n") } else { read.into_owned() };
+        Some((Buffer::new(text)?, endings))
+    }
+}
+```
+
+### An edit
+
 `edit` applies one edit, or refuses it and changes nothing:
 
-- **Stale:** made on an older epoch's text (above).
 - **Outside:** what it removes runs past the end of the text.
 - **Split:** it starts or ends inside a character that takes two code
   units (a surrogate pair, as an emoji is): the page's script can't make
@@ -155,10 +190,7 @@ it was.
 
 ```rust
 impl Buffer {
-    pub fn edit(&mut self, epoch: u64, at: u32, remove: u32, insert: &str, length: u32) -> Result<(), Dropped> {
-        if epoch != self.epoch {
-            return Err(Dropped::Stale);
-        }
+    pub fn edit(&mut self, at: u32, remove: u32, insert: &str, length: u32) -> Result<(), Dropped> {
         let (at, remove) = (at as usize, remove as usize);
         if at.checked_add(remove).is_none_or(|end| end > self.units) {
             return Err(Dropped::Outside);
@@ -195,77 +227,151 @@ fn byte_at(text: &str, units: usize) -> Option<usize> {
 }
 ```
 
-## Answering the page
+## A page's copy
 
-`message` is what Rust does with one of the page's messages, and what it
-sends back, if anything:
+`PageText` is what Rust knows of one editor page's text: its `epoch`, the
+number of the last whole text Rust sent it.
 
-- `ready`: the page has loaded, and is sent the text and its epoch, which
-  it shows (a page loaded again, after its web process ended, is sent it
-  again);
-- an edit applied: nothing, since the page already shows it;
-- a stale edit: nothing (above);
-- any other refused edit: a new epoch, and the text with it (`refuse`).
-
-`receive` is what the view's bridge calls with each message as the page
-sent it. A message it can't read is refused as a refused edit is: a new
-epoch, and the text. The page sends only edits and `ready`, so a message
-that doesn't read was meant as an edit, whatever made it unreadable: over
-the size a message may have, or not JSON that reads as text (a string
-holding half of a character of two code units, which JSON allows and
-serde refuses). Dropping it with no answer would leave the page's copy
-changed and Rust's not, and edits after it could pass every check while
-the two texts differ (an edit that changes no length, a paste over a
-selection as long as itself). So anything from the page is either
-applied, stale, or answered with Rust's text.
+**Epochs.** A page's edits come in the order it made them, each made on
+the text as the page had it after the one before. While Rust applies
+every one, the page's text and the buffer stay the same. When Rust
+sends the page the whole text (it loaded, Rust refused one of its edits,
+or another page changed the file), the edits the page made before that
+text came were made on a text Rust no longer has, so they must be
+refused, however well-formed each is. So every whole text Rust sends
+starts a new epoch (`text`), and the page's later edits carry it. An edit
+of an older epoch is stale: it is dropped with no answer, since the text
+that replaces it is already on its way. No edit is applied to a text it
+wasn't made on. A page that has had no text yet is at epoch 0, which no
+text Rust sends has, so nothing it sends before its first text applies.
 
 **What is lost by design.** The page replaces its text with Rust's when
-it comes. Whatever the user typed between the refused edit and that text
-arriving (the round trip to Rust and back) is discarded with it: those
-edits were made on a text Rust doesn't have, and are stale when they
-arrive. A refusal comes only from a paste over the cap or a fault, so
-this is rare; the page never sends half a character
+it comes. Whatever the user typed between the refused edit (or another
+page's change) and that text arriving, the round trip to Rust and back,
+is discarded with it. A refusal comes only from a paste over the cap or
+a fault, and another page's change only from editing one file in two
+places at once, so this is rare; the page never sends half a character
 (`assets/editor/editor.html`, `whole`).
 
 ```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ToEditor {
-    Text { text: String, epoch: u64 },
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageText {
+    epoch: u64,
 }
 
-impl Buffer {
-    pub fn receive(&mut self, raw: &str) -> Option<ToEditor> {
-        match parse_editor(raw) {
-            Some(message) => self.message(message),
-            None => Some(self.refuse()),
-        }
+impl PageText {
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
-    pub fn message(&mut self, message: EditorMessage) -> Option<ToEditor> {
-        match message {
-            EditorMessage::Ready {} => Some(self.whole()),
-            EditorMessage::Edit { epoch, at, remove, insert, length } => match self.edit(epoch, at, remove, &insert, length) {
-                Ok(()) | Err(Dropped::Stale) => None,
-                Err(_) => Some(self.refuse()),
-            },
-        }
-    }
-
-    fn refuse(&mut self) -> ToEditor {
+    pub fn text(&mut self, buffer: &Buffer) -> ToEditor {
         self.epoch += 1;
-        self.whole()
-    }
-
-    fn whole(&self) -> ToEditor {
-        ToEditor::Text { text: self.text.clone(), epoch: self.epoch }
+        ToEditor::Text { text: buffer.text.clone(), epoch: self.epoch }
     }
 }
 ```
 
-`script` is each as the page's own call, `window.makoEditor.text`. The
-text goes as a JSON string, which is a JavaScript string literal too (JSON
-is a subset of JavaScript since ES2019, line and paragraph separators
-included), so nothing in the text can end it.
+## Answering the page
+
+`answer` is what Rust does with one of the page's messages, given as it
+was read: `None` for one that didn't read.
+
+- `ready`: the page has loaded, and is sent the text (a page loaded
+  again, after its web process ended, is sent it again);
+- an edit applied: `Changed`, since the page already shows it, but the
+  file's other pages and its split preview don't;
+- a stale edit: nothing (above);
+- any other refused edit, and a message that didn't read: the text,
+  in a new epoch. The page sends only edits, `ready` and its buttons, so
+  a message that doesn't read was meant as one of them, whatever made it
+  unreadable: over the size a message may have, or not JSON that reads
+  as text (a string holding half of a character of two code units, which
+  JSON allows and serde refuses). Dropping it with no answer would leave
+  the page's text changed and Rust's not, and edits after it could pass
+  every check while the two differ (an edit that changes no length, a
+  paste over a selection as long as itself). So anything from the page
+  is applied, stale, or answered with Rust's text;
+- a button: `Asked`, for main.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Nothing,
+    Changed,
+    Send(ToEditor),
+    Asked(Ask),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    Edit,
+    Preview,
+    Split,
+    Download,
+}
+
+impl PageText {
+    pub fn answer(&mut self, buffer: &mut Buffer, message: Option<EditorMessage>) -> Answer {
+        let Some(message) = message else { return Answer::Send(self.text(buffer)) };
+        match message {
+            EditorMessage::Ready {} => Answer::Send(self.text(buffer)),
+            EditorMessage::Edit { epoch, .. } if epoch != self.epoch || self.epoch == 0 => Answer::Nothing,
+            EditorMessage::Edit { at, remove, insert, length, .. } => match buffer.edit(at, remove, &insert, length) {
+                Ok(()) => Answer::Changed,
+                Err(_) => Answer::Send(self.text(buffer)),
+            },
+            EditorMessage::ShowEdit {} => Answer::Asked(Ask::Edit),
+            EditorMessage::ShowPreview {} => Answer::Asked(Ask::Preview),
+            EditorMessage::Split {} => Answer::Asked(Ask::Split),
+            EditorMessage::Download {} => Answer::Asked(Ask::Download),
+        }
+    }
+}
+```
+
+## What the page is sent
+
+The page is sent the text (`Text`, above) and its bar's state (`Bar`):
+which mode its page is in (`edit`, `preview`, or `split` for a split's
+editor, E7), and which buttons act. In a split, Edit and Preview are
+greyed and Split unsplits (E7). Split is greyed when the lane holds three
+pages already (E7), unless it would unsplit. Download is greyed until it
+is built (task 3). `notice` is a line the bar shows, or empty: that the
+file is too large to edit, or couldn't be read.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bar {
+    pub mode: &'static str,
+    pub toggle: bool,
+    pub split: bool,
+    pub download: bool,
+    pub notice: String,
+}
+
+impl Bar {
+    pub fn of(mode: Mode, room: bool, notice: &str) -> Bar {
+        let (name, toggle, split) = match mode {
+            Mode::Edit => ("edit", true, room),
+            Mode::Preview | Mode::SplitPreview => ("preview", true, room),
+            Mode::SplitEdit => ("split", false, true),
+        };
+        Bar { mode: name, toggle, split, download: false, notice: notice.to_string() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToEditor {
+    Text { text: String, epoch: u64 },
+    Bar(Bar),
+}
+```
+
+`script` is each as the page's own call, `window.makoEditor.text` or
+`.bar`. The text goes as a JSON string, which is a JavaScript string
+literal too (JSON is a subset of JavaScript since ES2019, line and
+paragraph separators included), so nothing in the text can end it.
 
 ```rust
 #[derive(Serialize)]
@@ -281,7 +387,57 @@ impl ToEditor {
                 let call = serde_json::to_string(&TextCall { text, epoch: *epoch }).expect("a string and a number");
                 format!("window.makoEditor && window.makoEditor.text({call});")
             }
+            ToEditor::Bar(bar) => {
+                let call = serde_json::to_string(bar).expect("strings and booleans");
+                format!("window.makoEditor && window.makoEditor.bar({call});")
+            }
         }
+    }
+}
+```
+
+## When a split's preview renders
+
+The preview beside an editor in a split redraws as the text changes (E2,
+the Human, 2026-12-04, kept for the split on 2026-12-05): on every
+change, with at most one render running; changes made while one runs
+make exactly one more render when it ends, of the text as it is then; and
+no timer, no pause, no debounce (D57). `Renders` is that rule for one
+preview. `changed` says whether to start a render now; `ended`, called
+when a render ends, whether to start the one more. Each is the whole
+state: a render running, and whether a change came during it.
+
+An unsplit preview renders when the user switches to it (E7), never as
+the text changes, so it has no `Renders`.
+
+```rust
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Renders {
+    running: bool,
+    again: bool,
+}
+
+impl Renders {
+    pub fn changed(&mut self) -> bool {
+        if self.running {
+            self.again = true;
+            return false;
+        }
+        self.running = true;
+        true
+    }
+
+    pub fn ended(&mut self) -> bool {
+        if self.again {
+            self.again = false;
+            return true;
+        }
+        self.running = false;
+        false
+    }
+
+    pub fn running(&self) -> bool {
+        self.running
     }
 }
 ```

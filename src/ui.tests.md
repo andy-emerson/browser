@@ -838,7 +838,7 @@ fn a_page_opened_with_no_address_is_not_the_launcher() {
     assert!(!n.dropped(&id, &["file:///a.html".to_string()]));
     assert_eq!(n.items(), before.as_slice());
     let text = n.to_toml();
-    assert!(text.starts_with("version = 6\n") && text.contains("url = \"\"\nkind = \"page\""), "written as a web page\n{text}");
+    assert!(text.starts_with("version = 7\n") && text.contains("url = \"\"\nkind = \"page\""), "written as a web page\n{text}");
     let again = reload(&n);
     assert_eq!(again.page(&id), Some(&born), "read back as the web page it was");
     assert_eq!(again.to_toml(), text);
@@ -7807,7 +7807,7 @@ fn the_address_shown_is_the_committed_page_or_its_own_change() {
 
 ## The file
 
-These tests check `navigator.toml` version 6 (M6, the Human's ruling of
+These tests check `navigator.toml` version 7 (M6, the Human's ruling of
 2026-11-24; D177, D44 and UB-P1 before it; W4's marks, the Human's ruling
 of 2026-12-04): what the file holds survives
 it, the selection, the focus and the splits with the rows and sections;
@@ -8039,14 +8039,14 @@ fn the_trust_switch_is_kept_and_absent_means_untrusted() {
 }
 ```
 
-`VERSION_6` is a version-6 file as the browser writes it, the example
+`VERSION_7` is a version-7 file as the browser writes it, the example
 `ui.md` gives under "The file": a pair whose web page is zoomed, the pane
 open, the window's frame, and a section holding a pair whose second page
 was made from a Markdown page's link. `version_5` is the same file as
 version 5 wrote it: no mark, and its own version.
 
 ```rust
-const VERSION_6: &str = r#"version = 6
+const VERSION_7: &str = r#"version = 7
 pane = true
 
 [window]
@@ -8096,7 +8096,7 @@ link = "markdown"
 "#;
 
 fn version_5() -> String {
-    VERSION_6.replacen("version = 6\n", "version = 5\n", 1).replace("link = \"markdown\"\n", "")
+    VERSION_7.replacen("version = 7\n", "version = 5\n", 1).replace("link = \"markdown\"\n", "")
 }
 ```
 
@@ -8116,7 +8116,7 @@ selection, the focus or the split is written or comes back.
 
 ```rust
 #[test]
-fn a_version_6_file_holds_the_rows_and_the_window_but_not_where_the_user_was() {
+fn a_version_7_file_holds_the_rows_and_the_window_but_not_where_the_user_was() {
     let docs = Page { id: "e1".into(), title: "Docs".into(), url: "https://docs.example/".into(), kind: Kind::Page, zoom: None };
     let terminal = Page { id: "e3".into(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None };
     let notes = Page { id: "e5".into(), title: "Notes".into(), url: "http://localhost:5173/".into(), kind: Kind::Page, zoom: None };
@@ -8134,9 +8134,9 @@ fn a_version_6_file_holds_the_rows_and_the_window_but_not_where_the_user_was() {
     n.set_frame(Frame { x: 40, y: 30, width: 1200, height: 800 });
     let marks = marks(&[("e7", plan_url, LinkFrom::Markdown)]);
     assert_eq!((n.selected(), n.split()), (Some("e2"), vec![0.4]), "control: selected, and split in memory");
-    assert_eq!(n.to_toml_marked(&marks), VERSION_6);
+    assert_eq!(n.to_toml_marked(&marks), VERSION_7);
 
-    let (again, read) = Navigator::read_toml(VERSION_6).unwrap_or_else(|d| panic!("{d:?}"));
+    let (again, read) = Navigator::read_toml(VERSION_7).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(again.items(), unsplit(n.items()));
     assert_eq!(again.selected(), None, "nothing selected: the launcher (D54)");
     assert!(again.shown().is_empty() && again.focused_page().is_none(), "nothing shown or focused");
@@ -8145,7 +8145,7 @@ fn a_version_6_file_holds_the_rows_and_the_window_but_not_where_the_user_was() {
     assert_eq!(read, marks, "the mark, with its page's id and address");
     assert!(again.pane());
     assert_eq!(again.frame(), Some(Frame { x: 40, y: 30, width: 1200, height: 800 }));
-    assert_eq!(again.to_toml_marked(&read), VERSION_6);
+    assert_eq!(again.to_toml_marked(&read), VERSION_7);
 }
 ```
 
@@ -8158,15 +8158,15 @@ fn marks(noted: &[(&str, &str, LinkFrom)]) -> Marks {
 }
 ```
 
-A version-6 file without `pane`, `[window]`, `zoom` and `link` reads with the
+A version-7 file without `pane`, `[window]`, `zoom` and `link` reads with the
 pane closed, no frame, every page at the default and no marks, and it
 writes the same text again, holding none of them. This fails if a file
 without those keys is refused or read with any of them set.
 
 ```rust
 #[test]
-fn a_version_6_file_without_the_pane_frame_zoom_and_marks_reads() {
-    let text = VERSION_6
+fn a_version_7_file_without_the_pane_frame_zoom_and_marks_reads() {
+    let text = VERSION_7
         .replace("pane = true\n\n[window]\nx = 40\ny = 30\nwidth = 1200\nheight = 800\n", "")
         .replace("zoom = 1.25\n", "")
         .replace("link = \"markdown\"\n", "");
@@ -8226,7 +8226,7 @@ of order.
 fn a_renewed_page_keeps_its_own_mark() {
     let page = |id: &str, url: &str, link: &str| format!("\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"{url}\"\nkind = \"page\"\n{link}");
     let text = format!(
-        "version = 6\n{}{}{}",
+        "version = 7\n{}{}{}",
         item_toml("e1"),
         page("e9", "file:///n/a.md", ""),
         page("e9", "file:///n/b.md", "link = \"page\"\n"),
@@ -8240,13 +8240,13 @@ fn a_renewed_page_keeps_its_own_mark() {
 
 A file of an older version holds no marks: a version-5 file reads with
 none, even one holding a `link` by hand, whatever its value, as does a
-version-4 or a version-1 file, and each is written as version 6 at the
+version-4 or a version-1 file, and each is written as version 7 at the
 next save, without one. This fails if an older file is refused for a
 `link`, or a mark is read from it.
 
 ```rust
 #[test]
-fn an_older_file_reads_with_no_marks_and_is_saved_as_version_6() {
+fn an_older_file_reads_with_no_marks_and_is_saved_as_version_7() {
     let plain = version_5();
     let plan = "url = \"file:///home/me/notes/plan.md\"\nkind = \"page\"\n";
     let marked_5 = |value: &str| plain.replacen(plan, &format!("{plan}link = {value}\n"), 1);
@@ -8264,10 +8264,10 @@ fn an_older_file_reads_with_no_marks_and_is_saved_as_version_6() {
         let (n, read) = Navigator::read_toml(&text).unwrap_or_else(|d| panic!("{what}: {d:?}\n{text}"));
         assert!(read.is_empty(), "{what}: no marks");
         let saved = n.to_toml_marked(&read);
-        assert!(saved.starts_with("version = 6\n") && !saved.contains("link"), "{what}: saved as version 6, unmarked\n{saved}");
+        assert!(saved.starts_with("version = 7\n") && !saved.contains("link"), "{what}: saved as version 7, unmarked\n{saved}");
     }
     let n = Navigator::from_toml(&plain).unwrap();
-    assert_eq!(n.to_toml(), plain.replacen("version = 5\n", "version = 6\n", 1), "version 5's rows, as version 6");
+    assert_eq!(n.to_toml(), plain.replacen("version = 5\n", "version = 7\n", 1), "version 5's rows, as version 7");
 }
 ```
 
@@ -8283,21 +8283,21 @@ is kept.
 #[test]
 fn a_bad_mark_is_read_as_checked_and_a_terminals_is_dropped() {
     let good = "link = \"markdown\"\n";
-    assert!(VERSION_6.contains(good));
+    assert!(VERSION_7.contains(good));
     let plan = "file:///home/me/notes/plan.md";
     let checked = marks(&[("e7", plan, LinkFrom::Markdown)]);
     for bad in ["link = \"web\"\n", "link = \"Page\"\n", "link = \"\"\n", "link = 1\n", "link = true\n", "link = [\"page\"]\n", "link = { kind = \"page\" }\n"] {
-        let text = VERSION_6.replace(good, bad);
+        let text = VERSION_7.replace(good, bad);
         let (n, read) = Navigator::read_toml(&text).unwrap_or_else(|d| panic!("{bad}: {d:?}\n{text}"));
         assert_eq!(read, checked, "{bad}: checked, as a Markdown page's link");
         assert_eq!(n.rows().len(), 2, "{bad}: the rest reads");
-        assert_eq!(n.to_toml_marked(&read), VERSION_6, "{bad}: written as the mark it was read as");
+        assert_eq!(n.to_toml_marked(&read), VERSION_7, "{bad}: written as the mark it was read as");
     }
-    let on_terminal = VERSION_6.replace("kind = \"terminal\"\n", "kind = \"terminal\"\nlink = \"page\"\n");
-    assert_ne!(on_terminal, VERSION_6, "control: the terminal was marked by hand");
+    let on_terminal = VERSION_7.replace("kind = \"terminal\"\n", "kind = \"terminal\"\nlink = \"page\"\n");
+    assert_ne!(on_terminal, VERSION_7, "control: the terminal was marked by hand");
     let (n, read) = Navigator::read_toml(&on_terminal).unwrap_or_else(|d| panic!("{d:?}\n{on_terminal}"));
     assert_eq!(read, checked, "the terminal's mark dropped, the page's kept");
-    assert_eq!(n.to_toml_marked(&read), VERSION_6);
+    assert_eq!(n.to_toml_marked(&read), VERSION_7);
 }
 ```
 
@@ -8310,7 +8310,7 @@ a bad frame makes the file damaged or is kept, or a good one is lost.
 #[test]
 fn a_bad_frame_is_no_frame() {
     let good = "[window]\nx = 40\ny = 30\nwidth = 1200\nheight = 800\n";
-    assert!(VERSION_6.contains(good));
+    assert!(VERSION_7.contains(good));
     for (what, window, kept) in [
         ("good", good.to_string(), true),
         ("a negative width", good.replace("width = 1200", "width = -1200"), false),
@@ -8320,13 +8320,13 @@ fn a_bad_frame_is_no_frame() {
         ("a string", good.replace("x = 40", "x = \"40\""), false),
         ("a negative place", good.replace("x = 40", "x = -1600"), true),
     ] {
-        let text = VERSION_6.replace(good, &window);
+        let text = VERSION_7.replace(good, &window);
         let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{what}: {d:?}\n{text}"));
         assert_eq!(n.frame().is_some(), kept, "{what}");
         assert_eq!(n.rows().len(), 2, "{what}: the rest reads");
         assert!(n.pane(), "{what}: the rest reads");
     }
-    let not_a_table = VERSION_6.replace(good, "").replace("pane = true\n", "pane = true\nwindow = 5\n");
+    let not_a_table = VERSION_7.replace(good, "").replace("pane = true\n", "pane = true\nwindow = 5\n");
     assert_eq!(Navigator::from_toml(&not_a_table).unwrap().frame(), None, "a window that isn't a table");
 }
 ```
@@ -8341,21 +8341,21 @@ focus or a split reaches the file, or a row read can't be chosen.
 ```rust
 #[test]
 fn where_the_user_is_never_changes_the_file() {
-    let (mut n, marks) = Navigator::read_toml(VERSION_6).unwrap();
+    let (mut n, marks) = Navigator::read_toml(VERSION_7).unwrap();
     assert!(n.select("e6"));
-    assert_eq!(n.to_toml_marked(&marks), VERSION_6, "a selection");
+    assert_eq!(n.to_toml_marked(&marks), VERSION_7, "a selection");
     assert!(n.select("e2"));
     assert_eq!((n.shown(), focused(&n)), (vec!["e1".to_string(), "e3".to_string()], Some("e1".to_string())), "shown as any row is");
     assert_eq!(n.split(), equal_edges(2), "evenly split");
     n.click(1);
-    assert_eq!(n.to_toml_marked(&marks), VERSION_6, "a focus");
+    assert_eq!(n.to_toml_marked(&marks), VERSION_7, "a focus");
     assert!(n.set_split(vec![0.3]));
     assert_eq!(n.split(), [0.3], "control: the split is the row's in memory");
-    assert_eq!(n.to_toml_marked(&marks), VERSION_6, "a split");
+    assert_eq!(n.to_toml_marked(&marks), VERSION_7, "a split");
 }
 ```
 
-The launcher is written with its own kind (UB-P1): a version-6 loose row
+The launcher is written with its own kind (UB-P1): a version-7 loose row
 whose one page is `kind = "launcher"` with an empty `url` and `title`,
 and it reads back as the launcher. This fails if
 the launcher is written as a web page, or with any other key or value, or
@@ -8369,7 +8369,7 @@ fn the_launcher_is_written_with_its_own_kind() {
     let row = n.selected().unwrap().to_string();
     let text = n.to_toml();
     let want = format!(
-        "version = 6\n\n[[item]]\nkind = \"row\"\nid = \"{row}\"\n\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
+        "version = 7\n\n[[item]]\nkind = \"row\"\nid = \"{row}\"\n\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
     );
     assert_eq!(text, want);
     assert!(reload(&n).page(&id).unwrap().is_launcher());
@@ -8380,7 +8380,7 @@ A file written before the launcher had a kind of its own, version 1 or 2,
 held it as a web page with no address: `kind = "page"` with an empty
 `url`. Such a page still reads as the launcher, on either side of a
 version-2 row and in a version-1 file alike, and is written back, in
-version 6, with the launcher's kind; a page with an address, read beside
+version 7, with the launcher's kind; a page with an address, read beside
 it, stays a web page. This fails if an old file's launcher reads back as a
 web page with no address, if a right-hand page is left out, or if the rule
 takes a page that has an address.
@@ -8405,7 +8405,7 @@ fn an_old_files_page_with_no_address_reads_as_the_launcher() {
     assert!(!n.page("e4").unwrap().is_launcher(), "a page with an address");
     assert!(!n.page("e6").unwrap().is_launcher(), "a page with an address, beside an old launcher");
     let text = n.to_toml();
-    assert!(text.starts_with("version = 6\n"), "{text}");
+    assert!(text.starts_with("version = 7\n"), "{text}");
     assert_eq!(text.matches("kind = \"launcher\"").count(), 2, "written back with their own kind\n{text}");
     let again = Navigator::from_toml(&text).unwrap();
     assert!(again.page("e2").unwrap().is_launcher() && again.page("e7").unwrap().is_launcher());
@@ -8483,7 +8483,7 @@ fn a_page_with_no_address_stays_a_page_from_version_3_on() {
     assert!(n.open_after(&opener, right.clone(), ""));
     assert!(n.move_page(&right, &opener_row, 1));
     let text = n.to_toml();
-    assert!(text.starts_with("version = 6\n"), "{text}");
+    assert!(text.starts_with("version = 7\n"), "{text}");
     assert_eq!(text.matches("url = \"\"\nkind = \"page\"").count(), 2, "control: both written as web pages\n{text}");
     let again = reload(&n);
     assert_eq!(again.items(), n.items(), "read back as written");
@@ -8506,8 +8506,8 @@ fn a_page_with_no_address_stays_a_page_from_version_3_on() {
 
 ### Nothing else is written
 
-`assert_only_current` checks that a file's text is version 6, first, and holds
-only the keys version 6 writes for converted rows: `version`, `item`
+`assert_only_current` checks that a file's text is version 7, first, and holds
+only the keys version 7 writes for converted rows: `version`, `item`
 and, when the switch is on, `trusted`
 at the top; `kind`, `id` and `page` in a row item, and `kind`, `id`,
 `name`, `collapsed` and `row` in a section; `id` and `page` in a
@@ -8518,7 +8518,7 @@ use it.
 
 ```rust
 fn assert_only_current(text: &str) {
-    assert!(text.starts_with("version = 6\n"), "{text}");
+    assert!(text.starts_with("version = 7\n"), "{text}");
     let file: toml::Table = toml::from_str(text).unwrap();
     let only = |t: &toml::Table, allowed: &[&str], required: &[&str], what: &str| {
         for k in t.keys() {
@@ -8639,13 +8639,13 @@ fn converted_rows_get_fresh_ids() {
 }
 ```
 
-Saving a converted file, version 1, 2, 3 or 4, writes version 6, which
+Saving a converted file, version 1, 2, 3 or 4, writes version 7, which
 reads back to the same items, ids included, and writes the same text
 again. This fails if a converted navigator is written in any other form.
 
 ```rust
 #[test]
-fn a_converted_file_is_saved_as_version_6() {
+fn a_converted_file_is_saved_as_version_7() {
     for old in [VERSION_1, VERSION_2, VERSION_3, VERSION_4] {
         let n = Navigator::from_toml(old).unwrap();
         let text = n.to_toml();
@@ -8786,13 +8786,13 @@ kind = "terminal"
 It reads as the rows it describes (D177's conversion): each row keeps its
 id, its `left` page first and its `right` page second, kinds as written,
 the folder's row in a section named for it, with the next id, and nothing
-selected. Saved, it is written as version 6, in exactly this text. This
+selected. Saved, it is written as version 7, in exactly this text. This
 fails if a version-3 file is refused, its pages are swapped or lost, or it
 is written back in an old shape.
 
 ```rust
 #[test]
-fn a_version_3_file_is_converted_to_version_6() {
+fn a_version_3_file_is_converted_to_version_7() {
     let n = Navigator::from_toml(VERSION_3).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(n.selected(), None);
     let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind, zoom: None };
@@ -8807,7 +8807,7 @@ fn a_version_3_file_is_converted_to_version_6() {
         format!("\n[[{table}]]\nid = \"{id}\"\ntitle = \"{title}\"\nurl = \"{url}\"\nkind = \"{kind}\"\n")
     };
     let want = format!(
-        "version = 6\n\n[[item]]\nkind = \"row\"\nid = \"e1\"\n{}{}\n[[item]]\nkind = \"section\"\nid = \"e6\"\nname = \"Local\"\ncollapsed = false\n\n[[item.row]]\nid = \"e5\"\n{}",
+        "version = 7\n\n[[item]]\nkind = \"row\"\nid = \"e1\"\n{}{}\n[[item]]\nkind = \"section\"\nid = \"e6\"\nname = \"Local\"\ncollapsed = false\n\n[[item.row]]\nid = \"e5\"\n{}",
         page("item.page", "e2", "Docs", "https://docs.example/", "page"),
         page("item.page", "e3", "", "", "launcher"),
         page("item.row.page", "e4", "Terminal", "", "terminal"),
@@ -8941,7 +8941,7 @@ are ignored, whatever they hold: a row and its page, names of nothing,
 a section's id, a number, a list, text, or a split good, of the wrong
 length, out of order or not a number. Each such file reads with nothing
 selected and every row evenly split, holds the rows `version_5` holds,
-and writes them, as version 6, without them. This fails if one of these keys
+and writes them, as version 7, without them. This fails if one of these keys
 damages the file, is kept, or is written again.
 
 ```rust
@@ -8972,7 +8972,7 @@ fn an_earlier_version_5_files_selection_focus_and_splits_are_ignored() {
             assert!(n.rows().iter().all(|r| r.dividers.is_empty()), "{what}: every row evenly split (D39)");
             assert_eq!(n.items(), want.items(), "{what}: the rows as written");
             assert_eq!((n.pane(), n.frame()), (want.pane(), want.frame()), "{what}: the pane and the frame as written");
-            assert_eq!(n.to_toml(), five.replacen("version = 5\n", "version = 6\n", 1), "{what}: written without them");
+            assert_eq!(n.to_toml(), five.replacen("version = 5\n", "version = 7\n", 1), "{what}: written without them");
         }
     }
 }
@@ -9049,7 +9049,7 @@ fn damaged_files_are_reported() {
         ("not TOML", "not toml at all [".into()),
         ("broken table", v2("[[row]\nid = \"e1\"\n".into())),
         ("empty text", String::new()),
-        ("version 7", v2(String::new()).replace("version = 2", "version = 7")),
+        ("version 8", v2(String::new()).replace("version = 2", "version = 8")),
         ("version 0", "version = 0".into()),
         ("version -1", "version = -1".into()),
         ("version as text", "version = \"2\"".into()),
@@ -9329,7 +9329,7 @@ fn every_file_that_loads_can_save_its_first_new_row() {
         let row = n.selected().unwrap().to_string();
         assert!(valid_id(&page) && valid_id(&row), "new row {row:?} with page {page:?} from\n{text}");
         let saved = n.to_toml();
-        assert!(saved.starts_with("version = 6"), "the navigator saves:\n{saved}");
+        assert!(saved.starts_with("version = 7"), "the navigator saves:\n{saved}");
         // The accepted limit: a row that takes the last valid id leaves a
         // file with no room for another row.
         if row == "e999999999" || page == "e999999999" {
@@ -9478,17 +9478,17 @@ didn't make, or unchanged rows are written.
 #[test]
 fn the_file_is_written_only_when_the_rows_change() {
     let dir = folder("none");
-    let (mut file, rows, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, rows, _, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none() && rows.rows().is_empty());
     let n = file_sample();
-    assert!(matches!(file.save(&n, &Marks::new()), Saved::Written));
+    assert!(matches!(file.save(&n, &Marks::new(), &Modes::new()), Saved::Written));
     assert_eq!(nav_text(&dir).unwrap(), n.to_toml());
-    assert!(matches!(file.save(&n, &Marks::new()), Saved::Unchanged));
+    assert!(matches!(file.save(&n, &Marks::new(), &Modes::new()), Saved::Unchanged));
 
-    let (mut file, rows, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, rows, _, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none());
     assert_eq!(rows.rows(), n.rows());
-    assert!(matches!(file.save(&rows, &Marks::new()), Saved::Unchanged));
+    assert!(matches!(file.save(&rows, &Marks::new(), &Modes::new()), Saved::Unchanged));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
@@ -9503,12 +9503,12 @@ longer holds.
 #[test]
 fn the_file_gives_its_marks_and_writes_the_ones_held() {
     let dir = folder("marks");
-    std::fs::write(dir.join("navigator.toml"), VERSION_6).unwrap();
-    let (mut file, rows, read, aside) = NavigatorFile::read(&dir);
+    std::fs::write(dir.join("navigator.toml"), VERSION_7).unwrap();
+    let (mut file, rows, read, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none());
     assert_eq!(read, marks(&[("e7", "file:///home/me/notes/plan.md", LinkFrom::Markdown)]));
-    assert!(matches!(file.save(&rows, &read), Saved::Unchanged), "as the file holds it");
-    assert!(matches!(file.save(&rows, &Marks::new()), Saved::Written));
+    assert!(matches!(file.save(&rows, &read, &Modes::new()), Saved::Unchanged), "as the file holds it");
+    assert!(matches!(file.save(&rows, &Marks::new(), &Modes::new()), Saved::Written));
     assert!(!nav_text(&dir).unwrap().contains("link"), "the mark gone");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -9524,12 +9524,12 @@ error other than a missing file is taken as no file.
 fn an_unreadable_file_is_set_aside() {
     let dir = folder("unreadable");
     std::fs::create_dir(dir.join("navigator.toml")).unwrap();
-    let (mut file, rows, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, rows, _, _, aside) = NavigatorFile::read(&dir);
     let aside = aside.expect("set aside");
     assert!(rows.rows().is_empty() && aside.saving);
     assert!(aside.kept.is_dir() && !dir.join("navigator.toml").exists());
     assert!(aside.notice.contains(aside.kept.file_name().unwrap().to_str().unwrap()), "{}", aside.notice);
-    assert!(matches!(file.save(&file_sample(), &Marks::new()), Saved::Written));
+    assert!(matches!(file.save(&file_sample(), &Marks::new(), &Modes::new()), Saved::Written));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
@@ -9537,7 +9537,7 @@ fn an_unreadable_file_is_set_aside() {
 A damaged file of rows of three (D177) is handled as any damaged file is
 (D31): a version-4 row of four pages is set aside whole, under the
 timestamped name the notice gives, with its text as it was; the navigator
-starts empty, saving goes on, and the first save writes version 6. A
+starts empty, saving goes on, and the first save writes version 7. A
 version-3 file on disk is not damaged: it reads, and is written as version
 6 at the next save that has something to write, and not before. This fails
 if a damaged version-4 file is read in part or lost, or if a version-3
@@ -9550,26 +9550,26 @@ fn a_damaged_rows_file_is_set_aside_and_an_old_one_converted() {
     let page = |id: &str| page_toml("[row.page]", id, "page");
     let four = format!("version = 4\n{}{}{}{}{}", row_toml("e1"), page("e2"), page("e3"), page("e4"), page("e5"));
     std::fs::write(dir.join("navigator.toml"), &four).unwrap();
-    let (mut file, rows, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, rows, _, _, aside) = NavigatorFile::read(&dir);
     let aside = aside.expect("set aside");
     assert!(rows.rows().is_empty() && aside.saving);
     assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), four, "kept whole");
     assert!(aside.notice.contains(aside.kept.file_name().unwrap().to_str().unwrap()), "{}", aside.notice);
-    assert!(matches!(file.save(&file_sample(), &Marks::new()), Saved::Written));
-    assert!(nav_text(&dir).unwrap().starts_with("version = 6\n"));
+    assert!(matches!(file.save(&file_sample(), &Marks::new(), &Modes::new()), Saved::Written));
+    assert!(nav_text(&dir).unwrap().starts_with("version = 7\n"));
     std::fs::remove_dir_all(&dir).unwrap();
 
     let dir = folder("v3");
     std::fs::write(dir.join("navigator.toml"), VERSION_3).unwrap();
-    let (mut file, mut rows, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, mut rows, _, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none(), "a version-3 file is not damaged");
     assert_eq!(rows.rows().len(), 2);
     assert_eq!(nav_text(&dir).unwrap(), VERSION_3, "read, not rewritten");
-    assert!(matches!(file.save(&rows, &Marks::new()), Saved::Unchanged), "nothing to write yet");
+    assert!(matches!(file.save(&rows, &Marks::new(), &Modes::new()), Saved::Unchanged), "nothing to write yet");
     assert!(rows.move_page("e3", "e1", 0));
-    assert!(matches!(file.save(&rows, &Marks::new()), Saved::Written));
+    assert!(matches!(file.save(&rows, &Marks::new(), &Modes::new()), Saved::Written));
     let text = nav_text(&dir).unwrap();
-    assert!(text.starts_with("version = 6\n"), "{text}");
+    assert!(text.starts_with("version = 7\n"), "{text}");
     assert_eq!(Navigator::from_toml(&text).unwrap().items(), rows.items());
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -9587,12 +9587,12 @@ fn a_file_that_cannot_be_moved_aside_turns_saving_off() {
     let base = folder("unmovable");
     let dir = base.join("data");
     std::fs::write(&dir, "").unwrap();
-    let (mut file, _, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, _, _, _, aside) = NavigatorFile::read(&dir);
     let aside = aside.expect("set aside");
     assert!(!aside.saving && aside.notice.contains("moved aside"), "{}", aside.notice);
     std::fs::remove_file(&dir).unwrap();
     std::fs::create_dir(&dir).unwrap();
-    assert!(matches!(file.save(&file_sample(), &Marks::new()), Saved::Unchanged));
+    assert!(matches!(file.save(&file_sample(), &Marks::new(), &Modes::new()), Saved::Unchanged));
     assert!(nav_text(&dir).is_err(), "nothing written");
     std::fs::remove_dir_all(&base).unwrap();
 }
@@ -9609,14 +9609,14 @@ given every time or never, or a failure is taken as saved.
 fn a_failed_save_is_reported_once_and_tried_again() {
     let base = folder("failing");
     let dir = base.join("data");
-    let (mut file, _, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, _, _, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none());
     std::fs::write(&dir, "").unwrap();
     let n = file_sample();
-    assert!(matches!(file.save(&n, &Marks::new()), Saved::Failed { notice: Some(_), .. }), "the first failure");
-    assert!(matches!(file.save(&n, &Marks::new()), Saved::Failed { notice: None, .. }), "reported once");
+    assert!(matches!(file.save(&n, &Marks::new(), &Modes::new()), Saved::Failed { notice: Some(_), .. }), "the first failure");
+    assert!(matches!(file.save(&n, &Marks::new(), &Modes::new()), Saved::Failed { notice: None, .. }), "reported once");
     std::fs::remove_file(&dir).unwrap();
-    assert!(matches!(file.save(&n, &Marks::new()), Saved::Written));
+    assert!(matches!(file.save(&n, &Marks::new(), &Modes::new()), Saved::Written));
     assert_eq!(nav_text(&dir).unwrap(), n.to_toml());
     std::fs::remove_dir_all(&base).unwrap();
 }
@@ -10760,6 +10760,7 @@ fn each_command_has_its_key_on_each_system() {
         (ShowHistory, k(c('h'), "ctrl")),
         (ShowFavorites, k(c('b'), "ctrl")),
         (ToggleLaneFavorite, k(c('d'), "ctrl+shift")),
+        (TogglePreview, k(c('p'), "ctrl+shift")),
     ];
     let mac = [
         (NewRow, k(c('t'), "cmd")),
@@ -10788,6 +10789,7 @@ fn each_command_has_its_key_on_each_system() {
         (ShowHistory, k(c('y'), "cmd")),
         (ShowFavorites, k(c('b'), "cmd+alt")),
         (ToggleLaneFavorite, k(c('d'), "cmd+shift")),
+        (TogglePreview, k(c('p'), "cmd+shift")),
     ];
     assert_eq!(mac.len(), Command::ALL.len() - 2, "the menus' own two items have no key (T9)");
     assert_eq!(linux.len(), Command::ALL.len() - 3, "nor has Use selection for find on Linux");
@@ -11197,7 +11199,7 @@ fn the_menus_are_d180s_on_each_system() {
         [
             ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious, UseSelectionForFind]),
-            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
+            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![KeyboardShortcuts]),
@@ -11208,7 +11210,7 @@ fn the_menus_are_d180s_on_each_system() {
         [
             ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious]),
-            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize]),
+            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![Settings, KeyboardShortcuts]),
@@ -11406,7 +11408,7 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
     use Command::*;
     let web = [
         Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize, ToggleFavorite,
-        ToggleLaneFavorite,
+        ToggleLaneFavorite, TogglePreview,
     ];
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
@@ -11540,7 +11542,7 @@ view under it moves.
 #[test]
 fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
-    assert_eq!(menu_height(), 2 * MENU_PADDING + 27 * MENU_ROW + 5 * MENU_SEPARATOR, "27 items in 6 sections");
+    assert_eq!(menu_height(), 2 * MENU_PADDING + 28 * MENU_ROW + 5 * MENU_SEPARATOR, "28 items in 6 sections");
     let menu = |w: u32, h: u32| Rect {
         x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH,
         y: BAR_HEIGHT,
@@ -11548,7 +11550,11 @@ fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
         height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
     };
     assert_eq!(popup_panel(Popup::Menu, 1200, 800), menu(1200, 800));
-    assert_eq!(popup_panel(Popup::Menu, 1200, 800).height, menu_height(), "it fits: no scrolling");
+    // W5's Edit/Preview toggle made 28 items (D180: one item per command
+    // with a key), 9 px more than a window of the first size, 1200 by 800,
+    // has under the bar: the menu scrolls there, and fits from 820.
+    assert_eq!(popup_panel(Popup::Menu, 1200, 820).height, menu_height(), "it fits: no scrolling");
+    assert!(popup_panel(Popup::Menu, 1200, 800).height < menu_height(), "at the first size it scrolls");
     assert_eq!(popup_panel(Popup::Menu, 10, 10), menu(MIN_WIDTH, MIN_HEIGHT), "the minimum: it scrolls");
     assert_eq!(downloads_panel(1200).x, 1200 - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH);
     let clear = popup_panel(Popup::ClearData, 1200, 800);
@@ -14861,5 +14867,171 @@ fn the_tabs_items_act_only_on_what_their_lists_hold() {
     assert_eq!(ui.tab_asked(&remove(&lane), &[]), TabAsked::Changed, "control");
     assert_eq!(ui.tab_asked(&remove(&lane), &[]), TabAsked::Nothing, "gone");
     assert_eq!(ui.tab_asked(&PaneMessage::MoreHistory {}, &visits), TabAsked::Nothing);
+}
+```
+
+## A Markdown page's mode (W5)
+
+`md` is a Markdown page; `modes` is main's `Modes` for the tests.
+
+```rust
+fn md(id: &str, url: &str) -> Page {
+    Page { id: id.into(), title: String::new(), url: url.into(), kind: Kind::Page, zoom: None }
+}
+
+fn modes(set: &[(&str, &str, Mode)]) -> Modes {
+    set.iter().map(|&(id, url, mode)| (id.to_string(), (url.to_string(), mode))).collect()
+}
+```
+
+A split is its two halves side by side, the editor first, at one
+address. Closing either half leaves the other as itself, alone: the
+editor in Edit, the preview in Preview (the Human, 2026-12-05). A half
+moved away is alone the same way, and so are halves out of order or at
+other addresses. A whole split is left as it is, and a page at an address
+other than its mode's has none. This fails if a broken pair keeps a
+split's mode, or a whole one loses it.
+
+```rust
+#[test]
+fn a_split_half_alone_is_itself() {
+    let a = "file:///n/a.md";
+    let whole = Navigator::from_items(vec![loose(row_with("e1", vec![md("e2", a), md("e3", a)]))]);
+    let split = modes(&[("e2", a, Mode::SplitEdit), ("e3", a, Mode::SplitPreview)]);
+    let mut kept = split.clone();
+    assert!(whole.unsplit(&mut kept).is_empty());
+    assert_eq!(kept, split, "a whole split is kept");
+
+    let editor_alone = Navigator::from_items(vec![loose(row_with("e1", vec![md("e2", a)]))]);
+    let mut m = split.clone();
+    assert_eq!(editor_alone.unsplit(&mut m), vec!["e2".to_string()]);
+    assert_eq!(m, modes(&[("e2", a, Mode::Edit)]), "the preview closed: the editor, in Edit");
+
+    let preview_alone = Navigator::from_items(vec![loose(row_with("e1", vec![md("e3", a)]))]);
+    let mut m = split.clone();
+    assert_eq!(preview_alone.unsplit(&mut m), vec!["e3".to_string()]);
+    assert!(m.is_empty(), "the editor closed: the preview, in Preview");
+
+    let apart = Navigator::from_items(vec![loose(row_with("e1", vec![md("e2", a)])), loose(row_with("e4", vec![md("e3", a)]))]);
+    let mut m = split.clone();
+    assert_eq!(apart.unsplit(&mut m).len(), 2);
+    assert_eq!(m, modes(&[("e2", a, Mode::Edit)]), "moved apart: each alone");
+
+    let swapped = Navigator::from_items(vec![loose(row_with("e1", vec![md("e3", a), md("e2", a)]))]);
+    let mut m = split.clone();
+    assert_eq!(swapped.unsplit(&mut m).len(), 2, "the preview first is no split");
+
+    let between = Navigator::from_items(vec![loose(row_with("e1", vec![md("e2", a), md("e5", "file:///n/b.md"), md("e3", a)]))]);
+    let mut m = split.clone();
+    assert_eq!(between.unsplit(&mut m).len(), 2, "a page between them breaks the pair");
+
+    let mut gone = modes(&[("e2", "file:///n/b.md", Mode::Edit)]);
+    assert!(whole.unsplit(&mut gone).is_empty());
+    assert!(gone.is_empty(), "a mode at another address is forgotten");
+}
+```
+
+`split_beside` adds the preview right after the editor, at its address
+and with its title, with the editor still focused, and only while the
+lane has room. This fails if the new page goes elsewhere, or a lane of
+three gains a fourth.
+
+```rust
+#[test]
+fn a_split_adds_its_preview_beside_the_editor_while_the_lane_has_room() {
+    let a = "file:///n/a.md";
+    let mut editor = md("e2", a);
+    editor.title = "a.md".into();
+    let mut n = Navigator::from_items(vec![loose(row_with("e1", vec![md("e4", "https://x.test/"), editor, md("e5", "https://y.test/")]))]);
+    assert!(!n.lane_has_room("e2"));
+    assert_eq!(n.split_beside("e2"), None, "a lane of three");
+    n.close("e5");
+    n.select_page("e1", "e2");
+    assert!(n.lane_has_room("e2"));
+    let new = n.split_beside("e2").expect("room for the preview");
+    let row = &n.rows()[0];
+    assert_eq!(row.pages.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["e4", "e2", new.as_str()]);
+    assert_eq!((row.pages[2].url.as_str(), row.pages[2].title.as_str(), row.pages[2].kind), (a, "a.md", Kind::Page));
+    assert_eq!(n.focused_page().map(|p| p.id.as_str()), Some("e2"), "the editor stays focused");
+}
+```
+
+The file keeps a split over a restart (E5): each Markdown page's mode is
+written beside it, but Preview, which is no mode, and read back, so the
+pair is a split again. A mode on a page that isn't a Markdown page isn't
+written. This fails if a mode is lost, written where it means nothing, or
+read back as another.
+
+```rust
+#[test]
+fn modes_are_written_beside_their_pages_and_read_back() {
+    let a = "file:///n/a.md";
+    let n = Navigator::from_items(vec![
+        loose(row_with("e1", vec![md("e2", a), md("e3", a)])),
+        loose(row_with("e4", vec![md("e5", "file:///n/b.md"), md("e6", "https://x.test/")])),
+    ]);
+    let set = modes(&[
+        ("e2", a, Mode::SplitEdit),
+        ("e3", a, Mode::SplitPreview),
+        ("e5", "file:///n/b.md", Mode::Edit),
+        ("e6", "https://x.test/", Mode::Edit),
+    ]);
+    let text = n.to_toml_saved(&Marks::new(), &set);
+    assert!(text.starts_with("version = 7\n"), "{text}");
+    assert_eq!(text.matches("mode = ").count(), 3, "the web page's mode isn't written\n{text}");
+    assert!(text.contains("url = \"file:///n/a.md\"\nkind = \"page\"\nmode = \"split-edit\"\n"), "{text}");
+    assert!(text.contains("mode = \"split-preview\"\n") && text.contains("mode = \"edit\"\n"), "{text}");
+    let (again, _, read) = Navigator::read_toml_saved(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    let mut want = set.clone();
+    want.remove("e6");
+    assert_eq!(read, want);
+    assert_eq!(again.to_toml_saved(&Marks::new(), &read), text);
+}
+```
+
+A version-6 file has no modes: one written by hand in it is dropped, and
+it reads with every Markdown page a preview, as before W5, and is saved
+as version 7. A mode that isn't one of the four is no mode (a preview),
+and the file still reads; a split's other half, then alone, is itself.
+This fails if an older file's mode is honoured, or a bad one damages the
+file.
+
+```rust
+#[test]
+fn an_older_or_bad_mode_is_a_preview() {
+    let page = |id: &str, mode: &str| format!("\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"file:///n/a.md\"\nkind = \"page\"\n{mode}");
+    let file = |version: u32, first: &str, second: &str| format!("version = {version}\n{}{}{}", item_toml("e1"), page("e2", first), page("e3", second));
+    let split = ("mode = \"split-edit\"\n", "mode = \"split-preview\"\n");
+    let (_, _, read) = Navigator::read_toml_saved(&file(6, split.0, split.1)).unwrap();
+    assert!(read.is_empty(), "version 6 has no modes");
+    let (n, _, read) = Navigator::read_toml_saved(&file(7, split.0, split.1)).unwrap();
+    assert_eq!(read.len(), 2, "control: version 7 reads them");
+    assert!(n.to_toml_saved(&Marks::new(), &Modes::new()).starts_with("version = 7\n"));
+    for bad in ["mode = \"split\"\n", "mode = 1\n", "mode = \"Edit\"\n", "mode = [\"edit\"]\n"] {
+        let (n, _, read) = Navigator::read_toml_saved(&file(7, bad, split.1)).unwrap_or_else(|d| panic!("{bad}: {d:?}"));
+        assert!(read.is_empty(), "{bad}: no mode, and the preview alone is itself");
+        assert_eq!(n.rows()[0].pages.len(), 2, "{bad}: the rest reads");
+    }
+}
+```
+
+A Markdown page's two views share its place by its mode: in Edit and in
+a split's editor the editor fills it; in Preview the bar is the top 40 px
+and the preview the rest, together the whole place; a split's preview
+fills it alone. A place shorter than the bar is all bar. This fails if
+the two overlap or leave a gap, or a split's preview gets a bar.
+
+```rust
+#[test]
+fn a_markdown_pages_views_share_its_place_by_mode() {
+    let place = Rect { x: 300, y: 44, width: 600, height: 700 };
+    assert_eq!(markdown_places(place, Mode::Edit), (Some(place), None));
+    assert_eq!(markdown_places(place, Mode::SplitEdit), (Some(place), None));
+    assert_eq!(markdown_places(place, Mode::SplitPreview), (None, Some(place)));
+    let (bar, preview) = markdown_places(place, Mode::Preview);
+    assert_eq!(bar, Some(Rect { height: MARKDOWN_BAR_HEIGHT, ..place }));
+    assert_eq!(preview, Some(Rect { y: 44 + MARKDOWN_BAR_HEIGHT, height: 700 - MARKDOWN_BAR_HEIGHT, ..place }));
+    let short = Rect { height: 10, ..place };
+    assert_eq!(markdown_places(short, Mode::Preview), (Some(short), Some(Rect { y: 54, height: 0, ..short })));
 }
 ```

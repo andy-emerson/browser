@@ -6,34 +6,63 @@
 <style>
 /* The Markdown editor (W5, D226; E1, the Human, 2026-12-04): a plain text
    area in a page of ours, monospace, with Tab to indent and the engine's
-   own undo. Greys only, no colour (tests/no_colour.rs reads this page),
+   own undo, under the Markdown bar (E3, E6): Edit · Preview, Split and
+   Download. In Preview the browser cuts this page to the bar
+   (ui::markdown_places, MARKDOWN_BAR_HEIGHT, which is #bar's 40 px), over
+   the preview. Greys only, no colour (tests/no_colour.rs reads this page),
    in the Markdown viewer's greys (src/markdown.md, STYLE). The text is
    Rust's (src/editor.md): this page shows it, and sends each change as an
    edit. */
 :root { color-scheme: light dark; }
-:root { --bg: #ffffff; --text: #1e1e1e; --muted: #5f5f5f; --line: #dcdcdc; --select: #d2d2d2; }
+:root { --bg: #ffffff; --text: #1e1e1e; --muted: #5f5f5f; --line: #dcdcdc; --select: #d2d2d2;
+  --tint: #f4f4f4; --press: #e6e6e6; }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #1b1b1b; --text: #ededed; --muted: #a4a4a4; --line: #363636; --select: #484848; }
+  :root { --bg: #1b1b1b; --text: #ededed; --muted: #a4a4a4; --line: #363636; --select: #484848;
+    --tint: #262626; --press: #333333; }
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
-textarea { display: block; width: 100%; height: 100%; margin: 0; padding: 24px; border: 0; outline: none; resize: none;
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; }
+body { display: flex; flex-direction: column;
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; }
+#bar { flex: 0 0 40px; height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+  border-bottom: 1px solid var(--line); background: var(--tint); user-select: none; -webkit-user-select: none; }
+.toggle { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+button { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  padding: 3px 10px; cursor: default; }
+.toggle button { border: 0; border-radius: 0; }
+.toggle button + button { border-left: 1px solid var(--line); }
+button[aria-pressed="true"] { background: var(--press); font-weight: 600; }
+button:disabled { color: var(--muted); opacity: 0.6; }
+button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+#notice { flex: 1; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+textarea { flex: 1; display: block; width: 100%; margin: 0; padding: 24px; border: 0; outline: none; resize: none;
   background: var(--bg); color: var(--text); caret-color: var(--text); tab-size: 4;
   font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; }
 textarea:read-only { color: var(--muted); }
+body[data-mode="preview"] textarea { display: none; }
 ::selection { background: var(--select); color: var(--text); }
 </style>
 </head>
-<body>
+<body data-mode="preview">
+<div id="bar" role="toolbar" aria-label="Markdown">
+  <div class="toggle">
+    <button id="edit" type="button" aria-pressed="false" disabled>Edit</button>
+    <button id="preview" type="button" aria-pressed="true" disabled>Preview</button>
+  </div>
+  <button id="split" type="button" aria-pressed="false" disabled>Split</button>
+  <span id="notice"></span>
+  <button id="download" type="button" disabled>Download</button>
+</div>
 <textarea id="text" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Markdown" readonly></textarea>
 <script>
 "use strict";
 (() => {
   const area = document.getElementById("text");
+  const button = (id) => document.getElementById(id);
   const send = (message) => window.ipc.postMessage(JSON.stringify(message));
   // What Rust last had of the text, as far as this page knows: the text it
   // sent, and every edit sent since. Each edit is the difference between it
-  // and the area's text, made on Rust's copy of this epoch.
+  // and the area's text, made on Rust's text of this epoch.
   let last = "";
   let epoch = 0;
 
@@ -59,7 +88,7 @@ textarea:read-only { color: var(--muted); }
   // one code unit as the half was. Only an edit's insert needs it: the
   // text before it is Rust's, which has no halves, and `edit` never ends
   // inside a character.
-  const whole = (s) => s.replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, (m) => (m.length === 2 ? m : "\ufffd"));
+  const whole = (s) => s.replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, (m) => (m.length === 2 ? m : "�"));
 
   area.addEventListener("input", () => {
     let now = area.value;
@@ -80,6 +109,8 @@ textarea:read-only { color: var(--muted); }
   // While Rust's answer to a refused edit is on its way, what is typed is
   // made on a text Rust doesn't have: Rust drops it as stale, and the text
   // it sends replaces it here (src/editor.md, "What is lost by design").
+  // Text dragged within the area moves there as any editor's does (the
+  // browser takes no drop from outside the view, wrapper/mod.md).
 
   // Tab indents (E1): it types a tab, through the engine's own editing, so
   // the engine's undo takes it back as any typing.
@@ -89,25 +120,45 @@ textarea:read-only { color: var(--muted); }
     document.execCommand("insertText", false, "\t");
   });
 
-  // Rust's text, at its load and whenever Rust refused an edit: it replaces
-  // the area's, and the edits that follow are made on it. The caret stays
-  // where it was, as far as the text still reaches.
+  // The bar's buttons ask; Rust decides by the page's mode, and sends the
+  // bar's state back. A press doesn't take the keyboard from the text.
+  for (const [id, type] of [["edit", "show-edit"], ["preview", "show-preview"], ["split", "split"], ["download", "download"]]) {
+    button(id).addEventListener("mousedown", (e) => e.preventDefault());
+    button(id).addEventListener("click", () => send({ type }));
+  }
+
   window.makoEditor = Object.freeze({
+    // Rust's text, at its load and whenever Rust refused an edit or another
+    // page changed the file: it replaces the area's, and the edits that
+    // follow are made on it. The caret stays where it was, as far as the
+    // text still reaches.
     text(state) {
       if (!state || typeof state.text !== "string" || typeof state.epoch !== "number") return;
       const [start, end] = [area.selectionStart, area.selectionEnd];
-      last = state.text;
-      epoch = state.epoch;
       area.value = state.text;
+      last = area.value;
+      epoch = state.epoch;
       area.setSelectionRange(Math.min(start, last.length), Math.min(end, last.length));
       area.readOnly = false;
     },
+    // The bar's state (src/editor.md, Bar): the mode, and which buttons act.
+    bar(state) {
+      if (!state || typeof state.mode !== "string") return;
+      document.body.dataset.mode = state.mode;
+      button("edit").setAttribute("aria-pressed", String(state.mode !== "preview"));
+      button("preview").setAttribute("aria-pressed", String(state.mode === "preview"));
+      button("split").setAttribute("aria-pressed", String(state.mode === "split"));
+      button("edit").disabled = button("preview").disabled = !state.toggle;
+      button("split").disabled = !state.split;
+      button("download").disabled = !state.download;
+      button("notice").textContent = typeof state.notice === "string" ? state.notice : "";
+      if (state.mode !== "preview" && document.hasFocus()) area.focus();
+    },
+    focus() {
+      if (document.body.dataset.mode !== "preview") area.focus();
+    },
   });
 
-  // Nothing dropped on this page is taken (the browser refuses a drag from
-  // outside before the page sees it); this keeps one started in the page
-  // from being dropped on it.
-  for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
   send({ type: "ready" });
 })();
 </script>

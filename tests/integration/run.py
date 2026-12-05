@@ -3541,8 +3541,8 @@ def read_nav(data):
 # it are read and converted. The scenarios' own files are written in
 # version 2 (write_rows) or 5 (write_items), which the browser reads too.
 # ITEM_VERSIONS are the versions whose list is items.
-NAV_VERSION = 6
-ITEM_VERSIONS = (5, NAV_VERSION)
+NAV_VERSION = 7
+ITEM_VERSIONS = (5, 6, NAV_VERSION)
 
 
 def nav_row_tables(nav):
@@ -33819,8 +33819,9 @@ def scenario_markdown_fan_out():
     the page is never served as an image, and is served again for a
     Reload; at most 4 of big.png's answers
     (64 MiB, the page's budget) are served, and the rest are refused for
-    the budget; the browser's threads grow by at most 8 and its RSS by at
-    most 256 MiB over the baseline. The peaks are printed for the record."""
+    the budget; the browser's threads grow by at most 12 (W4's 8, and the
+    4 the Markdown bar's own view brings since W5) and its RSS by at most
+    256 MiB over the baseline. The peaks are printed for the record."""
     root = markdown_tree("fanout")
     notes = root / "notes"
     (notes / "big.png").write_bytes(tiny_png() + b"\0" * (16 << 20))
@@ -33884,8 +33885,13 @@ def scenario_markdown_fan_out():
     check(f"{label}: a Reload serves the page again", bool(seen.get("reload")))
     check(f"{label}: at most the page's budget of image bytes is served (4 of 16 MiB), the rest refused for it",
           len(big) <= 4 and len(budget) >= 2, (len(big), len(budget)))
-    check(f"{label}: the browser's threads stay bounded (at most 8 more than before the page)",
-          peak[0] - base[0] <= 8, (base, peak))
+    # W5: a Markdown page has two views, the preview and the editor's page
+    # as its bar (E6); the bar's view brings the engine's threads for a
+    # view, 4 in the runs of 2026-12-05 (a peak of 70 without it, 74 with
+    # it, the same page). The bound is the 8 of W4 for the page's
+    # requests, beside those 4: a thread per request would be hundreds.
+    check(f"{label}: the browser's threads stay bounded (at most 12 more than before the page: 8, and the bar's view's 4)",
+          peak[0] - base[0] <= 12, (base, peak))
     check(f"{label}: the browser's memory stays bounded (at most 256 MiB more than before the page)",
           peak[1] - base[1] <= 256, (base, peak))
 
@@ -35541,6 +35547,570 @@ def scenario_address_suggest():
           and quick.get("search") is False, quick)
 
 
+# ------------------------------------------------------------------ W5: the Markdown editor
+
+def ed_items(st, page, label):
+    """The Markdown editor's elements of page `page`, by name (editor-rects),
+    each in the window's coordinates: {mako: item}. {} if none came."""
+    PANEL_READS["n"] += 1
+    label = f"{label} #{PANEL_READS['n']}"
+    t = st.send("editor-rects", {"page": page, "label": label})
+    e = logged(lambda e: e["event"] == "editor-rects" and e["detail"]["label"] == label, f"editor-rects ({label})", after=t)
+    items = (e and e["detail"]["items"]) or []
+    return {i.get("mako"): i for i in items if isinstance(i, dict)}
+
+
+def ed_text(st, page, label):
+    """The text the page's editor's text area holds (editor-text), or None."""
+    PANEL_READS["n"] += 1
+    label = f"{label} #{PANEL_READS['n']}"
+    t = st.send("editor-text", {"page": page, "label": label})
+    e = logged(lambda e: e["event"] == "editor-text" and e["detail"]["label"] == label, f"editor-text ({label})", after=t)
+    return e and e["detail"]["text"]
+
+
+def ed_click(st, wid, page, name, label):
+    """Clicks the middle of the editor's element `name` (button#edit and
+    the like) with the real pointer. Returns the time before the click, or
+    None if the element wasn't seen."""
+    r = (ed_items(st, page, label).get(name) or {}).get("rect")
+    if not (isinstance(r, list) and len(r) == 4 and r[2] > 0):
+        check(f"{label}: control: {name} is on screen", False, r)
+        return None
+    t = time.time()
+    xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    return t
+
+
+def ed_mode(entry, mode, after, what):
+    """Waits for `entry` to be in `mode` (markdown-mode)."""
+    return logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == entry and e["detail"]["mode"] == mode,
+                  what, after=after)
+
+
+def ed_render(entry, after, what, tail=None, source="text"):
+    """Waits for `entry`'s preview to be served its page (markdown-render),
+    rendered from `source`, its text ending with `tail` where given."""
+    def ok(e):
+        if e["event"] != "markdown-render" or e["detail"].get("entry") != entry:
+            return False
+        return e["detail"]["from"] == source and (tail is None or e["detail"]["tail"].endswith(tail))
+    first = logged(lambda e: ok(e) and e["detail"].get("url"), what, after=after)
+    return first
+
+
+def ed_open(st, url, entry, what):
+    """Types `url`, a .md file's file: address, with nothing selected:
+    it opens in the viewer as `entry` (Preview, its bar above it).
+    Returns the time before, or None."""
+    t = time.time()
+    if not handled(st, "bar", {"type": "navigate", "input": url}):
+        return None
+    if not md_opened(entry, url, t, what):
+        return None
+    if not logged(is_event("editor-ready", entry=entry), f"{what}: its editor's page ready", after=t):
+        return None
+    return t if ed_mode(entry, "preview", t, f"{what}: Preview at first") else None
+
+
+def ed_wait_text(st, page, want, what, timeout=10):
+    """Asks the page's text area for its text every 0.2 s until it holds
+    `want` (a poll: the area's text changes with no event of its own), or
+    `timeout` s pass; returns what it held last, with a failed check if not
+    `want`."""
+    end = time.time() + timeout
+    got = ed_text(st, page, what)
+    while got != want and time.time() < end:
+        time.sleep(0.2)
+        got = ed_text(st, page, what)
+    if got != want:
+        check(f"waited for {what}", False, repr(got))
+    return got
+
+
+def md_file(tag, text, name="a.md"):
+    """One Markdown file, `name`, holding `text` (bytes or str), in a fresh
+    folder. Returns its path."""
+    folder = WORK / f"md-{tag}-{time.time_ns()}"
+    folder.mkdir(parents=True)
+    f = folder / name
+    (f.write_bytes if isinstance(text, bytes) else f.write_text)(text)
+    return f
+
+
+def scenario_markdown_edit_toggle():
+    """W5 task 2: Edit · Preview on an unsplit Markdown page, by button and
+    by key (the Human's rulings E3, E6, E7, 2026-12-05).
+
+    1. Typed, a.md opens in Preview: its bar's Preview pressed, Edit and
+       Split enabled, Download greyed, the text area hidden; the bar is our
+       editor's page cut to 40 px above the preview (editor-rects: the bar
+       at the page's top).
+    2. Edit, clicked with the real pointer: the page is in Edit, the file
+       is read for editing (markdown-doc), and its text area holds the
+       file's text; typing appends to it, each key an edit Rust applies
+       (editor: changed).
+    3. Preview, clicked: the page is in Preview, and the preview renders
+       then (render-start, not live), from the text being edited
+       (markdown-render from text, its tail the typed text).
+    4. Ctrl+Shift+P on the page: Edit; again: Preview, rendered again.
+       The menus' Show Preview item is enabled on the page (menus).
+    No render runs while the page is in Edit (E7: only on a switch)."""
+    f = md_file("toggle", "# Toggle\n\nFirst line.\n")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = ed_open(st, url, "e1", "a.md in Preview")
+        if t is None:
+            return
+        seen["first"] = ed_items(st, "e1", "the bar at first")
+        seen["arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1"], "the page arranged",
+                                 after=t)
+        t = seen["t edit"] = ed_click(st, wid, "e1", "button#edit", "Edit")
+        seen["edit"] = t and ed_mode("e1", "edit", t, "Edit clicked: the page in Edit")
+        seen["doc"] = t and logged(is_event("markdown-doc", url=url, ready=True), "the file read for editing", after=t)
+        seen["text"] = ed_wait_text(st, "e1", "# Toggle\n\nFirst line.\n", "the text area holds the file")
+        seen["editing"] = ed_items(st, "e1", "the bar in Edit")
+        t = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "Typed")
+        seen["typed"] = ed_wait_text(st, "e1", "# Toggle\n\nFirst line.\nTyped", "the typed text in the area")
+        seen["t edits"] = t
+        t = seen["t preview"] = ed_click(st, wid, "e1", "button#preview", "Preview")
+        seen["preview"] = t and ed_mode("e1", "preview", t, "Preview clicked: the page in Preview")
+        seen["render"] = t and ed_render("e1", t, "the preview rendered from the edits", tail="Typed")
+        t = seen["t key"] = time.time()
+        xdo("key", "ctrl+shift+p")
+        seen["key edit"] = ed_mode("e1", "edit", t, "Ctrl+Shift+P: Edit")
+        seen["menus"] = [e for e in events(CURRENT["log"]) if e["event"] == "menus" and e["t"] >= t][-1:]
+        t = seen["t key 2"] = time.time()
+        xdo("key", "ctrl+shift+p")
+        seen["key preview"] = ed_mode("e1", "preview", t, "Ctrl+Shift+P again: Preview")
+        seen["key render"] = ed_render("e1", t, "the preview rendered again on the switch", tail="Typed")
+        screenshot("markdown-edit-toggle")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W5 Edit/Preview"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    first = seen.get("first") or {}
+    pressed = lambda items, n: (items.get(n) or {}).get("pressed")
+    disabled = lambda items, n: (items.get(n) or {}).get("disabled")
+    visible = lambda items, n: (items.get(n) or {}).get("visible")
+    page = ((seen.get("arrange") or {}).get("detail") or {}).get("pages", [None])[0]
+    bar = (first.get("div#bar") or {}).get("rect")
+    check(f"{label}: at first the page is in Preview: Preview pressed, Edit and Split enabled, Download greyed, no text area",
+          pressed(first, "button#preview") == "true" and pressed(first, "button#edit") == "false"
+          and disabled(first, "button#edit") is False and disabled(first, "button#split") is False
+          and disabled(first, "button#download") is True and visible(first, "textarea#text") is False,
+          {k: (v.get("pressed"), v.get("disabled"), v.get("visible")) for k, v in first.items()})
+    check(f"{label}: the bar is the editor's page, 40 px at the page's top, above the preview",
+          isinstance(bar, list) and isinstance(page, list) and [round(bar[0]), round(bar[1]), round(bar[3])] == [page[0], page[1], 40],
+          (bar, page))
+    check(f"{label}: Edit, clicked, puts the page in Edit and reads the file for editing",
+          bool(seen.get("edit")) and bool(seen.get("doc")))
+    editing = seen.get("editing") or {}
+    check(f"{label}: in Edit the text area holds the file's text, Edit pressed",
+          seen.get("text") == "# Toggle\n\nFirst line.\n" and pressed(editing, "button#edit") == "true"
+          and visible(editing, "textarea#text") is True, (seen.get("text"), editing.get("button#edit")))
+    answers = [e["detail"]["answer"] for e in ev if e["event"] == "editor" and e["detail"]["entry"] == "e1"
+               and e["t"] >= (seen.get("t edits") or 0) and e["t"] <= (seen.get("t preview") or 0)]
+    check(f"{label}: typing is edits Rust applies, and nothing is sent back",
+          seen.get("typed") == "# Toggle\n\nFirst line.\nTyped" and answers and set(answers) == {"changed"}, answers)
+    edit_renders = [e for e in ev if e["event"] == "render-start" and e["detail"]["entry"] == "e1"
+                    and (seen.get("t edit") or 0) <= e["t"] <= (seen.get("t preview") or 0)]
+    check(f"{label}: no render while the page is in Edit", edit_renders == [], edit_renders)
+    check(f"{label}: Preview, clicked, renders the preview then, from the edits",
+          bool(seen.get("preview")) and bool(seen.get("render")))
+    menus = {i.get("command"): (i.get("enabled"), i.get("title")) for i in ((seen.get("menus") or [{}])[0].get("detail") or {}).get("items") or []}
+    check(f"{label}: Ctrl+Shift+P toggles Edit and Preview, and the preview renders on the switch",
+          bool(seen.get("key edit")) and bool(seen.get("key preview")) and bool(seen.get("key render")))
+    check(f"{label}: the menus' toggle is enabled on the page, and says what it will show",
+          menus.get("toggle-preview") == (True, "Show Preview"), menus.get("toggle-preview"))
+
+
+def ed_split(st, wid, entry, what):
+    """Clicks Split in `entry`'s bar: waits for the split (markdown-split)
+    and its preview's first render to end. Returns (time, preview id), or
+    (None, None)."""
+    t = ed_click(st, wid, entry, "button#split", what)
+    split = t and logged(lambda e: e["event"] == "markdown-split" and e["detail"]["editor"] == entry, f"{what}: split",
+                         after=t)
+    if not split:
+        return None, None
+    preview = split["detail"]["preview"]
+    if not logged(is_event("render-end", entry=preview), f"{what}: the preview's first render", after=t):
+        return None, None
+    return t, preview
+
+
+def ed_renders(ev, entry):
+    """`entry`'s render events in order: (event, t) for render-start,
+    render-held and render-end."""
+    return [(e["event"], e["t"]) for e in ev
+            if e["event"] in ("render-start", "render-held", "render-end") and e["detail"].get("entry") == entry]
+
+
+def never_overlap(renders):
+    """Whether a preview's renders never ran two at once: from the log,
+    render-start and render-end alternate, starting with a start."""
+    running = False
+    for name, _ in renders:
+        if name == "render-start":
+            if running:
+                return False
+            running = True
+        elif name == "render-end":
+            if not running:
+                return False
+            running = False
+    return True
+
+
+def scenario_markdown_split():
+    """W5 task 2: Split (the Human's rulings E7, E4, 2026-12-05).
+
+    1. a.md, typed, then Split clicked: the lane holds two pages, a.md's
+       page (e1) on the left, in Split's editor mode, and a new page of
+       the same file right after it (the split's preview), in the split's
+       preview mode, shown side by side.
+    2. The editor's bar: Edit and Preview greyed, Split pressed and
+       enabled (it unsplits), Download greyed; the text area holds the file.
+    3. Typing in the editor shows in the preview, live: each change is a
+       render of the split's preview (render-start, live), from the text
+       (markdown-render), the last ending with what was typed; the renders
+       never overlap (log).
+    4. Split clicked again unsplits: the preview's page is closed, the
+       editor left alone in Edit (markdown-mode edit, was split-edit), its
+       Edit/Preview enabled again.
+    5. Split again, then the editor's page closed (the Sidebar's ×): the
+       preview is left alone, in Preview, with its bar (its editor's page
+       ready)."""
+    f = md_file("split", "# Split\n\nText.\n")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "a.md in Preview") is None:
+            return
+        t, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        seen["preview id"] = preview
+        seen["t split"] = t
+        seen["modes"] = [ed_mode("e1", "split-edit", t, "the editor in Split's editor mode"),
+                         ed_mode(preview, "split-preview", t, "the new page in Split's preview mode")]
+        seen["arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", preview],
+                                 "the two side by side", after=t)
+        seen["bar"] = ed_items(st, "e1", "the split's editor's bar")
+        seen["text"] = ed_wait_text(st, "e1", "# Split\n\nText.\n", "the split's editor holds the file")
+        t = seen["t type"] = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "Live")
+        seen["live"] = ed_render(preview, t, "the edit shown in the split's preview", tail="Live")
+        screenshot("markdown-split")
+        t = seen["t unsplit"] = ed_click(st, wid, "e1", "button#split", "Split again")
+        seen["unsplit"] = t and logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == "e1"
+                                       and e["detail"]["mode"] == "edit" and e["detail"]["was"] == "split-edit",
+                                       "unsplit: the editor alone, in Edit", after=t)
+        seen["preview gone"] = t and logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1"],
+                                            "unsplit: the preview's page closed", after=t)
+        seen["unsplit bar"] = ed_items(st, "e1", "the editor's bar, unsplit")
+        t, second = ed_split(st, wid, "e1", "Split once more")
+        if second is None:
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e1"}):
+            return
+        seen["alone"] = logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == second
+                               and e["detail"]["mode"] == "preview" and e["detail"]["was"] == "split-preview",
+                               "the editor closed: the preview alone, in Preview", after=t)
+        seen["alone bar"] = logged(is_event("editor-ready", entry=second), "the preview's own bar, now alone", after=t)
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W5 split"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    preview = seen.get("preview id")
+    pages = ((seen.get("arrange") or {}).get("detail") or {}).get("pages") or []
+    check(f"{label}: Split makes a lane of the editor and, right of it, a preview of the same file, side by side",
+          all(seen.get("modes") or [None]) and len(pages) == 2 and pages[0][0] < pages[1][0], pages)
+    bar = seen.get("bar") or {}
+    state = {k: (bar.get(k) or {}).get("disabled") for k in ("button#edit", "button#preview", "button#split", "button#download")}
+    check(f"{label}: the split's editor greys Edit and Preview, keeps Split (pressed) and greys Download",
+          state == {"button#edit": True, "button#preview": True, "button#split": False, "button#download": True}
+          and (bar.get("button#split") or {}).get("pressed") == "true", state)
+    check(f"{label}: the split's editor holds the file's text", seen.get("text") == "# Split\n\nText.\n", seen.get("text"))
+    renders = ed_renders(ev, preview)
+    live = [e for e in ev if e["event"] == "render-start" and e["detail"].get("entry") == preview
+            and e["t"] >= (seen.get("t type") or 0) and e["detail"].get("live") is True]
+    check(f"{label}: an edit shows in the split's preview, live: rendered from the text as typed",
+          bool(seen.get("live")) and len(live) >= 1, len(live))
+    check(f"{label}: the preview's renders never overlap", never_overlap(renders), renders)
+    unsplit = seen.get("unsplit bar") or {}
+    check(f"{label}: Split again unsplits: the preview's page closed, the editor alone in Edit, its toggle enabled",
+          bool(seen.get("unsplit")) and bool(seen.get("preview gone"))
+          and (unsplit.get("button#edit") or {}).get("disabled") is False
+          and (unsplit.get("button#edit") or {}).get("pressed") == "true", unsplit.get("button#edit"))
+    check(f"{label}: the editor closed, the preview is left alone in Preview, with its own bar",
+          bool(seen.get("alone")) and bool(seen.get("alone bar")))
+
+
+def scenario_markdown_split_relaunch():
+    """W5 task 2, E5 (the Human, 2026-12-05): a split's layout is kept over
+    a restart, each half with its mode.
+
+    1. a.md typed, Split clicked, then the browser ends: navigator.toml
+       (version 7) holds the lane's two pages at a.md's address, the first
+       `mode = "split-edit"`, the second `mode = "split-preview"`.
+    2. Relaunched on that data and the lane selected, both pages open in
+       their modes again (markdown-mode as each opens), side by side.
+    3. A full lane greys Split: a file of version 5 (no modes) holding a
+       lane of three Markdown pages opens each in Preview, and the first
+       one's bar has Split greyed, Edit enabled."""
+    f = md_file("relaunch", "# Kept\n")
+    url = "file://" + str(f)
+    data = WORK / f"md-split-data-{time.time_ns()}"
+    seen = {}
+
+    def first(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "a.md in Preview") is None:
+            return
+        _, preview = ed_split(st, wid, "e1", "Split")
+        seen["preview"] = preview
+        seen["end"] = time.time()
+
+    steps_run(None, first, data_dir=data)
+    nav = read_nav(data)
+    rows = nav_rows(nav) or []
+    lane = [(p.get("url"), p.get("mode")) for _, ps in rows for p in ps]
+    check("W5 split relaunch: control: split before the restart", seen.get("end") is not None, sorted(seen))
+    check("W5 split relaunch: the file keeps each half with its mode",
+          (nav or {}).get("version") == 7 and lane == [(url, "split-edit"), (url, "split-preview")], lane)
+    again = {}
+    row = rows[0][0] if rows else "e2"
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": row}):
+            return
+        again["editor"] = logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == "e1"
+                                 and e["detail"]["mode"] == "split-edit" and e["detail"]["opening"], "the editor half, relaunched",
+                                 after=t)
+        again["preview"] = logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == seen.get("preview")
+                                  and e["detail"]["mode"] == "split-preview" and e["detail"]["opening"],
+                                  "the preview half, relaunched", after=t)
+        again["arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", seen.get("preview")],
+                                  "side by side again", after=t)
+
+    steps_run(None, relaunch, data_dir=data)
+    check("W5 split relaunch: relaunched, the lane opens as the split it was",
+          all(again.get(k) for k in ("editor", "preview", "arrange")), sorted(k for k, v in again.items() if v))
+
+    full = WORK / f"md-full-data-{time.time_ns()}"
+    files = [md_file(f"full{n}", f"# {n}\n") for n in range(3)]
+    write_items(full, [("row", "e1", [(f"e{n + 2}", "file://" + str(p)) for n, p in enumerate(files)])])
+    grey = {}
+
+    def lane_of_three(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e1"}):
+            return
+        if not logged(is_event("editor-ready", entry="e2"), "the first page's bar ready", after=t):
+            return
+        grey["bar"] = ed_items(st, "e2", "a full lane's bar")
+
+    steps_run(None, lane_of_three, data_dir=full)
+    bar = grey.get("bar") or {}
+    check("W5 split relaunch: in a lane of three, Split is greyed and Edit isn't",
+          (bar.get("button#split") or {}).get("disabled") is True and (bar.get("button#edit") or {}).get("disabled") is False,
+          {k: (bar.get(k) or {}).get("disabled") for k in ("button#split", "button#edit")})
+
+
+def scenario_markdown_render_burst():
+    """W5 task 2, E2 (the Human, 2026-12-04): a split's preview renders on
+    every change, at most one render at a time, and changes made during a
+    render make exactly one more render when it ends; no timer.
+
+    Every page request of burst.md is held 2 s on its view's reader
+    (MAKO_TEST_MARKDOWN_STALL), so a render lasts that long. In a split,
+    one key starts a render; five more, typed while it is held, start none
+    (render-held); its end starts exactly one more, of the text as it is
+    then (all six keys); that one's end starts nothing more. From the log,
+    the preview's render-start and render-end never overlap."""
+    f = md_file("burst", "# Burst\n", name="burst.md")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "burst.md in Preview") is None:
+            return
+        _, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        seen["preview"] = preview
+        ed_wait_text(st, "e1", "# Burst\n", "the editor holds the file")
+        t = seen["t one"] = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "a")
+        if not logged(lambda e: e["event"] == "render-start" and e["detail"]["entry"] == preview, "the first key's render",
+                      after=t):
+            return
+        seen["t burst"] = time.time()
+        xdo("type", "bcdef")
+        seen["t burst end"] = time.time()
+        seen["follow"] = ed_render(preview, seen["t burst"], "the one more render, of all six keys", tail="abcdef")
+        e = logged(lambda e: e["event"] == "render-end" and e["detail"]["entry"] == preview, "the last render's end",
+                   after=seen["follow"]["t"] if seen.get("follow") else time.time())
+        if e:
+            watch_on(e["t"], 3.0)  # the subject: no render follows the last one
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_STALL": "burst:2"})
+    ev = events(log)
+    label = "W5 render burst"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    preview = seen.get("preview")
+    renders = [r for r in ed_renders(ev, preview) if r[1] >= (seen.get("t one") or 0)]
+    names = [n for n, _ in renders]
+    burst_end = seen.get("t burst end") or 0
+    held = [n for n, t in renders if n == "render-held"]
+    first_end = next((i for i, (n, t) in enumerate(renders) if n == "render-end"), None)
+    check(f"{label}: control: the burst came while the first render was held",
+          first_end is not None and renders[first_end][1] > burst_end and len(held) >= 1, renders)
+    check(f"{label}: the renders never overlap", never_overlap(ed_renders(ev, preview)), names)
+    starts = [n for n in names if n == "render-start"]
+    check(f"{label}: one key's render, then exactly one more for the burst during it, and no more",
+          names[:1] == ["render-start"] and len(starts) == 2 and names[-1] == "render-end"
+          and names[first_end + 1:] == ["render-start", "render-end"] if first_end is not None else False, names)
+    check(f"{label}: the one more renders the text as it is when it starts (all six keys)", bool(seen.get("follow")))
+
+
+def scenario_markdown_scroll_kept():
+    """W5 task 2, E2: a split's preview keeps its scroll position as it
+    redraws. JavaScript is off in the preview, so its scroll position is
+    read from the screen: a grid of the preview's pixels (window_pixels).
+
+    a.md is 200 numbered lines. Split; the preview is scrolled down with the
+    wheel; its pixels then differ from its top (the control that it
+    scrolled); a key typed at the end of the text (out of the preview's
+    view) renders it again (render-end); its pixels after are the same as
+    before the edit."""
+    f = md_file("scroll", "# Scroll\n\n" + "".join(f"Line {n} of the long file.\n\n" for n in range(200)))
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "a.md in Preview") is None:
+            return
+        t, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        arr = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", preview], "the split arranged", after=t)
+        r = arr and arr["detail"]["pages"][1]
+        if not r:
+            return
+        grid = [(int(r[0] + r[2] * (i + 0.5) / 8), int(r[1] + r[3] * (j + 0.5) / 16)) for i in range(8) for j in range(16)]
+        time.sleep(0.5)
+        seen["top"] = window_pixels(wid, grid)
+        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)))
+        xdo("click", "--repeat", "15", "--delay", "30", "5")
+        time.sleep(1.0)
+        seen["scrolled"] = window_pixels(wid, grid)
+        ed_wait_text(st, "e1", f.read_text(), "the editor holds the file")
+        t = seen["t edit"] = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "Z")
+        seen["render"] = ed_render(preview, t, "the edit rendered in the preview", tail="Z")
+        end = logged(lambda e: e["event"] == "render-end" and e["detail"]["entry"] == preview, "its render ended", after=t)
+        if end:
+            time.sleep(1.0)
+        seen["after"] = window_pixels(wid, grid)
+        screenshot("markdown-scroll-kept")
+        seen["end"] = time.time()
+
+    steps_run(None, drive)
+    label = "W5 scroll kept"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: the wheel scrolled the preview", seen.get("top") is not None and seen.get("scrolled") is not None
+          and seen["top"] != seen["scrolled"])
+    check(f"{label}: control: the edit was rendered", bool(seen.get("render")))
+    same = seen.get("scrolled") is not None and seen.get("scrolled") == seen.get("after")
+    diff = None if same or not seen.get("after") else sum(a != b for a, b in zip(seen["scrolled"], seen["after"]))
+    check(f"{label}: the preview's scroll position is unchanged after an edit (its pixels the same)", same, diff)
+
+
+def scenario_markdown_crlf():
+    """W5 task 2, E9 (the Human, 2026-12-05): a file of CRLF lines is
+    edited with line feeds, and edits normally: the refusal loop the review
+    of 9a71d7a found (every edit refused as drifted, answered, refused
+    again) is gone.
+
+    crlf.md is written with \\r\\n lines. Edit clicked: the file is read
+    (markdown-doc, crlf true), and the text area holds it with line feeds;
+    six keys typed are six edits Rust applies (editor: changed), with no
+    text sent back after the first (no refusal), and the area and Rust
+    agree: Preview then renders the typed text."""
+    f = md_file("crlf", b"# CRLF\r\n\r\nOne.\r\nTwo.\r\n", name="crlf.md")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "crlf.md in Preview") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#edit", "Edit")
+        seen["doc"] = t and logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["url"] == url, "the file read",
+                                   after=t)
+        seen["text"] = ed_wait_text(st, "e1", "# CRLF\n\nOne.\nTwo.\n", "the area holds the file with line feeds")
+        t = seen["t type"] = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "Edited")
+        seen["typed"] = ed_wait_text(st, "e1", "# CRLF\n\nOne.\nTwo.\nEdited", "the typed text in the area")
+        time.sleep(0.5)
+        seen["t done"] = time.time()
+        t = ed_click(st, wid, "e1", "button#preview", "Preview")
+        seen["render"] = t and ed_render("e1", t, "the preview of the typed text", tail="Edited")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W5 CRLF"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: the file is read as CRLF, its text given with line feeds",
+          ((seen.get("doc") or {}).get("detail") or {}).get("crlf") is True and seen.get("text") == "# CRLF\n\nOne.\nTwo.\n",
+          (seen.get("doc"), seen.get("text")))
+    answers = [e["detail"]["answer"] for e in ev if e["event"] == "editor" and e["detail"]["entry"] == "e1"
+               and (seen.get("t type") or 0) <= e["t"] <= (seen.get("t done") or 0)]
+    check(f"{label}: each key is an edit Rust applies, and no text is sent back (no refusal)",
+          answers == ["changed"] * 6, answers)
+    check(f"{label}: the area and Rust agree: the preview renders the typed text", bool(seen.get("render")))
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -35698,6 +36268,12 @@ SCENARIOS = {
     "markdown-behind-relaunch": scenario_markdown_behind_relaunch,
     "markdown-viewer-relaunch": scenario_markdown_viewer_relaunch,
     "markdown-stall": scenario_markdown_stall,
+    "markdown-edit-toggle": scenario_markdown_edit_toggle,
+    "markdown-split": scenario_markdown_split,
+    "markdown-split-relaunch": scenario_markdown_split_relaunch,
+    "markdown-render-burst": scenario_markdown_render_burst,
+    "markdown-scroll-kept": scenario_markdown_scroll_kept,
+    "markdown-crlf": scenario_markdown_crlf,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,

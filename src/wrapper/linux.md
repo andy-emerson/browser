@@ -575,7 +575,6 @@ pub fn build_content(
     };
     let view = container.build(builder)?;
     judge_navigations(&view, navigate, behind, on_link);
-    keys_after_page(&view, container.keys.clone());
     container.mark_keyboard(&view, Holder::Page);
     if opener.is_none() && !keeps_site_data {
         downloads.watch(&view);
@@ -1859,7 +1858,11 @@ and acted on there.
 What holds the keyboard is read from GTK's own focus, at each key: the
 view with GTK's focus is a web page's or a terminal's if it was marked so
 as it was made (`mark_keyboard`: `build_content` marks each content view,
-and `main.rs` each terminal); anything else (the bar, the pane, the
+`wrapper/mod.md` each Markdown page's two views, the preview and the
+editor's page, and `main.rs` each terminal); a view marked as a page is
+given the handler for the keys a page hears first (`keys_after_page`,
+below), so every view marked a page has it, a Markdown page's too, whose
+Reload key never reached the browser before W5 for want of it; anything else (the bar, the pane, the
 launcher, an error page, a dialog's panel over the page) is one of the
 browser's own (`Holder::Ours`). It isn't what `main.rs` last arranged: a
 click moves GTK's focus at once, before the browser hears of the click
@@ -1912,6 +1915,10 @@ impl Container {
         let mut marked = self.keys.marked.borrow_mut();
         marked.retain(|(w, _)| w.upgrade().is_some());
         marked.push((widget.downgrade(), holder));
+        drop(marked);
+        if holder == Holder::Page {
+            keys_after_page(view, self.keys.clone());
+        }
     }
 }
 ```

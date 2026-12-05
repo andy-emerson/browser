@@ -463,6 +463,15 @@ What a page's view or shell reports:
   file's (`file`, the one it resolved to). Main gives it a lane that
   waits unloaded, as `OpenBehind`'s, and opens it in the Markdown viewer
   once it is selected.
+- `Editor`: a message from a Markdown editor's page (W5), as it read
+  (`viewer::editor::parse_editor`), or `None` for one that didn't: the
+  editor answers even that (`editor.md`, "Answering the page"), so the
+  bridge passes it on rather than dropping it.
+- `MarkdownRead`: a Markdown file's bytes, read on its page's reader for
+  the editor (`read_for_editing`), with the file's address; or the
+  sentence for why there are none (too large, unreadable).
+- `Rendered`: a Markdown page's view was served its page (`serve_markdown`),
+  which ends a render of a split's preview (E2, `editor::Renders`).
 - `SignInSent`: a name and password typed in an address were just sent,
   answering the page's request for a sign-in (`ui::ViewNavigator`'s
   `typed_sign_in`): the site as the address names it and the user name as
@@ -500,6 +509,9 @@ pub enum ViewEvent {
     OpenMarkdown { file: String, asked: Option<u64> },
     OpenWeb(String),
     MarkdownBehind { link: String, file: String },
+    Editor(Option<viewer::editor::EditorMessage>),
+    MarkdownRead { url: String, read: Result<Vec<u8>, String> },
+    Rendered,
     SignInSent { site: String, name: String },
 }
 ```
@@ -521,7 +533,8 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   it isn't valid. They never navigate away from that page, never show
   their page a drag from outside (D45; the launcher and the bar take one
   natively, D118, M5 T12), open no windows, have no developer tools, and keep no data on
-  disk (D28).
+  disk (D28). The Markdown editor's page (W5) is one too, one per Markdown
+  page that shows it.
 - **Content views** show web pages, and are untrusted. They have no message
   bridge of any kind, so no website has a path to the Rust side, the
   toolbar or the shell. Every navigation they make goes through the request
@@ -607,7 +620,9 @@ the trusted view's contract (D7):
   wry's drag-and-drop handler returns `true` on the terminals,
   which blocks the system's handling of anything dropped from inside, too.
   On the pane it returns `false`, so drags that start in the pane reach its
-  page (D45; spike T1). A view given `takes` (the launcher and the bar)
+  page (D45; spike T1), and so it does on the Markdown editor, so text
+  dragged within its text area moves there (the Human, 2026-12-05); a
+  drag from outside is still refused before the page sees it. A view given `takes` (the launcher and the bar)
   has no such handler on Linux, and on macOS has wry's handler, which
   returns `true` (`wrapper::take_drops`); it
   takes a drop from outside natively instead (on macOS a drop target of
@@ -671,7 +686,7 @@ pub fn build_trusted_view(
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny);
     let builder = match &takes {
         Some(takes) => crate::wrapper::take_drops(builder, takes),
-        None => builder.with_drag_drop_handler(move |_| page != PANE_PAGE),
+        None => builder.with_drag_drop_handler(move |_| page != PANE_PAGE && page != EDITOR_PAGE),
     };
     let view = host.build_view(builder)?;
     crate::wrapper::guard_drags(
@@ -1016,6 +1031,29 @@ pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<Web
     let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", to.proxy.clone(), Some(setup), None, move |raw| {
         viewer::parse_terminal(raw).map(|message| me.event(ViewEvent::Terminal(message)))
     })?;
+    report_clicks(&view, to);
+    Ok(view)
+}
+```
+
+A Markdown editor (W5, `viewer::editor`) is one of our pages for each
+Markdown page that edits, or shows its bar over the preview (E6). Like a
+terminal's, its messages carry its view key, through `to`, the Markdown
+page's own, and become `ViewEvent::Editor`; every message is passed on,
+as it read or as `None`, since the editor answers one that didn't read
+with its text (`editor.md`, "Answering the page"). Its parser is the
+viewer's (`viewer::editor::parse_editor`), which holds a message to six
+times the editor's cap before reading it. Clicks are reported, so a click
+focuses its page (D38); it is marked as a page for the keys, so its text
+area takes a key before the browser does, as a web page's does (D166).
+
+```rust
+pub fn build_editor(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
+    let me = to.clone();
+    let view = build_trusted_view(container, EDITOR_PAGE, "editor", to.proxy.clone(), None, None, move |raw| {
+        Some(me.event(ViewEvent::Editor(viewer::editor::parse_editor(raw))))
+    })?;
+    container.mark_keyboard(&view, ui::Holder::Page);
     report_clicks(&view, to);
     Ok(view)
 }
@@ -1475,8 +1513,11 @@ Every part of the builder is part of its contract:
 
 The view is built with no address; main loads the page
 (`wrapper::load_url`, with `Reach::page`) once it has added the content
-rules, so no request escapes them. It is returned with its reader, which
-main keeps with the view and drops with it (`main.md`, `MarkdownView`).
+rules, so no request escapes them. Its reader is the Markdown page's,
+made by main (`MarkdownReader::new`) and kept with the page, which reads
+the editor's text on it too (`read_for_editing`), and dropped with it
+(`main.md`, `MarkdownView`). It is returned with its serving, which main
+gives the editor's text to render (`Serving::set_text`, W5).
 `moved` is the notice for a `judged` page whose name now leads elsewhere
 (`markdown::Answer::Moved`): the refusal of the kind of link that made
 the page.
@@ -1495,10 +1536,10 @@ pub fn build_markdown_view(
     to: &ViewSender,
     reach: viewer::markdown::Reach,
     moved: ui::Refused,
-) -> wry::Result<(WebView, MarkdownReader)> {
+    reader: &MarkdownReader,
+) -> wry::Result<(WebView, std::sync::Arc<viewer::markdown::Serving>)> {
     let serving = std::sync::Arc::new(viewer::markdown::Serving::new(reach));
-    let reader = MarkdownReader::new();
-    let (served, judged, me, told, link) = (serving.clone(), serving, to.clone(), to.clone(), to.clone());
+    let (served, judged, me, told, link) = (serving.clone(), serving.clone(), to.clone(), to.clone(), to.clone());
     let (reads, follows) = (reader.0.clone(), reader.0.clone());
     let builder = WebViewBuilder::new()
         .with_incognito(true)
@@ -1530,7 +1571,7 @@ pub fn build_markdown_view(
         None,
     );
     report_clicks(&view, to);
-    Ok((view, reader))
+    Ok((view, serving))
 }
 ```
 
@@ -1605,7 +1646,9 @@ fn markdown_link(serving: &viewer::markdown::Serving, to: &ViewSender, url: &str
 
 `serve_markdown` answers one request, on the view's reader: `Serving::answer`'s
 page, rendered, or image of the folder, or a 404 with the refusal's
-reason. A page refused as `Moved` is served as our page saying so, and
+reason. A page served is logged as rendered (`markdown-render`, from the
+file or the editor's text) and told to main (`ViewEvent::Rendered`), which
+ends a render of a split's preview (W5, E2). A page refused as `Moved` is served as our page saying so, and
 `moved`, its notice, is sent to main (`ViewEvent::Refused`), which shows
 it if the page is focused. Every answer carries `markdown::CSP`, and each is logged
 (`markdown-request`) with the address, its status and, for a refusal,
@@ -1623,7 +1666,14 @@ fn serve_markdown(
     #[cfg(feature = "test-hooks")]
     stall_for_test(&address);
     let (status, kind, body, why): (u16, &str, Vec<u8>, Option<String>) = match serving.answer(&address) {
-        Answer::Page(html) => (200, "text/html; charset=utf-8", html.into_bytes(), None),
+        Answer::Page(html) => {
+            let text = serving.text();
+            testlog::event!("markdown-render", {
+                "entry": to.key.page, "url": address, "from": if text.is_some() { "text" } else { "file" }, "tail": rendered_tail(text.as_deref()),
+            });
+            to.send(ViewEvent::Rendered);
+            (200, "text/html; charset=utf-8", html.into_bytes(), None)
+        }
         Answer::Moved(html) => {
             to.send(ViewEvent::Refused(moved));
             (200, "text/html; charset=utf-8", html.into_bytes(), Some("Moved".to_string()))
@@ -1639,7 +1689,22 @@ fn serve_markdown(
     let policy = if bare { "" } else { viewer::markdown::CSP };
     markdown_response(status, kind, policy, body)
 }
+```
 
+`rendered_tail` is, in a test-hooks build, the last 64 characters of an
+editor's text a page was rendered from, for the tests to see an edit
+reach the preview (`markdown-render`); a plain build logs nothing.
+
+```rust
+fn rendered_tail(text: Option<&str>) -> String {
+    #[cfg(feature = "test-hooks")]
+    return text.map(|t| t.chars().rev().take(64).collect::<Vec<_>>().into_iter().rev().collect()).unwrap_or_default();
+    #[cfg(not(feature = "test-hooks"))]
+    return text.map(|_| String::new()).unwrap_or_default();
+}
+```
+
+```rust
 fn markdown_response(status: u16, kind: &str, policy: &str, body: Vec<u8>) -> Response<Cow<'static, [u8]>> {
     Response::builder()
         .status(status)
@@ -1733,7 +1798,7 @@ enum Reading {
 pub struct MarkdownReader(Reader);
 
 impl MarkdownReader {
-    fn new() -> MarkdownReader {
+    pub fn new() -> MarkdownReader {
         MarkdownReader(Reader::new(markdown_thread))
     }
 }
@@ -1814,6 +1879,30 @@ fn with_test_script(body: Vec<u8>, page: bool) -> (Vec<u8>, bool) {
     }
     let scripts = "<script>document.title = 'script ran';</script><img src=\"x\" onerror=\"document.title = 'handler ran'\">";
     (html.replace("</main>", &format!("{scripts}</main>")).into_bytes(), bare)
+}
+```
+
+`read_for_editing` reads a Markdown page's file for the editor (W5) on
+the page's reader, as every read of its files is, by the viewer's own
+steps (`Reach::read`: bounded by its folder, a plain file, at most
+`MAX_BYTES`; a page made from a link whose name now leads elsewhere,
+`Reach::moved`, is not read), and sends the bytes to main as `MarkdownRead`, with the
+file's address, or the sentence for why there are none. A reader that
+can't take the job answers at once that the file couldn't be read.
+
+```rust
+pub fn read_for_editing(reader: &MarkdownReader, reach: viewer::markdown::Reach, url: String, to: &ViewSender) {
+    use viewer::markdown::Read;
+    let to = to.clone();
+    reader.0.run(Box::new(move |read| {
+        let read = match read.then(|| if reach.moved() { Read::Unreadable } else { reach.read() }) {
+            Some(Read::Bytes(bytes)) => Ok(bytes),
+            Some(Read::TooLarge) => Err("This file is too large to edit: it is over 4 MB.".to_string()),
+            Some(Read::Unreadable) | None => Err("This file couldn't be read.".to_string()),
+        };
+        testlog::event!("markdown-read", { "entry": to.key.page, "url": url, "ok": read.is_ok() });
+        to.send(ViewEvent::MarkdownRead { url, read });
+    }));
 }
 ```
 
