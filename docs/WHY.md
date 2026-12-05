@@ -18,7 +18,7 @@ Security can't be judged until what's trusted is stated. For this project:
 - **Trusted:**
   - our own code (Rust, D2);
   - the engine the operating system supplies (D1, D49);
-  - the packages on the trusted list: the dependencies in `Cargo.toml` (the latest added by D191: `muda` on macOS, `javascriptcore-rs` on Linux), and xterm.js in `assets/terminal/vendor`. A package is trusted for its stable features; its experimental and deprecated features count as untrusted (D9, D20, D68). A deprecated item a dependency uses inside its own code doesn't count against it (D191);
+  - the packages on the trusted list: the dependencies in `Cargo.toml` (the latest added by D225: `comrak`, the Markdown parser, and `math-core`, its maths), and xterm.js in `assets/terminal/vendor`. A package is trusted for its stable features; its experimental and deprecated features count as untrusted (D9, D20, D68). A deprecated item a dependency uses inside its own code doesn't count against it (D191);
   - the tools the tests run outside `Cargo.toml` (cargo-mutants, Xvfb, xdotool, tesseract, xclip and the like), as part of the user's own machine. [Human to rule: trust test tools this way, or record each as a decision like a package.]
   - the user, and their own machine, including the shell in the terminal.
 - **Untrusted:** outside data, wherever it travels: web pages and what they carry, the contents of files, and program output.
@@ -88,6 +88,8 @@ Where the platforms differ, a question can get a different answer on each platfo
 **A debug build may add logging, never behaviour** (the Human, 2026-11-28 09:00–09:07): a debug or test build differs from the release build only in what it records. It opens no port, takes no extra command, and loosens no check. Tests drive the app from outside, as a person would. It applies to both tracks, this repository and `mako-browser`. Evidence: the removal of the Chromium track's test-only remote debugging port (2026-11-28). **Scope** (the Human, 2026-11-28 09:15): it governs every build a person runs, debug or release. The `test-hooks` build (WHAT, "Test hooks") is outside it: it is never shipped or handed to anyone and exists only for the automated suite, which drives it with stand-in servers, exit timers and the pane's drag driver. Rejected: rewriting the suite to drive only from outside (weeks of work for no user-facing gain).
 
 **Take the safer path, and say so once** (the Human, 2026-12-01; worded 2026-12-04): when Mako can't honour a saved choice, or changes one on its own, it takes the safer path, says so once in the notice pane, and offers one click to what you chose. Never a dialog. Not at quit, where you are present and asked directly (D226). Evidence: D227 (trust at launch); D31 (a damaged lanes file set aside and said once); D230; the deferred Appearance notice. Reopen trigger: notices pile up at launch often enough to be noise.
+
+**A lean core: heavy capabilities are optional parts, fetched the first time you use them** (the Human, 2026-12-01). No optional part is built yet. Evidence: D225 (full Pandoc, and drawing Mermaid diagrams, as optional parts later). Reopen trigger: an optional part is needed by most users.
 
 Optimization isn't a principle. It's the one justified exception to Simplicity, and the root itself guides it: being better at the one thing. Evidence: D5, D11, D13, D31, D32, D37, D43, D44.
 
@@ -2205,18 +2207,22 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Familiarity (Safari); Security; a debug build may add logging, never behaviour.
 - **Reopen trigger:** None.
 
-### D225. Markdown: Pandoc's dialect with GitHub's additions; no raw HTML; links as local files; dollar maths (G35)
+### D225. Markdown: GitHub's and comrak's forms; raw HTML cleaned to GitHub's list; links as local files; dollar maths (G35)
 - **Question:** D47 decided how Markdown is shown (parsed in Rust to HTML, LaTeX as MathML, in a view that runs no scripts). Which Markdown, and what may a file contain or reach?
 - **Options, the flavour:** (a) GitHub's (GFM); (b) plain CommonMark; (d) GFM plus extensions several tools share; (f) Pandoc's dialect as the base, with GitHub's additions; (e) a setting. Pandoc the program is not an option: it is a large Haskell program under the GPL, which a proprietary app can't bundle (the Agent's reading, not a lawyer's).
-- **Decision** (the Human, 2026-11-28 10:29–10:35):
-  - **Flavour: (f).** Pandoc's Markdown is the base: tables, footnotes, `~~strike~~`, task lists, definition lists, `^super^` and `~sub~` (a single tilde is subscript, as in Pandoc), `:::` divs, heading ids, citations shown as written, front matter shown as a small table. GitHub's additions: bare web addresses become links, callouts (`> [!NOTE]`, shared with Obsidian), and GitHub's looser blank-line rule. Obsidian's wiki links (`[[note]]`) open the matching `.md` file in the same folder or below. Whatever the parser can't do shows as plain text; code of our own for a missing extension comes back to the Human first.
-  - **Raw HTML: (a)**, dropped. Only what Markdown makes is shown, so a file can't run or embed anything.
+- **Decision** (the Human, 2026-11-28 10:29–10:35; narrowed 2026-12-01; raw HTML changed 2026-12-04):
+  - **Flavour: GitHub's and comrak's forms** (narrowed from (f), 2026-12-01). The parser is comrak. Pipe tables, footnotes (inline ones too), `~~strike~~`, `~sub~` and `^super^` (a single tilde is subscript, as in Pandoc), task lists, definition lists, plain `::: name` blocks, heading ids (`{#id}`, else made from the text as GitHub makes them), bare web addresses as links, callouts (`> [!NOTE]`, shared with Obsidian), `$`/`$$` maths, Obsidian's wiki links (`[[note]]`, the `.md` file of that name in the file's folder or below) and front matter, shown as a small table. Whatever comrak doesn't parse shows as the plain text it was written as.
+  - **The guard:** a broken or Pandoc-style `:::` fence never wraps the rest of the document; its lines show as plain text.
+  - **Full Pandoc** comes later, as an optional part (a lean core).
+  - **Raw HTML** (the Human, 2026-12-04): cleaned as GitHub cleans it. A short list of harmless tags and attributes is kept, cleaned in Rust before the page is built, and everything else is removed; scripts stay off, and an image or link inside it follows the viewer's folder and link rules (D231). The list is the built one, `src/markdown.md`'s "Raw HTML". Until 2026-12-04 it was (a), dropped whole.
+  - **Mermaid** shows as code. Drawing it is an optional part, fetched the first time a document uses it (the Human, 2026-12-04; not built).
   - **Links and images: (a)**, as the local-file rule (D88): links to `.md` files open in the viewer, web links open as pages in a new lane at the top (D217), images load from the file's folder and below or from the web.
   - **Maths: (a)**, `$…$` inline and `$$…$$` for display, as MathML (D47).
-- **Why:** Pandoc's dialect covers most uses (notes, documentation, academic writing), and GitHub's additions cover the largest single source of files; the two clash only on a single tilde and on blank lines, settled as above. Syntax a viewer doesn't know shows as plain text, so the wider dialect costs nothing for files that don't use it. Over (e): a setting is more to learn and test for little gain.
-- **Left out:** Mermaid diagrams (they need JavaScript; shown as code), tool plugins (Dataview, MkDocs tabs), `==highlight==`.
-- **Principles:** Familiarity; Trust (no scripts, no raw HTML); D88. **Changes:** D47 (taken up). **Closes:** G35.
-- **Reopen trigger:** The parser can't cover the dialect without code of our own; or users ask for Mermaid.
+- **Why:** comrak covers nearly all of the wider dialect in Rust for about 0.9 MB (`src/markdown.md`, "What it costs"). Pandoc's attribute divs, trailing-colon divs and simple or multiline tables would need a parser of our own (this decision's first reopen trigger), and Pandoc itself is GPL and large. Raw HTML follows GitHub, the largest single source of Markdown files, whose files use `<details>`, `<kbd>` and the like; cleaning it in Rust keeps D47's rule that a file can't run or embed anything. Over (e): a setting is more to learn and test for little gain.
+- **Rejected:** writing our own pre-pass for Pandoc's forms; accepting the gaps unguarded, where a trailing-colon fence swallowed the document; dropping raw HTML whole (GitHub's files lose their collapsible sections and keys).
+- **Left out:** tool plugins (Dataview, MkDocs tabs), `==highlight==`, citations as anything but text.
+- **Principles:** Familiarity (GitHub); Trust (no scripts; raw HTML cleaned in our own code); a lean core; D88. **Changes:** D47 (taken up). **Closes:** G35.
+- **Reopen trigger:** Pandoc as an optional part is built.
 
 ### D226. The Markdown editor: a toggle or a split, and files in and out by upload and download (G36)
 - **Question:** Which files may the Markdown editor write, when does it save, and what if the file changes on disk while it is open?
@@ -2296,4 +2302,19 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** A file that predates a setting is a cause to fix once (migration), not a case for every launch to guess at.
 - **Rejected:** treating a missing line as unset for ever.
 - **Principles:** Take the safer path, and say so once.
+- **Reopen trigger:** None.
+
+### D231. The Markdown viewer's reach and its reader
+- **Question:** What may a Markdown page load and open, from where may one be opened, and how are its files read without a stalled disk holding the browser?
+- **Options, the reader** (the Human, 2026-12-01): (a) one reading thread per Markdown view; (b) a shared pool, with a worker counted stuck after 5 seconds; (c) a shared pool with a limit on its queue; (d) a worker per disk; (e) cancellable reads.
+- **Decision:**
+  - **Its own scheme.** A Markdown page is served on our own scheme (`mako-md://local/<path>`), never as a `file:` page. Rust answers each request after resolving the path, symbolic links included, and refuses anything outside the file's folder and below. Only the page and the folder's images are served. Files are opened, then checked by the opened file's real path.
+  - **No scripts:** JavaScript is off in the view, and every answer carries a strict policy naming no script source.
+  - **Caps:** the file at 4 MiB, an image at 32 MiB, and a page's images together at 64 MiB.
+  - **From a local web page:** it may open a `.md` only in its own folder or below, by a user's click in its main frame (D88's folder rule).
+  - **A lane made from a link** is checked again when it opens, and stays checked after a restart and when reopened (the Human, 2026-12-04: nothing changes over a restart). `navigator.toml` version 6 marks such a page (`link`); older files read with no marks. A page the user names (typed, dropped, picked) is unmarked.
+  - **The reader: (a)**, one reading thread per Markdown view, so a stalled disk stalls only the page that reads it.
+- **Why:** Isolating the cause over detecting it: it needs no number anyone picked, and no timer. A thread stuck on a dead mount stays until its read returns, which is stated as the cost (`src/wrapper/mod.md`, "One reader per view").
+- **Rejected:** (b), a timer, and arbitrary; (c), arbitrary; (d), more code for little gain; (e), not possible on hung mounts; for a lane restored from a link, opening it as a typed address is (it changed over a restart).
+- **Principles:** Trust; no timers (D57); D86 (fix causes).
 - **Reopen trigger:** None.

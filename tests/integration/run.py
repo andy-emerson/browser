@@ -108,6 +108,7 @@ import urllib.parse
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -3534,19 +3535,22 @@ def read_nav(data):
 
 # The navigator file's version the browser writes. M6's T1 made it 5: the
 # list as items, each a loose row or a section with its rows, and the
-# selection, the focus and each row's split; version 4 (D177, rows of up to
-# three pages as [[row.page]] tables) and the versions before it are read
-# and converted. The scenarios' own files are written in version 2
-# (write_rows), which the browser reads too.
-NAV_VERSION = 5
+# selection, the focus and each row's split; W4 made it 6, version 5 with a
+# link-made page's `link` mark (the Human, 2026-12-04). Version 4 (D177,
+# rows of up to three pages as [[row.page]] tables) and the versions before
+# it are read and converted. The scenarios' own files are written in
+# version 2 (write_rows) or 5 (write_items), which the browser reads too.
+# ITEM_VERSIONS are the versions whose list is items.
+NAV_VERSION = 6
+ITEM_VERSIONS = (5, NAV_VERSION)
 
 
 def nav_row_tables(nav):
-    """A parsed file's row tables, in the list's order: version 5's loose
+    """A parsed file's row tables, in the list's order: version 5's or 6's loose
     rows and sections' rows, or an older file's [[row]] tables."""
     if not isinstance(nav, dict):
         return []
-    if nav.get("version") != NAV_VERSION:
+    if nav.get("version") not in ITEM_VERSIONS:
         return [r for r in nav.get("row", []) if isinstance(r, dict)]
     out = []
     for item in nav.get("item", []):
@@ -3556,12 +3560,12 @@ def nav_row_tables(nav):
 
 
 def nav_rows(nav):
-    """A parsed version-2 to -5 file's rows as (row id, [page, ...]),
-    first on the left; each page a dict with id, title, url and kind. None
+    """A parsed version-2 to -6 file's rows as (row id, [page, ...]),
+    first on the left; each page a dict with id, title, url and kind (and its zoom and link mark where it has them). None
     if `nav` is none of them."""
-    if not nav or nav.get("version") not in (2, 3, 4, NAV_VERSION):
+    if not nav or nav.get("version") not in (2, 3, 4) + ITEM_VERSIONS:
         return None
-    if nav.get("version") in (4, NAV_VERSION):
+    if nav.get("version") in (4,) + ITEM_VERSIONS:
         return [(r.get("id"), list(r.get("page") or [])) for r in nav_row_tables(nav)]
     return [(r.get("id"), [r["left"]] + ([r["right"]] if r.get("right") else [])) for r in nav.get("row", [])]
 
@@ -3575,12 +3579,12 @@ def saved_page(r, i):
 
 
 def nav_pages(nav):
-    """Every page in a parsed version-2 to -5 file, in row order, first on the left."""
+    """Every page in a parsed version-2 to -6 file, in row order, first on the left."""
     return [p for _, pages in (nav_rows(nav) or []) for p in pages]
 
 
 def nav_shape(nav):
-    """A version-2 to -5 file's rows as [(row id, [page id, ...])], or None."""
+    """A version-2 to -6 file's rows as [(row id, [page id, ...])], or None."""
     rows = nav_rows(nav)
     return None if rows is None else [(r, [p.get("id") for p in pages]) for r, pages in rows]
 
@@ -5120,8 +5124,8 @@ def latest_log(before):
 
 
 def scenario_navigator_writes():
-    """navigator.toml (version 5: the rows and sections, the pane and the
-    window, M6) is written when its text changes, and only then: after
+    """navigator.toml (version 6: the rows and sections, the pane and the
+    window, M6, and W4's link marks) is written when its text changes, and only then: after
     each structural action (a page moved into a row, a page moved out of
     it into a new row, a row moved, a page closed; the first two were
     pairing and unpairing before D179) the file holds the rows as they now
@@ -12063,9 +12067,9 @@ def write_items(data, items):
 
 
 def nav_items(nav):
-    """A parsed version-5 file's items as [("row", id) or ("section", id,
+    """A parsed version-5 or -6 file's items as [("row", id) or ("section", id,
     name, collapsed, [row id, ...])], or None."""
-    if not isinstance(nav, dict) or nav.get("version") != NAV_VERSION:
+    if not isinstance(nav, dict) or nav.get("version") not in ITEM_VERSIONS:
         return None
     out = []
     for i in nav.get("item", []):
@@ -15975,8 +15979,9 @@ def scenario_relaunch_restores():
 
     # Run 3: a version-5 file written before the rulings, holding the
     # selection, the focus and a dragged split, starts the same way, and
-    # the split is even when the row is chosen.
-    earlier = text1.replace("version = 5\n", 'version = 5\nselected = "e8"\nfocused = "e9"\n', 1) \
+    # the split is even when the row is chosen. Run 1's file holds no
+    # link-made page, so it is version 5's text but for its version.
+    earlier = text1.replace(f"version = {NAV_VERSION}\n", 'version = 5\nselected = "e8"\nfocused = "e9"\n', 1) \
                    .replace('id = "e8"\n', 'id = "e8"\ndividers = [0.3]\n', 1)
     write_v5(data, earlier)
     reset_server_log()
@@ -32752,9 +32757,9 @@ def scenario_favorites():
 
     steps_run(None, run4, data_dir=data)
     items = seen.get("items") or []
-    focusable = [i for i in items if i.get("mako") == LAUNCHER_TERMINAL or str(i.get("mako")).startswith("favorite-")]
-    want = [LAUNCHER_TERMINAL] + [f"favorite-{k}-{n}" for n in range(len(cards) + 2) for k in ("open", "remove")]
-    check(f"{label}: the launcher's Tab order is Terminal, then each favorite and its Remove, in the list's order "
+    focusable = [i for i in items if i.get("mako") in (LAUNCHER_TERMINAL, DROP_CARD) or str(i.get("mako")).startswith("favorite-")]
+    want = [LAUNCHER_TERMINAL, DROP_CARD] + [f"favorite-{k}-{n}" for n in range(len(cards) + 2) for k in ("open", "remove")]
+    check(f"{label}: the launcher's Tab order is Terminal, the drop card (W4), then each favorite and its Remove, in the list's order "
           "(document order, and no element of the page sets a tabindex)",
           [i.get("mako") for i in focusable] == want and all(i.get("tabindex") is None for i in items)
           and "tabindex" not in (ROOT / "assets/launcher/launcher.html").read_text(),
@@ -33076,6 +33081,1628 @@ def scenario_favorites_sections():
 # `tabindex` and `role` too.
 TABS_BASE = "http://localhost:8080/hist?n="
 TAB_IDS = {"open": "button#tab-open", "history": "button#tab-history", "favorites": "button#tab-favorites"}
+
+
+# ---------------------------------------------------------------- W4 T4: the drop card
+#
+# The launcher's drop card (main.md, "The drop card"): button#open-file in
+# its Start section, its face reading "Drop a file here to open it". The
+# test-log events read here, beside the launcher's own:
+#   launcher-drag {entry, over}    a drag the launcher would take came over
+#                                  it (true), or left it or was dropped (false)
+#   file-chooser {state, path}     the picker "open", "closed" (path null for
+#                                  a cancel), or "hook" (MAKO_TEST_FILE_CHOICE's
+#                                  answer, path null for a cancel), or "skipped"
+# ui-rects gives each launcher element's computed outline-style (`ring`).
+DROP_CARD = "button#open-file"
+DROP_CARD_TEXT = "Drop a file here to open it"
+
+
+def launcher_shows(st, name, what):
+    """Waits for the shown launcher's element `name` to be visible: asks our
+    views for their elements, again after each drawing, until it is.
+    Returns that answer's items, or None (a failed check)."""
+    deadline = time.monotonic() + WAIT
+    while True:
+        XCONN.drain()
+        since = XCONN.drawn_count
+        UI_ASKS["n"] += 1
+        items = ui_rects(st, f"{what} {UI_ASKS['n']}")
+        if items is None or [i for i in ui_shown(items, name) if i.get("view") == "launcher"]:
+            return items
+        left = deadline - time.monotonic()
+        if left <= 0 or not wait_until(lambda: XCONN.drawn_in(since, WINDOW_AREA), f"a drawing that may show {name} ({what})",
+                                       timeout=left, x=True, alive=CURRENT.get("proc")):
+            check(f"waited for the launcher's {name} to show ({what})", False, "not seen")
+            return None
+
+
+def drop_card_of(items):
+    """The launcher's drop card among a ui-rects answer's items, or {}."""
+    return next((i for i in items or [] if i.get("mako") == DROP_CARD and i.get("view") == "launcher"), {})
+
+
+def click_drop_card(st, wid, what):
+    """Waits for the shown launcher's drop card and clicks its middle with
+    the real pointer, then moves the pointer off it. Returns the time of the
+    click, or None."""
+    origin = window_origin(wid)
+    r = drop_card_of(launcher_shows(st, DROP_CARD, what)).get("rect")
+    if not (origin and isinstance(r, list) and len(r) == 4):
+        check(f"the drop card's place is known ({what})", False, r)
+        return None
+    t = time.time()
+    xdo("mousemove", str(origin[0] + int(r[0] + r[2] / 2)), str(origin[1] + int(r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "700", "700")
+    return t
+
+
+def scenario_drop_card():
+    """W4 T4: the launcher has a drop card.
+
+    1. The empty view's launcher shows the card, button#open-file, beside
+       Terminal in Start, read as "Drop a file here to open it", not
+       outlined; Terminal's card is still first.
+    2. A native file dragged from another program (the drag source's file
+       window) over the launcher, held: the launcher is told the drag is
+       over it (launcher-drag true) and the card is outlined (its computed
+       outline-style solid); moved off the browser's window onto the
+       source's, still held: told it left (false) and the card not
+       outlined; released there, nothing opens.
+    3. The same file dragged again and dropped on the launcher: told the
+       drag is gone (false), and the file opens in the launcher's place, a
+       new row as for any drop on the empty view's launcher (D143): e1 in
+       e2 loads its file: address.
+    4. Clicks on the card of New's launchers (MAKO_TEST_FILE_CHOICE ["",
+       file]): each click sends the launcher's open-file; the first picker
+       answer, a cancel, opens nothing and leaves the launcher (e3); the
+       second, a file, opens it in that launcher's place (e3 loads its
+       file: address, still in row e4).
+    5. With the hook's answers spent, a click on the card of the next
+       launcher (e5) opens GTK's real file chooser ("Open File", transient
+       for the browser's window); Escape cancels it, and e5 stays a
+       launcher. A file picked through GTK's own dialog isn't driven here:
+       typed into its location field, the path was taken only some of the
+       time (Open stayed greyed while GTK checked it), so the picked file's
+       path is the hook's, the same answer the dialog hands on (main.md,
+       `pick_file`), as the Settings window's folder chooser is tested."""
+    if not DRAG_SOURCE.exists():
+        check("drop card: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    label = "W4 drop card"
+    files = []
+    for n in (1, 2):
+        f = WORK / f"w4-drop-card-{n}.html"
+        f.write_text(f"<!doctype html><title>W4 card file {n}</title><p>file {n}</p>")
+        files.append(f)
+    urls = ["file://" + str(f) for f in files]
+    src_out = WORK / f"w4-card-source-{time.time_ns()}.log"
+    seen = {}
+
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
+    def over_is(on, after):
+        return logged(lambda e: is_event("launcher-drag", over=on)(e) and e["t"] >= after,
+                      f"the launcher told the drag is {'over it' if on else 'gone'}", after=after)
+
+    def drive(st):
+        wid = window_id()
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(files[0])})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            if not (wid and fid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+                return
+            bo, fo = window_origin(wid), window_origin(fid[0])
+            # 1. The card, at rest.
+            seen["rest"] = launcher_shows(st, DROP_CARD, "at rest")
+            # 2. A drag held over the launcher, then off it.
+            native, on_launcher, off = (fo[0] + 200, fo[1] + 20), (bo[0] + 300, bo[1] + 600), (fo[0] + 200, fo[1] + 60)
+            n = len(source_says("source-dragend"))
+            t = time.time()
+            path = [(native[0] + (on_launcher[0] - native[0]) * i // 20, native[1] + (on_launcher[1] - native[1]) * i // 20)
+                    for i in range(1, 21)]
+            began = press_and_begin(*native, path)
+            seen["began"] = bool(began)
+            if began:
+                # GTK sends a view a drag's motions late (drag_onto): a
+                # pixel's move after each drawing until the launcher hears.
+                end, nudge = time.monotonic() + WAIT, 0
+                while time.monotonic() < end and not (hit := next(
+                        (e for e in events(CURRENT.get("log")) if is_event("launcher-drag", over=True)(e) and e["t"] >= t),
+                        None)):
+                    nudge = 1 - nudge
+                    XCONN.drain()
+                    since = XCONN.drawn_count
+                    xdo("mousemove", str(on_launcher[0]), str(on_launcher[1] + nudge))
+                    wait_until(lambda: XCONN.drawn_in(since, (0, 0, 10000, 10000)), "a drawing after the move",
+                               x=True, alive=CURRENT.get("proc"))
+                seen["over"] = hit
+                if hit:
+                    seen["held"] = ui_rects(st, "drag held")
+                t = time.time()
+                for x, y in [(on_launcher[0], on_launcher[1] - 100), (off[0], off[1] + 100), off, (off[0] + 1, off[1])]:
+                    xdo("mousemove", str(x), str(y))
+                seen["left"] = over_is(False, t)
+                if seen["left"]:
+                    seen["after leave"] = ui_rects(st, "drag left")
+                t_release = time.time()
+                seen["released"] = release_and_end(began)
+                wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the held drag")
+                watch_on(t_release, 0.5)  # the subject: nothing opens from a drag released off the launcher
+                seen["after release"] = [e for e in events(CURRENT["log"]) if e["t"] >= t_release
+                                         and e["event"] in ("page-load", "launcher-message", "entry-opened")]
+            # 3. Dropped on the launcher.
+            n = len(source_says("source-dragend"))
+            t = seen["t drop"] = time.time()
+            seen["dropped"] = drag_onto("launcher", *native, *on_launcher)
+            wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the drop")
+            seen["gone"] = over_is(False, t)
+            seen["drop load"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                       and e["detail"]["entry"] == "e1" and e["detail"]["url"] == urls[0],
+                                       "the dropped file to load in the new row's e1", after=t)
+            # 4. The hook's answers: a cancel, then a file.
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New's launcher")):
+                return
+            for k, (what, want) in enumerate([("cancel", None), ("file", urls[1])]):
+                t = seen[f"t {what}"] = click_drop_card(st, wid, f"click {what}")
+                if not t:
+                    return
+                seen[f"msg {what}"] = logged(lambda e: is_event("launcher-message", entry="e3", message="OpenFile")(e),
+                                             f"the launcher's open-file ({what})", after=t)
+                seen[f"hook {what}"] = logged(is_event("file-chooser", state="hook"), f"the hook's answer ({what})", after=t)
+                if want is None:
+                    watch_on(time.time(), 0.5)  # the subject: a cancel opens nothing
+                    seen["after cancel"] = [e for e in events(CURRENT["log"]) if e["t"] >= t
+                                            and e["event"] in ("page-load", "entry-opened")]
+                    seen["still launcher"] = launcher_shows(st, DROP_CARD, "after the cancel")
+                else:
+                    seen["hook load"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                               and e["detail"]["entry"] == "e3" and e["detail"]["url"] == want,
+                                               "the picked file to load in e3", after=t)
+                    seen["hook pane"] = logged(lambda e: e["event"] == "pane"
+                                               and ("e4", ["e3"]) in pane_rows(e["detail"]),
+                                               "e3 still in its row e4", after=t)
+            # 5. The real chooser.
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's second launcher")):
+                return
+            t = seen["t real"] = click_drop_card(st, wid, "click real")
+            if not t:
+                return
+            seen["real open"] = logged(is_event("file-chooser", state="open"), "the real chooser shown", after=t)
+
+            def choosers():
+                return xdo("search", "--onlyvisible", "--name", "^Open File$").split()
+            seen["chooser window"] = seen["real open"] and wait_until(choosers, "the file chooser on the display", x=True)
+            if not seen["chooser window"]:
+                return
+            cw = seen["chooser window"][0]
+            seen["transient"] = xprop(cw, "WM_TRANSIENT_FOR")
+            xdo("windowfocus", "--sync", cw)
+            screenshot("drop-card-chooser")
+            t = time.time()
+            xdo("key", "Escape")
+            seen["real closed"] = logged(is_event("file-chooser", state="closed"), "the chooser cancelled", after=t)
+            seen["chooser gone"] = wait_until(lambda: not choosers(), "the chooser off the display", x=True)
+            watch_on(time.time(), 0.5)  # the subject: a cancel in the real chooser opens nothing
+            seen["after real cancel"] = [e for e in events(CURRENT["log"]) if e["t"] >= t
+                                         and e["event"] in ("page-load", "entry-opened")]
+            seen["e5 stays"] = launcher_shows(st, DROP_CARD, "after the real chooser's cancel")
+            seen["end"] = time.time()
+        finally:
+            # A chooser left up (a failed step) is cancelled, so the run can end.
+            for w in xdo("search", "--onlyvisible", "--name", "^Open File$").split():
+                xdo("windowfocus", "--sync", w)
+                xdo("key", "Escape")
+            if src.poll() is None:
+                os.killpg(src.pid, 15)
+                if wait_proc(src, "the drag source, after SIGTERM", 10) is None:
+                    os.killpg(src.pid, 9)
+                    wait_proc(src, "the drag source, after SIGKILL", 10)
+
+    steps_run(None, drive, extra={"MAKO_TEST_FILE_CHOICE": json.dumps(["", str(files[1])])})
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    rest = seen.get("rest") or []
+    card = drop_card_of(rest)
+    starts = [i.get("mako") for i in rest if i.get("view") == "launcher" and i.get("mako") in (LAUNCHER_TERMINAL, DROP_CARD)]
+    check(f"{label}: the launcher shows the drop card, read as \"{DROP_CARD_TEXT}\", after Terminal in Start",
+          card.get("visible") is True and DROP_CARD_TEXT in (card.get("name") or "")
+          and starts == [LAUNCHER_TERMINAL, DROP_CARD], (card, starts))
+    check(f"{label}: ... not outlined at rest", card.get("ring") == "none", card.get("ring"))
+    held = drop_card_of(seen.get("held"))
+    check(f"{label}: a file dragged over the launcher tells it so, and the card is outlined (solid)",
+          bool(seen.get("over")) and held.get("ring") == "solid", (seen.get("over") and seen["over"]["detail"], held.get("ring")))
+    left = drop_card_of(seen.get("after leave"))
+    check(f"{label}: the drag leaving the launcher tells it so, and the outline goes",
+          bool(seen.get("left")) and left.get("ring") == "none", left.get("ring"))
+    check(f"{label}: ... and released off the launcher, nothing opens",
+          seen.get("released") is True and seen.get("after release") == [], seen.get("after release"))
+    gone, load = seen.get("gone"), seen.get("drop load")
+    check(f"{label}: a file dropped on the launcher ends the outline, and opens in the launcher's place (a new row, e1)",
+          seen.get("dropped") is True and bool(gone) and bool(load) and gone["t"] <= load["t"],
+          (gone and gone["t"], load and load["t"]))
+    check(f"{label}: a click on the card asks for the file picker (open-file), each time",
+          bool(seen.get("msg cancel")) and bool(seen.get("msg file")))
+    check(f"{label}: a cancelled pick opens nothing, and the launcher stays",
+          bool(seen.get("hook cancel")) and seen.get("after cancel") == [] and bool(seen.get("still launcher")),
+          seen.get("after cancel"))
+    check(f"{label}: a picked file opens in the launcher's place, its row unchanged",
+          bool(seen.get("hook load")) and bool(seen.get("hook pane")))
+    check(f"{label}: with no hook answer left, the click shows GTK's real file chooser, transient for the browser's window",
+          bool(seen.get("real open")) and bool(seen.get("chooser window")) and "window id" in (seen.get("transient") or ""),
+          seen.get("transient"))
+    closed = seen.get("real closed")
+    check(f"{label}: ... cancelled, it closes, opens nothing, and the launcher stays",
+          bool(closed) and closed["detail"].get("path") is None and bool(seen.get("chooser gone"))
+          and seen.get("after real cancel") == [] and bool(seen.get("e5 stays")),
+          (closed and closed["detail"], seen.get("after real cancel")))
+
+
+
+# ---------------------------------------------------------------- W4 T3: the Markdown viewer
+#
+# A .md file: address opens in the Markdown viewer (main.md, "A Markdown
+# page"; wrapper/mod.md, "The Markdown viewer"). The test-log events read:
+#   entry-opened {entry, kind "markdown", url, page}   the viewer built, on
+#                                  the file: address, its page on mako-md:
+#   markdown-request {url, status, refused}   the viewer's handler answered
+#                                  a request (200, or 404 and why)
+#   markdown-link {entry, url, link}   a navigation of the viewer judged
+#                                  (Reach::link's Debug: Here, Markdown(..),
+#                                  Web(..), Refused(..))
+#   markdown-open {entry, url}     a web page's navigation to a .md, handed
+#                                  to main instead of loading
+#   markdown-here, markdown-web    main opening a linked .md in place, or a
+#                                  web link as a new lane
+#   markdown-behind {entry, url, link}  a web page's link to a .md opened
+#                                  behind, judged and handed to main
+# MAKO_TEST_MARKDOWN_SCRIPT ("bare": with no policy) adds a script and an
+# onerror handler that would set the title to the page.
+
+def tiny_png():
+    """A valid 1x1 PNG's bytes."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00")) + chunk(b"IEND", b""))
+
+
+def markdown_tree(tag):
+    """A folder of Markdown files for the viewer's scenarios (W4 T3):
+
+        <root>/secret.png, secret.md         outside the page's folder
+        <root>/notes/a.md                     the page
+        <root>/notes/b.md, pic.png, notes.txt, page.html, sub/c.md
+
+    a.md's links, in order: ../secret.md (out of reach), b.md. Its images:
+    pic.png (in reach), ../secret.png, %2e%2e/secret.png, /etc/passwd (out
+    of reach), one from the test server over https (/md-img.png). Its raw
+    script would set the title. b.md's links: notes.txt (not Markdown),
+    then the test server's /md-web over https. page.html is a local web
+    page whose one link, over the whole page, is a.md. Returns the root."""
+    root = WORK / f"md-{tag}-{time.time_ns()}"
+    notes = root / "notes"
+    (notes / "sub").mkdir(parents=True)
+    png = tiny_png()
+    (root / "secret.png").write_bytes(png)
+    (root / "secret.md").write_text("# Secret\n")
+    (notes / "pic.png").write_bytes(png)
+    (notes / "notes.txt").write_text("plain text\n")
+    (notes / "sub" / "c.md").write_text("# C\n")
+    (notes / "a.md").write_text(
+        "# Page A\n\n[Up](../secret.md) and [B](b.md)\n\n"
+        "![in](pic.png) ![up](../secret.png) ![enc](%2e%2e/secret.png) ![abs](/etc/passwd)\n\n"
+        "![web](https://public.test:8443/md-img.png)\n\n"
+        "<script>document.title = 'raw ran';</script>\n")
+    (notes / "b.md").write_text("# Page B\n\n[Text](notes.txt) and [Web](https://public.test:8443/md-web)\n")
+    (notes / "page.html").write_text(
+        "<!doctype html><title>md link page</title>"
+        "<a href=\"a.md\" style=\"position:fixed;inset:0;display:block\">to a.md</a>")
+    return root
+
+
+def md_request(url, status, after, what):
+    """Waits for the Markdown viewer's handler to have answered `url` with
+    `status` (markdown-request). Returns the event, or None."""
+    return logged(lambda e: e["event"] == "markdown-request" and e["detail"]["url"] == url
+                  and e["detail"]["status"] == status, what, after=after)
+
+
+def md_link(entry, url, link, after, what):
+    """Waits for the Markdown viewer's judgement of a navigation to `url`
+    (markdown-link), whose Debug form starts with `link`."""
+    return logged(lambda e: e["event"] == "markdown-link" and e["detail"]["entry"] == entry
+                  and e["detail"]["url"] == url and e["detail"]["link"].startswith(link), what, after=after)
+
+
+def md_bar(st, wid, url, after, what):
+    """The bar's state on a Markdown page at `url`: waits for the address
+    event that gives the field the file's address, takes the menus' state
+    logged in the same push (push_bar logs `menus` just before `address`),
+    and reads the bar's Reload button and the field (bar-rects). Returns
+    {"address", "menus", "reload", "field"} (the address event's detail,
+    {command: enabled}, the button's item, the field's item), each None or
+    {} where it wasn't seen."""
+    address = logged(lambda e: e["event"] == "address" and e["detail"]["url"] == url, f"the field at {what}",
+                     after=after)
+    menus = address and [e for e in events(CURRENT["log"]) if e["event"] == "menus" and e["t"] <= address["t"]][-1:]
+    items = our_items(st, "bar-rects", f"the bar on {what}") or []
+    named = {i.get("mako"): i for i in items}
+    return {"address": address and address["detail"],
+            "menus": {i.get("command"): i.get("enabled") for i in ((menus or [{}])[0].get("detail") or {}).get("items") or []},
+            "reload": named.get("button#reload") or {}, "field": named.get("div#display") or {}}
+
+
+def md_bar_ok(bar):
+    """Whether md_bar's reading is the bar a Markdown page should have: its
+    file's address in the field (the address event's, and the text the
+    field shows), not refused; the Reload button and item
+    enabled; find, zoom and printing greyed."""
+    a, m = bar.get("address") or {}, bar.get("menus") or {}
+    shown = (bar.get("field") or {}).get("text")
+    return (a.get("markdown") is True and a.get("refused") is False and bar.get("reload", {}).get("disabled") is False
+            and isinstance(shown, str) and bool(a.get("url")) and a["url"] in shown
+            and m.get("reload") is True and m.get("find") is False and m.get("print") is False
+            and m.get("zoom-in") is False)
+
+
+def md_opened(entry, url, after, what):
+    """Waits for `entry` to open in the Markdown viewer on `url`."""
+    return logged(is_event("entry-opened", entry=entry, kind="markdown", url=url), what, after=after)
+
+
+def md_key_link(wid, keys, what):
+    """Clicks the middle of the content view (window coordinates, an empty
+    part of the page) to give it the keyboard and start the page's Tab
+    order there, then presses `keys` in one xdotool call (Tab to the next
+    link, Return to follow it): the n-th link is n Tabs from the click.
+    Returns the time before the keys."""
+    t = time.time()
+    xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+    logged(lambda e: e["event"] == "view-clicked" and e["t"] >= t, f"the click on the page ({what})")
+    t = time.time()
+    xdo("key", *keys)
+    return t
+
+
+def md_titles(ev, entry):
+    """Every title the pane was sent for page `entry`, in order."""
+    return [p.get("title") for e in ev if e["event"] == "pane"
+            for r in e["detail"].get("rows", []) for p in row_pages(r) if p.get("id") == entry]
+
+
+def scenario_markdown_viewer():
+    """W4 T3: the Markdown viewer, reached by a typed `file:` address.
+
+    1. Typed with nothing selected, notes/a.md opens in the viewer (e1 in
+       e2, kind markdown), its page served by the viewer's own scheme
+       (200), titled with the file's name (the pane's title "a.md").
+    2. Images: pic.png, beside it, is served (200, image/png); ../secret.png,
+       %2e%2e/secret.png and /etc/passwd are refused (404, Outside); the
+       one from the web (https://public.test:8443/md-img.png) reaches the
+       test server.
+    3. No script runs: the page is served with the test hook's script and
+       onerror handler and with no policy at all
+       (MAKO_TEST_MARKDOWN_SCRIPT=bare), and the file's raw script was
+       dropped; the hook's image (x) is asked for and refused, so its
+       handler would have fired; no title but "a.md" (then "b.md") is
+       ever sent.
+    4. Links, followed with the keyboard (a click on the page, then Tab
+       to the link and Return; md_key_link): ../secret.md is
+       refused (Refused(Outside)) and nothing opens; b.md opens in e1's
+       place, in the viewer.
+    5. From b.md: notes.txt is refused (Refused(NotMarkdown)), and the web
+       link opens as a new lane at the top (e3 in e4, first in the pane),
+       its address loaded from the test server.
+    6. The navigator saves e1 as a web page (kind "page") at b.md's file:
+       address; relaunched on that file and the row selected, e1 opens in
+       the viewer again.
+    On a.md (typed), b.md (reached by a link) and b.md relaunched, the bar
+    holds the file's file: address (the address event and the field's
+    text), the Reload button and item are enabled, and find, zoom and
+    printing are greyed (md_bar); relaunched, the Reload button, clicked
+    with the real pointer, reads b.md again (200)."""
+    reset_server_log()
+    root = markdown_tree("viewer")
+    a, b = root / "notes" / "a.md", root / "notes" / "b.md"
+    a_url, b_url = "file://" + str(a), "file://" + str(b)
+    page = "mako-md://local" + urllib.parse.quote(str(a))
+    at = page.rsplit("/", 1)[0] + "/"
+    up = page.rsplit("/", 2)[0] + "/"
+    data = WORK / f"md-viewer-data-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = seen["t typed"] = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": a_url}):
+            return
+        seen["opened"] = md_opened("e1", a_url, t, "a.md in the viewer")
+        seen["page"] = md_request(page, 200, t, "the page served")
+        seen["bar a"] = md_bar(st, wid, a_url, t, "a.md, typed")
+        seen["pic"] = md_request(at + "pic.png", 200, t, "pic.png served")
+        seen["refused images"] = [md_request(u, 404, t, f"{u} refused")
+                                  for u in (up + "secret.png", "mako-md://local/etc/passwd")]
+        seen["hook image"] = md_request(at + "x", 404, t, "the hook's image asked for, refused")
+        seen["web image"] = wait_until(lambda: any(e["path"] == "/md-img.png" for e in server_log()),
+                                       "the web image asked of the server")
+        seen["title"] = logged(lambda e: e["event"] == "pane" and ("e1", "a.md") in [
+            (p.get("id"), p.get("title")) for r in e["detail"].get("rows", []) for p in row_pages(r)],
+            "e1 titled a.md", after=t)
+        screenshot("markdown-a")
+        # 4. ../secret.md, refused; then b.md.
+        t = seen["t up"] = md_key_link(wid, ["Tab", "Return"], "up")
+        seen["up"] = md_link("e1", up + "secret.md", "Refused(Outside)", t, "../secret.md refused")
+        watch_on(time.time(), 0.5)  # the subject: a refused link opens nothing
+        seen["after up"] = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] == "entry-opened"]
+        t = seen["t b"] = md_key_link(wid, ["Tab", "Tab", "Return"], "b")
+        seen["b link"] = md_link("e1", at + "b.md", "Markdown", t, "b.md followed")
+        seen["b"] = md_opened("e1", b_url, t, "b.md in e1's place")
+        seen["b page"] = seen["b"] and md_request(at + "b.md", 200, t, "b.md served")
+        seen["bar b"] = md_bar(st, wid, b_url, t, "b.md, reached by a link")
+        # 5. notes.txt, refused; the web link, a new lane at the top.
+        t = seen["t txt"] = md_key_link(wid, ["Tab", "Return"], "txt")
+        seen["txt"] = md_link("e1", at + "notes.txt", "Refused(NotMarkdown)", t, "notes.txt refused")
+        t = seen["t web"] = md_key_link(wid, ["Tab", "Tab", "Return"], "web")
+        seen["web link"] = md_link("e1", "https://public.test:8443/md-web", "Web", t, "the web link judged")
+        seen["web lane"] = logged(is_event("entry-opened", entry="e3", kind="page"), "the web page's new lane", after=t)
+        seen["web pane"] = logged(lambda e: e["event"] == "pane" and pane_rows(e["detail"])[:1] == [("e4", ["e3"])],
+                                  "the new lane first in the pane", after=t)
+        seen["web served"] = wait_until(lambda: any(e["path"] == "/md-web" for e in server_log()),
+                                        "the web page asked of the server")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_MARKDOWN_SCRIPT": "bare"})
+    ev = events(log)
+    label = "W4 markdown viewer"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: a typed .md file: address opens in the viewer, served on its scheme",
+          bool(seen.get("opened")) and bool(seen.get("page")), seen.get("opened") and seen["opened"]["detail"])
+    check(f"{label}: ... titled with its file's name", bool(seen.get("title")))
+    check(f"{label}: on a typed Markdown page the field holds its file: address, and Reload is enabled (button and "
+          "item), find, zoom and printing greyed", md_bar_ok(seen.get("bar a") or {}), seen.get("bar a"))
+    check(f"{label}: on a Markdown page reached by a link the field holds its file: address, and Reload is enabled",
+          md_bar_ok(seen.get("bar b") or {}), seen.get("bar b"))
+    check(f"{label}: an image beside the file is served", bool(seen.get("pic")))
+    refused = [e and e["detail"]["refused"] for e in seen.get("refused images") or []]
+    enc = [e["detail"] for e in ev if e["event"] == "markdown-request" and "secret.png" in e["detail"]["url"]]
+    check(f"{label}: images outside the folder (../, %2e%2e/, /etc/passwd) are refused, and none is served",
+          refused == ["Outside", "Outside"] and enc and all(d["status"] == 404 for d in enc), (refused, enc))
+    check(f"{label}: an image from the web is asked for", bool(seen.get("web image")))
+    titles = [x for x in md_titles(ev, "e1") if x]
+    check(f"{label}: no script runs: the hook's image is refused, and no title but the files' names is sent",
+          bool(seen.get("hook image")) and set(titles) <= {"a.md", "b.md"} and "a.md" in titles,
+          sorted(set(titles)))
+    check(f"{label}: a ../ link is refused, and nothing opens", bool(seen.get("up")) and seen.get("after up") == [],
+          seen.get("after up"))
+    check(f"{label}: a link to another .md opens it in the viewer, in the page's place",
+          bool(seen.get("b link")) and bool(seen.get("b")) and bool(seen.get("b page")))
+    check(f"{label}: a link to a non-.md file is refused", bool(seen.get("txt")))
+    check(f"{label}: a web link opens as a new lane at the top",
+          bool(seen.get("web link")) and bool(seen.get("web lane")) and bool(seen.get("web pane"))
+          and bool(seen.get("web served")))
+    pages = nav_pages(read_nav(data))
+    check(f"{label}: the Markdown page is saved as a web page at its file: address",
+          {"id": "e1", "kind": "page", "url": b_url} in [{k: p.get(k) for k in ("id", "kind", "url")} for p in pages],
+          pages)
+    again = {}
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            again["opened"] = md_opened("e1", b_url, t, "e1 in the viewer after a relaunch")
+            again["page"] = again["opened"] and md_request(at + "b.md", 200, t, "b.md served after a relaunch")
+            again["bar"] = md_bar(st, window_id(), b_url, t, "b.md, relaunched")
+            r = again["bar"]["reload"].get("rect")
+            if isinstance(r, list) and len(r) == 4:
+                t = time.time()
+                xdo("mousemove", "--window", window_id(), str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+                again["reload click"] = logged(is_event("chrome-message", message="Reload"), "the bar's Reload clicked",
+                                               after=t)
+                again["reloaded"] = md_request(at + "b.md", 200, t, "b.md read again for the Reload button")
+    steps_run(None, relaunch, data_dir=data)
+    check(f"{label}: relaunched, the saved page opens in the viewer again",
+          bool(again.get("opened")) and bool(again.get("page")))
+    check(f"{label}: relaunched, the field holds its file: address, and Reload is enabled",
+          md_bar_ok(again.get("bar") or {}), again.get("bar"))
+    check(f"{label}: the bar's Reload button, clicked, reads the file again",
+          bool(again.get("reload click")) and bool(again.get("reloaded")))
+
+
+def scenario_markdown_raw_html():
+    """Raw HTML in a Markdown file, cleaned (the Human, 2026-12-04): kept
+    tags render and the rest does nothing. notes/raw.md holds a
+    <details open> whose summary and Markdown are kept, with a raw <img>
+    of the folder inside it, a sentence with <kbd> keys, a raw <script>
+    that would set the title, a raw <img> whose onerror would, and a raw
+    <img> of a file outside the folder.
+
+    1. Typed, raw.md opens in the viewer and is served (200).
+    2. The raw <img> inside the <details> (in.png) is served (200), so the
+       details and its image were kept and its image judged as a Markdown
+       image is; the Markdown image beside it (md.png) is served too.
+    3. The raw <img> outside the folder (../secret.png) is refused (404,
+       Outside): a raw image is judged by the viewer's rules.
+    4. Nothing runs: the onerror <img> (gone.png) is asked for and refused
+       (404), so its handler would have fired, and with the page served
+       with no policy at all (MAKO_TEST_MARKDOWN_SCRIPT=bare) no title but
+       "raw.md" is ever sent.
+    The screenshot (markdown-raw-html) shows the open details and the
+    keys; how they look is not checked."""
+    reset_server_log()
+    root = markdown_tree("raw")
+    raw = root / "notes" / "raw.md"
+    png = tiny_png()
+    for name in ("in.png", "md.png"):
+        (root / "notes" / name).write_bytes(png)
+    raw.write_text(
+        "# Raw\n\n<details open>\n<summary>More</summary>\n\n"
+        "<img src=\"in.png\" alt=\"in\" width=\"40\" height=\"40\">\n\n![md](md.png)\n\n</details>\n\n"
+        "Press <kbd>Ctrl</kbd>+<kbd>C</kbd>.\n\n"
+        "<script>document.title = 'raw script ran';</script>\n\n"
+        "<img src=\"gone.png\" onerror=\"document.title = 'raw handler ran'\">\n\n"
+        "<img src=\"../secret.png\">\n")
+    raw_url = "file://" + str(raw)
+    page = "mako-md://local" + urllib.parse.quote(str(raw))
+    at = page.rsplit("/", 1)[0] + "/"
+    up = page.rsplit("/", 2)[0] + "/"
+    seen = {}
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": raw_url}):
+            return
+        seen["opened"] = md_opened("e1", raw_url, t, "raw.md in the viewer")
+        seen["page"] = md_request(page, 200, t, "the page served")
+        seen["in"] = md_request(at + "in.png", 200, t, "the raw image in the details served")
+        seen["md"] = md_request(at + "md.png", 200, t, "the Markdown image in the details served")
+        seen["outside"] = md_request(up + "secret.png", 404, t, "the raw image outside the folder refused")
+        seen["gone"] = md_request(at + "gone.png", 404, t, "the onerror image asked for, refused")
+        seen["hook image"] = md_request(at + "x", 404, t, "the hook's image asked for, refused")
+        watch_on(time.time(), 0.5)  # the subject: no title but the file's name is sent
+        screenshot("markdown-raw-html")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_SCRIPT": "bare"})
+    ev = events(log)
+    label = "raw HTML in Markdown"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: the file opens in the viewer, served on its scheme",
+          bool(seen.get("opened")) and bool(seen.get("page")))
+    check(f"{label}: a kept <details> holds its raw <img> and its Markdown image, both served",
+          bool(seen.get("in")) and bool(seen.get("md")))
+    check(f"{label}: a raw <img> outside the folder is refused",
+          bool(seen.get("outside")) and seen["outside"]["detail"]["refused"] == "Outside",
+          seen.get("outside") and seen["outside"]["detail"])
+    titles = [x for x in md_titles(ev, "e1") if x]
+    check(f"{label}: no raw script or handler runs: the onerror image is refused, and no title but the file's name is sent",
+          bool(seen.get("gone")) and bool(seen.get("hook image")) and set(titles) == {"raw.md"}, sorted(set(titles)))
+
+
+def scenario_markdown_ways_in():
+    """W4 T3: the other ways a .md file reaches the viewer.
+
+    1. Dropped: notes/a.md, dragged from another program (the drag source)
+       onto the empty view's launcher, opens in the viewer (e1 in e2).
+    2. Picked: a click on the drop card of New's launcher (e3), answered
+       by the picker's hook with a.md, opens it there in the viewer.
+    3. Followed from a web page: page.html, a local page typed into a new
+       row (e5), whose link over the whole page goes to a.md; a click on
+       it opens a.md in e5's place, in the viewer; the web page itself
+       never loads a.md (markdown-open, then no page-load of a.md).
+    Each way, the bar then holds a.md's file: address, with Reload
+    enabled (md_bar)."""
+    if not DRAG_SOURCE.exists():
+        check("markdown ways in: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    root = markdown_tree("ways")
+    a = root / "notes" / "a.md"
+    a_url = "file://" + str(a)
+    html_url = "file://" + str(root / "notes" / "page.html")
+    src_out = WORK / f"md-source-{time.time_ns()}.log"
+    seen = {}
+
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
+    def drive(st):
+        wid = window_id()
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(a)})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            if not (wid and fid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+                return
+            bo, fo = window_origin(wid), window_origin(fid[0])
+            native, on_launcher = (fo[0] + 200, fo[1] + 20), (bo[0] + 300, bo[1] + 600)
+            # 1. Dropped.
+            n = len(source_says("source-dragend"))
+            t = time.time()
+            seen["dropped"] = drag_onto("launcher", *native, *on_launcher)
+            wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the drop")
+            seen["drop"] = md_opened("e1", a_url, t, "the dropped .md in the viewer")
+            seen["bar drop"] = md_bar(st, wid, a_url, t, "a dropped .md")
+            # 2. Picked.
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New's launcher")):
+                return
+            t = click_drop_card(st, wid, "pick")
+            seen["pick"] = t and md_opened("e3", a_url, t, "the picked .md in the viewer")
+            seen["bar pick"] = t and md_bar(st, wid, a_url, t, "a picked .md")
+            # 3. Followed from a local web page.
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's second launcher")):
+                return
+            t = time.time()
+            if not handled(st, "bar", {"type": "navigate", "input": html_url}):
+                return
+            seen["html"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                  and e["detail"]["entry"] == "e5" and e["detail"]["url"] == html_url,
+                                  "the local web page loaded in e5", after=t)
+            if not seen["html"]:
+                return
+            t = seen["t click"] = click_window(wid, 600, 400)
+            seen["handed"] = logged(is_event("markdown-open", entry="e5", url=a_url), "the web page's link handed to main",
+                                    after=t)
+            seen["followed"] = md_opened("e5", a_url, t, "the followed .md in the viewer, in e5's place")
+            seen["bar followed"] = md_bar(st, wid, a_url, t, "a .md followed from a web page")
+            seen["end"] = time.time()
+        finally:
+            if src.poll() is None:
+                os.killpg(src.pid, 15)
+                if wait_proc(src, "the drag source, after SIGTERM", 10) is None:
+                    os.killpg(src.pid, 9)
+                    wait_proc(src, "the drag source, after SIGKILL", 10)
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_FILE_CHOICE": json.dumps([str(a)])})
+    ev = events(log)
+    label = "W4 markdown ways in"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: a .md file dropped on the launcher opens in the viewer",
+          seen.get("dropped") is True and bool(seen.get("drop")))
+    check(f"{label}: a .md file picked from the drop card opens in the viewer", bool(seen.get("pick")))
+    in_web = [e for e in ev if e["event"] == "page-load" and e["detail"]["url"] == a_url]
+    check(f"{label}: a local web page's link to a .md opens it in the viewer, in the page's place, never in the web view",
+          bool(seen.get("handed")) and bool(seen.get("followed")) and in_web == [], in_web)
+    for way in ("drop", "pick", "followed"):
+        check(f"{label}: on a .md {way}, the field holds its file: address, and Reload is enabled, find, zoom and "
+              "printing greyed", md_bar_ok(seen.get(f"bar {way}") or {}), seen.get(f"bar {way}"))
+
+
+def browser_stat():
+    """The browser process's (threads, RSS in MiB), from /proc: the one
+    process whose executable is BIN. None if it isn't running."""
+    for p in os.listdir("/proc"):
+        if not p.isdigit():
+            continue
+        try:
+            if os.readlink(f"/proc/{p}/exe") != str(BIN):
+                continue
+            d = dict(ln.split(":", 1) for ln in open(f"/proc/{p}/status") if ":" in ln)
+            return int(d["Threads"]), int(d["VmRSS"].split()[0]) // 1024
+        except (OSError, KeyError, ValueError):
+            continue
+    return None
+
+
+def scenario_markdown_fan_out():
+    """W4 T3, the security review's fan-out: one Markdown page that asks
+    for very many images can't make the browser start a thread per request
+    or hold more than its budget of image bytes.
+
+    dos.md asks for big.png (16 MiB) 60 times with a query each (distinct
+    to the engine, one file to the handler), 6 times under other spellings
+    of its name (%62ig.png and so on, no query), and for itself 400 times
+    with a query and once without. The browser's threads and RSS are
+    sampled from before the page opens until the requests have drained (a
+    sampler every 50 ms: what it measures has no event; D91).
+
+    Checked: the page is served once; no request with a query is served;
+    the page is never served as an image, and is served again for a
+    Reload; at most 4 of big.png's answers
+    (64 MiB, the page's budget) are served, and the rest are refused for
+    the budget; the browser's threads grow by at most 8 and its RSS by at
+    most 256 MiB over the baseline. The peaks are printed for the record."""
+    root = markdown_tree("fanout")
+    notes = root / "notes"
+    (notes / "big.png").write_bytes(tiny_png() + b"\0" * (16 << 20))
+    spellings = ["%62ig.png", "b%69g.png", "bi%67.png", "%62%69g.png", "b%69%67.png", "%62%69%67.png"]
+    (notes / "dos.md").write_text("# dos\n\n" + "".join(f"![](big.png?{i})\n" for i in range(60))
+                                  + "".join(f"![]({s})\n" for s in spellings)
+                                  + "![](dos.md)\n" + "".join(f"![](dos.md?{i})\n" for i in range(400)))
+    dos_url = "file://" + str(notes / "dos.md")
+    page = "mako-md://local" + urllib.parse.quote(str(notes / "dos.md"))
+    seen = {"samples": []}
+    stop = threading.Event()
+
+    def sampler():
+        while not stop.is_set():
+            s = browser_stat()
+            if s:
+                seen["samples"].append(s)
+            time.sleep(0.05)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        seen["base"] = browser_stat()
+        th = threading.Thread(target=sampler, daemon=True)
+        th.start()
+        try:
+            t = seen["t"] = time.time()
+            if not handled(st, "bar", {"type": "navigate", "input": dos_url}):
+                return
+            seen["opened"] = md_opened("e1", dos_url, t, "dos.md in the viewer")
+            seen["page"] = md_request(page, 200, t, "the page served")
+            watch_on(t, 15)  # the subject: the requests drain, and the peaks are what they reached
+        finally:
+            stop.set()
+            th.join()
+        t = seen["t reload"] = time.time()
+        if handled(st, "bar", {"type": "reload"}):
+            seen["reload"] = md_request(page, 200, t, "the page served again for a Reload")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W4 markdown fan-out"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None and bool(seen.get("base")),
+          sorted(seen))
+    reqs = [e["detail"] for e in ev if e["event"] == "markdown-request" and seen.get("t", 0) <= e["t"] < seen.get("t reload", 0)]
+    served = [d for d in reqs if d["status"] == 200]
+    page_served = [d for d in served if d["url"] == page]
+    queried = [d for d in served if "?" in d["url"]]
+    big = [d for d in served if d["url"] != page]
+    budget = [d for d in reqs if d["refused"] == "Budget"]
+    samples = seen["samples"] or [(0, 0)]
+    base = seen.get("base") or (0, 0)
+    peak = (max(s[0] for s in samples), max(s[1] for s in samples))
+    print(f"  {label}: baseline threads/RSS MiB {base}, peak {peak}, requests {len(reqs)}, "
+          f"served {len(served)}, refused for the budget {len(budget)}")
+    check(f"{label}: the page opens and is served once, never as an image",
+          bool(seen.get("opened")) and len(page_served) == 1, len(page_served))
+    check(f"{label}: no request with a query is served", queried == [], queried[:3])
+    check(f"{label}: a Reload serves the page again", bool(seen.get("reload")))
+    check(f"{label}: at most the page's budget of image bytes is served (4 of 16 MiB), the rest refused for it",
+          len(big) <= 4 and len(budget) >= 2, (len(big), len(budget)))
+    check(f"{label}: the browser's threads stay bounded (at most 8 more than before the page)",
+          peak[0] - base[0] <= 8, (base, peak))
+    check(f"{label}: the browser's memory stays bounded (at most 256 MiB more than before the page)",
+          peak[1] - base[1] <= 256, (base, peak))
+
+
+def scenario_markdown_stall():
+    """W4 T3, one reader per Markdown view (the Human's ruling of
+    2026-12-01): a read that never returns (a mount that has stopped
+    answering, played by the test hook MAKO_TEST_MARKDOWN_STALL, which
+    holds a view's reader HOLD s on each address whose last part starts
+    stall-) stalls only the view reading from it. There is no limit of
+    time or queue length to wait out.
+
+    1. stall.md, typed into e1, asks for six stall-* images: its reader
+       is held on the first (markdown-stall), and the rest wait behind it.
+    2. At once, before any time passes for anything to measure, a.md is
+       typed into a new row (e3); it asks for nothing more: its page is
+       answered (200) within 2 s.
+    3. Later in the hold, b.md is typed into a new row (e5): answered
+       (200) within 2 s too.
+    4. e1's own later requests wait: stall-2 is taken only once stall-1's
+       hold is over (stall-1 answered, then stall-2 held).
+    5. A late link: late.html, typed into a new row (e7), is one link over
+       the whole page to stall-late.md in its folder. A click holds the
+       view's reader (markdown-stall), and while it is held another
+       address (other.html) is typed into the same row, which commits in
+       the same view. In a second row (e9) late.html is clicked the same
+       way and left. When the holds end, e9's link opens the file in its
+       place (markdown-here), and e7's answer, for a page the view has
+       left, is dropped (markdown-late): other.html stays.
+    6. Pages that aren't plain files: pipe.md (a named pipe) and zero.md
+       (a link to /dev/zero), each typed into a new row, are answered at
+       once (200, the page saying it couldn't be read), and their readers
+       aren't held by them (zero.md served again for a Reload)."""
+    hold = 8
+    root = markdown_tree("stall")
+    notes = root / "notes"
+    for i in range(1, 7):
+        (notes / f"stall-{i}.png").write_bytes(tiny_png())
+    (notes / "stall.md").write_text("# stall\n\n" + "".join(f"![](stall-{i}.png)\n" for i in range(1, 7)))
+    (notes / "stall-late.md").write_text("# late\n")
+    (notes / "late.html").write_text(
+        "<!doctype html><title>late page</title>"
+        "<a href=\"stall-late.md\" style=\"position:fixed;inset:0;display:block\">to stall-late.md</a>")
+    (notes / "other.html").write_text("<!doctype html><title>other page</title><p>other")
+    os.mkfifo(notes / "pipe.md")
+    os.symlink("/dev/zero", notes / "zero.md")
+    url = lambda name: "file://" + str(notes / name)
+    page = lambda name: "mako-md://local" + urllib.parse.quote(str(notes / name))
+    late_md = str(notes / "stall-late.md")
+    seen = {}
+
+    def stalls(after, part):
+        return [e for e in events(CURRENT["log"]) if e["event"] == "markdown-stall" and e["t"] >= after
+                and e["detail"]["url"].endswith(part)]
+
+    def new_row(st, entry, what):
+        t = time.time()
+        return handled(st, "bar", {"type": "new"}) and made_home(entry, t, what)
+
+    def typed(st, name):
+        t = seen[f"t {name}"] = time.time()
+        return t if handled(st, "bar", {"type": "navigate", "input": url(name)}) else None
+
+    def loaded(name, after):
+        return logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                      and e["detail"]["url"] == url(name), f"{name} loaded", after=after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = typed(st, "stall.md")
+        if not t:
+            return
+        seen["stall page"] = md_request(page("stall.md"), 200, t, "stall.md served")
+        seen["held"] = wait_until(lambda: stalls(t, "stall-1.png") or None, "e1's reader held on stall-1")
+        if not seen["held"]:
+            return
+        first = seen["held"][0]["t"]
+        if not new_row(st, "e3", "New for a.md"):
+            return
+        t = typed(st, "a.md")
+        seen["a.md"] = t and md_request(page("a.md"), 200, t, "a.md served while e1 is held")
+        watch_on(first, 4)  # the subject: later in the hold, still within it
+        if not new_row(st, "e5", "New for b.md"):
+            return
+        t = typed(st, "b.md")
+        seen["b.md"] = t and md_request(page("b.md"), 200, t, "b.md served while e1 is held")
+        seen["stall-2"] = wait_until(lambda: stalls(first, "stall-2.png") or None, "e1's reader takes stall-2",
+                                     timeout=hold + WAIT)
+        seen["stall-1 answered"] = logged(lambda e: e["event"] == "markdown-request"
+                                          and e["detail"]["url"] == page("stall-1.png"), "stall-1 answered", after=first)
+        for entry in ("e7", "e9"):
+            if not new_row(st, entry, f"New for late.html in {entry}"):
+                return
+            t = typed(st, "late.html")
+            if not (t and loaded("late.html", t)):
+                return
+            t = seen[f"t click {entry}"] = click_window(wid, 600, 400)
+            held = wait_until(lambda: stalls(t, "stall-late.md") or None, f"{entry}'s link held")
+            if not held:
+                return
+            seen[f"held {entry}"] = held[0]["t"]
+            if entry == "e7":
+                t = typed(st, "other.html")
+                seen["other"] = t and loaded("other.html", t)
+        seen["here e9"] = logged(is_event("markdown-here", entry="e9"), "e9's late link opens its file",
+                                 after=seen["held e9"], timeout=hold + WAIT)
+        seen["late e7"] = logged(is_event("markdown-late", entry="e7"), "e7's late answer dropped",
+                                 after=seen["held e7"], timeout=hold + WAIT)
+        watch_on(time.time(), 1)  # the subject: nothing replaces e7's page afterwards
+        seen["e7 after"] = [e["detail"] for e in events(CURRENT["log"]) if e["t"] >= seen["held e7"]
+                            and e["detail"].get("entry") == "e7" and (e["event"] == "markdown-here" or (
+                                e["event"] == "entry-opened" and e["detail"].get("kind") == "markdown"))]
+        for n, name in enumerate(["pipe.md", "zero.md"]):
+            if not new_row(st, f"e{11 + 2 * n}", f"New for {name}"):
+                return
+            t = typed(st, name)
+            seen[name] = t and md_request(page(name), 200, t, f"{name} answered")
+        t = time.time()
+        if handled(st, "bar", {"type": "reload"}):
+            seen["after odd"] = md_request(page("zero.md"), 200, t, "zero.md answered again: its reader not held")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_STALL": f"stall-:{hold}"})
+    ev = events(log)
+    label = "W4 markdown stall"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: e1's reader was held by stall-1", bool(seen.get("held")),
+          [e["detail"] for e in seen.get("held") or []])
+    lags = {n: seen.get(n) and round(seen[n]["t"] - seen[f"t {n}"], 2) for n in ("a.md", "b.md")}
+    check(f"{label}: a view opened at once, asking nothing more, is answered within 2 s while another's reader is held",
+          lags["a.md"] is not None and lags["a.md"] <= 2, lags)
+    check(f"{label}: a view opened later in the hold is answered within 2 s too",
+          lags["b.md"] is not None and lags["b.md"] <= 2, lags)
+    s1, s2 = seen.get("held") and seen["held"][0]["t"], seen.get("stall-2") and seen["stall-2"][0]["t"]
+    a1 = seen.get("stall-1 answered")
+    wait = s1 and s2 and round(s2 - s1, 2)
+    check(f"{label}: the held view's own later requests wait behind its held read (stall-2 taken after stall-1's {hold} s)",
+          bool(wait) and wait >= hold - 0.5 and bool(a1) and a1["t"] <= s2 + 0.5, (wait, a1 and a1["detail"]))
+    opens = [e["detail"]["url"] for e in ev if e["event"] == "markdown-open"]
+    check(f"{label}: control: both late links were judged to open stall-late.md",
+          opens.count(late_md) == 2 or opens.count("file://" + late_md) == 2, opens)
+    check(f"{label}: control: other.html committed in e7 while its link was held", bool(seen.get("other"))
+          and seen["other"]["t"] < (seen.get("late e7") or {"t": 0})["t"])
+    check(f"{label}: control: a late link on a page still showing opens its file (e9)", bool(seen.get("here e9")))
+    check(f"{label}: a late link's answer after the view committed another page is dropped (e7)",
+          bool(seen.get("late e7")) and seen.get("e7 after") == [], seen.get("e7 after"))
+    odd = [seen.get(n) and round(seen[n]["t"] - seen[f"t {n}"], 2) for n in ("pipe.md", "zero.md")]
+    check(f"{label}: a named pipe and a link to /dev/zero as pages are answered at once, and hold no reader",
+          all(x is not None and x <= 2 for x in odd) and bool(seen.get("after odd")), odd)
+    print(f"  {label}: a.md/b.md answered after {lags} s; stall-2 taken {wait} s after stall-1; "
+          f"odd pages answered after {odd} s")
+
+
+def scenario_markdown_from_page():
+    """W4 T3, D88: a local web page opens a .md file in the viewer only
+    from its own folder or below, and only from the page itself, never
+    from a frame.
+
+    1. notes/sub/up.html, typed into e1, has one link over the whole page,
+       to ../a.md (outside its folder): a click is refused (markdown-refused,
+       Outside), nothing opens in the viewer, and the page stays.
+    2. notes/frame.html, typed into a new row (e3), frames b.md (its own
+       folder): the frame's request is refused (markdown-refused, Frame),
+       nothing opens in the viewer, and the page loads and stays.
+    3. notes/blank.html, typed into a new row (e5), has one target=_blank
+       link over the whole page, to b.md: a click asks for a new page
+       (new-window), which is refused before any view is made
+       (markdown-refused, NewWindow), the bar says so (its notice),
+       and no new row is made (no entry-opened after the click)."""
+    root = markdown_tree("from-page")
+    notes = root / "notes"
+    (notes / "sub" / "up.html").write_text(
+        "<!doctype html><title>up page</title>"
+        "<a href=\"../a.md\" style=\"position:fixed;inset:0;display:block\">to ../a.md</a>")
+    (notes / "frame.html").write_text("<!doctype html><title>frame page</title><iframe src=\"b.md\"></iframe>")
+    (notes / "blank.html").write_text(
+        "<!doctype html><title>blank page</title>"
+        "<a href=\"b.md\" target=\"_blank\" style=\"position:fixed;inset:0;display:block\">to b.md</a>")
+    blank_url = "file://" + str(notes / "blank.html")
+    up_url = "file://" + str(notes / "sub" / "up.html")
+    frame_url = "file://" + str(notes / "frame.html")
+    a_url, b_url = "file://" + str(notes / "a.md"), "file://" + str(notes / "b.md")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": up_url}):
+            return
+        seen["up"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                            and e["detail"]["url"] == up_url, "up.html loaded", after=t)
+        if not seen["up"]:
+            return
+        t = seen["t click"] = click_window(wid, 600, 400)
+        seen["clicked"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == a_url,
+                                 "the link to ../a.md refused", after=t)
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New")):
+            return
+        t = seen["t frame"] = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": frame_url}):
+            return
+        seen["frame"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == b_url,
+                               "the frame's b.md refused", after=t)
+        seen["frame page"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                    and e["detail"]["url"] == frame_url, "frame.html loaded", after=t)
+        watch_on(time.time(), 1)  # the subject: nothing opens in the viewer afterwards
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New for blank.html")):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": blank_url}):
+            return
+        seen["blank"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                               and e["detail"]["url"] == blank_url, "blank.html loaded", after=t)
+        if not seen["blank"]:
+            return
+        t = seen["t blank click"] = click_window(wid, 600, 400)
+        seen["blank refused"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == b_url
+                                       and e["detail"]["why"] == "NewWindow", "the new page for b.md refused", after=t)
+        seen["blank notice"] = logged(lambda e: e["event"] == "address" and e["detail"]["notice"]
+                                      == "Only Markdown files in this page's folder open from here", "the bar's notice",
+                                      after=t)
+        watch_on(time.time(), 1)  # the subject: no new row is made afterwards
+        seen["after blank"] = [e["detail"] for e in events(CURRENT["log"])
+                               if e["t"] >= t and e["event"] == "entry-opened"]
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W4 markdown from a page"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    opened = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["detail"].get("kind") == "markdown"]
+    handed = [e["detail"] for e in ev if e["event"] == "markdown-open"]
+    check(f"{label}: a local page's link to a .md outside its folder is refused",
+          bool(seen.get("clicked")) and seen["clicked"]["detail"]["why"] == "Outside",
+          seen.get("clicked") and seen["clicked"]["detail"])
+    check(f"{label}: a frame never opens the viewer, even for a .md of the page's own folder",
+          bool(seen.get("frame")) and seen["frame"]["detail"]["why"] == "Frame" and bool(seen.get("frame page")),
+          seen.get("frame") and seen["frame"]["detail"])
+    check(f"{label}: nothing opens in the viewer", opened == [] and handed == [], (opened, handed))
+    check(f"{label}: a target=_blank link to a .md is refused with the bar's notice, and makes no new row",
+          bool(seen.get("blank refused")) and bool(seen.get("blank notice")) and seen.get("after blank") == [],
+          seen.get("after blank"))
+
+
+
+def scenario_markdown_behind():
+    """D218 on a local page's Markdown link (W4 on W2): a link to a .md
+    opened behind waits as any link opened behind does, and the folder
+    rule still holds.
+
+    1. notes/behind.html, typed into the first row, has two links, each
+       over half the page: b.md ("Notes B", its own folder) above,
+       ../secret.md ("Secret", outside it) below.
+    2. A middle click on b.md opens it behind (markdown-behind, then
+       open-behind with b.md's address and the link's text): the page
+       stays (no markdown-here, nothing opens in the viewer), and the new
+       lane waits unselected and unloaded, its pill "Notes B".
+    3. A Ctrl-click on ../secret.md is refused (markdown-refused, Outside),
+       with the notice for it, and opens nothing behind.
+    4. Selected, the waiting lane opens b.md in the Markdown viewer."""
+    root = markdown_tree("behind")
+    notes = root / "notes"
+    (notes / "behind.html").write_text(
+        "<!doctype html><title>behind page</title>"
+        "<a href=\"b.md\" style=\"position:fixed;left:0;right:0;top:0;height:50%;display:block\">Notes B</a>"
+        "<a href=\"../secret.md\" style=\"position:fixed;left:0;right:0;top:50%;bottom:0;display:block\">Secret</a>")
+    page_url = "file://" + str(notes / "behind.html")
+    b_url, secret_url = "file://" + str(notes / "b.md"), "file://" + str(root / "secret.md")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": page_url}):
+            return
+        up = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                    and e["detail"]["url"] == page_url, "behind.html loaded", after=t)
+        if not up:
+            return
+        entry = seen["entry"] = up["detail"]["entry"]
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+        r = arranged_pages(a)[0]
+        above = (str(r[0] + r[2] // 2), str(r[1] + r[3] // 4))
+        below = (str(r[0] + r[2] // 2), str(r[1] + 3 * r[3] // 4))
+        # 2. A middle click on b.md.
+        t = seen["t middle"] = time.time()
+        xdo("mousemove", "--window", wid, *above, "click", "2")
+        seen["judged"] = logged(is_event("markdown-behind", entry=entry, url=b_url), "b.md judged for behind", after=t)
+        seen["behind"] = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == entry
+                                and e["detail"]["url"] == b_url, "b.md opened behind", after=t)
+        if not seen["behind"]:
+            return
+        page = seen["behind"]["detail"]["page"]
+        seen["pane"] = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], b_url)[1] is not None
+                              and pane_page(e["detail"], b_url)[1].get("title") == "Notes B", "the waiting lane, named",
+                              after=t)
+        # 3. A Ctrl-click on ../secret.md.
+        t = seen["t ctrl"] = time.time()
+        xdo("mousemove", "--window", wid, *below)
+        xdo("keydown", "ctrl")
+        xdo("click", "1")
+        xdo("keyup", "ctrl")
+        seen["refused"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == secret_url,
+                                 "../secret.md refused", after=t)
+        seen["notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"]
+                                == "Only Markdown files in this page's folder open from here", "the refusal's notice",
+                                after=t)
+        watch_on(time.time(), 1)  # the subject: nothing opens behind, in place or in the viewer before the select
+        seen["t select"] = time.time()
+        # 4. Selected, it opens in the viewer.
+        row, _ = pane_page(seen["pane"]["detail"] if seen["pane"] else None, b_url)
+        t = time.time()
+        if row and handled(st, "pane", {"type": "select", "row": row["id"]}):
+            seen["opened"] = md_opened(page, b_url, t, "b.md in the viewer once its lane is selected")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W4 markdown behind"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    entry, behind = seen.get("entry"), (seen.get("behind") or {}).get("detail") or {}
+    before = [e for e in ev if seen.get("t middle", 0) <= e["t"] < seen.get("t select", 0)]
+    check(f"{label}: a middle click on a .md link in the page's folder opens it behind, named by the link's text",
+          bool(seen.get("judged")) and behind.get("title") == "Notes B" and behind.get("markdown") is True, behind)
+    _, waiting = pane_page((seen.get("pane") or {}).get("detail"), b_url)
+    row, _ = pane_page((seen.get("pane") or {}).get("detail"), b_url)
+    check(f"{label}: the lane waits unselected and unloaded, its pill the link's text",
+          bool(waiting) and waiting.get("running") is False and row.get("selected") is not True, waiting)
+    in_place = [e["detail"] for e in before if e["event"] in ("markdown-here", "markdown-open")
+                or (e["event"] == "entry-opened" and e["detail"].get("kind") == "markdown")
+                or (e["event"] == "page-load" and e["detail"].get("entry") == entry and e["detail"].get("url") != page_url)]
+    check(f"{label}: the page stays, and nothing opens in the viewer while the lane waits", in_place == [], in_place)
+    refused = (seen.get("refused") or {}).get("detail") or {}
+    secret_behind = [e["detail"] for e in ev if e["event"] in ("open-behind", "markdown-behind")
+                     and e["detail"].get("url") == secret_url]
+    check(f"{label}: a Ctrl-click on a .md outside the page's folder is refused, with its notice, and opens nothing",
+          refused.get("why") == "Outside" and bool(seen.get("notice")) and secret_behind == [], (refused, secret_behind))
+    check(f"{label}: selected, the waiting lane opens the file in the Markdown viewer", bool(seen.get("opened")))
+
+
+def scenario_markdown_viewer_behind():
+    """D218 inside the Markdown viewer (W4 on W2), and the folder rule
+    checked again when a lane made that way opens.
+
+    notes/a.md, typed into the first row, links in order: b.md ("Notes
+    B"), the test server's /md-web over https ("Web lane"), c.md ("Notes
+    C"), ../secret.md ("Up", outside the folder). Each link is reached
+    with the keyboard (md_key_link) and opened behind with Ctrl+Return,
+    which WebKitGTK reports as a Ctrl-click.
+
+    1. b.md opened behind: judged (markdown-link Markdown, behind) and
+       sent behind (open-behind, markdown); the page stays (no
+       markdown-here, nothing new opens in the viewer) and the lane waits
+       unloaded, named "Notes B" by the page's own render.
+    2. The web link opened behind: a lane (open-behind, not markdown)
+       named "Web lane", right after the opener as any opened-behind web
+       link's is, and the server isn't asked for /md-web.
+    3. c.md opened behind, then "Up" followed with Return: refused
+       (Refused(Outside)), with the notice "Only Markdown files in this
+       file's folder, and web pages, open from here" (Refused::MarkdownLink),
+       and nothing opens.
+    4. b.md is swapped for a symbolic link to ../secret.md. The c.md lane,
+       selected, opens in the viewer, judged, its page served (control).
+       The b.md lane, selected, opens judged and its page is refused as
+       Moved, with the same notice; nothing of secret.md is served."""
+    reset_server_log()
+    root = markdown_tree("viewer-behind")
+    notes = root / "notes"
+    (notes / "c.md").write_text("# Page C\n")
+    a = notes / "a.md"
+    a.write_text("# Page A\n\n[Notes B](b.md)\n\n[Web lane](https://public.test:8443/md-web)\n\n"
+                 "[Notes C](c.md)\n\n[Up](../secret.md)\n")
+    a_url, b_url, c_url = ("file://" + str(notes / n) for n in ("a.md", "b.md", "c.md"))
+    web = "https://public.test:8443/md-web"
+    at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
+    refusal = "Only Markdown files in this file's folder, and web pages, open from here"
+    seen = {}
+
+    def lane(url, title, after, what):
+        return logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], url)[1] is not None
+                      and pane_page(e["detail"], url)[1].get("title") == title, what, after=after)
+
+    def lane_titled(entry, title, after):
+        return logged(lambda e: e["event"] == "pane" and (entry, title) in [
+            (p.get("id"), p.get("title")) for p in pane_pages(e["detail"])], f"{entry} titled {title}", after=after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": a_url}):
+            return
+        if not (md_opened("e1", a_url, t, "a.md in the viewer") and md_request(at + "a.md", 200, t, "a.md served")
+                and lane_titled("e1", "a.md", t)):
+            return
+        # 1. b.md behind.
+        t = seen["t b"] = md_key_link(wid, ["Tab", "ctrl+Return"], "b behind")
+        seen["b judged"] = logged(lambda e: e["event"] == "markdown-link" and e["detail"]["url"] == at + "b.md"
+                                  and e["detail"]["link"].startswith("Markdown") and e["detail"]["behind"] is True,
+                                  "b.md judged for behind", after=t)
+        seen["b behind"] = logged(is_event("open-behind", entry="e1", url=b_url), "b.md opened behind", after=t)
+        seen["b lane"] = lane(b_url, "Notes B", t, "the b.md lane, named by its link")
+        # 2. The web link behind.
+        t = seen["t web"] = md_key_link(wid, ["Tab", "Tab", "ctrl+Return"], "web behind")
+        seen["web behind"] = logged(is_event("open-behind", entry="e1", url=web), "the web link opened behind", after=t)
+        seen["web lane"] = lane(web, "Web lane", t, "the web lane, named by its link")
+        # 3. c.md behind; Up followed, refused.
+        t = md_key_link(wid, ["Tab", "Tab", "Tab", "ctrl+Return"], "c behind")
+        seen["c lane"] = lane(c_url, "Notes C", t, "the c.md lane, named by its link")
+        t = seen["t up"] = md_key_link(wid, ["Tab", "Tab", "Tab", "Tab", "Return"], "up")
+        seen["up"] = md_link("e1", at.rsplit("/", 2)[0] + "/secret.md", "Refused(Outside)", t, "../secret.md refused")
+        seen["up notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal,
+                                   "the Markdown link's refusal notice", after=t)
+        watch_on(time.time(), 1)  # the subject: nothing opens, and no lane loads, before the selects
+        seen["t swap"] = time.time()
+        # 4. Swap b.md; select c's lane, then b's.
+        (notes / "b.md").unlink()
+        (notes / "b.md").symlink_to("../secret.md")
+        pane = (seen["c lane"] or {}).get("detail")
+        for name, url in (("c", c_url), ("b", b_url)):
+            row, page = pane_page(pane, url)
+            t = seen[f"t select {name}"] = time.time()
+            if not (row and handled(st, "pane", {"type": "select", "row": row["id"]})):
+                return
+            seen[f"{name} opened"] = logged(is_event("entry-opened", entry=page["id"], kind="markdown", url=url),
+                                            f"{name}.md's lane opens in the viewer", after=t)
+            seen[f"{name} served"] = logged(lambda e: e["event"] == "markdown-request"
+                                            and e["detail"]["url"] == at + f"{name}.md", f"{name}.md's page answered",
+                                            after=t)
+        seen["b notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal,
+                                  "the moved page's notice", after=seen["t select b"])
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W4 markdown viewer behind"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    before = [e for e in ev if seen.get("t b", 0) <= e["t"] < seen.get("t swap", 0)]
+    b = (seen.get("b behind") or {}).get("detail") or {}
+    check(f"{label}: a .md link of the folder opened behind makes a waiting lane named by the link's text",
+          bool(seen.get("b judged")) and b.get("markdown") is True and bool(seen.get("b lane"))
+          and seen["b lane"] and pane_page(seen["b lane"]["detail"], b_url)[1].get("running") is False, b)
+    web_asked = [e for e in server_log() if e["path"] == "/md-web"]
+    w = (seen.get("web behind") or {}).get("detail") or {}
+    check(f"{label}: a web link opened behind makes a waiting lane named by its text, and loads nothing",
+          bool(w) and w.get("markdown") is None and bool(seen.get("web lane")) and web_asked == [], (w, web_asked))
+    stayed = [e["detail"] for e in before if e["event"] in ("markdown-here", "markdown-open", "entry-opened")]
+    check(f"{label}: the page stays where it is: nothing opens in its place or in the viewer", stayed == [], stayed)
+    check(f"{label}: a link outside the file's folder is refused, with Refused::MarkdownLink's notice",
+          bool(seen.get("up")) and bool(seen.get("up notice")))
+    c_open, c_req = [(seen.get(k) or {}).get("detail") or {} for k in ("c opened", "c served")]
+    check(f"{label}: control: a waiting lane whose file is unchanged opens, judged, its page served",
+          c_open.get("judged") is True and c_req.get("status") == 200 and c_req.get("refused") is None, (c_open, c_req))
+    b_open, b_req = [(seen.get(k) or {}).get("detail") or {} for k in ("b opened", "b served")]
+    secret = [e["detail"] for e in ev if e["event"] == "markdown-request" and "secret" in e["detail"]["url"]]
+    check(f"{label}: a waiting lane whose file now leads out of the folder is refused when selected, with the notice",
+          b_open.get("judged") is True and b_req.get("refused") == "Moved" and bool(seen.get("b notice"))
+          and secret == [], (b_open, b_req, secret))
+
+
+def scenario_markdown_behind_relaunch():
+    """A lane made from a page's link stays checked over a restart (the
+    Human, 2026-12-04: nothing changes over a restart; navigator.toml
+    version 6's `link` mark), and over a close and Reopen closed row; an
+    address the user types into it opens it by its name.
+
+    Run 1: notes/relaunch.html, typed into the first row, has two links,
+    each over half the page: b.md ("Notes B") above, c.md ("Notes C")
+    below, both in its folder. A middle click on each opens it behind
+    (open-behind, markdown); the run quits without selecting either. Its
+    file holds both lanes marked `link = "page"` (a web page's link), and
+    the page they came from unmarked.
+
+    Between runs 1 and 2, b.md is swapped for a symbolic link to
+    ../secret.md.
+
+    Run 2, on that file:
+    1. c.md's lane, selected, opens in the viewer judged, its page served
+       (control).
+    2. b.md's lane, selected, opens judged and its page is refused as
+       Moved, with the notice a web page's Markdown link gets ("Only
+       Markdown files in this page's folder open from here",
+       Refused::PageMarkdownLink); nothing of secret.md is served.
+    3. b.md's address typed into its lane is a page the user named: it
+       opens unjudged, by its name, and is served.
+    4. c.md's lane is closed (b.md's stays selected), c.md is swapped for
+       a symbolic link to ../secret.md, and Ctrl+Shift+T reopens the lane
+       under a new id: it opens judged and is refused as Moved.
+    The run quits: the file holds the reopened lane marked under its new
+    id, and b.md's lane unmarked.
+
+    Run 3, on that file: the reopened lane, selected, opens judged and is
+    refused as Moved. Home makes it the launcher in its place, keeping its
+    id, and c.md picked from the launcher's drop card (the file-choice
+    hook) is a page the user named: it opens unjudged and is served, and
+    the file at quit holds the lane unmarked."""
+    label = "markdown behind relaunch"
+    reset_server_log()
+    root = markdown_tree("behind-relaunch")
+    notes = root / "notes"
+    (notes / "c.md").write_text("# Page C\n")
+    (notes / "relaunch.html").write_text(
+        "<!doctype html><title>relaunch page</title>"
+        "<a href=\"b.md\" style=\"position:fixed;left:0;right:0;top:0;height:50%;display:block\">Notes B</a>"
+        "<a href=\"c.md\" style=\"position:fixed;left:0;right:0;top:50%;bottom:0;display:block\">Notes C</a>")
+    page_url = "file://" + str(notes / "relaunch.html")
+    b_url, c_url = "file://" + str(notes / "b.md"), "file://" + str(notes / "c.md")
+    at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
+    refusal = "Only Markdown files in this page's folder open from here"
+    data = WORK / f"md-behind-relaunch-{time.time_ns()}"
+    seen = {}
+
+    def run1(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": page_url}):
+            return
+        up = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                    and e["detail"]["url"] == page_url, "relaunch.html loaded", after=t)
+        if not up:
+            return
+        entry = up["detail"]["entry"]
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+        r = arranged_pages(a)[0]
+        for name, url, fy in (("b", b_url, 4), ("c", c_url, 4 / 3)):
+            t = time.time()
+            xdo("mousemove", "--window", wid, str(r[0] + r[2] // 2), str(int(r[1] + r[3] / fy)), "click", "2")
+            seen[f"{name} behind"] = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == entry
+                                            and e["detail"]["url"] == url and e["detail"].get("markdown") is True,
+                                            f"{name}.md opened behind", after=t)
+            if not seen[f"{name} behind"]:
+                return
+        seen["end"] = time.time()
+
+    log1 = steps_run(None, run1, data_dir=data)
+    ev1 = events(log1)
+    opened1 = [e["detail"] for e in ev1 if e["event"] == "entry-opened" and e["detail"].get("kind") == "markdown"]
+    check(f"{label}: control: run 1 opened both links behind, and opened neither in the viewer",
+          seen.get("end") is not None and opened1 == [], (sorted(seen), opened1))
+    kept = {name: saved_page_of(data, url) or {} for name, url in (("b", b_url), ("c", c_url), ("page", page_url))}
+    check(f"{label}: run 1's file is version {NAV_VERSION}, both lanes marked as a web page's link, the page unmarked",
+          (read_nav(data) or {}).get("version") == NAV_VERSION and kept["b"].get("link") == "page"
+          and kept["c"].get("link") == "page" and bool(kept["page"]) and "link" not in kept["page"], kept)
+
+    (notes / "b.md").unlink()
+    (notes / "b.md").symlink_to("../secret.md")
+    seen2 = {}
+
+    def opens(seen, name, page, url, after):
+        seen[f"{name} opened"] = logged(is_event("entry-opened", entry=page, kind="markdown", url=url),
+                                        f"{name}: the lane opens in the viewer", after=after)
+        seen[f"{name} served"] = logged(lambda e: e["event"] == "markdown-request"
+                                        and e["detail"]["url"] == at + url.rsplit("/", 1)[1],
+                                        f"{name}: its page answered", after=after)
+
+    def relaunched(st):
+        if not (window_id() and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return None
+        if not handled(st, "bar", {"type": "toggle-pane"}):
+            return None
+        return logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], c_url)[1] is not None, "the lanes listed")
+
+    def run2(st):
+        pane = relaunched(st)
+        b_row, b_page = pane_page(pane and pane["detail"], b_url)
+        c_row, c_page = pane_page(pane and pane["detail"], c_url)
+        if not (b_row and c_row):
+            return
+        # 1. c.md's lane, unchanged.
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": c_row["id"]}):
+            return
+        opens(seen2, "c", c_page["id"], c_url, t)
+        # 3. b.md's lane, swapped before the relaunch.
+        t = seen2["t select b"] = time.time()
+        if not handled(st, "pane", {"type": "select", "row": b_row["id"]}):
+            return
+        opens(seen2, "b", b_page["id"], b_url, t)
+        seen2["b notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal,
+                                   "the moved page's notice", after=t)
+        # 4. Its address typed: named by the user.
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": b_url}):
+            return
+        opens(seen2, "b typed", b_page["id"], b_url, t)
+        # 2. c's lane closed (b's stays selected), c.md swapped, the lane reopened.
+        t = time.time()
+        if not handled(st, "pane", {"type": "close", "page": c_page["id"]}):
+            return
+        logged(lambda e: e["event"] == "pane" and c_page["id"] not in [p.get("id") for p in pane_pages(e["detail"])],
+               "c's lane gone", after=t)
+        (notes / "c.md").unlink()
+        (notes / "c.md").symlink_to("../secret.md")
+        t = seen2["t reopen"] = time.time()
+        xdo("key", "ctrl+shift+t")
+        reopened = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "markdown"
+                          and e["detail"]["url"] == c_url, "c's lane reopened", after=t)
+        if not reopened:
+            return
+        seen2["reopened"] = reopened["detail"]["entry"]
+        opens(seen2, "c reopened", seen2["reopened"], c_url, t)
+        seen2["end"] = time.time()
+
+    log2 = steps_run(None, run2, data_dir=data)
+    ev2 = events(log2)
+    check(f"{label}: control: every step of run 2 was reached", seen2.get("end") is not None, sorted(seen2))
+    got = {k: [(seen2.get(f"{k} {w}") or {}).get("detail") or {} for w in ("opened", "served")]
+           for k in ("c", "c reopened", "b", "b typed")}
+    (c_open, c_req), (r_open, r_req), (b_open, b_req), (t_open, t_req) = got.values()
+    check(f"{label}: control: relaunched, a lane whose file is unchanged opens, judged, its page served",
+          c_open.get("judged") is True and c_req.get("status") == 200 and c_req.get("refused") is None, (c_open, c_req))
+    check(f"{label}: a link-made lane closed and reopened under a new id is still checked: refused once its file "
+          "leads out of the folder",
+          r_open.get("judged") is True and r_req.get("refused") == "Moved" and seen2.get("reopened") != c_open.get("entry"),
+          (r_open, r_req))
+    secret = [e["detail"] for e in ev2 if e["event"] == "markdown-request" and "secret" in e["detail"]["url"]]
+    check(f"{label}: relaunched, a lane whose file now leads out of the folder is refused when selected, "
+          "with a web page's link's notice",
+          b_open.get("judged") is True and b_req.get("refused") == "Moved" and bool(seen2.get("b notice"))
+          and secret == [], (b_open, b_req, secret))
+    check(f"{label}: its address typed into it opens it by its name, unjudged, and served",
+          t_open.get("judged") is False and t_req.get("status") == 200 and t_req.get("refused") is None, (t_open, t_req))
+    pages2 = nav_pages(read_nav(data))
+    marked2 = {p.get("id"): p.get("link") for p in pages2 if p.get("url") in (b_url, c_url)}
+    check(f"{label}: run 2's file holds the reopened lane marked under its new id, and the typed lane unmarked",
+          marked2 == {seen2.get("reopened"): "page", (b_open or {}).get("entry"): None}, marked2)
+
+    seen3 = {}
+
+    def run3(st):
+        pane = relaunched(st)
+        row, page = pane_page(pane and pane["detail"], c_url)
+        t = time.time()
+        if not (row and handled(st, "pane", {"type": "select", "row": row["id"]})):
+            return
+        opens(seen3, "c", page["id"], c_url, t)
+        t = time.time()
+        if not (handled(st, "bar", {"type": "home"}) and made_home(page["id"], t, "Home in the reopened lane")):
+            return
+        t = click_drop_card(st, window_id(), "pick c.md")
+        if not t:
+            return
+        opens(seen3, "c picked", page["id"], c_url, t)
+        seen3["page"] = page["id"]
+        seen3["end"] = time.time()
+
+    steps_run(None, run3, data_dir=data, extra={"MAKO_TEST_FILE_CHOICE": json.dumps([str(notes / "c.md")])})
+    r3_open, r3_req = [(seen3.get(k) or {}).get("detail") or {} for k in ("c opened", "c served")]
+    check(f"{label}: control: every step of run 3 was reached", seen3.get("end") is not None, sorted(seen3))
+    check(f"{label}: relaunched again, the reopened lane is still checked, and refused",
+          r3_open.get("judged") is True and r3_req.get("refused") == "Moved", (r3_open, r3_req))
+    p_open, p_req = [(seen3.get(k) or {}).get("detail") or {} for k in ("c picked opened", "c picked served")]
+    check(f"{label}: Home, then its file picked onto the launcher, opens it by its name, unjudged, and served",
+          p_open.get("judged") is False and p_req.get("status") == 200 and p_req.get("refused") is None, (p_open, p_req))
+    picked = next((p for p in nav_pages(read_nav(data)) if p.get("id") == seen3.get("page")), {})
+    check(f"{label}: run 3's file holds the picked lane at c.md, unmarked",
+          picked.get("url") == c_url and "link" not in picked, picked)
+
+
+def scenario_markdown_viewer_relaunch():
+    """Lanes made from a Markdown page's links stay checked over a restart
+    (`link = "markdown"`), whether they waited, were opened before the
+    quit, or are the page that followed a link in its own place.
+
+    notes/a.md, typed into the first row, links in order: b.md, c.md,
+    e.md, d.md. Run 1 opens b.md, c.md and e.md behind (Ctrl+Return),
+    follows d.md in a.md's own place (Return: markdown-here, so the first
+    lane is now d.md, judged), and selects c.md's lane, which opens
+    judged and is served. The run quits: its file holds the b, c and e
+    lanes and the first lane (d.md) marked `link = "markdown"`.
+
+    Between the runs b.md, c.md and d.md are swapped for symbolic links to
+    ../secret.md; e.md stays.
+
+    Run 2, on that file: e.md's lane, selected, opens judged and is served
+    (control); each of b.md's, c.md's and the first lane, selected, opens
+    judged and is refused as Moved, with the notice a Markdown page's
+    link gets ("Only Markdown files in this file's folder, and web pages,
+    open from here", Refused::MarkdownLink); nothing of secret.md is
+    served. Then b.md's lane again: Home makes it the launcher, keeping
+    its id, and a lane favorite whose first address is b.md (then e.md),
+    opened with a real click on its card (open_lane_here), is the user's
+    choice: b.md opens in that id unjudged, by its name, and is served,
+    and the file at quit holds it unmarked."""
+    label = "markdown viewer relaunch"
+    reset_server_log()
+    root = markdown_tree("viewer-relaunch")
+    notes = root / "notes"
+    for n in ("c", "d", "e"):
+        (notes / f"{n}.md").write_text(f"# Page {n.upper()}\n")
+    (notes / "a.md").write_text("# Page A\n\n[Notes B](b.md)\n\n[Notes C](c.md)\n\n[Notes E](e.md)\n\n[Notes D](d.md)\n")
+    url = {n: "file://" + str(notes / f"{n}.md") for n in "abcde"}
+    at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
+    refusal = "Only Markdown files in this file's folder, and web pages, open from here"
+    data = WORK / f"md-viewer-relaunch-{time.time_ns()}"
+    seen = {}
+
+    def served(n):
+        return lambda e: e["event"] == "markdown-request" and e["detail"]["url"] == at + f"{n}.md"
+
+    def run1(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url["a"]}):
+            return
+        if not (md_opened("e1", url["a"], t, "a.md in the viewer") and md_request(at + "a.md", 200, t, "a.md served")):
+            return
+        for n, tabs in (("b", 1), ("c", 2), ("e", 3)):
+            t = md_key_link(wid, ["Tab"] * tabs + ["ctrl+Return"], f"{n} behind")
+            seen[f"{n} behind"] = logged(is_event("open-behind", entry="e1", url=url[n]), f"{n}.md opened behind", after=t)
+            if not seen[f"{n} behind"]:
+                return
+        t = md_key_link(wid, ["Tab"] * 4 + ["Return"], "d here")
+        seen["d here"] = logged(is_event("markdown-here", entry="e1", url=url["d"]), "d.md followed in place", after=t)
+        seen["d opened"] = md_opened("e1", url["d"], t, "d.md in the first lane's viewer")
+        if not seen["d opened"]:
+            return
+        pane = None
+        if handled(st, "bar", {"type": "toggle-pane"}):
+            pane = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], url["c"])[1] is not None,
+                          "c's lane listed")
+        row, page = pane_page(pane and pane["detail"], url["c"])
+        t = time.time()
+        if not (row and handled(st, "pane", {"type": "select", "row": row["id"]})):
+            return
+        seen["c opened"] = md_opened(page["id"], url["c"], t, "c.md's lane opened in run 1")
+        seen["c served"] = logged(served("c"), "c.md served in run 1", after=t)
+        seen["end"] = time.time()
+
+    steps_run(None, run1, data_dir=data)
+    c1 = [(seen.get(k) or {}).get("detail") or {} for k in ("d opened", "c opened", "c served")]
+    check(f"{label}: control: run 1 opened three lanes behind, followed d.md in place, and opened c.md's lane, judged",
+          seen.get("end") is not None and c1[0].get("judged") is True and c1[1].get("judged") is True
+          and c1[2].get("status") == 200, (sorted(seen), c1))
+    kept = {n: (saved_page_of(data, url[n]) or {}).get("link") for n in "bcde"}
+    first = next((p for p in nav_pages(read_nav(data)) if p.get("id") == "e1"), {})
+    check(f"{label}: run 1's file marks the four link-made pages as a Markdown page's link, the first lane at d.md",
+          kept == {n: "markdown" for n in "bcde"} and first.get("url") == url["d"], (kept, first))
+
+    for n in "bcd":
+        (notes / f"{n}.md").unlink()
+        (notes / f"{n}.md").symlink_to("../secret.md")
+    (data / "favorites.toml").write_text(
+        "version = 2\n\n[[favorite]]\n"
+        + "".join(f'\n[[favorite.page]]\nurl = "{url[n]}"\ntitle = "lane"\n' for n in "be"))
+    seen2 = {}
+
+    def run2(st):
+        if not (window_id() and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        if not handled(st, "bar", {"type": "toggle-pane"}):
+            return
+        pane = logged(lambda e: e["event"] == "pane" and all(pane_page(e["detail"], url[n])[1] for n in "bcde"),
+                      "the four lanes listed")
+        if not pane:
+            return
+        for n in "ebcd":
+            row, page = pane_page(pane["detail"], url[n])
+            t = seen2[f"t {n}"] = time.time()
+            if not handled(st, "pane", {"type": "select", "row": row["id"]}):
+                return
+            seen2[f"{n} opened"] = md_opened(page["id"], url[n], t, f"{n}.md's lane in the viewer")
+            seen2[f"{n} served"] = logged(served(n), f"{n}.md's page answered", after=t)
+        seen2["notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal,
+                                 "the moved pages' notice", after=seen2["t b"])
+        # b's lane again: Home, then the lane favorite on its launcher.
+        row, page = pane_page(pane["detail"], url["b"])
+        seen2["b id"] = page["id"]
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": row["id"]}) and handled(st, "bar", {"type": "home"})
+                and made_home(page["id"], t, "Home in b.md's lane")):
+            return
+        items = launcher_items(st, "the lane favorite")
+        card = ui_shown(items, "favorite-open-0")
+        if not card:
+            return
+        wid = window_id()
+        t = fav_click(wid, card[0].get("rect"), window_origin(wid))
+        seen2["lane msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["message"] == "OpenLane",
+                                   "the launcher's open-lane", after=t)
+        seen2["b lane opened"] = md_opened(page["id"], url["b"], t, "b.md opened from the lane favorite")
+        seen2["b lane served"] = logged(served("b"), "b.md answered for the lane favorite", after=t)
+        seen2["end"] = time.time()
+
+    log2 = steps_run(None, run2, data_dir=data)
+    ev2 = events(log2)
+    check(f"{label}: control: every step of run 2 was reached", seen2.get("end") is not None, sorted(seen2))
+    got = {n: [(seen2.get(f"{n} {w}") or {}).get("detail") or {} for w in ("opened", "served")] for n in "ebcd"}
+    check(f"{label}: control: relaunched, the lane whose file is unchanged opens, judged, its page served",
+          got["e"][0].get("judged") is True and got["e"][1].get("status") == 200 and got["e"][1].get("refused") is None,
+          got["e"])
+    secret = [e["detail"] for e in ev2 if e["event"] == "markdown-request" and "secret" in e["detail"]["url"]]
+    for n, what in (("b", "a lane that waited"), ("c", "a lane opened before the quit"),
+                    ("d", "the page that followed a link in its own place")):
+        check(f"{label}: relaunched, {what} is still checked: refused once its file leads out of the folder",
+              got[n][0].get("judged") is True and got[n][1].get("refused") == "Moved" and secret == [], (got[n], secret))
+    check(f"{label}: the refusal's notice is a Markdown page's link's", bool(seen2.get("notice")))
+    l_open, l_req = [(seen2.get(f"b lane {w}") or {}).get("detail") or {} for w in ("opened", "served")]
+    check(f"{label}: Home, then a lane favorite whose first address is the marked file, opens it by its name, "
+          "unjudged, and served", bool(seen2.get("lane msg")) and l_open.get("judged") is False
+          and l_req.get("status") == 200 and l_req.get("refused") is None, (l_open, l_req))
+    b_saved = next((p for p in nav_pages(read_nav(data)) if p.get("id") == seen2.get("b id")), {})
+    check(f"{label}: ... and the file at quit holds it unmarked", b_saved.get("url") == url["b"] and "link" not in b_saved,
+          b_saved)
 
 
 def pane_raw(st, label):
@@ -34060,6 +35687,17 @@ SCENARIOS = {
     "home": scenario_home,
     "favorites": scenario_favorites,
     "favorites-sections": scenario_favorites_sections,
+    "drop-card": scenario_drop_card,
+    "markdown-viewer": scenario_markdown_viewer,
+    "markdown-raw-html": scenario_markdown_raw_html,
+    "markdown-ways-in": scenario_markdown_ways_in,
+    "markdown-fan-out": scenario_markdown_fan_out,
+    "markdown-from-page": scenario_markdown_from_page,
+    "markdown-behind": scenario_markdown_behind,
+    "markdown-viewer-behind": scenario_markdown_viewer_behind,
+    "markdown-behind-relaunch": scenario_markdown_behind_relaunch,
+    "markdown-viewer-relaunch": scenario_markdown_viewer_relaunch,
+    "markdown-stall": scenario_markdown_stall,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,

@@ -621,8 +621,11 @@ there, so a handler connected after it would never see one, and the
 click that made the navigation, which the browser's open-behind needs, is
 only in WebKit's navigation action. The decision is as wry's was: the
 action's address is judged by `navigate`, and the navigation goes ahead
-(`use`) or not (`ignore`). An action with no request or no address is
-left to WebKit's default, which allows it, as wry left it.
+(`use`) or not (`ignore`), with the judge told whether the action is a
+link the user clicked, or one opened behind (`wrapper::judging`, which a
+local page's link to a Markdown file needs: `wrapper/mod.md`, `judge`). An action with no
+request or no address is left to WebKit's default, which allows it, as
+wry left it.
 
 A link the user clicked with the middle button, or with Ctrl
 (`ui::opens_behind`, D166), is opened behind instead: only one the user
@@ -631,8 +634,10 @@ dispatches itself, with `ctrlKey` set, navigates as the page's own
 navigation would (review round 3; `open-behind`'s synthetic page). That
 holds whether WebKit asks about the click as a navigation or, for a link that names a new window (`target=_blank`), as
 a new window: judged by `navigate` like any navigation of the page, and,
-if allowed, handed to `behind`; either way the page doesn't navigate and
-no window is made. WebKit's mouse buttons are GDK's: 1 the left, 2 the
+if allowed, handed to `behind` (a local page's link to a Markdown file
+is handed on by the judge itself, once its folder rule is checked:
+`wrapper/mod.md`, `judge`); either way the page doesn't navigate and no
+window is made. WebKit's mouse buttons are GDK's: 1 the left, 2 the
 middle, and 0 for none. Ctrl+Return on a link that has the keyboard
 opens it behind too, as in Chrome: WebKitGTK reports it as a left click
 with Ctrl (seen in `open-behind`'s log: button 1, `CONTROL_MASK`), and 0
@@ -674,7 +679,7 @@ fn judge_navigations(
             on_link(i64::from(action.mouse_button()), &format!("{state:?}"));
         }
         if link && mako::ui::opens_behind(System::Linux, button, mods_of(state)) {
-            if navigate(url.clone()) {
+            if super::judging(super::Followed::Behind, || navigate(url.clone())) {
                 behind(url);
             }
             decision.ignore();
@@ -683,13 +688,34 @@ fn judge_navigations(
         if new_window {
             return false;
         }
-        if navigate(url) {
+        let followed = if link { super::Followed::Here } else { super::Followed::No };
+        if super::judging(followed, || navigate(url)) {
             decision.use_();
         } else {
             decision.ignore();
         }
         true
     });
+}
+```
+
+`build_markdown` builds the Markdown viewer's view (`wrapper/mod.md`,
+"The Markdown viewer") with its navigations judged here as a content
+view's are (`judge_navigations`), so a link the user opens behind there
+is told apart too. Its judge (`follow_markdown`) never lets a link
+opened behind go ahead, and sends what it opens itself, so there is
+nothing to hand on (`behind` does nothing).
+
+```rust
+pub fn build_markdown(
+    container: &Container,
+    builder: WebViewBuilder,
+    navigate: impl Fn(String) -> bool + 'static,
+    on_link: impl Fn(i64, &str) + 'static,
+) -> wry::Result<WebView> {
+    let view = container.build(builder)?;
+    judge_navigations(&view, navigate, |_| {}, on_link);
+    Ok(view)
 }
 ```
 
@@ -1771,6 +1797,57 @@ impl ViewWindow {
 }
 ```
 
+## The file picker
+
+The launcher's drop card (W4) opens GTK's own file chooser
+(`GtkFileChooserDialog`, opening one file), over the browser's window and
+modal to it, as a GTK app asks for a file to open. As the folder chooser
+above, it is shown, not run, so the browser's events go on being handled
+while it is up. It shows local files only (GTK's default, `local-only`),
+so a file chosen always has a path. Its answer comes through its
+`response` signal: the file's path for Open, none for Cancel, Escape or
+the window closed; it is destroyed then, and the answer handed on
+(`done`). One at a time: a second click while one is up does nothing
+(`PICKING`), and logs that it was skipped. The test log has
+`file-chooser` as it shows (`open`), and as it is answered (`closed`,
+with the file's path, or none).
+
+```rust
+thread_local! {
+    static PICKING: Cell<bool> = const { Cell::new(false) };
+}
+
+impl Container {
+    pub fn choose_file(&self, title: &str, done: impl Fn(Option<PathBuf>) + 'static) {
+        if PICKING.with(Cell::get) {
+            crate::testlog::event!("file-chooser", { "state": "skipped" });
+            return;
+        }
+        let parent = self.fixed.toplevel().and_then(|t| t.downcast::<gtk::Window>().ok());
+        let dialog = gtk::FileChooserDialog::with_buttons(
+            Some(title),
+            parent.as_ref(),
+            gtk::FileChooserAction::Open,
+            &[("_Cancel", gtk::ResponseType::Cancel), ("_Open", gtk::ResponseType::Accept)],
+        );
+        dialog.set_modal(true);
+        dialog.set_select_multiple(false);
+        dialog.connect_response(move |d, response| {
+            let file = if response == gtk::ResponseType::Accept { d.filename() } else { None };
+            let path = file.as_ref().map(|p| p.display().to_string());
+            crate::testlog::event!("file-chooser", { "state": "closed", "path": path });
+            PICKING.with(|c| c.set(false));
+            // SAFETY: the dialog is ours, made above, and nothing reads it after.
+            unsafe { d.destroy() };
+            done(file);
+        });
+        PICKING.with(|c| c.set(true));
+        dialog.show();
+        crate::testlog::event!("file-chooser", { "state": "open" });
+    }
+}
+```
+
 ## The keys
 
 The browser's keys (D166) are read here, from GTK's key presses: each
@@ -2154,12 +2231,18 @@ widget only then; D147). The source is told the drop succeeded if it
 carried anything and `takes` took it. Checking the rest is main's. A drag
 offering neither is refused as on any trusted view.
 
+Such a view is told when a drag it would take is over it (`Takes::over`,
+W4): `true` at the first motion it is told it may copy, and `false` when
+that drag leaves it (`drag-leave`), which GTK also emits just before the
+drop, so a drop ends it too. The leave handler returns nothing, so WebKit's
+own still runs; WebKit saw no motion of the drag, so it has nothing to end.
+
 ```rust
 pub fn guard_drags(
     view: &WebView,
     on_refused: impl Fn() + 'static,
     on_over: impl Fn() + 'static,
-    takes: Option<super::Drops>,
+    takes: Option<super::Takes>,
 ) {
     let webview = view.webview();
     let me: gtk::Widget = webview.clone().upcast();
@@ -2176,13 +2259,20 @@ pub fn guard_drags(
     };
     // The drag whose drop asked for data, at most one.
     let asked: Rc<RefCell<Option<gdk::DragContext>>> = Rc::default();
+    // Whether a drag it would take is over the view now, told to `over`.
+    let hovering = Rc::new(Cell::new(false));
+    let hover: Option<Rc<dyn Fn(bool)>> = takes.as_ref().map(|t| t.over.clone());
     let (is_foreign, refused, takes_target) = (foreign.clone(), on_refused.clone(), target.clone());
+    let (entered, enter) = (hovering.clone(), hover.clone());
     webview.connect_drag_motion(move |w, ctx, _, _, time| {
         if !is_foreign(ctx) {
             return false;
         }
         if takes_target(w, ctx).is_some() {
             on_over();
+            if let Some(enter) = enter.as_ref().filter(|_| !entered.replace(true)) {
+                enter(true);
+            }
             ctx.drag_status(gdk::DragAction::COPY, time);
         } else {
             refused();
@@ -2207,7 +2297,14 @@ pub fn guard_drags(
         }
         true
     });
-    let Some(takes) = takes else { return };
+    if let Some(hover) = hover {
+        webview.connect_drag_leave(move |_, _, _| {
+            if hovering.replace(false) {
+                hover(false);
+            }
+        });
+    }
+    let Some(takes) = takes.map(|t| t.take) else { return };
     webview.connect_drag_data_received(move |w, ctx, _, _, data, _, time| {
         let ours = asked.borrow().as_ref() == Some(ctx);
         if !ours {
@@ -2303,7 +2400,7 @@ at the view's next drop it finishes that drop itself with those old paths,
 before the guard's handler can run.
 
 ```rust
-pub fn take_drops<'a>(builder: WebViewBuilder<'a>, _takes: &super::Drops) -> WebViewBuilder<'a> {
+pub fn take_drops<'a>(builder: WebViewBuilder<'a>, _takes: &super::Takes) -> WebViewBuilder<'a> {
     builder
 }
 ```
@@ -2733,6 +2830,43 @@ pub fn harden_content_view(view: &WebView) {
             ptr::null_mut(),
         );
     }
+}
+```
+
+## The Markdown viewer's switches
+
+`no_scripts` turns JavaScript off in the Markdown viewer's view
+(`wrapper/mod.md`, "The Markdown viewer") before it loads anything: both
+of WebKitGTK's switches, `enable-javascript`, which runs no script at
+all, the browser's own included, and `enable-javascript-markup`, which
+stops the page's `script` elements, event handlers and `javascript:`
+addresses even if the first were turned on again. Seen in the
+`markdown-viewer` scenario: with the page served with no policy at all,
+its script and its `onerror` handler didn't run. With both switches left
+on by hand (one-off runs, 2026-12-01), they ran with no policy, and
+didn't with the policy: each of the two holds on its own here. The view's settings are
+its own: wry gives a view built with no related view a settings object
+of its own (`build_content`, above), so no other view's switches change.
+
+```rust
+pub fn no_scripts(view: &WebView) {
+    use webkit2gtk::SettingsExt;
+    if let Some(settings) = WebViewExt::settings(&view.webview()) {
+        settings.set_enable_javascript(false);
+        settings.set_enable_javascript_markup(false);
+    }
+}
+```
+
+`respond_from_thread` hands the Markdown viewer's answer, made on a
+thread of its own, to the engine. wry's asynchronous responder already
+hands it to GLib's main context, where WebKitGTK takes it
+(`MainContext::invoke`, in its `webkitgtk/web_context.rs`), so this only
+calls it.
+
+```rust
+pub fn respond_from_thread(responder: wry::RequestAsyncResponder, response: wry::http::Response<std::borrow::Cow<'static, [u8]>>) {
+    responder.respond(response);
 }
 ```
 

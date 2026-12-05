@@ -214,7 +214,9 @@ key the format doesn't define makes the file damaged
 leaves it out, so a page saved by a build before zoom was saved reads at
 the default. A page whose kind changes in its place (Home, the launcher's
 Terminal button) is made anew, with no zoom; one whose address the user
-types keeps it, as the page it is.
+types keeps it, as the page it is. Whether a page was made from a link
+is not the page's: main holds it (`judged`, in `main.md`), and the file
+writes and reads it beside the page (`Marks`, under "The file").
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -226,6 +228,30 @@ pub struct Page {
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<f64>,
+}
+```
+
+`LinkFrom` is which kind of page's link a page was made from, which is
+which refusal it gets if its file now leads elsewhere (`refused`;
+`Refused`, under "The error page"): `markdown`, a Markdown page's
+(`Refused::MarkdownLink`), or `page`, a web page's
+(`Refused::PageMarkdownLink`).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkFrom {
+    Markdown,
+    Page,
+}
+
+impl LinkFrom {
+    pub fn refused(self) -> Refused {
+        match self {
+            LinkFrom::Markdown => Refused::MarkdownLink,
+            LinkFrom::Page => Refused::PageMarkdownLink,
+        }
+    }
 }
 ```
 
@@ -1524,12 +1550,18 @@ place (clamped) in its section, if that is still there, or in the list if
 it was loose, and after the last loose row (`top_place`) if its section
 has gone. It is selected and focused, as a reopened tab is shown. The
 page's id is taken first, then a new row's. `can_reopen` says whether any
-is kept.
+is kept, and `next_reopen` is the id the next one to come back had, so
+main can carry what it holds of that page (its mark, `judged`) to the
+new id.
 
 ```rust
 impl Navigator {
     pub fn can_reopen(&self) -> bool {
         !self.reopenable.is_empty()
+    }
+
+    pub fn next_reopen(&self) -> Option<&str> {
+        self.reopenable.last().map(|c| c.page.id.as_str())
     }
 
     pub fn reopen(&mut self) -> Option<String> {
@@ -3032,7 +3064,9 @@ is named by its address (`open-favorite`, `remove-favorite`, `url`). A
 lane is named by its pages' addresses in order (`open-lane`,
 `remove-lane`, `urls`). The two shapes stay apart from the pane's,
 which names every favorite by `urls`. Main acts on either only if that
-favorite is in the list.
+favorite is in the list. Its drop card (W4) may ask for the system's file
+picker (`open-file`); like `terminal` it names nothing, and the file
+comes from the picker, never from the page.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -3040,6 +3074,7 @@ favorite is in the list.
 pub enum LauncherMessage {
     Ready {},
     Terminal {},
+    OpenFile {},
     OpenFavorite { url: String },
     RemoveFavorite { url: String },
     OpenLane { urls: Vec<String> },
@@ -3318,7 +3353,7 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
         LauncherMessage::OpenLane { urls } | LauncherMessage::RemoveLane { urls } => {
             (favorite_urls(urls) && urls.len() >= 2).then_some(message)
         }
-        LauncherMessage::Ready {} | LauncherMessage::Terminal {} => Some(message),
+        LauncherMessage::Ready {} | LauncherMessage::Terminal {} | LauncherMessage::OpenFile {} => Some(message),
     }
 }
 ```
@@ -3428,6 +3463,11 @@ page reads (`assets/chrome/index.html`).
   `data:` or `about:` page. The star is greyed otherwise, never hidden
   (D121's rule). `starred` is set when that address is in the favorites,
   and the star is filled.
+- `markdown` is set when the active viewer is a Markdown page (`main.md`,
+  "A Markdown page"): `url` is then its file's `file:` address, which
+  the field shows and Reload reads again, as a web page's; find, zoom and
+  printing don't act on it (`menu_items`); it can be starred, as its
+  lane can from the pane. The bar's page isn't sent it.
 - `menu_button` is what the bar's last button (☰ on Linux, the gear on the Mac) does on this system
   (`menu_button`, below), and the name and tooltip it has for it. It is
   the system's, so it never changes in a run.
@@ -3456,6 +3496,8 @@ pub struct ChromeState {
     pub starrable: bool,
     pub starred: bool,
     pub menu_button: MenuButtonState,
+    #[serde(skip)]
+    pub markdown: bool,
 }
 ```
 
@@ -4085,7 +4127,7 @@ An address the user asked for and the browser refused (D141) is shown the
 way other browsers show one: our own error page in the view, in the page's
 place, while the address field keeps the address (`main.md`, "Refused
 addresses"). Nothing on it comes from a page. Three things are refused
-this way, each with its own heading (`Refused`), and a fourth is refused
+this way, each with its own heading (`Refused`), and the rest are refused
 in a notice instead ("The notices"):
 
 - `NotAnAddress`: blank text, text that is an address but not one
@@ -4102,6 +4144,11 @@ in a notice instead ("The notices"):
   Every route gives it to a notice, with its sentence (`main.md`,
   `navigate_user` and `dropped`), never to the error page; its heading
   is its sentence, only so the match is whole.
+- `MarkdownLink`: a Markdown page's link to anything but a Markdown file
+  in its own folder or below, or a web page (W4, `wrapper/mod.md`, "The
+  Markdown viewer"), said in a notice;
+- `PageMarkdownLink`: a local web page's link to a Markdown file outside
+  its own folder (W4), said in a notice.
 
 The sentences are the ones the bar's notice gave before (`Reason::notice`
 for the policy's), so what the user reads is unchanged; the heading is
@@ -4115,6 +4162,8 @@ pub enum Refused {
     Policy(crate::viewer::Reason),
     FromPage,
     Folder,
+    MarkdownLink,
+    PageMarkdownLink,
 }
 
 impl Refused {
@@ -4122,7 +4171,7 @@ impl Refused {
         match self {
             Refused::NotAnAddress => "This isn't an address",
             Refused::Policy(_) => "This address was refused",
-            Refused::FromPage => "This link was refused",
+            Refused::FromPage | Refused::MarkdownLink | Refused::PageMarkdownLink => "This link was refused",
             Refused::Folder => "This can't be opened here",
         }
     }
@@ -4133,6 +4182,8 @@ impl Refused {
             Refused::Policy(reason) => reason.notice(),
             Refused::FromPage => "Refused: a page's link can't open a file, data or blob address here",
             Refused::Folder => "This can't be opened here",
+            Refused::MarkdownLink => "Only Markdown files in this file's folder, and web pages, open from here",
+            Refused::PageMarkdownLink => "Only Markdown files in this page's folder open from here",
         }
     }
 }
@@ -4173,7 +4224,9 @@ pub fn refusal(input: &str, why: Refused) -> Refusal {
     let given = || input.trim().to_string();
     let address = match why {
         Refused::NotAnAddress => given(),
-        Refused::Policy(_) | Refused::FromPage | Refused::Folder => normalize_input(input).unwrap_or_else(given),
+        Refused::Policy(_) | Refused::FromPage | Refused::Folder | Refused::MarkdownLink | Refused::PageMarkdownLink => {
+            normalize_input(input).unwrap_or_else(given)
+        }
     };
     Refusal { heading: why.heading(), address: shown_safely(&address), reason: why.reason().into() }
 }
@@ -5597,7 +5650,8 @@ show (`ViewNavigator::shown`), whether it is loading, and whether back and
 forward are possible. With no web page focused, it is the default:
 nothing; for a focused terminal, main gives the folder its shell started
 in (`folder`, shown as `folder_shown` writes it), which the bar shows only
-for a terminal. While the error page shows (`refused`), main gives the refused
+for a terminal. For a focused Markdown page main gives the file's `file:`
+address, and `markdown`. While the error page shows (`refused`), main gives the refused
 address instead, with nothing loading, Back possible where something was
 there before the error page, and, for a failed load's, Reload
 (`can_reload`).
@@ -5612,6 +5666,7 @@ pub struct BarPage {
     pub can_go_forward: bool,
     pub refused: bool,
     pub can_reload: bool,
+    pub markdown: bool,
 }
 ```
 
@@ -5742,6 +5797,7 @@ impl Ui {
             can_go_home: self.can_go_home(page.refused),
             can_reload: page.can_reload,
             menu_button: menu_button_state(SYSTEM),
+            markdown: ours && page.markdown,
         };
         if !forced && self.last_bar.as_ref() == Some(&state) {
             return None;
@@ -6130,6 +6186,16 @@ with no mark waits for the next save.
   it never outlives the load it was typed for, but for a load that
   failed, whose sign-in waits for the next commit or user navigation.
 
+It also counts the view's commits (`navigation`): a navigation id, new
+for every page the view commits, a reload or a return to the same
+address included. Work started for the page showing and answered later
+(a local page's link to a `.md` file, judged off the browser's thread,
+`wrapper/mod.md`, `judge`) carries the id it was started under, and is
+acted on only while the view's id is still that one, so a late answer
+never acts on the page that replaced the one that asked. The address
+alone wouldn't tell them apart: a page left and come back to has the
+same address.
+
 ```rust
 #[derive(Default)]
 pub struct ViewNavigator {
@@ -6137,6 +6203,7 @@ pub struct ViewNavigator {
     user: Vec<Option<String>>,
     dropped: Option<String>,
     asked: Option<String>,
+    commits: u64,
     sign_in: Option<TypedSignIn>,
 }
 ```
@@ -6155,13 +6222,14 @@ address: a failure after a redirect is reported at the redirected
 address, and a page's own navigation that ends the browser's load
 reports that load failed, so no failure leaves it standing. `ended` is
 the page's web process ending, which ends its loads too. `committed`
-gives the page showing, if any.
+gives the page showing, if any, and `navigation` its navigation id.
 
 ```rust
 impl ViewNavigator {
     pub fn commit(&mut self, url: &str) -> bool {
         let first = self.committed.is_none();
         self.committed = Some(url.to_string());
+        self.commits = self.commits.wrapping_add(1);
         let marked = !self.user.is_empty();
         self.user.clear();
         self.asked = None;
@@ -6196,6 +6264,10 @@ impl ViewNavigator {
 
     pub fn committed(&self) -> Option<&str> {
         self.committed.as_deref()
+    }
+
+    pub fn navigation(&self) -> u64 {
+        self.commits
     }
 
     pub fn sign_in_typed(&mut self, sign_in: Option<TypedSignIn>) {
@@ -6376,10 +6448,12 @@ impl ViewNavigator {
 
 ## The file
 
-The navigator is saved as `navigator.toml`, version 5 (M6, as the Human
+The navigator is saved as `navigator.toml`, version 6 (M6, as the Human
 ruled it on 2026-11-24: the rows, their sections and the window are kept
 over a restart; every launch starts at the launcher, with nothing
-selected and nothing loaded, D54). It holds:
+selected and nothing loaded, D54; and W4, as the Human ruled it on
+2026-12-04: a lane made from a link stays checked over a restart). It
+holds:
 
 - `version`, first;
 - `pane`, whether the menu pane is open, left out while it is closed;
@@ -6395,13 +6469,15 @@ selected and nothing loaded, D54). It holds:
   and its pages, one to three, as one `[[item.page]]` table each, in order, the first on the
   left; a page is an `id`, a `title`, a `url` and a `kind` (`page`,
   `terminal` or `launcher`), and a web page zoomed away from the default
-  has its `zoom`, the level (under "Zoom"). A section has its `id`, its `name`, whether
+  has its `zoom`, the level (under "Zoom"), and one made from a link to
+  the Markdown file at its address its `link`, `markdown` or `page`
+  (`LinkFrom`, under "Pages, rows and sections"). A section has its `id`, its `name`, whether
   it is `collapsed`, and its rows, none or more, as one `[[item.row]]`
   table each, in order, shaped as a loose row is but for the `kind`, with
   their pages as `[[item.row.page]]` tables.
 
 ```toml
-version = 5
+version = 6
 pane = true
 tab = "history"
 
@@ -6442,9 +6518,16 @@ id = "e5"
 title = "Notes"
 url = "http://localhost:5173/"
 kind = "page"
+
+[[item.row.page]]
+id = "e7"
+title = "Plan"
+url = "file:///home/me/notes/plan.md"
+kind = "page"
+link = "markdown"
 ```
 
-So the file changes when the rows, the sections, a page's zoom, the
+So the file changes when the rows, the sections, a page's zoom or mark, the
 pane, its tab, the window's frame or the trust switch do, and only then: after a relaunch the rows
 are as they were at quit, none selected and none loaded, and the window
 is where it was (the Human's ruling of 2026-11-24). The selection and
@@ -6458,29 +6541,43 @@ A version-5 file written before that ruling may hold `selected` and
 `focused` at the top and `dividers` in a row: they are read and ignored,
 whatever their values, so such a file opens at the launcher with every
 split even, and the next save that writes anything writes it without
-them. The version stays 5: no reader takes a file without them for
+them. The version stayed 5: no reader takes a file without them for
 anything but what it is, since each was optional.
 
-`pane`, `tab`, `[window]`, `zoom` and `trusted` may each be left out: a file
+A page's `link` is version 6's one change from version 5. A build before
+it would read a mark as a key it doesn't know and set the file aside,
+and one that read past it would open the lane unchecked; so the version
+is new, and a build before it sets a version-6 file aside as a version
+it doesn't know (D31). A version-5 file is read as version 6 with no
+marks: every page in it was saved before a mark could be, and opens as
+one the user named; a `link` in it, whatever its value, is ignored. In
+a version-6 file, a `link` that isn't `markdown` or `page` (another
+word, a number, a list) can't be honoured as written, so it is read as
+the safer choice: the page is checked as it opens, with a Markdown
+page's link's refusal (`lenient_link`), and the rest of the file reads,
+as a bad zoom or tab costs only itself. A mark on a page that isn't a
+web page is dropped, as a zoom there is: it could never be checked.
+
+`pane`, `tab`, `[window]`, `zoom`, `link` and `trusted` may each be left out: a file
 without them reads with the pane closed on its Open tab, no frame,
-every page at the default and the switch off. The tab came after version 5 was first
-written, in the same unreleased milestone, so it stays version 5, as
+every page at the default and unmarked, and the switch off. The tab came after version 5 was first
+written, in the same unreleased milestone, so it stayed version 5, as
 the pane and the frame did (M6 T3): a build before it refuses a file
 holding it as a key it doesn't know (D31), and keeps the file aside. A
 `tab` that isn't one of the three is the Open tab (`lenient_tab`), as a
 `[window]` that isn't a frame is no frame: it is where the pane was
 looking, not the user's work.
 
-The versions before it are read and converted, and the next save that
-writes anything writes version 5; a browser built before version 5
+The versions before 5 are read and converted, and the next save that
+writes anything writes version 6; a browser built before version 5
 refuses a version-5 file as a format version it doesn't know, and keeps
-it aside (D31). Each older version gave each row a `folder`, a name or
+it aside (D31). Each version before 5 gave each row a `folder`, a name or
 empty, which was never shown as one: a row in a folder becomes a row of
 the section of that name, the rows of one folder making one section, the
 sections in the order their folders first appear, each where its first
 row was; a row with an empty folder is a loose row. The new sections get
-new ids. Old files hold no zoom, pane or frame: every page is at the
-default zoom (a `zoom` an old file holds anyway, written by hand, is dropped), the
+new ids. Old files hold no zoom, mark, pane or frame: every page is at the
+default zoom and unmarked (a `zoom` or `link` an old file holds anyway, written by hand, is dropped), the
 pane is closed and the window opens at its first size.
 
 - Version 4 (D177) is version 5's rows as a flat list: one `[[row]]` table
@@ -6496,7 +6593,7 @@ pane is closed and the window opens at its first size.
   entry becoming the row's one page, with the entry's folder as the row's.
   Each converted row gets a fresh id.
 
-Nothing writes versions 1 to 4 any more.
+Nothing writes versions 1 to 5 any more.
 
 A file that can't be used is `Damaged`, with what is wrong; `NavigatorFile`,
 below, keeps it aside (D31).
@@ -6506,22 +6603,61 @@ below, keeps it aside (D31).
 pub struct Damaged(pub String);
 ```
 
-The version written. Versions 1 to 4 are read too.
+The version written. Versions 1 to 5 are read too.
 
 ```rust
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 ```
 
-`to_toml` writes version 5, version first: the pane, its tab and the frame, and
-the items, without their splits (`Row::dividers` isn't serialized). The
-data is strings, numbers, booleans and enums, so the `expect` treats a
+`Marks` are the pages made from a link: by page id, the address the
+link gave and the kind of link (`LinkFrom`). Main holds them for the run
+as `judged`, and the file holds them over a restart: no page holds its
+own, so there is one place a mark is kept.
+
+```rust
+pub type Marks = std::collections::HashMap<String, (String, LinkFrom)>;
+```
+
+`to_toml_marked` writes version 6, version first: the pane, its tab and
+the frame, and the items, without their splits, through the writing
+types (`WriteItem` and the rest, under "The formats"), each web page
+with its mark from `marks` while its address is the one noted: a page
+that has gone elsewhere is written with none, as `judged` checks it only
+at that address, and a page that isn't a web page never has one, since
+it could never be checked. `to_toml` is the same with no marks. The data
+is strings, numbers, booleans and enums, so the `expect` treats a
 failure as a bug.
 
 ```rust
 impl Navigator {
     pub fn to_toml(&self) -> String {
-        let file = File { version: FORMAT_VERSION, pane: self.pane, tab: self.tab, window: self.frame, trusted: self.trusted, items: self.items.clone() };
+        self.to_toml_marked(&Marks::new())
+    }
+
+    pub fn to_toml_marked(&self, marks: &Marks) -> String {
+        let items = self
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Row(r) => WriteItem::Row(WriteRow::of(r, marks)),
+                Item::Section(s) => WriteItem::Section(WriteSection {
+                    id: &s.id,
+                    name: &s.name,
+                    collapsed: s.collapsed,
+                    rows: s.rows.iter().map(|r| WriteRow::of(r, marks)).collect(),
+                }),
+            })
+            .collect();
+        let file = File { version: FORMAT_VERSION, pane: self.pane, tab: self.tab, window: self.frame, trusted: self.trusted, items };
         toml::to_string(&file).expect("navigator serializes")
+    }
+}
+
+impl<'a> WriteRow<'a> {
+    fn of(r: &'a Row, marks: &Marks) -> WriteRow<'a> {
+        let link = |p: &Page| marks.get(&p.id).filter(|(at, _)| *at == p.url && p.kind == Kind::Page).map(|&(_, l)| l);
+        let page = |p: &'a Page| WritePage { id: &p.id, title: &p.title, url: &p.url, kind: p.kind, zoom: p.zoom, link: link(p) };
+        WriteRow { id: &r.id, pages: r.pages.iter().map(page).collect() }
     }
 }
 ```
@@ -6557,17 +6693,19 @@ fn without_settings(items: Vec<ReadItem>) -> Vec<Item> {
 }
 ```
 
-`from_toml` reads the version first, ignoring the rest, to choose the
-format, and refuses any version it doesn't know.
+`read_toml` reads the version first, ignoring the rest, to choose the
+format, and refuses any version it doesn't know. It gives the navigator
+and the marks the file holds; `from_toml` is the navigator alone.
 
-A version-5 file (`from_version_5`) is read as written, without a page
+A version-6 or version-5 file (`from_items_file`) is read as written, without a page
 of the old kind `settings` (`without_settings`). Every id must be one `valid_id` accepts, and every row
 must hold one to three pages (`check_rows`), or the file is damaged. What
 can be put right is, rather than the file refused: an id that repeats one
 before it, of a page, a row or a section, gets a new id (`renew_ids`); a
 section's name is bounded; a
 zoom on a page that isn't a web page, or one outside the zoom's levels
-(`good_zoom`), is dropped; a `[window]` that isn't a frame (a key
+(`good_zoom`), is dropped, and so is a mark on a page that isn't a web
+page, or any mark in a version-5 file (`marks_of`); a `[window]` that isn't a frame (a key
 missing or unknown, a number of the wrong kind, a size below zero) is no
 frame (`lenient_frame`), and a tab that isn't one is the Open tab
 (`lenient_tab`). The navigator then has the file's pane, its tab and its
@@ -6592,18 +6730,25 @@ so the new ids given on reading count too.
 ```rust
 impl Navigator {
     pub fn from_toml(text: &str) -> Result<Navigator, Damaged> {
+        Navigator::read_toml(text).map(|(n, _)| n)
+    }
+
+    pub fn read_toml(text: &str) -> Result<(Navigator, Marks), Damaged> {
+        let unmarked = |n: Result<Navigator, Damaged>| n.map(|n| (n, Marks::new()));
         match toml::from_str::<Version>(text).map_err(damaged)?.version {
-            1 => Navigator::from_old(version_1(text)?, true, false),
-            2 => Navigator::from_old(converted(text)?, true, true),
-            3 => Navigator::from_old(converted(text)?, false, true),
-            4 => Navigator::from_old(version_4(text)?, false, true),
-            FORMAT_VERSION => Navigator::from_version_5(text),
+            1 => unmarked(Navigator::from_old(version_1(text)?, true, false)),
+            2 => unmarked(Navigator::from_old(converted(text)?, true, true)),
+            3 => unmarked(Navigator::from_old(converted(text)?, false, true)),
+            4 => unmarked(Navigator::from_old(version_4(text)?, false, true)),
+            5 => Navigator::from_items_file(text, false),
+            FORMAT_VERSION => Navigator::from_items_file(text, true),
             v => Err(Damaged(format!("unknown format version {v}"))),
         }
     }
 
-    fn from_version_5(text: &str) -> Result<Navigator, Damaged> {
+    fn from_items_file(text: &str, marked: bool) -> Result<(Navigator, Marks), Damaged> {
         let file: FileRead = toml::from_str(text).map_err(damaged)?;
+        let links = if marked { read_links(&file.items) } else { Vec::new() };
         let items = without_settings(file.items);
         if let Some(id) = items.iter().flat_map(Item::ids).find(|id| !valid_id(id)) {
             return Err(Damaged(format!("bad id {id:?}")));
@@ -6623,7 +6768,8 @@ impl Navigator {
         n.tab = file.tab;
         n.frame = file.window;
         n.trusted = file.trusted;
-        continues(n)
+        let marks = marks_of(&n, links);
+        Ok((continues(n)?, marks))
     }
 
     fn from_old(rows: Vec<(String, ReadRow)>, launchers: bool, row_ids: bool) -> Result<Navigator, Damaged> {
@@ -6646,6 +6792,32 @@ impl Navigator {
         n.renew_ids();
         continues(n)
     }
+}
+```
+
+`read_links` is each page's mark as read, in the order the navigator
+will hold the pages: every page but one of the kind `settings`, which
+`without_settings` leaves out, each row's in order, the rows in the
+list's order. `marks_of` pairs them with the pages read, after their
+ids are renewed, so a page whose repeated id was renewed keeps its own
+mark under its new id; a page that isn't a web page has none.
+
+```rust
+fn read_links(items: &[ReadItem]) -> Vec<Option<LinkFrom>> {
+    let rows = items.iter().flat_map(|item| match item {
+        ReadItem::Row(r) => std::slice::from_ref(r),
+        ReadItem::Section(s) => s.rows.as_slice(),
+    });
+    rows.flat_map(|r| &r.pages).filter(|p| !matches!(p.kind, ReadKind::Settings)).map(|p| p.link).collect()
+}
+
+fn marks_of(n: &Navigator, links: Vec<Option<LinkFrom>>) -> Marks {
+    let pages = n.all().flat_map(|r| &r.pages);
+    pages
+        .zip(links)
+        .filter(|(p, _)| p.kind == Kind::Page)
+        .filter_map(|(p, link)| Some((p.id.clone(), (p.url.clone(), link?))))
+        .collect()
 }
 ```
 
@@ -6708,13 +6880,15 @@ struct Version {
 }
 ```
 
-A version-5 file is the version, the pane, its tab, the window's frame, the
+A version-6 or version-5 file is the version, the pane, its tab, the window's frame, the
 trust switch, and the
-items, each written as an `[[item]]` table
-(`Item`, with its rows and pages as `Row` and `Page` write them, `File`);
-read, it is the same tables (`FileRead`, `ReadItem`, `ReadSection`,
-`ReadRow`, `ReadPage`), but that a page's kind may also be `settings`
-(`ReadKind`), which `without_settings` leaves out, and that the keys no
+items, each written as an `[[item]]` table, with its rows and pages,
+each page with its mark (`File`, `WriteItem`, `WriteSection`,
+`WriteRow`, `WritePage`, borrowing the navigator's items and taking the
+marks beside them); read, it is the same tables (`FileRead`, `ReadItem`,
+`ReadSection`, `ReadRow`, `ReadPage`), but that a page's kind may also
+be `settings` (`ReadKind`), which `without_settings` leaves out, that a
+page's `link` is read leniently (`lenient_link`), and that the keys no
 longer written, `selected` and `focused` at the top and `dividers` in a
 row, are taken as any value and ignored (`serde::de::IgnoredAny`). Other
 unknown keys are refused, at the top and in an item, a section, a row or
@@ -6722,7 +6896,7 @@ a page.
 
 ```rust
 #[derive(Serialize)]
-struct File {
+struct File<'a> {
     version: u32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pane: bool,
@@ -6733,7 +6907,42 @@ struct File {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     trusted: bool,
     #[serde(rename = "item")]
-    items: Vec<Item>,
+    items: Vec<WriteItem<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum WriteItem<'a> {
+    Row(WriteRow<'a>),
+    Section(WriteSection<'a>),
+}
+
+#[derive(Serialize)]
+struct WriteSection<'a> {
+    id: &'a str,
+    name: &'a str,
+    collapsed: bool,
+    #[serde(rename = "row")]
+    rows: Vec<WriteRow<'a>>,
+}
+
+#[derive(Serialize)]
+struct WriteRow<'a> {
+    id: &'a str,
+    #[serde(rename = "page")]
+    pages: Vec<WritePage<'a>>,
+}
+
+#[derive(Serialize)]
+struct WritePage<'a> {
+    id: &'a str,
+    title: &'a str,
+    url: &'a str,
+    kind: Kind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zoom: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link: Option<LinkFrom>,
 }
 
 #[derive(Deserialize)]
@@ -6794,6 +7003,8 @@ struct ReadPage {
     kind: ReadKind,
     #[serde(default)]
     zoom: Option<f64>,
+    #[serde(default, deserialize_with = "lenient_link")]
+    link: Option<LinkFrom>,
 }
 
 #[derive(Deserialize)]
@@ -6856,6 +7067,20 @@ it names one of the pane's tabs, and otherwise the Open tab.
 fn lenient_tab<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tab, D::Error> {
     let value = toml::Value::deserialize(d)?;
     Ok(Tab::deserialize(value).unwrap_or_default())
+}
+```
+
+`lenient_link` reads a page's `link` the same way, as any TOML value,
+but what it can't read is the safer choice, not none: a page with a
+`link` was made from a link, so a value that isn't `markdown` or `page`
+is a Markdown page's link (`LinkFrom::Markdown`), checked as it opens.
+A version-5 or older file's `link`, read here too, is then dropped
+whatever it held (`read_toml`), so it never damages one.
+
+```rust
+fn lenient_link<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<LinkFrom>, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    Ok(Some(LinkFrom::deserialize(value).unwrap_or(LinkFrom::Markdown)))
 }
 ```
 
@@ -6944,7 +7169,8 @@ struct Version1 {
 ```
 
 An entry has an id, a title, a URL, its kind and its folder; the URL and the
-folder may be left out, and are then empty. `version_1` reads a file into
+folder may be left out, and are then empty. A `link` written into one by
+hand is ignored, whatever it holds, as an older file's is. `version_1` reads a file into
 rows of one page each, with the entry's folder, and with no id yet.
 
 ```rust
@@ -6958,11 +7184,13 @@ struct Entry {
     kind: ReadKind,
     #[serde(default)]
     folder: String,
+    #[serde(default, rename = "link")]
+    _link: serde::de::IgnoredAny,
 }
 
 fn version_1(text: &str) -> Result<Vec<(String, ReadRow)>, Damaged> {
     let file: Version1 = toml::from_str(text).map_err(damaged)?;
-    let page = |e: Entry| ReadPage { id: e.id, title: e.title, url: e.url, kind: e.kind, zoom: None };
+    let page = |e: Entry| ReadPage { id: e.id, title: e.title, url: e.url, kind: e.kind, zoom: None, link: None };
     let row = |e: Entry| (e.folder.clone(), ReadRow::new(String::new(), vec![page(e)]));
     Ok(file.entries.into_iter().map(row).collect())
 }
@@ -6980,7 +7208,7 @@ fn damaged(e: toml::de::Error) -> Damaged {
 
 In an older file, besides what serde checks, every id read must be one
 `valid_id` accepts and used once, since every operation finds rows and
-pages by id (a version-5 file has its repeated ids renewed instead).
+pages by id (a version-5 or version-6 file has its repeated ids renewed instead).
 
 ```rust
 fn check_ids<'a>(ids: impl Iterator<Item = &'a String>) -> Result<(), Damaged> {
@@ -7151,10 +7379,11 @@ pub struct SetAside {
 ```
 
 `read` reads the navigator from `navigator.toml` (`from_toml`, which also
-reads versions 1 to 4). A file of an older version is read, not rewritten:
-the text kept as saved is the navigator as version 5 writes it, so the
-file is written, in version 5, at the first save after what it holds
-changes. No file is an empty navigator, and nothing saved yet. A
+reads versions 1 to 5). A file of an older version is read, not rewritten:
+the text kept as saved is the navigator as version 6 writes it, so the
+file is written, in version 6, at the first save after what it holds
+changes. It gives the marks the file holds too (`read_toml`), which main
+takes as its `judged`. No file is an empty navigator, and nothing saved yet. A
 file that can't be read, or can't be parsed, is damaged, and `set_aside`
 keeps it aside, not lost (D31): it is renamed with a timestamp, the
 navigator starts empty, and the pane says so. If it can't even be moved
@@ -7162,16 +7391,16 @@ aside, saving is off, so the file is never written over.
 
 ```rust
 impl NavigatorFile {
-    pub fn read(dir: &Path) -> (NavigatorFile, Navigator, Option<SetAside>) {
+    pub fn read(dir: &Path) -> (NavigatorFile, Navigator, Marks, Option<SetAside>) {
         let file = |saved, saving: bool| NavigatorFile { dir: saving.then(|| dir.to_path_buf()), saved, failure_reported: false };
-        let why = match std::fs::read_to_string(dir.join(NAVIGATOR_FILE)).map(|text| Navigator::from_toml(&text)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(None, true), Navigator::new(), None),
+        let why = match std::fs::read_to_string(dir.join(NAVIGATOR_FILE)).map(|text| Navigator::read_toml(&text)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(None, true), Navigator::new(), Marks::new(), None),
             Err(e) => e.to_string(),
             Ok(Err(damaged)) => damaged.0,
-            Ok(Ok(rows)) => return (file(Some(rows.to_toml()), true), rows, None),
+            Ok(Ok((rows, marks))) => return (file(Some(rows.to_toml_marked(&marks)), true), rows, marks, None),
         };
         let aside = set_aside(dir, &why);
-        (file(None, aside.saving), Navigator::new(), Some(aside))
+        (file(None, aside.saving), Navigator::new(), Marks::new(), Some(aside))
     }
 }
 ```
@@ -7215,14 +7444,14 @@ pub enum Saved {
 }
 ```
 
-`save` writes the navigator only when what the file holds changed: its
-text is compared with `saved`. A write that fails leaves the change unsaved in memory, and
+`save` writes the navigator, with main's marks (`to_toml_marked`), only
+when what the file holds changed: its text is compared with `saved`. A write that fails leaves the change unsaved in memory, and
 the next save tries again.
 
 ```rust
 impl NavigatorFile {
-    pub fn save(&mut self, rows: &Navigator) -> Saved {
-        let text = rows.to_toml();
+    pub fn save(&mut self, rows: &Navigator, marks: &Marks) -> Saved {
+        let text = rows.to_toml_marked(marks);
         let Some(dir) = &self.dir else { return Saved::Unchanged };
         if self.saved.as_ref() == Some(&text) {
             return Saved::Unchanged;
@@ -9158,7 +9387,7 @@ pub fn favorite_urls(urls: &[String]) -> bool {
 `favorites.toml` is TOML, as the browser's other files are, with its
 format's version first (D31's way). Version 3, which is what is written,
 is one `[[item]]` table per item of the list, in order, the same shape
-`navigator.toml` version 5 uses for lanes and sections: a loose favorite,
+`navigator.toml` versions 5 and 6 use for lanes and sections: a loose favorite,
 `kind = "favorite"`, or a section, `kind = "section"`. A one-page
 favorite is its `url` and `title`, as in version 1; a lane is its pages,
 one `[[item.page]]` table each, in order. A section has its `id`, its
@@ -9289,7 +9518,7 @@ or isn't in its starred form (one edited by hand to `javascript:`, say,
 which the lists would otherwise open as the user's), a favorite in
 the list twice, or a section id `valid_id` refuses, is damaged, with the
 reason. A section id that repeats one before it, or is empty, gets a new
-id (`renew`), as a version-5 navigator file does, and a section's name
+id (`renew`), as a version-5 or version-6 navigator file does, and a section's name
 is bounded. The id counter then starts above every id kept, and a file
 whose highest id leaves no room for another (`LAST_ID`) is damaged.
 
@@ -10952,13 +11181,14 @@ active viewer is and can do is read from the bar's state last sent
 (`last_bar`), which says it: a web page (with an address shown, not a
 terminal, the launcher, the empty view or an error page) can reload, and
 a failed load's error page too (`can_reload`); Back and Forward as the bar
-shows them; Stop while a page loads. Before the bar's first state, none
-of those four applies. Close row needs something shown; Home is enabled where the bar's Home
+shows them; Stop while a page loads. A Markdown page (`markdown`) has an
+address shown, so it can reload, as its own Reload reads the file again.
+Before the bar's first state, none of those four applies. Close row needs something shown; Home is enabled where the bar's Home
 button is (`can_go_home`, below). Reopen needs a page kept
 (`can_reopen`). Next and Previous need a row to go to, among the rows
 they walk (`walkable`: the rows the pane draws, a collapsed section's
 not counted but for the selected row). Find, zoom and print apply to a web page
-only (D139: with an address shown, not its error page), as Reload does;
+only (D139: with an address shown, not its error page, nor a Markdown page, whose view they don't act on);
 Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
 Size not at the default, as Safari greys them; and none applies where it
 can't act on the active viewer's kind (`acts_on`, above). The others always apply,
@@ -10998,6 +11228,7 @@ impl Ui {
     pub fn menu_items(&self, system: System) -> Vec<MenuItemState> {
         let bar = self.last_bar.as_ref();
         let web = bar.is_some_and(|b| !b.refused && !b.terminal && !b.empty_page && !b.nothing_shown && !b.url.is_empty());
+        let view = web && !bar.is_some_and(|b| b.markdown);
         let focused = self.rows.focused_page();
         let viewer = match focused {
             _ if bar.is_some_and(|b| b.refused) => None,
@@ -11028,11 +11259,11 @@ impl Ui {
                     Command::Back => bar.is_some_and(|b| b.can_go_back),
                     Command::Forward => bar.is_some_and(|b| b.can_go_forward),
                     Command::NextRow | Command::PreviousRow => can_move,
-                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => web,
+                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => view,
                     Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
                     Command::ToggleLaneFavorite => self.lane_target().is_some(),
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
-                        web && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
+                        view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
                 };
                 let enabled = enabled && viewer.is_none_or(|v| command.acts_on(v));

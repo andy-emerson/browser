@@ -190,8 +190,16 @@ const HOOKS: &[&str] = &[
     // M5 part 2 T9b: the folder chooser's answers (main.md, "The settings").
     "MAKO_TEST_FOLDER_CHOICE",
     "MAKO_TEST_EXTRA_NOTICE",
+    // W4 T4: the launcher's file picker's answers (main.md, "The drop card").
+    "MAKO_TEST_FILE_CHOICE",
     // The pane's drag step and its script (main.md, `pane_drag`).
     "pane-drag",
+    // W4 T3: a Markdown view's reader held, as by a mount that stopped answering
+    // (wrapper/mod.md, `stall_for_test`).
+    "MAKO_TEST_MARKDOWN_STALL",
+    // W4 T3: scripts put into a Markdown page, to see that none runs
+    // (wrapper/mod.md, `with_test_script`).
+    "MAKO_TEST_MARKDOWN_SCRIPT",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {
