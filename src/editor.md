@@ -100,13 +100,17 @@ pub fn parse_editor(raw: &str) -> Option<EditorMessage> {
 ## The buffer
 
 `Buffer` is a file's text and its length in UTF-16 code units (`units`,
-kept as edits come, so no edit counts the whole text).
+kept as edits come, so no edit counts the whole text), and what it knows
+of its edits being downloaded (`revision` and `saved`, "Unsaved edits",
+below).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Buffer {
     text: String,
     units: usize,
+    revision: u64,
+    saved: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +130,7 @@ impl Buffer {
         if text.len() > MAX_BYTES {
             return None;
         }
-        Some(Buffer { units: utf16_len(&text), text })
+        Some(Buffer { units: utf16_len(&text), text, revision: 0, saved: 0 })
     }
 
     pub fn text(&self) -> &str {
@@ -224,6 +228,7 @@ impl Buffer {
         }
         self.text.replace_range(start..end, insert);
         self.units = units;
+        self.revision += 1;
         Ok(())
     }
 }
@@ -243,6 +248,78 @@ fn byte_at(text: &str, units: usize) -> Option<usize> {
     }
     (seen == units).then_some(text.len())
 }
+```
+
+### Unsaved edits
+
+A file's text has **unsaved edits** when an edit has been applied to it
+since it was read, or since the last download of it that succeeded
+(W5 task 4). This is the one place that says so; main asks before closing
+the last page showing such a text, before quitting, and before a Reload
+(`main.md`, "Closing with unsaved edits").
+
+Each applied edit is a new `revision` (a refused one changes nothing, so
+it isn't). A download writes the text as it is at one revision: main
+notes that revision as the download starts, and tells the buffer when it
+has succeeded (`downloaded`). The edits are saved up to the newest
+revision a successful download wrote (`saved`), so a download that
+succeeds after a later one doesn't make the later one's edits unsaved
+again, and an edit made while a download runs is still unsaved when it
+ends. A failed download changes nothing. Undoing every edit is more
+edits: the text is the file's again, but nothing compares them, so it is
+unsaved, as a text editor's document is after typing and deleting.
+
+```rust
+impl Buffer {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn downloaded(&mut self, revision: u64) {
+        self.saved = self.saved.max(revision.min(self.revision));
+    }
+
+    pub fn unsaved(&self) -> bool {
+        self.saved < self.revision
+    }
+}
+```
+
+### Asking about them
+
+The question asked is the Mac's save question (TextEdit's "Do you want to
+save the changes made to the document…?"), with Download for Save, as
+saving is downloading here (D226): the file's name in the heading, and
+under it what Discard does. Its answers (`Unsaved`) are Download, the
+default (Return), Discard, and Cancel (Escape); the dialog that asks it
+is a page's dialog box (`wrapper::ask_unsaved`), and a box that goes
+unanswered (its view gone) answers Cancel.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsaved {
+    Download,
+    Discard,
+    Cancel,
+}
+
+pub struct Question {
+    pub heading: String,
+    pub text: String,
+}
+
+impl Question {
+    pub fn of(name: &str) -> Question {
+        Question {
+            heading: format!("Do you want to download the changes made to \u{201c}{name}\u{201d}?"),
+            text: "Your changes will be lost if you don't download them.".to_string(),
+        }
+    }
+}
+
+pub const DOWNLOAD: &str = "Download";
+pub const DISCARD: &str = "Discard";
+pub const CANCEL: &str = "Cancel";
 ```
 
 ## A page's copy

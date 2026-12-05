@@ -57,7 +57,9 @@ platform (D49). Each platform's document takes these in this order:
   drawn by the browser inside the page's view, in place of the engine's
   (D152; on Linux, Q20), given the keyboard in the page's place (`focus`), and ended,
   answered as cancelled, when the user navigates the page
-  (`end_page_dialogs`, D159);
+  (`end_page_dialogs`, D159); and the browser's own question about a
+  Markdown file's unsaved edits, in the same box over a Markdown page's
+  view (`watch_questions`, `ask_unsaved`; W5 task 4);
 - **downloading** a file with the system's own networking (the block
   lists, D103);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
@@ -121,7 +123,8 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `install_url_watch` and
 `UrlWatch`, `current_url`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
 `watch_icon`, `Downloads` (with its `new`,
-`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`,
+`watch_questions`, `ask_unsaved`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
 and `mock_capture`, and
 `catch_termination` (with its `Termination`), `set_appearance`,
 `system_appearance_changed` and `appearance_is_dark`, `watch_wake`, `menu_bar`
@@ -474,6 +477,8 @@ What a page's view or shell reports:
 - `Saved`: a Markdown page's text was written as a download
   (`save_download`), download number `n`: where, and how many bytes, or
   why it couldn't be.
+- `Unsaved`: the user answered the question about the page's file's
+  unsaved edits (`ask_unsaved`): Download, Discard or Cancel.
 - `Rendered`: a Markdown page's view had its page answered, or can't
   have it: served (`served`), served as refused (`moved`), refused
   (`refused`), answered busy (`busy`), or its web process ended
@@ -521,6 +526,7 @@ pub enum ViewEvent {
     MarkdownRead { url: String, judged: bool, read: Result<Vec<u8>, String> },
     Rendered(&'static str),
     Saved { n: u64, saved: Result<(PathBuf, u64), String> },
+    Unsaved(viewer::editor::Unsaved),
     SignInSent { site: String, name: String },
 }
 ```
@@ -1060,6 +1066,8 @@ viewer's (`viewer::editor::parse_editor`), which holds a message to six
 times the editor's cap before reading it. Clicks are reported, so a click
 focuses its page (D38); it is marked as a page for the keys, so its text
 area takes a key before the browser does, as a web page's does (D166).
+The browser may ask about the file's unsaved edits over it
+(`watch_questions`), as over the preview.
 
 ```rust
 pub fn build_editor(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
@@ -1068,6 +1076,7 @@ pub fn build_editor(container: &Container, to: &ViewSender) -> wry::Result<WebVi
         Some(me.event(ViewEvent::Editor(viewer::editor::parse_editor(raw))))
     })?;
     container.mark_keyboard(&view, ui::Holder::Page);
+    crate::wrapper::watch_questions(container, &view);
     report_clicks(&view, to);
     Ok(view)
 }
@@ -1592,6 +1601,7 @@ pub fn build_markdown_view(
     )?;
     crate::wrapper::no_scripts(&view);
     container.mark_keyboard(&view, ui::Holder::Page);
+    crate::wrapper::watch_questions(container, &view);
     crate::wrapper::guard_drags(
         &view,
         || testlog::event!("drag-refused", { "view": "markdown" }),

@@ -203,6 +203,70 @@ fn an_edit_may_bring_the_text_to_the_cap_but_not_past_it() {
 }
 ```
 
+### Unsaved edits
+
+A text just read has none; an applied edit makes them, a refused one
+doesn't; a download of the text as it is saves them, and an edit after
+it makes them again. Fails if unsaved is kept by anything but applied
+edits and successful downloads, or a refused edit counts.
+
+```rust
+#[test]
+fn edits_are_unsaved_until_a_download_of_them_succeeds() {
+    let (mut b, _) = Buffer::from_file(b"# A\r\n").unwrap();
+    assert!(!b.unsaved(), "a text just read");
+    assert_eq!(b.edit(9, 0, "x", 5), Err(Dropped::Outside));
+    assert!(!b.unsaved(), "a refused edit");
+    b.edit(4, 0, "x", 5).unwrap();
+    assert!(b.unsaved(), "an applied edit");
+    b.downloaded(b.revision());
+    assert!(!b.unsaved(), "downloaded as it is");
+    b.edit(5, 0, "y", 6).unwrap();
+    b.edit(5, 1, "", 5).unwrap();
+    assert_eq!(b.text(), "# A\nx");
+    assert!(b.unsaved(), "edits after the download, the text the same as downloaded");
+}
+```
+
+A download that started before an edit saves only what it wrote: the
+edit made while it ran is still unsaved when it succeeds. Two downloads
+that end out of order leave the newer one's revision saved. A failed
+download is never told to the buffer, so it saves nothing. Fails if a
+download saves the text as it is when it ends, or an older download's end
+takes a newer one's back.
+
+```rust
+#[test]
+fn a_download_saves_the_revision_it_wrote_and_no_later_one() {
+    let mut b = Buffer::new(String::new()).unwrap();
+    b.edit(0, 0, "a", 1).unwrap();
+    let first = b.revision();
+    b.edit(1, 0, "b", 2).unwrap();
+    b.downloaded(first);
+    assert!(b.unsaved(), "the edit made while the download ran");
+    let second = b.revision();
+    b.downloaded(second);
+    assert!(!b.unsaved());
+    b.downloaded(first);
+    assert!(!b.unsaved(), "an older download ending later takes nothing back");
+    b.downloaded(u64::MAX);
+    b.edit(2, 0, "c", 3).unwrap();
+    assert!(b.unsaved(), "no revision past the text's own is saved ahead of its edits");
+}
+```
+
+The question names the file, and says what Discard does. Fails if the
+words change without this test.
+
+```rust
+#[test]
+fn the_question_names_the_file() {
+    let q = Question::of("notes.md");
+    assert_eq!(q.heading, "Do you want to download the changes made to \u{201c}notes.md\u{201d}?");
+    assert_eq!(q.text, "Your changes will be lost if you don't download them.");
+}
+```
+
 ## A page's copy and its answers
 
 `Page` stands for an editor page: its text in UTF-16 code units, as its

@@ -345,7 +345,9 @@ once the loop has ended, when there is no one left to tell.
   `docs`, each edited file's text, by its address and whether its
   pages were made from a link ("The Markdown editor"), and
   `downloads_due`, the Markdown pages whose download waits for their
-  file's text to be read ("Downloading"); and `typed_sign_in`, the name and password split from an
+  file's text to be read ("Downloading"), and `closing`, the questions
+  asked about unsaved edits and what follows each ("Closing with unsaved
+  edits"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
   hands it to that page's load (`load_user`);
 - `backgrounds`, the background the engine last reported for each view
@@ -429,6 +431,7 @@ struct Browser {
     modes: ui::Modes,
     docs: HashMap<DocKey, Doc>,
     downloads_due: Vec<(String, DocKey)>,
+    closing: Closing,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -966,6 +969,7 @@ impl Browser {
             modes,
             docs: HashMap::new(),
             downloads_due: Vec::new(),
+            closing: Closing::default(),
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -1271,9 +1275,14 @@ fn start_lifecycle(proxy: &EventLoopProxy<AppEvent>) -> Lifecycle<Browser> {
 browser ends:
 
 - Closing the window writes the navigator, including any change a page made
-  that no save has written yet, and ends the browser.
-- `Quit` does the same: so a termination signal saves the navigator and
-  ends the browser with status 0, as closing the window does.
+  that no save has written yet, and ends the browser; but first, a file
+  with unsaved edits is asked about, and the browser ends only once each
+  is downloaded or discarded (`close_window`, "Closing with unsaved
+  edits"), in a later event, which ends it then (`closing.ending`).
+- `Quit` saves the navigator and ends the browser with status 0, as
+  closing the window does, but asks nothing: a termination signal is the
+  system ending the browser (a logout, a `kill`), which can't wait for
+  an answer.
 - The loop's end (tao's `LoopDestroyed`), reaching a browser that is
   still running, does the same. That is the Mac's Quit (⌘Q, AppKit's own
   item in the menu bar): it ends the application through tao's
@@ -1341,10 +1350,7 @@ impl Browser {
             Event::WindowEvent { window_id, event, .. } if window_id == self.settings_window.window().id() => {
                 self.settings_window_event(event);
             }
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                self.save();
-                return true;
-            }
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => return self.close_window(),
             Event::WindowEvent { event: WindowEvent::Resized(physical), .. } => self.resized(physical),
             Event::UserEvent(AppEvent::Quit) => {
                 self.save();
@@ -1414,7 +1420,7 @@ impl Browser {
             }
             _ => {}
         }
-        false
+        self.closing.ending
     }
 
     fn is_current(&self, key: &wrapper::ViewKey) -> bool {
@@ -2581,7 +2587,7 @@ impl Browser {
                 None => false,
             },
             PaneMessage::Preview { .. } | PaneMessage::EndPress {} => unreachable!("handled before the match"),
-            PaneMessage::Close { page } => self.ui.rows.close(&page),
+            PaneMessage::Close { page } => self.close_asked(&page),
             PaneMessage::NewSection { list } => {
                 let (id, which) = match list {
                     ui::SectionList::Favorites => {
@@ -2963,6 +2969,7 @@ impl Browser {
             ViewEvent::MarkdownRead { url, judged, read } => self.markdown_read((url, judged), read),
             ViewEvent::Rendered(how) => self.rendered(id, how),
             ViewEvent::Saved { n, saved } => self.markdown_saved(id, n, saved),
+            ViewEvent::Unsaved(answer) => self.unsaved_answered(id, answer),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
             ViewEvent::Icon(png) => {
@@ -3539,15 +3546,17 @@ row, D176):
   text selected (`open_address`, below).
 - **Close row** closes the active page, as the pane's close button does:
   a page alone takes its row with it (D41); an untrusted page's cookies
-  go with its view (D167).
+  go with its view (D167). The last page showing a file with unsaved
+  edits asks first ("Closing with unsaved edits").
 - **Show/hide rows** and **Show downloads** open or close the pane and
   the downloads list, as the bar's buttons do.
 - **Reload**, **Stop**, **Back** and **Forward** act on the focused web
   page, as the bar's buttons do; while it shows the error page (D141),
   Back leaves it where there is something before it, Reload tries a
   failed load again (D174), and Forward and Stop change nothing. On a
-  Markdown page Reload renders the file again ("A Markdown page"), and
-  the others change nothing.
+  Markdown page Reload renders the file again ("A Markdown page"),
+  asking first if its file has unsaved edits ("Closing with unsaved
+  edits"), and the others change nothing.
 - **Home** makes the active viewer home (D169): a web page, a terminal,
   or one page of a row of two or three. What home is
   comes from one place, `ui::home_address`, given the setting (D180's
@@ -3648,7 +3657,9 @@ impl Browser {
             C::OpenAddress => self.open_address(),
             C::CloseRow => {
                 if let Some(id) = self.focused() {
-                    self.close_page(&id);
+                    if self.close_asked(&id) {
+                        self.apply();
+                    }
                 }
             }
             C::ToggleRows => self.toggle_pane(),
@@ -3681,7 +3692,7 @@ impl Browser {
             C::ToggleLaneFavorite => self.toggle_lane_favorite(),
             C::TogglePreview => self.toggle_preview(),
             C::DownloadMarkdown => {
-                if let Some(id) = self.focused() {
+                if let Some(id) = self.focused().filter(|id| !self.unsaved_busy(id)) {
                     self.download_markdown(&id);
                 }
             }
@@ -5216,23 +5227,30 @@ impl Browser {
 
     fn reload_markdown(&mut self) -> bool {
         let Some(id) = self.focused() else { return false };
-        let url = match self.running.get(&id) {
+        if !matches!(self.running.get(&id), Some(Running::Markdown(_))) {
+            return false;
+        }
+        self.reload_asked(&id);
+        true
+    }
+
+    fn reload_markdown_page(&mut self, id: &str) {
+        let url = match self.running.get(id) {
             Some(Running::Markdown(m)) => m.url.clone(),
-            _ => return false,
+            _ => return,
         };
         self.retry_doc(&url);
         self.sync_all_markdown();
-        let text = match self.running.get(&id) {
+        let text = match self.running.get(id) {
             Some(Running::Markdown(m)) => self.doc_text(&m.doc_key()),
             _ => None,
         };
-        if let Some(Running::Markdown(m)) = self.running.get_mut(&id) {
+        if let Some(Running::Markdown(m)) = self.running.get_mut(id) {
             let live = m.mode == ui::Mode::SplitPreview;
             if let Some(p) = &mut m.preview {
-                render(&id, p, text, live);
+                render(id, p, text, live);
             }
         }
-        true
     }
 
     fn open_web_lane(&mut self, url: &str) {
@@ -5280,11 +5298,16 @@ line feeds alone and the file's line endings remembered (E9,
 that one text; the pages never talk to each other, and Rust sends each
 editor page the text when another changed it (`edited`). A file's text is
 dropped when no page of the rows shows the file any more (`prune_docs`):
-until closing with edits asks first (task 4), those edits are lost then,
-and at quit (D226). Nothing of it is ever written.
+closing the last page that shows a file with unsaved edits asks first
+("Closing with unsaved edits"), so edits are lost there only once the
+user has said Discard. They are lost at quit by the Mac's ⌘Q, and by a
+termination signal, which ask nothing (D226). Nothing of the text is
+ever written but by a download.
 
 **Reload** (E8) renders the page's preview again from the text being
-edited, if any, without reading the file (`reload_markdown`, above); in
+edited, if any, without reading the file (`reload_markdown`, above),
+once the question about unsaved edits, if the file has any, is answered
+(`reload_asked`, "Closing with unsaved edits"); in
 a split's preview it is a render as any other, by E2's rule (with one
 running, one more is due, rather than a second reload under way, whose
 request the page's one serving would refuse). Where the file's text
@@ -5590,7 +5613,11 @@ fn answer_name(answer: &editor::Answer) -> &'static str {
 ```
 
 `ask` acts on the bar's buttons, by the page's mode, and on nothing a
-greyed button would do (the page greys them, but Rust decides):
+greyed button would do (the page greys them, but Rust decides); and on
+none of them while the page is held by the question about its unsaved
+edits (`unsaved_busy`), which is drawn over one of its two views: in
+Preview its bar, above the box, could otherwise change its mode under
+the question, or download again.
 
 - **Edit** from Preview, and **Preview** from Edit: the page's mode
   changes (`set_mode`). `toggle_preview` is the same, from the key and
@@ -5620,6 +5647,10 @@ ed2961e).
 impl Browser {
     fn ask(&mut self, id: &str, ask: Ask) {
         use ui::Mode;
+        if self.unsaved_busy(id) {
+            testlog::event!("editor-ask-held", { "entry": id, "ask": format!("{ask:?}") });
+            return;
+        }
         let Some(page) = self.ui.rows.page(id) else { return };
         let (mode, url) = (ui::mode_of(&self.modes, page), page.url.clone());
         testlog::event!("editor-ask", { "entry": id, "ask": format!("{ask:?}"), "mode": mode });
@@ -5631,7 +5662,9 @@ impl Browser {
                     self.close_page(&preview);
                 }
             }
-            (Ask::Download, _) => self.download_markdown(id),
+            (Ask::Download, _) => {
+                self.download_markdown(id);
+            }
             (Ask::Split, Mode::Edit | Mode::Preview) => {
                 if let Some(new) = self.ui.rows.split_beside(id) {
                     if let Some(mark) = self.judged.get(id).filter(|(at, _)| *at == url).cloned() {
@@ -5681,6 +5714,10 @@ impl Browser {
             return;
         }
         let id = page.id.clone();
+        if self.unsaved_busy(&id) {
+            return;
+        }
+        let Some(page) = self.ui.rows.page(&id) else { return };
         match ui::mode_of(&self.modes, page) {
             ui::Mode::Edit => self.set_mode(&id, ui::Mode::Preview),
             ui::Mode::Preview => self.set_mode(&id, ui::Mode::Edit),
@@ -5716,10 +5753,18 @@ it is asked, then saved where it went, all its bytes, and finished; or
 failed, if the file couldn't be read, there is no downloads folder (no
 home folder), or the copy couldn't be written (`markdown_saved`).
 
+A download of the text being edited notes the text's revision as it
+starts (`closing.writing`, by its number), and once it has been written
+whole tells the file's text it is saved up to there
+(`editor::Buffer::downloaded`), so its edits are no longer unsaved
+("Closing with unsaved edits"); a failed one changes nothing. A download
+the question about unsaved edits asked for (Download) is followed there
+too. `download_markdown` says the download's number if it started now.
+
 ```rust
 impl Browser {
-    fn download_markdown(&mut self, id: &str) {
-        let Some(Running::Markdown(m)) = self.running.get(id) else { return };
+    fn download_markdown(&mut self, id: &str) -> Option<u64> {
+        let Some(Running::Markdown(m)) = self.running.get(id) else { return None };
         let (key, url) = (m.doc_key(), m.url.clone());
         self.retry_doc(&url);
         self.sync_all_markdown();
@@ -5730,30 +5775,41 @@ impl Browser {
         };
         testlog::event!("markdown-download-asked", { "entry": id, "from": from });
         match from {
-            "waiting" => self.downloads_due.push((id.to_string(), key)),
+            "waiting" => {
+                self.downloads_due.push((id.to_string(), key));
+                None
+            }
             _ => self.start_download(id),
         }
     }
 
-    fn start_download(&mut self, id: &str) {
-        let Some(Running::Markdown(m)) = self.running.get(id) else { return };
+    fn start_download(&mut self, id: &str) -> Option<u64> {
+        let Some(Running::Markdown(m)) = self.running.get(id) else { return None };
         let n = self.downloads.number();
-        let text = match self.docs.get(&m.doc_key()) {
-            Some(Doc::Ready { buffer, endings }) => wrapper::DownloadText::Edited(buffer.bytes(*endings)),
+        let key = m.doc_key();
+        let text = match self.docs.get(&key) {
+            Some(Doc::Ready { buffer, endings }) => {
+                self.closing.writing.insert(n, Writing { key, revision: buffer.revision(), then: None });
+                wrapper::DownloadText::Edited(buffer.bytes(*endings))
+            }
             Some(Doc::Failed(_)) => {
                 self.download_changed(n, ui::DownloadEvent::Started);
                 self.markdown_saved(id, n, Err("unread".to_string()));
-                return;
+                return Some(n);
             }
             Some(Doc::Reading { .. }) | None => wrapper::DownloadText::File,
         };
         let name = m.reach.file().file_name().map_or_else(|| std::ffi::OsString::from("download.md"), std::ffi::OsStr::to_os_string);
         wrapper::save_download(&m.reader, wrapper::downloads_folder(), name, text, m.reach.clone(), &m.to, n);
         self.download_changed(n, ui::DownloadEvent::Started);
+        Some(n)
     }
 
     fn markdown_saved(&mut self, id: &str, n: u64, saved: Result<(PathBuf, u64), String>) {
         testlog::event!("markdown-saved", { "entry": id, "n": n, "ok": saved.is_ok() });
+        if let Some(writing) = self.closing.writing.remove(&n) {
+            self.wrote(writing, saved.is_ok());
+        }
         match saved {
             Ok((path, bytes)) => {
                 self.download_changed(n, ui::DownloadEvent::Saving(path));
@@ -5762,6 +5818,302 @@ impl Browser {
             }
             Err(_) => self.download_changed(n, ui::DownloadEvent::State(ui::DownloadState::Failed)),
         }
+    }
+}
+```
+
+### Closing with unsaved edits
+
+A file's text being edited has **unsaved edits** while an edit has been
+applied to it since it was read or since the last download of it that
+succeeded (`editor::Buffer::unsaved`, the one rule; "Downloading" tells
+the text of each download that succeeds). Before such edits would be
+lost, the browser asks, as TextEdit asks before closing a document
+(W5 task 4): **Download**, **Discard** or **Cancel**
+(`editor::Question`), in the box a page's dialog is drawn in, over the
+page's view that stands for it (`MarkdownView::main`: the editor in
+Edit, the preview in Preview; `wrapper::ask_unsaved`). Return is
+Download and Escape Cancel; Discard is the pointer's. Before it asks,
+the page's lane is selected with the page focused, so the box is seen
+and has the keyboard.
+
+What asks, and what follows each answer:
+
+- **Closing a page** (its × in the Sidebar, ⌘W / Ctrl+W, which closes
+  the active page and its lane with it when it is alone there;
+  `close_asked`) asks only when it is the last page of the rows showing
+  the file's text: no other page has the same file by the same key
+  (`DocKey`, `page_doc_key`, the address and whether a link made it,
+  whether or not its view is running). So closing one half of a split
+  asks nothing; the other half still shows the text, and holds the
+  edits. A half closed by Split (unsplitting) or by a shell's end is not
+  the user's close, and never asks.
+- **Reload** of a Markdown page (E8; `reload_asked`) asks whenever its
+  file has unsaved edits, the last page showing it or not: Discard drops
+  the one text every page of that file edits.
+- **Closing the window** (`close_window`) asks about each file with
+  unsaved edits in turn, one question each, over the first page in the
+  rows that shows it, as a Mac document app asks about each document as
+  it quits (TextEdit's Review Changes): one question per file can say
+  which file it means, where one question listing them would need a box
+  of its own. Cancel on any of them stops the quit, and the browser stays
+  as it is. With none left, the browser saves and ends (`closing.ending`,
+  which `handle_event` returns). A termination signal asks nothing
+  ("The event loop"), and neither does the Mac's ⌘Q, which AppKit carries
+  out through tao's application delegate, which the browser hears of only
+  as the loop's end, too late to ask (`main.md`, "The program"): edits
+  are lost there, as before this question.
+
+Then:
+
+- **Download** downloads the text, as the bar's Download does
+  ("Downloading"), and waits for it: once it has been written whole, the
+  step that asked is taken again (`unsaved_then`), which asks again only
+  if an edit came while the download ran, so the edits it didn't write
+  aren't lost unasked. If it fails, nothing follows: the page stays, the
+  failure is in the downloads panel as any download's, and a quit stops.
+- **Discard** drops the file's text (`discard`): every page editing the
+  file reads it again from disk (`ensure_doc`), and the step is taken
+  again, which now asks nothing.
+- **Cancel** does nothing, and stops a quit.
+
+While its question is up, or its Download is being written, the page is
+held (`unsaved_busy`): a second close or Reload of it, its bar's buttons
+and the toggle do nothing, as a document with a sheet takes nothing else.
+A second reason to ask about a page already asked takes the first's
+place, so the window closed while a page's close is asked about turns
+that question into the quit's. The page's view may go while it is held
+(a navigation building a new view): the question goes with the view, and
+the hold is dropped once the page's running view is no longer the one
+that asked (by its generation).
+
+The test log names each step: `unsaved-asked` (the page, why: `close`,
+`reload` or `quit`, and the file), `unsaved-answer` (the page and its
+answer), `unsaved-wrote` (a download of the text written or not, and
+whether it saved the text's edits), `unsaved-then` (the step taken
+again), `unsaved-held` (a request on a held page dropped),
+`markdown-discarded`, and `window-close` (the window closed with nothing
+left to ask).
+
+```rust
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Then {
+    Close,
+    Reload,
+    Quit,
+}
+
+impl Then {
+    fn name(self) -> &'static str {
+        match self {
+            Then::Close => "close",
+            Then::Reload => "reload",
+            Then::Quit => "quit",
+        }
+    }
+}
+
+struct Writing {
+    key: DocKey,
+    revision: u64,
+    then: Option<(String, Then)>,
+}
+
+#[derive(Default)]
+struct Closing {
+    held: HashMap<String, (Then, u64)>,
+    writing: HashMap<u64, Writing>,
+    quitting: bool,
+    ending: bool,
+}
+```
+
+`page_doc_key` is a page's text's key, from the rows alone, as its view
+gets it when it opens (`open_markdown`): its address, and whether `judged`
+marks it at that address. `unsaved_doc` is a page's key if its file's
+text has unsaved edits; `last_showing`, whether no other page of the
+rows shows that text.
+
+```rust
+impl Browser {
+    fn page_doc_key(&self, id: &str, url: &str) -> DocKey {
+        (url.to_string(), self.judged.get(id).is_some_and(|(at, _)| at == url))
+    }
+
+    fn unsaved_doc(&self, id: &str) -> Option<DocKey> {
+        let page = self.ui.rows.page(id)?;
+        let key = self.page_doc_key(id, &page.url);
+        matches!(self.docs.get(&key), Some(Doc::Ready { buffer, .. }) if buffer.unsaved()).then_some(key)
+    }
+
+    fn last_showing(&self, id: &str, key: &DocKey) -> bool {
+        !self.ui.rows.rows().iter().flat_map(|r| &r.pages).any(|p| p.id != id && self.page_doc_key(&p.id, &p.url) == *key)
+    }
+
+    fn unsaved_busy(&mut self, id: &str) -> bool {
+        let Some(&(_, gen)) = self.closing.held.get(id) else { return false };
+        if self.running.get(id).is_some_and(|r| r.gen() == gen) {
+            testlog::event!("unsaved-held", { "entry": id });
+            return true;
+        }
+        self.closing.held.remove(id);
+        false
+    }
+}
+```
+
+The three steps that may ask. `close_asked` says whether it closed the
+page in the rows, for its caller to apply, as `Navigator::close` does.
+
+```rust
+impl Browser {
+    fn close_asked(&mut self, id: &str) -> bool {
+        if self.unsaved_busy(id) {
+            return false;
+        }
+        match self.unsaved_doc(id) {
+            Some(key) if self.last_showing(id, &key) => {
+                self.ask_unsaved(id, Then::Close);
+                false
+            }
+            _ => self.ui.rows.close(id),
+        }
+    }
+
+    fn reload_asked(&mut self, id: &str) {
+        if self.unsaved_busy(id) {
+            return;
+        }
+        match self.unsaved_doc(id) {
+            Some(_) => self.ask_unsaved(id, Then::Reload),
+            None => self.reload_markdown_page(id),
+        }
+    }
+
+    fn close_window(&mut self) -> bool {
+        self.closing.quitting = true;
+        self.quit_next();
+        self.closing.ending
+    }
+
+    fn quit_next(&mut self) {
+        if !self.closing.quitting {
+            return;
+        }
+        let next = self.ui.rows.rows().iter().flat_map(|r| &r.pages).map(|p| p.id.clone()).find(|id| self.unsaved_doc(id).is_some());
+        match next {
+            Some(id) => self.ask_unsaved(&id, Then::Quit),
+            None => {
+                self.save();
+                testlog::event!("window-close", {});
+                self.closing.ending = true;
+            }
+        }
+    }
+}
+```
+
+`ask_unsaved` shows the page and asks over it. A page already held takes
+the new step in place of its old one, with no second question. A page
+whose view can't be built, or can't ask, is not closed, and a quit stops.
+
+```rust
+impl Browser {
+    fn ask_unsaved(&mut self, id: &str, then: Then) {
+        if self.unsaved_busy(id) {
+            if let Some(held) = self.closing.held.get_mut(id) {
+                held.0 = then;
+            }
+            return;
+        }
+        let row = self.ui.rows.rows().iter().find(|r| r.pages.iter().any(|p| p.id == id)).map(|r| r.id.clone());
+        if let Some(row) = row {
+            self.ui.rows.choose(&row, Some(id));
+            self.apply();
+        }
+        let Some(Running::Markdown(m)) = self.running.get(id) else {
+            return self.unsaved_stopped(id, then);
+        };
+        let name = m.reach.file().file_name().map_or_else(|| m.url.clone(), |n| n.to_string_lossy().into_owned());
+        let (to, gen) = (m.to.clone(), m.gen);
+        let asked = wrapper::ask_unsaved(m.main(), &editor::Question::of(&name), Box::new(move |answer| to.send(ViewEvent::Unsaved(answer))));
+        if !asked {
+            return self.unsaved_stopped(id, then);
+        }
+        wrapper::focus(m.main());
+        testlog::event!("unsaved-asked", { "entry": id, "then": then.name(), "file": name });
+        self.closing.held.insert(id.to_string(), (then, gen));
+    }
+
+    fn unsaved_stopped(&mut self, id: &str, then: Then) {
+        testlog::event!("unsaved-stopped", { "entry": id, "then": then.name() });
+        if then == Then::Quit {
+            self.closing.quitting = false;
+        }
+    }
+}
+```
+
+`unsaved_answered` is the answer (`ViewEvent::Unsaved`); `wrote`, a
+download of the text written or not ("Downloading"); `unsaved_then`, the
+step taken again; `discard`, the file's text dropped.
+
+```rust
+impl Browser {
+    fn unsaved_answered(&mut self, id: &str, answer: editor::Unsaved) {
+        let Some((then, gen)) = self.closing.held.remove(id) else { return };
+        testlog::event!("unsaved-answer", { "entry": id, "answer": format!("{answer:?}") });
+        match answer {
+            editor::Unsaved::Cancel => self.unsaved_stopped(id, then),
+            editor::Unsaved::Discard => {
+                self.discard(id);
+                self.unsaved_then(id, then);
+            }
+            editor::Unsaved::Download => match self.download_markdown(id).and_then(|n| self.closing.writing.get_mut(&n)) {
+                Some(writing) => {
+                    writing.then = Some((id.to_string(), then));
+                    self.closing.held.insert(id.to_string(), (then, gen));
+                }
+                None => self.unsaved_stopped(id, then),
+            },
+        }
+    }
+
+    fn wrote(&mut self, writing: Writing, ok: bool) {
+        let saved = match self.docs.get_mut(&writing.key) {
+            Some(Doc::Ready { buffer, .. }) if ok => {
+                buffer.downloaded(writing.revision);
+                !buffer.unsaved()
+            }
+            _ => false,
+        };
+        testlog::event!("unsaved-wrote", { "ok": ok, "saved": saved, "follows": writing.then.as_ref().map(|(id, _)| id.clone()) });
+        let Some((id, _)) = writing.then else { return };
+        let Some((then, _)) = self.closing.held.remove(&id) else { return };
+        match ok {
+            true => self.unsaved_then(&id, then),
+            false => self.unsaved_stopped(&id, then),
+        }
+    }
+
+    fn unsaved_then(&mut self, id: &str, then: Then) {
+        testlog::event!("unsaved-then", { "entry": id, "then": then.name() });
+        match then {
+            Then::Close => {
+                if self.close_asked(id) {
+                    self.apply();
+                }
+            }
+            Then::Reload => self.reload_asked(id),
+            Then::Quit => self.quit_next(),
+        }
+    }
+
+    fn discard(&mut self, id: &str) {
+        let Some(key) = self.ui.rows.page(id).map(|p| self.page_doc_key(id, &p.url)) else { return };
+        testlog::event!("markdown-discarded", { "url": key.0, "judged": key.1 });
+        self.docs.remove(&key);
+        self.sync_all_markdown();
     }
 }
 ```

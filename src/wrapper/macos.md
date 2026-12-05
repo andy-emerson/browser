@@ -72,6 +72,7 @@ use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWeb
 use tao::platform::macos::WindowExtMacOS;
 use tao::window::Window;
 use mako::ui::{DownloadEvent, DownloadState, Outline, Rect};
+use mako::viewer::editor::{Question, Unsaved};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtMacos, WebViewExtMacOS};
 
 use super::FullScreen;
@@ -5363,7 +5364,8 @@ fn frame_host(frame: &AnyObject) -> Option<Retained<NSString>> {
 ### What is asked, and the answer
 
 `Reply` is WebKit's completion handler for one dialog, of the type its
-kind needs.
+kind needs; or, for the browser's own question about unsaved edits
+(`ask_unsaved`, below), what to call with its answer.
 
 ```rust
 enum Reply {
@@ -5371,13 +5373,30 @@ enum Reply {
     Confirm(RcBlock<dyn Fn(objc2::runtime::Bool)>),
     Prompt(RcBlock<dyn Fn(*mut NSString)>),
     SignIn(RcBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>, SignInKey),
+    Unsaved(Box<dyn FnOnce(Unsaved)>),
 }
 ```
 
-`give` calls it, once, with what was typed into the dialog's fields, or
-`None` if it was cancelled: an alert just goes on; a confirm answers
-whether OK was pressed; a prompt answers its field, or `null` if
-cancelled; a sign-in answers a credential made from its two fields.
+`Pressed` is how a dialog was answered, as on Linux: OK (or Return),
+Cancel (or Esc), or the third button only the question about unsaved
+edits has (Discard).
+
+```rust
+#[derive(Clone, Copy, PartialEq)]
+enum Pressed {
+    Ok,
+    Cancel,
+    Other,
+}
+```
+
+`give` calls it, once, with how it was answered and what was typed into
+the dialog's fields (which count only for OK; anything else is a
+cancel): an alert just goes on; a confirm answers whether OK was
+pressed; a prompt answers its field, or `null` if cancelled; a sign-in
+answers a credential made from its two fields; the question about
+unsaved edits is answered Download for OK, Discard for the third button,
+Cancel for Cancel.
 
 A sign-in's name and password are kept in the browser's memory only,
 never on disk (M5 T18; saving them is M6): a trusted one until quit, an
@@ -5406,7 +5425,8 @@ const SIGN_IN_CANCELLED: NSURLSessionAuthChallengeDisposition = NSURLSessionAuth
 
 ```rust
 impl Reply {
-    fn give(self, typed: Option<Vec<Retained<NSString>>>) {
+    fn give(self, pressed: Pressed, typed: Vec<Retained<NSString>>) {
+        let typed = (pressed == Pressed::Ok).then_some(typed);
         match self {
             Reply::Alert(done) => done.call(()),
             Reply::Confirm(done) => done.call((objc2::runtime::Bool::new(typed.is_some()),)),
@@ -5429,6 +5449,11 @@ impl Reply {
                 }
                 _ => done.call((SIGN_IN_CANCELLED, std::ptr::null_mut())),
             },
+            Reply::Unsaved(answered) => answered(match pressed {
+                Pressed::Ok => Unsaved::Download,
+                Pressed::Other => Unsaved::Discard,
+                Pressed::Cancel => Unsaved::Cancel,
+            }),
         }
     }
 }
@@ -5446,9 +5471,10 @@ struct FieldSpec {
 }
 ```
 
-`Asked` is one dialog: its heading, its words, its fields, and its reply
-until it is given. Every dialog but an alert can be cancelled
-(`cancellable`). Its words are the page's message (or a sign-in's realm),
+`Asked` is one dialog: its heading, its words, its fields, the titles of
+its OK button and its third, if it has one (`other`: only the question
+about unsaved edits does), and its reply until it is given. Every dialog
+but an alert can be cancelled (`cancellable`). Its words are the page's message (or a sign-in's realm),
 capped as WebKit hands them over (`capped`, below), so a huge one never
 reaches AppKit's layout.
 
@@ -5457,6 +5483,8 @@ struct Asked {
     heading: Retained<NSString>,
     text: Retained<NSString>,
     fields: Vec<FieldSpec>,
+    ok: &'static str,
+    other: Option<&'static str>,
     reply: Option<Reply>,
 }
 ```
@@ -5464,16 +5492,16 @@ struct Asked {
 ```rust
 impl Asked {
     fn new(host: Option<Retained<NSString>>, text: &NSString, fields: Vec<FieldSpec>, reply: Reply) -> Asked {
-        Asked { heading: dialog_title(host), text: capped(text), fields, reply: Some(reply) }
+        Asked { heading: dialog_title(host), text: capped(text), fields, ok: "OK", other: None, reply: Some(reply) }
     }
 
     fn cancellable(&self) -> bool {
         !matches!(self.reply, Some(Reply::Alert(_)))
     }
 
-    fn answer(mut self, typed: Option<Vec<Retained<NSString>>>) {
+    fn answer(mut self, pressed: Pressed, typed: Vec<Retained<NSString>>) {
         if let Some(reply) = self.reply.take() {
-            reply.give(typed);
+            reply.give(pressed, typed);
         }
     }
 }
@@ -5517,7 +5545,7 @@ load goes while its view stays (`end_dialogs`, below).
 impl Drop for Asked {
     fn drop(&mut self) {
         if let Some(reply) = self.reply.take() {
-            reply.give(None);
+            reply.give(Pressed::Cancel, Vec::new());
         }
     }
 }
@@ -5741,8 +5769,8 @@ define_class!(
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             match event.keyCode() {
-                KEY_RETURN | KEY_ENTER => self.answer(true),
-                KEY_ESCAPE => self.answer(false),
+                KEY_RETURN | KEY_ENTER => self.answer(Pressed::Ok),
+                KEY_ESCAPE => self.answer(Pressed::Cancel),
                 _ => {}
             }
         }
@@ -5750,10 +5778,10 @@ define_class!(
         #[unsafe(method(control:textView:doCommandBySelector:))]
         fn field_command(&self, _control: &AnyObject, _text_view: &AnyObject, command: Sel) -> bool {
             if command == sel!(insertNewline:) {
-                self.answer(true);
+                self.answer(Pressed::Ok);
                 true
             } else if command == sel!(cancelOperation:) {
-                self.answer(false);
+                self.answer(Pressed::Cancel);
                 true
             } else {
                 self.setNeedsDisplay(true);
@@ -5763,12 +5791,17 @@ define_class!(
 
         #[unsafe(method(answerOK:))]
         fn answer_ok(&self, _sender: Option<&AnyObject>) {
-            self.answer(true);
+            self.answer(Pressed::Ok);
         }
 
         #[unsafe(method(answerCancel:))]
         fn answer_cancel(&self, _sender: Option<&AnyObject>) {
-            self.answer(false);
+            self.answer(Pressed::Cancel);
+        }
+
+        #[unsafe(method(answerOther:))]
+        fn answer_other(&self, _sender: Option<&AnyObject>) {
+            self.answer(Pressed::Other);
         }
 
         #[unsafe(method(mouseDown:))]
@@ -6178,7 +6211,7 @@ define_class!(
 );
 ```
 
-`answer` answers the shown dialog, OK or Cancel: it reads the fields,
+`answer` answers the shown dialog, by the button pressed: it reads the fields,
 takes the box down and the dialog out of the queue, and settles the
 panel, which shows the next, or, with none left, takes the panel off its
 view, which ends it; if the keyboard was in the panel, it goes back to
@@ -6203,18 +6236,18 @@ event, rather than being freed under it.
 
 ```rust
 impl DialogPanel {
-    fn answer(&self, ok: bool) {
+    fn answer(&self, pressed: Pressed) {
         let _ = Retained::autorelease_ptr(self.retain());
         hold_key_up();
         let focused = holds_focus(self);
         let Some(shown) = self.ivars().shown.borrow_mut().take() else { return };
-        let typed: Option<Vec<Retained<NSString>>> = ok.then(|| shown.fields.iter().map(|f| f.stringValue()).collect());
+        let typed: Vec<Retained<NSString>> = shown.fields.iter().map(|f| f.stringValue()).collect();
         shown.dialog.removeFromSuperview();
         let _ = Retained::autorelease_ptr(shown.dialog);
         let asked = self.ivars().queue.borrow_mut().pop_front();
         self.settle(focused);
         if let Some(asked) = asked {
-            asked.answer(typed);
+            asked.answer(pressed, typed);
         }
     }
 }
@@ -6485,6 +6518,19 @@ impl DialogPanel {
 
 `end_dialogs_of` does it for a view, if it has a panel.
 
+**The browser's own question** (`main.md`, "Closing with unsaved
+edits"), as on Linux (`linux.md`, "A view's dialogs"): `ask_unsaved` puts
+it on the view's panel, a Markdown page's editor or preview, as WebKit's
+dialogs are put (`ask`): Download as OK (Return), Cancel (Esc), Discard
+at the box's other end, which no key answers (AppKit's save sheet takes
+⌘D for Don't Save; this box doesn't). Neither view's delegate ends its
+dialogs (only a content view's front piece calls `end_dialogs_of`), so a
+preview's render leaves the question up; a view that goes takes its
+panel, and the question, unanswered, with it: dropped, it answers
+Cancel, to a page main has already closed. A panel needs nothing made
+with the view, so `watch_questions` does nothing here. All unchecked on
+a Mac.
+
 ```rust
 fn end_dialogs_of(webview: &NSView, gone: Gone) {
     if let Some(panel) = panel_of(webview) {
@@ -6512,6 +6558,24 @@ still there.
 pub fn end_page_dialogs(view: &WebView) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     end_dialogs_of(&webview, Gone::Page);
+}
+```
+
+```rust
+pub fn watch_questions(_container: &Container, _view: &WebView) {}
+
+pub fn ask_unsaved(view: &WebView, question: &Question, answered: Box<dyn FnOnce(Unsaved)>) -> bool {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let asked = Asked {
+        heading: NSString::from_str(&question.heading),
+        text: NSString::from_str(&question.text),
+        fields: Vec::new(),
+        ok: mako::viewer::editor::DOWNLOAD,
+        other: Some(mako::viewer::editor::DISCARD),
+        reply: Some(Reply::Unsaved(answered)),
+    };
+    ask(&webview, asked);
+    true
 }
 ```
 
@@ -6563,7 +6627,9 @@ pub fn has_keyboard(view: &WebView) -> bool {
 The box is a fixed width, as tall as what it holds, and put in the
 middle of the panel by `centre`. From the top: the heading in bold, the page's words wrapped to
 the box's width (left out if there are none), the fields, and at the
-bottom right OK, with Cancel to its left. The heading, the words and the
+bottom right OK, with Cancel to its left, and a third button, if any (the
+question about unsaved edits' Discard), at the bottom left, where the
+Mac's save question puts Don't Save. The heading, the words and the
 fields are one list of rows, each of known height, placed from the top
 by one loop, `GAP` apart, with `PADDING` around them and above the
 buttons. None of the buttons is the default button (drawn in the accent
@@ -6593,9 +6659,12 @@ fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
     }
     let fields: Vec<Retained<NSTextField>> = asked.fields.iter().map(|spec| text_field(mtm, panel, spec)).collect();
     let target: &AnyObject = panel;
-    let ok = unsafe { NSButton::buttonWithTitle_target_action(ns_string!("OK"), Some(target), Some(sel!(answerOK:)), mtm) };
+    let ok = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(asked.ok), Some(target), Some(sel!(answerOK:)), mtm) };
     let cancel = asked.cancellable().then(|| unsafe {
         NSButton::buttonWithTitle_target_action(ns_string!("Cancel"), Some(target), Some(sel!(answerCancel:)), mtm)
+    });
+    let other = asked.other.map(|title| unsafe {
+        NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(target), Some(sel!(answerOther:)), mtm)
     });
 
     let mut rows: Vec<(&NSView, f64)> = vec![(&heading, heading.fittingSize().height)];
@@ -6618,6 +6687,10 @@ fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
     if let Some(cancel) = &cancel {
         let width = cancel.fittingSize().width.max(BUTTON_MIN_WIDTH);
         put(&dialog, cancel, right - GAP - width, PADDING, width, button.height);
+    }
+    if let Some(other) = &other {
+        let width = other.fittingSize().width.max(BUTTON_MIN_WIDTH);
+        put(&dialog, other, PADDING, PADDING, width, button.height);
     }
     // The fields are kept by the box, which `Shown` keeps, as long as the links.
     for (i, field) in fields.iter().enumerate() {

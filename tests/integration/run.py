@@ -36189,7 +36189,9 @@ def scenario_markdown_render_burst():
     one key starts a render; five more, typed while it is held, start none
     (render-held); its end starts exactly one more, of the text as it is
     then (all six keys); that one's end starts nothing more. From the log,
-    the preview's render-start and render-end never overlap."""
+    the preview's render-start and render-end never overlap. Then, the
+    edits downloaded (Ctrl+S) so Reload asks nothing, two Reloads in the
+    split's preview follow the same rule."""
     f = md_file("burst", "# Burst\n", name="burst.md")
     url = "file://" + str(f)
     seen = {}
@@ -36229,6 +36231,12 @@ def scenario_markdown_render_burst():
             t = time.time()
             xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
             logged(lambda x: x["event"] == "view-clicked" and x["detail"]["page"] == preview, "the preview clicked", after=t)
+            # The edits downloaded first (Ctrl+S), so Reload asks nothing
+            # about them (W5 task 4) and goes straight to its render.
+            t = time.time()
+            xdo("key", "ctrl+s")
+            seen["saved"] = logged(lambda x: x["event"] == "unsaved-wrote" and x["detail"]["saved"] is True,
+                                   "the edits downloaded", after=t)
             seen["t reload"] = time.time()
             xdo("key", "ctrl+r")
             seen["reload start"] = logged(lambda x: x["event"] == "render-start" and x["detail"]["entry"] == preview,
@@ -36242,7 +36250,8 @@ def scenario_markdown_render_burst():
                 logged(lambda x: x["event"] == "render-end" and x["detail"]["entry"] == preview, "its end", after=done["t"])
         seen["end"] = time.time()
 
-    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_STALL": "burst:2"})
+    home, _ = unsaved_home("burst")
+    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_STALL": "burst:2", "HOME": str(home)})
     ev = events(log)
     label = "W5 render burst"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
@@ -37008,6 +37017,408 @@ def scenario_markdown_download_fail():
           [p.name for p in folder.iterdir()])
 
 
+# ------------------------------------------------------------------ W5 task 4: closing with unsaved edits
+
+def unsaved_home(tag):
+    """A home folder whose downloads folder is $HOME/Downloads, empty.
+    Returns (home, downloads)."""
+    home = WORK / f"home-unsaved-{tag}-{time.time_ns()}"
+    (home / ".config").mkdir(parents=True)
+    (home / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
+    folder = home / "Downloads"
+    folder.mkdir()
+    return home, folder
+
+
+def unsaved_rows(tag, *files):
+    """A data folder whose navigator holds one lane (row e9) of the given
+    Markdown files' pages, side by side: e1, e2, ... in order."""
+    data = WORK / f"unsaved-{tag}-{time.time_ns()}"
+    write_rows(data, [("e9", *[(f"e{i + 1}", "file://" + str(f), "page") for i, f in enumerate(files)])])
+    return data
+
+
+def unsaved_ready(entry, f, what):
+    """Waits for `entry`, restored at launch, to open `f` in Preview with
+    its editor's page ready (the lane selected, `unsaved_select`, first)."""
+    url = "file://" + str(f)
+    return (md_opened(entry, url, 0, f"{what}: opened") and logged(is_event("editor-ready", entry=entry), f"{what}: its bar ready")
+            and ed_mode(entry, "preview", 0, f"{what}: in Preview"))
+
+
+def unsaved_select(st):
+    """Selects the lane, e9, restored unselected at launch."""
+    return handled(st, "pane", {"type": "select", "row": "e9"})
+
+
+def unsaved_type(st, wid, entry, text, want, what):
+    """Edit clicked in `entry`'s bar, then `text` typed at the end of its
+    text: waits for the area to hold `want`. Returns the time before."""
+    t = ed_click(st, wid, entry, "button#edit", f"{what}: Edit")
+    if not (t and ed_mode(entry, "edit", t, f"{what}: in Edit")):
+        return None
+    if text:
+        ed_wait_text(st, entry, want[:-len(text)], f"{what}: the file's text")
+        xdo("key", "ctrl+End")
+        xdo("type", text)
+    if ed_wait_text(st, entry, want, f"{what}: the area holds the text") != want:
+        return None
+    return t
+
+
+def unsaved_asked(entry, then, after, what):
+    """Waits for the question about unsaved edits over `entry` (unsaved-asked,
+    why `then`), and its box drawn (dialog-box, kind unsaved). Returns
+    (asked event, box event, parts event) or None."""
+    asked = logged(is_event("unsaved-asked", entry=entry, then=then), f"{what}: asked", after=after)
+    box = asked and logged(lambda e: e["event"] == "dialog-box" and e["detail"]["kind"] == "unsaved", f"{what}: its box drawn",
+                           after=after)
+    parts = box and logged(lambda e: e["event"] == "dialog-parts" and len(e["detail"]["buttons"]) == 3,
+                           f"{what}: its three buttons laid out", after=after)
+    return (asked, box, parts) if parts else None
+
+
+def unsaved_discard(wid, parts):
+    """Clicks the box's leftmost button, Discard, where the box's last
+    layout put it: the box is laid out again as it is fitted to the page
+    (its height found once its words are), so its first layout's buttons
+    may have moved. Returns the time before."""
+    time.sleep(0.3)
+    last = [e for e in events(CURRENT["log"]) if e["event"] == "dialog-parts" and e["t"] >= parts["t"]][-1:] or [parts]
+    buttons = sorted(last[0]["detail"]["buttons"], key=lambda r: r[0])
+    t = time.time()
+    click_rect(wid, buttons[0])
+    return t
+
+
+def unsaved_closed(entry, after, what):
+    """Waits for an arrangement that shows no `entry`: its page closed."""
+    return logged(lambda e: e["event"] == "arrange" and entry not in e["detail"]["shown"], what, after=after)
+
+
+def unsaved_events(ev, name, since, until=None):
+    return [e["detail"] for e in ev if e["event"] == name and e["t"] >= since and (until is None or e["t"] <= until)]
+
+
+def scenario_markdown_unsaved_close():
+    """W5 task 4: closing the last page that shows a file with unsaved
+    edits asks Download / Discard / Cancel; with no edits it asks nothing.
+
+    One lane of two pages: e1 a.md and e2 b.md, side by side.
+    1. e2: Edit, nothing typed, then its × in the Sidebar: it closes, and
+       nothing is asked (the file was read for editing, never edited).
+    2. e1: Edit, a word typed, then Ctrl+W (Close Lane, the active page,
+       now alone in its lane): the question is asked over e1, its box
+       drawn (heading naming a.md), three buttons. Escape: Cancel; the
+       page stays, and nothing is downloaded.
+    3. e1's × in the Sidebar: asked again (the page stayed, its edits
+       unsaved). Discard, clicked with the real pointer (the box's
+       leftmost button): the text is dropped, the page and its lane close,
+       nothing is downloaded, and a.md on disk is as it was."""
+    home, downloads = unsaved_home("close")
+    folder = WORK / f"unsaved-close-files-{time.time_ns()}"
+    folder.mkdir()
+    a, b = folder / "a.md", folder / "b.md"
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    data = unsaved_rows("close", a, b)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md") and unsaved_ready("e2", b, "b.md")):
+            return
+        if unsaved_type(st, wid, "e2", "", "# B\n", "b.md, unedited") is None:
+            return
+        t = seen["t1"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e2"}):
+            return
+        seen["e2 closed"] = unsaved_closed("e2", t, "b.md's page closed")
+        if unsaved_type(st, wid, "e1", "Typed", "# A\nTyped", "a.md, edited") is None:
+            return
+        t = seen["t2"] = time.time()
+        xdo("key", "ctrl+w")
+        seen["ask close key"] = unsaved_asked("e1", "close", t, "Ctrl+W")
+        screenshot("markdown-unsaved-close")
+        t = seen["t cancel"] = time.time()
+        xdo("key", "Escape")
+        seen["cancel"] = logged(is_event("unsaved-answer", entry="e1", answer="Cancel"), "Escape: Cancel", after=t)
+        t = seen["t3"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e1"}):
+            return
+        asked = seen["ask close pane"] = unsaved_asked("e1", "close", t, "the Sidebar's ×")
+        if not asked:
+            return
+        t = seen["t discard"] = unsaved_discard(wid, asked[2])
+        seen["discard"] = logged(is_event("unsaved-answer", entry="e1", answer="Discard"), "Discard clicked", after=t)
+        seen["discarded"] = logged(lambda e: e["event"] == "markdown-discarded" and e["detail"]["url"] == "file://" + str(a),
+                                   "a.md's text dropped", after=t)
+        seen["e1 closed"] = unsaved_closed("e1", t, "a.md's page closed")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    ev = events(log)
+    label = "W5 unsaved: closing"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    asked_1 = unsaved_events(ev, "unsaved-asked", seen.get("t1", 0), seen.get("t2", 0))
+    check(f"{label}: a page whose file was read for editing but not edited closes with nothing asked",
+          bool(seen.get("e2 closed")) and asked_1 == [], asked_1)
+    key = seen.get("ask close key") or (None, None, None)
+    heading = ((key[1] or {}).get("detail") or {}).get("heading")
+    check(f"{label}: Ctrl+W on the last page showing an edited file asks, over that page, naming the file",
+          bool(seen.get("ask close key")) and heading == "Do you want to download the changes made to “a.md”?", heading)
+    closed_after_cancel = [e for e in ev if e["event"] == "arrange" and "e1" not in e["detail"]["shown"]
+                           and seen.get("t cancel", 0) <= e["t"] <= seen.get("t3", 0)]
+    check(f"{label}: Escape is Cancel: the page stays", bool(seen.get("cancel")) and closed_after_cancel == [], closed_after_cancel)
+    check(f"{label}: the Sidebar's × asks again: the edits are still unsaved after Cancel", bool(seen.get("ask close pane")))
+    check(f"{label}: Discard drops the text and closes the page, and its lane with it",
+          bool(seen.get("discard")) and bool(seen.get("discarded")) and bool(seen.get("e1 closed")))
+    check(f"{label}: nothing was downloaded, and a.md on disk is as it was",
+          list(downloads.iterdir()) == [] and a.read_text() == "# A\n", [p.name for p in downloads.iterdir()])
+
+
+def scenario_markdown_unsaved_download():
+    """W5 task 4: Download, the question's default.
+
+    1. a.md, alone in its lane: Edit, a word typed, Ctrl+W: asked; Return
+       (Download): the edited text is downloaded (Downloads/a.md), its
+       edits saved by it (unsaved-wrote), and then the page closes.
+    2. (MAKO_TEST_DOWNLOAD_FAIL=write: the write fails halfway.) The same,
+       but the download fails: the page stays (unsaved-stopped), and Ctrl+W
+       asks again: the edits are still unsaved."""
+    home, downloads = unsaved_home("download")
+    folder = WORK / f"unsaved-download-files-{time.time_ns()}"
+    folder.mkdir()
+    a = folder / "a.md"
+    a.write_text("# A\n")
+    for fail in (False, True):
+        data = unsaved_rows(f"download-{fail}", a)
+        seen = {}
+
+        def drive(st):
+            wid = window_id()
+            if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+                return
+            if unsaved_type(st, wid, "e1", "Kept", "# A\nKept", "a.md, edited") is None:
+                return
+            t = time.time()
+            xdo("key", "ctrl+w")
+            if not unsaved_asked("e1", "close", t, "Ctrl+W"):
+                return
+            t = seen["t download"] = time.time()
+            xdo("key", "Return")
+            seen["answer"] = logged(is_event("unsaved-answer", entry="e1", answer="Download"), "Return: Download", after=t)
+            seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "the download's end", after=t)
+            seen["wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the download told to the text", after=t)
+            if fail:
+                seen["stopped"] = logged(is_event("unsaved-stopped", entry="e1", then="close"), "the close stopped", after=t)
+                time.sleep(0.5)
+                t = seen["t again"] = time.time()
+                xdo("key", "ctrl+w")
+                seen["again"] = unsaved_asked("e1", "close", t, "Ctrl+W after the failed download")
+                xdo("key", "Escape")
+            else:
+                seen["closed"] = unsaved_closed("e1", t, "the page closed after the download")
+            seen["end"] = time.time()
+
+        extra = {"HOME": str(home)}
+        if fail:
+            extra["MAKO_TEST_DOWNLOAD_FAIL"] = "write"
+        log = steps_run(None, drive, data_dir=data, extra=extra)
+        ev = events(log)
+        label = f"W5 unsaved: Download{' fails' if fail else ''}"
+        check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+        saved = ((seen.get("saved") or {}).get("detail") or {}).get("ok")
+        wrote = (seen.get("wrote") or {}).get("detail") or {}
+        if fail:
+            closed = [e for e in ev if e["event"] == "arrange" and "e1" not in e["detail"]["shown"] and e["t"] >= seen.get("t download", 0)]
+            check(f"{label}: Return is Download; the download fails, saves nothing, and the page stays",
+                  bool(seen.get("answer")) and saved is False and wrote.get("saved") is False and bool(seen.get("stopped"))
+                  and closed == [], {"saved": saved, "wrote": wrote, "closed": closed})
+            check(f"{label}: Ctrl+W asks again: the edits are still unsaved", bool(seen.get("again")))
+            check(f"{label}: nothing is left in the downloads folder", list(downloads.iterdir()) == [], [p.name for p in downloads.iterdir()])
+        else:
+            got = (downloads / "a.md").read_text() if (downloads / "a.md").exists() else None
+            check(f"{label}: Return is Download: the edited text is downloaded, its edits saved, then the page closes",
+                  bool(seen.get("answer")) and saved is True and wrote.get("saved") is True and bool(seen.get("closed"))
+                  and got == "# A\nKept", {"saved": saved, "wrote": wrote, "file": got})
+            check(f"{label}: a.md on disk is as it was", a.read_text() == "# A\n")
+            for p in downloads.iterdir():
+                p.unlink()
+
+
+def scenario_markdown_unsaved_rules():
+    """W5 task 4: who asks. a.md alone in its lane.
+
+    1. Edit, Split: the editor (e1) and its preview, side by side. A word
+       typed (the preview redraws). The editor's × in the Sidebar: closes
+       with nothing asked; the preview, which still shows the file, is left
+       alone in Preview.
+    2. Ctrl+R on the preview: Reload asks (E8), over the preview's view.
+       Return (Download): the text is downloaded, and then the preview
+       renders again, from the text (Reload goes on).
+    3. Ctrl+W on the preview: the edits were downloaded, so it closes with
+       nothing asked."""
+    home, downloads = unsaved_home("rules")
+    folder = WORK / f"unsaved-rules-files-{time.time_ns()}"
+    folder.mkdir()
+    a = folder / "a.md"
+    a.write_text("# A\n")
+    data = unsaved_rows("rules", a)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "", "# A\n", "a.md in Edit") is None:
+            return
+        t, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        seen["preview"] = preview
+        ed_wait_text(st, "e1", "# A\n", "the split's editor holds the file")
+        t = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "Live")
+        if not ed_render(preview, t, "the edit in the split's preview", tail="Live"):
+            return
+        t = seen["t1"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e1"}):
+            return
+        seen["alone"] = logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == preview
+                               and e["detail"]["mode"] == "preview", "the preview alone, in Preview", after=t)
+        seen["e1 closed"] = unsaved_closed("e1", t, "the editor's page closed")
+        time.sleep(0.5)
+        t = seen["t2"] = time.time()
+        xdo("key", "ctrl+r")
+        asked = seen["reload"] = unsaved_asked(preview, "reload", t, "Ctrl+R")
+        if not asked:
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "the download written", after=t)
+        seen["rendered"] = logged(lambda e: e["event"] == "render-start" and e["detail"]["entry"] == preview,
+                                  "Reload goes on: the preview renders", after=t)
+        time.sleep(0.5)
+        t = seen["t3"] = time.time()
+        xdo("key", "ctrl+w")
+        seen["closed"] = unsaved_closed(preview, t, "the preview's page closed")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    ev = events(log)
+    label = "W5 unsaved: who asks"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    asked_1 = unsaved_events(ev, "unsaved-asked", seen.get("t1", 0), seen.get("t2", 0))
+    check(f"{label}: closing one half of a split asks nothing; the other half, still showing the file, stays in Preview",
+          bool(seen.get("alone")) and bool(seen.get("e1 closed")) and asked_1 == [], asked_1)
+    box = ((seen.get("reload") or (None, None, None))[1] or {}).get("detail") or {}
+    view = box.get("view") or [0, 0, 0, 0]
+    check(f"{label}: Reload of a page whose file has unsaved edits asks, over the preview's view (not its 40 px bar)",
+          bool(seen.get("reload")) and view[3] > 100, box)
+    got = (downloads / "a.md").read_text() if (downloads / "a.md").exists() else None
+    check(f"{label}: Download, then Reload goes on: the text downloaded, the preview rendered",
+          bool(seen.get("saved")) and bool(seen.get("rendered")) and got == "# A\nLive", got)
+    asked_3 = unsaved_events(ev, "unsaved-asked", seen.get("t3", 0))
+    check(f"{label}: after a successful Download, closing the last page asks nothing",
+          bool(seen.get("closed")) and asked_3 == [], asked_3)
+
+
+def scenario_markdown_unsaved_quit():
+    """W5 task 4: closing the window with unsaved edits asks about each
+    file in turn; Cancel stops the quit.
+
+    One lane: e1 a.md and e2 b.md, side by side, each edited.
+    1. The window's close button (WM_DELETE_WINDOW): asked about a.md,
+       over e1 (the first page in the rows). Escape: Cancel; the browser
+       stays (no window-close).
+    2. The close button again: asked about a.md; Return (Download): a.md's
+       text is downloaded, and then b.md is asked about, over e2: one
+       question per file. Discard, clicked: the browser saves and ends,
+       status 0. Downloads holds a.md's edited text and nothing of b.md;
+       both files on disk are as they were.
+    And with no edits (a second run, a.md edited by nothing): the close
+    button ends the browser at once, asking nothing."""
+    home, downloads = unsaved_home("quit")
+    folder = WORK / f"unsaved-quit-files-{time.time_ns()}"
+    folder.mkdir()
+    a, b = folder / "a.md", folder / "b.md"
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    data = unsaved_rows("quit", a, b)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md") and unsaved_ready("e2", b, "b.md")):
+            return
+        if unsaved_type(st, wid, "e1", "A1", "# A\nA1", "a.md, edited") is None:
+            return
+        if unsaved_type(st, wid, "e2", "B1", "# B\nB1", "b.md, edited") is None:
+            return
+        t = seen["t1"] = close_button(wid)
+        if not unsaved_asked("e1", "quit", t, "the close button"):
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        seen["cancel"] = logged(is_event("unsaved-stopped", entry="e1", then="quit"), "Escape: the quit stopped", after=t)
+        time.sleep(0.5)
+        t = seen["t2"] = close_button(wid)
+        if not unsaved_asked("e1", "quit", t, "the close button again"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "a.md downloaded", after=t)
+        asked = seen["b"] = unsaved_asked("e2", "quit", t, "then b.md")
+        if not asked:
+            return
+        screenshot("markdown-unsaved-quit")
+        seen["proc"] = CURRENT.get("proc")
+        t = unsaved_discard(wid, asked[2])
+        seen["discard"] = logged(is_event("unsaved-answer", entry="e2", answer="Discard"), "Discard clicked", after=t)
+        seen["closed"] = logged(lambda e: e["event"] == "window-close", "the window closed", after=t)
+        seen["gone"] = wait_until(lambda: not xdo("search", "--onlyvisible", "--name", "Mako"), "the browser's window gone", x=True)
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    ev = events(log)
+    label = "W5 unsaved: quitting"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    closes = [e["t"] for e in ev if e["event"] == "window-close"]
+    check(f"{label}: the close button asks about the first edited file; Escape (Cancel) stops the quit, the browser stays",
+          bool(seen.get("cancel")) and all(t >= seen.get("t2", float("inf")) for t in closes), closes)
+    asked = [(d["entry"], d["then"]) for d in unsaved_events(ev, "unsaved-asked", seen.get("t2", 0))]
+    check(f"{label}: closing again asks once per file, in turn: a.md (Download), then b.md",
+          asked == [("e1", "quit"), ("e2", "quit")] and bool(seen.get("saved")), asked)
+    code = seen["proc"].returncode if seen.get("proc") else None
+    check(f"{label}: Discard on the last ends the browser: the window closed, status 0",
+          bool(seen.get("discard")) and len(closes) == 1 and seen.get("gone") is True and code == 0, {"closes": closes, "code": code})
+    got = sorted(p.name for p in downloads.iterdir())
+    check(f"{label}: a.md's edits were downloaded and b.md's discarded; both files on disk are as they were",
+          got == ["a.md"] and (downloads / "a.md").read_text() == "# A\nA1" and a.read_text() == "# A\n" and b.read_text() == "# B\n", got)
+
+    data = unsaved_rows("quit-clean", a)
+    clean = {}
+
+    def drive_clean(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "", "# A\n", "a.md, unedited") is None:
+            return
+        clean["proc"] = CURRENT.get("proc")
+        t = close_button(wid)
+        clean["closed"] = logged(lambda e: e["event"] == "window-close", "the window closed", after=t)
+        clean["gone"] = wait_until(lambda: not xdo("search", "--onlyvisible", "--name", "Mako"), "the browser's window gone", x=True)
+
+    ev = events(steps_run(None, drive_clean, data_dir=data, extra={"HOME": str(home)}))
+    code = clean["proc"].returncode if clean.get("proc") else None
+    check(f"{label}: with no unsaved edits the close button ends the browser, asking nothing",
+          bool(clean.get("closed")) and clean.get("gone") is True and code == 0
+          and [e for e in ev if e["event"] == "unsaved-asked"] == [], code)
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -37180,6 +37591,10 @@ SCENARIOS = {
     "markdown-judged-doc": scenario_markdown_judged_doc,
     "markdown-download": scenario_markdown_download,
     "markdown-download-fail": scenario_markdown_download_fail,
+    "markdown-unsaved-close": scenario_markdown_unsaved_close,
+    "markdown-unsaved-download": scenario_markdown_unsaved_download,
+    "markdown-unsaved-rules": scenario_markdown_unsaved_rules,
+    "markdown-unsaved-quit": scenario_markdown_unsaved_quit,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,
