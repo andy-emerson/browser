@@ -5954,7 +5954,7 @@ def scenario_notice_icon():
     the notice icon in the address field (D141's icon, gone: it served
     notices alone). A shell that ends with an error gives an
     acknowledge-only notice; the notice pane, closed, stays closed (only a
-    launch's notices open it), and the bell counts it: Notifications, 1
+    launch's notices open it), and the bell counts it: Notices and Downloads, 1 notice
     open, badge 1. A real click on the bell opens the pane down the right
     side, over the content (the area keeps the window's width, the Human,
     2026-12-04), and gives it the keyboard; the notice is there with its ✓. A click on
@@ -6020,12 +6020,12 @@ def scenario_notice_icon():
           added.get("acknowledge") is True and bool(ERROR_NOTICE.search(added.get("detail") or ""))
           and added.get("title") == "A shell ended with an error", added)
     b0, b1 = seen.get("before") or {}, seen.get("lit") or {}
-    check(f"{label}: with none, the bell is named Notifications, 0 open, with no badge; the old icon is gone",
-          (b0.get("button#bell") or {}).get("label") == "Notifications, 0 open"
+    check(f"{label}: with none, the bell is named Notices and Downloads, 0 notices open, with no badge; the old icon is gone",
+          (b0.get("button#bell") or {}).get("label") == "Notices and Downloads, 0 notices open"
           and (b0.get("span#bell-badge") or {}).get("visible") is False and "button#notice" not in b0,
           (b0.get("button#bell"), b0.get("span#bell-badge")))
-    check(f"{label}: with the notice, Notifications, 1 open, badge 1; the pane stays closed",
-          (b1.get("button#bell") or {}).get("label") == "Notifications, 1 open"
+    check(f"{label}: with the notice, Notices and Downloads, 1 notice open, badge 1; the pane stays closed",
+          (b1.get("button#bell") or {}).get("label") == "Notices and Downloads, 1 notice open"
           and (b1.get("span#bell-badge") or {}).get("text") == "1" and (b1.get("span#bell-badge") or {}).get("visible") is True
           and (b1.get("button#bell") or {}).get("expanded") == "false" and bool(seen.get("t_click0"))
           and not any(e["event"] == "notices-pane" and e["t"] < seen["t_click0"] for e in ev),
@@ -6050,9 +6050,9 @@ def scenario_notice_icon():
           a1.get("notices") is None and isinstance(a1.get("area"), list) and a1["area"][0] + a1["area"][2] == 1200
           and bool(seen.get("click2")), a1.get("area"))
     af = seen.get("after") or {}
-    check(f"{label}: its ✓ removes the notice: Notifications, 0 open, no badge",
+    check(f"{label}: its ✓ removes the notice: Notices and Downloads, 0 notices open, no badge",
           bool(seen.get("acked")) and bool(seen.get("none")) and (af.get("span#bell-badge") or {}).get("visible") is False
-          and (af.get("button#bell") or {}).get("label") == "Notifications, 0 open", (af.get("button#bell"), af.get("span#bell-badge")))
+          and (af.get("button#bell") or {}).get("label") == "Notices and Downloads, 0 notices open", (af.get("button#bell"), af.get("span#bell-badge")))
     held = [e["detail"] for e in ev if e["event"] == "address" and seen.get("added") and e["t"] >= seen["added"]["t"]]
     check(f"{label}: the field holds no notice and no address throughout (the empty view's state)",
           bool(held) and all(d["url"] == "" and d.get("refused") is False for d in held), held[-1:])
@@ -6076,8 +6076,9 @@ def scenario_notice_keyboard():
     keyboard: the launcher's field keeps it. Each notice is read out once
     by the bar's live region. Tab from the field reaches the bell; Enter
     closes the pane, Enter again opens it with the keyboard. In the pane,
-    Tab goes Sort, Acknowledge All, then each notice's line and its ✓, in
-    the order shown. Enter on the first ✓ acknowledges it, and the
+    Tab goes to the Notices tab (the right pane's tablist, the Human,
+    2026-12-05), then Sort, Acknowledge All, then each notice's line and
+    its ✓, in the order shown. Enter on the first ✓ acknowledges it, and the
     keyboard lands on the line now in its place; Enter on that line
     expands it; Tab to its ✓ and Enter: none left, and the keyboard lands
     on Sort (Acknowledge All, greyed out, can't take it)."""
@@ -6107,9 +6108,12 @@ def scenario_notice_keyboard():
         seen["opened"] = logged(is_event("notices-pane", open=True, launch=False), "Enter again to open it", after=t)
         seen["focus"] = logged(is_event("notices-focus"), "the pane to take the keyboard", after=t)
         seen["order"] = []
-        for n in range(4):
+        for n in range(5):
+            was = seen["order"][-1] if seen["order"] else None
             xdo("key", "Tab")
-            items = notices_until(st, f"kb pane {n}", lambda i: focused(i) is not None, tries=10)
+            # Read until the keyboard has moved from where it was: a read can
+            # come before the page has handled the key.
+            items = notices_until(st, f"kb pane {n}", lambda i: focused(i) not in (None, was), tries=10)
             seen["order"].append(focused(items))
         first, second = seen["ids"]
         seen["on ack"] = focused(notices_until(st, "kb on ack", lambda i: focused(i) == f"notice-ack-{first}", tries=10))
@@ -6136,11 +6140,11 @@ def scenario_notice_keyboard():
     check(f"{label}: the newest notice is read out by the bar's live region",
           live.get("text") == f"This isn't an address. {NOT_AN_ADDRESS_SENTENCE}", live)
     check(f"{label}: Tab from the field reaches the bell ({seen.get('at')} Tabs), named with its count",
-          bool(seen.get("at")) and (seen.get("bar", {}).get("button#bell") or {}).get("label") == "Notifications, 2 open", seen.get("at"))
+          bool(seen.get("at")) and (seen.get("bar", {}).get("button#bell") or {}).get("label") == "Notices and Downloads, 2 notices open", seen.get("at"))
     check(f"{label}: Enter on the bell closes the pane, Enter again opens it with the keyboard",
           bool(seen.get("closed")) and bool(seen.get("opened")) and bool(seen.get("focus")), [])
-    want = ["button#sort", "button#ack-all", f"notice-line-{ids[0]}", f"notice-ack-{ids[0]}"]
-    check(f"{label}: Tab in the pane: Sort, Acknowledge All, then the first notice's line and its ✓",
+    want = ["button#tab-notices", "button#sort", "button#ack-all", f"notice-line-{ids[0]}", f"notice-ack-{ids[0]}"]
+    check(f"{label}: Tab in the pane: the Notices tab, Sort, Acknowledge All, then the first notice's line and its ✓",
           seen.get("order") == want, (seen.get("order"), want))
     check(f"{label}: Enter on a ✓ acknowledges it, and the keyboard lands on the line now in its place",
           seen.get("on ack") == f"notice-ack-{ids[0]}" and bool(seen.get("acked")) and seen.get("landed") == f"notice-line-{ids[1]}",
@@ -7356,15 +7360,14 @@ def scenario_keys():
                                             "the downloads list open", after=t))
         seen["menus_open"] = menu_title(logged(lambda e: e["event"] == "menus" and menu_title(e, "show-downloads") == "Hide Downloads",
                                                "the menus to say Hide Downloads", after=t), "show-downloads")
-        # A press in the bar closes the downloads panel (close-downloads):
-        # the menus follow (review round 3: they stayed at Hide Downloads
-        # when another panel closed it; the notice panel that did is gone,
-        # the Human, 2026-12-04).
+        # The bell closes the right pane, which showed the downloads: the
+        # menus follow (review round 3: they stayed at Hide Downloads when
+        # another way closed the list).
         t = time.time()
-        if handled(st, "bar", {"type": "close-downloads"}):
+        if handled(st, "bar", {"type": "toggle-right-pane"}):
             seen["menus_closed"] = menu_title(logged(
                 lambda e: e["event"] == "menus" and menu_title(e, "show-downloads") == "Show Downloads",
-                "the menus to say Show Downloads once a press in the bar closed the downloads", after=t), "show-downloads")
+                "the menus to say Show Downloads once the bell closed the downloads", after=t), "show-downloads")
         # Alt+Home: R becomes the launcher in its place.
         t = press("r alt+Home", "alt+Home")
         seen["home"] = bool(logged(is_command("home"), "Home", after=t)
@@ -7417,8 +7420,8 @@ def scenario_keys():
           and not [c for c in commands if c["detail"]["command"] == "open-address" and a <= c["t"] <= b], seen.get("p_took_l"))
     check("keys: Ctrl+Shift+L opens the rows pane", seen.get("rows"), seen)
     check("keys: Ctrl+J opens the downloads list", seen.get("downloads"), seen)
-    check("keys: the menus' item says Hide Downloads while the panel is open, and Show Downloads once a press in the "
-          "bar has closed it", seen.get("menus_open") == "Hide Downloads" and seen.get("menus_closed") == "Show Downloads",
+    check("keys: the menus' item says Hide Downloads while the right pane shows the downloads, and Show Downloads once "
+          "the bell has closed it", seen.get("menus_open") == "Hide Downloads" and seen.get("menus_closed") == "Show Downloads",
           (seen.get("menus_open"), seen.get("menus_closed")))
     check("keys: Alt+Home makes the active page the launcher in its place", seen.get("home"), seen)
     p_keys = keys("P", start, end)
@@ -7491,10 +7494,10 @@ def scenario_terminal_ready_panel():
     """M5's review (B4): a terminal's page saying it is ready gives it the
     keyboard (O16) only if nothing of ours over it has the keyboard. New,
     then the launcher's Terminal button; as soon as the terminal's view is
-    built, before its page has loaded, the downloads panel is opened (the
-    bar's toggle-downloads), taking the keyboard. Then the terminal's page
-    says it is ready: the panel keeps the keyboard, so a real Escape closes
-    it, and the terminal isn't handed the keyboard while it is open. The
+    built, before its page has loaded, the right pane is opened (the
+    bar's toggle-right-pane, the bell), taking the keyboard. Then the
+    terminal's page says it is ready: the pane keeps the keyboard, so a
+    real Escape closes it, and the terminal isn't handed the keyboard while it is open. The
     order (the panel open before the page ready) is a control: the run
     can't choose it, and says so if it came the other way. Fails on the
     code before the fix: the ready terminal took the keyboard, and Escape
@@ -7508,17 +7511,16 @@ def scenario_terminal_ready_panel():
         if not opened:
             return
         t = time.time()
-        if not handled(st, "bar", {"type": "toggle-downloads"}):
+        if not handled(st, "bar", {"type": "toggle-right-pane"}):
             return
-        o["panel"] = logged(lambda e: e["event"] == "downloads-focus", "the panel to have the keyboard", after=t)
+        o["panel"] = logged(lambda e: e["event"] == "notices-focus", "the pane to have the keyboard", after=t)
         o["ready"] = logged(is_event("terminal-ready", entry="e1"), "the terminal ready", after=opened["t"])
         if not (o["panel"] and o["ready"]):
             return
         # The ready is handled (the keyboard given or not) as it is logged.
         te = o["t escape"] = time.time()
         xdo("key", "Escape")
-        o["closed"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is False,
-                             "the panel closed by Escape", after=te)
+        o["closed"] = logged(is_event("notices-pane", open=False), "the pane closed by Escape", after=te)
     steps_run(None, drive)
     label = "terminal ready, the panel open"
     panel, ready = o.get("panel"), o.get("ready")
@@ -17851,12 +17853,14 @@ def shield_shown(items):
 # Linux the ☰ menu (M5 part 2 T9a, D180: at the bar's right end, after
 # Downloads). The shield is a button of
 # the bar outside the field, right of it, first; the bell is the bar's
-# last button, after ☰ (the Human, 2026-12-04). The
+# last button, after ☰ (the Human, 2026-12-04), and since 2026-12-05 the
+# one button of the right pane, Notices and Downloads: there is no
+# Downloads button. The
 # rows-pane button is button#rows; its icon is a sidebar (D180), not ☰.
 # The bar has no Settings button (M6 T20; the Human, 2026-11-24): the ☰
 # menu's Settings… is the way there, and ☰ is last on the Mac's bar too.
 BAR_ORDER = ["button#rows", "button#back", "button#forward", "button#reload", "button#home", "button#new", "field",
-             "shield", "button#downloads", "button#menu", "button#bell"]
+             "shield", "button#menu", "button#bell"]
 
 
 def bar_field(items):
@@ -17900,7 +17904,7 @@ def bar_order(items):
 def shield_placed(items):
     """D171 in a bar-rects answer: one visible shield, outside the address
     field (their rects don't meet) and right of it, the first control right
-    of the field (no button between them), and Downloads right of the
+    of the field (no button between them), and the bell right of the
     shield. Returns (ok, what was seen)."""
     field = bar_field(items)
     shields = [r for name, (r, v) in (items or {}).items()
@@ -17912,9 +17916,9 @@ def shield_placed(items):
     between = [name for name, (r, v) in items.items()
                if v is True and isinstance(name, str) and name.startswith("button#") and name != "button#star"
                and isinstance(r, list) and fx + fw - 0.5 <= r[0] < s[0]]
-    dl = items.get("button#downloads", (None, None))[0]
-    after = isinstance(dl, list) and dl[0] >= s[0] + s[2] - 0.5
-    return outside_right and not between and after, {"field": field, "shield": s, "between": between, "downloads": dl}
+    bell = items.get("button#bell", (None, None))[0]
+    after = isinstance(bell, list) and bell[0] >= s[0] + s[2] - 0.5
+    return outside_right and not between and after, {"field": field, "shield": s, "between": between, "bell": bell}
 
 
 def rows_button_icon():
@@ -18299,15 +18303,15 @@ def scenario_menu():
             seen["click pane"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["pane"] is True,
                                         "the pane open", after=t)
             seen["click closed"] = popup_closed(t, "by the click on an item")
-        # The downloads panel's place, under its button, no longer the last control.
+        # The right pane's place, at the window's right edge under the bell.
         if handled(st, "bar", {"type": "toggle-pane"}):
             t = time.time()
-            dl = handled(st, "bar", {"type": "toggle-downloads"})
-            a = dl and logged(lambda e: e["event"] == "arrange" and e["detail"].get("downloads") is not None,
-                              "the downloads panel arranged", after=t)
-            seen["downloads"] = a and a["detail"]["downloads"]
-            seen["dl button"] = (bar_rects(st, "Downloads, open") or {}).get("button#downloads", (None, None))[0]
-            handled(st, "bar", {"type": "toggle-downloads"})
+            dl = handled(st, "bar", {"type": "toggle-right-pane"})
+            a = dl and logged(lambda e: e["event"] == "arrange" and e["detail"].get("notices") is not None,
+                              "the right pane arranged", after=t)
+            seen["downloads"] = a and a["detail"]["notices"]
+            seen["dl button"] = (bar_rects(st, "the right pane, open") or {}).get("button#bell", (None, None))[0]
+            handled(st, "bar", {"type": "toggle-right-pane"})
         # A terminal, in a second row.
         if new_terminal(st, "e3"):
             arr, items = open_menu(st, wid, "terminal")
@@ -18334,26 +18338,26 @@ def scenario_menu():
             seen["ended ready"] = logged(lambda e: e["event"] == "popup-message" and e["detail"]["message"] == "Ready",
                                          "the popup's page loaded again at the next open", after=t)
             seen["ended again"] = arr and items
-        # With no popup open, the Downloads panel open: the popup's process
-        # ending leaves the Downloads panel as it is.
+        # With no popup open, the right pane open: the popup's process
+        # ending leaves the pane as it is.
         t = time.time()
-        if handled(st, "bar", {"type": "toggle-downloads"}) and logged(
-                lambda e: e["event"] == "downloads" and e["detail"]["open"] is True, "the downloads panel open", after=t):
+        if handled(st, "bar", {"type": "toggle-right-pane"}) and logged(
+                is_event("notices-pane", open=True), "the right pane open", after=t):
             t = st.send("end-popup", "")
             seen["dl ended"] = logged(lambda e: e["event"] == "popup-ended", "the popup's process ended, Downloads open",
                                       after=t)
             seen["dl after"] = seen["dl ended"] and (bar_rects(st, "after the popup ended, Downloads open") or {})
-            seen["dl closed"] = any(e["event"] == "downloads" and e["detail"]["open"] is False and e["t"] >= t
+            seen["dl closed"] = any(e["event"] == "notices-pane" and e["detail"]["open"] is False and e["t"] >= t
                                     for e in events(CURRENT.get("log")))
     log = steps_run(None, drive)
     label = "T9a menu"
     bar = seen.get("bar") or {}
     ok, what = bar_order(bar)
-    check(f"{label}: the bar's controls, left to right, end with Downloads then ☰ (D180)", ok, what)
-    m, d = bar.get(MENU_BUTTON, (None, None))[0], bar.get("button#downloads", (None, None))[0]
-    check(f"{label}: the ☰ button is right of Downloads, the last control but the bell (the Human, 2026-12-04), "
+    check(f"{label}: the bar's controls, left to right, end with the shield, ☰ then the bell (D180)", ok, what)
+    m, d = bar.get(MENU_BUTTON, (None, None))[0], bar.get("button#bell", (None, None))[0]
+    check(f"{label}: the ☰ button is the last control but the bell (the Human, 2026-12-04), "
           "a button and 8 px from the window's right",
-          isinstance(m, list) and isinstance(d, list) and m[0] >= d[0] + d[2] and abs(m[0] + m[2] - (1200 - 8 - 38)) <= 1,
+          isinstance(m, list) and isinstance(d, list) and d[0] >= m[0] + m[2] and abs(m[0] + m[2] - (1200 - 8 - 38)) <= 1,
           (m, d))
     source = ((seen.get("source") or {}).get("detail") or {}).get("html") or ""
     name, icon, shapes = menu_button_icon(source)
@@ -18429,8 +18433,8 @@ def scenario_menu():
           bool(seen.get("click command")) and bool(seen.get("click pane")))
     check(f"{label}: ... and closes the menu", bool(seen.get("click closed")))
     dl, b = seen.get("downloads"), seen.get("dl button")
-    check(f"{label}: the downloads panel's right edge stays under the Downloads button's (DL_PANEL)",
-          dl == DL_PANEL and isinstance(b, list) and abs(dl[0] + dl[2] - (b[0] + b[2])) <= 1, (dl, b))
+    check(f"{label}: the right pane's right edge is the window's, under the bell (DL_PANEL)",
+          dl == DL_PANEL and isinstance(b, list) and abs(dl[0] + dl[2] - (b[0] + b[2])) <= 8 + 0.5, (dl, b))
     term = seen.get("terminal") or {}
     g = menu_greyed(term)
     check(f"{label}: on a terminal, Reload, Print, Find and Zoom In are greyed; Close row, Home and Next row apply",
@@ -18438,7 +18442,7 @@ def scenario_menu():
           sorted(g))
     pressed = [e["detail"] for e in events(log) if e["event"] == "popup" and seen.get("ended closed")
                and e["t"] >= seen["ended closed"]["t"]]
-    check(f"{label}: with no popup open, its web process ending leaves the Downloads panel open",
+    check(f"{label}: with no popup open, its web process ending leaves the right pane open",
           bool(seen.get("dl ended")) and seen.get("dl closed") is False, seen.get("dl closed"))
     check(f"{label}: the popup's web process ending closes the open menu (none left open off the window)",
           bool(seen.get("ended closed")), pressed[:2])
@@ -18743,8 +18747,7 @@ def scenario_shortcuts():
 
 
 # The bar's buttons that carry a data-mako of their own (the rest are listed
-# as button#<id>): none since M5 T6 (MN-P6), the Downloads button being
-# button#downloads. The address field is the page's div#display.
+# as button#<id>): none since M5 T6 (MN-P6), the bell being button#bell. The address field is the page's div#display.
 BAR_MAKO_BUTTONS = set()
 BAR_FIELD = "div#display"
 
@@ -19651,7 +19654,8 @@ def scenario_logind_wake():
 #            logged in answer to the step ["bar-rects", label]: pane-rects'
 #            script (main.md, "Live steps") run in the bar's view, so items
 #            are the bar's elements it names, each {mako, rect, visible}. The
-#            Downloads button is button#downloads (its id; M5 T6, MN-P6).
+#            right pane's button, the bell, is button#bell (its id; the
+#            Human, 2026-12-05: one button for Notices and Downloads).
 #            The bar's view is at the window's top left,
 #            so its CSS pixels are window coordinates (BAR_BUTTONS).
 #
@@ -19659,10 +19663,11 @@ def scenario_logind_wake():
 #   ["download-cancel", id]  cancels the running download `id` (the
 #            engine's cancel), as the list's own cancel control does.
 #
-# The list is opened by a real click on the Downloads button. Where the
-# list shows is the code's choice: the scenario reads only its state.
+# The list is opened by a real click on the bell, then, if the right pane
+# opened at Notices, a real click on its Downloads tab (open_list). Where
+# the list shows is the code's choice: the scenario reads only its state.
 
-DL_BUTTON = "button#downloads"  # the Downloads button, by its id
+DL_BUTTON = "button#bell"  # the right pane's one button, by its id
 
 
 def downloads_home(folder="Fetched"):
@@ -19731,7 +19736,7 @@ def bar_items_live(st, label):
 
 def button_seen(st, label, width, seen):
     """Reads the bar's elements and records in `seen[label]` whether the
-    Downloads button is there, visible, and wholly inside the bar (width
+    bell (the right pane's button) is there, visible, and wholly inside the bar (width
     `width`, its top 44 px): (ok, rect). Returns the rect, or None."""
     items = bar_items_live(st, label)
     item = (items or {}).get(DL_BUTTON)
@@ -19750,13 +19755,31 @@ def click_rect(wid, r):
 
 
 def open_list(st, wid, label, seen):
-    """Opens the list by a real click on the Downloads button; returns the
-    first `downloads` state logged open after the click, or None."""
+    """Opens the list as a user does: a real click on the bell (the right
+    pane's button), and, if the pane opened at Notices, a real click on its
+    Downloads tab. Returns the first `downloads` state logged open after
+    that, or None."""
     r = button_seen(st, label, 1200, seen)
     if not r:
         return None
     t = time.time()
     click_rect(wid, r)
+    pane = logged(lambda e: e["event"] == "notices-pane" and e["detail"]["open"] is True,
+                  f"the bell to open the right pane ({label})", after=t)
+    if not pane:
+        return None
+    if pane["detail"].get("tab") != "downloads":
+        # Read until the pane's page is laid out at its own width: a view
+        # just shown can keep the width it had off screen for a frame or
+        # two (WebKitGTK takes a view's size at a frame it draws).
+        tab = notices_until(st, f"the Downloads tab ({label})",
+                            lambda i: (i.get("button#tab-downloads") or {}).get("visible") is True
+                            and inside_rect((i.get("button#tab-downloads") or {}).get("rect"), DL_PANEL), tries=40)
+        t = click_item(wid, tab.get("button#tab-downloads"))
+        if t is None:
+            return None
+        if not logged(is_event("notices-tab", tab="downloads"), f"the Downloads tab chosen ({label})", after=t):
+            return None
     e = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
                f"the downloads list to open ({label})", after=t)
     return e["detail"] if e else None
@@ -19805,7 +19828,8 @@ SLOW_FIRST = 1 << 18  # what it sends before its gate
 def scenario_downloads():
     """M4 T2, D94, D101, D104 on Linux: a download goes to the system's
     Downloads folder (the XDG setting, here $HOME/Fetched), never to the
-    working folder or a guessed ~/Downloads. The Downloads button is on the
+    working folder or a guessed ~/Downloads. The bell (the right pane's
+    button, Notices and Downloads, the Human, 2026-12-05) is on the
     bar, visible and inside it in every state reached (the empty view, a
     page, the list open, the pane open, a terminal focused, a narrow
     window). A real click opens the list: this run's downloads, newest
@@ -20002,7 +20026,7 @@ def scenario_downloads():
     for state in ["the empty view", "a page shown, after a download", "the list open", "a download running",
                   "the pane open", "a terminal focused", "a narrow window (600 wide, the minimum)"]:
         ok, r = out["button"].get(state, (False, "not read"))
-        check(f"{label}: the Downloads button is on the bar and visible: {state}", ok, r)
+        check(f"{label}: the bell (the right pane's button) is on the bar and visible: {state}", ok, r)
 
     # The list.
     opened = out.get("opened")
@@ -20223,7 +20247,7 @@ def scenario_download_buttons():
     Three downloads, the list open (a real click): A and B held part way
     (/dl/slow with their own gates), C cut off (failed). The bar's elements
     are read with A and B running, and again once A has finished (in the
-    downloads panel's view since M5 part 2's T3, D172). Then A's
+    right pane's Downloads tab since the Human's ruling of 2026-12-05). Then A's
     Cancel and C's are clicked, and then B's, which is enabled: the panel's
     messages reach the browser in the order they are sent, so B's
     cancel-download arriving with none for A or C before it shows that the
@@ -20269,7 +20293,7 @@ def scenario_download_buttons():
                 click_rect(wid, shown[k][0])
                 out["ended-clicked"].append(k)
         click_rect(wid, shown["b"][0])
-        out["b-msg"] = logged(lambda e: e["event"] == "downloads-message"
+        out["b-msg"] = logged(lambda e: e["event"] == "notices-message"
                               and step_message({"type": "cancel-download", "id": int(ids["b"][1:])})(e["detail"]["message"]),
                               "B's cancel-download, from its Cancel clicked last", after=t)
         out["b-end"] = dl_latest(lambda i: i.get("id") == ids["b"] and i.get("state") == "cancelled",
@@ -20301,7 +20325,7 @@ def scenario_download_buttons():
         r = end.get(f"cancel-{ids.get(k)}")
         check(f"{label}: {what}, still has its Cancel, shown (it doesn't disappear)", bool(r) and r[1] is True, r)
     clicked = out.get("clicked")
-    sent = [e["detail"]["message"] for e in ev if clicked and e["t"] >= clicked and e["event"] == "downloads-message"
+    sent = [e["detail"]["message"] for e in ev if clicked and e["t"] >= clicked and e["event"] == "notices-message"
             and e["detail"]["message"].startswith("CancelDownload")]
     b_msg = out.get("b-msg")
     check(f"{label}: control: a real click on B's Cancel (enabled) sends its cancel-download, and B is cancelled",
@@ -20316,33 +20340,33 @@ def scenario_download_buttons():
 
 # ------------------------------------------- M5 part 2, T3: the downloads panel
 #
-# D172: the downloads list drops from its button as a small panel, about
-# 380 px wide, over the page rather than pushing it down. The panel is a
-# view of its own (assets/chrome/downloads.html), over the content views.
+# D172's list, since the Human's ruling of 2026-12-05 the right pane's
+# Downloads tab: a view of its own (assets/chrome/notices.html) floating
+# over the right edge of the pages, which keep their places.
 # What these scenarios read, beyond what is specified above:
-#   arrange {downloads}  the panel's place in the window, [x, y, w, h], or
-#            null while it is closed.
-#   downloads-rects {label, items}  the panel's elements (a `downloads-rects`
+#   arrange {notices}  the right pane's place in the window, [x, y, w, h],
+#            or null while it is closed.
+#   notices-rects {label, items}  the pane's elements (a `notices-rects`
 #            step, as bar-rects), each rect in the window's coordinates (the
-#            panel's place added), so a real click can go straight to it.
-#   downloads-message {message}  a message from the panel's page, as its
+#            pane's place added), so a real click can go straight to it.
+#   notices-message {message}  a message from the pane's page, as its
 #            Debug form (Ready, Close, CancelDownload { id: n }, ...).
-#   downloads-focus {}  the panel has been given the keyboard, as it is
-#            each time the views are arranged while it is open.
+#   notices-pane {open, launch, tab}  the pane opened or closed, and at
+#            which tab; notices-tab {tab}  a tab chosen in the pane;
+#            notices-focus {}  the pane given the keyboard.
 
 DL_UNDER = "http://localhost:8080/dl-under"
-# Where the panel is in a 1200-wide window (ui.md): its right edge under
-# the Downloads button's, two buttons (34 px and the 4 px gap each) in
-# from the bar's end, where the ☰ menu's (M5 part 2 T9a, D180) and the
-# bell's are (the Human, 2026-12-04).
-DL_PANEL = [1200 - 8 - 2 * 38 - 380, 44, 380, 240]
+# Where the right pane is in a 1200-wide, 800-tall window (ui.md,
+# notices_panel): the Sidebar's width at the window's right edge, from the
+# bar's bottom to the window's (the Human, 2026-12-04 and 2026-12-05).
+DL_PANEL = [1200 - 300, 44, 300, 800 - 44]
 
 
 def panel_items_live(st, label):
-    """Sends ["downloads-rects", label] and waits for its answer: {mako:
+    """Sends ["notices-rects", label] and waits for its answer: {mako:
     (rect in the window, visible)}, or None with a failed check."""
-    t = st.send("downloads-rects", label)
-    e = logged(lambda e: e["event"] == "downloads-rects" and e["detail"]["label"] == label,
+    t = st.send("notices-rects", label)
+    e = logged(lambda e: e["event"] == "notices-rects" and e["detail"]["label"] == label,
                f"the panel's elements ({label})", after=t)
     if not e:
         return None
@@ -20352,32 +20376,29 @@ def panel_items_live(st, label):
 
 
 def scenario_downloads_panel():
-    """M5 part 2, T3 (D172, D121, D104), on Linux. A page (/dl-under, all
-    #0c0) is shown and a download is held part way. A real click on the
-    Downloads button opens the panel: it is placed under the button, its
-    right edge the button's, its top the bar's bottom, 380 px wide, and
-    over the page: the bar's view keeps its height, and the page's area
-    and place are the same as with it closed (the arrangement's area and
-    pages, and the page's own viewport, as the page reports it from a
-    press). On screen the panel's grey shows inside its place, and the
-    page's green beside it, in the band the old list took. The item shows
-    its name and its Cancel, inside the panel; Linux makes no Pause or
-    Resume (D101). The button never goes away. The panel closes on a real
-    click on the page outside it, which the page itself gets (reported
-    where it was pressed); on Escape, the panel having the keyboard; on
-    the button again; on a click in the bar outside the button (the
-    address field); and on a click in the rows pane. A real click on its
-    Cancel cancels the download, and leaves the panel open. On screen the
-    panel is drawn down to its last row, at 1200 by 800 and, opened again
-    after a resize, at 600 by 400 over the page (M6 T18: before it, the
-    page's view, put in the container after the panel, was drawn over the
-    panel's lower rows there).
+    """M5 part 2, T3 (D172, D121, D104), as the right pane's Downloads tab
+    (the Human, 2026-12-05), on Linux. A page (/dl-under, all #0c0) is
+    shown and a download is held part way. A real click on the bell opens
+    the right pane (at Notices, the tab shown last at launch), and a real
+    click on its Downloads tab shows the list: the pane is placed at the
+    window's right edge, the Sidebar's width, from the bar's bottom down,
+    and over the page: the bar's view keeps its height, and the page's
+    area and place are the same as with it closed (the arrangement's area
+    and pages, and the page's own viewport, as the page reports it from a
+    press). On screen the pane's grey shows inside its place, and the
+    page's green beside it. The item shows its name and its Cancel, inside
+    the pane; Linux makes no Pause or Resume (D101). The bell never goes
+    away. The pane stays open on a real click on the page outside it
+    (which the page itself gets), on a click in the bar's address field
+    and on a click in the rows pane (the notice pane's rule, the Human,
+    2026-12-05); it closes on Escape, the pane having the keyboard, and on
+    the bell again. A real click on its Cancel cancels the download, and
+    leaves it open. On screen the pane is drawn down to its last row, at
+    1200 by 800 and, opened again by the bell after a resize, at its
+    Downloads tab (the tab shown last), at 600 by 400 over the page.
 
-    Fails on the code before T3: the list is in the bar's view, which grows
-    by 240 px and pushes the page down; there is no panel of its own.
-
-    Then the review's round 2: downloads_panel_keys_and_closing and
-    downloads_panel_full_screen, below."""
+    Then downloads_panel_keys_and_closing and downloads_panel_full_screen,
+    below."""
     reset_server_log()
     DL_SEEN.clear()
     home, folder = downloads_home()
@@ -20388,19 +20409,18 @@ def scenario_downloads_panel():
         return e["detail"] if e else None
 
     def closed(after, what):
-        return logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is False, f"the panel closed {what}",
-                      after=after)
+        return logged(is_event("notices-pane", open=False), f"the pane closed {what}", after=after)
 
     def opened(label):
-        """Opens the panel by a real click on the button and waits for the
-        views to be arranged for it (the first arrangement after the list
-        says it is open) and for the panel to have the keyboard
-        (out["focus"][label]). Returns that arrangement, or None."""
+        """Opens the pane at Downloads by real clicks (open_list) and waits
+        for the views to be arranged with it open and for it to have the
+        keyboard (out["focus"][label]). Returns that arrangement, or None."""
         t = time.time()
         state = open_list(st_box[0], wid_box[0], label, out["button"])
-        arr = state and arranged(t, f"the views arranged with the panel open ({label})", lambda d: True)
-        out["focus"][label] = arr and logged(lambda e: e["event"] == "downloads-focus",
-                                             f"the panel to have the keyboard ({label})", after=t)
+        arr = state and arranged(t, f"the views arranged with the pane open ({label})",
+                                 lambda d: isinstance(d.get("notices"), list))
+        out["focus"][label] = arr and logged(is_event("notices-focus"), f"the pane to have the keyboard ({label})",
+                                             after=t)
         return arr or None
 
     def click(x, y):
@@ -20409,6 +20429,14 @@ def scenario_downloads_panel():
         xdo("mousemove", "--window", wid_box[0], "600", "700")
         return t
 
+    def still_open(t0, what):
+        """Whether the pane stayed open from t0 to now: no close logged,
+        and a state read back from its page after."""
+        sync = panel_items_live(st_box[0], f"still open: {what}")
+        shut = [e for e in events(CURRENT.get("log")) if e["event"] == "notices-pane" and e["t"] >= t0
+                and e["detail"]["open"] is False]
+        return bool(sync) and not shut
+
     st_box, wid_box = [None], [None]
 
     def drive(st):
@@ -20416,8 +20444,8 @@ def scenario_downloads_panel():
         st_box[0], wid_box[0] = st, wid
         if not (wid and bar_ready()):
             return
-        out["ready"] = logged(lambda e: e["event"] == "downloads-message" and e["detail"]["message"] == "Ready",
-                              "the panel's page to be ready")
+        out["ready"] = logged(lambda e: e["event"] == "notices-message" and e["detail"]["message"] == "Ready",
+                              "the right pane's page to be ready")
         t = time.time()
         if not (handled(st, "bar", {"type": "navigate", "input": DL_UNDER}) and finished(DL_UNDER, after=t)):
             return
@@ -20428,6 +20456,7 @@ def scenario_downloads_panel():
                                        and (i.get("received") or 0) > 0, "the held download running", after=t)
         if not item:
             return
+        out["unopened"] = not any(e["event"] == "notices-pane" for e in events(CURRENT.get("log")))
         button_seen(st, "closed", 1200, out["button"])
         # 1. Open: where it is, and that it is over the page.
         out["open"] = opened("open")
@@ -20439,86 +20468,82 @@ def scenario_downloads_panel():
         inside, beside = (px + pw // 2, py + ph - 20), (px - 60, py + 100)
         out["pixels"] = shows(lambda: rgb_at(wid, [inside, beside]),
                               lambda v: bool(v[0] and v[1]) and hue_green(v[1]) and not hue_green(v[0]),
-                              "the panel's grey over the page, the page's green beside it")
+                              "the pane's grey over the page, the page's green beside it")
         # The active viewer's outline (D176) runs along the page's top,
-        # 2 px from y 44; the panel is drawn above it (the coordinator's
-        # ruling, T3): inside the panel's place that band shows the panel's
-        # own ground, beside it the outline's grey.
+        # 2 px from y 44; the pane is drawn above it: inside its place that
+        # band shows the pane's own ground, beside it the outline's grey.
         top_in, top_out = (px + pw // 2, py + 1), (px - 60, py + 1)
         out["top"] = shows(lambda: rgb_at(wid, [top_in, top_out]),
                            lambda v: bool(v[0] and v[1]) and is_panel_ground(v[0]) and is_outline_grey(v[1]),
-                           "the panel's top edge over the outline, the outline beside it")
-        # 2. A click on the page outside the panel: the page gets it, the panel closes.
+                           "the pane's top edge over the outline, the outline beside it")
+        # 2. A click on the page outside the pane: the page gets it, the pane stays.
         t = out["t_page"] = click(300, 160)
         out["page-press"] = wait_server(lambda p: p.startswith("/report/dlu-press?"), "the page's press report",
                                         after=t)
-        out["closed-page"] = closed(t, "by a click on the page")
-        # Closed, the outline runs along the page's top again where the
-        # panel was: no hole is left in it.
-        out["top-after"] = out["closed-page"] and shows(lambda: rgb_at(wid, [top_in]),
-                                                        lambda v: bool(v[0]) and is_outline_grey(v[0]),
-                                                        "the outline whole again where the panel was")
-        button_seen(st, "closed by a click on the page", 1200, out["button"])
-        # 3. Escape, the panel having the keyboard.
-        if opened("for Escape") and out["focus"]["for Escape"]:
+        out["stays-page"] = still_open(t, "a click on the page")
+        button_seen(st, "open after a click on the page", 1200, out["button"])
+        # 3. A click in the bar's address field: it stays.
+        f = (bar_items_live(st, "the field, pane open") or {}).get(BAR_FIELD)
+        if f and f[1] is True:
+            t = click(int(f[0][0] + 60), int(f[0][1] + f[0][3] / 2))
+            xdo("key", "Escape")
+            out["stays-bar"] = still_open(t, "a click in the bar")
+        # 4. A click in the rows pane: it stays.
+        t = time.time()
+        if handled(st, "bar", {"type": "toggle-pane"}):
+            out["pane-open"] = arranged(t, "the views arranged with the rows pane open",
+                                        lambda d: d.get("pane") is True)
+            t = click(130, 600)
+            out["stays-pane"] = still_open(t, "a click in the rows pane")
+        # 5. Escape, the pane having the keyboard (a click on its tab gives it).
+        tab = (notices_items(st, "the tab, for Escape") or {}).get("button#tab-downloads")
+        t = click_item(wid, tab)
+        if t:
+            focused = shows(lambda: focused_in(st, "notices-rects", "the tab focused"),
+                            lambda v: v == "button#tab-downloads", "the click to give the tab the keyboard")
             t = time.time()
             xdo("key", "Escape")
             out["closed-escape"] = closed(t, "by Escape")
-            out["escape-msg"] = logged(lambda e: e["event"] == "downloads-message" and e["detail"]["message"] == "Close",
-                                       "the panel's close, from Escape", after=t)
-        # 4. The button again.
-        if opened("for the button"):
-            r = button_seen(st, "open, for the button", 1200, out["button"])
+            out["escape-msg"] = logged(lambda e: e["event"] == "notices-message" and e["detail"]["message"] == "Close",
+                                       "the pane's close, from Escape", after=t)
+        # 6. The bell again.
+        if opened("for the bell"):
+            r = button_seen(st, "open, for the bell", 1200, out["button"])
             if r:
                 t = click(int(r[0] + r[2] / 2), int(r[1] + r[3] / 2))
-                out["closed-button"] = closed(t, "by the button")
-        # 5. A click in the bar outside the button: the address field.
-        if opened("for the bar"):
-            f = (bar_items_live(st, "the field, panel open") or {}).get(BAR_FIELD)
-            if f and f[1] is True:
-                t = click(int(f[0][0] + 60), int(f[0][1] + f[0][3] / 2))
-                out["closed-bar"] = closed(t, "by a click in the bar")
-                out["bar-msg"] = logged(lambda e: e["event"] == "chrome-message"
-                                        and e["detail"]["message"] == "CloseDownloads",
-                                        "the bar's close-downloads", after=t)
-        # 6. A click in the rows pane.
-        if handled(st, "bar", {"type": "toggle-pane"}) and opened("for the pane"):
-            out["pane-open"] = [e["detail"] for e in events(CURRENT.get("log")) if e["event"] == "arrange"][-1]
-            t = click(130, 600)
-            out["closed-pane"] = closed(t, "by a click in the pane")
-        # 7. Cancel by a real click in the panel, which stays open.
+                out["closed-button"] = closed(t, "by the bell")
+        # 7. Cancel by a real click in the pane, which stays open.
         if opened("for Cancel"):
             items = out["cancel-items"] = panel_items_live(st, "for Cancel")
             r = (items or {}).get(f"cancel-{item.get('id')}")
             if r and r[1] is True:
                 t = out["t_cancel"] = click(int(r[0][0] + r[0][2] / 2), int(r[0][1] + r[0][3] / 2))
-                out["cancel-msg"] = logged(lambda e: e["event"] == "downloads-message"
-                                           and step_message({"type": "cancel-download",
-                                                             "id": int(item["id"][1:])})(e["detail"]["message"]),
-                                           "the panel's cancel-download", after=t)
+                out["cancel-msg"] = logged(lambda e: e["event"] == "notices-message"
+                                           and e["detail"]["message"] == f"CancelDownload {{ id: {int(item['id'][1:])} }}",
+                                           "the pane's cancel-download", after=t)
                 out["cancelled"] = logged(lambda e: e["event"] == "downloads" and any(
                     i.get("id") == item.get("id") and i.get("state") == "cancelled" for i in dl_items(e["detail"])),
                     "the download cancelled", after=t)
+                out["stays-cancel"] = still_open(t, "a click on Cancel")
         # 8. On screen, drawn whole: at 1200 by 800 (open since 7), and at
-        # 600 by 400, opened after the resize, over the page.
-        out["t_resize"] = time.time()
+        # 600 by 400, opened by the bell after the resize, over the page.
         if out.get("cancelled"):
             out["drawn 1200"] = panel_bottom_drawn(wid, DL_PANEL, "at 1200 by 800", "downloads")
         t = time.time()
-        if handled(st, "bar", {"type": "toggle-downloads"}) and closed(t, "before the resize"):
-            # The pane, open since 6, is closed, so the panel lies over the page.
+        if handled(st, "bar", {"type": "toggle-right-pane"}) and closed(t, "before the resize"):
             t = time.time()
             if handled(st, "bar", {"type": "toggle-pane"}):
-                arranged(t, "the views arranged with the pane closed", lambda d: d.get("pane") is False)
+                arranged(t, "the views arranged with the rows pane closed", lambda d: d.get("pane") is False)
             t = time.time()
             xdo("windowsize", wid, "600", "400")
             if logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 600,
                       "the views laid out at 600 wide", after=t):
                 t = time.time()
-                if handled(st, "bar", {"type": "toggle-downloads"}):
-                    arr = out["open 600"] = arranged(t, "the views arranged with the panel open at 600",
-                                                     lambda d: isinstance(d.get("downloads"), list))
-                    out["drawn 600"] = arr and panel_bottom_drawn(wid, arr["downloads"], "at 600 by 400",
+                if handled(st, "bar", {"type": "toggle-right-pane"}):
+                    out["tab 600"] = logged(is_event("notices-pane", open=True), "the bell to open the pane", after=t)
+                    arr = out["open 600"] = arranged(t, "the views arranged with the pane open at 600",
+                                                     lambda d: isinstance(d.get("notices"), list))
+                    out["drawn 600"] = arr and panel_bottom_drawn(wid, arr["notices"], "at 600 by 400",
                                                                   "downloads")
 
     try:
@@ -20528,81 +20553,70 @@ def scenario_downloads_panel():
             direct_get("https://public.test:8443/dl/release?gate=dlp")
         except Exception:
             pass
-    ev = events(log)
     label = "downloads panel"
     item = out.get("item") or {}
-    check(f"{label}: control: the panel's page said it is ready", bool(out.get("ready")))
+    check(f"{label}: control: the right pane's page said it is ready", bool(out.get("ready")))
     check(f"{label}: control: the page shown, arranged, and a download held part way",
           bool(out.get("before")) and bool(item), (out.get("before"), item))
+    check(f"{label}: a download starting opens nothing (the bell shows it)", out.get("unopened") is True)
     before, opn = out.get("before") or {}, out.get("open") or {}
-    check(f"{label}: control: a real click on the button opened the panel, and it took the keyboard",
+    check(f"{label}: control: real clicks on the bell and the Downloads tab opened the list, with the keyboard",
           bool(opn) and bool(out["focus"].get("open")), (opn, out["focus"].get("open")))
-    check(f"{label}: the panel is placed under the button at the bar's right end, 380 px wide (D172)",
-          opn.get("downloads") == DL_PANEL, opn.get("downloads"))
-    b = (out["button"].get("open") or (False, None))[1]
-    d = opn.get("downloads")
-    check(f"{label}: its right edge is the Downloads button's, and its top the bar's bottom, below the button",
-          isinstance(b, list) and len(b) == 4 and isinstance(d, list) and abs((d[0] + d[2]) - (b[0] + b[2])) <= 1
-          and d[1] == 44 and b[1] + b[3] <= d[1], (b, d))
-    check(f"{label}: the page isn't pushed down: its area and its place are the same open as closed",
+    check(f"{label}: the pane is placed at the window's right edge, the Sidebar's width, below the bar",
+          opn.get("notices") == DL_PANEL, opn.get("notices"))
+    check(f"{label}: the page isn't pushed or narrowed: its area and its place are the same open as closed",
           bool(opn) and opn.get("area") == before.get("area") and opn.get("pages") == before.get("pages")
           and before.get("area") == [0, 44, 1200, 756], (before.get("area"), opn.get("area"), opn.get("pages")))
     from urllib.parse import parse_qsl
     press = (out.get("page-press") or {}).get("path") or ""
     q = dict(parse_qsl(press.split("?", 1)[1])) if "?" in press else {}
-    check(f"{label}: the page's own viewport is unchanged while it was open (1200 by 756, from its press)",
+    check(f"{label}: the page's own viewport is unchanged while it is open (1200 by 756, from its press)",
           q.get("w") == "1200" and q.get("h") == "756", press)
     px = out.get("pixels") or [None, None]
-    check(f"{label}: it is over the page: its grey shows in its place, the page's green beside it (the band the "
-          f"old list took)", bool(px[0] and px[1]) and hue_green(px[1]) and not hue_green(px[0]), px)
+    check(f"{label}: it is over the page: its grey shows in its place, the page's green beside it",
+          bool(px[0] and px[1]) and hue_green(px[1]) and not hue_green(px[0]), px)
     top = out.get("top") or [None, None]
-    check(f"{label}: control: the active viewer's outline runs along the page's top beside the panel",
+    check(f"{label}: control: the active viewer's outline runs along the page's top beside the pane",
           bool(top[1]) and is_outline_grey(top[1]), top)
-    check(f"{label}: the panel is drawn above the outline: its top edge isn't crossed by the outline's band",
+    check(f"{label}: the pane is drawn above the outline: its top edge isn't crossed by the outline's band",
           bool(top[0]) and is_panel_ground(top[0]), top)
-    after = (out.get("top-after") or [None])[0]
-    check(f"{label}: once it has closed, the outline's grey shows again at its top edge (no hole left)",
-          bool(after) and is_outline_grey(after), after)
     items = out.get("items") or {}
+    d = opn.get("notices")
     row_in = {k: v for k, v in items.items() if isinstance(k, str) and k.endswith(f"-{item.get('id')}")}
     cancel = items.get(f"cancel-{item.get('id')}")
-    check(f"{label}: the item has its Cancel, shown, inside the panel", bool(cancel) and cancel[1] is True
+    check(f"{label}: the item has its Cancel, shown, inside the pane", bool(cancel) and cancel[1] is True
           and isinstance(d, list) and inside_rect(cancel[0], d), (cancel, d))
     check(f"{label}: Linux makes no Pause or Resume (D101)", bool(items) and sorted(
         k for k in row_in if k.startswith(("pause-", "resume-"))) == [], sorted(row_in))
-    names = [i for i in items.items() if isinstance(i[0], str) and i[1][1] is True]
-    check(f"{label}: control: the panel's elements were read", bool(names), sorted(items)[:20])
-    for state in ("closed", "open", "closed by a click on the page", "open, for the button"):
+    for state in ("closed", "open", "open after a click on the page", "open, for the bell"):
         ok, r = out["button"].get(state, (False, "not read"))
-        check(f"{label}: the Downloads button is on the bar and visible (it never goes away): {state}", ok, r)
-    check(f"{label}: a click on the page outside the panel reaches the page, where it was pressed",
+        check(f"{label}: the bell is on the bar and visible (it never goes away): {state}", ok, r)
+    check(f"{label}: a click on the page outside the pane reaches the page, where it was pressed",
           q.get("x") == "300" and q.get("y") == str(160 - 44), press)
-    check(f"{label}: ... and closes the panel", bool(out.get("closed-page")))
-    check(f"{label}: on screen, the panel is drawn down to its last row at 1200 by 800",
+    check(f"{label}: ... and leaves the pane open", bool(out.get("stays-page")))
+    check(f"{label}: a click in the bar's address field leaves it open", bool(out.get("stays-bar")))
+    pane = out.get("pane-open") or {}
+    check(f"{label}: with the rows pane open, the pane is placed the same", pane.get("notices") == DL_PANEL
+          and pane.get("pane") is True, pane.get("notices"))
+    check(f"{label}: a click in the rows pane leaves it open", bool(out.get("stays-pane")))
+    check(f"{label}: Escape closes it (the pane's close)", bool(out.get("closed-escape")) and bool(out.get("escape-msg")))
+    check(f"{label}: the bell again closes it", bool(out.get("closed-button")))
+    check(f"{label}: a real click on its Cancel sends the pane's cancel-download, and the download is cancelled",
+          bool(out.get("cancel-msg")) and bool(out.get("cancelled")), (out.get("cancel-msg"), out.get("cancelled")))
+    check(f"{label}: ... and leaves it open", bool(out.get("stays-cancel")))
+    check(f"{label}: on screen, the pane is drawn down to its last row at 1200 by 800",
           is_panel_ground(out.get("drawn 1200")), out.get("drawn 1200"))
-    o600 = (out.get("open 600") or {}).get("downloads")
+    o600 = (out.get("open 600") or {}).get("notices")
     a600 = out.get("open 600") or {}
     p600 = (a600.get("pages") or [None])[0]
-    check(f"{label}: control: at 600 by 400 the panel opens inside the window, its last row over the page",
+    check(f"{label}: the bell opens it again at the tab shown last, Downloads",
+          ((out.get("tab 600") or {}).get("detail") or {}).get("tab") == "downloads", out.get("tab 600"))
+    check(f"{label}: control: at 600 by 400 the pane opens inside the window, its last row over the page",
           isinstance(o600, list) and o600[0] >= 0 and o600[0] + o600[2] <= 600 and o600[1] + o600[3] <= 400
           and a600.get("shown") == ["e1"] and a600.get("pane") is False and isinstance(p600, list)
           and inside_rect([o600[0] + 6, o600[1] + o600[3] - 6, 1, 1], p600), a600)
-    check(f"{label}: on screen, the panel is drawn down to its last row at 600 by 400",
+    check(f"{label}: on screen, the pane is drawn down to its last row at 600 by 400",
           is_panel_ground(out.get("drawn 600")), out.get("drawn 600"))
-    check(f"{label}: Escape closes it (the panel's close)", bool(out.get("closed-escape")) and bool(out.get("escape-msg")))
-    check(f"{label}: the button again closes it", bool(out.get("closed-button")))
-    check(f"{label}: a click in the bar outside the button closes it (the bar's close-downloads)",
-          bool(out.get("closed-bar")) and bool(out.get("bar-msg")))
-    pane = out.get("pane-open") or {}
-    check(f"{label}: with the pane open, the panel is placed the same", pane.get("downloads") == DL_PANEL
-          and pane.get("pane") is True, pane.get("downloads"))
-    check(f"{label}: a click in the rows pane closes it", bool(out.get("closed-pane")))
-    check(f"{label}: a real click on its Cancel sends the panel's cancel-download, and the download is cancelled",
-          bool(out.get("cancel-msg")) and bool(out.get("cancelled")), (out.get("cancel-msg"), out.get("cancelled")))
-    t = out.get("t_cancel")
-    end = out.get("t_resize") or float("inf")
-    after = [e["detail"]["open"] for e in ev if e["event"] == "downloads" and t and t <= e["t"] < end]
-    check(f"{label}: a click inside the panel leaves it open", bool(after) and all(after), after)
 
     downloads_panel_keys_and_closing()
     downloads_panel_full_screen()
@@ -20629,21 +20643,27 @@ def focused_in(st, target, label):
 
 
 def panel_open(st, wid, label, o):
-    """Opens the downloads panel by a real click on the button; waits for the
-    views to be arranged for it and for the panel to have the keyboard.
-    Returns that arrangement, or None. o["button"] records the button."""
+    """Opens the right pane at Downloads by real clicks (open_list); waits
+    for the views to be arranged for it and for the pane to have the
+    keyboard. Returns that arrangement, or None. o["button"] records the
+    bell."""
     t = time.time()
     state = open_list(st, wid, label, o["button"])
-    arr = state and logged(lambda e: e["event"] == "arrange", f"the views arranged with the panel open ({label})",
-                           after=t)
-    focus = arr and logged(lambda e: e["event"] == "downloads-focus", f"the panel to have the keyboard ({label})",
+    arr = state and logged(lambda e: e["event"] == "arrange" and isinstance(e["detail"].get("notices"), list),
+                           f"the views arranged with the pane open ({label})", after=t)
+    focus = arr and logged(lambda e: e["event"] == "notices-focus", f"the panel to have the keyboard ({label})",
                            after=t)
     return arr["detail"] if arr and focus else None
 
 
 def panel_closed(after, what):
-    return logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is False, f"the panel closed {what}",
-                  after=after)
+    return logged(is_event("notices-pane", open=False), f"the pane closed {what}", after=after)
+
+
+def pane_shut(ev, t0, t1):
+    """The right pane's closes logged from t0 to t1."""
+    return [e for e in ev if e["event"] == "notices-pane" and e["detail"]["open"] is False and t0 and t1
+            and t0 <= e["t"] <= t1]
 
 
 def click_window(wid, x, y):
@@ -20654,29 +20674,29 @@ def click_window(wid, x, y):
 
 
 def downloads_panel_keys_and_closing():
-    """T3's review, round 2 (the coordinator's rulings), on Linux. A row of
-    two pages (/dl-under twice) and two downloads held a quarter of the way
-    (/dl/slow, its first quarter sent). With the panel open:
-    - each item has a progress bar, 4 px tall, in the panel, its fill a
+    """T3's review, round 2, as the right pane's Downloads tab (the Human,
+    2026-12-05: the pane floats and stays, closed only by the bell or
+    Escape), on Linux. A row of two pages (/dl-under twice) and three
+    downloads held a quarter of the way (/dl/slow, its first quarter
+    sent). With the pane open at Downloads:
+    - each item has a progress bar, 4 px tall, in the pane, its fill a
       quarter of its track, as much as has arrived (the approved mockup);
-    - Tab moves the keyboard among the panel's buttons and stays in the
-      panel, round from the last to the first; Shift+Tab goes back round,
-      and back (three downloads, so Shift+Tab from the last's first is told
-      from Tab: round 3);
+      the bell draws their progress too (a quarter, the three as one);
+    - Tab from the Downloads tab goes into its panel, to the newest
+      item's Cancel, then the next's;
     - a dialog from a page in a row not shown (/alert-later, in row e5,
-      let go once the panel is open) leaves it open (round 3);
-    - a right-click inside it (WebKit's own menu) leaves it open, though
-      the menu's grab is reported as the window losing the keyboard
-      (round 3);
-    - Escape closes it and leaves the keyboard on the Downloads button,
-      its focus ring drawn, our grey solid outline (rounds 3 and 4): a
-      Space then (real keys) opens it again;
-    - a click on a page closes it and hands that page the keyboard once
-      (one `focus`, not two);
-    - a press on the divider between the pages closes it;
-    - the window losing the keyboard (another window focused) closes it;
+      let go once the pane is open) leaves it open;
+    - a right-click inside it (WebKit's own menu) leaves it open;
+    - Escape closes it and leaves the keyboard on the bell, its focus
+      ring drawn, our grey solid outline: a Space then (real keys) opens
+      it again, at Downloads, the tab shown last, with the keyboard;
+    - a click on a page leaves it open, the page getting the press and
+      the keyboard once (one `focus`, not two);
+    - a press on the divider between the pages leaves it open;
+    - the window losing the keyboard (another window focused) leaves it
+      open;
     - a page's dialog (an alert as the page loads, in the focused page)
-      closes it."""
+      leaves it open."""
     reset_server_log()
     DL_SEEN.clear()
     home, folder = downloads_home()
@@ -20713,36 +20733,45 @@ def downloads_panel_keys_and_closing():
         o["open"] = panel_open(st, wid, "keys", o)
         if not o["open"]:
             return
-        # A hidden row's dialog: the panel stays open.
+        # A hidden row's dialog: the pane stays open.
         t = o["t_hidden"] = time.time()
         direct_get("https://public.test:8443/dl/release?gate=dlp2-alert")
         o["hidden-asked"] = logged(lambda e: e["event"] == "dialog-asked", "the hidden page's alert", after=t)
-        o["hidden-sync"] = o["hidden-asked"] and our_items(st, "downloads-rects", "after the hidden alert")
+        o["hidden-sync"] = o["hidden-asked"] and our_items(st, "notices-rects", "after the hidden alert")
         o["t_hidden_end"] = time.time()
-        # Progress bars, and Tab.
-        o["bars"] = {k: v for k, v in ((i.get("mako"), i) for i in our_items(st, "downloads-rects", "bars") or [])
+        # Progress bars, the bell's, and Tab.
+        o["bars"] = {k: v for k, v in ((i.get("mako"), i) for i in our_items(st, "notices-rects", "bars") or [])
                      if isinstance(k, str) and k.startswith(("progress-", "fill-"))}
+        o["bell"] = {k: v for k, v in ((i.get("mako"), i) for i in our_items(st, "bar-rects", "bell bars") or [])
+                     if k in ("span#bell-progress", "span#bell-fill", DL_BUTTON)}
         cancels = [f"cancel-{i}" for i in ids]
         o["tabs"] = []
-        for key, want in (("Tab", cancels[0]), ("Tab", cancels[1]), ("Tab", cancels[2]), ("Tab", cancels[0]),
-                          ("shift+Tab", cancels[2]), ("shift+Tab", cancels[1])):
+        tab = (notices_items(st, "the tab, for Tab") or {}).get("button#tab-downloads")
+        click_item(wid, tab)
+        shows(lambda: focused_in(st, "notices-rects", "on the tab"), lambda v: v == "button#tab-downloads",
+              "the Downloads tab to have the keyboard")
+        for key, want in (("Tab", cancels[0]), ("Tab", cancels[1])):
             xdo("key", key)
-            o["tabs"].append((key, want, shows(lambda: focused_in(st, "downloads-rects", "tab"), lambda v: v == want,
+            o["tabs"].append((key, want, shows(lambda: focused_in(st, "notices-rects", "tab"), lambda v: v == want,
                                                f"{key} to move the keyboard to {want}")))
         # A right-click inside the panel: WebKit's menu, the panel left open.
         before = set(top_windows())
         px, py, pw, ph = DL_PANEL
         t = o["t_right"] = time.time()
         xdo("mousemove", "--window", wid, str(px + pw // 2), str(py + ph - 20), "click", "3")
-        o["menu"] = wait_until(lambda: set(top_windows()) - before, "the panel's right-click menu on screen", x=True)
-        o["right-sync"] = our_items(st, "downloads-rects", "after the right-click")
+        o["menu"] = wait_until(lambda: set(top_windows()) - before, "the pane's right-click menu on screen", x=True)
+        o["right-sync"] = our_items(st, "notices-rects", "after the right-click")
         o["t_right_end"] = time.time()
         xdo("key", "Escape")  # the menu's: it closes
         if o["menu"]:
             wait_until(lambda: not (set(top_windows()) - before), "the menu gone", x=True)
         xdo("mousemove", "--window", wid, "600", "700")
-        # Escape: closed, the keyboard on the Downloads button, its ring
-        # drawn; Space opens it again.
+        # Escape (the pane given the keyboard by a click on its tab):
+        # closed, the keyboard on the bell, its ring drawn; Space opens it
+        # again.
+        click_item(wid, (notices_items(st, "the tab, for Escape") or {}).get("button#tab-downloads"))
+        shows(lambda: focused_in(st, "notices-rects", "on the tab for Escape"), lambda v: v == "button#tab-downloads",
+              "the Downloads tab to have the keyboard, for Escape")
         t = time.time()
         xdo("key", "Escape")
         o["esc-closed"] = panel_closed(t, "by Escape")
@@ -20752,28 +20781,30 @@ def downloads_panel_keys_and_closing():
             b = next((i for i in items if i.get("mako") == DL_BUTTON), {})
             return (b.get("focused"), b.get("ring"))
         o["esc-focus"] = o["esc-closed"] and shows(ring, lambda v: v == (True, "solid"),
-                                                   "the keyboard on the Downloads button, its ring drawn")
+                                                   "the keyboard on the bell, its ring drawn")
         t = time.time()
         xdo("key", "space")
-        o["space"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
-                            "Space on the button to open the panel", after=t)
-        o["space-focus"] = o["space"] and logged(lambda e: e["event"] == "downloads-focus",
-                                                 "the panel to have the keyboard again", after=t)
-        # A click on the page: one hand-over of the keyboard.
+        o["space"] = logged(is_event("notices-pane", open=True, tab="downloads"),
+                            "Space on the bell to open the pane at Downloads", after=t)
+        o["space-focus"] = o["space"] and logged(lambda e: e["event"] == "notices-focus",
+                                                 "the pane to have the keyboard again", after=t)
+        # A click on the page: one hand-over of the keyboard, the pane open.
         if o["space-focus"]:
             t = o["t_page"] = click_window(wid, 200, 400)
-            o["page-closed"] = panel_closed(t, "by a click on the page")
             o["page-press"] = wait_server(lambda p: p.startswith("/report/dlu-press?"), "e1's press report", after=t)
             sync = our_items(st, "bar-rects", "after the page click")
             o["t_sync"] = time.time() if sync is not None else None
-        # The divider.
-        arr = panel_open(st, wid, "divider", o)
-        d = arr and (arr.get("dividers") or [None])[0]
+        # The divider, the pane still open.
+        arr = [e["detail"] for e in events(CURRENT.get("log")) if e["event"] == "arrange"]
+        d = arr and (arr[-1].get("dividers") or [None])[0]
+        o["t_divider"] = time.time()
         if isinstance(d, list):
             t = click_window(wid, d[0] + d[2] / 2, 600)
-            o["divider-closed"] = panel_closed(t, "by a press on the divider")
+            o["divider-sync"] = our_items(st, "notices-rects", "after the divider")
+        o["t_divider_end"] = time.time()
         # The window losing the keyboard.
-        if panel_open(st, wid, "focus", o):
+        o["t_focus"] = time.time()
+        if True:
             rec = subprocess.Popen(["dbus-run-session", "--", str(DROP_RECEIVER)],
                                    env=clean_env({"RECEIVER_SECONDS": "60"}), cwd=str(WORK), stdout=open(out, "w"),
                                    stderr=subprocess.DEVNULL, start_new_session=True)
@@ -20783,16 +20814,20 @@ def downloads_panel_keys_and_closing():
                 if rid:
                     t = time.time()
                     xdo("windowfocus", "--sync", rid[0])
-                    o["focus-closed"] = panel_closed(t, "by the window losing the keyboard")
+                    o["focus-lost"] = logged(is_event("window-focused", focused=False), "the window to lose the keyboard",
+                                             after=t)
+                    o["focus-sync"] = our_items(st, "notices-rects", "after the focus left")
+                    o["t_focus_end"] = time.time()
                     xdo("windowfocus", "--sync", wid)
             finally:
                 os.killpg(rec.pid, signal.SIGTERM)
                 rec.wait()
         # A page's dialog.
-        if panel_open(st, wid, "dialog", o):
-            t = st.send("bar", {"type": "navigate", "input": "http://localhost:8080/dialogs?kind=alert&on=load"})
-            o["asked"] = logged(lambda e: e["event"] == "dialog-asked", "the page's alert", after=t)
-            o["dialog-closed"] = panel_closed(t, "by the page's dialog")
+        t = o["t_dialog"] = time.time()
+        st.send("bar", {"type": "navigate", "input": "http://localhost:8080/dialogs?kind=alert&on=load"})
+        o["asked"] = logged(lambda e: e["event"] == "dialog-asked", "the page's alert", after=t)
+        o["dialog-sync"] = o["asked"] and our_items(st, "notices-rects", "after the dialog")
+        o["t_dialog_end"] = time.time()
 
     try:
         log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
@@ -20806,57 +20841,64 @@ def downloads_panel_keys_and_closing():
     label = "downloads panel, round 2"
     check(f"{label}: control: a row of two pages, e1 focused, and two downloads held a quarter of the way",
           bool(o.get("pair")) and bool(o.get("ids")), o.get("ids"))
-    check(f"{label}: control: the panel opened, with the keyboard", bool(o.get("open")))
-    d = (o.get("open") or {}).get("downloads")
+    check(f"{label}: control: the pane opened at Downloads, with the keyboard", bool(o.get("open")))
+    d = (o.get("open") or {}).get("notices")
     for i in o.get("ids") or ():
         track, fill = (o.get("bars") or {}).get(f"progress-{i}"), (o.get("bars") or {}).get(f"fill-{i}")
         tr, fr = (track or {}).get("rect"), (fill or {}).get("rect")
         ok = bool(track and fill) and track.get("visible") is True and fill.get("visible") is True \
             and isinstance(d, list) and inside_rect(tr, d) and round(tr[3]) == 4 and abs(fr[2] - tr[2] / 4) <= 2 \
             and abs(fr[0] - tr[0]) <= 0.5
-        check(f"{label}: {i} has a progress bar 4 px tall in the panel, its fill a quarter of its track (as received)",
+        check(f"{label}: {i} has a progress bar 4 px tall in the pane, its fill a quarter of its track (as received)",
               ok, (tr, fr))
+    bell = o.get("bell") or {}
+    btrack, bfill = (bell.get("span#bell-progress") or {}), (bell.get("span#bell-fill") or {})
+    btr, bfr = btrack.get("rect"), bfill.get("rect")
+    check(f"{label}: the bell draws the downloads' progress inside it: a quarter, the three as one, and its name says so",
+          btrack.get("visible") is True and isinstance(btr, list) and isinstance(bfr, list)
+          and inside_rect(btr, (bell.get(DL_BUTTON) or {}).get("rect") or [0, 0, 0, 0]) and abs(bfr[2] - btr[2] / 4) <= 1
+          and "downloading, 25%" in ((bell.get(DL_BUTTON) or {}).get("label") or ""),
+          (btr, bfr, (bell.get(DL_BUTTON) or {}).get("label")))
     for key, want, got in o.get("tabs") or [("Tab", "?", None)]:
-        check(f"{label}: {key} moves the keyboard to {want}, staying in the panel", got == want, got)
-    check(f"{label}: control: six keys were tried", len(o.get("tabs") or []) == 6, o.get("tabs"))
-    t0, t1 = o.get("t_hidden"), o.get("t_hidden_end")
-    shut = [e for e in ev if e["event"] == "downloads" and e["detail"]["open"] is False and t0 and t1
-            and t0 <= e["t"] <= t1]
+        check(f"{label}: {key} moves the keyboard to {want}, from the Downloads tab into its panel", got == want, got)
+    check(f"{label}: control: two keys were tried", len(o.get("tabs") or []) == 2, o.get("tabs"))
+    shut = pane_shut(ev, o.get("t_hidden"), o.get("t_hidden_end"))
     check(f"{label}: control: the hidden row's page asked its alert", bool(o.get("hidden-asked")))
-    check(f"{label}: a dialog from a row not shown leaves the panel open", bool(o.get("hidden-sync")) and not shut,
+    check(f"{label}: a dialog from a row not shown leaves the pane open", bool(o.get("hidden-sync")) and not shut,
           shut)
     t0, t1 = o.get("t_right"), o.get("t_right_end")
-    shut = [e for e in ev if e["event"] == "downloads" and e["detail"]["open"] is False and t0 and t1
-            and t0 <= e["t"] <= t1]
-    lost = [e["detail"] for e in ev if e["event"] == "window-focused" and e["detail"]["focused"] is False
-            and t0 and t1 and t0 <= e["t"] <= t1]
-    check(f"{label}: control: a right-click inside the panel showed a menu", bool(o.get("menu")), o.get("menu"))
-    check(f"{label}: control: the right-click's menu took the window's keyboard (GTK's grab, reported as "
-          f"a focus loss): the case the panel must ride out", bool(lost), lost)
-    check(f"{label}: a right-click inside the panel leaves it open", bool(o.get("right-sync")) and not shut, shut)
+    shut = pane_shut(ev, t0, t1)
+    check(f"{label}: control: a right-click inside the pane showed a menu", bool(o.get("menu")), o.get("menu"))
+    check(f"{label}: a right-click inside the pane leaves it open", bool(o.get("right-sync")) and not shut, shut)
     gone = [e["detail"] for e in ev if e["event"] == "menu-dismissed" and t0 and e["t"] >= t0]
     print(f"     (reported, not checked) the menu's dismissal, the window active then or not: {gone[:2]}")
     check(f"{label}: Escape closes it", bool(o.get("esc-closed")))
-    check(f"{label}: ... and leaves the keyboard on the Downloads button, its focus ring drawn (read once it "
+    check(f"{label}: ... and leaves the keyboard on the bell, its focus ring drawn (read once it "
           f"has closed)", bool(o.get("esc-closed")) and o.get("esc-focus") == (True, "solid"), o.get("esc-focus"))
-    check(f"{label}: ... where Space opens it again, the panel taking the keyboard",
+    check(f"{label}: ... where Space opens it again at Downloads, the tab shown last, the pane taking the keyboard",
           bool(o.get("space")) and bool(o.get("space-focus")))
     t, ts = o.get("t_page"), o.get("t_sync")
     handed = [e["detail"].get("page") for e in ev if e["event"] == "focus" and t and ts and t <= e["t"] <= ts]
-    check(f"{label}: a click on a page closes it, the page getting the press",
-          bool(o.get("page-closed")) and bool(o.get("page-press")))
+    check(f"{label}: a click on a page leaves it open, the page getting the press",
+          bool(o.get("page-press")) and bool(ts) and not pane_shut(ev, t, ts))
     check(f"{label}: ... and hands that page the keyboard once", handed == ["e1"], handed)
-    check(f"{label}: a press on the divider closes it", bool(o.get("divider-closed")))
-    check(f"{label}: the window losing the keyboard closes it", bool(o.get("focus-closed")))
+    check(f"{label}: a press on the divider leaves it open",
+          bool(o.get("divider-sync")) and not pane_shut(ev, o.get("t_divider"), o.get("t_divider_end")))
+    check(f"{label}: control: the window lost the keyboard", bool(o.get("focus-lost")))
+    check(f"{label}: the window losing the keyboard leaves it open",
+          bool(o.get("focus-sync")) and not pane_shut(ev, o.get("t_focus"), o.get("t_focus_end")))
     check(f"{label}: control: the page's alert was asked", bool(o.get("asked")))
-    check(f"{label}: a page's dialog closes it", bool(o.get("dialog-closed")))
+    check(f"{label}: a page's dialog leaves it open",
+          bool(o.get("dialog-sync")) and not pane_shut(ev, o.get("t_dialog"), o.get("t_dialog_end")))
 
 
 def downloads_panel_full_screen():
-    """T3's review, round 2: a page going full screen closes the panel. The
-    page (/fs-delayed) asks for full screen 1.5 s after a click on it;
-    the panel is opened (a real click on its button) in between, and is
-    closed once the page is full screen."""
+    """T3's review, round 2, as the right pane (the Human, 2026-12-05: it
+    stays until the bell or Escape closes it): a page going full screen
+    hides the pane, which stays open, and it shows again where it was once
+    the page leaves full screen. The page (/fs-delayed) asks for full
+    screen 1.5 s after a click on it; the pane is opened at Downloads (real
+    clicks on the bell and its tab) before that click."""
     reset_server_log()
     data = WORK / f"dlp-fs-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "https://public.test:8443/fs-delayed?n=A", "page"), None)])
@@ -20867,28 +20909,34 @@ def downloads_panel_full_screen():
         if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
                 and logged(loaded("e1"), "e1 to load")):
             return
+        # The pane first: a click on the page leaves it open.
+        t_open = time.time()
+        o["open"] = panel_open(st, wid, "before full screen", o)
+        o["opened"] = logged(is_event("notices-pane", open=True), "the pane open", after=t_open)
         t = click_window(wid, 300, 300)
         if not wait_server(lambda p: fsd(p) == "/report/fsd-clicked?n=A", "the page's click", after=t):
             return
-        t_open = time.time()
-        o["open"] = panel_open(st, wid, "before full screen", o)
-        o["opened"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True, "the panel open",
-                             after=t_open)
         o["granted"] = wait_server(lambda p: fsd(p) == "/report/fsd-granted?n=A", "full screen granted", after=t)
         o["full"] = logged(lambda e: e["event"] == "arrange-full-screen", "the page arranged full screen", after=t)
-        o["closed"] = o["opened"] and panel_closed(o["opened"]["t"], "by full screen")
+        t_out = time.time()
         xdo("key", "Escape")
-        wait_server(lambda p: fsd(p) == "/report/fsd-state?in=0&n=A", "the page out of full screen", after=t)
+        o["out"] = wait_server(lambda p: fsd(p) == "/report/fsd-state?in=0&n=A", "the page out of full screen", after=t)
+        o["back"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("notices") == DL_PANEL,
+                           "the pane shown again where it was", after=t_out)
+        o["t_end"] = time.time()
 
     with fullscreen_wm():
-        steps_run(None, drive, data_dir=data)
+        log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
     label = "downloads panel, full screen"
-    full, opened, closed = o.get("full"), o.get("opened"), o.get("closed")
-    check(f"{label}: control: the panel was open, with the keyboard, before the page went full screen",
+    full, opened = o.get("full"), o.get("opened")
+    check(f"{label}: control: the pane was open, with the keyboard, before the page went full screen",
           bool(o.get("open")) and bool(opened) and bool(full) and opened["t"] <= full["t"], (opened, full))
-    check(f"{label}: control: full screen granted", bool(o.get("granted")))
-    check(f"{label}: the page going full screen closes the panel", bool(closed) and bool(full)
-          and closed["t"] >= full["t"], (closed, full))
+    check(f"{label}: control: full screen granted, and left", bool(o.get("granted")) and bool(o.get("out")))
+    shut = pane_shut(ev, opened and opened["t"], o.get("t_end"))
+    check(f"{label}: the page going full screen hides the pane without closing it", bool(full) and not shut, shut)
+    check(f"{label}: ... and it shows again where it was once the page leaves full screen", bool(o.get("back")))
+
 
 def is_panel_ground(rgb):
     """Whether a point shows the downloads panel's ground (#f4f4f4, its light
@@ -29517,22 +29565,24 @@ def scenario_settings():
         watch_on(t, 0.5)  # the subject: no close on a click in the browser's window
         seen["click kept"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "settings-window" and e["t"] >= t]
         seen["click shown"] = settings_windows()
-        # The downloads panel: it opens over the page with Settings up,
-        # which stays, and closes as Settings opens.
+        # The right pane (the bell): it opens over the page with Settings
+        # up, which stays, and stays open as Settings comes back (it is no
+        # panel: only the bell or Escape closes it, the Human, 2026-12-05).
         dl = (bar_items_live(st, "Downloads, Settings open") or {}).get(DL_BUTTON)
         if dl and dl[1] is True:
             t = time.time()
             click_rect(wid, dl[0])
-            seen["dl opened"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
-                                       "the downloads panel open", after=t)
+            seen["dl opened"] = logged(is_event("notices-pane", open=True), "the right pane open", after=t)
             watch_on(t, 0.5)  # the subject: the Settings window stays
             seen["dl kept"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "settings-window"
                                and e["t"] >= t]
             xdo("windowfocus", "--sync", wid)  # no window manager: the click gave it no keyboard
             t = open_settings_key("over Downloads")
             seen["settings over dl"] = t and settings_opened(t, "by Ctrl+,, Downloads open")
-            seen["dl closed"] = t and logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is False,
-                                             "the downloads panel closed as the window lost the keyboard", after=t)
+            if t:
+                watch_on(t, 0.5)  # the subject: the pane stays as the window loses the keyboard
+            seen["dl closed"] = t and [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "notices-pane"
+                                       and e["t"] >= t and e["detail"]["open"] is False]
         # Moved, closed and opened again: where it was.
         sid = settings_windows()
         if sid:
@@ -29827,10 +29877,10 @@ def scenario_settings():
         check(f"{label}: {key} moves the keyboard to {want}, staying in the window", got == want, got)
     check(f"{label}: a click in the browser's window leaves it open (a window, not a panel)",
           seen.get("click kept") == [] and bool(seen.get("click shown")), (seen.get("click kept"), seen.get("click shown")))
-    check(f"{label}: the downloads panel opens with the window up, which stays",
+    check(f"{label}: the right pane opens with the window up, which stays",
           bool(seen.get("dl opened")) and seen.get("dl kept") == [], seen.get("dl kept"))
-    check(f"{label}: ... and Ctrl+, brings Settings back, the downloads panel closing as the browser's window loses "
-          "the keyboard", bool(seen.get("settings over dl")) and bool(seen.get("dl closed")))
+    check(f"{label}: ... and Ctrl+, brings Settings back, the right pane staying open as the browser's window loses "
+          "the keyboard", bool(seen.get("settings over dl")) and seen.get("dl closed") == [], seen.get("dl closed"))
     moved, back = seen.get("moved"), seen.get("moved back")
     check(f"{label}: moved, closed and opened again, it comes back where it was (for the run)",
           bool(moved) and moved[:2] == (60, 70) and bool(back) and back[:2] == moved[:2], (moved, back))
@@ -30814,6 +30864,182 @@ def notice_launch(st, seen, count=1):
     return wid if seen["state"] and seen["bell"] and seen["ready"] else None
 
 
+def scenario_right_pane():
+    """The Human's ruling of 2026-12-05: the notice pane and the downloads
+    panel are one floating right pane, tabs Notices and Downloads (the
+    Sidebar's tab look, ARIA tablist and keys), opened by one bar button,
+    the bell, which shows the notices' badge and the downloads' progress.
+    One acknowledge-only notice at launch (MAKO_TEST_EXTRA_NOTICE=1) opens
+    the pane by itself at Notices. The bar has the bell and no Downloads
+    button; the bell is named "Notices and Downloads, 1 notice open", its
+    badge 1. The pane's tablist holds Notices (selected) and Downloads. A
+    click on the Notices tab gives it the keyboard; Right shows Downloads,
+    Left Notices again, End Downloads, Home Notices (each `notices-tab`,
+    the shown panel switching). Then on Downloads, Escape closes the pane,
+    the keyboard back on the bell. A real click on the bell opens it at
+    Notices, though Downloads was shown last: a notice is open. Its ✓
+    acknowledges it; the bell closes the pane, and opens it again at
+    Downloads, chosen there just before (the tab shown last, no notice
+    open). Ctrl+J (Show Downloads) closes it, as it shows Downloads, and
+    opens it again at Downloads from Notices' last tab too. A download
+    starting opens nothing: the bell draws its progress (a track under
+    its badge, its name saying "downloading")."""
+    reset_server_log()
+    DL_SEEN.clear()
+    home, folder = downloads_home()
+    seen = {}
+
+    def focused(items):
+        return next((k for k, v in items.items() if v.get("focused")), None)
+
+    def tab_shown(items):
+        return [t for t in ("notices", "downloads") if (items.get(f"button#tab-{t}") or {}).get("selected") == "true"]
+
+    def drive(st):
+        wid = notice_launch(st, seen, count=1)
+        if not wid:
+            return
+        seen["launch tab"] = (seen.get("pane") or {}).get("detail", {}).get("tab")
+        seen["bar"] = bell_bar(st, "rp bar")
+        seen["pane0"] = notices_until(st, "rp tabs", lambda i: bool(i.get("button#tab-downloads")))
+        # The tablist's keys, the keyboard on the Notices tab by a click.
+        click_item(wid, seen["pane0"].get("button#tab-notices"))
+        seen["on tab"] = focused(notices_until(st, "rp on tab", lambda i: focused(i) == "button#tab-notices", tries=20))
+        seen["keys"] = []
+        for key, want in (("Right", "downloads"), ("Left", "notices"), ("End", "downloads"), ("Home", "notices"),
+                          ("Right", "downloads")):
+            t = time.time()
+            xdo("key", key)
+            told = logged(is_event("notices-tab", tab=want), f"{key} to show {want}", after=t)
+            items = notices_until(st, f"rp key {key} {want}", lambda i: tab_shown(i) == [want], tries=20)
+            panel = "div#downloads-panel" if want == "downloads" else "div#notices-panel"
+            seen["keys"].append((key, want, bool(told), tab_shown(items), visible(items, panel),
+                                 focused(items)))
+        # Escape closes it, the keyboard back on the bell.
+        t = time.time()
+        xdo("key", "Escape")
+        seen["esc"] = logged(is_event("notices-pane", open=False), "Escape to close the pane", after=t)
+        seen["esc bell"] = seen["esc"] and shows(lambda: (bell_bar(st, "rp after escape").get(DL_BUTTON) or {}).get("focused"),
+                                                 lambda v: v is True, "the keyboard on the bell")
+        # The bell, a notice open: Notices, though Downloads was shown last.
+        r = (seen["bar"].get(DL_BUTTON) or {}).get("rect")
+        if not isinstance(r, list):
+            return
+        t = time.time()
+        click_rect(wid, r)
+        seen["bell notice"] = logged(is_event("notices-pane", open=True), "the bell to open the pane", after=t)
+        nid = seen["ids"][0] if seen.get("ids") else None
+        t = click_item(wid, notices_until(st, "rp ack", lambda i: visible(i, f"notice-ack-{nid}")).get(f"notice-ack-{nid}"))
+        seen["acked"] = t and logged(is_event("notice-acknowledged", id=nid), "the ✓", after=t)
+        seen["after ack"] = t and bell_at(t, 0, "the bell to count none")
+        # Downloads chosen, closed by the bell, opened by it again: Downloads.
+        click_item(wid, notices_items(st, "rp tab dl").get("button#tab-downloads"))
+        logged(is_event("notices-tab", tab="downloads"), "the Downloads tab chosen")
+        t = time.time()
+        click_rect(wid, r)
+        seen["bell closed"] = logged(is_event("notices-pane", open=False), "the bell to close the pane", after=t)
+        t = time.time()
+        click_rect(wid, r)
+        seen["bell last"] = logged(is_event("notices-pane", open=True), "the bell to open the pane again", after=t)
+        # Ctrl+J (Show Downloads) closes it, shown at Downloads; the tab
+        # chosen Notices, closed, Ctrl+J opens it at Downloads.
+        t = time.time()
+        if handled(st, "bar", {"type": "navigate", "input": DL_UNDER}) and finished(DL_UNDER, after=t):
+            click_window(wid, 200, 400)
+            t = time.time()
+            xdo("key", "ctrl+j")
+            seen["j close"] = logged(is_event("notices-pane", open=False), "Ctrl+J to close the pane at Downloads",
+                                     after=t)
+            seen["menus closed"] = logged(lambda e: e["event"] == "menus" and menu_title(e, "show-downloads")
+                                          == "Show Downloads", "the menus to say Show Downloads", after=t)
+            t = time.time()
+            click_rect(wid, r)
+            if logged(is_event("notices-pane", open=True), "the bell to open the pane", after=t):
+                click_item(wid, notices_items(st, "rp tab notices").get("button#tab-notices"))
+                logged(is_event("notices-tab", tab="notices"), "the Notices tab chosen")
+                t = time.time()
+                click_rect(wid, r)
+                logged(is_event("notices-pane", open=False), "the bell to close the pane", after=t)
+                click_window(wid, 200, 400)
+                t = time.time()
+                xdo("key", "ctrl+j")
+                seen["j open"] = logged(is_event("notices-pane", open=True), "Ctrl+J to open the pane", after=t)
+                seen["j focus"] = logged(is_event("notices-focus"), "the pane to take the keyboard", after=t)
+                seen["menus open"] = logged(lambda e: e["event"] == "menus" and menu_title(e, "show-downloads")
+                                            == "Hide Downloads", "the menus to say Hide Downloads", after=t)
+                t = time.time()
+                xdo("key", "Escape")
+                logged(is_event("notices-pane", open=False), "Escape to close it", after=t)
+        # A download starting: nothing opens, the bell draws its progress.
+        t = seen["t_dl"] = time.time()
+        st.send("bar", {"type": "navigate", "input": dl_url("slow", "rp.bin", SLOW, "R", first=SLOW_FIRST, gate="rp")})
+        seen["held"] = dl_latest(lambda i: i.get("name") == "rp.bin" and i.get("received") == SLOW_FIRST,
+                                 "the download held at its first quarter", after=t)
+        seen["progress"] = seen["held"] and shows(
+            lambda: bell_bar(st, "rp progress"),
+            lambda b: (b.get("span#bell-progress") or {}).get("visible") is True
+            and "downloading, 25%" in ((b.get(DL_BUTTON) or {}).get("label") or ""),
+            "the bell to draw the download's progress")
+        seen["t_dl_end"] = time.time()
+        direct_get("https://public.test:8443/dl/release?gate=rp")
+        t = time.time()
+        seen["done"] = dl_latest(lambda i: i.get("name") == "rp.bin" and i.get("state") == "finished",
+                                 "the download finished", after=seen["t_dl"])
+        seen["after dl"] = seen["done"] and shows(lambda: bell_bar(st, "rp after dl"),
+                                                  lambda b: (b.get("span#bell-progress") or {}).get("visible") is False,
+                                                  "the bell's progress gone once it ended")
+
+    try:
+        log = steps_run(None, drive, data_dir=WORK / f"right-pane-{time.time_ns()}",
+                        extra={"MAKO_TEST_EXTRA_NOTICE": "1", "HOME": str(home)})
+    finally:
+        try:
+            direct_get("https://public.test:8443/dl/release?gate=rp")
+        except Exception:
+            pass
+    ev = events(log)
+    label = "right pane"
+    bar = seen.get("bar") or {}
+    bell = bar.get(DL_BUTTON) or {}
+    check(f"{label}: a notice at launch opens the pane by itself at Notices", seen.get("launch tab") == "notices",
+          seen.get("launch tab"))
+    check(f"{label}: one button: the bell, named Notices and Downloads with its count, badge 1; no Downloads button",
+          bell.get("label") == "Notices and Downloads, 1 notice open" and (bar.get("span#bell-badge") or {}).get("text") == "1"
+          and "button#downloads" not in bar, (bell.get("label"), sorted(k for k in bar if k.startswith("button#"))))
+    p0 = seen.get("pane0") or {}
+    tn, td = p0.get("button#tab-notices") or {}, p0.get("button#tab-downloads") or {}
+    check(f"{label}: the pane's tabs: Notices selected and Downloads, each a tab of the tablist",
+          (p0.get("div#tabs") or {}).get("role") == "tablist" and tn.get("role") == "tab" and td.get("role") == "tab"
+          and tn.get("selected") == "true" and td.get("selected") == "false" and tn.get("visible") is True
+          and td.get("visible") is True and tn.get("tabindex") == "0" and td.get("tabindex") == "-1", (tn, td))
+    check(f"{label}: control: a click on the Notices tab gave it the keyboard", seen.get("on tab") == "button#tab-notices",
+          seen.get("on tab"))
+    for key, want, told, shown, panel, f in seen.get("keys") or [("?", "?", False, [], False, None)]:
+        check(f"{label}: {key} on the tablist shows {want}, its panel, the keyboard on its tab",
+              told and shown == [want] and panel is True and f == f"button#tab-{want}", (told, shown, panel, f))
+    check(f"{label}: control: five keys were tried", len(seen.get("keys") or []) == 5)
+    check(f"{label}: Escape in the pane (on Downloads) closes it, the keyboard back on the bell",
+          bool(seen.get("esc")) and seen.get("esc bell") is True, seen.get("esc bell"))
+    check(f"{label}: the bell opens it at Notices while a notice is open, though Downloads was shown last",
+          ((seen.get("bell notice") or {}).get("detail") or {}).get("tab") == "notices", seen.get("bell notice"))
+    check(f"{label}: control: its ✓ acknowledged the notice, the bell counting none",
+          bool(seen.get("acked")) and bool(seen.get("after ack")))
+    check(f"{label}: the bell closes it, and opens it again at the tab shown last (Downloads, no notice open)",
+          bool(seen.get("bell closed")) and ((seen.get("bell last") or {}).get("detail") or {}).get("tab") == "downloads",
+          seen.get("bell last"))
+    check(f"{label}: Show Downloads (Ctrl+J) closes it while it shows Downloads, the menus saying Show Downloads",
+          bool(seen.get("j close")) and bool(seen.get("menus closed")))
+    check(f"{label}: ... and opens it at Downloads, Notices shown last, with the keyboard, the menus saying Hide Downloads",
+          ((seen.get("j open") or {}).get("detail") or {}).get("tab") == "downloads" and bool(seen.get("j focus"))
+          and bool(seen.get("menus open")), seen.get("j open"))
+    t0, t1 = seen.get("t_dl"), seen.get("t_dl_end")
+    opened = [e["detail"] for e in ev if e["event"] == "notices-pane" and t0 and t1 and t0 <= e["t"] <= t1]
+    check(f"{label}: control: a download held a quarter of the way", bool(seen.get("held")))
+    check(f"{label}: a download starting opens nothing", bool(seen.get("held")) and opened == [], opened)
+    check(f"{label}: the bell draws its progress, a track its name tells of (downloading, 25%)", bool(seen.get("progress")))
+    check(f"{label}: ... gone once the download has ended", bool(seen.get("after dl")))
+
+
 def check_launch_pane(label, seen, ev):
     """The notice pane opened once at launch by itself, floating over the
     right edge of the content (the content area still the window's whole
@@ -30840,7 +31066,7 @@ def scenario_notice_trust_now():
        Sidebar gets no notice for it.
     2. The pane shows the one notice collapsed: its icon, "Started
        untrusted" and its time; no ✓ and no buttons (it needs an answer);
-       Acknowledge All greyed out. The bell: "Notifications, 1 open", badge 1.
+       Acknowledge All greyed out. The bell: "Notices and Downloads, 1 notice open", badge 1.
     3. A real click on its line expands it: its details, then Trust now
        and Settings.
     4. A real click on Trust now flips the switch to trusted, as the
@@ -30897,8 +31123,8 @@ def scenario_notice_trust_now():
           and (c.get(f"notice-line-{tal}") or {}).get("expanded") == "false",
           {k: (v.get("visible"), v.get("text")) for k, v in c.items() if k and k.startswith("notice")})
     b = seen.get("bar") or {}
-    check(f"{label}: the bell is the bar's last button, named Notifications, 1 open, its badge 1",
-          (b.get("button#bell") or {}).get("label") == "Notifications, 1 open"
+    check(f"{label}: the bell is the bar's last button, named Notices and Downloads, 1 notice open, its badge 1",
+          (b.get("button#bell") or {}).get("label") == "Notices and Downloads, 1 notice open"
           and (b.get("span#bell-badge") or {}).get("text") == "1" and (b.get("span#bell-badge") or {}).get("visible") is True
           and (b.get("button#bell") or {}).get("expanded") == "true"
           and max((v.get("rect") or [0])[0] for k, v in b.items() if k and k.startswith("button#")) == (b.get("button#bell") or {}).get("rect", [None])[0],
@@ -30916,7 +31142,7 @@ def scenario_notice_trust_now():
     ba = seen.get("bar after") or {}
     check(f"{label}: the notice then goes: the pane says No notifications, the bell 0 open with no badge",
           bool(seen.get("gone")) and shown_ids(a) == [] and (a.get("div#empty") or {}).get("text") == "No notifications"
-          and (ba.get("button#bell") or {}).get("label") == "Notifications, 0 open"
+          and (ba.get("button#bell") or {}).get("label") == "Notices and Downloads, 0 notices open"
           and (ba.get("span#bell-badge") or {}).get("visible") is False,
           (a.get("div#empty"), ba.get("button#bell"), ba.get("span#bell-badge")))
 
@@ -31147,7 +31373,7 @@ def scenario_notice_acknowledge():
           visible(th, "button#ack-all") and ak.get("disabled") is False and isinstance(ak.get("rect"), list)
           and isinstance(st_.get("rect"), list) and ak["rect"][1] == st_["rect"][1] and ak["rect"][0] > st_["rect"][0]
           and (seen.get("bar3", {}).get("span#bell-badge") or {}).get("text") == "3"
-          and (seen.get("bar3", {}).get("button#bell") or {}).get("label") == "Notifications, 3 open",
+          and (seen.get("bar3", {}).get("button#bell") or {}).get("label") == "Notices and Downloads, 3 notices open",
           (th.get("button#ack-all"), seen.get("bar3", {}).get("button#bell")))
     two = seen.get("two") or {}
     check(f"{label}: the ✓ removes that notice alone; the bell counts 2",
@@ -31161,7 +31387,7 @@ def scenario_notice_acknowledge():
     check(f"{label}: ... and is greyed out itself (shown, disabled), and a click on it sends nothing; the bell counts 1",
           visible(left, "button#ack-all") and (left.get("button#ack-all") or {}).get("disabled") is True
           and bool(seen.get("greyed click")) and pressed == [] and bool(seen.get("bell1"))
-          and (seen.get("bar1", {}).get("button#bell") or {}).get("label") == "Notifications, 1 open",
+          and (seen.get("bar1", {}).get("button#bell") or {}).get("label") == "Notices and Downloads, 1 notice open",
           (left.get("button#ack-all"), seen.get("bar1", {}).get("button#bell")))
 
 
@@ -32308,7 +32534,7 @@ def launcher_items(st, what):
 
 APPEARANCE_PLAIN = "http://localhost:8080/appearance-plain"  # no scheme of its own: white in either
 APPEARANCE_OWN = "http://localhost:8080/appearance-own"      # a dark scheme of its own: black in dark
-APPEARANCE_VIEWS = ("bar-rects", "pane-rects", "downloads-rects", "popup-rects", "settings-rects")
+APPEARANCE_VIEWS = ("bar-rects", "pane-rects", "notices-rects", "popup-rects", "settings-rects")
 
 
 def scheme_colour(page, name, dark):
@@ -37198,6 +37424,7 @@ SCENARIOS = {
     "notice-suggest": scenario_notice_suggest,
     "notice-find": scenario_notice_find,
     "notice-dialog": scenario_notice_dialog,
+    "right-pane": scenario_right_pane,
     "appearance": scenario_appearance,
     "trust-fixed-history": scenario_trust_fixed_history,
     "trust-fixed-site-data": scenario_trust_fixed_site_data,

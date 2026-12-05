@@ -1553,7 +1553,7 @@ impl Browser {
         if self.ui.right_open() && self.ui.right_tab() == ui::RightTab::Downloads {
             self.close_right(false);
         } else {
-            self.open_right(ui::RightTab::Downloads, true);
+            self.open_right(ui::RightTab::Downloads);
         }
     }
 }
@@ -1652,14 +1652,13 @@ page, whether or not the Sidebar is open), and the bar, the menus
 - Show Downloads (`show_downloads`: its key, ⌘⌥L or Ctrl+J, and the
   menus' item) opens it at Downloads, or closes it if it is open there,
   as the downloads panel's key did (D172);
-- a download starting (`download_changed`) opens it at Downloads;
 - a notice at launch opens it at Notices ("Starting the browser").
 
 Opened by the bell or Show Downloads, the user's own act, the pane takes
 the keyboard (logged `notices-focus`), so the keys reach its tabs next,
 and the popup and the suggestion list close, as they did for the
-downloads panel; opened by itself (a download starting, a notice at
-launch) it takes nothing, and closes nothing: the user is elsewhere.
+downloads panel; opened by itself at launch it takes nothing, and
+closes nothing: the user is elsewhere.
 Closed by the bell, the keyboard stays in the bar, where the bell was
 pressed; by Show Downloads, it goes to the page, as an arrangement
 gives it. Escape in the pane, while it has the keyboard, closes it too
@@ -1679,37 +1678,30 @@ impl Browser {
             self.close_right(false);
         } else {
             let tab = ui::right_button_tab(self.ui.notices.count(), self.ui.right_tab());
-            self.open_right(tab, true);
+            self.open_right(tab);
         }
     }
 
-    fn open_right(&mut self, tab: ui::RightTab, keyboard: bool) {
-        if !self.ui.open_right(tab) {
-            if keyboard {
-                wrapper::focus(&self.notices);
-                testlog::event!("notices-focus", {});
+    fn open_right(&mut self, tab: ui::RightTab) {
+        if self.ui.open_right(tab) {
+            testlog::event!("notices-pane", { "open": true, "launch": false, "tab": tab.name() });
+            let popup_closed = self.ui.close_popup().is_some();
+            let suggest_closed = self.ui.close_suggest();
+            self.arrange_for(false);
+            self.push_bar();
+            self.push_notices();
+            self.push_downloads();
+            let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.tab({:?});", tab.name()));
+            if suggest_closed {
+                self.push_suggest();
             }
-            return;
+            if popup_closed {
+                self.push_popup();
+            }
+            self.show_menus();
         }
-        testlog::event!("notices-pane", { "open": true, "launch": false, "tab": tab.name() });
-        let popup_closed = keyboard && self.ui.close_popup().is_some();
-        let suggest_closed = keyboard && self.ui.close_suggest();
-        self.arrange_for(false);
-        self.push_bar();
-        self.push_notices();
-        self.push_downloads();
-        let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.tab({:?});", tab.name()));
-        if suggest_closed {
-            self.push_suggest();
-        }
-        if popup_closed {
-            self.push_popup();
-        }
-        self.show_menus();
-        if keyboard {
-            wrapper::focus(&self.notices);
-            testlog::event!("notices-focus", {});
-        }
+        wrapper::focus(&self.notices);
+        testlog::event!("notices-focus", {});
     }
 
     fn close_right(&mut self, to_bell: bool) {
@@ -1816,6 +1808,7 @@ impl Browser {
                 }
                 self.ui.open_right(tab);
                 testlog::event!("notices-tab", { "tab": tab.name() });
+                self.push_downloads();
                 self.show_menus();
             }
             ui::NoticesMessage::CancelDownload { id } => self.downloads.cancel(id),
@@ -2124,22 +2117,18 @@ above; D172's list, the Human, 2026-12-05). A download's event
 (`ui::DownloadList::apply`), and the pane and the bar are sent it only if
 it changed: the list to the pane (`push_downloads`), and the bar its
 state, whose bell draws the downloads' progress
-(`ui::DownloadList::progress`). A download starting opens the pane at
-its Downloads tab, without the keyboard (`open_right`), as browsers
-show a download as it starts. A download is not a page's: it goes on,
+(`ui::DownloadList::progress`). A download starting opens nothing (as
+the downloads panel never opened by itself, the Human, 2026-12-05): the
+bell's progress shows it. A download is not a page's: it goes on,
 and stays listed, after the page that started it is closed or
 navigated.
 
 ```rust
 impl Browser {
     fn download_changed(&mut self, id: u64, event: ui::DownloadEvent) {
-        let started = event == ui::DownloadEvent::Started;
         if self.ui.downloads.apply(id, event) {
             self.push_downloads();
             self.push_bar();
-        }
-        if started {
-            self.open_right(ui::RightTab::Downloads, false);
         }
     }
 }

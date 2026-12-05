@@ -4124,8 +4124,9 @@ impl RightTab {
 ```
 
 What opens it says at which tab. Whatever told of a notice opens it at
-Notices (a notice at launch); Show Downloads (its key, the menus) and a
-download starting open it at Downloads. The bell opens it at the tab
+Notices (a notice at launch); Show Downloads (its key, the menus) opens
+it at Downloads. A download starting opens nothing: the bell's progress
+shows it (the Human, 2026-12-05). The bell opens it at the tab
 most relevant (`right_button_tab`): Notices while any notice is open,
 which its badge counts, since a notice waits for the user and a
 download doesn't; otherwise the tab shown last, which the user chose
