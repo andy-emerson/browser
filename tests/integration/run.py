@@ -38020,7 +38020,7 @@ def scenario_markdown_new_refused():
     after = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["t"] >= (seen.get("t reopen") or 1e18)]
     reopened = ((seen.get("reopened") or {}).get("detail") or {}).get("entry")
     check(f"{label}: Reopen brings back the web page closed before it, not the new document, and nothing more",
-          bool(reopened) and after == [{"entry": reopened, "kind": "page"}], after)
+          bool(reopened) and after == [{"entry": reopened, "kind": "page", "judged": False}], after)
 
 
 def scenario_markdown_download_fail():
@@ -39235,6 +39235,14 @@ def scenario_table_ways_in():
                              "the drag source's file window", x=True, pids=[src.pid])
             if not (wid and fid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
                 return
+            # The source's other window (spike-source, at 500,0, unused
+            # here) covers the launcher's fourth card, the Table card since
+            # W5's New Markdown card came before it: unmapped, so the click
+            # on the card reaches the browser.
+            other = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "^spike-source$").split(),
+                               "the drag source's other window", x=True, pids=[src.pid])
+            for w in other or []:
+                xdo("windowunmap", "--sync", w)
             bo, fo = window_origin(wid), window_origin(fid[0])
             native, on_launcher = (fo[0] + 200, fo[1] + 20), (bo[0] + 300, bo[1] + 600)
             # 1. Dropped on the launcher.
@@ -39389,6 +39397,16 @@ def scenario_table_json():
         _, items = open_menu_at(st_ref["st"], wid, "View", what)
         return (items or {}).get("item-open-as-table")
 
+    def close_menu(what):
+        """Escape from View back to the top level, and again to close the
+        menu (W5's submenus); waits for it to close."""
+        t = time.time()
+        xdo("key", "Escape")
+        if menu_level_shown(None, t, f"back to the top level ({what})"):
+            t = time.time()
+            xdo("key", "Escape")
+            popup_closed(t, f"by Escape ({what})")
+
     st_ref = {}
 
     def drive(st):
@@ -39412,7 +39430,7 @@ def scenario_table_json():
         seen["menu grid"] = table_opened("e1", url(js), t, "people.json in the grid from the menu")
         seen["menu grid view"] = grid_probe(st, "json from the menu")
         seen["item after"] = menu_item(wid, "on people.json as a table")
-        xdo("key", "Escape")
+        close_menu("on people.json as a table")
         # 2. A CSV: in the grid by itself, the item greyed.
         t = time.time()
         if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New's launcher")):
@@ -39420,7 +39438,7 @@ def scenario_table_json():
         t, opened = table_typed(st, csv, "e3", "people.csv")
         seen["csv"] = opened
         seen["csv item"] = menu_item(wid, "on people.csv")
-        xdo("key", "Escape")
+        close_menu("on people.csv")
         seen["csv right"] = right_menu(wid, "people.csv's grid")
         for name, address in (("html", url(folder / "page.html")), ("remote", remote)):
             t = time.time()

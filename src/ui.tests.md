@@ -15610,6 +15610,41 @@ fn an_older_or_bad_mode_is_a_preview() {
 }
 ```
 
+A version-7 file holds W6's link marks and W5's modes together: a file
+link on an HTML lane, a Markdown page's link on a table's lane, and a
+Markdown page in Edit, each read back as written, and written again as
+version 7 with all three. A version-6 file, as W6's builds wrote it,
+keeps its marks, the `file` mark among them. This fails if the merged
+format drops either change, or a W6 file loses its marks.
+
+```rust
+#[test]
+fn version_7_holds_link_marks_and_modes() {
+    let page = |id: &str, url: &str, extra: &str| format!("\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"{url}\"\nkind = \"page\"\n{extra}");
+    let body = |version: u32, mode: &str| {
+        format!(
+            "version = {version}\n{}{}{}{}",
+            item_toml("e1"),
+            page("e2", "file:///s/z.html", "link = \"file\"\n"),
+            page("e3", "file:///s/t.csv", "link = \"page\"\n"),
+            page("e4", "file:///s/n.md", mode),
+        )
+    };
+    let want = marks(&[("e2", "file:///s/z.html", LinkFrom::File), ("e3", "file:///s/t.csv", LinkFrom::Page)]);
+    let (n, read, modes) = Navigator::read_toml_saved(&body(7, "mode = \"edit\"\n")).unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(read, want);
+    assert_eq!(modes.get("e4").map(|(u, m)| (u.as_str(), *m)), Some(("file:///s/n.md", Mode::Edit)));
+    let text = n.to_toml_saved(&read, &modes);
+    assert!(text.starts_with("version = 7\n"), "{text}");
+    assert!(text.contains("link = \"file\"\n") && text.contains("link = \"page\"\n") && text.contains("mode = \"edit\"\n"), "{text}");
+    let (_, again, modes_again) = Navigator::read_toml_saved(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    assert_eq!((again, modes_again), (read, modes));
+    let (_, six, none) = Navigator::read_toml_saved(&body(6, "")).unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(six, want, "a W6 version-6 file keeps its marks");
+    assert!(none.is_empty());
+}
+```
+
 A Markdown page's two views share its place by its mode: in Edit and in
 a split's editor the editor fills it; in Preview the bar is the top 40 px
 and the preview the rest, together the whole place; a split's preview

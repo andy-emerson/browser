@@ -11866,7 +11866,7 @@ impl Ui {
         Command::ALL
             .into_iter()
             .map(|command| {
-                let (kind, now) = match command {
+                let now = match command {
                     Command::NewRow
                     | Command::OpenAddress
                     | Command::ToggleRows
@@ -11875,30 +11875,28 @@ impl Ui {
                     | Command::KeyboardShortcuts
                     | Command::Settings
                     | Command::ShowHistory
-                    | Command::ShowFavorites => (true, true),
-                    Command::ReopenClosedRow => (true, self.rows.can_reopen()),
-                    Command::CloseRow => (true, focused.is_some()),
-                    Command::Home => (true, self.can_go_home(bar.is_some_and(|b| b.refused))),
-                    Command::Reload => (true, web || bar.is_some_and(|b| b.refused && b.can_reload)),
-                    Command::Stop => (true, bar.is_some_and(|b| b.loading && !b.refused)),
-                    Command::Back => (true, bar.is_some_and(|b| b.can_go_back)),
-                    Command::Forward => (true, bar.is_some_and(|b| b.can_go_forward)),
-                    Command::NextRow | Command::PreviousRow => (true, can_move),
-                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => (true, view),
-                    Command::ToggleFavorite => (true, bar.is_some_and(|b| b.starrable)),
-                    Command::ToggleLaneFavorite => (true, self.lane_target().is_some()),
-                    Command::TogglePreview => (true, bar.is_some_and(|b| matches!(b.markdown_mode, Some(Mode::Edit | Mode::Preview)))),
-                    Command::DownloadMarkdown => (true, bar.is_some_and(|b| b.markdown_mode.is_some())),
-                    Command::OpenAsTable => (
-                        true,
-                        web && focused.is_some_and(|p| p.kind == Kind::Page && crate::grid::is_json(&p.url) && !self.shows_as_table(p)),
-                    ),
-                    Command::ZoomIn | Command::ZoomOut | Command::ActualSize => (
-                        true,
-                        view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id)),
-                    ),
+                    | Command::ShowFavorites => true,
+                    Command::ReopenClosedRow => self.rows.can_reopen(),
+                    Command::CloseRow => focused.is_some(),
+                    Command::Home => self.can_go_home(bar.is_some_and(|b| b.refused)),
+                    Command::Reload => web || bar.is_some_and(|b| b.refused && b.can_reload),
+                    Command::Stop => bar.is_some_and(|b| b.loading && !b.refused),
+                    Command::Back => bar.is_some_and(|b| b.can_go_back),
+                    Command::Forward => bar.is_some_and(|b| b.can_go_forward),
+                    Command::NextRow | Command::PreviousRow => can_move,
+                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => view,
+                    Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
+                    Command::ToggleLaneFavorite => self.lane_target().is_some(),
+                    Command::TogglePreview => bar.is_some_and(|b| matches!(b.markdown_mode, Some(Mode::Edit | Mode::Preview))),
+                    Command::DownloadMarkdown => bar.is_some_and(|b| b.markdown_mode.is_some()),
+                    Command::OpenAsTable => {
+                        web && focused.is_some_and(|p| p.kind == Kind::Page && crate::grid::is_json(&p.url) && !self.shows_as_table(p))
+                    }
+                    Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
+                        view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
+                    }
                 };
-                let kind = kind && command.on_markdown().is_none_or(|m| m == markdown) && viewer.is_none_or(|v| command.acts_on(v));
+                let kind = command.on_markdown().is_none_or(|m| m == markdown) && viewer.is_none_or(|v| command.acts_on(v));
                 let enabled = kind && now;
                 let holder = if viewer == Some(Viewer::Terminal) { Holder::Terminal } else { Holder::Ours };
                 let second = enabled
