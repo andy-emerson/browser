@@ -2659,8 +2659,10 @@ favorite is never a search. One
 the checks leave out is said as a drop says one (`dropped`): the first
 left out, as a notice when the others opened, or, with
 nothing left, as an address refused in that launcher, and the row is
-unchanged. The launcher's view is dropped and `apply` builds the pages,
-then saves. The Favorites tab still opens a new lane (`open_lane`).
+unchanged. The launcher keeps its id, which a page made from a link may
+have held before Home made it the launcher: the lane is the user's
+choice, so the id leaves `judged` ("A Markdown page"). The launcher's
+view is dropped and `apply` builds the pages, then saves. The Favorites tab still opens a new lane (`open_lane`).
 
 ```rust
 impl Browser {
@@ -2677,6 +2679,7 @@ impl Browser {
         }
         testlog::event!("open-lane", { "items": items, "urls": urls });
         if self.ui.rows.place_lane(id, &urls) {
+            self.judged.remove(id);
             self.stop(id);
             self.apply();
             if let Some((_, why)) = refused {
@@ -4920,8 +4923,9 @@ the folder shows nothing of where it leads. The check is made as the
 page is read, on the view's reader, as every read of the file is. A
 page the user named (typed, dropped or picked) isn't `judged`: its name
 may lead elsewhere, as a dotfiles manager's links do. So an address
-typed into a page (`navigate_user`) or dropped or picked onto its
-launcher (`dropped`) takes the page out of `judged`, even one at the
+typed into a page (`navigate_user`), dropped or picked onto its
+launcher, or a favorite opened there (`dropped`), or a lane favorite
+opened there (`open_lane_here`), takes the page out of `judged`, even one at the
 same address it was noted at: it opens by its name, and the next save
 writes it with no mark. A closed page reopened (Reopen closed row) comes
 back with a new id, and `judged` follows it there: it is the same link's

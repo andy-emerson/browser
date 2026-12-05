@@ -34276,7 +34276,11 @@ def scenario_markdown_viewer_relaunch():
     judged and is refused as Moved, with the notice a Markdown page's
     link gets ("Only Markdown files in this file's folder, and web pages,
     open from here", Refused::MarkdownLink); nothing of secret.md is
-    served."""
+    served. Then b.md's lane again: Home makes it the launcher, keeping
+    its id, and a lane favorite whose first address is b.md (then e.md),
+    opened with a real click on its card (open_lane_here), is the user's
+    choice: b.md opens in that id unjudged, by its name, and is served,
+    and the file at quit holds it unmarked."""
     label = "markdown viewer relaunch"
     reset_server_log()
     root = markdown_tree("viewer-relaunch")
@@ -34337,6 +34341,9 @@ def scenario_markdown_viewer_relaunch():
     for n in "bcd":
         (notes / f"{n}.md").unlink()
         (notes / f"{n}.md").symlink_to("../secret.md")
+    (data / "favorites.toml").write_text(
+        "version = 2\n\n[[favorite]]\n"
+        + "".join(f'\n[[favorite.page]]\nurl = "{url[n]}"\ntitle = "lane"\n' for n in "be"))
     seen2 = {}
 
     def run2(st):
@@ -34357,6 +34364,23 @@ def scenario_markdown_viewer_relaunch():
             seen2[f"{n} served"] = logged(served(n), f"{n}.md's page answered", after=t)
         seen2["notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal,
                                  "the moved pages' notice", after=seen2["t b"])
+        # b's lane again: Home, then the lane favorite on its launcher.
+        row, page = pane_page(pane["detail"], url["b"])
+        seen2["b id"] = page["id"]
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": row["id"]}) and handled(st, "bar", {"type": "home"})
+                and made_home(page["id"], t, "Home in b.md's lane")):
+            return
+        items = launcher_items(st, "the lane favorite")
+        card = ui_shown(items, "favorite-open-0")
+        if not card:
+            return
+        wid = window_id()
+        t = fav_click(wid, card[0].get("rect"), window_origin(wid))
+        seen2["lane msg"] = logged(lambda e: e["event"] == "launcher-message" and e["detail"]["message"] == "OpenLane",
+                                   "the launcher's open-lane", after=t)
+        seen2["b lane opened"] = md_opened(page["id"], url["b"], t, "b.md opened from the lane favorite")
+        seen2["b lane served"] = logged(served("b"), "b.md answered for the lane favorite", after=t)
         seen2["end"] = time.time()
 
     log2 = steps_run(None, run2, data_dir=data)
@@ -34372,6 +34396,13 @@ def scenario_markdown_viewer_relaunch():
         check(f"{label}: relaunched, {what} is still checked: refused once its file leads out of the folder",
               got[n][0].get("judged") is True and got[n][1].get("refused") == "Moved" and secret == [], (got[n], secret))
     check(f"{label}: the refusal's notice is a Markdown page's link's", bool(seen2.get("notice")))
+    l_open, l_req = [(seen2.get(f"b lane {w}") or {}).get("detail") or {} for w in ("opened", "served")]
+    check(f"{label}: Home, then a lane favorite whose first address is the marked file, opens it by its name, "
+          "unjudged, and served", bool(seen2.get("lane msg")) and l_open.get("judged") is False
+          and l_req.get("status") == 200 and l_req.get("refused") is None, (l_open, l_req))
+    b_saved = next((p for p in nav_pages(read_nav(data)) if p.get("id") == seen2.get("b id")), {})
+    check(f"{label}: ... and the file at quit holds it unmarked", b_saved.get("url") == url["b"] and "link" not in b_saved,
+          b_saved)
 
 
 def pane_raw(st, label):
