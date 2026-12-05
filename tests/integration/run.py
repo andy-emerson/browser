@@ -34389,9 +34389,10 @@ def scenario_markdown_behind_relaunch():
     1. c.md's lane, selected, opens in the viewer judged, its page served
        (control).
     2. b.md's lane, selected, opens judged and its page is refused as
-       Moved, with the notice a web page's Markdown link gets ("Only
-       Markdown files in this page's folder open from here",
-       Refused::PageMarkdownLink); nothing of secret.md is served.
+       Moved, with the notice a web page's Markdown link gets when its
+       file now leads elsewhere ("This file's name now leads to another
+       file", Refused::PageMarkdownLink(Moved)); nothing of secret.md is
+       served.
     3. b.md's address typed into its lane is a page the user named: it
        opens unjudged, by its name, and is served.
     4. c.md's lane is closed (b.md's stays selected), c.md is swapped for
@@ -34417,7 +34418,7 @@ def scenario_markdown_behind_relaunch():
     page_url = "file://" + str(notes / "relaunch.html")
     b_url, c_url = "file://" + str(notes / "b.md"), "file://" + str(notes / "c.md")
     at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
-    refusal = "Only Markdown files in this page's folder open from here"
+    refusal = "This file's name now leads to another file"
     data = WORK / f"md-behind-relaunch-{time.time_ns()}"
     seen = {}
 
@@ -34528,7 +34529,7 @@ def scenario_markdown_behind_relaunch():
           (r_open, r_req))
     secret = [e["detail"] for e in ev2 if e["event"] == "markdown-request" and "secret" in e["detail"]["url"]]
     check(f"{label}: relaunched, a lane whose file now leads out of the folder is refused when selected, "
-          "with a web page's link's notice",
+          "with the moved file's notice",
           b_open.get("judged") is True and b_req.get("refused") == "Moved" and bool(seen2.get("b notice"))
           and secret == [], (b_open, b_req, secret))
     check(f"{label}: its address typed into it opens it by its name, unjudged, and served",
@@ -34588,9 +34589,9 @@ def scenario_markdown_viewer_relaunch():
     Run 2, on that file: e.md's lane, selected, opens judged and is served
     (control); each of b.md's, c.md's and the first lane, selected, opens
     judged and is refused as Moved, with the notice a Markdown page's
-    link gets ("Only Markdown files in this file's folder, and web pages,
-    open from here", Refused::MarkdownLink); nothing of secret.md is
-    served. Then b.md's lane again: Home makes it the launcher, keeping
+    link gets when its file now leads elsewhere ("This file's name now
+    leads to another file", Refused::MarkdownLink(Moved)); nothing of
+    secret.md is served. Then b.md's lane again: Home makes it the launcher, keeping
     its id, and a lane favorite whose first address is b.md (then e.md),
     opened with a real click on its card (open_lane_here), is the user's
     choice: b.md opens in that id unjudged, by its name, and is served,
@@ -34604,7 +34605,7 @@ def scenario_markdown_viewer_relaunch():
     (notes / "a.md").write_text("# Page A\n\n[Notes B](b.md)\n\n[Notes C](c.md)\n\n[Notes E](e.md)\n\n[Notes D](d.md)\n")
     url = {n: "file://" + str(notes / f"{n}.md") for n in "abcde"}
     at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
-    refusal = "Only Markdown files in this file's folder, and web pages, open from here"
+    refusal = "This file's name now leads to another file"
     data = WORK / f"md-viewer-relaunch-{time.time_ns()}"
     seen = {}
 
@@ -34709,7 +34710,7 @@ def scenario_markdown_viewer_relaunch():
                     ("d", "the page that followed a link in its own place")):
         check(f"{label}: relaunched, {what} is still checked: refused once its file leads out of the folder",
               got[n][0].get("judged") is True and got[n][1].get("refused") == "Moved" and secret == [], (got[n], secret))
-    check(f"{label}: the refusal's notice is a Markdown page's link's", bool(seen2.get("notice")))
+    check(f"{label}: the refusal's notice is the moved file's", bool(seen2.get("notice")))
     l_open, l_req = [(seen2.get(f"b lane {w}") or {}).get("detail") or {} for w in ("opened", "served")]
     check(f"{label}: Home, then a lane favorite whose first address is the marked file, opens it by its name, "
           "unjudged, and served", bool(seen2.get("lane msg")) and l_open.get("judged") is False
