@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Which converted rules WebKit skips while compiling (D102's measurement,
-docs/measurements-m4.md).
+docs/measurements/measurements-m4.md).
 
 WebKit skips some rules without refusing the set: a `css-display-none`
 rule whose selector its CSS parser rejects is dropped, "to be

@@ -7207,7 +7207,7 @@ no listed request a running page asks for after its view is dropped
 reaches the server, and a page mid-load at the flip sends none); on macOS
 `end_page` does nothing, and a page ends when its view is freed, so it
 may still ask for requests for a moment after the flip. At M5's Mac
-session of 2026-11-22 (`docs/plans/M5-mac-sessions.md`) the flood page's
+session of 2026-11-22 (`docs/archive/plans/M5-mac-sessions.md`) the flood page's
 requests stopped when its row closed, and flipped views were freed within
 about 60 ms. Q33 still open: how many requests a page asks for in that
 moment wasn't counted. Then `apply_for` gives each

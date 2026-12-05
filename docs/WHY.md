@@ -437,7 +437,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 ### D34. Where the code and the documents live (rewritten)
 - **Question:** Where are the code and the project's documents kept?
 - **Options:** A repository on a hosting service; the Human's computer; the Claude Project.
-- **Decision** (the Human, 2026-11-21): the GitHub repository `github.com/andy-emerson/browser` is the source of both the code and the documents (README.md at its root; WHAT, WHY, HOW, the plans, reviews and research under `docs/`). The Claude Project holds copies, kept in step, so each chat can read them; AGENTS.md stays the Project's own instructions. The Human is the author of every commit; Claude is its committer (`Claude <noreply@anthropic.com>`) and a co-author (a `Co-Authored-By` line) (the Human, 2026-11-22, option A: the author of record stays the Human, as AGENTS.md says; the commits pushed before then are left as they are). The history from before the repository was rewritten to say so, its old commit names mapped to the new in `docs/commit-map.txt`.
+- **Decision** (the Human, 2026-11-21): the GitHub repository `github.com/andy-emerson/browser` is the source of both the code and the documents (README.md at its root; WHAT, WHY, HOW, the plans, reviews and research under `docs/`). The Claude Project holds copies, kept in step, so each chat can read them; AGENTS.md stays the Project's own instructions. The Human is the author of every commit; Claude is its committer (`Claude <noreply@anthropic.com>`) and a co-author (a `Co-Authored-By` line) (the Human, 2026-11-22, option A: the author of record stays the Human, as AGENTS.md says; the commits pushed before then are left as they are). The history from before the repository was rewritten to say so, its old commit names mapped to the new in `docs/archive/commit-map.txt`.
 - **Why:** The reopen trigger was met: a repository was created. A repository keeps history across sessions, which the Project can't, and gives the Mac a branch to fetch instead of a zip. The Human is the author of record of anything that leaves the conversation (AGENTS.md).
 - **Strategy:** None: a constraint set by the Human.
 - **Principles:** None.
@@ -1635,7 +1635,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Decision** (the Human, 2026-11-21): the total stays capped at 2,000 characters (as Chromium caps it on Windows and macOS), for a dialog's message, a sign-in's realm and a prompt's default text (Q34, Q38).
   - **Breaking.** Before the words go into the view, every stretch longer than 100 characters without a line break is broken after the last space or `/` within each 100. Only where there is neither is it broken at exactly 100, on a code point, as Chromium's `ElideRectangleString` breaks a long word.
   - **The breaks are only for showing:** they aren't counted in the cap, and never put in a prompt's default text.
-  - **The evidence** is `docs/measurements-m5-dialog-text.md`. macOS is still to be measured, and the smaller of the two systems' figures sets the cap.
+  - **The evidence** is `docs/measurements/measurements-m5-dialog-text.md`. macOS is still to be measured, and the smaller of the two systems' figures sets the cap.
 - **Why:** Breaking long stretches fixes the freeze at its cause. 2,000 is the largest total measured under a 16 ms frame on the checks made (one prose run in ten reached 18.7 ms). Breaking at spaces and `/` keeps words and paths whole, and a code-point break keeps to what Chromium does, with no Unicode library.
 - **Principles:** Familiarity, Simplicity.
 - **Reopen trigger:** The Mac's measurement; a dialog that freezes below the cap.
@@ -1875,7 +1875,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D187. M5.5: a probe of Chromium (CEF) as a second engine
 - **Question:** Two WebKits that differ (WKWebView and WebKitGTK), with WebView2 to come, make each change two or three changes, and WebKit keeps lacking things Mako needs: favicons on macOS, a count in macOS's find, and downloads, dialogs and full screen done twice. Is Chromium through CEF, one engine on all three systems, worth its costs (size, our own security updates, macOS helper apps and notarization, Google's defaults)?
-- **Decision** (the Human, 2026-11-23 20:42): approve the M5.5 plan (`docs/plans/M5.5-draft.md`). It is a 1–2 day probe on a throwaway branch, on Linux and the Mac, answering P1–P8 with measurements.
+- **Decision** (the Human, 2026-11-23 20:42): approve the M5.5 plan (`docs/archive/plans/M5.5-draft.md`). It is a 1–2 day probe on a throwaway branch, on Linux and the Mac, answering P1–P8 with measurements.
   - **Pass:** it passes only if all of these hold: no private interfaces or patched CEF; at least five of seven pain points the same on both systems; blocking at request time; and at least half the platform code gone.
   - **Fail:** it fails if macOS packaging is unreliable, a Chromium update costs more than about a day, or Chromium makes contact that can't be turned off.
   - **Size and lines** are reported, not judged.

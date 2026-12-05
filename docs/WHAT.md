@@ -254,7 +254,7 @@ A typed address shows the parts working together:
     - **A filter with no pattern** means any web address for its types (`^https?://`, and `^wss?://` for WebSockets; D125).
     - **What is skipped:** a filter only where WebKit can't run it or the browser doesn't need it, each with its reason (the Brave principle).
 
-    What WebKit's rules can't block is measured in `docs/measurements-m4.md` (D102).
+    What WebKit's rules can't block is measured in `docs/measurements/measurements-m4.md` (D102).
   - **Compiling** is WebKit's, in a short-lived helper process: the browser's own program, started with `--compile-block-lists` (D137).
     - A new set is used only once WebKit has accepted it (D120). The set in force stays if any of these happen: the download fails; the helper crashes, hangs until quit, or exits without an answer; WebKit refuses the rules; or the lists give no rules, or more than WebKit's 150,000 in one list.
     - An empty set is never handed to WebKit.

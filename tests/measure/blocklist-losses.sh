@@ -1,6 +1,6 @@
 #!/bin/sh
 # What WebKit's rules can't do with EasyList and EasyPrivacy (D102's
-# measurement; docs/measurements-m4.md). Linux. Usage, from anywhere:
+# measurement; docs/measurements/measurements-m4.md). Linux. Usage, from anywhere:
 #   tests/measure/blocklist-losses.sh EASYLIST.txt EASYPRIVACY.txt
 #
 # 1. The converter's half: copies the two lists into tests/blocklists/

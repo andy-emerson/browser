@@ -14,7 +14,7 @@ WebKitGTK's filters (`viewer.md`). The block lists are downloaded with Foundatio
 
 macOS is built and tested by the Human, not by the Agent (D49): this file
 isn't compiled where the rest is checked. What was seen on a Mac is in
-the Agent's record, `docs/plans/M5-mac-sessions.md`, and the Human's
+the Agent's record, `docs/archive/plans/M5-mac-sessions.md`, and the Human's
 manual-check results, which the notes below cite by session and step.
 The whole file, as of M5 part 2's `640cda9`, was built on a Mac (the
 record's requests 66 to 69, 2026-11-23: it built, and `cargo test` and
