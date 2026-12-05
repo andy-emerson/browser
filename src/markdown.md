@@ -1751,6 +1751,13 @@ grid in the page's place (W6): `opens_from_as` is `opens_from` with the
 kind of file asked for, which the name must have as written and as
 resolved (`NotMarkdown` otherwise, the refusal's name kept from W4).
 
+`in_folder_of` says whether a local page's link leads to a file in the
+page's folder or below by where both really are: the page's folder
+resolved (`Reach::folder`), and the link's path decoded and resolved,
+every `..` and symbolic link followed. A file that isn't there, or a
+page that isn't local, is not in the folder. It reads the disk, so the
+wrapper asks it on the view's reader (`wrapper/mod.md`, `judge`).
+
 `opens_anywhere` opens a linked file wherever it is, bounded by the
 folder it resolves to, by the same steps as a file of a page's folder
 (`open_in`): only a plain file, judged by what was opened, which must be
@@ -1770,6 +1777,15 @@ pub fn opens_from_as(page: Option<&str>, target: &str, followed: bool, kind: fn(
     let named = Url::parse(target).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
     let named = named.ok_or(Refusal::Scheme)?;
     opens_anywhere(&named, kind)
+}
+
+pub fn in_folder_of(page: &str, target: &str) -> bool {
+    let folder = Reach::of(page).map(|r| r.folder().to_path_buf());
+    let file = Url::parse(target).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
+    match (folder, file.and_then(|f| f.canonicalize().ok())) {
+        (Some(folder), Some(real)) => real.starts_with(&folder),
+        _ => false,
+    }
 }
 
 pub fn opens_anywhere(named: &Path, kind: fn(&Path) -> bool) -> Result<String, Refusal> {

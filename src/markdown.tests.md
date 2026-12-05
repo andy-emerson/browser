@@ -1847,6 +1847,40 @@ fn a_local_page_opens_a_table_from_anywhere_by_a_followed_link_only() {
 }
 ```
 
+A local page's link is in its folder by where both really are
+(`in_folder_of`, which macOS asks of a link opened behind to a file that
+isn't a viewer's): a file of the folder or below is; one whose `%2F`
+spelling decodes to a path out of it isn't, nor one through a linked
+folder inside it that leads out, nor one that isn't there, nor any from
+a page that isn't local.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn a_link_is_in_the_folder_by_where_it_really_leads() {
+    let tree = Tree::new("in-folder", false);
+    std::fs::create_dir_all(tree.0.join("x")).unwrap();
+    std::fs::write(tree.0.join("x/evil.html"), "e").unwrap();
+    std::fs::write(tree.0.join("notes/page.html"), "p").unwrap();
+    std::os::unix::fs::symlink(tree.0.join("x"), tree.0.join("notes/l")).unwrap();
+    let file = |p: &str| Url::from_file_path(tree.0.join(p)).unwrap().to_string();
+    let page = file("notes/page.html");
+    assert!(in_folder_of(&page, &file("notes/b.md")));
+    assert!(in_folder_of(&page, &file("notes/sub/c.md")));
+    let notes = file("notes/");
+    for outside in [
+        format!("{notes}..%2Fx%2Fevil.html"),
+        format!("{notes}sub/..%2F..%2Fx%2Fevil.html"),
+        file("notes/l/evil.html"),
+        file("x/evil.html"),
+        file("notes/missing.html"),
+    ] {
+        assert!(!in_folder_of(&page, &outside), "{outside}");
+    }
+    assert!(!in_folder_of("https://example.com/", &file("notes/b.md")));
+}
+```
+
 The policy is the brief's: nothing but images from the folder's origin
 and the web, inline styles, no form target, no base; no script source.
 

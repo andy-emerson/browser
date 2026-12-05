@@ -1975,11 +1975,21 @@ from a local (`file:`) page, whose click opens it in place; never from a
 web page, whose click WebKit doesn't follow to a `file:` address. A
 `data:`, `blob:` or `javascript:` address never may: in a lane of its
 own it would load with a typed address's standing, away from the page
-that made it.
+that made it. Nor may a `file:` address whose path hides a slash behind
+its encoding (`%2F` or `%5C`, in any case: `hides_a_slash`): decoded, its
+folder is another than the one its spelling names, which is how such a
+link could pass as one of the page's folder (the review of 0348b23).
+
+```rust
+fn hides_a_slash(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    path.contains("%2f") || path.contains("%5c")
+}
+```
 
 ```rust
 pub fn opens_behind_from(page: &str, url: &str) -> bool {
-    if url.starts_with("javascript:") {
+    if url.starts_with("javascript:") || (url.starts_with("file:") && hides_a_slash(url)) {
         return false;
     }
     page_may_hand(url) || (url.starts_with("file:") && page.starts_with("file:"))

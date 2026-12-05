@@ -37080,6 +37080,78 @@ def scenario_local_html_behind():
     check(f"{label}: selected, the lane loads the file", bool(seen.get("loaded")) and bool(seen.get("titled")))
 
 
+def scenario_local_html_behind_outside():
+    """The review of 0348b23: a local page's link opened behind to an HTML
+    file outside its folder.
+
+    Step 1 asserts what Linux does today, which the Human's ruling of
+    2026-12-05 06:22 records as a known bug, to be closed later (as
+    local-links-anywhere's step 1 does for a click in place): a middle
+    click on a link to ../b/x.html opens it behind, as a click opens it in
+    place. On macOS it is refused with a notice (BEHIND_IN_FOLDER,
+    markdown::in_folder_of; not checked here). When the bug is closed
+    this check is to be turned round.
+
+    root/a/links.html, typed into e1, has two links, each half the page:
+    ../b/x.html above, and the same file spelt with encoded slashes,
+    ..%2Fb%2Fx.html, below.
+
+    1. A middle click on ../b/x.html: open-behind with its address, a
+       waiting lane (the known bug).
+    2. A middle click on ..%2Fb%2Fx.html: refused (navigation
+       Refuse(FromPage), with its notice), and no lane is made: a path
+       that hides a slash in its encoding never opens behind, on either
+       system."""
+    root = table_folder()
+    a, b = root / "a", root / "b"
+    a.mkdir()
+    b.mkdir()
+    (b / "x.html").write_text("<!doctype html><title>x page</title><p>x")
+    half = "position:fixed;left:0;right:0;height:50%;display:block"
+    (a / "links.html").write_text(
+        "<!doctype html><title>links</title>"
+        f"<a href=\"../b/x.html\" style=\"{half};top:0\">X</a>"
+        f"<a href=\"..%2Fb%2Fx.html\" style=\"{half};top:50%\">Hidden</a>")
+    links_url, x_url = "file://" + str(a / "links.html"), "file://" + str(b / "x.html")
+    hidden_url = "file://" + str(a) + "/..%2Fb%2Fx.html"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": links_url}):
+            return
+        if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                      and e["detail"]["url"] == links_url, "links.html loaded", after=t):
+            return
+        a_ = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+        r = arranged_pages(a_)[0]
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + r[2] // 2), str(r[1] + r[3] // 4), "click", "2")
+        seen["x"] = logged(is_event("open-behind", entry="e1", url=x_url), "../b/x.html opened behind", after=t)
+        t = seen["t hidden"] = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + r[2] // 2), str(r[1] + 3 * r[3] // 4), "click", "2")
+        seen["hidden"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("url") == hidden_url
+                                and e["detail"].get("decision") == "Refuse(FromPage)", "the hidden-slash link refused",
+                                after=t)
+        seen["notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["title"] == "This link was refused",
+                                "its notice", after=t)
+        watch_on(time.time(), 1)  # the subject: no lane is made for it
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "Local HTML behind, outside"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: known bug (the Human, 2026-12-05): on Linux a middle click on a link to an HTML file outside the folder opens it behind",
+          bool(seen.get("x")))
+    lanes = [e["detail"] for e in ev if e["event"] == "open-behind" and e["t"] >= seen.get("t hidden", float("inf"))]
+    check(f"{label}: a link whose path hides a slash in its encoding is refused behind, with a notice, and makes no lane",
+          bool(seen.get("hidden")) and bool(seen.get("notice")) and lanes == [], lanes)
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -37299,6 +37371,7 @@ SCENARIOS = {
     "local-file-title": scenario_local_file_title,
     "markdown-md-anywhere": scenario_markdown_md_anywhere,
     "local-html-behind": scenario_local_html_behind,
+    "local-html-behind-outside": scenario_local_html_behind_outside,
 }
 
 

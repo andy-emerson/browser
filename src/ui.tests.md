@@ -769,6 +769,16 @@ fn a_link_opened_behind_opens_what_a_click_would() {
         assert!(!opens_behind_from(local, url) && !opens_behind_from(web, url), "{url}");
     }
     assert!(opens_behind_from(local, "https://b.example/") && opens_behind_from(web, "https://b.example/"));
+    for hidden in [
+        "file:///home/u/site/..%2F..%2Fx%2Fevil.html",
+        "file:///home/u/site/..%2f..%2fx%2fevil.html",
+        "file:///home/u/site/..%5C..%5Cx%5Cevil.html",
+        "file:///home/u/site/a%5cb.html",
+    ] {
+        assert!(!opens_behind_from(local, hidden), "an encoded slash: {hidden}");
+    }
+    assert!(opens_behind_from(local, "file:///home/u/site/a%20b.html"), "another encoding is no slash");
+    assert!(opens_behind_from(local, "file:///home/u/site/a.html?q=%2F"), "nor one in the query");
 }
 ```
 

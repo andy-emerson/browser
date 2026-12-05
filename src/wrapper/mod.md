@@ -108,7 +108,7 @@ can't depend on the binary, and so its tests run as unit tests.
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command`,
 `mark_keyboard`, `watch_full_screen` and `choose_file`), `place`, `raise`, `raise_dialogs`, `Divider`
-(with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
+(with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`, `BEHIND_IN_FOLDER`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
 `Finder` and `print`, `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
@@ -2376,6 +2376,21 @@ click out of the folder to any other file is refused, with its notice
 (`ui::Refused::PageFileLink`; `macos.md`, "A local page's links out of
 its folder").
 
+A local page's link to any other local file that the user opens behind
+opens what a click would open in its place (the Human, 2026-12-05 06:47;
+`ui::opens_behind_from`, in main). Where a click out of the page's
+folder opens nothing (`BEHIND_IN_FOLDER`: macOS, by the ruling of
+2026-12-05 06:22, (a)), the file must be in the page's folder or below
+by where it really is (`markdown::in_folder_of`: its path decoded and
+resolved, symbolic links included, against the page's folder resolved),
+not by how the link spells it: `..%2F..%2Fx%2Fevil.html` and a linked
+folder inside the page's folder both lead out. That reads the disk, so
+it is judged on the view's reader; the page stays where it is whatever
+the answer, a file inside is sent as `OpenBehind`, and one outside is
+refused with its notice (`ui::Refused::PageFileLink`). On Linux a click
+out of the folder opens the file (the known bug), so behind opens it
+too, and this isn't asked.
+
 A refusal ends the blank-swap record of that address
 (`ViewNavigator::refused`, `ui.md`): the hook reports no failure, so
 nothing else would end it, and a later blank page would be read as
@@ -2436,6 +2451,20 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, reader: &Reader, url: St
         } else {
             open(true);
         }
+        return false;
+    }
+    if FOLLOWED.get() == Followed::Behind && crate::wrapper::BEHIND_IN_FOLDER && url.starts_with("file:") {
+        let page = nav.borrow().committed().map(str::to_string);
+        let to = to.clone();
+        reader.run(Box::new(move |read| {
+            let inside = read && page.as_deref().is_some_and(|p| viewer::markdown::in_folder_of(p, &url));
+            if inside {
+                to.send(ViewEvent::OpenBehind(url));
+            } else {
+                testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(PageFileLink)" });
+                to.send(ViewEvent::Refused(ui::Refused::PageFileLink));
+            }
+        }));
         return false;
     }
     true

@@ -2477,6 +2477,17 @@ bar, or typed as a `file:` address, opens (`ui::refuses_folder`; M5 Q26).
 pub const LOADS_FOLDERS: bool = true;
 ```
 
+`BEHIND_IN_FOLDER` says whether a local page's link opened behind to a
+file that is neither Markdown nor a table must lie in the page's folder
+or below (`wrapper/mod.md`, `judge`). Not on Linux: WebKitGTK follows a
+click on such a link out of the folder in place, so behind opens it
+too, as a click would (the known bug of the Human's ruling of 2026-12-05
+06:22, left as it is for now).
+
+```rust
+pub const BEHIND_IN_FOLDER: bool = false;
+```
+
 ## Content rules
 
 The local-network guard (D20, D60) is enforced by WebKit itself: what a

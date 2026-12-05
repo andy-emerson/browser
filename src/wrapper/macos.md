@@ -2131,6 +2131,17 @@ provisional).
 pub const LOADS_FOLDERS: bool = false;
 ```
 
+`BEHIND_IN_FOLDER` says whether a local page's link opened behind to a
+file that is neither Markdown nor a table must lie in the page's folder
+or below (`wrapper/mod.md`, `judge`). On macOS it must: a click on such
+a link out of the folder opens nothing (the Human's ruling of 2026-12-05
+06:22, (a); "A local page's links out of its folder"), so behind opens
+nothing either.
+
+```rust
+pub const BEHIND_IN_FOLDER: bool = true;
+```
+
 ## The saved store
 
 Trusted pages share WebKit's default website-data store
