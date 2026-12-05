@@ -4873,7 +4873,10 @@ A page made from a local page's link opened behind to a file that is
 neither Markdown nor a table, noted in `judged` as such
 (`ui::LinkFrom::File`, while it keeps that address; it outlives a
 restart as every mark does), is checked again before it loads, as a
-Markdown or table lane is as it is read: its address, the file's real
+Markdown or table lane is as it is read, and so is a web page's lane
+with any other mark at its address (one read from the navigator's file
+as a value this build doesn't know: `ui.md`, `lenient_link`), so no
+marked lane loads unchecked: its address, the file's real
 path when the link was judged in the page's folder, must still be the
 real path of a plain file (`markdown::still_itself`). The check reads
 the disk, so it runs on a thread of its own (`check_file`, one for each
@@ -4905,10 +4908,10 @@ impl Browser {
         };
         self.set_zoom(id, &running.view);
         self.running.insert(id.to_string(), Running::Page(running));
-        let file_link = self.judged.get(id).is_some_and(|(at, from)| at == url && *from == ui::LinkFrom::File);
-        testlog::event!("entry-opened", { "entry": id, "kind": "page", "judged": file_link });
-        if file_link {
-            check_file(to, url);
+        let mark = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| from);
+        testlog::event!("entry-opened", { "entry": id, "kind": "page", "judged": mark.is_some() });
+        if let Some(from) = mark {
+            check_file(to, url, from);
         } else {
             self.load_user(id, url);
         }
@@ -4927,11 +4930,11 @@ impl Browser {
     }
 }
 
-fn check_file(to: &wrapper::ViewSender, url: &str) {
+fn check_file(to: &wrapper::ViewSender, url: &str, from: ui::LinkFrom) {
     let (sender, address) = (to.clone(), url.to_string());
     let check = move || {
         let refused = viewer::markdown::still_itself(&address).err().map(|why| match why {
-            viewer::markdown::Refusal::Moved => ui::LinkFrom::File.refused(),
+            viewer::markdown::Refusal::Moved => from.refused(),
             other => ui::Refused::PageFileLink(ui::link_why(other)),
         });
         sender.send(ViewEvent::FileChecked { url: address, refused });

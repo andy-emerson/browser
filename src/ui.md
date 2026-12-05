@@ -242,9 +242,11 @@ table, which macOS lets through only from the page's folder or below
 (`Refused::PageFileLink`; `wrapper/mod.md`, `judge`), and whose lane is
 checked again as it loads (main's `open_page`). A table file's page gets
 the table link's refusal from any (main's `link_refusal`). `file` is new
-in version 6's files as this build writes them: a build that doesn't
-know it reads it as `markdown` (`lenient_link`), a mark that is checked,
-as it reads any value it doesn't know.
+in version 6's files as this build writes them. This build reads a
+value it doesn't know as a mark checked as the page opens, whatever its
+address (`lenient_link`, `unknown_link`); a build before `file` reads it
+as `markdown`, which it checks only on a Markdown or table address, so
+such a build opens an HTML lane marked `file` unchecked.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -6687,10 +6689,10 @@ it doesn't know (D31). A version-5 file is read as version 6 with no
 marks: every page in it was saved before a mark could be, and opens as
 one the user named; a `link` in it, whatever its value, is ignored. In
 a version-6 file, a `link` that isn't `markdown`, `page` or `file`
-(another word, a number, a list; `file` too, to a build before it was
-added) can't be honoured as written, so it is read as
-the safer choice: the page is checked as it opens, with a Markdown
-page's link's refusal (`lenient_link`), and the rest of the file reads,
+(another word, a number, a list) can't be honoured as written, so it is read as
+the safer choice: the page is checked as it opens, as a Markdown page's
+link on a Markdown or table address and as a file link on any other
+(`lenient_link`, `unknown_link`), and the rest of the file reads,
 as a bad zoom or tab costs only itself. A mark on a page that isn't a
 web page is dropped, as a zoom there is: it could never be checked.
 
@@ -6939,7 +6941,7 @@ ids are renewed, so a page whose repeated id was renewed keeps its own
 mark under its new id; a page that isn't a web page has none.
 
 ```rust
-fn read_links(items: &[ReadItem]) -> Vec<Option<LinkFrom>> {
+fn read_links(items: &[ReadItem]) -> Vec<Option<ReadLink>> {
     let rows = items.iter().flat_map(|item| match item {
         ReadItem::Row(r) => std::slice::from_ref(r),
         ReadItem::Section(s) => s.rows.as_slice(),
@@ -6947,12 +6949,18 @@ fn read_links(items: &[ReadItem]) -> Vec<Option<LinkFrom>> {
     rows.flat_map(|r| &r.pages).filter(|p| !matches!(p.kind, ReadKind::Settings)).map(|p| p.link).collect()
 }
 
-fn marks_of(n: &Navigator, links: Vec<Option<LinkFrom>>) -> Marks {
+fn marks_of(n: &Navigator, links: Vec<Option<ReadLink>>) -> Marks {
     let pages = n.all().flat_map(|r| &r.pages);
     pages
         .zip(links)
         .filter(|(p, _)| p.kind == Kind::Page)
-        .filter_map(|(p, link)| Some((p.id.clone(), (p.url.clone(), link?))))
+        .filter_map(|(p, link)| {
+            let from = match link? {
+                ReadLink::Known(from) => from,
+                ReadLink::Unknown => unknown_link(&p.url),
+            };
+            Some((p.id.clone(), (p.url.clone(), from)))
+        })
         .collect()
 }
 ```
@@ -7140,7 +7148,7 @@ struct ReadPage {
     #[serde(default)]
     zoom: Option<f64>,
     #[serde(default, deserialize_with = "lenient_link")]
-    link: Option<LinkFrom>,
+    link: Option<ReadLink>,
 }
 
 #[derive(Deserialize)]
@@ -7209,14 +7217,29 @@ fn lenient_tab<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tab, D::Error> 
 `lenient_link` reads a page's `link` the same way, as any TOML value,
 but what it can't read is the safer choice, not none: a page with a
 `link` was made from a link, so a value that isn't `markdown`, `page`
-or `file` is a Markdown page's link (`LinkFrom::Markdown`), checked as it opens.
-A version-5 or older file's `link`, read here too, is then dropped
-whatever it held (`read_toml`), so it never damages one.
+or `file` is still a mark (`ReadLink::Unknown`), which `marks_of` makes
+the mark that is checked as the page opens, by its address
+(`unknown_link`): a Markdown page's link (`LinkFrom::Markdown`) for a
+Markdown or table file, which their viewers check, and a file link
+(`LinkFrom::File`) for any other address, which main checks as a web
+page's lane loads (`main.md`, `open_page`, which checks any mark at its
+address). A version-5 or older file's `link`, read here too, is then
+dropped whatever it held (`read_toml`), so it never damages one.
 
 ```rust
-fn lenient_link<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<LinkFrom>, D::Error> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadLink {
+    Known(LinkFrom),
+    Unknown,
+}
+
+fn lenient_link<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ReadLink>, D::Error> {
     let value = toml::Value::deserialize(d)?;
-    Ok(Some(LinkFrom::deserialize(value).unwrap_or(LinkFrom::Markdown)))
+    Ok(Some(LinkFrom::deserialize(value).map_or(ReadLink::Unknown, ReadLink::Known)))
+}
+
+fn unknown_link(url: &str) -> LinkFrom {
+    if crate::viewer::markdown::is_markdown(url) || crate::grid::is_table(url) { LinkFrom::Markdown } else { LinkFrom::File }
 }
 ```
 

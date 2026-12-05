@@ -1853,9 +1853,12 @@ file of the folder or below opens, as the file it resolves to; one whose
 `%2F` spelling decodes to a path out of it doesn't, nor one through a
 linked folder inside it that leads out, nor one that isn't there, nor a
 folder (the page's own, `./` or `.`, whose read access would be the
-folder above), nor any from a page that isn't local. A path whose
-percent-encoding doesn't decode (a bare `%`, `%ZZ`, bytes that aren't
-UTF-8) names no file there, and is refused.
+folder above), nor any from a page that isn't local. A path that the
+anchoring script can't decode (a bare `%`, `%ZZ`, bytes that aren't
+UTF-8) is read here as the URL parser leaves it: a `%` that starts no
+escape stays as it is, and a byte that isn't UTF-8 is taken as a byte.
+Read so, these name no file in the folder (`NotFound`); a file of that
+very name would be judged as any other.
 
 ```rust
 #[cfg(unix)]

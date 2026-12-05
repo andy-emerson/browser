@@ -37088,7 +37088,7 @@ def scenario_local_html_behind_outside():
     2026-12-05 06:22 records as a known bug, to be closed later (as
     local-links-anywhere's step 1 does for a click in place): a middle
     click on a link to ../b/x.html opens it behind, as a click opens it in
-    place. On macOS it is refused with a notice (BEHIND_IN_FOLDER,
+    place. On macOS it is refused with a notice (behind_in_folder(),
     markdown::behind_file; checked on Linux under macOS's rule by
     local-file-behind-rule). When the bug is closed
     this check is to be turned round.
@@ -37175,8 +37175,10 @@ def scenario_local_file_behind_rule():
        notice "This file's name leads to a file of another kind", and no
        lane (its read access would have been the folder above).
     4. The browser quits; the navigator holds both lanes marked "file".
-       z.html is swapped for a symbolic link to ../b/x.html, and the
-       browser relaunched on the same data. The w.html lane, selected, is
+       z.html is swapped for a symbolic link to ../b/x.html, both marks
+       are rewritten as a value this build doesn't know ("mystery",
+       which must still read as a mark that is checked: the review of
+       36627c9), and the browser relaunched on the same data. The w.html lane, selected, is
        checked (file-checked, no refusal) and loads w.html; the z.html
        lane, selected, is refused (file-checked, PageFileLink(Moved)) with
        the notice "This file's name now leads to another file", and
@@ -37256,6 +37258,8 @@ def scenario_local_file_behind_rule():
           text.count('link = "file"') == 2, text[-600:])
     (a / "z.html").unlink()
     (a / "z.html").symlink_to("../b/x.html")
+    if text:
+        (data / "navigator.toml").write_text(text.replace('link = "file"', 'link = "mystery"'))
     again = {}
 
     def relaunch(st):

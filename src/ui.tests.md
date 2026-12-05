@@ -8335,6 +8335,33 @@ fn a_file_links_mark_reads_back() {
 }
 ```
 
+A `link` value this build doesn't know is still a mark, checked as the
+page opens by its address (the review of 36627c9): on a Markdown or a
+table file's address, a Markdown page's link, which its viewer checks;
+on any other, an HTML page's say, a file link, which main checks as the
+lane loads (`open_page`, refused if its name now leads elsewhere:
+`markdown::still_itself`). This fails if an unknown value on an HTML
+lane reads as a mark only a viewer acts on.
+
+```rust
+#[test]
+fn an_unknown_mark_is_checked_whatever_the_page() {
+    let page = |id: &str, url: &str| format!("\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"{url}\"\nkind = \"page\"\nlink = \"mystery\"\n");
+    let text = format!(
+        "version = 6\n{}{}{}{}",
+        item_toml("e2"),
+        page("e1", "file:///s/z.html"),
+        page("e3", "file:///s/n.md"),
+        page("e4", "file:///s/t.csv"),
+    );
+    let (_, read) = Navigator::read_toml(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    assert_eq!(
+        read,
+        marks(&[("e1", "file:///s/z.html", LinkFrom::File), ("e3", "file:///s/n.md", LinkFrom::Markdown), ("e4", "file:///s/t.csv", LinkFrom::Markdown)])
+    );
+}
+```
+
 A page whose repeated id is renewed on reading keeps its own mark,
 under its new id, and the page that keeps the id has none. This fails
 if the marks are paired with the pages by id before the renewal, or out
