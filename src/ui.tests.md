@@ -6923,25 +6923,85 @@ fn a_refused_password_offers_settings_until_it_would_open() {
 
 A notice's Settings opens the window at the tab its setting lives on
 (the coordinator's ruling, 2026-12-05): At launch and Passwords in
-addresses are both on Trust; a kind with no Settings answer names
-General. The state the page is sent names the tab as the page reads it,
-`general` or `trust`, or none (null), when the page keeps its own. This
-fails if a notice's Settings would open at a tab without its setting,
-or the tab's words aren't the page's.
+addresses are both on Trust. `settings_tab` matches every kind with no
+wildcard, so a new kind must choose; here one of each kind is listed,
+the list checked to hold every kind (`which`, again with no wildcard),
+and each kind with a Settings answer is checked against the tab it
+should name. The state the page is sent names the tab as the page reads
+it, `general` or `trust`, or none (null), when the page keeps its own.
+This fails if a notice's Settings would open at a tab without its
+setting, a kind with a Settings answer isn't checked here, or the tab's
+words aren't the page's.
 
 ```rust
 #[test]
 fn a_notices_settings_names_the_tab_its_setting_is_on() {
-    for kind in [NoticeKind::TrustAtLaunch, NoticeKind::PasswordRefused] {
-        assert!(kind.actions().contains(&NoticeAction::Settings), "{kind:?}");
-        assert_eq!(kind.settings_tab(), SettingsTab::Trust, "{kind:?}");
+    let every = [
+        NoticeKind::TrustAtLaunch,
+        NoticeKind::PageNotOpened { page: "e1".into(), name: "a".into() },
+        NoticeKind::Refused(Refused::NotAnAddress),
+        NoticeKind::ShellEnded("x".into()),
+        NoticeKind::ErrorPageUnshown { heading: "h", reason: "r".into() },
+        NoticeKind::PasswordRefused,
+        NoticeKind::SignInSent { site: "s".into(), name: "n".into() },
+    ];
+    let which = |k: &NoticeKind| match k {
+        NoticeKind::TrustAtLaunch => 0,
+        NoticeKind::PageNotOpened { .. } => 1,
+        NoticeKind::Refused(_) => 2,
+        NoticeKind::ShellEnded(_) => 3,
+        NoticeKind::ErrorPageUnshown { .. } => 4,
+        NoticeKind::PasswordRefused => 5,
+        NoticeKind::SignInSent { .. } => 6,
+    };
+    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..7).collect::<Vec<_>>(), "one of each kind");
+    let mut checked = 0;
+    for kind in every.iter().filter(|k| k.actions().contains(&NoticeAction::Settings)) {
+        let want = match kind {
+            NoticeKind::TrustAtLaunch => SettingsTab::Trust,
+            NoticeKind::PasswordRefused => SettingsTab::Trust,
+            other => panic!("{other:?} has a Settings answer: say which tab its setting is on"),
+        };
+        assert_eq!(kind.settings_tab(), want, "{kind:?}");
+        checked += 1;
     }
-    assert_eq!(NoticeKind::ShellEnded("x".into()).settings_tab(), SettingsTab::General);
+    assert_eq!(checked, 2, "control: both kinds with a Settings answer were checked");
     assert_eq!(serde_json::to_value([Some(SettingsTab::General), Some(SettingsTab::Trust), None]).unwrap(), serde_json::json!(["general", "trust", null]));
     let page = include_str!("../assets/chrome/settings.html");
     for tab in ["general", "trust"] {
         assert!(page.contains(&format!(r#"id="tab-{tab}""#)), "the page has the {tab} tab Rust names");
     }
+}
+```
+
+The tab a notice's Settings asks for reaches the page whether or not it
+is ready (`SettingsTabAsk`): asked before it is, it is sent as the
+window opens and again, once, with the state sent when the page says it
+is ready; an opening from the menu in between asks for none, and closing
+the window drops the ask. Once the page is ready the tab goes with the
+opening's state only. This fails if a notice's Settings clicked before
+the page is ready loses its tab, or a tab is sent again after it was
+taken.
+
+```rust
+#[test]
+fn a_notices_tab_waits_for_the_settings_page() {
+    let mut ask = SettingsTabAsk::default();
+    assert_eq!(ask.open(Some(SettingsTab::Trust)), Some(SettingsTab::Trust), "sent as it opens");
+    assert_eq!(ask.ready(), Some(SettingsTab::Trust), "and again once the page is ready");
+    assert_eq!(ask.ready(), None, "once");
+    assert_eq!(ask.open(Some(SettingsTab::Trust)), Some(SettingsTab::Trust));
+    assert_eq!(ask.ready(), None, "the page ready, the opening's state was enough");
+
+    let mut ask = SettingsTabAsk::default();
+    ask.open(Some(SettingsTab::Trust));
+    assert_eq!(ask.open(None), None, "the menu's opening asks for no tab");
+    assert_eq!(ask.ready(), None, "and the notice's is no longer asked for");
+
+    let mut ask = SettingsTabAsk::default();
+    ask.open(Some(SettingsTab::Trust));
+    ask.close();
+    assert_eq!(ask.ready(), None, "closed before the page was ready: back at General");
 }
 ```
 

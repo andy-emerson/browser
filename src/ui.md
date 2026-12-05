@@ -3904,8 +3904,15 @@ impl NoticeKind {
 
     pub fn settings_tab(&self) -> SettingsTab {
         match self {
+            // Each kind chooses, so a new one must: At launch and
+            // Passwords in addresses are Trust's; the kinds with no
+            // Settings answer never open the window, and name General.
             NoticeKind::TrustAtLaunch | NoticeKind::PasswordRefused => SettingsTab::Trust,
-            _ => SettingsTab::General,
+            NoticeKind::PageNotOpened { .. }
+            | NoticeKind::Refused(_)
+            | NoticeKind::ShellEnded(_)
+            | NoticeKind::ErrorPageUnshown { .. }
+            | NoticeKind::SignInSent { .. } => SettingsTab::General,
         }
     }
 
@@ -9216,6 +9223,39 @@ pub struct SettingsState {
 pub enum SettingsTab {
     General,
     Trust,
+}
+```
+
+A notice's Settings can come before the Settings page has said it is
+ready (it loads hidden at launch): a state sent then never reaches it,
+and the state sent once it is ready would name no tab. So the tab asked
+for waits for the page (`SettingsTabAsk`): `open` gives the tab to send
+with the state sent as the window opens, and keeps it, while the page
+isn't ready, for `ready` to give with the state sent then, once; any
+later opening asks again (the menu's, none, in place of a notice's), and
+closing the window drops it, as the page goes back to General then.
+
+```rust
+#[derive(Debug, Default)]
+pub struct SettingsTabAsk {
+    ready: bool,
+    waiting: Option<SettingsTab>,
+}
+
+impl SettingsTabAsk {
+    pub fn open(&mut self, tab: Option<SettingsTab>) -> Option<SettingsTab> {
+        self.waiting = if self.ready { None } else { tab };
+        tab
+    }
+
+    pub fn ready(&mut self) -> Option<SettingsTab> {
+        self.ready = true;
+        self.waiting.take()
+    }
+
+    pub fn close(&mut self) {
+        self.waiting = None;
+    }
 }
 ```
 

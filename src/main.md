@@ -305,7 +305,8 @@ once the loop has ended, when there is no one left to tell.
   the Human's ruling of 2026-11-25; "The settings") and its page's view
   (`settings_view`), whether it is open (`settings_open`), where it was
   when it last closed (`settings_at`, in logical pixels), whether it has
-  been on the display yet (`settings_shown`), and whether the Settings
+  been on the display yet (`settings_shown`), the tab a notice's Settings
+  asked for until its page is ready (`settings_tab`), and whether the Settings
   window or its folder chooser has the keyboard (`keys`, `ui::KeyWindows`),
   for the commands' routing while Settings is open;
 - the event loop proxy, which every view and shell is given to send events;
@@ -398,6 +399,7 @@ struct Browser {
     settings_open: bool,
     settings_at: Option<ui::Frame>,
     settings_shown: bool,
+    settings_tab: ui::SettingsTabAsk,
     keys: ui::KeyWindows,
     proxy: EventLoopProxy<AppEvent>,
     menus: wrapper::MenuBar,
@@ -933,6 +935,7 @@ impl Browser {
             settings_open: false,
             settings_at: None,
             settings_shown: false,
+            settings_tab: Default::default(),
             keys: ui::KeyWindows::default(),
             lists,
             proxy,
@@ -4230,6 +4233,7 @@ impl Browser {
         self.settings_shown = true;
         wrapper::focus(&self.settings_view);
         testlog::event!("settings-window", { "open": true, "was": was, "at": at.map(|p| [p.x, p.y]) });
+        let tab = self.settings_tab.open(tab);
         self.push_settings_at(tab);
         self.show_menus();
     }
@@ -4250,6 +4254,7 @@ impl Browser {
         self.keys.apply(ui::KeyEvent::Settings(false));
         self.window.set_focus();
         testlog::event!("settings-window", { "open": false });
+        self.settings_tab.close();
         self.push_settings();
         self.show_menus();
     }
@@ -4284,7 +4289,9 @@ then, and none again each time the window opens), and the page is sent
 its state after (`push_settings`):
 
 - **Ready**: logged (`settings-ready`), and in a test-hooks build
-  recorded, the first time with the test hooks' navigation (`ready_once`).
+  recorded, the first time with the test hooks' navigation (`ready_once`);
+  the state sent then names the tab a notice's Settings asked for before
+  the page was ready, if the window is still open (`ui::SettingsTabAsk`).
 - **Home**: the address typed, checked as the address field checks a
   typed one (`ui::home_setting`): taken if valid, as the field writes it,
   and empty for the launcher; refused with the field's own reason
@@ -4323,6 +4330,7 @@ impl Browser {
         if drag_ended {
             testlog::event!("drag-ended-here", { "cause": "elsewhere" });
         }
+        let mut tab = None;
         let applied = match message {
             M::Key { key, ctrl, shift, alt, meta } => {
                 if ui::closes_settings(ui::SYSTEM, key.chord(ctrl, shift, alt, meta)) {
@@ -4334,6 +4342,7 @@ impl Browser {
                 #[cfg(feature = "test-hooks")]
                 ready_once(&mut self.settings_ready, &self.settings_view);
                 testlog::event!("settings-ready", {});
+                tab = self.settings_tab.ready();
                 false
             }
             M::Home { address } => match ui::home_setting(&address, wrapper::LOADS_FOLDERS) {
@@ -4371,7 +4380,7 @@ impl Browser {
         if drag_ended && !applied {
             self.apply_for(false);
         }
-        self.push_settings();
+        self.push_settings_at(tab);
     }
 
     fn check_lists_now(&mut self) {
