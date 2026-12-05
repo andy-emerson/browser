@@ -1097,6 +1097,40 @@ fn a_linked_page_reaches_its_own_folder() {
 }
 ```
 
+A link to a table file opens in the grid wherever the file is (D232 as
+extended, the Human, 2026-12-04): of the folder, below it, or outside it
+(by `../`, or by a symbolic link that leads out), as the file it resolves
+to. One named a table that resolves to something else, one that isn't
+there, and a JSON file (which doesn't open in the grid by itself) are
+refused; a `.md` outside the folder still is.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn a_markdown_page_opens_a_table_from_anywhere() {
+    let tree = Tree::new("md-table", true);
+    for path in ["notes/t.csv", "notes/sub/t.parquet", "notes/t.json", "out.csv"] {
+        std::fs::write(tree.0.join(path), "a\n1\n").unwrap();
+    }
+    std::os::unix::fs::symlink("../out.csv", tree.0.join("notes/link.csv")).unwrap();
+    std::os::unix::fs::symlink("notes.txt", tree.0.join("notes/txt.csv")).unwrap();
+    let reach = tree.reach();
+    let file = |p: &str| Url::from_file_path(tree.0.join(p).canonicalize().unwrap()).unwrap().to_string();
+    assert_eq!(reach.link(&tree.at("t.csv")), Link::Table(file("notes/t.csv")));
+    assert_eq!(reach.link(&tree.at("sub/t.parquet")), Link::Table(file("notes/sub/t.parquet")));
+    assert_eq!(reach.link(&tree.at("../out.csv")), Link::Table(file("out.csv")), "outside the folder");
+    assert_eq!(reach.link(&tree.at("link.csv")), Link::Table(file("out.csv")), "as the file a link leads to");
+    for (address, why) in [
+        (tree.at("txt.csv"), Refusal::NotMarkdown),
+        (tree.at("missing.csv"), Refusal::NotFound),
+        (tree.at("t.json"), Refusal::NotMarkdown),
+        (tree.at("../secret.md"), Refusal::Outside),
+    ] {
+        assert_eq!(reach.link(&address), Link::Refused(why), "{address}");
+    }
+}
+```
+
 ### The page
 
 The page is the file's HTML in our document: titled with the file's name

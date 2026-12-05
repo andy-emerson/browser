@@ -1084,12 +1084,19 @@ the user followed (or the page's own first load):
   judged, not whatever its name leads to by then. That page's reach is
   then its own folder (D88): from `notes/sub/b.md`, a link back to
   `../a.md` is refused.
+- **A table file anywhere** (`Table`): a CSV, Parquet or Arrow IPC file
+  (`grid::opens_by_itself`), named so both as written and as resolved,
+  in the folder or out of it, under the rule for a local page's clicked
+  links (D232 as extended, the Human, 2026-12-04; `opens_anywhere`,
+  below): it opens in the grid in this page's place, as the `file:`
+  address of the file it resolved to, and is checked again as it opens
+  (`main.md`, "A table").
 - **A web address** (`Web`), `http:` or `https:`: it opens as a new lane
   at the top (D225, D217), checked there as a typed address is.
-- **Anything else** (`Refused`): a file outside the folder, a file that
-  isn't Markdown (a `.txt`, a `.html`, an image), a missing file, an
-  address with a query, a `mailto:` or any other scheme. The view stays
-  where it is.
+- **Anything else** (`Refused`): a Markdown file outside the folder, a
+  file that is neither Markdown nor a table (a `.txt`, a `.html`, an
+  image), a missing file, an address with a query, a `mailto:` or any
+  other scheme. The view stays where it is.
 
 The navigation handler runs on the browser's thread and must answer at
 once, so the judgement comes in two parts. `link_now` is everything that
@@ -1106,6 +1113,7 @@ viewer or the bar says it was refused.
 pub enum Link {
     Here,
     Markdown(String),
+    Table(String),
     Web(String),
     Refused(Refusal),
 }
@@ -1133,6 +1141,12 @@ impl Reach {
     }
 
     fn link_file(&self, address: &str) -> Link {
+        if let Some(named) = self.named(address).ok().filter(|n| crate::grid::opens_by_itself(n)) {
+            return match opens_anywhere(&named, crate::grid::opens_by_itself) {
+                Ok(file) => Link::Table(file),
+                Err(why) => Link::Refused(why),
+            };
+        }
         match self.local(address) {
             Ok((named, _, real)) if is_md(&named) && is_md(&real) => match Url::from_file_path(&real) {
                 Ok(file) => Link::Markdown(file.to_string()),

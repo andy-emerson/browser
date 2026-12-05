@@ -4079,8 +4079,8 @@ in a notice instead ("The notices"):
   `navigate_user` and `dropped`), never to the error page; its heading
   is its sentence, only so the match is whole.
 - `MarkdownLink`: a Markdown page's link to anything but a Markdown file
-  in its own folder or below, or a web page (W4, `wrapper/mod.md`, "The
-  Markdown viewer"), said in a notice;
+  in its own folder or below, a table file anywhere, or a web page (W4,
+  W6, `wrapper/mod.md`, "The Markdown viewer"), said in a notice;
 - `PageMarkdownLink`: a local web page's link to a Markdown file that
   doesn't open (W4): one named `.md` that resolves to something else, or
   isn't there, or one that asks for a new window, said in a notice;

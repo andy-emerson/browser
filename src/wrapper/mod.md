@@ -450,8 +450,8 @@ What a page's view or shell reports:
 - `OpenMarkdown`: a Markdown file the page linked to, as the `file:`
   address of the file it resolved to, to open in the Markdown viewer in
   the page's place, or a table file to open in the grid: followed from a
-  Markdown page (`Reach::link`, which has checked it is in that page's
-  folder), or from a local web page
+  Markdown page (`Reach::link`, which has checked a `.md` is in that
+  page's folder; a table may be anywhere), or from a local web page
   (`judge`, by `markdown::opens_from`: anywhere, from a link the user
   followed in the page itself), which the view didn't make (W4, W6). A web page's carries `asked`, the navigation id of the page that
   followed the link (`ViewNavigator::navigation`), so main can drop an
@@ -1486,7 +1486,8 @@ Every part of the builder is part of its contract:
   `Reach::link` (on the view's reader, where it must open a file), logged
   (`markdown-link`), and only the page itself (its load, a heading of
   it) goes ahead in the view. A `.md` file of the
-  folder becomes `ViewEvent::OpenMarkdown`, and a web address
+  folder, or a table file anywhere (`Link::Table`, which opens in the
+  grid), becomes `ViewEvent::OpenMarkdown`, and a web address
   `ViewEvent::OpenWeb`, for main to open; anything else is refused, and
   the bar says so (`ViewEvent::Refused`). A link opened behind, by a
   middle click or a Ctrl/⌘-click (D166, D218), is judged the same way,
@@ -1579,7 +1580,7 @@ drops it by its generation as any old view's event.
 
 A link opened behind (`Followed::Behind`, D166, D218) is judged by the
 same rule, and the page stays where it is whatever the answer. A `.md`
-file of the folder is sent as `MarkdownBehind`, which main makes a lane
+file of the folder, or a table file, is sent as `MarkdownBehind`, which main makes a lane
 that waits unloaded (`main.md`, `open_markdown_behind`), and a web
 address as `OpenBehind`, a lane as any web link opened behind makes
 (`open_behind`); each is followed by its `LinkLabel`, the link's text as
@@ -1611,7 +1612,7 @@ fn markdown_link(serving: &viewer::markdown::Serving, to: &ViewSender, url: &str
     let named = |lane: String| ViewEvent::LinkLabel { url: lane, title: serving.link_text(url) };
     match link {
         Link::Here => return !behind,
-        Link::Markdown(file) if behind => {
+        Link::Markdown(file) | Link::Table(file) if behind => {
             to.send(ViewEvent::MarkdownBehind { link: url.to_string(), file: file.clone() });
             to.send(named(file));
         }
@@ -1619,7 +1620,7 @@ fn markdown_link(serving: &viewer::markdown::Serving, to: &ViewSender, url: &str
             to.send(ViewEvent::OpenBehind(address.clone()));
             to.send(named(address));
         }
-        Link::Markdown(file) => to.send(ViewEvent::OpenMarkdown { file, asked: None }),
+        Link::Markdown(file) | Link::Table(file) => to.send(ViewEvent::OpenMarkdown { file, asked: None }),
         Link::Web(address) => to.send(ViewEvent::OpenWeb(address)),
         Link::Refused(_) => to.send(ViewEvent::Refused(ui::Refused::MarkdownLink)),
     }

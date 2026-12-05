@@ -5030,7 +5030,7 @@ went to since.
 
 `link_refusal` is the refusal a link's page is noted in `judged` with,
 and so the notice it gets if its name leads elsewhere when it opens: a
-table file's (`PageTableLink`; only a local web page links to one), or a
+table file's (`PageTableLink`, from a local web page or a Markdown page), or a
 Markdown file's from a web page (`PageMarkdownLink`) or from a Markdown
 page (`MarkdownLink`).
 
@@ -5109,8 +5109,10 @@ dropped on the launcher, or picked from its drop card or its Table card
 (`dropped`, which puts the address in the launcher's page and lets
 `apply` open it); and a link followed from a local web page, judged by
 the rule for its links as one to a `.md` is (`wrapper::build_content_view`'s
-`judge`, sent as `ViewEvent::OpenMarkdown` or `MarkdownBehind`, and
-opened by `open_markdown_here` or as a waiting lane). A JSON file comes
+`judge`), or from a Markdown page, wherever the table is
+(`markdown::Reach::link`; D232 as extended, the Human, 2026-12-04), each
+sent as `ViewEvent::OpenMarkdown` or `MarkdownBehind`, and opened by
+`open_markdown_here` or as a waiting lane. A JSON file comes
 the same ways and opens as text, in a web page's view, until Open as
 Table (`open_as_table`, below; the Human, 2026-12-04). The page's title is the file's name, set here, as nothing
 else gives it one, made inert as the grid's texts are (`grid::inert`): a
