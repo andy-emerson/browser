@@ -2251,7 +2251,9 @@ isn't redrawn under a click (as the downloads list's rows aren't,
 `assets/chrome/downloads.html`). Where the place changed while the
 popup is open (the ☰ menu's height follows its level and its items,
 `ui::Ui::menu_height`), the view is placed there first (`place_popup`,
-the arrangement's own placing), without arranging the rest. It logs
+the arrangement's own placing), and, while it is on screen, the
+outline's clear area takes its new place (`Container::keep_popup_clear`,
+the popup's part of `keep_clear`), without arranging the rest. It logs
 `popup` with which is open (`open`, none when closed), the ☰ menu's
 level (`level`) and its place (`place`). A level's change may show one
 frame of the old level at the new size, as a later state does (the
@@ -7185,7 +7187,8 @@ something was there before, and Reload for a failed load's
 the rows, not its view's (which is the viewer's `mako-md:` one), so the
 field shows the file and Reload reads it again (`reload_markdown`); it
 has no history and never shows as loading, and the bar is told it is a
-Markdown page (`markdown`), on which find, zoom and printing don't act. A focused terminal gives
+Markdown page (`markdown`), on whose view find, zoom and printing don't
+act yet (the menus grey them there). A focused terminal gives
 the folder its shell started in (`viewer::start_folder`), shown from home
 (`ui::folder_shown`), which the bar shows with "Terminal" (D176). The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
 whatever is focused (D154). The state reaches the bar's page as a script

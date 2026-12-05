@@ -112,7 +112,9 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
   // now. Rust sends only the items for the active viewer's kind. The row with the keyboard is kept across a new
   // state of the same level (the items follow the active viewer while the
   // menu is open); a change of level asked here (`go`) says where the
-  // keyboard goes once Rust sends that level (`want`).
+  // keyboard goes once Rust sends that level (`want`), and is dropped at
+  // Rust's next state either way, so a refused request leaves nothing
+  // pending.
   let level = null;
   let want = null;
   const lower = (title) => title.toLowerCase();

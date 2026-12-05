@@ -178,8 +178,8 @@ built on macOS.
 The views main keeps over the others (the find bar, the notice pane,
 the downloads panel, D172, and the popup: `raise`, below) are drawn
 above the outline (the coordinator's ruling, T3), so there is nothing to
-leave out of its drawing (`keep_clear`, which Linux needs, does nothing
-here). The notice pane's place over the pages, and a press on it going
+leave out of its drawing (`keep_clear` and `keep_popup_clear`, which
+Linux needs, do nothing here). The notice pane's place over the pages, and a press on it going
 to it rather than to the page beneath, are unchecked on a Mac: written
 to match Linux, where they are checked (`notice-float` in the
 integration tests).

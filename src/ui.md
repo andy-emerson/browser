@@ -11239,8 +11239,10 @@ short list of submenus mirroring the Mac's menu bar, in its order, File,
 Edit, View, History, Window and Help, then a line and Settings…
 (`BUTTON_MENU_ITEMS`), as GNOME's apps put Preferences in their main
 menu; each submenu holds that Mac menu's items, with lines between the
-same groups, but without Use Selection for Find, which has no key there
-(no Linux browser has the command). The Human ruled so on 2026-12-05,
+same groups. Linux differs from the Mac's menus twice: Settings… is on
+the ☰ menu's top level (the Mac's is in its app menu), and there is no
+Use Selection for Find, which has no key there (no Linux browser has
+the command). The Human ruled so on 2026-12-05,
 reversing one menu of sections with every item one press away (Firefox's
 and Chrome's ☰ menus there): with every command in it, that menu was
 taller than a window of the first size, 800 px, so it scrolled under
@@ -11448,12 +11450,13 @@ is but doesn't apply now (the Human, 2026-12-05: hidden by the page's
 kind, as the Edit/Preview toggle and Download Markdown only on Markdown
 pages; greyed by the moment, as menus keep Back, Zoom Out, Actual Size
 and Stop and grey them; `popup_state`, under "The ☰ menu and the
-panels"). The kinds: a terminal and the launcher, by `acts_on` (with
-nothing selected the empty view shows a launcher, D54, so it is judged as
-one); a Markdown page (`markdown`), which find, zoom and printing are not
-for, as they don't act on its view (D139); and a web page or an error
-page, which the Edit/Preview toggle and Download Markdown are not for.
-Everything else is for every kind, and its state decides. What the
+panels"). An item is hidden only where its feature can never apply: on
+a terminal and the launcher, what `acts_on` rules out (with nothing
+selected the empty view shows a launcher, D54, so it is judged as one);
+and on a web page or an error page, the Edit/Preview toggle and Download
+Markdown, which are a Markdown page's. Everything else is for every
+kind, and its state decides: find, zoom and printing are greyed on a
+Markdown page, as they aren't built for its view yet (D139), not hidden. What the
 active viewer is and can do is read from the bar's state last sent
 (`last_bar`), which says it: a web page (with an address shown, not a
 terminal, the launcher, the empty view or an error page) can reload, and
@@ -11465,8 +11468,8 @@ button is (`can_go_home`, below). Reopen needs a page kept
 (`can_reopen`). Next and Previous need a row to go to, among the rows
 they walk (`walkable`: the rows the pane draws, a collapsed section's
 not counted but for the selected row). Find, zoom and print apply to a web page
-only (D139: with an address shown, not its error page; a Markdown page
-isn't their kind, above);
+only (D139: with an address shown, not its error page, nor yet a
+Markdown page, whose view they don't act on);
 Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
 Size not at the default, as Safari greys them; and none applies where it
 can't act on the active viewer's kind (`acts_on`, above). The others always apply,
@@ -11857,7 +11860,9 @@ opens at its top level, and closing it forgets the submenu it showed.
 `open_submenu` shows a submenu of the ☰ menu, by its title, or the top
 level for `None`, and says whether that changed what is shown: only
 while the menu is open and the submenu is shown there now (one with no
-item for the active viewer's kind is hidden, `popup_state`). Rust holds the level,
+item for the active viewer's kind is hidden, `popup_state`; asked while
+it is hidden, `shown_level` forgets it, so it doesn't open again when
+the submenu comes back). Rust holds the level,
 not the page alone, because the box is as tall as the level shown
 (`menu_height`): main places the view anew when it changes.
 
@@ -12017,8 +12022,10 @@ tagged by its `kind`:
   active viewer's kind are sent (`MenuItemState::kind`, the Human,
   2026-12-05), from `menu_items`, the rule the Mac's menu bar greys by,
   so the two can't disagree. A group left with no item is dropped, so no
-  line is doubled or left at an end; a submenu left with none is hidden, and while the level held names a hidden
-  submenu the top level is shown (`shown_level`), and is as tall.
+  line is doubled or left at an end; a submenu left with none is
+  hidden, and a level naming a hidden submenu gives way to the top
+  level, which is then as tall, and is forgotten (`shown_level`;
+  `menu_level` is a `Cell` so this read can forget it).
   Main sends it again whenever the items' state changes while it is
   open, and places the view anew where its height changes;
 - Clear Browsing Data…: which of history, cookies and cache start

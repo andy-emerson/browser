@@ -11637,7 +11637,8 @@ while Reopen Closed Lane and Close Lane are there, greyed; on a web page
 Edit is shown, Back is there but greyed (nothing before), and View holds
 Reload and the zoom but not the Edit/Preview toggle; on a Markdown page
 View holds the toggle and File Download Markdown, which a web page's
-don't, and Edit, find and zoom are gone. For Clear Browsing Data…, which
+don't, and Edit's find, the zoom and Print are there, greyed (not built
+for its view yet). For Clear Browsing Data…, which
 of the three are checked to start with: all three, as Chrome's dialog
 starts; for Keyboard Shortcuts, `shortcuts`. This fails if an item not
 for the viewer's kind is sent, or one that is isn't, or its title, key
@@ -11736,9 +11737,10 @@ by its title, only while the menu is open and only one shown now (a
 hidden one, or a title that isn't one, changes nothing); `None` goes
 back to the top level. The menu opens at its top level, the level is
 forgotten when it closes, and a level whose submenu becomes hidden
-while it is shown gives way to the top level, the height with it. This
-fails if a hidden or unknown submenu can be shown, or a level outlives
-the menu.
+while it is shown gives way to the top level, the height with it, and
+is forgotten: the submenu coming back doesn't reopen it. This fails if
+a hidden or unknown submenu can be shown, or a level outlives the menu
+or its submenu's hiding.
 
 ```rust
 #[test]
