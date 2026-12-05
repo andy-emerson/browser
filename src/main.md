@@ -3369,9 +3369,10 @@ titled "Untitled", and its mode is Edit (`modes`).
 its address is one this action made this run (`new_documents`, asked by
 `open`). Nothing else can put one in a page: the request policy refuses
 a `mako-new:` address to every navigation, typed, dropped or a page's
-own (`viewer::check`, `Reason::NewDocument`; typed or dropped,
-`mako-new:1`, which has no scheme as the field reads it (a digit after
-the colon is a port's), is a search, never the document); a page may not hand one to
+own (`viewer::check`, `Reason::NewDocument`; typed, `mako-new:1`, which
+has no scheme as the field reads it (a digit after the colon is a
+port's), is a search, and dropped it becomes the address
+`http://mako-new:1/`: never the document); a page may not hand one to
 the launcher or the bar, or open one behind (`ui::page_may_hand`); and a
 page's new window for one is refused before a row is made
 (`wrapper/mod.md`, `open_new_window`). A page that holds one anyway (a
@@ -3485,7 +3486,7 @@ impl Browser {
 `refused_from_page` is D147's check, for a drop on the launcher or the
 bar: an item dragged from one of our web pages (`from_view`) that is a
 `file:`, `data:` or `blob:` address, or a new document's as the page
-gave it (`mako-new:1`, which the field would otherwise read as a search),
+gave it (`mako-new:1`, which would otherwise become `http://mako-new:1/`),
 is refused, logged as the policy's
 refusals are, and why it was refused returned (`ui::Refused::FromPage`).
 
@@ -6016,7 +6017,9 @@ Then:
   failure is in the right pane's Downloads as any download's, and a quit stops.
 - **Discard** drops the file's text (`discard`): every page editing the
   file reads it again from disk (`ensure_doc`), and the step is taken
-  again, which now asks nothing.
+  again, which now asks nothing. A new document has no file: its text
+  is made empty at once, with nothing read, and its pages keep their
+  mode, so Reload's Discard leaves the page open in Edit, emptied.
 - **Cancel** does nothing, and stops a quit.
 
 While its question is up, or its Download is being written, the page is

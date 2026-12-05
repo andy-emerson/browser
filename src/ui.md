@@ -2061,7 +2061,7 @@ address's standing. Nor may it be a new document's (`mako-new:`, W5),
 which only the browser's New Markdown makes: so a page's link to one
 opened behind (`main.md`, `open_behind`), or dragged (`main.md`,
 `refused_from_page`, which asks of the text as the page gave it, before
-`mako-new:1` could read as a search), opens nothing. `page_may_hand` says whether a page may hand the launcher or the bar an
+`mako-new:1` could become `http://mako-new:1/`), opens nothing. `page_may_hand` says whether a page may hand the launcher or the bar an
 address (one `normalize_input` gave, so its scheme is in lower case).
 Drops from outside the browser and typed addresses aren't asked.
 
