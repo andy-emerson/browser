@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """How long converting and compiling the block lists takes, and how much
-memory it needs (D102's measurement, docs/measurements-m4.md).
+memory it needs (D102's measurement, docs/measurements/measurements-m4.md).
 
 Runs the browser's own compile helper (src/main.md, "The compile helper",
 D137) on the two lists, as the browser runs it, five times by default,

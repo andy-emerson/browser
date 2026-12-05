@@ -12356,7 +12356,7 @@ stalled the browser 456 ms (median of five; 559 ms the worst). The same
 2,000 characters in short lines, which are never broken, took 7.9 ms
 (median of all 60 runs measured, at normal load and under a CPU hog);
 one run took 21.0 ms, over a 16 ms frame, and the other 59 took 16.0 ms
-or less (`docs/measurements-m5-dialog-text.md`). So before the words go
+or less (`docs/measurements/measurements-m5-dialog-text.md`). So before the words go
 in the view, `dialog_lines` breaks every stretch longer than
 `DIALOG_LINE_MAX` characters into lines of at most that many, and leaves
 shorter stretches, and the page's own line breaks, as they are. A line ends where a text

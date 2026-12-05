@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """What WebKitGTK leaves behind when a download is cut off, and whether
-it can fetch the rest itself (D101's measurement, docs/measurements-m4.md).
+it can fetch the rest itself (D101's measurement, docs/measurements/measurements-m4.md).
 
 Linux only. Needs WebKitGTK 4.1's GObject bindings (python3-gi,
 gir1.2-webkit2-4.1) and a display (run under xvfb-run). Usage:

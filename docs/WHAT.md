@@ -254,7 +254,7 @@ A typed address shows the parts working together:
     - **A filter with no pattern** means any web address for its types (`^https?://`, and `^wss?://` for WebSockets; D125).
     - **What is skipped:** a filter only where WebKit can't run it or the browser doesn't need it, each with its reason (the Brave principle).
 
-    What WebKit's rules can't block is measured in `docs/measurements-m4.md` (D102).
+    What WebKit's rules can't block is measured in `docs/measurements/measurements-m4.md` (D102).
   - **Compiling** is WebKit's, in a short-lived helper process: the browser's own program, started with `--compile-block-lists` (D137).
     - A new set is used only once WebKit has accepted it (D120). The set in force stays if any of these happen: the download fails; the helper crashes, hangs until quit, or exits without an answer; WebKit refuses the rules; or the lists give no rules, or more than WebKit's 150,000 in one list.
     - An empty set is never handed to WebKit.
@@ -426,8 +426,9 @@ A typed address shows the parts working together:
   - `tests/one_name_once.rs` fails if the integration harness defines a top-level name twice.
   - `tests/mutants.sh` runs cargo-mutants on the tangled code: the library and the converter under their unit tests, main's unit tests, or main and the Linux wrapper under chosen integration scenarios. A caught mutant counts as showing a check can fail (D74).
   - `tests/blocklists.sh` converts today's lists and checks the rules, with WebKit's own reading of them.
-  - `tests/measure/` re-runs the measurements.
+  - `tests/measure/` re-runs the measurements recorded in `docs/measurements/`.
 - **The integration suite** (`tests/integration/run.py`) can run several scenarios at a time (`--jobs`; the default is the smaller of 4 and the machine's cores). Load-sensitive scenarios run alone.
+- **The documents.** `README.md` is for the person using Mako; `docs/WHAT.md`, `WHY.md`, `HOW.md` and `manual-check.md` are for the person building it. `docs/archive/` holds finished history (earlier plans, reviews, drafts and research), read only when history is needed and never updated.
 - **No timers in our own code.** The shipped browser waits only on events. Vendored third-party code, such as xterm.js, is left as it is.
 - **Test hooks.** The environment variables the integration tests drive the browser with (`MAKO_TEST_*`, among them the stand-in for easylist.to and the lists' clock, `MAKO_EXIT_AFTER_MS`, `MAKO_START_URL`) exist only in builds with the Cargo feature `test-hooks`. These exist only there too:
   - their timers;
