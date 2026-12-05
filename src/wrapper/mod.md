@@ -2052,12 +2052,22 @@ by a move that never writes over a file (`move_new`): a name taken
 between its numbering and the move is numbered again, so nothing already
 in the folder is written over, the page's own file among them when the
 downloads folder is its folder. On any error the hidden file is deleted
-(`Part`, on its drop, a panic's too). A browser ended in the middle of
-the write leaves the hidden file, never a plain one.
+(`Part`, on its drop, a panic's too). After a move it is still deleted
+if it is still there (a move by link whose removal of the old name
+failed): it is only let go once its name is gone. A browser ended in the
+middle of the write leaves the hidden file, never a plain one.
+`write_new_by` is the same with the move given, for the tests.
 
 ```rust
 fn write_new(
     folder: &Path, name: &OsStr, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<(PathBuf, u64), String> {
+    write_new_by(folder, name, mode, write, move_new)
+}
+
+fn write_new_by(
+    folder: &Path, name: &OsStr, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    move_to: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(PathBuf, u64), String> {
     let text = |e: std::io::Error| e.to_string();
     std::fs::create_dir_all(folder).map_err(text)?;
@@ -2068,9 +2078,11 @@ fn write_new(
     let from = part.0.clone().unwrap_or_default();
     for _ in 0..1000 {
         let path = numbered(folder, name);
-        match move_new(&from, &path) {
+        match move_to(&from, &path) {
             Ok(()) => {
-                part.0 = None;
+                if std::fs::symlink_metadata(&from).is_err() {
+                    part.0 = None;
+                }
                 return Ok((path, bytes));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -2106,15 +2118,68 @@ fn part_file(folder: &Path, mode: u32) -> std::io::Result<(std::fs::File, Part)>
 ```
 
 `move_new` gives a file a new name in its folder, and fails as
-`AlreadyExists` if that name is taken, writing over nothing: one call to
-the system, `renameat2` with `RENAME_NOREPLACE` on Linux and `renamex_np`
-with `RENAME_EXCL` on macOS (unchecked on a Mac). Where the file system
-can't do that (an older one answers that it doesn't know the flag), it
-is linked under the new name instead, which fails just as an existing
-name does, and the old name removed (`link_new`).
+`AlreadyExists` if that name is taken, writing over nothing that isn't
+its own. It tries three ways in turn (`Move`), each where the one before
+can't be done on the folder's file system:
+
+1. `Rename`: one call to the system, `renameat2` with `RENAME_NOREPLACE`
+   on Linux and `renamex_np` with `RENAME_EXCL` on macOS (unchecked on a
+   Mac). An older file system answers that it doesn't know the flag
+   (`EINVAL`, `ENOSYS`, `ENOTSUP`, `EOPNOTSUPP`).
+2. `Link`: the file linked under the new name, which fails as
+   `AlreadyExists` where the name is taken, and its old name removed
+   (`link_new`; a removal that fails is `write_new`'s to make again, as
+   the hidden file is still its own). A file system with no hard links (vboxsf, some 9p,
+   FAT and exFAT, some SMB shares on macOS) answers `EPERM`, `ENOTSUP`,
+   `EOPNOTSUPP` or `ENOSYS`.
+3. `Reserve`: the name taken first by an empty file of its own, made new
+   (`AlreadyExists` where the name is taken), then the file renamed over
+   that placeholder, which replaces only the placeholder; if the rename
+   fails, the placeholder is removed (`reserve_new`).
+
+In a test-hooks build `MAKO_TEST_DOWNLOAD_MOVE` set to `link` or
+`reserve` starts at that way, as on a file system without the ones
+before it (`markdown-download-fail`'s scenario).
 
 ```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Move {
+    Rename,
+    Link,
+    Reserve,
+}
+
 fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    move_from(from, to, first_move())
+}
+
+fn first_move() -> Move {
+    #[cfg(feature = "test-hooks")]
+    match std::env::var("MAKO_TEST_DOWNLOAD_MOVE").as_deref() {
+        Ok("link") => return Move::Link,
+        Ok("reserve") => return Move::Reserve,
+        _ => {}
+    }
+    Move::Rename
+}
+
+fn move_from(from: &Path, to: &Path, first: Move) -> std::io::Result<()> {
+    let answers = |e: &std::io::Error, codes: &[i32]| e.raw_os_error().is_some_and(|code| codes.contains(&code));
+    for way in [Move::Rename, Move::Link, Move::Reserve].into_iter().filter(|way| *way >= first) {
+        let (done, unable) = match way {
+            Move::Rename => (rename_no_replace(from, to), [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]),
+            Move::Link => (link_new(from, to), [libc::EPERM, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]),
+            Move::Reserve => return reserve_new(from, to),
+        };
+        match done {
+            Err(e) if answers(&e, &unable) => {}
+            done => return done,
+        }
+    }
+    reserve_new(from, to)
+}
+
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::os::unix::ffi::OsStrExt as _;
@@ -2126,22 +2191,23 @@ fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
         // SAFETY: as above.
         #[cfg(target_os = "macos")]
         let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
-        if r == 0 {
-            return Ok(());
-        }
-        let e = std::io::Error::last_os_error();
-        let unknown = [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP];
-        if !e.raw_os_error().is_some_and(|code| unknown.contains(&code)) {
-            return Err(e);
-        }
+        if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
     }
-    link_new(from, to)
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
 }
 
 fn link_new(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::hard_link(from, to)?;
     let _ = std::fs::remove_file(from);
     Ok(())
+}
+
+fn reserve_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    std::fs::rename(from, to).inspect_err(|_| {
+        let _ = std::fs::remove_file(to);
+    })
 }
 ```
 

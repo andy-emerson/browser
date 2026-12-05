@@ -36661,7 +36661,12 @@ def scenario_markdown_download_fail():
        hidden (M1).
     2. (=panic: the download's job panics on the reader.) Download: listed
        failed, not left running (L5).
-    3. A file over 4 MiB, in Edit: its read fails, the bar says so, and
+    3. (MAKO_TEST_DOWNLOAD_MOVE=link, then =reserve: the move to the name
+       starts at its link, then at its placeholder, as on file systems
+       without the ways before them.) The downloads folder holds another
+       a.md: the download is a (1).md, whole, a.md as it was, nothing
+       hidden left.
+    4. A file over 4 MiB, in Edit: its read fails, the bar says so, and
        Download still acts (L3). Clicked: the read is retried, fails again,
        and the download is listed failed. The file is cut small; Ctrl+S
        retries the read, which succeeds, and the small file is downloaded
@@ -36702,6 +36707,29 @@ def scenario_markdown_download_fail():
               seen.get("saved"))
         check(f"{label}: nothing is left in the downloads folder", list(folder.iterdir()) == [], [p.name for p in folder.iterdir()])
         check(f"{label}: the original is as it was", f.read_text() == "# A\n\nOne.\n")
+
+    for move in ("link", "reserve"):
+        home, folder, f = setup(f"move-{move}", "# A\n\nOne.\n")
+        (folder / "a.md").write_text("someone else's\n")
+        seen = {}
+
+        def by_move(st):
+            wid = window_id()
+            if not (wid and bar_ready()):
+                return
+            if ed_open(st, "file://" + str(f), "e1", "a.md in Preview") is None:
+                return
+            t = ed_click(st, wid, "e1", "button#download", "Download")
+            seen["saved"] = t and logged(lambda e: e["event"] == "markdown-saved", "the download's end", after=t)
+            seen["end"] = time.time()
+
+        steps_run(None, by_move, extra={"HOME": str(home), "MAKO_TEST_DOWNLOAD_MOVE": move})
+        label = f"W5 download moved by {move}"
+        check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+        check(f"{label}: the download is written", ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True, seen.get("saved"))
+        check(f"{label}: numbered past the taken name, whole, the taken file as it was, nothing hidden left",
+              sorted((p.name, p.read_text()) for p in folder.iterdir()) == [("a (1).md", "# A\n\nOne.\n"), ("a.md", "someone else's\n")],
+              sorted(p.name for p in folder.iterdir()))
 
     home, folder, big = setup("retry", "# Big\n\n" + "x" * (4 << 20) + "\n")
     url = "file://" + str(big)

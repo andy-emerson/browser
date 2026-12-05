@@ -203,6 +203,9 @@ const HOOKS: &[&str] = &[
     // W5 task 3's review: a Markdown download's write or job failing
     // (wrapper/mod.md, `download_failure_for_test`).
     "MAKO_TEST_DOWNLOAD_FAIL",
+    // The review of 9096025: a Markdown download's move started at its
+    // link or its placeholder (wrapper/mod.md, `first_move`).
+    "MAKO_TEST_DOWNLOAD_MOVE",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {

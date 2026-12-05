@@ -701,24 +701,56 @@ fn a_panicking_write_leaves_no_file_and_its_download_ends() {
 }
 ```
 
-The move to the final name writes over nothing, by the system's call and
-by the link it falls back on: a name taken is refused as
-`AlreadyExists`, and the file there and the one moved are both as they
-were. Fails if either move is a plain rename, which replaces.
+The move to the final name writes over nothing, by each of its three
+ways (`Move`), each tried first as on a file system without the ones
+before it: a name taken is refused as `AlreadyExists`, and the file there
+and the one moved are both as they were, no placeholder left; a free name
+is taken, and the old name is gone. Fails if a way is a plain rename,
+which replaces, or the placeholder way writes over a taken name or
+leaves its placeholder.
 
 ```rust
 #[test]
 fn the_move_to_the_name_never_writes_over_a_file() {
-    let folder = Folder::with("no-replace", &["taken.md", "part"]);
-    std::fs::write(folder.0.join("taken.md"), b"mine\n").unwrap();
-    for (how, moved) in [("move_new", move_new as fn(&Path, &Path) -> std::io::Result<()>), ("link_new", link_new)] {
-        let e = moved(&folder.0.join("part"), &folder.0.join("taken.md")).unwrap_err();
-        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{how}");
-        assert_eq!(std::fs::read(folder.0.join("taken.md")).unwrap(), b"mine\n", "{how}");
-        assert_eq!(listing(&folder.0), ["part", "taken.md"], "{how}");
+    for first in [Move::Rename, Move::Link, Move::Reserve] {
+        let folder = Folder::with(&format!("no-replace-{first:?}"), &["taken.md", "part"]);
+        std::fs::write(folder.0.join("taken.md"), b"mine\n").unwrap();
+        std::fs::write(folder.0.join("part"), b"moved\n").unwrap();
+        let e = move_from(&folder.0.join("part"), &folder.0.join("taken.md"), first).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{first:?}");
+        assert_eq!(std::fs::read(folder.0.join("taken.md")).unwrap(), b"mine\n", "{first:?}");
+        assert_eq!(listing(&folder.0), ["part", "taken.md"], "{first:?}");
+        move_from(&folder.0.join("part"), &folder.0.join("free.md"), first).unwrap();
+        assert_eq!(listing(&folder.0), ["free.md", "taken.md"], "{first:?}: under the free name, the old name gone");
+        assert_eq!(std::fs::read(folder.0.join("free.md")).unwrap(), b"moved\n", "{first:?}");
     }
-    link_new(&folder.0.join("part"), &folder.0.join("free.md")).unwrap();
-    assert_eq!(listing(&folder.0), ["free.md", "taken.md"], "linked under the free name, the old name gone");
+}
+```
+
+A whole download by the placeholder way, the name taken, is numbered
+and written whole, with nothing hidden left. And a move that leaves the
+hidden file under its old name too (a link whose removal of the old name
+failed, played by a move that only links) leaves no hidden file:
+`write_new` removes it. Fails if `write_new` lets the hidden file go on
+the move's word alone (the review of 9096025).
+
+```rust
+#[test]
+fn a_download_by_any_move_leaves_no_hidden_file() {
+    let write = |file: &mut std::fs::File| {
+        use std::io::Write as _;
+        file.write_all(b"# Whole\n")
+    };
+    let folder = Folder::with("by-reserve", &["notes.md"]);
+    let written = write_new_by(&folder.0, OsStr::new("notes.md"), 0o644, write, |f, t| move_from(f, t, Move::Reserve));
+    assert_eq!(written, Ok((folder.0.join("notes (1).md"), 8)));
+    assert_eq!(listing(&folder.0), ["notes (1).md", "notes.md"]);
+    assert_eq!(std::fs::read(folder.0.join("notes (1).md")).unwrap(), b"# Whole\n");
+    let folder = Folder::with("link-kept", &[]);
+    let written = write_new_by(&folder.0, OsStr::new("notes.md"), 0o644, write, |f, t| std::fs::hard_link(f, t));
+    assert_eq!(written, Ok((folder.0.join("notes.md"), 8)));
+    assert_eq!(listing(&folder.0), ["notes.md"], "the hidden file is removed");
+    assert_eq!(std::fs::read(folder.0.join("notes.md")).unwrap(), b"# Whole\n");
 }
 ```
 
