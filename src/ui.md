@@ -5197,7 +5197,9 @@ bar's state are computed with:
 - `errors`, the pill of each page shown under an error page (`ErrorPill`),
   by page id, for as long as main shows the error page (`set_error`).
 - `popup`, which of the ☰ menu, Clear Browsing Data… and Keyboard
-  Shortcuts is open, if one is (D180; `open_popup`, under "The keys").
+  Shortcuts is open, if one is (D180; `open_popup`, under "The keys"),
+  and `menu_level`, the ☰ menu's submenu shown, by its title, or `None`
+  for its top level (`open_submenu`).
 - `settings`, what the user set in the Settings window (D180, D198,
   under "The settings"), which main reads from `settings.toml` at launch
   (`start_with`) and changes there (`set_settings`); its zoom is the
@@ -5293,6 +5295,7 @@ pub struct Ui {
     icons: std::collections::HashMap<String, String>,
     errors: std::collections::HashMap<String, ErrorPill>,
     popup: Option<Popup>,
+    menu_level: std::cell::Cell<Option<&'static str>>,
     pub settings: Settings,
     pub favorites: Favorites,
     titled: std::collections::HashMap<String, String>,
@@ -5325,6 +5328,7 @@ impl Ui {
             icons: std::collections::HashMap::new(),
             errors: std::collections::HashMap::new(),
             popup: None,
+            menu_level: std::cell::Cell::new(None),
             settings: Settings::default(),
             favorites: Favorites::default(),
             titled: std::collections::HashMap::new(),
@@ -5528,7 +5532,7 @@ impl Ui {
             _ => Content::Split { edges: rows.split() },
         };
         let downloads = self.downloads.is_open().then(|| downloads_panel(window_width));
-        let popup = self.popup.map(|p| popup_panel(p, window_width, window_height));
+        let popup = self.popup_place(window_width, window_height);
         let suggest = self.suggest_open().then(|| suggest_panel(window_width));
         let notices = self.notices_open.then(|| notices_panel(window_width, window_height));
         let a = arrange(window_width, window_height, self.pane_open(), content);
@@ -11299,24 +11303,29 @@ editing items, and adds the Mac's own items to the others (`macos.md`,
 "The menu bar"). The app menu's own command, Settings… (D180: About,
 Settings…, then the Mac's own), is `APP_MENU`, which the wrapper puts
 after About. On
-Linux, the ☰ menu: one menu holding the same items in the same groups,
-each group a section, with a line between sections and none inside one,
-as GNOME's menus and Firefox's and Chrome's ☰ menus on Linux group their
-items (sections of one menu, not submenus: every item one press away),
-and without Use Selection for Find, which has no key there (no Linux
-browser has the command); Settings… is first in its last section, before
-Keyboard Shortcuts, as GNOME's menus put Preferences beside Keyboard
-Shortcuts. It is `BUTTON_MENU`, the ☰ button's: the Mac's bar has that
-button too, but there it opens the Settings window, not a menu
-(`MenuButton`; the Human, 2026-11-24), since the menu bar holds the
-menus. Every command with a key has one item there (D180); the two
+Linux, the ☰ menu (`BUTTON_MENU`, the ☰ button's): its top level is a
+short list of submenus mirroring the Mac's menu bar, in its order, File,
+Edit, View, History, Window and Help, then a line and Settings…
+(`BUTTON_MENU_ITEMS`), as GNOME's apps put Preferences in their main
+menu; each submenu holds that Mac menu's items, with lines between the
+same groups. Linux differs from the Mac's menus twice: Settings… is on
+the ☰ menu's top level (the Mac's is in its app menu), and there is no
+Use Selection for Find, which has no key there (no Linux browser has
+the command). The Human ruled so on 2026-12-05,
+reversing one menu of sections with every item one press away (Firefox's
+and Chrome's ☰ menus there): with every command in it, that menu was
+taller than a window of the first size, 800 px, so it scrolled under
+the bar there, and it grew with every command added. The Mac's bar has the ☰ button
+too, but there it opens the Settings window, not a menu (`MenuButton`;
+the Human, 2026-11-24), since the menu bar holds the menus. Every command
+with a key has one item (D180), on each system, in a menu or among
+`top_items` (the Mac's app menu's, Linux's ☰ menu's own); the two
 without one open their panels. Add to / Remove from Favorites (M6 T16)
 is in History, after Home, on both: the menus have no Bookmarks menu
 (Safari's) while the favorites are one list. M6 T36's Show History and
 Show Favorites, and Add Lane to Favorites beside Add to Favorites, are
-there too, on both: the Mac's History after Home with a line between
-each group, as Safari's History puts Show All History in its own group;
-Linux's in the same order in its one History section. Add Lane to
+there too, on both, in History after Home with a line between each
+group, as Safari's History puts Show All History in its own group. Add Lane to
 Favorites is a menu item, not a new control in the pane: the pane has
 no menu of its own (the least new interface, the Agent's choice,
 flagged).
@@ -11384,8 +11393,11 @@ pub const BUTTON_MENU: Menus = &[
         &[
             Some(Command::NewRow),
             Some(Command::ReopenClosedRow),
+            None,
             Some(Command::OpenAddress),
+            None,
             Some(Command::CloseRow),
+            None,
             Some(Command::DownloadMarkdown),
             Some(Command::Print),
         ],
@@ -11396,11 +11408,14 @@ pub const BUTTON_MENU: Menus = &[
         &[
             Some(Command::ToggleRows),
             Some(Command::ShowDownloads),
+            None,
             Some(Command::Reload),
             Some(Command::Stop),
+            None,
             Some(Command::ZoomIn),
             Some(Command::ZoomOut),
             Some(Command::ActualSize),
+            None,
             Some(Command::TogglePreview),
         ],
     ),
@@ -11410,21 +11425,33 @@ pub const BUTTON_MENU: Menus = &[
             Some(Command::Back),
             Some(Command::Forward),
             Some(Command::Home),
+            None,
             Some(Command::ShowHistory),
             Some(Command::ShowFavorites),
+            None,
             Some(Command::ToggleFavorite),
             Some(Command::ToggleLaneFavorite),
+            None,
             Some(Command::ClearBrowsingData),
         ],
     ),
     ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
-    ("Help", &[Some(Command::Settings), Some(Command::KeyboardShortcuts)]),
+    ("Help", &[Some(Command::KeyboardShortcuts)]),
 ];
+
+pub const BUTTON_MENU_ITEMS: &[Command] = &[Command::Settings];
 
 pub fn menus(system: System) -> Menus {
     match system {
         System::Mac => MAC_MENUS,
         System::Linux => BUTTON_MENU,
+    }
+}
+
+pub fn top_items(system: System) -> &'static [Command] {
+    match system {
+        System::Mac => APP_MENU,
+        System::Linux => BUTTON_MENU_ITEMS,
     }
 }
 ```
@@ -11482,8 +11509,23 @@ impl Command {
 }
 ```
 
-`menu_items` is each command's item as it is now: its title, and whether
-it applies to the active viewer, greyed where it doesn't (D180). What the
+`menu_items` is each command's item as it is now: its title, whether it
+is for the active viewer's kind at all (`kind`), and whether it applies
+now (`enabled`, never without `kind`). The two are one rule, each
+command's arm giving both, so they can't drift apart. The Mac's menu bar
+greys an item that doesn't apply now, whatever the reason (D180); Linux's
+☰ menu leaves out an item not for this kind of viewer, and greys one that
+is but doesn't apply now (the Human, 2026-12-05: hidden by the page's
+kind, as the Edit/Preview toggle and Download Markdown only on Markdown
+pages; greyed by the moment, as menus keep Back, Zoom Out, Actual Size
+and Stop and grey them; `popup_state`, under "The ☰ menu and the
+panels"). An item is hidden only where its feature can never apply: on
+a terminal and the launcher, what `acts_on` rules out (with nothing
+selected the empty view shows a launcher, D54, so it is judged as one);
+and on a web page or an error page, the Edit/Preview toggle and Download
+Markdown, which are a Markdown page's. Everything else is for every
+kind, and its state decides: find, zoom and printing are greyed on a
+Markdown page, as they aren't built for its view yet (D139), not hidden. What the
 active viewer is and can do is read from the bar's state last sent
 (`last_bar`), which says it: a web page (with an address shown, not a
 terminal, the launcher, the empty view or an error page) can reload, and
@@ -11495,7 +11537,8 @@ button is (`can_go_home`, below). Reopen needs a page kept
 (`can_reopen`). Next and Previous need a row to go to, among the rows
 they walk (`walkable`: the rows the pane draws, a collapsed section's
 not counted but for the selected row). Find, zoom and print apply to a web page
-only (D139: with an address shown, not its error page, nor a Markdown page, whose view they don't act on);
+only (D139: with an address shown, not its error page, nor yet a
+Markdown page, whose view they don't act on);
 Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
 Size not at the default, as Safari greys them; and none applies where it
 can't act on the active viewer's kind (`acts_on`, above). The others always apply,
@@ -11509,10 +11552,10 @@ from Favorites while it is. Show History and Show Favorites always
 apply.
 
 `menu_applies` says whether a command's item is in this system's menus
-(the Mac's app menu's included) and applies now: what main asks before
+(`top_items` included) and applies now: what main asks before
 it runs an item the ☰ menu's page names (`main.md`, "The popup"), so a
-message can't run what the menu greys or doesn't hold (Use Selection for
-Find isn't in Linux's). The Mac has no ☰ menu (`MenuButton`), so its
+message can't run what the menus grey, hide or don't hold (Use Selection
+for Find isn't in Linux's). The Mac has no ☰ menu (`MenuButton`), so its
 answer is its menu bar's.
 
 `second_key` says whether the item's second key (`second_key`, above)
@@ -11527,6 +11570,7 @@ its keys itself (`routed`), and its ☰ menu shows first keys only.
 pub struct MenuItemState {
     pub command: Command,
     pub title: &'static str,
+    pub kind: bool,
     pub enabled: bool,
     pub second_key: bool,
 }
@@ -11535,12 +11579,14 @@ impl Ui {
     pub fn menu_items(&self, system: System) -> Vec<MenuItemState> {
         let bar = self.last_bar.as_ref();
         let web = bar.is_some_and(|b| !b.refused && !b.terminal && !b.empty_page && !b.nothing_shown && !b.url.is_empty());
-        let view = web && !bar.is_some_and(|b| b.markdown);
+        let markdown = bar.is_some_and(|b| b.markdown || b.markdown_mode.is_some());
+        let view = web && !markdown;
         let focused = self.rows.focused_page();
         let viewer = match focused {
             _ if bar.is_some_and(|b| b.refused) => None,
             Some(p) if p.kind == Kind::Terminal => Some(Viewer::Terminal),
             Some(p) if p.is_launcher() => Some(Viewer::Launcher),
+            None => Some(Viewer::Launcher),
             _ => None,
         };
         let rows = self.rows.walkable(self.rows.selected()).len();
@@ -11548,7 +11594,7 @@ impl Ui {
         Command::ALL
             .into_iter()
             .map(|command| {
-                let enabled = match command {
+                let (kind, now) = match command {
                     Command::NewRow
                     | Command::OpenAddress
                     | Command::ToggleRows
@@ -11557,36 +11603,37 @@ impl Ui {
                     | Command::KeyboardShortcuts
                     | Command::Settings
                     | Command::ShowHistory
-                    | Command::ShowFavorites => true,
-                    Command::ReopenClosedRow => self.rows.can_reopen(),
-                    Command::CloseRow => focused.is_some(),
-                    Command::Home => self.can_go_home(bar.is_some_and(|b| b.refused)),
-                    Command::Reload => web || bar.is_some_and(|b| b.refused && b.can_reload),
-                    Command::Stop => bar.is_some_and(|b| b.loading && !b.refused),
-                    Command::Back => bar.is_some_and(|b| b.can_go_back),
-                    Command::Forward => bar.is_some_and(|b| b.can_go_forward),
-                    Command::NextRow | Command::PreviousRow => can_move,
-                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => view,
-                    Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
-                    Command::ToggleLaneFavorite => self.lane_target().is_some(),
-                    Command::TogglePreview => bar.is_some_and(|b| matches!(b.markdown_mode, Some(Mode::Edit | Mode::Preview))),
-                    Command::DownloadMarkdown => bar.is_some_and(|b| b.markdown_mode.is_some()),
-                    Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
-                        view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
-                    }
+                    | Command::ShowFavorites => (true, true),
+                    Command::ReopenClosedRow => (true, self.rows.can_reopen()),
+                    Command::CloseRow => (true, focused.is_some()),
+                    Command::Home => (true, self.can_go_home(bar.is_some_and(|b| b.refused))),
+                    Command::Reload => (true, web || bar.is_some_and(|b| b.refused && b.can_reload)),
+                    Command::Stop => (true, bar.is_some_and(|b| b.loading && !b.refused)),
+                    Command::Back => (true, bar.is_some_and(|b| b.can_go_back)),
+                    Command::Forward => (true, bar.is_some_and(|b| b.can_go_forward)),
+                    Command::NextRow | Command::PreviousRow => (true, can_move),
+                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => (true, view),
+                    Command::ToggleFavorite => (true, bar.is_some_and(|b| b.starrable)),
+                    Command::ToggleLaneFavorite => (true, self.lane_target().is_some()),
+                    Command::TogglePreview => (markdown, bar.is_some_and(|b| matches!(b.markdown_mode, Some(Mode::Edit | Mode::Preview)))),
+                    Command::DownloadMarkdown => (markdown, bar.is_some_and(|b| b.markdown_mode.is_some())),
+                    Command::ZoomIn | Command::ZoomOut | Command::ActualSize => (
+                        true,
+                        view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id)),
+                    ),
                 };
-                let enabled = enabled && viewer.is_none_or(|v| command.acts_on(v));
+                let kind = kind && viewer.is_none_or(|v| command.acts_on(v));
+                let enabled = kind && now;
                 let holder = if viewer == Some(Viewer::Terminal) { Holder::Terminal } else { Holder::Ours };
                 let second = enabled
                     && second_key(system, command).is_some_and(|k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass));
-                MenuItemState { command, title: self.title(command), enabled, second_key: second }
+                MenuItemState { command, title: self.title(command), kind, enabled, second_key: second }
             })
             .collect()
     }
 
     pub fn menu_applies(&self, system: System, command: Command) -> bool {
-        let app = system == System::Mac && APP_MENU.contains(&command);
-        let shown = app || menus(system).iter().any(|(_, items)| items.contains(&Some(command)));
+        let shown = top_items(system).contains(&command) || menus(system).iter().any(|(_, items)| items.contains(&Some(command)));
         shown && self.menu_items(system).iter().any(|i| i.command == command && i.enabled)
     }
 
@@ -11853,9 +11900,15 @@ dialog or full screen close it. GTK's own menu (a `GtkMenu` or
 menu's keys with it, but draws in the theme's accent colour (Adwaita's
 blue), not greys, would be placed over a web view from outside it, and
 can't be read by the tests' hooks, which read our views' elements
-(T9a's choice). The menu's keys are written in the view's page instead:
-Down and Up move among the items that apply, Home and End to the ends,
-Return or Space chooses, Escape closes, as in GTK's menus.
+(T9a's choice). The menu's keys are written in the view's page instead,
+as in GTK 4's popover menus (GNOME's ☰ menus): Down and Up move among the
+rows not greyed, Home and End to the ends, Return or Space chooses, Escape closes.
+A submenu opens in place, in the same box, by a click on its row, or by
+Right, Return or Space while its row has the keyboard; its first row is a
+header, "‹ File", which goes back to the top level, as do Left and
+Escape there (Escape at the top level closes the menu). The pointer over
+a row gives it the keyboard. No transition slides it: GTK's is an
+animation, and the page has no timers (the Agent's choice).
 
 The panels are panels, not pages in a row of their own (as Chrome and
 Firefox show their settings and help in a tab): a row's page would be a
@@ -11870,7 +11923,17 @@ Escape in it), and
 says whether anything changed; `close_popup` closes it and says which
 was open; `close_panels` closes whichever of the popup, the downloads
 panel and the suggestion list is open, and says whether one was. The
-Settings window is no panel: none of these close it.
+Settings window is no panel: none of these close it. The ☰ menu
+opens at its top level, and closing it forgets the submenu it showed.
+
+`open_submenu` shows a submenu of the ☰ menu, by its title, or the top
+level for `None`, and says whether that changed what is shown: only
+while the menu is open and the submenu is shown there now (one with no
+item for the active viewer's kind is hidden, `popup_state`; asked while
+it is hidden, `shown_level` forgets it, so it doesn't open again when
+the submenu comes back). Rust holds the level,
+not the page alone, because the box is as tall as the level shown
+(`menu_height`): main places the view anew when it changes.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11897,6 +11960,9 @@ impl Ui {
 
     pub fn open_popup(&mut self, popup: Popup) -> bool {
         let changed = self.popup != Some(popup);
+        if changed {
+            self.menu_level.set(None);
+        }
         let downloads = self.downloads.close();
         let suggest = self.close_suggest();
         self.popup = Some(popup);
@@ -11904,7 +11970,24 @@ impl Ui {
     }
 
     pub fn close_popup(&mut self) -> Option<Popup> {
+        self.menu_level.set(None);
         self.popup.take()
+    }
+
+    pub fn open_submenu(&mut self, title: Option<&str>) -> bool {
+        if self.popup != Some(Popup::Menu) {
+            return false;
+        }
+        let level = match title {
+            None => None,
+            Some(t) => match self.button_menu(System::Linux).0.into_iter().find(|s| s.title == t) {
+                Some(s) => Some(s.title),
+                None => return false,
+            },
+        };
+        let changed = self.shown_level() != level;
+        self.menu_level.set(level);
+        changed
     }
 
     pub fn close_panels(&mut self) -> bool {
@@ -11920,19 +12003,28 @@ the minimum for a smaller one, as everything else is. The ☰ menu drops
 from its button, the one before the bell, the bar's last (the Human,
 2026-12-04), as the downloads panel does from its own: `MENU_WIDTH`
 wide, its right edge one button (`BUTTON_STEP`) and `DOWNLOADS_INSET`
-from the window's, its top the bar's bottom, and as
-tall as its items (`menu_height`: `MENU_PADDING` above and below, each
-item `MENU_ROW`, a `MENU_SEPARATOR` between two sections; the page's CSS
-gives the same sizes), or as fits below the bar, the inset kept, when it
-scrolls. An item is 25 px tall, so the menu's 27 items fit a window of
-the first size, 800 px tall, unscrolled (it was 28 px with 24 items;
-M6 T36's three items would have made it scroll there, which every item
-one press away rules out: the Agent's choice, flagged). Clear Browsing Data… and Keyboard Shortcuts are panels centred
+from the window's, its top the bar's bottom, and as tall as the level it
+shows (`Ui::menu_height`), so a short submenu leaves no empty box below
+it, as GTK 4's popover menus resize to their page. A level is
+`MENU_PADDING` above and below, each row `MENU_ROW`, a `MENU_SEPARATOR`
+for each line (`menu_box_height`; the page's CSS gives the same sizes):
+the top level's rows are its submenus and its own items, with a line
+between the two; a submenu's are its header and its items, with a line
+between its groups. No line is drawn under a submenu's header: the
+tallest level, View or History with every item shown, header included,
+is then 264 px (`menu_level_heights`), which fits under the bar,
+`DOWNLOADS_INSET` kept below it, even at the minimum height, 320 px, so
+the menu never scrolls (with a line, 273 px would not fit there; the
+Agent's choice, flagged). The ☰ menu is Linux's, so its levels are
+measured with Linux's items; whether an item applies is the same on both
+systems. Clear Browsing
+Data… and Keyboard Shortcuts are panels centred
 across the window, `PANEL_GAP` below the bar, as a Mac sheet drops from
 the top of its window: Clear `CLEAR_WIDTH` by `CLEAR_HEIGHT`, which fit
 at the minimum size, and Shortcuts `SHORTCUTS_WIDTH` wide (narrower in a
 narrow window, `PANEL_GAP` kept each side) and as tall as fits, up to
-`SHORTCUTS_HEIGHT`, scrolling inside.
+`SHORTCUTS_HEIGHT`, scrolling inside. `Ui::popup_place` is the open
+one's place, if one is open.
 
 ```rust
 pub const MENU_WIDTH: u32 = 300;
@@ -11945,26 +12037,42 @@ pub const CLEAR_HEIGHT: u32 = 240;
 pub const SHORTCUTS_WIDTH: u32 = 640;
 pub const SHORTCUTS_HEIGHT: u32 = 720;
 
-pub fn menu_height() -> u32 {
-    let menus = BUTTON_MENU;
-    let rows: usize = menus.iter().map(|(_, items)| items.iter().flatten().count()).sum();
-    2 * MENU_PADDING + rows as u32 * MENU_ROW + (menus.len() as u32).saturating_sub(1) * MENU_SEPARATOR
+pub fn menu_box_height(rows: usize, separators: usize) -> u32 {
+    2 * MENU_PADDING + rows as u32 * MENU_ROW + separators as u32 * MENU_SEPARATOR
 }
 
-pub fn popup_panel(popup: Popup, window_width: u32, window_height: u32) -> Rect {
+pub fn menu_level_heights() -> Vec<(Option<&'static str>, u32)> {
+    let groups = |items: &[Option<Command>]| items.split(|i| i.is_none()).filter(|g| !g.is_empty()).count();
+    let top = menu_box_height(BUTTON_MENU.len() + BUTTON_MENU_ITEMS.len(), 1);
+    let subs = BUTTON_MENU
+        .iter()
+        .map(|(title, items)| (Some(*title), menu_box_height(1 + items.iter().flatten().count(), groups(items).saturating_sub(1))));
+    std::iter::once((None, top)).chain(subs).collect()
+}
+
+pub fn popup_panel(popup: Popup, menu_height: u32, window_width: u32, window_height: u32) -> Rect {
     let (w, h) = (window_width.max(MIN_WIDTH), window_height.max(MIN_HEIGHT));
     let top = BAR_HEIGHT + PANEL_GAP;
     match popup {
-        Popup::Menu => Rect {
-            x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH,
-            y: BAR_HEIGHT,
-            width: MENU_WIDTH,
-            height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
-        },
+        Popup::Menu => Rect { x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH, y: BAR_HEIGHT, width: MENU_WIDTH, height: menu_height },
         Popup::ClearData => Rect { x: (w - CLEAR_WIDTH) / 2, y: top, width: CLEAR_WIDTH, height: CLEAR_HEIGHT },
         Popup::Shortcuts => {
             let width = SHORTCUTS_WIDTH.min(w - 2 * PANEL_GAP);
             Rect { x: (w - width) / 2, y: top, width, height: SHORTCUTS_HEIGHT.min(h - BAR_HEIGHT - 2 * PANEL_GAP) }
+        }
+    }
+}
+
+impl Ui {
+    pub fn popup_place(&self, window_width: u32, window_height: u32) -> Option<Rect> {
+        self.popup.map(|p| popup_panel(p, self.menu_height(), window_width, window_height))
+    }
+
+    pub fn menu_height(&self) -> u32 {
+        let (submenus, items) = self.button_menu(System::Linux);
+        match self.shown_level().and_then(|t| submenus.iter().find(|s| s.title == t)) {
+            Some(s) => menu_box_height(1 + s.groups.iter().map(Vec::len).sum::<usize>(), s.groups.len().saturating_sub(1)),
+            None => menu_box_height(submenus.len() + items.len(), usize::from(!submenus.is_empty() && !items.is_empty())),
         }
     }
 }
@@ -11973,12 +12081,22 @@ pub fn popup_panel(popup: Popup, window_width: u32, window_height: u32) -> Rect 
 What the view is sent (`Ui::popup_state`), nothing while none is open,
 tagged by its `kind`:
 
-- the menu: its sections, as `menus` gives them for the system, each
-  item with its command's name, its title and whether it applies now,
-  as `menu_items` gives them (so it greys as the Mac's menu bar does),
-  and its key as the system writes it (`key_label`; none for an item
-  without one). Main sends it again whenever the items' state changes
-  while it is open;
+- the ☰ menu (`button_menu`): the level shown (`level`, a submenu's
+  title, or none for the top level); the submenus shown, each with its
+  title and its groups of items; and the top level's own items
+  (Settings…). Each item has its command's name, its title as
+  `menu_items` gives it now, and its key as the system writes it
+  (`key_label`; none for an item without one), and whether it applies
+  now (`enabled`; greyed where it doesn't). Only the items for the
+  active viewer's kind are sent (`MenuItemState::kind`, the Human,
+  2026-12-05), from `menu_items`, the rule the Mac's menu bar greys by,
+  so the two can't disagree. A group left with no item is dropped, so no
+  line is doubled or left at an end; a submenu left with none is
+  hidden, and a level naming a hidden submenu gives way to the top
+  level, which is then as tall, and is forgotten (`shown_level`;
+  `menu_level` is a `Cell` so this read can forget it).
+  Main sends it again whenever the items' state changes while it is
+  open, and places the view anew where its height changes;
 - Clear Browsing Data…: which of history, cookies and cache start
   checked: all three, as Chrome's dialog starts (Firefox's starts with
   history and cache; Safari clears all three with no choice);
@@ -11994,29 +12112,59 @@ pub struct MenuEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Submenu {
+    pub title: &'static str,
+    pub groups: Vec<Vec<MenuEntry>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum PopupState {
-    Menu { sections: Vec<Vec<MenuEntry>> },
+    Menu { level: Option<&'static str>, submenus: Vec<Submenu>, items: Vec<MenuEntry> },
     ClearData { history: bool, cookies: bool, cache: bool },
     Shortcuts(Shortcuts),
 }
 
 impl Ui {
+    pub fn button_menu(&self, system: System) -> (Vec<Submenu>, Vec<MenuEntry>) {
+        let items = self.menu_items(system);
+        let entry = |command: Command| {
+            items.iter().find(|i| i.command == command && i.kind).map(|i| MenuEntry {
+                command: command.name(),
+                title: i.title,
+                key: chord(system, command).map(|k| key_label(system, k)).unwrap_or_default(),
+                enabled: i.enabled,
+            })
+        };
+        let submenus = BUTTON_MENU
+            .iter()
+            .map(|(title, entries)| Submenu {
+                title,
+                groups: entries
+                    .split(|e| e.is_none())
+                    .map(|g| g.iter().flatten().filter_map(|&c| entry(c)).collect::<Vec<_>>())
+                    .filter(|g| !g.is_empty())
+                    .collect(),
+            })
+            .filter(|s| !s.groups.is_empty())
+            .collect();
+        (submenus, BUTTON_MENU_ITEMS.iter().filter_map(|&c| entry(c)).collect())
+    }
+
+    fn shown_level(&self) -> Option<&'static str> {
+        let level = self.menu_level.get()?;
+        let shown = self.button_menu(System::Linux).0.iter().any(|s| s.title == level);
+        if !shown {
+            self.menu_level.set(None);
+        }
+        shown.then_some(level)
+    }
+
     pub fn popup_state(&self, system: System) -> Option<PopupState> {
         Some(match self.popup? {
             Popup::Menu => {
-                let items = self.menu_items(system);
-                let entry = |command: Command| {
-                    let item = items.iter().find(|i| i.command == command);
-                    MenuEntry {
-                        command: command.name(),
-                        title: item.map_or(title(command), |i| i.title),
-                        key: chord(system, command).map(|k| key_label(system, k)).unwrap_or_default(),
-                        enabled: item.is_some_and(|i| i.enabled),
-                    }
-                };
-                let sections = BUTTON_MENU.iter().map(|(_, entries)| entries.iter().flatten().map(|&c| entry(c)).collect()).collect();
-                PopupState::Menu { sections }
+                let (submenus, items) = self.button_menu(system);
+                PopupState::Menu { level: self.shown_level(), submenus, items }
             }
             Popup::ClearData => PopupState::ClearData { history: true, cookies: true, cache: true },
             Popup::Shortcuts => PopupState::Shortcuts(shortcuts(system)),
@@ -12027,15 +12175,22 @@ impl Ui {
 
 The view's messages are its own (`PopupMessage`), parsed as every
 trusted view's are (D7): it may say its page is `ready`, ask to `close`
-(Escape, Cancel, the shortcuts' Close), choose a menu item (`command`,
-naming a command by its name, read back as the command while the
-message is parsed, so main gets only a command there is), or ask to
+(Escape at the menu's top level, Cancel, the shortcuts' Close), choose a
+menu item (`command`, naming a command by its name, read back as the
+command while the message is parsed, so main gets only a command there
+is), ask to show a level of the ☰ menu (`submenu`, naming a submenu of
+`BUTTON_MENU` by its title, read back as that title, or `null` for the
+top level; the field is required: `SubmenuTitle` names the title's
+type, `&'static str`, so that serde doesn't take the field as borrowed
+from the message), or ask to
 `clear` the choices checked (`history`, `cookies` and `cache`, each
 given), or say it is laid out for the state it was sent last, at the
 size it was told (`laid-out`, with that state's number, `seq`), so main
 shows the view only then (`main.md`, "The popup"). Main acts on a
 `command` only where its item is in the menu and applies
-(`menu_applies`), so a message can't do what the menu greys.
+(`menu_applies`), so a message can't do what the menu greys or hides,
+and on a `submenu` only through `open_submenu`, which shows only a
+submenu shown now.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -12047,6 +12202,10 @@ pub enum PopupMessage {
         #[serde(deserialize_with = "command_by_name")]
         command: Command,
     },
+    Submenu {
+        #[serde(deserialize_with = "submenu_by_title")]
+        menu: Option<SubmenuTitle>,
+    },
     Clear { history: bool, cookies: bool, cache: bool },
     LaidOut { seq: u64 },
 }
@@ -12054,6 +12213,18 @@ pub enum PopupMessage {
 fn command_by_name<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Command, D::Error> {
     let name = String::deserialize(de)?;
     Command::from_name(&name).ok_or_else(|| serde::de::Error::custom("not a command"))
+}
+
+pub type SubmenuTitle = &'static str;
+
+fn submenu_by_title<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<SubmenuTitle>, D::Error> {
+    match Option::<String>::deserialize(de)? {
+        None => Ok(None),
+        Some(title) => match BUTTON_MENU.iter().find(|(t, _)| *t == title) {
+            Some((t, _)) => Ok(Some(t)),
+            None => Err(serde::de::Error::custom("not a submenu")),
+        },
+    }
 }
 
 pub fn parse_popup(raw: &str) -> Option<PopupMessage> {

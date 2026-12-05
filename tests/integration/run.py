@@ -18041,50 +18041,119 @@ def scenario_bar_order():
 # D180's menus on Linux: a ☰ menu button at the bar's right end, after
 # Downloads (button#menu), opening the menu in a view of the browser's own
 # over the page (the popup view, as the downloads panel is one, D172):
-# section#menu, its items button[data-mako=item-<command>], each with its
-# key in span[data-mako=key-<command>] (data-mako-text), greyed (disabled)
-# where it doesn't apply to the active viewer. The same view shows Clear
-# Browsing Data… (section#clear: input#clear-history, #clear-cookies,
-# #clear-cache, button#clear-go and #clear-cancel) and Keyboard Shortcuts
+# section#menu, showing one level at a time (the Human, 2026-12-05): the
+# top level's rows, a submenu's row each (data-mako submenu-<title in lower
+# case>, aria-haspopup menu), then a line and Settings… (item-settings); a
+# submenu's rows, its header (data-mako back, which goes back), then its
+# items, button[data-mako=item-<command>], each with its key in
+# span[data-mako=key-<command>] (data-mako-text): only the items for the
+# active viewer's kind, greyed (disabled) where they don't apply now. The `popup` event names the level shown (`level`) and
+# the view's place (`place`). The same view shows Clear Browsing Data…
+# (section#clear: input#clear-history, #clear-cookies, #clear-cache,
+# button#clear-go and #clear-cancel) and Keyboard Shortcuts
 # (section#shortcuts: a row data-mako=shortcut-<viewer>-<command> per key,
 # its key in shortcut-key-<viewer>-<command>; the shell's keys as
 # shell-<n>, their keys in shell-key-<n>, under h2#shell-title). The
 # popup-rects step reads its elements in the window's coordinates.
 
 MENU_BUTTON = "button#menu"
-# The ☰ menu's sections on Linux (D180, the Mac's menus in order; T9a:
-# sections of one menu, as GNOME's and Firefox's and Chrome's menus there).
-MENU_SECTIONS = [
-    ["new-row", "reopen-closed-row", "open-address", "close-row", "print"],
-    ["find", "find-next", "find-previous"],
-    ["toggle-rows", "show-downloads", "reload", "stop", "zoom-in", "zoom-out", "actual-size"],
-    ["back", "forward", "home", "show-history", "show-favorites", "toggle-favorite", "toggle-lane-favorite", "clear-browsing-data"],
-    ["next-row", "previous-row"],
-    ["settings", "keyboard-shortcuts"],
-]
+# The ☰ menu's submenus on Linux, in order (the Mac's menus, ui.md
+# BUTTON_MENU), each with every item it can hold, in its groups (lines
+# between them); Use Selection for Find isn't Linux's.
+MENU_SUBMENUS = {
+    "File": [["new-row", "reopen-closed-row"], ["open-address"], ["close-row"], ["download-markdown", "print"]],
+    "Edit": [["find", "find-next", "find-previous"]],
+    "View": [["toggle-rows", "show-downloads"], ["reload", "stop"], ["zoom-in", "zoom-out", "actual-size"], ["toggle-preview"]],
+    "History": [["back", "forward", "home"], ["show-history", "show-favorites"], ["toggle-favorite", "toggle-lane-favorite"],
+                ["clear-browsing-data"]],
+    "Window": [["next-row", "previous-row"]],
+    "Help": [["keyboard-shortcuts"]],
+}
 # Each item's key on Linux, as the menu writes it (G16's keys, D166; none
 # for the two items that open a panel).
 MENU_KEYS = {
     "new-row": "Ctrl+T", "reopen-closed-row": "Ctrl+Shift+T", "open-address": "Ctrl+L", "close-row": "Ctrl+W",
-    "print": "Ctrl+P", "find": "Ctrl+F", "find-next": "Ctrl+G", "find-previous": "Ctrl+Shift+G",
-    "toggle-rows": "Ctrl+Shift+L", "show-downloads": "Ctrl+J", "reload": "Ctrl+R", "stop": "Esc",
-    "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "back": "Alt+Left", "forward": "Alt+Right",
-    "home": "Alt+Home", "show-history": "Ctrl+H", "show-favorites": "Ctrl+B", "toggle-favorite": "Ctrl+D",
-    "toggle-lane-favorite": "Ctrl+Shift+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
-    "settings": "Ctrl+,", "keyboard-shortcuts": "",
+    "download-markdown": "Ctrl+S", "print": "Ctrl+P", "find": "Ctrl+F", "find-next": "Ctrl+G",
+    "find-previous": "Ctrl+Shift+G", "toggle-rows": "Ctrl+Shift+L", "show-downloads": "Ctrl+J", "reload": "Ctrl+R",
+    "stop": "Esc", "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "toggle-preview": "Ctrl+Shift+P",
+    "back": "Alt+Left", "forward": "Alt+Right", "home": "Alt+Home", "show-history": "Ctrl+H", "show-favorites": "Ctrl+B",
+    "toggle-favorite": "Ctrl+D", "toggle-lane-favorite": "Ctrl+Shift+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab",
+    "previous-row": "Ctrl+Shift+Tab", "settings": "Ctrl+,", "keyboard-shortcuts": "",
 }
-# 300 px wide under the ☰ button, one button (the bell's, the Human,
-# 2026-12-04) in from the bar's end, as tall as its 27 items (25 px; M6 T16
-# added Add to Favorites, T36 Show History, Show Favorites and Add Lane to
-# Favorites, and made the items 25 px so they fit 800 px unscrolled), 5
-# separators (9 px) and 6 px above and below: 732 (ui.md, menu_height).
-MENU_PANEL = [1200 - 8 - 38 - 300, 44, 300, 732]
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
 SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
-# Greyed with nothing shown (the empty view): what acts on a viewer.
-MENU_EMPTY_GREYED = {"reopen-closed-row", "close-row", "print", "find", "find-next", "find-previous", "reload", "stop",
-                     "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "toggle-favorite",
-                     "toggle-lane-favorite", "next-row", "previous-row"}
+# The top level with nothing selected (the empty view's launcher): Edit,
+# none of whose items is for the launcher, is hidden.
+MENU_EMPTY_TOP = ["submenu-file", "submenu-view", "submenu-history", "submenu-window", "submenu-help", "item-settings"]
+
+
+def menu_height(rows, lines):
+    """A level's height (ui.md, menu_box_height): 6 px above and below,
+    25 px a row, 9 px a line."""
+    return 12 + 25 * rows + 9 * lines
+
+
+def menu_place(height):
+    """300 px wide under the ☰ button, one button (the bell's, the Human,
+    2026-12-04) in from the bar's end, at the bar's bottom, as tall as the
+    level shown."""
+    return [1200 - 8 - 38 - 300, 44, 300, height]
+
+
+def menu_expected(title, applies):
+    """The rows a level should show, given the commands for the active
+    viewer's kind (`applies`): (row names in order, groups by name). The
+    top level is the submenus with such an item, then Settings…; a
+    submenu is its header, then its groups' such items, empty groups
+    dropped."""
+    if title is None:
+        subs = [t for t, gs in MENU_SUBMENUS.items() if any(c in applies for g in gs for c in g)]
+        rows = [f"submenu-{t.lower()}" for t in subs] + ["item-settings"]
+        return rows, [rows[:-1], rows[-1:]] if subs else [rows]
+    groups = [[f"item-{c}" for c in g if c in applies] for g in MENU_SUBMENUS[title]]
+    groups = [g for g in groups if g]
+    if groups:
+        groups[0] = ["back"] + groups[0]
+    return [r for g in groups for r in g], groups
+
+
+def menu_rows(items):
+    """The menu's rows in a popup-rects answer (header, submenu rows,
+    items), top to bottom, and their groups: rows 25 px apart are in one
+    group, a line (9 px) between groups. Returns (names, groups, rects)."""
+    rows = sorted(((k, i["rect"]) for k, i in (items or {}).items() if isinstance(k, str)
+                   and (k == "back" or k.startswith("submenu-") or k.startswith("item-"))
+                   and i.get("visible") is True and isinstance(i.get("rect"), list)), key=lambda r: r[1][1])
+    groups = []
+    for n, (k, r) in enumerate(rows):
+        if n == 0 or r[1] - rows[n - 1][1][1] > 25.5:
+            groups.append([])
+        groups[-1].append(k)
+    return [k for k, _ in rows], groups, [r for _, r in rows]
+
+
+def menu_level_ok(items, place, title, state):
+    """Whether a popup-rects answer shows level `title` (None for the
+    top) as it should with `state` (menus_state_now: the commands for the
+    viewer's kind, and those enabled): its rows and groups, the items
+    greyed exactly where not enabled, the view at menu_place of the
+    level's height, every row inside it, the last ending 6 px above its
+    bottom, and the menu not scrolling. Returns (ok, what was seen)."""
+    kind, enabled = state
+    names, groups, rects = menu_rows(items)
+    want, want_groups = menu_expected(title, kind)
+    greyed = sorted(n for n in names if n.startswith("item-") and (items[n].get("disabled") is True))
+    want_greyed = sorted(n for n in want if n.startswith("item-") and n[5:] not in enabled)
+    height = menu_height(len(want), len(want_groups) - 1)
+    menu = (items or {}).get("section#menu") or {}
+    ok = (names == want and groups == want_groups and greyed == want_greyed and place == menu_place(height)
+          and all(inside_rect(r, place) for r in rects) and bool(rects)
+          and abs(rects[-1][1] + rects[-1][3] + 6 - (place[1] + place[3])) <= 0.5
+          and menu.get("scrolls") is False)
+    return ok, {"names": names, "groups": groups, "greyed": greyed, "want greyed": want_greyed, "place": place,
+                "want": want, "want place": menu_place(height),
+                "scrolls": menu.get("scrolls")}
+
 
 POPUP_READS = {"n": 0}
 
@@ -18135,6 +18204,60 @@ def open_menu(st, wid, what):
     return (arr, popup_rects(st, what)) if arr else (None, None)
 
 
+def menu_level_shown(level, after, what):
+    """Waits for the popup to be sent the ☰ menu at `level` (a submenu's
+    title, or None for the top level) at or after `after`; returns the
+    `popup` event's detail (its `place` the view's), or None."""
+    e = logged(lambda e: e["event"] == "popup" and e["detail"]["open"] == "menu" and e["detail"].get("level") == level,
+               f"the menu at {level or 'its top level'} ({what})", after=after)
+    return e and e["detail"]
+
+
+def menu_go(st, wid, items, row, level, what):
+    """A real click on the menu's row `row` (a submenu's row, or the
+    header, back), then waits for the menu at `level`. Returns (the
+    view's place, the popup's items), or (None, None)."""
+    r = ((items or {}).get(row) or {}).get("rect")
+    if not r:
+        return None, None
+    shown = menu_level_shown(level, click_at(wid, r), what)
+    return (shown["place"], popup_rects(st, what)) if shown else (None, None)
+
+
+def menu_key_go(st, key, level, what):
+    """Presses `key` in the open menu, then waits for the menu at
+    `level`. Returns (the view's place, the popup's items), or (None, None)."""
+    t = time.time()
+    xdo("key", key)
+    shown = menu_level_shown(level, t, what)
+    return (shown["place"], popup_rects(st, what)) if shown else (None, None)
+
+
+def menu_focused(items):
+    """The name of the menu's row with the keyboard in a popup-rects answer."""
+    return next((k for k, i in (items or {}).items() if i.get("focused") is True), None)
+
+
+def menus_state_now():
+    """The commands for the active viewer's kind, and those that apply
+    now, as the last `menus` event logged gives them (the menus' state,
+    ui::Ui::menu_items, logged each time it is shown): what the ☰ menu
+    should show, and what it should grey."""
+    last = [i for e in [e for e in events(CURRENT.get("log")) if e["event"] == "menus"][-1:] for i in e["detail"]["items"]]
+    return {i["command"] for i in last if i.get("kind")}, {i["command"] for i in last if i["enabled"]}
+
+
+def open_menu_at(st, wid, title, what):
+    """Opens the ☰ menu by a real click on its button, then its submenu
+    `title` by a real click on its row. Returns (the arrangement's detail
+    as the menu opened, the submenu's items), or (None, None)."""
+    arr, items = open_menu(st, wid, what)
+    if not arr:
+        return None, None
+    _, sub = menu_go(st, wid, items, f"submenu-{title.lower()}", title, what)
+    return (arr, sub) if sub else (None, None)
+
+
 def laid_out_for(items, section, place):
     """Whether a popup-rects answer has the page laid out for its place:
     `section` (section#menu, #clear or #shortcuts) at the place's left and
@@ -18143,11 +18266,6 @@ def laid_out_for(items, section, place):
     r = (items or {}).get(section, {}).get("rect")
     ok = isinstance(r, list) and abs(r[0] - place[0]) <= 0.5 and abs(r[2] - place[2]) <= 0.5
     return ok, r
-
-
-def menu_greyed(items):
-    """The menu's items greyed (disabled) in a popup-rects answer, by command."""
-    return {k[5:] for k, i in (items or {}).items() if isinstance(k, str) and k.startswith("item-") and i.get("disabled")}
 
 
 def menu_button_icon(html):
@@ -18189,33 +18307,44 @@ def menu_button_icon(html):
 
 
 def scenario_menu():
-    """M5 part 2 T9a (D180, D166, D121), on Linux: the ☰ menu.
+    """M5 part 2 T9a (D180, D166, D121), on Linux: the ☰ menu, in levels
+    (the Human, 2026-12-05).
 
     The bar's last control is the ☰ button, right of Downloads, named
     "Menu", its icon three lines drawn as the other icons are. A real click
-    on it opens the menu under it, over the page (the popup view, placed
-    MENU_PANEL), with the keyboard; its items are D180's, in the Mac's
-    menus' groups as sections (MENU_SECTIONS, top to bottom), each showing
-    its key (MENU_KEYS), and greyed where it doesn't apply to the active
-    viewer: with nothing shown everything acting on a viewer is greyed
-    (MENU_EMPTY_GREYED); on a web page Reload, Close row, Print, Find,
-    Zoom In and Home apply, Back doesn't (nothing before it); on a terminal
-    Reload, Print, Find and Zoom In are greyed, Close row and Home apply,
-    and Next and Previous row too (two rows). The downloads panel's right
-    edge stays under the Downloads button (no longer the last control).
+    on it opens the menu under it, over the page, with the keyboard, at its
+    top level: a row per submenu that has an item for the active viewer's
+    kind, in the Mac's menus' order, then a line and Settings…
+    (menu_level_ok; with nothing selected, the empty view's launcher, Edit
+    is hidden). Each level shows only the items for the viewer's kind, in
+    its groups, greyed where they don't apply now (the menus' logged
+    state), with their keys (MENU_KEYS), and the view is as tall as the
+    level, never scrolling, every row inside it (a window of the first
+    size, 1200 by 800).
 
-    The menu's keys are a menu's: Down from the button's open moves to the
-    first item that applies, and on past greyed ones; Up moves back;
-    Return chooses the item that has the keyboard (New row: a launcher in
-    a new row, its `command` logged); Escape closes it, and the keyboard
-    goes back to the ☰ button. A real click on an item runs its command
-    (Show Rows opens the pane) and closes the menu; a click outside it
-    (on the page) closes it; and the button again closes it.
+    The keys are GTK 4's popover menus': Down, Up, End and Home move among
+    the rows; Right on a submenu's row opens it, its first item given the
+    keyboard; Left goes back, the keyboard on the row it came from; Return
+    and Space open a submenu too, and Escape in a submenu goes back
+    without closing; a click on the header goes back; Escape at the top
+    closes the menu, the keyboard back on the ☰ button. Return on an item
+    runs it (New row: a launcher in a new row) and closes the menu. A
+    message naming a hidden or greyed item runs nothing, nor one naming Use
+    Selection for Find (not Linux's), and one asking for a hidden submenu
+    shows nothing.
+
+    On a web page Edit is shown; each submenu shown opens by a real click,
+    and goes back by its header; History holds Back, greyed, which applies
+    once a second page loads while it is open. A click outside closes the menu, so does the button; a
+    click on an item runs it (Show Sidebar opens the pane). On a terminal
+    (a second row) Edit is hidden, View holds no Reload or zoom, File
+    holds Close Lane, and Window Next and Previous Lane. The popup's web
+    process ending closes the menu, as before.
 
     Fails on the code before T9a: there is no ☰ button, no popup view and
-    no popup-rects step."""
-    seen = {"greyed": {}, "keys": {}}
-    out = {}
+    no popup-rects step; and on the code before the levels, whose menu was
+    one list of sections, scrolling at 800 px."""
+    seen = {"keys": {}, "page levels": {}, "terminal levels": {}}
 
     def drive(st):
         wid = window_id()
@@ -18227,31 +18356,57 @@ def scenario_menu():
         arr, items = open_menu(st, wid, "empty")
         if not arr:
             return
-        seen["arr"], seen["empty"] = arr, items
-        # The keys: Down, Down, Up from the open menu, reading what has the keyboard.
-        for name, key in (("down", "Down"), ("down 2", "Down"), ("up", "Up"), ("end", "End"), ("home", "Home")):
+        seen["arr"], seen["empty"], seen["empty state"] = arr, items, menus_state_now()
+        k = seen["keys"]
+        # Each key's effect is read until it shows (`shows`): the page may
+        # not have handled a key yet when its read is answered.
+        for name, key, want in (("down", "Down", "submenu-file"), ("down 2", "Down", "submenu-view"),
+                                ("up", "Up", "submenu-file"), ("end", "End", "item-settings"),
+                                ("home", "Home", "submenu-file")):
             xdo("key", key)
-            seen["keys"][name] = next((k for k, i in (popup_rects(st, f"key {name}") or {}).items()
-                                       if i.get("focused") is True), None)
-        # A popup message naming a greyed item (the test hooks' popup
-        # step, as if the page sent it): nothing runs, and the menu stays.
+            k[name] = shows(lambda: menu_focused(popup_rects(st, f"key {name}")), lambda f, want=want: f == want,
+                            f"menu key {name}")
+        # Right opens File (its row has the keyboard), Left goes back.
+        seen["right"] = menu_key_go(st, "Right", "File", "Right on File")
+        k["right"] = menu_focused(seen["right"][1])
+        seen["left"] = menu_key_go(st, "Left", None, "Left in File")
+        k["left"] = menu_focused(seen["left"][1])
+        # Down to View, Return opens it; Escape goes back, the menu open.
+        xdo("key", "Down")
+        seen["return"] = menu_key_go(st, "Return", "View", "Return on View")
+        k["return"] = menu_focused(seen["return"][1])
+        t = time.time()
+        seen["escape back"] = menu_key_go(st, "Escape", None, "Escape in View")
+        k["escape back"] = menu_focused(seen["escape back"][1])
+        seen["escape back open"] = not any(e["event"] == "popup" and e["detail"]["open"] is None and e["t"] >= t
+                                           for e in events(CURRENT.get("log")))
+        # Down to History, Space opens it; a click on its header goes back.
+        xdo("key", "Down")
+        seen["space"] = menu_key_go(st, "space", "History", "Space on History")
+        seen["header"] = menu_go(st, wid, seen["space"][1], "back", None, "the header, History")
+        # Messages naming hidden items or submenus (the test hooks' popup
+        # step, as if the page sent them): nothing runs or shows.
         for c, variant in (("reload", "Reload"), ("close-row", "CloseRow")):
             t = st.send("popup", {"type": "command", "command": c})
             seen[f"direct {c}"] = logged(lambda e: e["event"] == "popup-message"
                                          and f"command: {variant}" in e["detail"]["message"],
                                          f"the popup's {c} handled", after=t)
+        t = seen["t hidden sub"] = time.time()
+        st.send("popup", {"type": "submenu", "menu": "Edit"})
+        seen["direct edit"] = logged(lambda e: e["event"] == "popup-message" and "Submenu" in e["detail"]["message"]
+                                     and "Edit" in e["detail"]["message"], "the popup's submenu Edit handled", after=t)
+        seen["after hidden sub"] = popup_rects(st, "after asking for Edit")
         t = time.time()
         xdo("key", "Escape")
-        seen["escape"] = popup_closed(t, "by Escape")
+        seen["escape"] = popup_closed(t, "by Escape at the top level")
         fb = our_items(st, "bar-rects", "the bar's focus after Escape")
         seen["focus after escape"] = next((i.get("mako") for i in fb or [] if i.get("focused") is True), None)
-        # Return chooses: New row.
+        # Return chooses: File's New row.
         arr, items = open_menu(st, wid, "for Return")
         if arr:
             xdo("key", "Down")
-            focused = next((k for k, i in (popup_rects(st, "Return's item") or {}).items() if i.get("focused") is True),
-                           None)
-            seen["return item"] = focused
+            _, f = menu_key_go(st, "Return", "File", "Return on File, for New row")
+            seen["return item"] = menu_focused(f)
             t = time.time()
             xdo("key", "Return")
             seen["return command"] = logged(is_event("command", command="new-row"), "Return's New row", after=t)
@@ -18263,18 +18418,35 @@ def scenario_menu():
                 and finished(BO_PAGE, after=t) and bar_shows(BO_PAGE, after=t)):
             return
         arr, items = open_menu(st, wid, "page")
-        seen["page"] = items
+        seen["page applies"] = menus_state_now()
+        seen["page"], seen["page place"] = items, arr and arr.get("popup")
         if not arr:
             return
+        for title in MENU_SUBMENUS:
+            row = f"submenu-{title.lower()}"
+            if row not in (items or {}):
+                continue
+            place, sub = menu_go(st, wid, items, row, title, f"{title} on the page")
+            seen["page levels"][title] = (place, sub)
+            if not sub:
+                return
+            place, items = menu_go(st, wid, sub, "back", None, f"back from {title} on the page")
+            if not items:
+                return
         # Use Selection for Find isn't in Linux's menu: sent anyway, it doesn't run.
         t = st.send("popup", {"type": "command", "command": "use-selection-for-find"})
         seen["direct find"] = logged(lambda e: e["event"] == "popup-message"
                                      and "command: UseSelectionForFind" in e["detail"]["message"],
                                      "the popup's use-selection-for-find handled", after=t)
-        # Live: a second page typed while the menu is open (the bar's step;
-        # a click would close the menu): Back applies now, unopened again.
+        # Live: History open while a second page is typed (the bar's step;
+        # a click would close the menu): Back joins it, the menu still open.
+        _, hist = menu_go(st, wid, items, "submenu-history", "History", "History, before bb-two")
+        seen["live before"] = hist
         t = time.time()
-        if handled(st, "bar", {"type": "navigate", "input": "localhost:8080/bb-two"}) and finished(BB_TWO, after=t) \
+        if hist and handled(st, "bar", {"type": "navigate", "input": "localhost:8080/bb-two"}) \
+                and finished(BB_TWO, after=t) \
+                and logged(lambda e: e["event"] == "popup" and e["detail"]["open"] == "menu"
+                           and e["detail"].get("level") == "History", "the menu sent again, History", after=t) \
                 and logged(lambda e: e["event"] == "menus" and any(i["command"] == "back" and i["enabled"]
                                                                   for i in e["detail"]["items"]),
                            "the menus with Back enabled", after=t):
@@ -18290,12 +18462,12 @@ def scenario_menu():
             r, v = (bar_rects(st, "the button, open") or {}).get(MENU_BUTTON, (None, None))
             if v is True:
                 seen["button again"] = popup_closed(click_at(wid, r), "by the button")
-        # A real click on Show Rows runs it.
-        arr, items = open_menu(st, wid, "for a click")
+        # A real click on View's Show Sidebar runs it.
+        arr, items = open_menu_at(st, wid, "View", "for a click")
         r = (items or {}).get("item-toggle-rows", {}).get("rect")
         if arr and r:
             t = click_at(wid, r)
-            seen["click command"] = logged(is_event("command", command="toggle-rows"), "the click's Show Rows", after=t)
+            seen["click command"] = logged(is_event("command", command="toggle-rows"), "the click's Show Sidebar", after=t)
             seen["click pane"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["pane"] is True,
                                         "the pane open", after=t)
             seen["click closed"] = popup_closed(t, "by the click on an item")
@@ -18312,6 +18484,12 @@ def scenario_menu():
         if new_terminal(st, "e3"):
             arr, items = open_menu(st, wid, "terminal")
             seen["terminal"] = items
+            for title in ("File", "View", "Window"):
+                if not items:
+                    break
+                place, sub = menu_go(st, wid, items, f"submenu-{title.lower()}", title, f"{title} on a terminal")
+                seen["terminal levels"][title] = sub
+                _, items = menu_go(st, wid, sub, "back", None, f"back from {title} on a terminal")
             if arr:
                 t = time.time()
                 xdo("key", "Escape")
@@ -18368,74 +18546,119 @@ def scenario_menu():
     check(f"{label}: as shown, the button holds that one icon, and no gear, hidden or not (the Human, 2026-12-04)",
           drawn[0] is not None and drawn[1] is True and "svg#menu-gear" not in bar, (drawn, sorted(k for k in bar if "menu" in str(k))))
     arr = seen.get("arr") or {}
-    ok, r = laid_out_for(seen.get("empty"), "section#menu", MENU_PANEL)
+    empty_place = arr.get("popup")
+    ok, r = laid_out_for(seen.get("empty"), "section#menu", menu_place(0))
     check(f"{label}: once on screen the menu is already laid out for its place (no stale or blank frame first)",
           ok, r)
-    check(f"{label}: a real click on ☰ opens the menu under it, over the page (MENU_PANEL), the page unmoved",
-          arr.get("popup") == MENU_PANEL and arr.get("area") == [0, 44, 1200, 756], (arr.get("popup"), arr.get("area")))
+    check(f"{label}: a real click on ☰ opens the menu under it, over the page, the page unmoved",
+          isinstance(empty_place, list) and empty_place[:3] == menu_place(0)[:3] and arr.get("area") == [0, 44, 1200, 756],
+          (empty_place, arr.get("area")))
     items = seen.get("empty") or {}
-    ys = []
-    for section in MENU_SECTIONS:
-        for c in section:
-            i = items.get(f"item-{c}") or {}
-            ys.append((c, (i.get("rect") or [0, 0])[1], i.get("visible")))
-    check(f"{label}: its items are D180's, in the Mac's menus' groups, top to bottom, each shown",
-          bool(items) and all(v is True for _, _, v in ys) and [y for _, y, _ in ys] == sorted(y for _, y, _ in ys)
-          and len({y for _, y, _ in ys}) == len(ys), ys)
-    extra = sorted(k for k in items if isinstance(k, str) and k.startswith("item-")
-                   and k[5:] not in {c for s in MENU_SECTIONS for c in s})
-    check(f"{label}: and no other item", bool(items) and extra == [], extra)
-    inside = [c for c, *_ in ys if not inside_rect((items.get(f"item-{c}") or {}).get("rect"), MENU_PANEL)]
-    check(f"{label}: the items are inside the menu's place", bool(items) and inside == [], inside)
-    keys = {c: (items.get(f"key-{c}") or {}).get("text") for s in MENU_SECTIONS for c in s}
-    check(f"{label}: each item shows its key (Linux's, as G16; none for the two that open a panel)",
-          keys == {c: MENU_KEYS[c] for c in keys}, keys)
-    check(f"{label}: nothing shown: what acts on a viewer is greyed, the rest applies",
-          menu_greyed(items) == MENU_EMPTY_GREYED, sorted(menu_greyed(items) ^ MENU_EMPTY_GREYED))
+    ok, what = menu_level_ok(items, empty_place, None, seen.get("empty state") or (set(), set()))
+    check(f"{label}: nothing selected, its top level is File, View, History, Window and Help, a line, then Settings… "
+          "(Edit, none of whose items is for the launcher, hidden), the view as tall as the level, unscrolled",
+          ok and what["names"] == MENU_EMPTY_TOP, what)
+    subs = {k: i.get("haspopup") for k, i in items.items() if isinstance(k, str) and k.startswith("submenu-")}
+    roles = {k: i.get("role") for k, i in items.items() if isinstance(k, str) and (k.startswith("submenu-") or k.startswith("item-"))}
+    check(f"{label}: each submenu's row is a menu item that opens a menu (role menuitem, aria-haspopup menu)",
+          bool(subs) and set(subs.values()) == {"menu"} and set(roles.values()) == {"menuitem"}, (subs, roles))
+    check(f"{label}: Settings… shows its key", (items.get("key-settings") or {}).get("text") == "Ctrl+,",
+          items.get("key-settings"))
     k = seen["keys"]
-    check(f"{label}: Down moves to the first item that applies (New row), and on past a greyed one (Open address)",
-          k.get("down") == "item-new-row" and k.get("down 2") == "item-open-address", k)
-    check(f"{label}: Up moves back", k.get("up") == "item-new-row", k)
-    check(f"{label}: End moves to the last item, Home to the first",
-          k.get("end") == "item-keyboard-shortcuts" and k.get("home") == "item-new-row", k)
+    check(f"{label}: Down moves to the first row (File), and on (View); Up moves back",
+          (k.get("down"), k.get("down 2"), k.get("up")) == ("submenu-file", "submenu-view", "submenu-file"), k)
+    check(f"{label}: End moves to the last row (Settings…), Home to the first",
+          k.get("end") == "item-settings" and k.get("home") == "submenu-file", k)
+    levels = [("right", "File"), ("return", "View"), ("space", "History")]
+    for key, title in levels:
+        place, sub = seen.get(key) or (None, None)
+        ok, what = menu_level_ok(sub, place, title, seen.get("empty state") or (set(), set()))
+        check(f"{label}: {key.capitalize()} on {title}'s row opens it in place: its header, then the items for the "
+              "launcher in its groups, greyed where they don't apply now, the view as tall as the level, unscrolled", ok, what)
+        keys = {n[5:]: (sub or {}).get(f"key-{n[5:]}", {}).get("text") for n in menu_rows(sub)[0] if n.startswith("item-")}
+        check(f"{label}: ... each item showing its key ({title})", bool(keys) and keys == {c: MENU_KEYS[c] for c in keys},
+              keys)
+    hdr = ((seen.get("right") or (None, None))[1] or {}).get("back") or {}
+    check(f"{label}: a submenu's header is a menu item that goes back (\"Back from File\")",
+          hdr.get("role") == "menuitem" and hdr.get("label") == "Back from File", hdr)
+    check(f"{label}: Right gives File's first item the keyboard (New Lane)", k.get("right") == "item-new-row", k.get("right"))
+    fg = sorted(n for n, i in ((seen.get("right") or (None, None))[1] or {}).items()
+                if isinstance(n, str) and n.startswith("item-") and i.get("disabled") is True)
+    check(f"{label}: ... Reopen Closed Lane and Close Lane are there, greyed (nothing to reopen or close)",
+          fg == ["item-close-row", "item-reopen-closed-row"], fg)
+    check(f"{label}: Return opening View gives its first item the keyboard (Show Sidebar)",
+          k.get("return") == "item-toggle-rows", k.get("return"))
+    place, top = seen.get("left") or (None, None)
+    ok, what = menu_level_ok(top, place, None, seen.get("empty state") or (set(), set()))
+    check(f"{label}: Left goes back to the top level, as tall as before", ok and place == empty_place, what)
+    check(f"{label}: ... the keyboard on the row it came from (File)", k.get("left") == "submenu-file", k.get("left"))
+    place, top = seen.get("escape back") or (None, None)
+    check(f"{label}: Escape in a submenu goes back to the top level, the keyboard on View's row, the menu still open",
+          bool(top) and place == empty_place and k.get("escape back") == "submenu-view" and seen.get("escape back open") is True,
+          (place, k.get("escape back"), seen.get("escape back open")))
+    place, top = seen.get("header") or (None, None)
+    ok, what = menu_level_ok(top, place, None, seen.get("empty state") or (set(), set()))
+    check(f"{label}: a click on a submenu's header goes back to the top level", ok, what)
     ev = events(log)
     ran = [e["detail"]["command"] for e in ev if e["event"] == "command"]
     for c in ("reload", "close-row"):
         d = seen.get(f"direct {c}")
         after = [e["detail"]["command"] for e in ev if e["event"] == "command" and d and d["t"] <= e["t"] < d["t"] + 0.5]
-        check(f"{label}: a popup message naming a greyed item ({c}) runs nothing", bool(d) and c not in after
+        check(f"{label}: a popup message naming a hidden or greyed item ({c}) runs nothing", bool(d) and c not in after
               and c not in ran, (d and d["detail"], after))
+    th, tc = seen.get("t hidden sub"), (seen.get("escape") or {}).get("t")
+    edit = [e for e in ev if th and tc and e["event"] == "popup" and th <= e["t"] <= tc and e["detail"].get("level") == "Edit"]
+    check(f"{label}: a popup message asking for a hidden submenu (Edit) shows nothing",
+          bool(seen.get("direct edit")) and bool(tc) and edit == [] and "back" not in (seen.get("after hidden sub") or {"back": 1}),
+          (bool(seen.get("direct edit")), edit))
     d = seen.get("direct find")
     check(f"{label}: nor one naming what Linux's menu doesn't hold (Use Selection for Find), on a web page",
           bool(d) and "use-selection-for-find" not in ran, ran)
-    live = seen.get("live") or {}
-    check(f"{label}: the greying follows live while the menu is open: Back applies once there is a page before",
-          bool(live) and seen.get("live open") is True and "back" not in menu_greyed(live), sorted(menu_greyed(live)))
-    check(f"{label}: Escape closes it", bool(seen.get("escape")))
+    check(f"{label}: Escape at the top level closes it", bool(seen.get("escape")))
     check(f"{label}: ... and the keyboard is back on the ☰ button", seen.get("focus after escape") == MENU_BUTTON,
           seen.get("focus after escape"))
-    check(f"{label}: Return chooses the item with the keyboard: New row runs, a launcher in a new row",
+    check(f"{label}: Return chooses the item with the keyboard: File's New row runs, a launcher in a new row",
           seen.get("return item") == "item-new-row" and bool(seen.get("return command")) and bool(seen.get("launcher")),
           seen.get("return item"))
     check(f"{label}: ... and the menu closes", bool(seen.get("return closed")))
+    applies = seen.get("page applies") or (set(), set())
     page = seen.get("page") or {}
-    g = menu_greyed(page)
-    applies = {"reload", "close-row", "print", "find", "zoom-in", "home", "new-row", "clear-browsing-data"}
-    check(f"{label}: on a web page, Reload, Close row, Print, Find, Zoom In and Home apply; Back is greyed",
-          bool(page) and not (applies & g) and "back" in g and "actual-size" in g, sorted(g))
+    ok, what = menu_level_ok(page, seen.get("page place"), None, applies)
+    check(f"{label}: on a web page the top level shows Edit too, as tall as its rows", ok and "submenu-edit" in page, what)
+    opened = seen["page levels"]
+    for title, (place, sub) in opened.items():
+        ok, what = menu_level_ok(sub, place, title, applies)
+        check(f"{label}: on a web page, a click opens {title}, showing the items for a web page, greyed where they "
+              "don't apply now, unscrolled", ok, what)
+    shown_subs = [n[len("submenu-"):] for n in menu_rows(page)[0] if n.startswith("submenu-")]
+    check(f"{label}: ... every submenu shown was opened", bool(shown_subs) and [t.lower() for t in opened] == shown_subs,
+          (list(opened), shown_subs))
+    view = menu_rows((opened.get("View") or (None, None))[1])[0]
+    check(f"{label}: ... View holds Reload and Zoom In there, but not the Edit/Preview toggle (not a Markdown page)",
+          "item-reload" in view and "item-zoom-in" in view and "item-toggle-preview" not in view, view)
+    hist = (opened.get("History") or (None, None))[1] or {}
+    check(f"{label}: ... History holds Back, greyed (nothing before)", (hist.get("item-back") or {}).get("disabled") is True,
+          hist.get("item-back"))
+    before, live = (seen.get("live before") or {}).get("item-back") or {}, (seen.get("live") or {}).get("item-back") or {}
+    check(f"{label}: the greying follows live while the menu is open: History's Back applies once there is a page before",
+          before.get("disabled") is True and live.get("disabled") is False and seen.get("live open") is True,
+          (before.get("disabled"), live.get("disabled")))
     check(f"{label}: a click outside it, on the page, closes it", bool(seen.get("outside")))
     check(f"{label}: the button again closes it", bool(seen.get("button again")))
-    check(f"{label}: a real click on an item runs its command (Show Rows opens the pane)",
+    check(f"{label}: a real click on an item runs its command (View's Show Sidebar opens the pane)",
           bool(seen.get("click command")) and bool(seen.get("click pane")))
     check(f"{label}: ... and closes the menu", bool(seen.get("click closed")))
     dl, b = seen.get("downloads"), seen.get("dl button")
     check(f"{label}: the downloads panel's right edge stays under the Downloads button's (DL_PANEL)",
           dl == DL_PANEL and isinstance(b, list) and abs(dl[0] + dl[2] - (b[0] + b[2])) <= 1, (dl, b))
-    term = seen.get("terminal") or {}
-    g = menu_greyed(term)
-    check(f"{label}: on a terminal, Reload, Print, Find and Zoom In are greyed; Close row, Home and Next row apply",
-          bool(term) and {"reload", "print", "find", "zoom-in"} <= g and not ({"close-row", "home", "next-row"} & g),
-          sorted(g))
+    term = menu_rows(seen.get("terminal"))[0]
+    tl = {t: menu_rows(sub)[0] for t, sub in seen["terminal levels"].items()}
+    check(f"{label}: on a terminal Edit is hidden (find doesn't act there); File, View and Window are shown",
+          bool(term) and "submenu-edit" not in term and {"submenu-file", "submenu-view", "submenu-window"} <= set(term), term)
+    check(f"{label}: ... View holds no Reload, Print or zoom; File holds Close Lane and no Print; Window Next Lane",
+          not ({"item-reload", "item-zoom-in"} & set(tl.get("View") or ["item-reload"]))
+          and "item-close-row" in (tl.get("File") or []) and "item-print" not in (tl.get("File") or ["item-print"])
+          and "item-next-row" in (tl.get("Window") or []), tl)
     pressed = [e["detail"] for e in events(log) if e["event"] == "popup" and seen.get("ended closed")
                and e["t"] >= seen["ended closed"]["t"]]
     check(f"{label}: with no popup open, its web process ending leaves the Downloads panel open",
@@ -18451,8 +18674,82 @@ def scenario_menu():
           bool(te and to) and early == [], early)
     check(f"{label}: ... it is loaded again at the next open, which shows the menu",
           bool(seen.get("ended ready")) and bool(seen.get("ended again"))
-          and "item-new-row" in (seen.get("ended again") or {}), bool(seen.get("ended again")))
+          and "submenu-file" in (seen.get("ended again") or {}), bool(seen.get("ended again")))
 
+
+def scenario_menu_markdown():
+    """The ☰ menu shows only the items for the active page's kind (the
+    Human, 2026-12-05), by the rule the Mac's menu bar greys by
+    (ui::Ui::menu_items, its kind half): a Markdown page (notes/a.md, typed) and then an
+    ordinary web page (bb-one, typed) differ. On the Markdown page, File
+    holds Download Markdown and View the Edit/Preview toggle; Print, the
+    zoom and Edit's find are there, greyed (not built for a Markdown view
+    yet); on the web page File holds Print and no Download Markdown, View
+    holds Zoom In, enabled, and no Edit/Preview toggle. Each level is as tall as its rows, unscrolled, at 1200 by 800."""
+    root = markdown_tree("menu")
+    a_url = "file://" + str(root / "notes" / "a.md")
+    seen = {}
+
+    def read(st, wid, what):
+        arr, items = open_menu(st, wid, what)
+        out = {"top": (arr and arr.get("popup"), items)}
+        for title in ("File", "View"):
+            place, sub = menu_go(st, wid, items, f"submenu-{title.lower()}", title, f"{title}, {what}")
+            out[title] = (place, sub)
+            _, items = menu_go(st, wid, sub, "back", None, f"back from {title}, {what}")
+        out["applies"] = menus_state_now()
+        t = time.time()
+        xdo("key", "Escape")
+        popup_closed(t, f"by Escape, {what}")
+        return out
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": a_url}):
+            return
+        if not (md_opened("e1", a_url, t, "a.md in the viewer")
+                and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == a_url, "the bar at a.md", after=t)):
+            return
+        if not logged(lambda e: e["event"] == "menus" and any(i["command"] == "toggle-preview" and i["enabled"]
+                                                             for i in e["detail"]["items"]), "the menus on a.md", after=t):
+            return
+        seen["md"] = read(st, wid, "Markdown")
+        seen["md applies"] = seen["md"]["applies"]
+        t = time.time()
+        if not (handled(st, "bar", {"type": "navigate", "input": "localhost:8080/bb-one"})
+                and finished(BO_PAGE, after=t) and bar_shows(BO_PAGE, after=t)):
+            return
+        seen["web"] = read(st, wid, "web page")
+        seen["web applies"] = seen["web"]["applies"]
+
+    steps_run(None, drive)
+    label = "W5 menu, Markdown"
+    for page in ("md", "web"):
+        got, applies = seen.get(page) or {}, seen.get(f"{page} applies") or (set(), set())
+        for level in ("top", "File", "View"):
+            place, items = got.get(level) or (None, None)
+            ok, what = menu_level_ok(items, place, None if level == "top" else level, applies)
+            check(f"{label}: {page}: {level} shows the items for its kind, greyed by the moment, as tall as its rows, "
+                  "unscrolled", bool(applies[0]) and ok, what)
+    rows = lambda page, level: menu_rows(((seen.get(page) or {}).get(level) or (None, None))[1])[0]
+    md_file, md_view, md_top = rows("md", "File"), rows("md", "View"), rows("md", "top")
+    check(f"{label}: on the Markdown page File holds Download Markdown, View the Edit/Preview toggle",
+          "item-download-markdown" in md_file and "item-toggle-preview" in md_view, (md_file, md_view))
+    grey = lambda page, level: {n for n, i in ((((seen.get(page) or {}).get(level) or (None, None))[1]) or {}).items()
+                                if isinstance(n, str) and n.startswith("item-") and i.get("disabled") is True}
+    check(f"{label}: ... and Print and the zoom are there, greyed (not built for it yet)",
+          {"item-print"} <= grey("md", "File") and {"item-zoom-in", "item-zoom-out", "item-actual-size"} <= grey("md", "View"),
+          (grey("md", "File"), grey("md", "View")))
+    check(f"{label}: ... and Edit is shown", "submenu-edit" in md_top, md_top)
+    web_file, web_view, web_top = rows("web", "File"), rows("web", "View"), rows("web", "top")
+    check(f"{label}: on the web page File holds Print, not Download Markdown; View Zoom In, enabled, not the "
+          "Edit/Preview toggle", "item-print" in web_file and "item-download-markdown" not in web_file
+          and "item-zoom-in" in web_view and "item-zoom-in" not in grey("web", "View")
+          and "item-toggle-preview" not in web_view, (web_file, web_view))
+    check(f"{label}: ... and Edit is shown", "submenu-edit" in web_top, web_top)
 
 
 def popup_hidden(st, label):
@@ -18533,8 +18830,8 @@ def clear_choose(st, wid, keep, what):
 
 
 def scenario_clear_browsing_data():
-    """M5 part 2 T9a (D180, D167, D168): Clear Browsing Data…, one item of
-    the ☰ menu, opening a panel over the page (CLEAR_PANEL) with three
+    """M5 part 2 T9a (D180, D167, D168): Clear Browsing Data…, an item of
+    the ☰ menu's History, opening a panel over the page (CLEAR_PANEL) with three
     choices, history, cookies and cache, all checked to start with (as
     Chrome's dialog starts), and Clear and Cancel. It clears what is checked,
     and only that, with T6's clearing (cleared events: clear_history,
@@ -18553,7 +18850,7 @@ def scenario_clear_browsing_data():
     s = {}
 
     def open_clear(st, wid, what):
-        arr, items = open_menu(st, wid, f"clear, {what}")
+        arr, items = open_menu_at(st, wid, "History", f"clear, {what}")
         r = (items or {}).get("item-clear-browsing-data", {}).get("rect")
         if not (arr and r):
             return None
@@ -18663,9 +18960,10 @@ def scenario_clear_browsing_data():
 # checked here against the keys the D166 table gives.
 SHORTCUT_PAGE_KEYS = [
     ("settings", "Ctrl+,"), ("new-row", "Ctrl+T"), ("reopen-closed-row", "Ctrl+Shift+T"), ("open-address", "Ctrl+L"), ("close-row", "Ctrl+W"),
-    ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
+    ("download-markdown", "Ctrl+S"), ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
     ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
-    ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("back", "Alt+Left"),
+    ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("toggle-preview", "Ctrl+Shift+P"),
+    ("back", "Alt+Left"),
     ("forward", "Alt+Right"), ("home", "Alt+Home"), ("show-history", "Ctrl+H"), ("show-favorites", "Ctrl+B"),
     ("toggle-favorite", "Ctrl+D"), ("toggle-lane-favorite", "Ctrl+Shift+D"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
     ("previous-row", "Ctrl+Shift+Tab or Ctrl+Page Up"),
@@ -18678,7 +18976,7 @@ SHORTCUT_LAUNCHER = ["settings", "new-row", "reopen-closed-row", "open-address",
 
 
 def scenario_shortcuts():
-    """M5 part 2 T9a (D180, D166): Keyboard Shortcuts, the ☰ menu's last
+    """M5 part 2 T9a (D180, D166): Keyboard Shortcuts, the ☰ menu's Help
     item, opens a panel over the page (SHORTCUTS_PANEL; a panel, not a row:
     T9a's choice, so no viewer kind joins navigator.toml) listing Mako's
     keys per viewer, from the bindings: for web pages and PDFs every bound
@@ -18697,7 +18995,7 @@ def scenario_shortcuts():
         wid = window_id()
         if not (wid and bar_ready()):
             return
-        arr, items = open_menu(st, wid, "shortcuts")
+        arr, items = open_menu_at(st, wid, "Help", "shortcuts")
         r = (items or {}).get("item-keyboard-shortcuts", {}).get("rect")
         if not (arr and r):
             return
@@ -37536,6 +37834,7 @@ SCENARIOS = {
     "bar-buttons": scenario_bar_buttons,
     "bar-order": scenario_bar_order,
     "menu": scenario_menu,
+    "menu-markdown": scenario_menu_markdown,
     "menu-full-screen": scenario_menu_full_screen,
     "clear-browsing-data": scenario_clear_browsing_data,
     "shortcuts": scenario_shortcuts,

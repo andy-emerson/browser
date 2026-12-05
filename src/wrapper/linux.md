@@ -252,8 +252,10 @@ fn bands(r: Rect, b: f64) -> [(f64, f64, f64, f64); 4] {
 ```
 
 `outline` sets the outline to paint, none for none, and `keep_clear` the
-places it leaves out, the shown find bar's, downloads panel's and
-popup's, each or none; each has the `Fixed` drawn again where it changed.
+places it leaves out, the shown find bar's, notice pane's, downloads
+panel's and popup's, each or none; `keep_popup_clear` changes the
+popup's alone (the ☰ menu resized between arrangements, `main.md`, "The
+popup"); each has the `Fixed` drawn again where it changed.
 
 ```rust
 impl Container {
@@ -263,6 +265,11 @@ impl Container {
             self.clear.set(clear);
             self.fixed.queue_draw();
         }
+    }
+
+    pub fn keep_popup_clear(&self, popup: Option<Rect>) {
+        let [find, notices, downloads, _] = self.clear.get().unwrap_or([None; 4]);
+        self.keep_clear([find, notices, downloads, popup]);
     }
 
     pub fn outline(&self, outline: Option<Outline>) {

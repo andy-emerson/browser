@@ -10,8 +10,8 @@
    the bar's right end; Clear Browsing Data…; or Keyboard Shortcuts. The
    view is the panel: its frame is the page's edge. Greys only, in both
    schemes, as the bar's. The menu's sizes are ui.md's (MENU_PADDING above
-   and below, MENU_ROW an item, MENU_SEPARATOR between sections), which
-   place the view exactly as tall as the menu. */
+   and below, MENU_ROW a row, MENU_SEPARATOR a line), which place the view
+   exactly as tall as the level shown (`ui::Ui::menu_height`). */
 /* The engine's own drawing (a scroll bar, a control) in the scheme too. */
 :root { color-scheme: light dark; }
 :root {
@@ -41,6 +41,8 @@ section { height: 100%; overflow-y: auto; }
 .item .key { color: var(--muted); font-size: 13px; white-space: nowrap; }
 .item:focus { background: var(--hover); }
 .item:disabled { color: var(--muted); opacity: 0.55; }
+.item .more { color: var(--muted); }
+.item.header { font-weight: 600; gap: 8px; }
 .separator { height: 9px; padding: 4px 0; }
 .separator::after { content: ""; display: block; height: 1px; background: var(--line); }
 
@@ -99,67 +101,143 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
   const sections = { menu: $("menu"), "clear-data": $("clear"), shortcuts: $("shortcuts") };
   let kind = null;
 
-  // The menu (`PopupState::Menu`): its sections, each item a button
-  // naming its command (data-mako "item-<command>"), with its title and its
-  // key (data-mako "key-<command>"), disabled where it doesn't apply. The
-  // item with the keyboard is kept across a new state (the greying follows
-  // the active viewer while the menu is open).
+  // The menu (`PopupState::Menu`), one level at a time, as Rust says
+  // (`level`): the top level is a row per submenu (data-mako
+  // "submenu-<title in lower case>", aria-haspopup "menu", a › at its
+  // end), a line, then the menu's own items (Settings…); a submenu is its
+  // header (data-mako "back", "‹ File", which goes back), then its groups
+  // of items with a line between each two. Each item is a button naming
+  // its command (data-mako "item-<command>"), with its title and its key
+  // (data-mako "key-<command>"), disabled (greyed) where it doesn't apply
+  // now. Rust sends only the items for the active viewer's kind. The row with the keyboard is kept across a new
+  // state of the same level (the items follow the active viewer while the
+  // menu is open); a change of level asked here (`go`) says where the
+  // keyboard goes once Rust sends that level (`want`); a state pushed for
+  // another reason first leaves it pending, and a later request or the
+  // popup hiding replaces or drops it.
+  let level = null;
+  let want = null;
+  const lower = (title) => title.toLowerCase();
+
+  function menuRow(mako, title, key, extra) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "item";
+    b.setAttribute("role", "menuitem");
+    b.dataset.mako = mako;
+    const t = document.createElement("span");
+    t.className = "title";
+    t.textContent = title;
+    b.append(t);
+    if (key !== null) {
+      const k = document.createElement("span");
+      k.className = "key";
+      k.dataset.mako = mako.replace(/^item-/, "key-");
+      k.toggleAttribute("data-mako-text", true);
+      k.textContent = key;
+      b.append(k);
+    }
+    if (extra) extra(b);
+    // The pointer over a row gives it the keyboard, as in a menu.
+    b.addEventListener("pointermove", () => { if (!b.disabled && document.activeElement !== b) b.focus(); });
+    return b;
+  }
+
+  function separator() {
+    const sep = document.createElement("div");
+    sep.className = "separator";
+    sep.setAttribute("role", "separator");
+    sep.dataset.mako = "separator";
+    return sep;
+  }
+
+  function command(entry) {
+    const b = menuRow(`item-${entry.command}`, entry.title, entry.key);
+    b.disabled = !entry.enabled;
+    b.addEventListener("click", () => { if (!b.disabled) send({ type: "command", command: entry.command }); });
+    return b;
+  }
+
+  // Asks Rust for a level; `how` is "key" when the keyboard asked, so the
+  // submenu's first item gets it, as GTK's does.
+  function go(to, how) {
+    const from = level;
+    want = { level: to, focus: to === null ? (from === null ? null : `submenu-${lower(from)}`) : (how === "key" ? "first" : null) };
+    send({ type: "submenu", menu: to });
+  }
+
   function renderMenu(state) {
     const menu = $("menu");
-    const had = document.activeElement && document.activeElement.dataset.command;
+    const had = document.activeElement && document.activeElement.dataset.mako;
+    const changed = state.level !== level;
+    level = state.level;
     menu.textContent = "";
-    state.sections.forEach((section, i) => {
-      if (i > 0) {
-        const sep = document.createElement("div");
-        sep.className = "separator";
-        sep.setAttribute("role", "separator");
-        sep.dataset.mako = "separator";
-        menu.append(sep);
+    const sub = state.submenus.find((s) => s.title === level);
+    if (sub) {
+      menu.append(menuRow("back", sub.title, null, (b) => {
+        b.classList.add("header");
+        b.setAttribute("aria-label", `Back from ${sub.title}`);
+        const arrow = document.createElement("span");
+        arrow.className = "more";
+        arrow.setAttribute("aria-hidden", "true");
+        arrow.textContent = "‹";
+        b.prepend(arrow);
+        b.addEventListener("click", () => go(null, "click"));
+      }));
+      sub.groups.forEach((group, i) => {
+        if (i > 0) menu.append(separator());
+        for (const entry of group) menu.append(command(entry));
+      });
+    } else {
+      for (const s of state.submenus) {
+        menu.append(menuRow(`submenu-${lower(s.title)}`, s.title, null, (b) => {
+          b.setAttribute("aria-haspopup", "menu");
+          b.dataset.submenu = s.title;
+          const arrow = document.createElement("span");
+          arrow.className = "more";
+          arrow.setAttribute("aria-hidden", "true");
+          arrow.textContent = "›";
+          b.append(arrow);
+          b.addEventListener("click", () => go(s.title, "click"));
+        }));
       }
-      for (const entry of section) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "item";
-        b.setAttribute("role", "menuitem");
-        b.dataset.mako = `item-${entry.command}`;
-        b.dataset.command = entry.command;
-        b.disabled = !entry.enabled;
-        const title = document.createElement("span");
-        title.className = "title";
-        title.textContent = entry.title;
-        const key = document.createElement("span");
-        key.className = "key";
-        key.dataset.mako = `key-${entry.command}`;
-        key.toggleAttribute("data-mako-text", true);
-        key.textContent = entry.key;
-        b.append(title, key);
-        b.addEventListener("click", () => { if (!b.disabled) send({ type: "command", command: entry.command }); });
-        // The pointer over an item gives it the keyboard, as in a menu.
-        b.addEventListener("pointermove", () => { if (!b.disabled && document.activeElement !== b) b.focus(); });
-        menu.append(b);
-      }
-    });
-    if (had) {
-      const again = menu.querySelector(`[data-command="${had}"]`);
-      if (again && !again.disabled) again.focus();
+      if (state.submenus.length && state.items.length) menu.append(separator());
+      for (const entry of state.items) menu.append(command(entry));
     }
+    let focus = changed ? null : had;
+    if (want && want.level === level) {
+      focus = want.focus === "first" ? (items()[1]?.dataset.mako ?? null) : want.focus;
+      want = null;
+    }
+    const again = focus && menu.querySelector(`[data-mako="${focus}"]`);
+    if (again && !again.disabled) again.focus();
+    else if (changed && document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
   }
 
   const items = () => [...$("menu").querySelectorAll(".item")].filter((b) => !b.disabled);
 
-  // A menu's keys: Down and Up move among the items that apply (wrapping
-  // round), Home and End to the first and the last; Return or Space
-  // chooses the one with the keyboard; Escape closes (main.md).
+  // A menu's keys, as GTK 4's popover menus: Down and Up move among the
+  // rows that aren't greyed (wrapping round), Home and End to the first and the last; Return
+  // or Space chooses the row with the keyboard (an item runs, a submenu's
+  // row opens it, the header goes back); Right opens a submenu from its
+  // row; Left goes back from a submenu (Escape too, below).
   function menuKey(e) {
     const list = items();
     const at = list.indexOf(document.activeElement);
-    const go = (i) => { if (list.length) list[(i + list.length) % list.length].focus(); };
+    const here = at >= 0 ? list[at] : null;
+    const to = (i) => { if (list.length) list[(i + list.length) % list.length].focus(); };
     switch (e.key) {
-      case "ArrowDown": go(at < 0 ? 0 : at + 1); break;
-      case "ArrowUp": go(at < 0 ? list.length - 1 : at - 1); break;
-      case "Home": go(0); break;
-      case "End": go(list.length - 1); break;
-      case "Enter": case " ": if (at >= 0) list[at].click(); break;
+      case "ArrowDown": to(at < 0 ? 0 : at + 1); break;
+      case "ArrowUp": to(at < 0 ? list.length - 1 : at - 1); break;
+      case "Home": to(0); break;
+      case "End": to(list.length - 1); break;
+      case "ArrowRight": if (here && here.dataset.submenu) go(here.dataset.submenu, "key"); break;
+      case "ArrowLeft": if (level !== null) go(null, "key"); break;
+      case "Enter": case " ":
+        if (here && here.dataset.submenu) go(here.dataset.submenu, "key");
+        else if (here && here.dataset.mako === "back") go(null, "key");
+        else if (here) here.click();
+        break;
       case "Tab": break;
       default: return;
     }
@@ -259,16 +337,20 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
     },
     hide() {
       kind = null;
+      level = null;
+      want = null;
       for (const el of Object.values(sections)) el.hidden = true;
     },
   };
 
-  // Escape closes whichever is shown. In the panels Tab and Shift+Tab go
-  // round their controls and stay inside, as in a popover.
+  // Escape closes whichever is shown, but in a submenu of the menu, where
+  // it goes back to the top level, as in GTK's. In the panels Tab and
+  // Shift+Tab go round their controls and stay inside, as in a popover.
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
-      send({ type: "close" });
+      if (kind === "menu" && level !== null) go(null, "key");
+      else send({ type: "close" });
       return;
     }
     if (kind === "menu") return menuKey(e);

@@ -2202,6 +2202,10 @@ it is logged as `popup-message`.
   what the menu greys or doesn't hold. Clear
   Browsing Data… and Keyboard Shortcuts then open their panels in its
   place (`act`).
+- **A submenu** of the ☰ menu (`submenu`, a submenu's title, or none
+  for the top level) is shown, only while the menu is open and the
+  submenu is shown there (`ui::Ui::open_submenu`): the menu is sent its
+  state with that level, and placed at its height (`push_popup`).
 - **Clear** clears what was checked, each with T6's clearing (D167,
   D168; "Clearing what trusted mode keeps", under "Trust"): the history
   (`clear_history`), the cookies and site data, the cache
@@ -2255,8 +2259,18 @@ shows nothing, and the bar which is open, for the ☰ button and its
 presses, if that differs from what it was last sent (`popup_sent`): the
 menu is sent its items again only when they or its size change, so it
 isn't redrawn under a click (as the downloads list's rows aren't,
-`assets/chrome/downloads.html`). It logs `popup` with which is open
-(`open`, none when closed). Closed, the popup is off screen until its
+`assets/chrome/downloads.html`). Where the place changed while the
+popup is open (the ☰ menu's height follows its level and its items,
+`ui::Ui::menu_height`), the view is placed there first (`place_popup`,
+the arrangement's own placing), and, while it is on screen, the
+outline's clear area takes its new place (`Container::keep_popup_clear`,
+the popup's part of `keep_clear`), without arranging the rest. That the
+outline is then drawn clear of the resized menu on Linux is unchecked:
+no test reads the outline's clear area after a resize. It logs
+`popup` with which is open (`open`, none when closed), the ☰ menu's
+level (`level`) and its place (`place`). A level's change may show one
+frame of the old level at the new size, as a later state does (the
+limit under **Laid out**, above). Closed, the popup is off screen until its
 next page reports again. A resize sends it again, so a popup waiting for
 its page is told the size it will now have. Like the others, the state
 is strings and flags, and can't fail to serialize.
@@ -2281,6 +2295,11 @@ impl Browser {
                 if open == Some(ui::Popup::Menu) && self.ui.menu_applies(ui::SYSTEM, command) {
                     self.close_panels(Handover::Page);
                     self.command(command);
+                }
+            }
+            ui::PopupMessage::Submenu { menu } => {
+                if self.ui.open_submenu(menu) {
+                    self.push_popup();
                 }
             }
             ui::PopupMessage::Clear { history, cookies, cache } => {
@@ -2352,14 +2371,26 @@ impl Browser {
 
     fn push_popup(&self) {
         let (w, h) = size(&self.window);
-        let place = self.ui.popup().map(|p| ui::popup_panel(p, w, h));
+        let place = self.ui.popup_place(w, h);
         let state = self.ui.popup_state(ui::SYSTEM);
         let sent = (state, place);
-        if self.popup_sent.borrow().as_ref() == Some(&sent) {
-            return;
+        let moved = match self.popup_sent.borrow().as_ref() {
+            Some(last) if *last == sent => return,
+            Some((_, last)) => *last != place,
+            None => true,
+        };
+        if moved && place.is_some() {
+            self.place_popup(place);
+            if self.popup_shown.get() {
+                self.container.keep_popup_clear(place);
+            }
         }
         let open = self.ui.popup().map(ui::Popup::name);
-        testlog::event!("popup", { "open": open });
+        let level = match &sent.0 {
+            Some(ui::PopupState::Menu { level, .. }) => *level,
+            _ => None,
+        };
+        testlog::event!("popup", { "open": open, "level": level, "place": rect_json(place) });
         let script = match &sent {
             (Some(s), Some(r)) => {
                 let seq = self.popup_seq.get() + 1;
@@ -3776,7 +3807,8 @@ on a page, a page going full screen),
 `panels_closed` then tells the bar's page, the panel and the popup their
 state and the menus theirs, so the Mac's Show/Hide Downloads item
 follows (review round 3). The menus' state shown is logged for the tests
-(`menus`, each item's command, title and whether it is enabled). While
+(`menus`, each item's command, title, whether it is for the active
+viewer's kind and whether it is enabled). While
 the ☰ menu is open it is sent its items too (`push_popup`), so it
 greys as the active viewer changes under it.
 
@@ -3787,7 +3819,7 @@ impl Browser {
         let items = ui::with_settings_key(self.ui.menu_items(ui::SYSTEM), settings_key);
         testlog::event!(
             "menus",
-            { "items": items.iter().map(|i| serde_json::json!({ "command": i.command.name(), "title": i.title, "enabled": i.enabled })).collect::<Vec<_>>() },
+            { "items": items.iter().map(|i| serde_json::json!({ "command": i.command.name(), "title": i.title, "kind": i.kind, "enabled": i.enabled })).collect::<Vec<_>>() },
         );
         self.menus.show(&items);
         if self.ui.popup() == Some(ui::Popup::Menu) {
@@ -7019,7 +7051,12 @@ impl Browser {
                 let _ = self.suggest.set_visible(false);
             }
         }
-        match a.popup {
+        self.place_popup(a.popup);
+        self.raise_over(a);
+    }
+
+    fn place_popup(&self, place: Option<Rect>) {
+        match place {
             Some(r) if self.popup_shown.get() => {
                 wrapper::set_bounds(&self.popup, r);
                 let _ = self.popup.set_visible(true);
@@ -7032,7 +7069,6 @@ impl Browser {
                 let _ = self.popup.set_visible(false);
             }
         }
-        self.raise_over(a);
     }
 
     fn place_pages(&self, shown: &[String], places: &[Rect], area: Rect, focus: Option<&String>) {
@@ -7557,7 +7593,8 @@ something was there before, and Reload for a failed load's
 the rows, not its view's (which is the viewer's `mako-md:` one), so the
 field shows the file and Reload reads it again (`reload_markdown`); it
 has no history and never shows as loading, and the bar is told it is a
-Markdown page (`markdown`), on which find, zoom and printing don't act. A focused terminal gives
+Markdown page (`markdown`), on whose view find, zoom and printing don't
+act yet (the menus grey them there). A focused terminal gives
 the folder its shell started in (`viewer::start_folder`), shown from home
 (`ui::folder_shown`), which the bar shows with "Terminal" (D176). The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
 whatever is focused (D154). The state reaches the bar's page as a script
@@ -10003,7 +10040,9 @@ and its computed `outline-style` (`ring`), which is `solid` where our
 pages draw the keyboard's focus ring (the engine's own ring is `auto`),
 its `aria-expanded` (`expanded`: the ☰ button's while its menu is open,
 M6 T20), its `aria-selected` and `tabindex` (`selected`, `tabindex`: the
-pane's tabs, M6 T36), its `role`, its computed `background-color` (`ground`: the ☰ button's
+pane's tabs, M6 T36), its `role`, its `aria-haspopup` (`haspopup`:
+the ☰ menu's submenu rows), whether its content is taller than its box
+(`scrolls`: the ☰ menu's, which never is), its computed `background-color` (`ground`: the ☰ button's
 grey while its menu is open) and its computed `color-scheme` (`scheme`:
 the schemes the engine draws its own parts of it in, a scroll bar's
 track among them), and the labelled group it sits in (`group`: the id
@@ -10040,7 +10079,8 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       ring: getComputedStyle(el).outlineStyle, \
                       expanded: el.getAttribute('aria-expanded'), ground: getComputedStyle(el).backgroundColor, \
                       selected: el.getAttribute('aria-selected'), tabindex: el.getAttribute('tabindex'), \
-                      role: el.getAttribute('role'), \
+                      role: el.getAttribute('role'), haspopup: el.getAttribute('aria-haspopup'), \
+                      scrolls: el.scrollHeight > el.clientHeight, \
                       scheme: getComputedStyle(el).colorScheme, \
                       group: el.closest('[role=group]')?.getAttribute('aria-labelledby') ?? null, \
                       text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }}) }})"

@@ -11259,17 +11259,17 @@ Print…), Edit (Find…, Find Next, Find Previous, Use Selection for Find,
 after the Mac's own editing items), View (the rows pane, Downloads,
 Reload, Stop, Zoom In, Zoom Out, Actual Size), History (Back, Forward,
 Home; Show History and Show Favorites, M6 T36; Add to Favorites, M6 T16,
-and Add Lane to Favorites, T36; Clear Browsing Data…), Window (Next and Previous row) and Help
-(Settings… and Keyboard Shortcuts, Linux; the Mac's Settings… is the
-app menu's, `APP_MENU`, T9b). Linux's ☰ menu holds the same items in the same
-groups, each a section of the one menu, with no separator inside a
-section (T9a's choice, as GNOME's menus and Firefox's and Chrome's ☰
-menus on Linux group theirs: sections, not submenus), and without Use
-Selection for Find, which has no key there; Settings… first in its last
-section; it is `BUTTON_MENU`, the ☰ button's (the Mac's ☰ button opens
-no menu: `MenuButton`). The items of the Mac's
-own menus (About, Undo to Select All, Minimize and the rest) aren't the
-browser's commands, and aren't here.
+and Add Lane to Favorites, T36; Clear Browsing Data…), Window (Next and
+Previous row) and Help (Keyboard Shortcuts); the Mac's Settings… is the
+app menu's (`APP_MENU`, T9b). Linux's ☰ menu (`BUTTON_MENU`, the ☰
+button's) has a submenu for each of those menus, in that order, each
+holding the same items with lines between the same groups, but Use
+Selection for Find, which has no key there; then its own item,
+Settings… (`BUTTON_MENU_ITEMS`, `top_items`; the Human, 2026-12-05,
+replacing one menu of sections). The Mac's ☰ button opens no menu
+(`MenuButton`). The items of the Mac's own menus (About, Undo to Select
+All, Minimize and the rest) aren't the browser's commands, and aren't
+here.
 This fails if a menu is missing, misplaced or holds an item D180 doesn't
 put there.
 
@@ -11299,18 +11299,24 @@ fn the_menus_are_d180s_on_each_system() {
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
-            ("Help", vec![Settings, KeyboardShortcuts]),
+            ("Help", vec![KeyboardShortcuts]),
         ]
     );
     assert_eq!(APP_MENU, [Settings], "the Mac's Settings… is the app menu's (D180: Mako, About, Settings…)");
+    assert_eq!(top_items(System::Mac), APP_MENU);
+    assert_eq!(top_items(System::Linux), [Settings], "the ☰ menu's own item, after its submenus");
     assert_eq!(menus(System::Linux), BUTTON_MENU, "Linux's menu is the ☰ button's, which the Mac's bar has too");
-    for (name, items) in BUTTON_MENU {
-        assert!(items.iter().all(Option::is_some), "a section of the ☰ menu has no separator inside it ({name})");
-    }
+    let mac_without: Vec<(&str, Vec<Option<Command>>)> = menus(System::Mac)
+        .iter()
+        .map(|(name, items)| (*name, items.iter().copied().filter(|&i| i != Some(UseSelectionForFind)).collect()))
+        .collect();
+    let linux: Vec<(&str, Vec<Option<Command>>)> = BUTTON_MENU.iter().map(|(name, items)| (*name, items.to_vec())).collect();
+    assert_eq!(linux, mac_without, "each submenu is the Mac's menu, its lines included, but Use Selection for Find");
 }
 ```
 
-Every command with a key has exactly one item (D180), on each system;
+Every command with a key has exactly one item (D180), on each system,
+in a menu (on Linux, a submenu of the ☰ menu) or among `top_items`;
 the only items without a key are the two that open a panel, Clear
 Browsing Data… and Keyboard Shortcuts. This fails if a command with a
 key has no item, or two, or an item without a key creeps in.
@@ -11320,7 +11326,7 @@ key has no item, or two, or an item without a key creeps in.
 fn every_command_with_a_key_has_one_item() {
     use Command::*;
     for system in [System::Linux, System::Mac] {
-        let app: &[Command] = if system == System::Mac { APP_MENU } else { &[] };
+        let app = top_items(system);
         let items: Vec<Command> =
             menus(system).iter().flat_map(|(_, items)| items.iter().flatten().copied()).chain(app.iter().copied()).collect();
         for command in Command::ALL {
@@ -11603,107 +11609,259 @@ fn one_panel_is_open_at_a_time() {
 }
 ```
 
-Where each goes (`popup_panel`), and the downloads panel with it
-(`downloads_panel`): the ☰ button is the one before the bell, the bar's
-last control, on both systems (D180; on the Mac too, the Human,
-2026-11-24, where it opens the settings, not this menu), so Linux's menu
-drops from it as the downloads panel does from its own, `MENU_WIDTH`
-wide, its right edge a button (`BUTTON_STEP`) and `DOWNLOADS_INSET` from
-the window's, its top the bar's bottom, as tall as its items
-(`menu_height`: rows of `MENU_ROW`, a `MENU_SEPARATOR` between sections,
-`MENU_PADDING` above and below), or as fits below the bar, when it
-scrolls; and the downloads panel's right edge is two buttons in, under
-its own. The popups' places are the same on
-both systems. Clear Browsing Data… and
-Keyboard Shortcuts are panels over the page, centred across the window
-and `PANEL_GAP` below the bar, as a Mac sheet drops from a window's top:
-Clear `CLEAR_WIDTH` by `CLEAR_HEIGHT`, Shortcuts `SHORTCUTS_WIDTH` wide
-(less at a narrow window, keeping `PANEL_GAP` each side) and as tall as
-fits, to `SHORTCUTS_HEIGHT`, scrolling inside. All fit at the minimum
-size. The layout gives the open one's place (`Arrangement::popup`), and
-nothing else moves. This fails if a panel is placed anywhere else, or a
-view under it moves.
+Where each goes (`popup_panel`, `Ui::popup_place`), and the downloads
+panel with it (`downloads_panel`): the ☰ button is the one before the
+bell, the bar's last control, on both systems (D180; on the Mac too, the
+Human, 2026-11-24, where it opens the settings, not this menu), so
+Linux's menu drops from it as the downloads panel does from its own,
+`MENU_WIDTH` wide, its right edge a button (`BUTTON_STEP`) and
+`DOWNLOADS_INSET` from the window's, its top the bar's bottom, as tall as
+the level it shows (`Ui::menu_height`); and the downloads panel's right
+edge is two buttons in, under its own. The popups' places are the same
+on both systems. Clear Browsing Data… and Keyboard Shortcuts are panels
+over the page, centred across the window and `PANEL_GAP` below the bar,
+as a Mac sheet drops from a window's top: Clear `CLEAR_WIDTH` by
+`CLEAR_HEIGHT`, Shortcuts `SHORTCUTS_WIDTH` wide (less at a narrow
+window, keeping `PANEL_GAP` each side) and as tall as fits, to
+`SHORTCUTS_HEIGHT`, scrolling inside. All fit at the minimum size. The
+layout gives the open one's place (`Arrangement::popup`), and nothing
+else moves. This fails if a panel is placed anywhere else, or a view
+under it moves.
 
 ```rust
 #[test]
 fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
-    assert_eq!(menu_height(), 2 * MENU_PADDING + 29 * MENU_ROW + 5 * MENU_SEPARATOR, "29 items in 6 sections");
-    let menu = |w: u32, h: u32| Rect {
-        x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH,
-        y: BAR_HEIGHT,
-        width: MENU_WIDTH,
-        height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
-    };
-    assert_eq!(popup_panel(Popup::Menu, 1200, 800), menu(1200, 800));
-    // W5's Edit/Preview toggle and Download made 29 items (D180: one item
-    // per command with a key), 34 px more than a window of the first size,
-    // 1200 by 800, has under the bar: the menu scrolls there, and fits
-    // from 845.
-    assert_eq!(popup_panel(Popup::Menu, 1200, 845).height, menu_height(), "it fits: no scrolling");
-    assert!(popup_panel(Popup::Menu, 1200, 800).height < menu_height(), "at the first size it scrolls");
-    assert_eq!(popup_panel(Popup::Menu, 10, 10), menu(MIN_WIDTH, MIN_HEIGHT), "the minimum: it scrolls");
+    let menu = |height: u32, w: u32| Rect { x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH, y: BAR_HEIGHT, width: MENU_WIDTH, height };
+    assert_eq!(popup_panel(Popup::Menu, 196, 1200, 800), menu(196, 1200));
+    assert_eq!(popup_panel(Popup::Menu, 196, 10, 10), menu(196, MIN_WIDTH), "the minimum");
     assert_eq!(downloads_panel(1200).x, 1200 - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH);
-    let clear = popup_panel(Popup::ClearData, 1200, 800);
+    let clear = popup_panel(Popup::ClearData, 0, 1200, 800);
     assert_eq!(clear, Rect { x: (1200 - CLEAR_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: CLEAR_WIDTH, height: CLEAR_HEIGHT });
-    let keys = popup_panel(Popup::Shortcuts, 1200, 800);
+    let keys = popup_panel(Popup::Shortcuts, 0, 1200, 800);
     let height = SHORTCUTS_HEIGHT.min(800 - BAR_HEIGHT - 2 * PANEL_GAP);
     assert_eq!(keys, Rect { x: (1200 - SHORTCUTS_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: SHORTCUTS_WIDTH, height });
-    let small = popup_panel(Popup::Shortcuts, MIN_WIDTH, MIN_HEIGHT);
+    let small = popup_panel(Popup::Shortcuts, 0, MIN_WIDTH, MIN_HEIGHT);
     assert_eq!(small, Rect { x: PANEL_GAP, y: BAR_HEIGHT + PANEL_GAP, width: MIN_WIDTH - 2 * PANEL_GAP, height: MIN_HEIGHT - BAR_HEIGHT - 2 * PANEL_GAP });
-    let clear = popup_panel(Popup::ClearData, MIN_WIDTH, MIN_HEIGHT);
+    let clear = popup_panel(Popup::ClearData, 0, MIN_WIDTH, MIN_HEIGHT);
     assert!(clear.x + clear.width <= MIN_WIDTH && clear.y + clear.height <= MIN_HEIGHT, "Clear fits at the minimum");
     let mut ui = sample_ui();
     let closed = ui.layout(1200, 800);
     assert_eq!(closed.popup, None);
+    assert_eq!(ui.popup_place(1200, 800), None);
     for popup in [Popup::Menu, Popup::ClearData, Popup::Shortcuts] {
         assert!(ui.open_popup(popup));
         let open = ui.layout(1200, 800);
-        assert_eq!(open.popup, Some(popup_panel(popup, 1200, 800)), "{popup:?}");
+        assert_eq!(open.popup, Some(popup_panel(popup, ui.menu_height(), 1200, 800)), "{popup:?}");
+        assert_eq!(open.popup, ui.popup_place(1200, 800), "{popup:?}");
         assert_eq!(Arrangement { popup: None, ..open }, closed, "nothing else moves ({popup:?})");
     }
 }
 ```
 
-What the view is sent (`Ui::popup_state`), nothing while none is open:
-for the menu, its sections as `BUTTON_MENU` gives them, the same on both
-systems (the ☰ menu repeats the Mac's menu bar's commands, as Chrome's
-⋮ menu does there), each item with its
-command's name, the title and the greying `menu_items` gives it now, and
-its key as the system writes it (none for an item without one); for
-Clear Browsing Data…, which of the three are checked to start with: all
-three, as Chrome's dialog starts; for Keyboard Shortcuts, `shortcuts`.
-This fails if the menu's items, titles, keys or greying differ from the
-model's, or a choice starts unchecked.
+Each level of the ☰ menu is as tall as its rows and lines
+(`menu_box_height`: `MENU_PADDING` above and below, `MENU_ROW` a row,
+`MENU_SEPARATOR` a line). With every item shown (`menu_level_heights`),
+the top level is its six submenus, a line and Settings…: 196 px; File
+is its header and six items in four groups, 3 lines: 214; Edit 112;
+View and History, the tallest, a header and eight items in four groups:
+264; Window 87; Help 62. The tallest fits under the bar of a window of
+the first size, 1200 by 800, with room to spare, and of the minimum
+size, 320 px tall, `DOWNLOADS_INSET` kept below it: the menu never
+scrolls (the Human, 2026-12-05; one menu of every item had to scroll at
+800 px). The height `Ui::menu_height` gives is the shown level's, with
+only the items that apply. This fails if a level is measured otherwise,
+or the tallest no longer fits.
 
 ```rust
 #[test]
-fn the_popup_is_sent_the_items_with_their_keys_and_greying() {
+fn each_level_of_the_menu_fits_unscrolled() {
+    assert_eq!(menu_box_height(7, 1), 2 * MENU_PADDING + 7 * MENU_ROW + MENU_SEPARATOR);
+    let heights = menu_level_heights();
+    assert_eq!(
+        heights,
+        [
+            (None, 196),
+            (Some("File"), 214),
+            (Some("Edit"), 112),
+            (Some("View"), 264),
+            (Some("History"), 264),
+            (Some("Window"), 87),
+            (Some("Help"), 62),
+        ]
+    );
+    let tallest = heights.iter().map(|&(_, h)| h).max().expect("levels");
+    assert!(tallest <= 800 - BAR_HEIGHT - DOWNLOADS_INSET, "the first size: {tallest}");
+    assert!(tallest <= MIN_HEIGHT - BAR_HEIGHT - DOWNLOADS_INSET, "even the minimum: {tallest}");
+    let mut ui = sample_ui();
+    assert!(ui.open_popup(Popup::Menu));
+    let (submenus, items) = ui.button_menu(System::Linux);
+    let rows = submenus.len() + items.len();
+    assert_eq!(ui.menu_height(), menu_box_height(rows, 1), "the top level, as shown now");
+    assert!(ui.open_submenu(Some("File")));
+    let file = ui.button_menu(System::Linux).0.into_iter().find(|s| s.title == "File").expect("File shown");
+    let n: usize = file.groups.iter().map(Vec::len).sum();
+    assert_eq!(ui.menu_height(), menu_box_height(1 + n, file.groups.len() - 1), "File, as shown now");
+    assert!(ui.menu_height() < 214, "nothing shown: File holds fewer items than all ({})", ui.menu_height());
+    assert!(heights.iter().all(|&(_, h)| h <= tallest));
+}
+```
+
+What the view is sent (`Ui::popup_state`), nothing while none is open:
+for the menu, the level shown, the submenus of `BUTTON_MENU` in order,
+and its own items, each item with its command's name, the title
+`menu_items` gives it now, its key as the system writes it (none for an
+item without one) and whether it applies now (greyed where not); but
+only the items for the active viewer's kind (`MenuItemState::kind`, the
+same rule's other half, the Human, 2026-12-05): a group left empty is
+dropped, so no line is doubled or left at an end, and a submenu left
+empty is hidden. With nothing selected (the empty view's launcher), Edit
+is hidden, as are History's Back, Forward and the favorites' items,
+while Reopen Closed Lane and Close Lane are there, greyed; on a web page
+Edit is shown, Back is there but greyed (nothing before), and View holds
+Reload and the zoom but not the Edit/Preview toggle; on a Markdown page
+View holds the toggle and File Download Markdown, which a web page's
+don't, and Edit's find, the zoom and Print are there, greyed (not built
+for its view yet). For Clear Browsing Data…, which
+of the three are checked to start with: all three, as Chrome's dialog
+starts; for Keyboard Shortcuts, `shortcuts`. This fails if an item not
+for the viewer's kind is sent, or one that is isn't, or its title, key
+or greying differs from the model's, or an empty group or submenu is
+sent, or a choice starts unchecked.
+
+```rust
+#[test]
+fn the_popup_is_sent_the_items_for_the_kind_greyed_by_the_moment() {
     let mut ui = sample_ui();
     assert_eq!(ui.popup_state(System::Linux), None);
+    let menu = |ui: &Ui, system: System| match ui.popup_state(system) {
+        Some(PopupState::Menu { level, submenus, items }) => (level, submenus, items),
+        other => panic!("the menu's state: {other:?}"),
+    };
+    let names = |submenus: &[Submenu]| -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
+        submenus.iter().map(|s| (s.title, s.groups.iter().map(|g| g.iter().map(|e| e.command).collect()).collect())).collect()
+    };
+    let greyed = |submenus: &[Submenu]| -> Vec<&'static str> {
+        submenus.iter().flat_map(|s| s.groups.iter().flatten()).filter(|e| !e.enabled).map(|e| e.command).collect()
+    };
     for system in [System::Linux, System::Mac] {
         assert!(ui.open_popup(Popup::Menu) || ui.popup() == Some(Popup::Menu));
-        let Some(PopupState::Menu { sections }) = ui.popup_state(system) else { panic!("the menu's state") };
-        let names: Vec<Vec<&str>> = sections.iter().map(|s| s.iter().map(|e| e.command).collect()).collect();
-        let want: Vec<Vec<&str>> = BUTTON_MENU.iter().map(|(_, items)| items.iter().flatten().map(|c| c.name()).collect()).collect();
-        assert_eq!(names, want, "{system:?}");
+        let (level, submenus, own) = menu(&ui, system);
+        assert_eq!(level, None, "it opens at the top level");
         let items = items(&ui, system);
-        for entry in sections.iter().flatten() {
+        for entry in submenus.iter().flat_map(|s| s.groups.iter().flatten()).chain(&own) {
             let command = Command::from_name(entry.command).expect("a command's name");
             assert_eq!(entry.title, items[&command].title, "{system:?} {command:?}");
             assert_eq!(entry.enabled, items[&command].enabled, "{system:?} {command:?}");
             assert_eq!(entry.key, chord(system, command).map(|k| key_label(system, k)).unwrap_or_default(), "{system:?} {command:?}");
         }
+        for (title, entries) in BUTTON_MENU {
+            for command in entries.iter().flatten() {
+                let sent = submenus.iter().any(|s| s.title == *title && s.groups.iter().flatten().any(|e| e.command == command.name()));
+                assert_eq!(sent, items[command].kind, "{system:?} {title} {command:?}: sent where it is for the kind");
+                assert!(items[command].kind || !items[command].enabled, "{system:?} {command:?}: never enabled outside its kind");
+            }
+        }
+        for s in &submenus {
+            assert!(!s.groups.is_empty() && s.groups.iter().all(|g| !g.is_empty()), "{system:?} {}: no empty group", s.title);
+        }
+        assert_eq!(own.iter().map(|e| e.command).collect::<Vec<_>>(), ["settings"]);
     }
-    let disabled: Vec<&str> = match ui.popup_state(System::Linux) {
-        Some(PopupState::Menu { sections }) => sections.iter().flatten().filter(|e| !e.enabled).map(|e| e.command).collect(),
-        _ => Vec::new(),
+    let (_, submenus, _) = menu(&ui, System::Linux);
+    assert_eq!(
+        names(&submenus),
+        [
+            ("File", vec![vec!["new-row", "reopen-closed-row"], vec!["open-address"], vec!["close-row"]]),
+            ("View", vec![vec!["toggle-rows", "show-downloads"]]),
+            ("History", vec![vec!["home"], vec!["show-history", "show-favorites"], vec!["clear-browsing-data"]]),
+            ("Window", vec![vec!["next-row", "previous-row"]]),
+            ("Help", vec![vec!["keyboard-shortcuts"]]),
+        ],
+        "nothing selected, the launcher's kind: Edit is hidden, and no line is left at an end or doubled"
+    );
+    let g = greyed(&submenus);
+    assert!(g.contains(&"reopen-closed-row") && g.contains(&"close-row"), "there, but greyed by the moment ({g:?})");
+    assert!(ui.rows.select("r4"));
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
+    let (_, page, _) = menu(&ui, System::Linux);
+    let g = greyed(&page);
+    let page = names(&page);
+    let sub = |all: &[(&'static str, Vec<Vec<&'static str>>)], t: &str| -> Vec<&'static str> {
+        all.iter().find(|(n, _)| *n == t).map(|(_, g)| g.concat()).unwrap_or_default()
     };
-    assert!(disabled.contains(&"reload") && disabled.contains(&"back"), "nothing shown: Reload and Back are greyed ({disabled:?})");
+    assert_eq!(sub(&page, "Edit"), ["find", "find-next", "find-previous"], "a web page: Edit is shown");
+    assert!(sub(&page, "History").contains(&"back") && g.contains(&"back"), "Back is there, greyed: nothing before ({g:?})");
+    assert!(sub(&page, "View").contains(&"reload") && sub(&page, "View").contains(&"zoom-in") && sub(&page, "View").contains(&"actual-size"));
+    assert!(g.contains(&"actual-size") && g.contains(&"stop"), "at the default zoom, not loading: greyed ({g:?})");
+    assert!(!sub(&page, "View").contains(&"toggle-preview") && !sub(&page, "File").contains(&"download-markdown"));
+    ui.bar(
+        BarPage { url: "file:///home/a/notes.md".into(), markdown: true, markdown_mode: Some(Mode::Preview), ..BarPage::default() },
+        false,
+        false,
+    );
+    let (_, md, _) = menu(&ui, System::Linux);
+    let md = names(&md);
+    assert!(sub(&md, "View").contains(&"toggle-preview"), "a Markdown page: the Edit/Preview toggle ({md:?})");
+    assert!(sub(&md, "File").contains(&"download-markdown"), "a Markdown page: Download Markdown ({md:?})");
+    let (_, md_subs, _) = menu(&ui, System::Linux);
+    let g = greyed(&md_subs);
+    assert_eq!(sub(&md, "Edit"), ["find", "find-next", "find-previous"], "Edit is shown on a Markdown page ({md:?})");
+    for c in ["print", "find", "find-next", "find-previous", "zoom-in", "zoom-out", "actual-size"] {
+        assert!(g.contains(&c), "{c}: there, greyed on a Markdown page (not built for it yet) ({g:?})");
+    }
     assert!(ui.open_popup(Popup::ClearData));
     assert_eq!(ui.popup_state(System::Linux), Some(PopupState::ClearData { history: true, cookies: true, cache: true }));
     assert!(ui.open_popup(Popup::Shortcuts));
     assert_eq!(ui.popup_state(System::Linux), Some(PopupState::Shortcuts(shortcuts(System::Linux))));
+}
+```
+
+The ☰ menu shows one level at a time (`Ui::open_submenu`): a submenu
+by its title, only while the menu is open and only one shown now (a
+hidden one, or a title that isn't one, changes nothing); `None` goes
+back to the top level. The menu opens at its top level, the level is
+forgotten when it closes, and a level whose submenu becomes hidden
+while it is shown gives way to the top level, the height with it, and
+is forgotten: the submenu coming back doesn't reopen it. This fails if
+a hidden or unknown submenu can be shown, or a level outlives the menu
+or its submenu's hiding.
+
+```rust
+#[test]
+fn the_menu_shows_one_level_at_a_time() {
+    let level = |ui: &Ui| match ui.popup_state(System::Linux) {
+        Some(PopupState::Menu { level, .. }) => level,
+        other => panic!("the menu's state: {other:?}"),
+    };
+    let mut ui = sample_ui();
+    assert!(!ui.open_submenu(Some("File")), "no menu open");
+    assert!(ui.open_popup(Popup::Menu));
+    let top = ui.menu_height();
+    assert!(!ui.open_submenu(None), "at the top level already");
+    assert!(!ui.open_submenu(Some("Edit")), "nothing shown: Edit is hidden");
+    assert!(!ui.open_submenu(Some("Bookmarks")), "not a submenu");
+    assert!(ui.open_submenu(Some("History")));
+    assert_eq!(level(&ui), Some("History"));
+    assert_ne!(ui.menu_height(), top, "the box is the level's height");
+    assert!(!ui.open_submenu(Some("History")), "shown already");
+    assert!(ui.open_submenu(None));
+    assert_eq!((level(&ui), ui.menu_height()), (None, top));
+    assert!(ui.open_submenu(Some("File")));
+    assert_eq!(ui.close_popup(), Some(Popup::Menu));
+    assert!(ui.open_popup(Popup::Menu));
+    assert_eq!(level(&ui), None, "it opens at the top level");
+    assert!(ui.rows.select("r4"));
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
+    assert!(ui.open_submenu(Some("Edit")), "a web page: Edit is shown");
+    assert!(ui.close_panels() && ui.open_popup(Popup::Menu) && ui.open_submenu(Some("Edit")));
+    ui.rows.new_launcher();
+    ui.bar(BarPage::default(), false, false);
+    assert_eq!(level(&ui), None, "the launcher under it hides Edit: the top level is shown");
+    assert_eq!(ui.menu_height(), menu_box_height(ui.button_menu(System::Linux).0.len() + 1, 1));
+    assert!(ui.rows.select("r4"));
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
+    assert!(ui.button_menu(System::Linux).0.iter().any(|s| s.title == "Edit"), "Edit is shown again");
+    assert_eq!(level(&ui), None, "the hidden level was forgotten: it doesn't come back with its submenu");
 }
 ```
 
@@ -11713,8 +11871,10 @@ say it is `ready`, ask to `close` (its Escape), choose a menu item
 `clear` what is checked (`history`, `cookies` and `cache`, each given),
 and say it is laid out for the state it was sent (`laid-out`, with that
 state's number, `seq`; T9a's review, round 1).
-This fails if an unknown command, a missing or extra field, or another
-view's message is read.
+It may also ask for a level of the ☰ menu (`submenu`, a submenu's title
+or `null` for the top level, given either way). This fails if an
+unknown command or submenu, a missing or extra field, or another view's
+message is read.
 
 ```rust
 #[test]
@@ -11732,6 +11892,13 @@ fn the_popups_messages_are_a_closed_set() {
     assert_eq!(parse_popup(r#"{"type":"command","command":"quit"}"#), None, "not a command");
     assert_eq!(parse_popup(r#"{"type":"command","command":3}"#), None);
     assert_eq!(parse_popup(r#"{"type":"command"}"#), None);
+    assert_eq!(parse_popup(r#"{"type":"submenu","menu":"File"}"#), Some(PopupMessage::Submenu { menu: Some("File") }));
+    assert_eq!(parse_popup(r#"{"type":"submenu","menu":null}"#), Some(PopupMessage::Submenu { menu: None }));
+    assert_eq!(parse_popup(r#"{"type":"submenu"}"#), None, "the level is given, even the top");
+    assert_eq!(parse_popup(r#"{"type":"submenu","menu":"Bookmarks"}"#), None, "not a submenu");
+    assert_eq!(parse_popup(r#"{"type":"submenu","menu":"file"}"#), None, "by its title");
+    assert_eq!(parse_popup(r#"{"type":"submenu","menu":1}"#), None);
+    assert_eq!(parse_popup(r#"{"type":"submenu","menu":"File","x":1}"#), None);
     assert_eq!(
         parse_popup(r#"{"type":"clear","history":true,"cookies":false,"cache":true}"#),
         Some(PopupMessage::Clear { history: true, cookies: false, cache: true })
