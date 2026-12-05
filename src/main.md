@@ -1229,6 +1229,11 @@ browser ends:
   names, but only if the view that sent it is still that page's running
   view (`is_current`: the page has one, and it has the key's generation).
   Otherwise the event is stale, and it is logged and dropped.
+  The one exception is a sign-in typed in an address that a view has
+  just sent (`ViewEvent::SignInSent`): it is said in a notice
+  (`ui::NoticeKind::SignInSent`; the Human, 2026-12-04 22:36) whether or
+  not its view is still running, since the name and password were sent
+  either way, even if the page closed or loaded again right after.
 
 ```rust
 impl Browser {
@@ -1305,6 +1310,9 @@ impl Browser {
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
             Event::UserEvent(AppEvent::View { key, event }) if self.is_error_view(&key) => {
                 self.error_view_event(&key.page, event);
+            }
+            Event::UserEvent(AppEvent::View { event: ViewEvent::SignInSent { site, name }, .. }) => {
+                self.notify(ui::NoticeKind::SignInSent { site, name });
             }
             Event::UserEvent(AppEvent::View { key, event }) if self.is_current(&key) => {
                 self.handle_view(&key, event);
@@ -2787,7 +2795,8 @@ from is focused: the page went nowhere, so its address stays in the
 field, and the notice says why. A load that failed before it committed, of a kind the
 engine shows a page for, shows our error page in the page's place, saying
 what happened (`load_failed`, D174; "Refused addresses"). An error page's message never comes from a page's own
-view (`error_view_event` takes those), so here it changes nothing. A
+view (`error_view_event` takes those), so here it changes nothing, and
+nor does a sign-in sent, which `handle_event` takes first. A
 page's icon (D170) is logged (`page-icon`, its size in bytes, 0 for none)
 and kept for the pane (`ui::Ui::set_icon`), which is sent its state if
 that changed it. A change of full screen goes
@@ -2802,7 +2811,7 @@ impl Browser {
         match event {
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
-            ViewEvent::ErrorPage(_) => {}
+            ViewEvent::ErrorPage(_) | ViewEvent::SignInSent { .. } => {}
             ViewEvent::Dropped { items, from_view } => self.dropped(id, &items, from_view),
             ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
             ViewEvent::PtyExited(how) => self.shell_ended(id, how),
@@ -2929,30 +2938,10 @@ page load, and a trigger of the block lists' check (D150, `check_lists`).
 Each commit is told to the history, with whether it records
 (`Maker::looser` of the history, under "Trust") and the time.
 
-A name and password typed in an address that answered the page's
-sign-in (`ui::ViewNavigator::take_used`) are said in a notice, one per
-use, naming the site as it really is and the user name, never the
-password (`ui::NoticeKind::SignedInTyped`; the Human, 2026-12-04 22:36).
-The answer is the platform's, which tells main nothing itself, so main
-asks at the load's next news: its start, its finish, its failure
-(`load_failed`) or its end (`load_ended`); a sign-in answers only a
-load, so one of them follows it (`said_sign_ins`).
-
 ```rust
 impl Browser {
-    fn said_sign_ins(&mut self, id: &str) {
-        let used = match self.running.get(id) {
-            Some(Running::Page(p)) => p.nav.borrow_mut().take_used(),
-            _ => return,
-        };
-        for sign_in in used {
-            self.notify(ui::NoticeKind::signed_in(&sign_in));
-        }
-    }
-
     fn page_load(&mut self, id: &str, started: bool, user: bool, url: &str) {
         testlog::event!("page-load", { "entry": id, "started": started, "user": user, "url": url });
-        self.said_sign_ins(id);
         self.read_background(id);
         if started {
             self.committed(id, user, url);
@@ -3051,7 +3040,6 @@ impl Browser {
     }
 
     fn load_ended(&mut self, id: &str) {
-        self.said_sign_ins(id);
         self.loads.remove(id);
         if self.blank_titles.contains(id) {
             self.ask_title(id);
@@ -5352,7 +5340,6 @@ arrange the views.
 ```rust
 impl Browser {
     fn load_failed(&mut self, id: &str, url: String, kind: ui::Failure, message: &str) {
-        self.said_sign_ins(id);
         self.show_error_page(id.to_string(), ui::load_refusal(&url, kind, message), Some(url));
     }
 

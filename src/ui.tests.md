@@ -3409,9 +3409,11 @@ however the port is given: the URL parser gives `http://host/` port 80
 and `https://host/` port 443, while WebKitGTK reports a request on the
 default port as 0, which `answer_typed` passes as none (found at review,
 2026-12-04: the box showed for `http://user:pass@127.0.0.1/`). An
-explicit default port typed is the same port. This fails if a default
-port given as none or 0 isn't matched to the scheme's own, or a default
-is matched to another port.
+explicit default port typed is the same port. A port 0 typed is no
+port, and answers nothing, whatever the engine reports. This fails if a
+default port given as none or 0 isn't matched to the scheme's own, a
+default is matched to another port, or a typed port 0 is taken for the
+default.
 
 ```rust
 #[test]
@@ -3433,6 +3435,10 @@ fn a_typed_sign_in_answers_its_default_port_however_it_is_given() {
     }
     let on_8080 = split_sign_in("http://u:p@127.0.0.1:8080/").1.unwrap();
     assert!(!on_8080.answers("http", "127.0.0.1", None), "a port of its own isn't the default");
+    let on_0 = split_sign_in("http://u:p@127.0.0.1:0/").1.unwrap();
+    for reported in [None, Some(0), Some(80)] {
+        assert!(!on_0.answers("http", "127.0.0.1", reported), "a typed port 0 answers nothing: {reported:?}");
+    }
 }
 ```
 
@@ -3450,45 +3456,46 @@ fn a_typed_sign_ins_debug_hides_the_name_and_password() {
 }
 ```
 
-When a typed sign-in answers, the view's navigator records it until main
-takes it, once, for the notice that says so (`take_used`); one that
-answers nothing (another origin, a retry) is not recorded. The notice
-(`SignedInTyped`) names the site as the address really names it and the
-user name, never the password: a user name dressed as a site reads
-"Signed in to evil.example as www.bank.com"; a port of the site's own is
-named, a default one isn't; a control or bidi character in the name is
-written as its code, so it can't reorder the words. It is
-acknowledge-only, with no condition, and the same use again merges into
-it. This fails if the password is shown, the site named is the one the
-user name claims, a hidden character is shown as itself, or a use is
-told twice or not at all.
+When a typed sign-in is sent, the view tells main at once, and the
+notice (`SignInSent`) says only what is true then: that it was sent,
+not that the site took it. It names the site as the address really names
+it and the user name, never the password: a user name dressed as a site
+reads "Sent your sign-in to evil.example as www.bank.com"; a port of the
+site's own is named, a default one isn't; a control, bidi or
+line-breaking character in the name (U+202E, U+2028, U+2029, a newline)
+is written as its code, so it can't reorder or break the words. It is
+acknowledge-only, with no condition, and the same sending again merges
+into it. This fails if the password is shown, the site named is the one
+the user name claims, a hidden or line-breaking character is shown as
+itself, or the wording claims more than the sending.
 
 ```rust
 #[test]
-fn a_used_typed_sign_in_is_told_with_its_real_site_and_never_its_password() {
-    let mut nav = ViewNavigator::default();
-    nav.sign_in_typed(split_sign_in("https://www.bank.com:secret@evil.example/login").1);
-    assert_eq!(nav.typed_sign_in("https", "other.example", None, false), None);
-    assert!(nav.take_used().is_empty(), "nothing answered, nothing told");
-    let answered = nav.typed_sign_in("https", "evil.example", None, false).unwrap();
-    let used = nav.take_used();
-    assert_eq!(used, vec![answered]);
-    assert!(nav.take_used().is_empty(), "taken once");
-    let kind = NoticeKind::signed_in(&used[0]);
-    assert_eq!(kind.detail(), "Signed in to evil.example as www.bank.com");
+fn a_sent_typed_sign_in_is_told_with_its_real_site_and_never_its_password() {
+    let notice = |typed: &str| {
+        let sign_in = split_sign_in(typed).1.unwrap();
+        NoticeKind::SignInSent { site: sign_in.site(), name: sign_in.name_shown() }
+    };
+    let kind = notice("https://www.bank.com:secret@evil.example/login");
+    assert_eq!(kind.detail(), "Sent your sign-in to evil.example as www.bank.com");
     assert!(!kind.title().contains("secret") && !kind.detail().contains("secret"));
+    assert!(!kind.title().contains("Signed in") && !kind.detail().contains("Signed in"), "sent, not accepted");
     assert!(kind.acknowledge_only() && !kind.has_condition());
     let mut n = Notices::default();
     let id = n.add(kind.clone(), "22:40".into()).unwrap();
-    assert_eq!(n.add(kind, "22:41".into()), Some(id), "the same use again merges");
+    assert_eq!(n.add(kind, "22:41".into()), Some(id), "the same sending again merges");
     assert_eq!(n.get(id).unwrap().count, 2);
 
-    let on_port = split_sign_in("http://admin:pw@127.0.0.1:8080/").1.unwrap();
-    assert_eq!(NoticeKind::signed_in(&on_port).detail(), "Signed in to 127.0.0.1:8080 as admin");
-    let v6 = split_sign_in("http://admin:pw@[::1]/").1.unwrap();
-    assert_eq!(NoticeKind::signed_in(&v6).detail(), "Signed in to [::1] as admin");
-    let bidi = split_sign_in("https://moc.knab%E2%80%AE:pw@evil.example/").1.unwrap();
-    assert_eq!(NoticeKind::signed_in(&bidi).detail(), "Signed in to evil.example as moc.knab\\u{202e}");
+    assert_eq!(notice("http://admin:pw@127.0.0.1:8080/").detail(), "Sent your sign-in to 127.0.0.1:8080 as admin");
+    assert_eq!(notice("http://admin:pw@[::1]/").detail(), "Sent your sign-in to [::1] as admin");
+    assert_eq!(
+        notice("https://moc.knab%E2%80%AE:pw@evil.example/").detail(),
+        "Sent your sign-in to evil.example as moc.knab\\u{202e}"
+    );
+    assert_eq!(
+        notice("https://a%E2%80%A8b%E2%80%A9c%0Ad:pw@evil.example/").detail(),
+        "Sent your sign-in to evil.example as a\\u{2028}b\\u{2029}c\\u{a}d"
+    );
 }
 ```
 

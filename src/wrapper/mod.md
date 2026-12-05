@@ -426,6 +426,12 @@ What a page's view or shell reports:
   selection for find (`Finder::selected_text`).
 - `Icon`: the page's icon changed (D170, `watch_icon`): the bytes of a
   PNG, or none when the page shows none.
+- `SignInSent`: a name and password typed in an address were just sent,
+  answering the page's request for a sign-in (`ui::ViewNavigator`'s
+  `typed_sign_in`): the site as the address names it and the user name as
+  shown (`ui::TypedSignIn::site`, `name_shown`), never the password. It
+  is sent at that moment, by the platform's sign-in handler, whatever
+  the server then answers and whatever becomes of the load or the view.
 
 ```rust
 #[derive(Debug)]
@@ -453,6 +459,7 @@ pub enum ViewEvent {
     Found(ui::FindAnswer),
     Selection(String),
     Icon(Option<Vec<u8>>),
+    SignInSent { site: String, name: String },
 }
 ```
 
@@ -1309,7 +1316,7 @@ pub fn build_content_view(
     } else {
         crate::wrapper::download_hooks(builder, downloads)
     };
-    let (menu, failed, marks, behind, link) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone());
+    let (menu, failed, marks, behind, link, sent) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone(), to.clone());
     let navigate = {
         let nav = nav.clone();
         move |url| judge(&judged, &nav, url)
@@ -1342,6 +1349,7 @@ pub fn build_content_view(
             }
             shown.is_some()
         },
+        move |site: String, name: String| sent.send(ViewEvent::SignInSent { site, name }),
     )?;
     report_clicks(&view, to);
     report_dialogs(&view, to);

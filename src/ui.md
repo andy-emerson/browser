@@ -3595,13 +3595,15 @@ Today's kinds:
   (`viewer::Ended::notice`). Acknowledge-only.
 - **`ErrorPageUnshown`**: an error page's view couldn't be built, so its
   heading and reason are said here instead. Acknowledge-only.
-- **`SignedInTyped`**: a name and password typed in an address were
-  sent, answering a site's sign-in (the passwords-in-addresses member
-  looser; the Human, 2026-12-04 22:36). It names the site as it really
-  is and the user name, "Signed in to evil.example as www.bank.com", so a
-  user name dressed as a site can't pass for where the password went;
-  the password is never shown. One per use, merging as other events'
-  notices do. Acknowledge-only.
+- **`SignInSent`**: a name and password typed in an address were sent,
+  answering a site's sign-in (the passwords-in-addresses member looser;
+  the Human, 2026-12-04 22:36). It is posted as they are sent, from the
+  view (`ViewEvent::SignInSent`), so it says only what is true then,
+  whatever the server answers: "Sent your sign-in to evil.example as
+  www.bank.com", naming the site as it really is and the user name, so
+  a user name dressed as a site can't pass for where the password went;
+  the password is never shown. One per sending, merging as other
+  events' notices do. Acknowledge-only.
 - **`PasswordRefused`**: an address typed with a password before its
   host was refused, the passwords-in-addresses member being at its safer
   form (the Human, 2026-12-04, b1). The error page says so in the page's
@@ -3644,7 +3646,7 @@ pub enum NoticeKind {
     ShellEnded(String),
     ErrorPageUnshown { heading: &'static str, reason: String },
     PasswordRefused,
-    SignedInTyped { site: String, name: String },
+    SignInSent { site: String, name: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3683,10 +3685,6 @@ pub struct NoticeConditions {
 }
 
 impl NoticeKind {
-    pub fn signed_in(sign_in: &TypedSignIn) -> NoticeKind {
-        NoticeKind::SignedInTyped { site: sign_in.site(), name: sign_in.name_shown() }
-    }
-
     pub fn title(&self) -> &'static str {
         match self {
             NoticeKind::TrustAtLaunch => "Started untrusted",
@@ -3695,7 +3693,7 @@ impl NoticeKind {
             NoticeKind::ShellEnded(_) => "A shell ended with an error",
             NoticeKind::ErrorPageUnshown { heading, .. } => heading,
             NoticeKind::PasswordRefused => "A password in an address was refused",
-            NoticeKind::SignedInTyped { .. } => "Signed in with a password from an address",
+            NoticeKind::SignInSent { .. } => "Sent a sign-in typed in an address",
         }
     }
 
@@ -3707,7 +3705,7 @@ impl NoticeKind {
             NoticeKind::ShellEnded(text) => text.clone(),
             NoticeKind::ErrorPageUnshown { reason, .. } => reason.clone(),
             NoticeKind::PasswordRefused => "An address typed with a password before its host isn't opened. Passwords in addresses, in Settings, chooses when it is.".to_string(),
-            NoticeKind::SignedInTyped { site, name } => format!("Signed in to {site} as {name}"),
+            NoticeKind::SignInSent { site, name } => format!("Sent your sign-in to {site} as {name}"),
         }
     }
 
@@ -3751,7 +3749,7 @@ impl NoticeKind {
             NoticeKind::ShellEnded(_) => "shell-ended",
             NoticeKind::ErrorPageUnshown { .. } => "error-page-unshown",
             NoticeKind::PasswordRefused => "password-refused",
-            NoticeKind::SignedInTyped { .. } => "signed-in-typed",
+            NoticeKind::SignInSent { .. } => "sign-in-sent",
         }
     }
 }
@@ -4715,18 +4713,21 @@ fn bare_host(host: &str) -> String {
 `answers` says whether a request for a sign-in is one the typed sign-in
 answers: to the origin it was typed for, the scheme, host and port the
 engine reports for the request (an IPv6 host with or without its
-brackets, any case). A port that is none or 0 is the scheme's default
-on either side: the URL parser gives `http://host/` port 80, while
-WebKitGTK reports a request on the default port as 0 (found at review,
-2026-12-04), so the two are compared as the ports they mean.
+brackets, any case). A port the engine reports as none or 0 is the
+scheme's default, and the typed one is the URL parser's (`http://host/`
+port 80): WebKitGTK reports a request on the default port as 0 (found at
+review, 2026-12-04), so the two are compared as the ports they mean. A
+port 0 typed (`http://u:p@host:0/`) is no port anything is served on,
+and answers nothing (review, 2026-12-04).
 
 `site` is where the sign-in went, as the address really names it: its
 host (IPv6 in brackets) and its port when that isn't the scheme's
-default. `name_shown` is the user name with every control or hidden
-character (`viewer::is_hidden`) written as its code (`\u{202e}`), so a
-name can't reorder or hide the words around it. Both are for the notice
-that says the sign-in was used (`NoticeKind::SignedInTyped`); the
-password is never shown.
+default. `name_shown` is the user name with every control, hidden or
+line-breaking character (`viewer::is_hidden`, U+2028 and U+2029 among
+the line breaks) written as its code (`\u{202e}`), so a name can't
+reorder, hide or break the words around it. Both are for the notice that
+says the sign-in was sent (`NoticeKind::SignInSent`); the password is
+never shown.
 
 ```rust
 fn default_port(scheme: &str) -> Option<u16> {
@@ -4739,8 +4740,11 @@ fn default_port(scheme: &str) -> Option<u16> {
 
 impl TypedSignIn {
     pub fn answers(&self, scheme: &str, host: &str, port: Option<u16>) -> bool {
-        let meant = |p: Option<u16>| p.filter(|p| *p != 0).or_else(|| default_port(scheme));
-        self.scheme.eq_ignore_ascii_case(scheme) && self.host == bare_host(host) && meant(self.port) == meant(port)
+        let reported = port.filter(|p| *p != 0).or_else(|| default_port(scheme));
+        self.port != Some(0)
+            && self.scheme.eq_ignore_ascii_case(scheme)
+            && self.host == bare_host(host)
+            && self.port.or_else(|| default_port(scheme)) == reported
     }
 
     pub fn site(&self) -> String {
@@ -4754,7 +4758,7 @@ impl TypedSignIn {
     pub fn name_shown(&self) -> String {
         self.name
             .chars()
-            .map(|c| if c.is_control() || crate::viewer::is_hidden(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() })
+            .map(|c| if c.is_control() || crate::viewer::is_hidden(c) || matches!(c, '\u{2028}' | '\u{2029}') { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() })
             .collect()
     }
 }
@@ -6125,8 +6129,6 @@ with no mark waits for the next save.
   next commit, at the user's stop, and when the page's process ends, so
   it never outlives the load it was typed for, but for a load that
   failed, whose sign-in waits for the next commit or user navigation.
-  Each answer is recorded (`used`) until main takes it (`take_used`) to
-  say so in a notice.
 
 ```rust
 #[derive(Default)]
@@ -6136,7 +6138,6 @@ pub struct ViewNavigator {
     dropped: Option<String>,
     asked: Option<String>,
     sign_in: Option<TypedSignIn>,
-    used: Vec<TypedSignIn>,
 }
 ```
 
@@ -6205,13 +6206,7 @@ impl ViewNavigator {
         if !self.sign_in.as_ref().is_some_and(|s| s.answers(scheme, host, port)) {
             return None;
         }
-        let answer = self.sign_in.take().filter(|_| !retry)?;
-        self.used.push(answer.clone());
-        Some(answer)
-    }
-
-    pub fn take_used(&mut self) -> Vec<TypedSignIn> {
-        std::mem::take(&mut self.used)
+        self.sign_in.take().filter(|_| !retry)
     }
 }
 ```

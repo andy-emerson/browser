@@ -3145,8 +3145,9 @@ def scenario_typed_password():
       the address (typed-sign-in) with no sign-in box, and the page commits
       as http://localhost:8080/auth?n=t. No bar state after the typing
       holds the password.
-      A notice says so, naming the site as it is and the user name ("Signed
-      in to localhost:8080 as ub-user"), never the password.
+      A notice says so as the sign-in is sent, naming the site as it is and
+      the user name ("Sent your sign-in to localhost:8080 as ub-user"),
+      never the password.
     - Trusted, the same on the scheme's default port (`localhost/auth?n=d`,
       which WebKitGTK reports as port 0) opens the same way, its notice
       naming `localhost`. Port 80 is served for this run alone by a
@@ -3155,8 +3156,16 @@ def scenario_typed_password():
       scenarios).
     - Trusted, the same with a space after it is refused (the error page),
       never asked for and never searched.
+    - Trusted, a wrong password (`ub-user:wrong@127.0.0.1:8080`, ?n=r: a
+      host this store hasn't signed in to, so WebKit sends no copy of its
+      own first): the server keeps answering 401, so the sign-in box shows, and exactly one notice says
+      the sign-in was sent (the review of 01edc0d: it was said only at the
+      load's later news, and as "Signed in").
     - Untrusted again, with the member set to Always open (no page ended),
       ?n=f opens with the Authorization as above.
+    - Then, on the default port (?n=c, a store that has never signed in
+      there), the page is closed the moment the sign-in is sent: its
+      notice still comes.
 
     After the run no file in the data folder holds the password, nor the
     name and password as the header encodes them, while history.toml holds
@@ -3201,12 +3210,12 @@ def scenario_typed_password():
         s["signed"] = nav and logged(is_event("typed-sign-in", host="localhost"), "the typed sign-in answered",
                                      after=nav["t"])
         s["trusted asked"] = nav and asked("/auth?n=t", nav["t"])
-        s["told"] = nav and logged(is_event("notice-added", kind="signed-in-typed"), "the sign-in's notice",
+        s["told"] = nav and logged(is_event("notice-added", kind="sign-in-sent"), "the sign-in's notice",
                                    after=nav["t"])
         nav = handled(st, "bar", {"type": "navigate", "input": "http://ub-user:ub-pass@localhost/auth?n=d"})
         s["default loaded"] = nav and finished("http://localhost/auth?n=d", nav["t"])
         s["default asked"] = nav and asked("/auth?n=d", nav["t"])
-        s["default told"] = nav and logged(is_event("notice-added", kind="signed-in-typed"),
+        s["default told"] = nav and logged(is_event("notice-added", kind="sign-in-sent"),
                                            "the default port's sign-in notice", after=nav["t"])
         s["t_spaced"] = time.time()
         spaced = typed("s") + " x"
@@ -3216,12 +3225,33 @@ def scenario_typed_password():
         if nav:
             watch_on(nav["t"], 1.0)  # the subject: it is never asked for
             s["spaced asked"] = asked("/auth?n=s", nav["t"])
+        s["t_rejected"] = time.time()
+        nav = handled(st, "bar", {"type": "navigate", "input": "http://ub-user:wrong@127.0.0.1:8080/auth?n=r"})
+        s["rejected box"] = nav and logged(lambda e: e["event"] == "dialog-asked" and e["detail"].get("kind") == "sign-in",
+                                           "the box after the wrong password", after=nav["t"])
+        if s["rejected box"]:
+            watch_on(s["rejected box"]["t"], 1.0)  # the subject: no second notice follows
+            s["rejected told"] = [e["detail"] for e in events(CURRENT["log"])
+                                  if e["event"] == "notice-added" and e["detail"]["kind"] == "sign-in-sent"
+                                  and e["t"] >= nav["t"]]
+            s["rejected asked"] = asked("/auth?n=r", nav["t"])
         f = flip(st, False)
         m = f and trust_step(st, "address-passwords", "always-looser")
         s["links"] = m and trust_links(m["t"], "the member's change logged")
         nav = m and handled(st, "bar", {"type": "navigate", "input": typed("f")})
         s["fixed"] = nav and finished(f"{b}?n=f", nav["t"])
         s["fixed asked"] = nav and asked("/auth?n=f", nav["t"])
+        pid = nav and next((e["detail"]["entry"] for e in reversed(events(CURRENT["log"]))
+                            if e["event"] == "page-load" and e["detail"]["url"] == f"{b}?n=f"), None)
+        t = pid and st.send("bar", {"type": "navigate", "input": "http://ub-user:ub-pass@localhost/auth?n=c"})
+        sent = t and logged(is_event("typed-sign-in", host="localhost"), "the sign-in sent before the close", after=t)
+        if sent:
+            st.send("pane", {"type": "close", "page": pid})
+            s["closed"] = logged(lambda e: e["event"] == "pane-message" and "Close" in e["detail"]["message"],
+                                 "the close handled", after=sent["t"])
+            s["closed told"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "sign-in-sent"
+                                      and e["detail"]["detail"] == "Sent your sign-in to localhost as ub-user",
+                                      "the closed page's sign-in notice", after=t)
         s["t_end"] = time.time()
 
     try:
@@ -3240,7 +3270,8 @@ def scenario_typed_password():
     check(f"{label}: trusted, the address opens, and the server gets the typed name and password",
           bool(s.get("loaded")) and want_auth in auths, (s.get("loaded"), auths))
     check(f"{label}: ... answered from the address, with no sign-in box",
-          bool(s.get("signed")) and not any(e["event"] == "dialog-asked" for e in ev), s.get("signed"))
+          bool(s.get("signed")) and s.get("t_rejected")
+          and not any(e["event"] == "dialog-asked" and e["t"] < s["t_rejected"] for e in ev), s.get("signed"))
     commits_t = commits(log, lambda u: "auth?n=t" in u)
     check(f"{label}: ... and the page commits without them", commits_t == [f"{b}?n=t"], commits_t)
     shown = [e["detail"]["url"] for e in ev if e["event"] == "address" and s.get("t_spaced")
@@ -3249,14 +3280,23 @@ def scenario_typed_password():
           bool(shown) and f"{b}?n=t" in shown and not any("ub-pass" in u for u in shown), shown)
     told = (s.get("told") or {}).get("detail") or {}
     check(f"{label}: ... and a notice says so, naming the site and the user name, never the password",
-          told.get("detail") == "Signed in to localhost:8080 as ub-user" and told.get("acknowledge") is True
+          told.get("detail") == "Sent your sign-in to localhost:8080 as ub-user" and told.get("acknowledge") is True
           and "ub-pass" not in json.dumps(told), told)
     auths = [(e.get("port"), e.get("auth")) for e in (s.get("default asked") or [])]
     check(f"{label}: on the default port (80) it opens the same way, answered from the address",
           bool(s.get("default loaded")) and (80, want_auth) in auths, (s.get("default loaded"), auths))
     told = (s.get("default told") or {}).get("detail") or {}
     check(f"{label}: ... its notice naming the site without a port",
-          told.get("detail") == "Signed in to localhost as ub-user", told)
+          told.get("detail") == "Sent your sign-in to localhost as ub-user", told)
+    rejected = s.get("rejected told") or []
+    wrong_auth = "Basic " + base64.b64encode(b"ub-user:wrong").decode()
+    check(f"{label}: a wrong password: the server keeps refusing it, and the sign-in box shows",
+          bool(s.get("rejected box")) and wrong_auth in [e.get("auth") for e in (s.get("rejected asked") or [])],
+          (s.get("rejected box"), s.get("rejected asked")))
+    check(f"{label}: ... and exactly one notice says it was sent, not that it was accepted",
+          [n.get("detail") for n in rejected] == ["Sent your sign-in to 127.0.0.1:8080 as ub-user"], rejected)
+    check(f"{label}: a page closed the moment its sign-in is sent: the notice still comes",
+          bool(s.get("closed")) and bool(s.get("closed told")), (s.get("closed"), s.get("closed told")))
     check(f"{label}: text with a space holding a password is refused while trusted, never asked for",
           bool(s.get("spaced")) and s.get("spaced asked") == [], (s.get("spaced"), s.get("spaced asked")))
     links = s.get("links") or {}
