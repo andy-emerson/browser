@@ -61,19 +61,18 @@ pub enum EditorMessage {
 }
 ```
 
-An edit's text is sized as a terminal's paste is (`viewer.md`, "The
+An edit's message is sized as a terminal's paste is (`viewer.md`, "The
 terminal's messages"): the limit is on the text, not on its JSON, where
 one byte can take six (`\u0001`). So a whole message may be six times the
-cap and 1 KiB more, and once read, its `insert` is held to the cap as
-UTF-8. A paste of the whole cap at once is one message.
+cap and 1 KiB more, and an insert written all in escapes at the cap still
+reads. The insert itself is held to the cap by the buffer, not here
+(`Buffer::edit`, `TooLarge`): a refusal there is answered, so the page
+takes Rust's text back, where a message dropped here would leave the
+page's copy ahead of Rust's with nothing said.
 
 ```rust
 pub fn parse_editor(raw: &str) -> Option<EditorMessage> {
-    let message: EditorMessage = crate::ui::parse_within(raw, 6 * MAX_BYTES + 1024)?;
-    match &message {
-        EditorMessage::Edit { insert, .. } if insert.len() > MAX_BYTES => None,
-        _ => Some(message),
-    }
+    crate::ui::parse_within(raw, 6 * MAX_BYTES + 1024)
 }
 ```
 
@@ -146,7 +145,8 @@ fn utf16_len(text: &str) -> usize {
   units (a surrogate pair, as an emoji is): the page's script can't make
   such an edit from what the user typed, and Rust's text, as UTF-8, has
   no place there.
-- **TooLarge:** the text after it would be over the cap.
+- **TooLarge:** the text after it would be over the cap (an insert over
+  the cap always is).
 - **Mismatch:** the text after it wouldn't be as long as the page says
   its own is, so the two copies have drifted.
 
@@ -205,7 +205,27 @@ sends back, if anything:
   again);
 - an edit applied: nothing, since the page already shows it;
 - a stale edit: nothing (above);
-- any other refused edit: a new epoch, and the text with it.
+- any other refused edit: a new epoch, and the text with it (`refuse`).
+
+`receive` is what the view's bridge calls with each message as the page
+sent it. A message it can't read is refused as a refused edit is: a new
+epoch, and the text. The page sends only edits and `ready`, so a message
+that doesn't read was meant as an edit, whatever made it unreadable: over
+the size a message may have, or not JSON that reads as text (a string
+holding half of a character of two code units, which JSON allows and
+serde refuses). Dropping it with no answer would leave the page's copy
+changed and Rust's not, and edits after it could pass every check while
+the two texts differ (an edit that changes no length, a paste over a
+selection as long as itself). So anything from the page is either
+applied, stale, or answered with Rust's text.
+
+**What is lost by design.** The page replaces its text with Rust's when
+it comes. Whatever the user typed between the refused edit and that text
+arriving (the round trip to Rust and back) is discarded with it: those
+edits were made on a text Rust doesn't have, and are stale when they
+arrive. A refusal comes only from a paste over the cap or a fault, so
+this is rare; the page never sends half a character
+(`assets/editor/editor.html`, `whole`).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,17 +234,26 @@ pub enum ToEditor {
 }
 
 impl Buffer {
+    pub fn receive(&mut self, raw: &str) -> Option<ToEditor> {
+        match parse_editor(raw) {
+            Some(message) => self.message(message),
+            None => Some(self.refuse()),
+        }
+    }
+
     pub fn message(&mut self, message: EditorMessage) -> Option<ToEditor> {
         match message {
             EditorMessage::Ready {} => Some(self.whole()),
             EditorMessage::Edit { epoch, at, remove, insert, length } => match self.edit(epoch, at, remove, &insert, length) {
                 Ok(()) | Err(Dropped::Stale) => None,
-                Err(_) => {
-                    self.epoch += 1;
-                    Some(self.whole())
-                }
+                Err(_) => Some(self.refuse()),
             },
         }
+    }
+
+    fn refuse(&mut self) -> ToEditor {
+        self.epoch += 1;
+        self.whole()
     }
 
     fn whole(&self) -> ToEditor {

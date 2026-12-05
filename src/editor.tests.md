@@ -41,12 +41,12 @@ fn the_editors_messages_are_a_closed_set() {
 }
 ```
 
-The cap on an edit's text: an insert of exactly `MAX_BYTES` is read, one
-byte more is dropped, and an insert at the cap written all in escapes
-(six bytes of JSON for each byte of text) still parses, so the message's
-own limit is never what refuses a paste the cap allows. Fails if the
-message limit is cut below six times the cap, or the text's limit is
-lost or off by one.
+The size a message may have: an insert of the cap written all in escapes
+(six bytes of JSON for each byte of text) still reads, so the message's
+own limit never refuses a paste the cap allows; a larger message doesn't
+read. An insert over the cap reads here, and is the buffer's to refuse
+(below), so it is answered. Fails if the message limit is cut below six
+times the cap, or lost.
 
 ```rust
 fn edit_of(insert_json: &str) -> String {
@@ -54,13 +54,11 @@ fn edit_of(insert_json: &str) -> String {
 }
 
 #[test]
-fn an_edits_text_is_held_to_the_cap_however_it_is_written() {
-    let at_cap = "a".repeat(MAX_BYTES);
-    assert!(matches!(parse_editor(&edit_of(&at_cap)), Some(EditorMessage::Edit { insert, .. }) if insert.len() == MAX_BYTES));
-    assert_eq!(parse_editor(&edit_of(&"a".repeat(MAX_BYTES + 1))), None);
+fn a_message_may_hold_the_cap_however_it_is_written() {
     let escaped = r"\u0001".repeat(MAX_BYTES);
     assert!(matches!(parse_editor(&edit_of(&escaped)), Some(EditorMessage::Edit { insert, .. }) if insert.len() == MAX_BYTES));
-    assert_eq!(parse_editor(&edit_of(&r"\u0001".repeat(MAX_BYTES + 1))), None);
+    assert_eq!(parse_editor(&edit_of(&r"\u0001".repeat(MAX_BYTES + 200))), None);
+    assert!(matches!(parse_editor(&edit_of(&"a".repeat(MAX_BYTES + 1))), Some(EditorMessage::Edit { insert, .. }) if insert.len() == MAX_BYTES + 1));
 }
 ```
 
@@ -188,5 +186,115 @@ fn the_text_reaches_the_page_as_it_is() {
     let value: serde_json::Value = serde_json::from_str(call).unwrap();
     assert_eq!(value["text"], text);
     assert_eq!(value["epoch"], 7);
+}
+```
+
+## Nothing from the page goes unanswered
+
+The review of a5e7fe7: an edit Rust couldn't read was dropped with no
+answer, leaving the page's copy changed and Rust's not; an edit after it
+that changed no length then passed every check while the texts differed.
+`Page` stands for the editor page: its text in UTF-16 code units, as its
+script holds it (so it can hold half a character), changed by each edit
+it makes, and replaced by the text Rust sends. Each case ends with the
+page's copy and Rust's the same. Fails if any message Rust can't read, or
+an insert over the cap, is dropped without Rust's text being sent.
+
+```rust
+struct Page {
+    text: Vec<u16>,
+    epoch: u64,
+}
+
+impl Page {
+    fn new(rust: &mut Buffer) -> Page {
+        let mut page = Page { text: Vec::new(), epoch: 0 };
+        page.take(rust.receive(r#"{"type":"ready"}"#));
+        page
+    }
+
+    fn take(&mut self, answer: Option<ToEditor>) {
+        if let Some(ToEditor::Text { text, epoch }) = answer {
+            self.text = text.encode_utf16().collect();
+            self.epoch = epoch;
+        }
+    }
+
+    // The page's edit, written as its script's JSON.stringify writes it:
+    // every unit past ASCII as an escape, half a character included.
+    fn edit(&mut self, rust: &mut Buffer, at: usize, remove: usize, insert: &[u16]) {
+        let answer = self.send(rust, at, remove, insert);
+        self.take(answer);
+    }
+
+    // The same, with Rust's answer still on its way.
+    fn send(&mut self, rust: &mut Buffer, at: usize, remove: usize, insert: &[u16]) -> Option<ToEditor> {
+        self.text.splice(at..at + remove, insert.iter().copied());
+        let json: String = insert.iter().map(|&u| if u < 0x80 { (u as u8 as char).to_string() } else { format!("\\u{u:04x}") }).collect();
+        let raw = format!(
+            r#"{{"type":"edit","epoch":{},"at":{at},"remove":{remove},"insert":"{json}","length":{}}}"#,
+            self.epoch,
+            self.text.len()
+        );
+        rust.receive(&raw)
+    }
+
+    fn same_as(&self, rust: &Buffer) -> bool {
+        String::from_utf16(&self.text).ok().as_deref() == Some(rust.text())
+    }
+}
+
+fn units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+#[test]
+fn an_insert_over_the_cap_is_answered_with_rusts_text() {
+    let mut rust = Buffer::new("abc".to_string()).unwrap();
+    let mut page = Page::new(&mut rust);
+    page.edit(&mut rust, 1, 0, &units(&"x".repeat(MAX_BYTES + 1)));
+    assert!(page.same_as(&rust) && rust.text() == "abc" && page.epoch == 1);
+}
+
+#[test]
+fn a_message_too_large_to_read_is_answered_with_rusts_text() {
+    let mut rust = Buffer::new("abc".to_string()).unwrap();
+    let mut page = Page::new(&mut rust);
+    // All in escapes, past the size a message may have.
+    page.edit(&mut rust, 0, 0, &vec![0x00e9; MAX_BYTES + 200]);
+    assert!(page.same_as(&rust) && rust.text() == "abc" && page.epoch == 1);
+}
+
+#[test]
+fn half_a_character_is_answered_with_rusts_text() {
+    let mut rust = Buffer::new("abc".to_string()).unwrap();
+    let mut page = Page::new(&mut rust);
+    page.edit(&mut rust, 1, 0, &[0xd800]);
+    assert!(page.same_as(&rust) && page.epoch == 1);
+}
+
+#[test]
+fn a_paste_over_a_selection_of_its_own_length_never_drifts() {
+    let mut rust = Buffer::new("abcd".to_string()).unwrap();
+    let mut page = Page::new(&mut rust);
+    // "b" pasted over by half a character: one unit for one, so the length holds.
+    let first = page.send(&mut rust, 1, 1, &[0xdc00]);
+    // Then, before Rust's answer comes, an edit that changes no length,
+    // which would pass on a drifted copy.
+    let second = page.send(&mut rust, 3, 1, &units("e"));
+    page.take(first);
+    page.take(second);
+    assert!(page.same_as(&rust), "{:?} / {:?}", String::from_utf16_lossy(&page.text), rust.text());
+    assert_eq!(rust.text(), "abcd");
+    page.edit(&mut rust, 3, 1, &units("e"));
+    assert_eq!((rust.text(), page.same_as(&rust)), ("abce", true));
+}
+
+#[test]
+fn any_message_that_does_not_read_is_answered() {
+    for raw in ["", "not json", r#"{"type":"save"}"#, r#"{"type":"ready","extra":1}"#] {
+        let mut rust = Buffer::new("ab".to_string()).unwrap();
+        assert_eq!(rust.receive(raw), Some(ToEditor::Text { text: "ab".into(), epoch: 1 }), "{raw:?}");
+    }
 }
 ```

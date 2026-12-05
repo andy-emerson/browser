@@ -54,13 +54,32 @@ textarea:read-only { color: var(--muted); }
     return { at, remove: last.length - at - tail, insert: now.slice(at, now.length - tail) };
   };
 
+  // Text as Rust can hold it: half of a character of two code units, which
+  // a paste can bring and Rust's text (UTF-8) can't hold, becomes U+FFFD,
+  // one code unit as the half was. Only an edit's insert needs it: the
+  // text before it is Rust's, which has no halves, and `edit` never ends
+  // inside a character.
+  const whole = (s) => s.replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, (m) => (m.length === 2 ? m : "\ufffd"));
+
   area.addEventListener("input", () => {
-    const now = area.value;
+    let now = area.value;
     if (now === last) return;
     const { at, remove, insert } = edit(now);
-    send({ type: "edit", epoch, at, remove, insert, length: now.length });
+    const kept = whole(insert);
+    if (kept !== insert) {
+      // The area shows what is sent, so the two copies stay the same.
+      const [start, end] = [area.selectionStart, area.selectionEnd];
+      now = now.slice(0, at) + kept + now.slice(at + insert.length);
+      area.value = now;
+      area.setSelectionRange(start, end);
+    }
+    send({ type: "edit", epoch, at, remove, insert: kept, length: now.length });
     last = now;
   });
+
+  // While Rust's answer to a refused edit is on its way, what is typed is
+  // made on a text Rust doesn't have: Rust drops it as stale, and the text
+  // it sends replaces it here (src/editor.md, "What is lost by design").
 
   // Tab indents (E1): it types a tab, through the engine's own editing, so
   // the engine's undo takes it back as any typing.
