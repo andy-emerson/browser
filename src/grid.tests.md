@@ -489,6 +489,7 @@ fn a_judged_table_is_refused_once_its_name_leads_elsewhere() {
     let folder = Folder::new("judged");
     let notes = folder.0.join("notes");
     std::fs::create_dir_all(&notes).unwrap();
+    let notes = std::fs::canonicalize(&notes).unwrap();
     let b = notes.join("b.csv");
     std::fs::write(&b, "id\n1\n").unwrap();
     let secret = folder.write("secret.csv", "secret\nx\n");
