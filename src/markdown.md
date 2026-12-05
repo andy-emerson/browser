@@ -1148,20 +1148,25 @@ impl Reach {
 ### From a local web page
 
 A local web page (a `file:` page in a web page's view) may open a `.md`
-file in the viewer too, by D88's rule for what a local page reaches: only
-a file in the page's own folder or below (`opens_from`). And only the
-page itself opens one, from a link the user followed (`followed`): never
-a frame, and never the page's own script (`Frame`). Otherwise a frame of
-any local page could put a file from anywhere on the disk in the page's
-place. The wrapper says which navigations were followed links of the
-page (`wrapper/mod.md`, `judge`). On macOS that can't be told from a
-link the page's script clicks, so there a script of the page can open a
-`.md` of its folder or below; the folder bound holds on both systems
-(`wrapper/mod.md`, `judge`).
+file in the viewer too, wherever the file is: a link the user clicks on
+a local page opens any local file, as in familiar browsers (D88 as
+changed, the Human, 2026-12-04 22:41; `opens_from`). Only the page
+itself opens one, from a link the user followed (`followed`): never a
+frame, and never the page's own script (`Frame`). Otherwise a frame or a
+script of any local page could put a file from anywhere on the disk in
+the page's place. The wrapper says which navigations were followed links
+of the page (`wrapper/mod.md`, `judge`). On macOS that can't be told
+from a link the page's script clicks, so there a script of the page can
+open a `.md` or a table of its folder or below; one outside its folder
+WebKit itself drops there before it asks (`wrapper/mod.md`, `judge`).
+The page must be a local one: a web page's link opens no file
+(`Outside`).
 
 The file must be named `.md` as written and as resolved, and be a plain
-file in the folder or below once resolved; it opens as the `file:`
-address of the file it resolved to, as a Markdown page's link does.
+file once resolved (`opens_anywhere`); it opens as the `file:` address
+of the file it resolved to, as a Markdown page's link does, and is
+checked again as it opens (`Reach::judged`). Its own reach is then its
+own folder.
 
 A refusal for `followed` needs no disk, so the wrapper asks it on the
 browser's thread; any other answer opens files and is asked on the view's reader thread
@@ -1173,6 +1178,12 @@ grid in the page's place (W6): `opens_from_as` is `opens_from` with the
 kind of file asked for, which the name must have as written and as
 resolved (`NotMarkdown` otherwise, the refusal's name kept from W4).
 
+`opens_anywhere` opens a linked file wherever it is, bounded by the
+folder it resolves to, by the same steps as a file of a page's folder
+(`open_in`): only a plain file, judged by what was opened, which must be
+the file the name resolved to, of the kind asked for as named and as
+resolved. It gives the `file:` address of the resolved file.
+
 ```rust
 pub fn opens_from(page: Option<&str>, target: &str, followed: bool) -> Result<String, Refusal> {
     opens_from_as(page, target, followed, is_md)
@@ -1182,11 +1193,20 @@ pub fn opens_from_as(page: Option<&str>, target: &str, followed: bool, kind: fn(
     if !followed {
         return Err(Refusal::Frame);
     }
-    let from = page.and_then(Reach::of).ok_or(Refusal::Outside)?;
+    page.and_then(Reach::of).ok_or(Refusal::Outside)?;
     let named = Url::parse(target).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
     let named = named.ok_or(Refusal::Scheme)?;
-    let (_, real) = open_in(from.folder(), &named)?;
-    if !(kind(&named) && kind(&real)) {
+    opens_anywhere(&named, kind)
+}
+
+pub fn opens_anywhere(named: &Path, kind: fn(&Path) -> bool) -> Result<String, Refusal> {
+    let resolved = named.canonicalize().map_err(|_| Refusal::NotFound)?;
+    let folder = resolved.parent().ok_or(Refusal::NotFound)?;
+    let (_, real) = open_in(folder, named)?;
+    if real != resolved {
+        return Err(Refusal::NotFound);
+    }
+    if !(kind(named) && kind(&real)) {
         return Err(Refusal::NotMarkdown);
     }
     Url::from_file_path(&real).map(String::from).map_err(|()| Refusal::Outside)

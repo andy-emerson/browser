@@ -4081,10 +4081,12 @@ in a notice instead ("The notices"):
 - `MarkdownLink`: a Markdown page's link to anything but a Markdown file
   in its own folder or below, or a web page (W4, `wrapper/mod.md`, "The
   Markdown viewer"), said in a notice;
-- `PageMarkdownLink`: a local web page's link to a Markdown file outside
-  its own folder (W4), said in a notice;
-- `PageTableLink`: the same for a link to a table file, which opens in
-  the grid only from the page's own folder or below (W6).
+- `PageMarkdownLink`: a local web page's link to a Markdown file that
+  doesn't open (W4): one named `.md` that resolves to something else, or
+  isn't there, or one that asks for a new window, said in a notice;
+- `PageTableLink`: the same for a link to a table file (W6), and the
+  notice for a table lane made from a link whose name now leads
+  elsewhere.
 
 The sentences are the ones the bar's notice gave before (`Reason::notice`
 for the policy's), so what the user reads is unchanged; the heading is

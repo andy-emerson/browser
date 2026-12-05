@@ -898,10 +898,14 @@ pub fn build_content(
     hook_link_menu(&view);
     let pressed = Rc::new(mako::ui::PressSeen::default());
     watch_presses(&view, pressed.clone());
-    let behind = Behind { navigate, open: Box::new(behind), log: Box::new(on_link), pressed };
+    let open: Rc<dyn Fn(String)> = Rc::new(behind);
+    let opens = open.clone();
+    let links = FileLinks { navigate: navigate.clone(), behind: open };
+    let behind = Behind { navigate, open: Box::new(move |url| opens(url)), log: Box::new(on_link), pressed };
     front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, ended, Box::new(as_table));
     if opener.is_none() {
         add_anchoring(&view)?;
+        hear_file_links(&view, links)?;
     }
     Ok(view)
 }
@@ -923,8 +927,9 @@ controller (`view.manager()`, wry's handle on it), in a named
 `WKContentWorld` (`worldWithName:`), which WebKit keeps apart from the
 page's world. It is injected at document start, in every frame (not for
 the main frame only: the click guard runs in each, and the script anchors
-only in the top-level frame). No script message handler is added, in that
-world or any other. It needs
+only in the top-level frame). The one script message handler in that
+world is added beside it ("A local page's links out of its folder"); none
+is added in any other. It needs
 the `WKUserScript` and `WKContentWorld` features of `objc2-web-kit`
 (`Cargo.toml`).
 
@@ -951,6 +956,125 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
     }
     Ok(())
 }
+```
+
+### A local page's links out of its folder
+
+A local page is loaded with its own folder as its read access
+(`load_url`), and WebKit drops a link out of that folder before it asks
+the navigation delegate anything (the Human's hands-on, manual check step
+237). But a link the user clicks on a local page opens any local file
+(D88 as changed, the Human, 2026-12-04 22:41). So the anchoring script,
+in its own world, reports such a click on the top-level page itself and
+prevents its default (`assets/content/anchoring.js`, "A local page's
+link out of its folder"): a genuine one (`isTrusted`), in the main
+frame, of the primary button with no modifier (here) or of the middle
+button or with ⌘ (behind), on a `file:` link out of the page's folder,
+with no target naming another window. Its one channel is the click
+guard's script message handler, `makoGuard` (one of the two R3 allows),
+added in the anchoring script's world only
+(`addScriptMessageHandler:contentWorld:name:`, macOS 11), so the page's
+own world has no `window.webkit` of ours and its scripts can't send one;
+a page's script that clicks a link (`a.click()`) makes an event that
+isn't trusted, which the script never reports. The guard's own messages
+(a copy's report, a link's text) come on it too and are ignored here:
+the guard at the widget is not built on macOS ("The guard at the
+widget"). The script sends this message on macOS only
+(`navigator.platform`), since WebKitGTK follows such a link itself.
+
+The message is `F`, a tab, `here` or `behind`, a tab, and the link's
+address. `FileLinks` judges it as a link the user followed
+(`wrapper::judging`, `Followed::Here` or `Behind`), by the view's own
+judge (`wrapper/mod.md`, `judge`): a Markdown or table file is opened by
+the judge itself, judged and checked again as it opens, as any such
+link is; anything else the judge allows is loaded here with
+`load_file`, so its read access is the target's own folder, or handed
+to `behind` for a link opened behind. Only a message from the view's
+main frame, while the view shows a `file:` page, about a `file:`
+address, is heard. Each is logged (`file-link`).
+
+What isn't covered: Return on a focused link is reported only if WebKit
+makes its click from the key a trusted event (`detail` 0), and ⌘-Return
+only if that click carries ⌘; a page's own listener that prevents the
+click's default runs after the script's, so such a link is followed
+anyway; a link in a frame, or one naming another window, is left to
+WebKit, which drops it. Unchecked: not yet built or run on macOS; the
+handler's class declares no protocol, as the navigation delegates here
+don't, on the reading that WebKit calls its selector without asking.
+
+```rust
+struct FileLinks {
+    navigate: Rc<dyn Fn(String) -> bool>,
+    behind: Rc<dyn Fn(String)>,
+}
+
+struct FileLinkIvars {
+    webview: objc2::rc::Weak<WKWebView>,
+    links: FileLinks,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "MakoFileLinks"]
+    #[ivars = FileLinkIvars]
+    struct FileLinkHandler;
+
+    impl FileLinkHandler {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _controller: &AnyObject, message: &AnyObject) {
+            let main: bool = unsafe {
+                let frame: Option<Retained<AnyObject>> = msg_send![message, frameInfo];
+                frame.is_some_and(|f| msg_send![&*f, isMainFrame])
+            };
+            let body: Option<Retained<AnyObject>> = unsafe { msg_send![message, body] };
+            let Some(text) = body.as_deref().and_then(|b| b.downcast_ref::<NSString>()).map(|t| t.to_string()) else { return };
+            let Some((how, url)) = text.strip_prefix("F\t").and_then(|r| r.split_once('\t')) else { return };
+            let followed = match how {
+                "here" => super::Followed::Here,
+                "behind" => super::Followed::Behind,
+                _ => return,
+            };
+            let Some(webview) = self.ivars().webview.load() else { return };
+            let local = current_url_of(&webview).starts_with("file:") && url.starts_with("file:");
+            crate::testlog::event!("file-link", { "url": url, "how": how, "heard": main && local });
+            if !(main && local) {
+                return;
+            }
+            let links = &self.ivars().links;
+            if super::judging(followed, || (links.navigate)(url.to_string())) {
+                match followed {
+                    super::Followed::Behind => (links.behind)(url.to_string()),
+                    _ => {
+                        load_file(&webview, url);
+                    }
+                }
+            }
+        }
+    }
+
+    unsafe impl NSObjectProtocol for FileLinkHandler {}
+);
+
+fn hear_file_links(view: &WebView, links: FileLinks) -> wry::Result<()> {
+    use objc2_web_kit::WKContentWorld;
+    let mtm = MainThreadMarker::new().ok_or(wry::Error::InitScriptError)?;
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let ivars = FileLinkIvars { webview: objc2::rc::Weak::from_retained(&webview), links };
+    let handler = FileLinkHandler::alloc().set_ivars(ivars);
+    let handler: Retained<FileLinkHandler> = unsafe { msg_send![super(handler), init] };
+    unsafe {
+        let world = WKContentWorld::worldWithName(&NSString::from_str(super::ANCHORING_WORLD), mtm);
+        let _: () = msg_send![
+            &*view.manager(),
+            addScriptMessageHandler: &*handler,
+            contentWorld: &*world,
+            name: &*NSString::from_str(GUARD_HANDLER)
+        ];
+    }
+    Ok(())
+}
+
+const GUARD_HANDLER: &str = "makoGuard";
 ```
 
 ## Which view was clicked
@@ -1174,8 +1298,9 @@ pub fn watch_menus(_view: &WebView) -> Rc<Cell<bool>> {
 ## The guard at the widget
 
 Not built on macOS yet (`wrapper/mod.md`, "The guard at the widget",
-Q37): no handler is registered, so the script's messages go nowhere and
-only its own guard runs, as before. A link's text (D218) is reported
+Q37): its handler is registered only to hear a local page's links out of
+its folder ("A local page's links out of its folder"), and the guard's
+own messages are ignored, so only the script's own guard runs, as before. A link's text (D218) is reported
 through that same handler, so on a Mac the lane opened behind keeps an
 empty title until the page loads. The design, and what to check on a
 Mac, are in the Mac list (M5, "T3 Q37").
@@ -3032,7 +3157,11 @@ commit.
 
 ```rust
 pub fn current_url(view: &WebView) -> String {
-    let url = unsafe { view.webview().URL() };
+    current_url_of(&view.webview())
+}
+
+fn current_url_of(webview: &WKWebView) -> String {
+    let url = unsafe { webview.URL() };
     url.and_then(|url| url.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
 }
 ```
@@ -3045,16 +3174,28 @@ letting the page read the folder it is in and everything below it, so a
 local page shows its own images, stylesheets and scripts (the Human,
 2026-11-14). An address that isn't a local file path goes to wry.
 
+`load_file` is that load for a view WebKit gives: it answers whether the
+address was a local file's, and so loaded. A local page's link out of
+its folder is loaded with it too ("A local page's links out of its
+folder"), so the page it opens reads its own folder.
+
 ```rust
 pub fn load_url(view: &WebView, url: &str) -> wry::Result<()> {
+    if load_file(&view.webview(), url) {
+        return Ok(());
+    }
+    view.load_url(url)
+}
+
+fn load_file(webview: &WKWebView, url: &str) -> bool {
     let path = url::Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
     let Some(folder) = path.as_ref().and_then(|p| p.parent()).and_then(|f| f.to_str()) else {
-        return view.load_url(url);
+        return false;
     };
-    let Some(file) = NSURL::URLWithString(&NSString::from_str(url)) else { return view.load_url(url) };
+    let Some(file) = NSURL::URLWithString(&NSString::from_str(url)) else { return false };
     let folder = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(folder), true);
-    unsafe { view.webview().loadFileURL_allowingReadAccessToURL(&file, &folder) };
-    Ok(())
+    unsafe { webview.loadFileURL_allowingReadAccessToURL(&file, &folder) };
+    true
 }
 ```
 

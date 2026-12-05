@@ -364,6 +364,47 @@
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu']) listen(type, press);
   for (const type of ['click', 'auxclick', 'dblclick']) listen(type, click);
 
+  // ---- A local page's link out of its folder (D88 as changed, the
+  // Human, 2026-12-04; src/wrapper/macos.md, "A local page's links out of
+  // its folder"). A link the user clicks on a local page opens any local
+  // file. WebKit on macOS reads a local page's folder only, and drops a
+  // link out of it before the browser is asked, so this reports such a
+  // click to the browser, which judges it as a followed link and opens
+  // it itself, and prevents its default. Only on macOS (WebKitGTK follows
+  // such a link itself), through the guard's handler, in this world only;
+  // only in the top-level page, and only for the user's own click (listen: trusted),
+  // not stopped by the guard above (registered before this), on a file:
+  // link out of the page's folder with no target naming another window:
+  // the primary button with no modifier opens it here, the middle button
+  // or ⌘ behind. Return on a focused link is reported when the engine's
+  // click from the key is trusted.
+  const fileLink = (e) => {
+    const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.makoGuard;
+    if (!handler || !navigator.platform.startsWith('Mac') || location.protocol !== 'file:' || e.defaultPrevented) return;
+    const behind = e.button === 1 || (e.button === 0 && e.metaKey);
+    if (!behind && (e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey)) return;
+    const el = e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
+    if (!el) return;
+    const named = (el.getAttribute('target') || '').toLowerCase();
+    if (named !== '' && named !== '_self' && named !== '_top') return;
+    let to;
+    try {
+      to = new URL(linkHref(el));
+    } catch (err) {
+      return;
+    }
+    if (to.protocol !== 'file:') return;
+    to.hash = '';
+    if (to.href.startsWith(new URL('.', location.href).href)) return;
+    e.preventDefault();
+    try {
+      handler.postMessage('F\t' + (behind ? 'behind' : 'here') + '\t' + to.href);
+    } catch (err) {
+      // The handler went: the link stays where WebKit left it.
+    }
+  };
+  if (topLevel) for (const type of ['click', 'auxclick']) listen(type, fileLink);
+
   // A rewrite: document.open() empties the document (a change of its
   // children, which this observer sees once the page's script has run)
   // and takes every listener away. If the engine then runs this script

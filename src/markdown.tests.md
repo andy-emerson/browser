@@ -1418,14 +1418,17 @@ fn images_share_the_pages_budget() {
 
 ### From a local web page
 
-A local page opens a `.md` of its own folder or below, from a link
-followed in the page itself; one outside the folder, one a frame or a
-script asks for, one that isn't Markdown, and any from a page that isn't
+A local page opens a `.md` wherever it is, from a link followed in the
+page itself (D88 as changed, 2026-12-04): of its own folder, below it,
+above it, or through a symbolic link that leads out of it, each as the
+file it resolves to. One a frame or a script asks for, one that isn't
+Markdown as named and as resolved, one that isn't a plain file (a link
+to a device), one that isn't there, and any from a page that isn't
 local, are refused.
 
 ```rust
 #[test]
-fn a_local_page_opens_markdown_of_its_folder_only() {
+fn a_local_page_opens_markdown_from_anywhere_by_a_followed_link_only() {
     let tree = Tree::new("from-page", true);
     let file = |p: &str| Url::from_file_path(tree.0.join(p)).unwrap().to_string();
     let real = |p: &str| Url::from_file_path(tree.0.join(p).canonicalize().unwrap()).unwrap().to_string();
@@ -1434,12 +1437,15 @@ fn a_local_page_opens_markdown_of_its_folder_only() {
     assert_eq!(opens_from(Some(&page), &file("notes/b.md"), true), Ok(real("notes/b.md")));
     assert_eq!(opens_from(Some(&page), &file("notes/sub/c.md"), true), Ok(real("notes/sub/c.md")));
     assert_eq!(opens_from(Some(&up), &file("notes/sub/c.md"), true), Ok(real("notes/sub/c.md")));
+    assert_eq!(opens_from(Some(&up), &file("notes/b.md"), true), Ok(real("notes/b.md")), "above the page's folder");
+    assert_eq!(opens_from(Some(&page), &file("secret.md"), true), Ok(real("secret.md")), "outside it");
+    assert_eq!(opens_from(Some(&page), &file("notes/out.md"), true), Ok(real("secret.md")), "as the file a link leads to");
+    std::os::unix::fs::symlink("/dev/zero", tree.0.join("notes/zero.md")).unwrap();
     for (from, to, followed, why) in [
         (Some(page.as_str()), file("notes/b.md"), false, Refusal::Frame),
-        (Some(up.as_str()), file("notes/b.md"), true, Refusal::Outside),
-        (Some(page.as_str()), file("secret.md"), true, Refusal::Outside),
-        (Some(page.as_str()), file("notes/out.md"), true, Refusal::Outside),
+        (Some(page.as_str()), file("secret.md"), false, Refusal::Frame),
         (Some(page.as_str()), file("notes/txt.md"), true, Refusal::NotMarkdown),
+        (Some(page.as_str()), file("notes/zero.md"), true, Refusal::NotFound),
         (Some(page.as_str()), file("notes/missing.md"), true, Refusal::NotFound),
         (Some("https://example.com/"), file("notes/b.md"), true, Refusal::Outside),
         (None, file("notes/b.md"), true, Refusal::Outside),
@@ -1450,14 +1456,14 @@ fn a_local_page_opens_markdown_of_its_folder_only() {
 ```
 
 A local page's link to a table file is judged by the same rule, with the
-grid's kind of file (`opens_from_as`, W6): a CSV of its folder or below
-opens, as the file it resolved to; one outside the folder, a JSON file
-(which opens as text, not by itself in the grid), a `.md`, and a frame's
-or script's ask are refused.
+grid's kind of file (`opens_from_as`, W6): a CSV of its folder, below it
+or outside it opens, as the file it resolved to; a JSON file (which
+opens as text, not by itself in the grid), a `.md`, and a frame's or
+script's ask are refused.
 
 ```rust
 #[test]
-fn a_local_page_opens_a_table_of_its_folder_only() {
+fn a_local_page_opens_a_table_from_anywhere_by_a_followed_link_only() {
     let tree = Tree::new("table-from-page", false);
     for path in ["notes/t.csv", "notes/sub/t.parquet", "notes/t.json", "out.csv"] {
         std::fs::write(tree.0.join(path), "a\n1\n").unwrap();
@@ -1468,9 +1474,10 @@ fn a_local_page_opens_a_table_of_its_folder_only() {
     let table = crate::grid::opens_by_itself;
     assert_eq!(opens_from_as(Some(&page), &file("notes/t.csv"), true, table), Ok(real("notes/t.csv")));
     assert_eq!(opens_from_as(Some(&page), &file("notes/sub/t.parquet"), true, table), Ok(real("notes/sub/t.parquet")));
+    assert_eq!(opens_from_as(Some(&page), &file("out.csv"), true, table), Ok(real("out.csv")), "outside the folder");
     for (to, followed, why) in [
         (file("notes/t.csv"), false, Refusal::Frame),
-        (file("out.csv"), true, Refusal::Outside),
+        (file("out.csv"), false, Refusal::Frame),
         (file("notes/t.json"), true, Refusal::NotMarkdown),
         (file("notes/b.md"), true, Refusal::NotMarkdown),
     ] {

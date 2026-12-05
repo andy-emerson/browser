@@ -635,7 +635,7 @@ navigation would (review round 3; `open-behind`'s synthetic page). That
 holds whether WebKit asks about the click as a navigation or, for a link that names a new window (`target=_blank`), as
 a new window: judged by `navigate` like any navigation of the page, and,
 if allowed, handed to `behind` (a local page's link to a Markdown file
-is handed on by the judge itself, once its folder rule is checked:
+is handed on by the judge itself, once it is judged:
 `wrapper/mod.md`, `judge`); either way the page doesn't navigate and no
 window is made. WebKit's mouse buttons are GDK's: 1 the left, 2 the
 middle, and 0 for none. Ctrl+Return on a link that has the keyboard

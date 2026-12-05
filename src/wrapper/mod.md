@@ -449,11 +449,11 @@ What a page's view or shell reports:
   PNG, or none when the page shows none.
 - `OpenMarkdown`: a Markdown file the page linked to, as the `file:`
   address of the file it resolved to, to open in the Markdown viewer in
-  the page's place: followed from a Markdown page (`Reach::link`, which
-  has checked it is in that page's folder), or from a local web page
-  (`judge`, by `markdown::opens_from`: in the page's folder, from a link
-  the user followed in the page itself), which the view didn't make
-  (W4). A web page's carries `asked`, the navigation id of the page that
+  the page's place, or a table file to open in the grid: followed from a
+  Markdown page (`Reach::link`, which has checked it is in that page's
+  folder), or from a local web page
+  (`judge`, by `markdown::opens_from`: anywhere, from a link the user
+  followed in the page itself), which the view didn't make (W4, W6). A web page's carries `asked`, the navigation id of the page that
   followed the link (`ViewNavigator::navigation`), so main can drop an
   answer that comes after the view committed another page; a Markdown
   page's carries none, its view showing one page for its life.
@@ -2294,10 +2294,10 @@ notice: the user dropped it, and nothing in the page changed. Otherwise it
 is judged by the request policy (`allowed`, below). An allowed navigation
 to a Markdown file (`markdown::is_markdown`; a web page can't reach a
 `file:` address, so this is a local page's) never goes ahead in the view.
-It is judged by D88's rule for a local page (`markdown::opens_from`): a
-`.md` in the page's own folder or below (the page showing, as the
-navigator last committed it), from a link the user followed in the page
-itself. Such a file is sent to main (`ViewEvent::OpenMarkdown`, as the
+It is judged by the rule for a local page's links (`markdown::opens_from`;
+D88 as changed, the Human, 2026-12-04 22:41): a `.md` anywhere, from a
+link the user followed in the page itself, while the page showing (as
+the navigator last committed it) is a local one. Such a file is sent to main (`ViewEvent::OpenMarkdown`, as the
 file it resolved to), which opens it in the Markdown viewer in the page's
 place (W4), and logged as `markdown-open`. The navigation is refused at
 once in the view whatever the answer; a frame's or a script's (no
@@ -2319,9 +2319,10 @@ was when the link was followed), and main opens the file only if the
 view has committed nothing since (`main.md`, `open_markdown_here`); a
 late answer is dropped, logged as `markdown-late`, and never replaces
 the newer page. Anything else is refused and
-logged as `markdown-refused`, with why: a file outside the folder, and
-any `.md` a frame or the page's script asks for (`Frame`), which would
-otherwise put a file from anywhere on the disk in the page's place. A
+logged as `markdown-refused`, with why: a file that isn't Markdown once
+resolved, or isn't there, and any `.md` a frame or the page's script asks
+for (`Frame`), which would otherwise put a file from anywhere on the disk
+in the page's place. A
 refused link the user followed says so in the bar; a frame's refusal is
 silent, as a frame's load is.
 
@@ -2334,7 +2335,7 @@ it a lane that waits unloaded until it is selected, named by the link's
 text, as any link opened behind (D218; `main.md`, `open_markdown_behind`);
 selected, it opens in the Markdown viewer. Its page can't be sent as
 `OpenBehind`: a page may never hand the browser a `file:` address
-(D147), and this one is handed only because the folder rule allowed it.
+(D147), and this one is handed only because the judge allowed it.
 Refused, it is refused as a followed link is, with its notice. The
 lane is made whenever the answer comes, even if the page has moved on
 since: it replaces nothing, and the user asked for it.
@@ -2345,17 +2346,20 @@ action, and it says so around its call to the judge (`judging`): on
 Linux, a link
 clicked (`LinkClicked`) by the user (`is_user_gesture`); WebKitGTK's
 action doesn't say which frame it is for, so a link the user clicks
-inside a local frame counts as the page's, judged by the page's folder,
-while a frame's own load, which is no click, is refused. On macOS, a
-link activated (`WKNavigationTypeLinkActivated`) whose target frame is
-the main frame (`targetFrame.isMainFrame`); unchecked: not yet built or
-run on macOS. There the rule is weaker than its name: WebKit reports a
-link the page's own script clicks (`a.click()`) as
-`WKNavigationTypeLinkActivated` too, the same as a user's click, so on
-macOS "only from a link the user followed" can't be checked, and a
-local page's script can open a `.md` of its own folder or below in the
-viewer. The folder bound (`opens_from`) holds on
-both systems.
+inside a local frame counts as the page's, while a frame's own load,
+which is no click, is refused. On macOS, a link activated
+(`WKNavigationTypeLinkActivated`) whose target frame is the main frame
+(`targetFrame.isMainFrame`); unchecked: not yet built or run on macOS.
+There the rule is weaker than its name: WebKit reports a link the page's
+own script clicks (`a.click()`) as `WKNavigationTypeLinkActivated` too,
+the same as a user's click, so on macOS "only from a link the user
+followed" can't be checked, and a local page's script can open a `.md`
+of its own folder or below in the viewer. Not one outside it: WebKit
+on macOS reads a local page's folder only (`load_url`) and drops a
+navigation out of it before it asks, so a click out of the folder is
+reported by the anchoring script instead, from the user's own click
+only, and judged here as a followed link (`macos.md`, "A local page's
+links out of its folder").
 
 A refusal ends the blank-swap record of that address
 (`ViewNavigator::refused`, `ui.md`): the hook reports no failure, so
@@ -2444,8 +2448,9 @@ fn page_markdown(to: &ViewSender, url: &str, judged: Result<String, viewer::mark
 
 A local page's link to a table file (`grid::is_table`: a CSV, Parquet or
 Arrow IPC file) is judged as one to a Markdown file is, by the same rule
-and on the same reader, and opens in the grid in the page's place, or
-behind (W6, the Human, 2026-12-04): it is sent as the same events
+(anywhere, from a link the user followed) and on the same reader, and
+opens in the grid in the page's place, or behind (W6, the Human,
+2026-12-04): it is sent as the same events
 (`OpenMarkdown`, `MarkdownBehind`, which carry a viewer's file, the
 Markdown viewer's or the grid's; main opens each address in the view
 its kind says) and logged under the same names. Without this a local

@@ -3731,7 +3731,7 @@ view opened (`ui::Navigator::name_behind`).
 A local page's or a Markdown page's link to a Markdown file opened
 behind comes instead as the file it resolved to
 (`ViewEvent::MarkdownBehind`), which the page's judge has let through by
-the folder rule (`wrapper/mod.md`, `judge` and `follow_markdown`; D88):
+its rule for links (`wrapper/mod.md`, `judge` and `follow_markdown`; D88):
 a `file:` address no other link may hand the browser. So
 `open_markdown_behind` checks it once more as an address, as
 `open_markdown_here` does, and makes the same waiting lane, named by the
@@ -4947,7 +4947,7 @@ sent as `ViewEvent::MarkdownBehind`, whose lane opens here once selected
 (`open_markdown_behind`, under "The browser's commands").
 
 The last two give the page the address of the file the link resolved to,
-which the folder rule let through then, and note it in `judged` with the
+which the page's rule for links let through then, and note it in `judged` with the
 refusal a link of that kind gets (`ui::Refused::MarkdownLink` from a
 Markdown page, `PageMarkdownLink` from a web page). Such a page is
 opened as `judged` (`markdown::Reach::judged`) for as long as it keeps
@@ -5108,7 +5108,7 @@ gives the page a new view rather than loading the file in a web page's);
 dropped on the launcher, or picked from its drop card or its Table card
 (`dropped`, which puts the address in the launcher's page and lets
 `apply` open it); and a link followed from a local web page, judged by
-D88's folder rule as one to a `.md` is (`wrapper::build_content_view`'s
+the rule for its links as one to a `.md` is (`wrapper::build_content_view`'s
 `judge`, sent as `ViewEvent::OpenMarkdown` or `MarkdownBehind`, and
 opened by `open_markdown_here` or as a waiting lane). A JSON file comes
 the same ways and opens as text, in a web page's view, until Open as
