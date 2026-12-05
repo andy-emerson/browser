@@ -184,9 +184,8 @@ fn front_matter_is_not_shown_as_markdown() {
 }
 ```
 
-Raw HTML is dropped: no tag from the file reaches the page, not even as
-a comment in its place, and the text around an inline tag stays. A
-Mermaid block is code.
+Raw HTML is cleaned: a kept tag (`b`) stays, without its handler, and a
+`script` goes with its content. A Mermaid block is code.
 
 ```rust
 #[test]
@@ -195,8 +194,9 @@ fn raw_html_is_not_rendered_and_mermaid_is_code() {
     lacks(&html, "<script");
     lacks(&html, "<b ");
     lacks(&html, "onclick");
+    lacks(&html, "alert(1)");
     lacks(&html, "<!--");
-    has(&html, "<p>raw text</p>");
+    has(&html, "<p><b>raw</b> text</p>");
     has(&html, "<pre><code class=\"language-mermaid\">");
 }
 ```
@@ -559,7 +559,8 @@ and MathML Core element lists, not from the module's code:
 
 - every `<` starts a tag of the form comrak and math-core write (a name,
   then attributes with double-quoted values); text holds no `<` or `>`;
-- every element is one of the set Markdown makes (`ELEMENTS`), MathML
+- every element is one of the set Markdown makes and raw HTML may keep
+  (`ELEMENTS`), MathML
   Core's (`MATHML`), or a `span` with only a `style` (math-core's
   `\textsc`), so no `script`, `iframe`, `object`, `embed`, `svg`,
   `style`, `link`, `meta` or `form`;
@@ -572,9 +573,9 @@ and MathML Core element lists, not from the module's code:
 
 ```rust
 const ELEMENTS: &[&str] = &[
-    "a", "blockquote", "br", "code", "dd", "del", "div", "dl", "dt", "em", "h1", "h2", "h3", "h4", "h5", "h6", "hr",
-    "img", "input", "li", "ol", "p", "pre", "section", "strong", "sub", "sup", "table", "tbody", "td", "th", "thead",
-    "tr", "ul",
+    "a", "abbr", "b", "blockquote", "br", "code", "dd", "del", "details", "div", "dl", "dt", "em", "h1", "h2", "h3",
+    "h4", "h5", "h6", "hr", "i", "img", "input", "ins", "kbd", "li", "mark", "ol", "p", "pre", "s", "section",
+    "strong", "sub", "summary", "sup", "table", "tbody", "td", "th", "thead", "tr", "ul",
 ];
 
 const MATHML: &[&str] = &[
@@ -584,11 +585,11 @@ const MATHML: &[&str] = &[
 ];
 
 const ATTRIBUTES: &[&str] = &[
-    "accent", "accentunder", "align", "alt", "aria-label", "checked", "class", "columnalign", "columnspan",
+    "accent", "accentunder", "align", "alt", "aria-label", "checked", "class", "colspan", "columnalign", "columnspan",
     "data-footnote-backref", "data-footnote-backref-idx", "data-footnote-ref", "data-footnotes", "depth",
     "disabled", "display", "displaystyle", "fence", "form", "height", "href", "id", "largeop", "lspace", "mathvariant",
-    "maxsize", "minsize", "movablelimits", "rowspan", "rspace", "scriptlevel", "separator", "src", "start", "stretchy",
-    "style", "symmetric", "title", "type", "voffset", "width",
+    "maxsize", "minsize", "movablelimits", "open", "rowspan", "rspace", "scriptlevel", "separator", "src", "start",
+    "stretchy", "style", "symmetric", "title", "type", "voffset", "width",
 ];
 
 fn inert_address(value: &str) -> bool {
@@ -697,17 +698,289 @@ fn refused_addresses_leave_their_text() {
 
 ### Raw HTML
 
-Every form of raw HTML is dropped, and the text between inline tags
-stays.
+In the hostile fixture, the kept `b` loses its handler, a comment and
+the declarations go with nothing in their place, and what can run or
+embed is gone.
 
 ```rust
 #[test]
-fn raw_html_is_dropped_with_nothing_in_its_place() {
+fn raw_html_in_the_hostile_fixture_is_cleaned() {
     let html = to_html(HOSTILE);
-    has(&html, "<p>Inline bold and  and  and .</p>");
+    has(&html, "<p>Inline <b>bold</b> and  and  and .</p>");
+    has(&html, "<img src=\"x\" /> and raw link");
     lacks(&html, "raw HTML omitted");
-    lacks(&html, "<iframe");
-    lacks(&html, "<svg");
+    for gone in ["<iframe", "<svg", "<object", "<embed", "<style", "<link", "<meta", "<form", "<input onfocus", "onerror=\""] {
+        lacks(&html, gone);
+    }
+}
+```
+
+Each kept tag is written in its plain form, inline and in any case, and
+an attribute the list doesn't give it is removed.
+
+```rust
+#[test]
+fn each_kept_tag_is_written_without_other_attributes() {
+    for name in KEPT.iter().filter(|n| !VOID.contains(n) && !matches!(**n, "a" | "img")) {
+        let upper = name.to_ascii_uppercase();
+        let html = to_html(&format!("x <{upper} style=\"color:red\" class=c id=i onclick=y>in</{name}> y\n"));
+        assert_eq!(html, format!("<p>x <{name}>in</{name}> y</p>\n"), "{name}");
+    }
+    assert_eq!(to_html("a<br>b<BR/>c <hr class=x>\n"), "<p>a<br />b<br />c <hr /></p>\n");
+}
+```
+
+The attributes each tag may keep, each kept, and each value that isn't
+of its kind removed.
+
+```rust
+#[test]
+fn each_kept_attribute_is_written() {
+    for (input, written) in [
+        ("<details open>x</details>", "<details open>x</details>"),
+        ("<details open=\"no\" onclick=x>x</details>", "<details open>x</details>"),
+        ("<abbr title=\"Hyper &amp; Text\">HT</abbr>", "<abbr title=\"Hyper &amp; Text\">HT</abbr>"),
+        ("<ol start=3>x</ol>", "<ol start=\"3\">x</ol>"),
+        ("<ol start=-2>x</ol>", "<ol start=\"-2\">x</ol>"),
+        ("<ol start=\"1e3\" reversed>x</ol>", "<ol>x</ol>"),
+        ("<td align=CENTER colspan=2 rowspan=\"3\">x</td>", "<td align=\"center\" colspan=\"2\" rowspan=\"3\">x</td>"),
+        ("<th align=justify colspan=\"2;x\" rowspan=1234567>x</th>", "<th>x</th>"),
+        (
+            "<img src=\"pic.png\" alt=\"A pic\" title=t width=10 height=\"20\" srcset=\"x.png 2x\" loading=lazy>",
+            "<img src=\"pic.png\" alt=\"A pic\" title=\"t\" width=\"10\" height=\"20\" />",
+        ),
+        ("<img src=pic.png width=100% height=1px>", "<img src=\"pic.png\" />"),
+        ("<a href=\"https://ok.example/?a=1&amp;b=2\" title=T target=_blank>x</a>", "<a href=\"https://ok.example/?a=1&amp;b=2\" title=\"T\">x</a>"),
+        ("<a href=notes/b.md>x</a>", "<a href=\"notes/b.md\">x</a>"),
+        ("<a href='#part'>x</a>", "<a href=\"#part\">x</a>"),
+        ("<a href=\"mailto:a@example.com\">x</a>", "<a href=\"mailto:a@example.com\">x</a>"),
+        ("<a href=\"my notes.md\">x</a>", "<a href=\"my%20notes.md\">x</a>"),
+        ("<a name=top>x</a>", "x"),
+        ("<span title=t>x</span><div align=center>y</div>", "<span>x</span><div>y</div>"),
+    ] {
+        assert_eq!(to_html(&format!("p {input} q\n")), format!("<p>p {written} q</p>\n"), "{input}");
+    }
+}
+```
+
+The usual block: a `<details>` whose Markdown is between blank lines,
+and a key in a sentence.
+
+```rust
+#[test]
+fn details_hold_their_markdown_and_kbd_its_key() {
+    let html = to_html("<details>\n<summary>More</summary>\n\nSome **bold** text.\n\n</details>\n\nPress <kbd>Ctrl</kbd>+<kbd>C</kbd>.\n");
+    assert_eq!(
+        html,
+        "<details>\n<summary>More</summary>\n<p>Some <strong>bold</strong> text.</p>\n</details>\n\
+         <p>Press <kbd>Ctrl</kbd>+<kbd>C</kbd>.</p>\n"
+    );
+}
+```
+
+Matching: a tag is kept only with its end among the same children, as
+the engine nests them; a removed tag keeps its text.
+
+```rust
+#[test]
+fn a_tag_is_kept_only_with_its_end() {
+    for (input, written) in [
+        ("<b>x", "<p>x</p>\n"),
+        ("x</b>", "<p>x</p>\n"),
+        ("<b><i>x</b></i>", "<p><b>x</b></p>\n"),
+        ("<b>a <i>b</i> c</b>", "<p><b>a <i>b</i> c</b></p>\n"),
+        ("*<b>x*</b>", "<p><em>x</em></p>\n"),
+        ("<details>\n<summary>s</summary>\n\nafter\n", "\n<summary>s</summary>\n<p>after</p>\n"),
+        ("> <details>\n\n</details>\n", "<blockquote>\n</blockquote>\n"),
+        ("<table><tr><td>x</table>", "<table>x</table>\n"),
+        (
+            "<table><tr><td><table><tr><td>in</td></tr></table></td></tr></table>",
+            "<table><tr><td><table><tr><td>in</td></tr></table></td></tr></table>\n",
+        ),
+    ] {
+        assert_eq!(to_html(input), written, "{input:?}");
+    }
+}
+```
+
+The hostile corpus: each case is a file, what its page must not hold, and
+what it must. Each check holds of the cleaned page and fails of the page
+comrak writes with raw HTML passed through (`unsafe_html`), so none of
+them would pass without the cleaning.
+
+```rust
+const RAW_HOSTILE: &[(&str, &[&str], &[&str])] = &[
+    ("<script>alert(1)</script>\n", &["<script", "alert"], &[]),
+    ("a <script>alert(1)</script> b\n", &["<script", "alert"], &["<p>a  b</p>"]),
+    ("a <ScRiPt >alert(1)</sCrIpT > b\n", &["cript", "alert"], &["<p>a  b</p>"]),
+    ("<img src=x onerror=alert(1)>\n", &["onerror", "alert"], &["<img src=\"x\" />"]),
+    ("<IMG SRC=x ONERROR=\"alert(1)\">\n", &["ONERROR", "onerror", "alert"], &["<img src=\"x\" />"]),
+    ("<div>\n<img src=\"x\"onerror=alert(1)>\n</div>\n", &["onerror", "alert"], &["<img src=\"x\" />"]),
+    ("<a href=\"javascript:alert(1)\">raw</a>\n", &["href", "javascript"], &["raw"]),
+    ("<a href=\"JaVaScRiPt:alert(1)\">raw</a>\n", &["href", "JaVaScRiPt"], &["raw"]),
+    ("<a href=\" javascript:alert(1)\">raw</a>\n", &["href", "javascript"], &["raw"]),
+    ("<a href=\"java\tscript:alert(1)\">raw</a>\n", &["href", "script:"], &["raw"]),
+    ("<a href=\"&#106;avascript:alert(1)\">raw</a>\n", &["href", "&#106;"], &["raw"]),
+    ("<a href=\"&#x6A;avascript:alert(1)\">raw</a>\n", &["href", "&#x6A;"], &["raw"]),
+    ("<a href=\"&#0000106avascript:alert(1)\">raw</a>\n", &["href", "&#0000106"], &["raw"]),
+    ("<a href=\"java&Tab;script:alert(1)\">raw</a>\n", &["href", "&Tab;"], &["raw"]),
+    ("<a href=\"javascript&colon;alert(1)\">raw</a>\n", &["href", "&colon;"], &["raw"]),
+    ("<a href=\"data:text/html,<script>alert(1)</script>\">raw</a>\n", &["href", "data:", "alert"], &["raw"]),
+    ("<a href=\"vbscript:msgbox(1)\">raw</a>\n", &["href", "vbscript"], &["raw"]),
+    ("<a href=\"//evil.example/x\">raw</a>\n", &["href", "evil"], &["raw"]),
+    ("<a href=\"/&#47;evil.example/x\">raw</a>\n", &["href", "evil"], &["raw"]),
+    ("<img src=\"data:image/svg+xml,<svg onload=alert(1)>\" alt=\"an svg\">\n", &["<img", "data:", "alert"], &["an svg"]),
+    ("<img src=\"javascript:alert(1)\">\n", &["<img", "javascript"], &[]),
+    ("<p style=\"background:url(https://evil.example)\" class=x id=y onclick=z>t</p>\n", &["style", "class", "id=", "onclick"], &["<p>t</p>"]),
+    ("<style>body{background:url(https://evil.example)}</style>\n", &["<style", "evil"], &[]),
+    ("<svg onload=alert(1)><circle r=1></circle></svg> s\n", &["<svg", "<circle", "alert"], &["s"]),
+    ("<math><mi>x</mi><maction actiontype=statusline>y</maction></math> m\n", &["<math", "<mi", "maction"], &["xy m"]),
+    ("<iframe src=\"https://evil.example\">in</iframe>\n", &["<iframe", "evil", "in"], &[]),
+    ("<iframe>\n\nMarkdown **inside**\n\n</iframe>\n\nafter\n", &["<iframe", "inside"], &["<p>after</p>"]),
+    ("<object data=x.swf>fallback</object><embed src=x.swf>\n", &["<object", "<embed", "fallback", "swf"], &[]),
+    ("<template><img src=x onerror=alert(1)></template>\n", &["<template", "<img", "alert"], &[]),
+    ("<noscript><b>no</b></noscript> n\n", &["noscript", "<b>"], &["n"]),
+    ("<base href=\"https://evil.example/\"><meta http-equiv=refresh content=0><link rel=stylesheet href=x.css>\n", &["<base", "<meta", "<link", "evil"], &[]),
+    ("<form action=\"https://evil.example\"><input name=q><button>Go</button></form>\n", &["<form", "<input", "<button", "evil"], &["Go"]),
+    ("<details open>\n<summary>s</summary>\n\nswallowed?\n\n## Next\n", &["<details"], &["<h2"]),
+    ("<details><summary>x</summary><script>alert(1)</script></details>\n", &["<script", "alert"], &["<details><summary>x</summary></details>"]),
+    ("<!-- <script>alert(1)</script> -->c\n", &["<!--", "alert"], &["c"]),
+    ("<div><![CDATA[<script>alert(1)</script>]]>c</div>\n", &["CDATA", "alert"], &["<div>c</div>"]),
+    ("<div><?php alert(1) ?>c</div>\n", &["<?", "alert"], &["<div>c</div>"]),
+    ("<abbr title='\"><script>alert(1)</script>'>x</abbr>\n", &["<script", "\"><"], &["<abbr title=\"&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\">x</abbr>"]),
+    ("<div>\n<b title=\"a\nb\" onclick=alert(1)>x</b>\n</div>\n", &["onclick", "alert"], &["<b>x</b>"]),
+    ("<div>\n<a href=\"https://ok.example\n</div>\n\nafter\n", &["<a", "ok.example"], &["<p>after</p>"]),
+    ("<div>\n<style>a</b><script>alert(1)</style>after\n</div>\n", &["<style", "<script", "alert"], &["after"]),
+    ("<div>\n<textarea><b>t</b></textarea>\n</div>\n", &["<textarea", "<b>"], &["&lt;b&gt;t&lt;/b&gt;"]),
+    ("<div>\n<xmp><img src=x onerror=alert(1)></xmp>\n</div>\n", &["<xmp", "<img"], &["&lt;img"]),
+];
+
+fn unsafe_html(source: &str) -> String {
+    let mut options = options();
+    options.render.r#unsafe = true;
+    comrak::markdown_to_html(source, &options)
+}
+
+fn holds(html: &str, not: &[&str], must: &[&str]) -> bool {
+    not.iter().all(|n| !html.contains(n)) && must.iter().all(|m| html.contains(m))
+}
+
+#[test]
+fn the_raw_hostile_corpus_is_cleaned() {
+    for (source, not, must) in RAW_HOSTILE {
+        let html = to_html(source);
+        assert!(holds(&html, not, must), "{source:?} gave:\n{html}");
+        assert_inert(&html);
+    }
+}
+
+#[test]
+fn without_the_cleaning_each_hostile_check_fails() {
+    for (source, not, must) in RAW_HOSTILE {
+        let html = unsafe_html(source);
+        assert!(!holds(&html, not, must), "{source:?} passes uncleaned:\n{html}");
+    }
+}
+```
+
+Text in raw HTML keeps its character references for the engine to read,
+and a `<` or `>` in it is text.
+
+```rust
+#[test]
+fn raw_text_is_text() {
+    assert_eq!(to_html("<div>\na < b &amp; &copy; &lt;i&gt;\n</div>\n"), "<div>\na &lt; b &amp; &copy; &lt;i&gt;\n</div>\n");
+}
+```
+
+`decode_references` reads an address's references as the engine does,
+and leaves what it doesn't know as written.
+
+```rust
+#[test]
+fn an_address_is_read_with_its_references() {
+    for (value, read) in [
+        ("&#106;avascript:", "javascript:"),
+        ("&#x6a;&#X61;", "ja"),
+        ("&#106avascript:", "javascript:"),
+        ("&#0000000106;", "j"),
+        ("&#99999999999;", "\u{fffd}"),
+        ("&#0;&#xD800;&#x110000;", "\u{fffd}\u{fffd}\u{fffd}"),
+        ("&#;&#x;", "&#;&#x;"),
+        ("java&Tab;script&colon;", "java\tscript:"),
+        ("&sol;&sol;evil", "//evil"),
+        ("?a=1&amp;b=2&b=3", "?a=1&b=2&b=3"),
+        ("&amp=1&ampx&amp", "&amp=1&ampx&"),
+        ("&copy;&nosuch;", "&copy;&nosuch;"),
+    ] {
+        assert_eq!(decode_references(value), read, "{value:?}");
+    }
+}
+```
+
+`pieces` reads tags as the engine's tokenizer does in the cases that
+matter: quotes, attributes with no value or no quotes, slashes, and a
+tag that never ends taking the rest.
+
+```rust
+#[test]
+fn pieces_read_tags_as_the_engine_does() {
+    let start = |name: &str, attributes: &[(&str, &str)]| {
+        Piece::Start(name.to_string(), attributes.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
+    };
+    assert_eq!(
+        pieces("<A HREF=x Title='a>b' open/data-x = \"1\" href=y>t</A>"),
+        [
+            start("a", &[("href", "x"), ("title", "a>b"), ("open", ""), ("data-x", "1")]),
+            Piece::Text("t".to_string()),
+            Piece::End("a".to_string()),
+        ]
+    );
+    assert_eq!(pieces("<img/src=x/>"), [start("img", &[("src", "x/")])]);
+    assert_eq!(pieces("a < b <3 <b"), [Piece::Text("a < b <3 ".to_string())]);
+    assert_eq!(pieces("<b title=\"x>"), []);
+    assert_eq!(pieces("x<!-->y<!--->z<!-- a --!>w</>v</ x>u"), [Piece::Text("xyzwvu".to_string())]);
+    assert_eq!(
+        pieces("<script>a</b>\"</script x></script>"),
+        [
+            start("script", &[]),
+            Piece::Text("a</b>\"".to_string()),
+            Piece::End("script".to_string()),
+            Piece::End("script".to_string()),
+        ]
+    );
+}
+```
+
+A file of unclosed and unmatched tags is cleaned in time linear in its
+size: a megabyte of each kind (two of the ends) took at most 1.3 s in
+release, the guard's and the page's two parses about 0.8 s of that
+(one-off run, 2026-12-04; run by hand in release, like the guard's, and
+it prints one parse's time beside the whole).
+
+```rust
+#[test]
+#[ignore = "timing; run by hand in release"]
+fn a_megabyte_of_unclosed_tags_is_cleaned_quickly() {
+    let megabyte = |unit: &str| unit.repeat((1 << 20) / unit.len());
+    for (name, text) in [
+        ("inline scripts", megabyte("a <script> ")),
+        ("inline bolds", megabyte("a <b> ")),
+        ("ends", megabyte("<i> ") + &megabyte("</b> ")),
+        ("block scripts", format!("<div>\n{}", megabyte("<script>x "))),
+        ("block tags", format!("<div>\n{}", megabyte("<b title=x>y "))),
+        ("unended", format!("<div>\n{}", megabyte("<a "))),
+    ] {
+        let started = std::time::Instant::now();
+        let _ = comrak::parse_document(&Arena::new(), &text, &options());
+        let parse = started.elapsed();
+        let started = std::time::Instant::now();
+        let html = to_html(&text);
+        let whole = started.elapsed();
+        assert_inert(&html);
+        println!("{name}: {whole:?} ({parse:?} of it one parse)");
+        assert!(whole < std::time::Duration::from_secs(5), "{name}");
+    }
 }
 ```
 

@@ -33336,6 +33336,78 @@ def scenario_markdown_viewer():
           bool(again.get("opened")) and bool(again.get("page")))
 
 
+def scenario_markdown_raw_html():
+    """Raw HTML in a Markdown file, cleaned (the Human, 2026-12-04): kept
+    tags render and the rest does nothing. notes/raw.md holds a
+    <details open> whose summary and Markdown are kept, with a raw <img>
+    of the folder inside it, a sentence with <kbd> keys, a raw <script>
+    that would set the title, a raw <img> whose onerror would, and a raw
+    <img> of a file outside the folder.
+
+    1. Typed, raw.md opens in the viewer and is served (200).
+    2. The raw <img> inside the <details> (in.png) is served (200), so the
+       details and its image were kept and its image judged as a Markdown
+       image is; the Markdown image beside it (md.png) is served too.
+    3. The raw <img> outside the folder (../secret.png) is refused (404,
+       Outside): a raw image is judged by the viewer's rules.
+    4. Nothing runs: the onerror <img> (gone.png) is asked for and refused
+       (404), so its handler would have fired, and with the page served
+       with no policy at all (MAKO_TEST_MARKDOWN_SCRIPT=bare) no title but
+       "raw.md" is ever sent.
+    The screenshot (markdown-raw-html) shows the open details and the
+    keys; how they look is not checked."""
+    reset_server_log()
+    root = markdown_tree("raw")
+    raw = root / "notes" / "raw.md"
+    png = tiny_png()
+    for name in ("in.png", "md.png"):
+        (root / "notes" / name).write_bytes(png)
+    raw.write_text(
+        "# Raw\n\n<details open>\n<summary>More</summary>\n\n"
+        "<img src=\"in.png\" alt=\"in\" width=\"40\" height=\"40\">\n\n![md](md.png)\n\n</details>\n\n"
+        "Press <kbd>Ctrl</kbd>+<kbd>C</kbd>.\n\n"
+        "<script>document.title = 'raw script ran';</script>\n\n"
+        "<img src=\"gone.png\" onerror=\"document.title = 'raw handler ran'\">\n\n"
+        "<img src=\"../secret.png\">\n")
+    raw_url = "file://" + str(raw)
+    page = "mako-md://local" + urllib.parse.quote(str(raw))
+    at = page.rsplit("/", 1)[0] + "/"
+    up = page.rsplit("/", 2)[0] + "/"
+    seen = {}
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": raw_url}):
+            return
+        seen["opened"] = md_opened("e1", raw_url, t, "raw.md in the viewer")
+        seen["page"] = md_request(page, 200, t, "the page served")
+        seen["in"] = md_request(at + "in.png", 200, t, "the raw image in the details served")
+        seen["md"] = md_request(at + "md.png", 200, t, "the Markdown image in the details served")
+        seen["outside"] = md_request(up + "secret.png", 404, t, "the raw image outside the folder refused")
+        seen["gone"] = md_request(at + "gone.png", 404, t, "the onerror image asked for, refused")
+        seen["hook image"] = md_request(at + "x", 404, t, "the hook's image asked for, refused")
+        watch_on(time.time(), 0.5)  # the subject: no title but the file's name is sent
+        screenshot("markdown-raw-html")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_SCRIPT": "bare"})
+    ev = events(log)
+    label = "raw HTML in Markdown"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: the file opens in the viewer, served on its scheme",
+          bool(seen.get("opened")) and bool(seen.get("page")))
+    check(f"{label}: a kept <details> holds its raw <img> and its Markdown image, both served",
+          bool(seen.get("in")) and bool(seen.get("md")))
+    check(f"{label}: a raw <img> outside the folder is refused",
+          bool(seen.get("outside")) and seen["outside"]["detail"]["refused"] == "Outside",
+          seen.get("outside") and seen["outside"]["detail"])
+    titles = [x for x in md_titles(ev, "e1") if x]
+    check(f"{label}: no raw script or handler runs: the onerror image is refused, and no title but the file's name is sent",
+          bool(seen.get("gone")) and bool(seen.get("hook image")) and set(titles) == {"raw.md"}, sorted(set(titles)))
+
+
 def scenario_markdown_ways_in():
     """W4 T3: the other ways a .md file reaches the viewer.
 
@@ -34972,6 +35044,7 @@ SCENARIOS = {
     "favorites-sections": scenario_favorites_sections,
     "drop-card": scenario_drop_card,
     "markdown-viewer": scenario_markdown_viewer,
+    "markdown-raw-html": scenario_markdown_raw_html,
     "markdown-ways-in": scenario_markdown_ways_in,
     "markdown-fan-out": scenario_markdown_fan_out,
     "markdown-from-page": scenario_markdown_from_page,
