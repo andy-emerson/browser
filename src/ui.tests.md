@@ -6764,6 +6764,8 @@ fn a_refused_viewer_link_says_why() {
     assert_eq!(md(LinkWhy::Other), "Only Markdown files, table files and web pages open from here");
     assert_eq!(md(LinkWhy::OtherKind), md(LinkWhy::Other));
     assert_eq!(md(LinkWhy::Moved), page(LinkWhy::Moved));
+    assert_eq!(Refused::PageFileLink.reason(), "Only Markdown and table files open from outside this page's folder");
+    assert_eq!(Refused::PageFileLink.heading(), "This link was refused");
     for r in [Refused::MarkdownLink(LinkWhy::Other), Refused::PageMarkdownLink(LinkWhy::Other), Refused::PageTableLink(LinkWhy::Moved)] {
         assert!(!r.reason().contains("page's folder"), "{r:?}");
     }

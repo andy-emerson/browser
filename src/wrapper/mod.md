@@ -1390,6 +1390,7 @@ pub fn build_content_view(
         crate::wrapper::download_hooks(builder, downloads)
     };
     let (menu, failed, marks, behind, link, table) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone(), to.clone());
+    let file_refused = to.clone();
     let navigate = {
         let (nav, reader) = (nav.clone(), Reader::new(markdown_thread));
         move |url| judge(&judged, &nav, &reader, url)
@@ -1423,6 +1424,10 @@ pub fn build_content_view(
             shown.is_some()
         },
         move || table.send(ViewEvent::OpenAsTable),
+        move |url: String| {
+            testlog::event!("navigation", { "entry": file_refused.key.page, "url": url, "decision": "Refuse(PageFileLink)" });
+            file_refused.send(ViewEvent::Refused(ui::Refused::PageFileLink));
+        },
     )?;
     report_clicks(&view, to);
     report_dialogs(&view, to);
@@ -2357,10 +2362,12 @@ the same as a user's click, so on macOS "only from a link the user
 followed" can't be checked, and a local page's script can open a `.md`
 of its own folder or below in the viewer. Not one outside it: WebKit
 on macOS reads a local page's folder only (`load_url`) and drops a
-navigation out of it before it asks, so a click out of the folder is
-reported by the anchoring script instead, from the user's own click
-only, and judged here as a followed link (`macos.md`, "A local page's
-links out of its folder").
+navigation out of it before it asks, so a click out of the folder to a
+Markdown or table file is reported by the anchoring script instead,
+from the user's own click only, and judged here as a followed link; a
+click out of the folder to any other file is refused, with its notice
+(`ui::Refused::PageFileLink`; `macos.md`, "A local page's links out of
+its folder").
 
 A refusal ends the blank-swap record of that address
 (`ViewNavigator::refused`, `ui.md`): the hook reports no failure, so

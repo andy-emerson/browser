@@ -4084,6 +4084,12 @@ in a notice instead ("The notices"):
 - `PageMarkdownLink`: a local web page's link to a Markdown file that
   doesn't open (W4), said in a notice;
 - `PageTableLink`: the same for a link to a table file (W6).
+- `PageFileLink`: a local web page's link the user clicked to a file
+  that is neither Markdown nor a table, outside the page's folder, which
+  on macOS opens nowhere (the Human's ruling of 2026-12-05 06:22, (a):
+  only a viewer's file opens from anywhere; `macos.md`, "A local page's
+  links out of its folder"), said in a notice. WebKitGTK follows such a
+  link itself, so Linux never gives it.
 
 Each of the three carries why (`LinkWhy`), so the notice says it: a
 link that asks for a new window (a viewer's file opens in the page's
@@ -4110,6 +4116,7 @@ pub enum Refused {
     MarkdownLink(LinkWhy),
     PageMarkdownLink(LinkWhy),
     PageTableLink(LinkWhy),
+    PageFileLink,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4138,7 +4145,11 @@ impl Refused {
         match self {
             Refused::NotAnAddress => "This isn't an address",
             Refused::Policy(_) => "This address was refused",
-            Refused::FromPage | Refused::MarkdownLink(_) | Refused::PageMarkdownLink(_) | Refused::PageTableLink(_) => {
+            Refused::FromPage
+            | Refused::MarkdownLink(_)
+            | Refused::PageMarkdownLink(_)
+            | Refused::PageTableLink(_)
+            | Refused::PageFileLink => {
                 "This link was refused"
             }
             Refused::Folder => "This can't be opened here",
@@ -4151,6 +4162,7 @@ impl Refused {
             Refused::Policy(reason) => reason.notice(),
             Refused::FromPage => "Refused: a page's link can't open a file, data or blob address here",
             Refused::Folder => "This can't be opened here",
+            Refused::PageFileLink => "Only Markdown and table files open from outside this page's folder",
             Refused::MarkdownLink(LinkWhy::OutsideFolder) => "Markdown files open from here only from this file's folder",
             Refused::MarkdownLink(LinkWhy::NewWindow | LinkWhy::OtherKind | LinkWhy::Other) => {
                 "Only Markdown files, table files and web pages open from here"
@@ -4207,7 +4219,8 @@ pub fn refusal(input: &str, why: Refused) -> Refusal {
         | Refused::Folder
         | Refused::MarkdownLink(_)
         | Refused::PageMarkdownLink(_)
-        | Refused::PageTableLink(_) => {
+        | Refused::PageTableLink(_)
+        | Refused::PageFileLink => {
             normalize_input(input).unwrap_or_else(given)
         }
     };

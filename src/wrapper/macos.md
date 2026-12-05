@@ -870,6 +870,7 @@ pub fn build_content(
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
     as_table: impl Fn() + 'static,
+    refuse_file: impl Fn(String) + 'static,
 ) -> wry::Result<WebView> {
     let navigate: Rc<dyn Fn(String) -> bool> = Rc::new(navigate);
     let built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>> = Rc::default();
@@ -898,10 +899,8 @@ pub fn build_content(
     hook_link_menu(&view);
     let pressed = Rc::new(mako::ui::PressSeen::default());
     watch_presses(&view, pressed.clone());
-    let open: Rc<dyn Fn(String)> = Rc::new(behind);
-    let opens = open.clone();
-    remember_file_links(&view, FileLinks { navigate: navigate.clone(), behind: open });
-    let behind = Behind { navigate, open: Box::new(move |url| opens(url)), log: Box::new(on_link), pressed };
+    remember_file_links(&view, FileLinks { navigate: navigate.clone(), refuse: Box::new(refuse_file) });
+    let behind = Behind { navigate, open: Box::new(behind), log: Box::new(on_link), pressed };
     front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, ended, Box::new(as_table));
     if opener.is_none() {
         add_anchoring(&view)?;
@@ -963,9 +962,11 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
 A local page is loaded with its own folder as its read access
 (`load_url`), and WebKit drops a link out of that folder before it asks
 the navigation delegate anything (the Human's hands-on, manual check step
-237). But a link the user clicks on a local page opens any local file
-(D88 as changed, the Human, 2026-12-04 22:41). So the anchoring script,
-in its own world, reports such a click on the top-level page itself and
+237). But a link the user clicks on a local page opens a Markdown or
+table file wherever it is (the Human's ruling of 2026-12-05 06:22, (a);
+any other file only in the page's folder or below, which WebKit's read
+access already allows). So the anchoring script, in its own world,
+reports a click out of the folder on the top-level page itself and
 prevents its default (`assets/content/anchoring.js`, "A local page's
 link out of its folder"): a genuine one (`isTrusted`), in the main
 frame, of the primary button with no modifier (here) or of the middle
@@ -982,8 +983,9 @@ the guard at the widget is not built on macOS ("The guard at the
 widget"). The script sends this message on macOS only
 (`navigator.platform`), since WebKitGTK follows such a link itself.
 
-The message is `F`, a tab, `here` or `behind`, a tab, and the link's
-address. It is judged in the view that sent it, named by the message
+The message is `F`, a tab, `here` or `behind` for a viewer's file by
+its name, or `refused` for any other, a tab, and the link's address. It
+is judged in the view that sent it, named by the message
 itself (`WKScriptMessage`'s `webView`), not the one the handler was
 added for: a pop-up's view shares its opener's user content controller
 (`build_content`, `opener`), so its script's messages reach the
@@ -993,18 +995,19 @@ remembered with its own judge (`FileLinks`, kept weakly by view in
 that isn't showing a `file:` page, or isn't from its main frame, or
 names anything but a `file:` address with no host, is ignored.
 
-`FileLinks` judges it as a link the user followed (`wrapper::judging`,
-`Followed::Here` or `Behind`), by that view's own judge
-(`wrapper/mod.md`, `judge`): a Markdown or table file is opened by the
-judge itself, judged and checked again as it opens, as any such link
-is; anything else the judge allows is handed to `behind` for a link
-opened behind, or loaded in that view (`load_resolved`) as the file it
-resolves to, with that file's own folder as its read access. Resolving
-it touches the disk, so it is done on a thread of its own, and the load
-comes back to the main thread (`DispatchQueue::main`), only if the view
-still shows the page that asked; a file that can't be resolved (it
-isn't there) is loaded as written, and WebKit says it failed. Each
-report is logged (`file-link`).
+A link to a Markdown or table file (`markdown::is_markdown`,
+`grid::is_table`, the browser's own judgement of the name, whatever the
+script said) is judged as a link the user followed (`wrapper::judging`,
+`Followed::Here` or `Behind`) by that view's own judge
+(`wrapper/mod.md`, `judge`), which opens it itself, judged and checked
+again as it opens, as any such link is; it never loads in the view. Any
+other is refused with its notice (`FileLinks::refuse`,
+`ui::Refused::PageFileLink`), where WebKit alone would have dropped the
+click with no word: a local page's script can steer the user's click (a
+link swapped as it is pressed, or an invisible link over the page), so
+only a viewer's file, which runs nothing, opens from outside the folder
+(the security review of 2026-12-05). Each report is logged
+(`file-link`).
 
 What isn't covered: Return on a focused link is reported only if WebKit
 makes its click from the key a trusted event (`detail` 0), and ⌘-Return
@@ -1019,7 +1022,7 @@ the reading that WebKit calls its selector without asking.
 ```rust
 struct FileLinks {
     navigate: Rc<dyn Fn(String) -> bool>,
-    behind: Rc<dyn Fn(String)>,
+    refuse: Box<dyn Fn(String)>,
 }
 
 thread_local! {
@@ -1057,32 +1060,31 @@ define_class!(
             let Some(text) = body.as_deref().and_then(|b| b.downcast_ref::<NSString>()).map(|t| t.to_string()) else { return };
             let Some((how, url)) = text.strip_prefix("F\t").and_then(|r| r.split_once('\t')) else { return };
             let followed = match how {
-                "here" => super::Followed::Here,
-                "behind" => super::Followed::Behind,
+                "here" => Some(super::Followed::Here),
+                "behind" => Some(super::Followed::Behind),
+                "refused" => None,
                 _ => return,
             };
             let sender: Option<Retained<WKWebView>> = unsafe { msg_send![message, webView] };
             let links = sender.as_deref().and_then(file_links_of);
             let page = sender.as_deref().map(current_url_of).unwrap_or_default();
-            let target = local_file(url);
-            let heard = main && links.is_some() && page.starts_with("file:") && target.is_some();
+            let heard = main && links.is_some() && page.starts_with("file:") && is_local_file(url);
             crate::testlog::event!("file-link", { "url": url, "how": how, "heard": heard });
-            let (Some(webview), Some(links), Some(target), true) = (sender, links, target, heard) else { return };
-            if super::judging(followed, || (links.navigate)(url.to_string())) {
-                match followed {
-                    super::Followed::Behind => (links.behind)(url.to_string()),
-                    _ => load_resolved(&webview, page, target),
-                }
-            }
+            let (Some(links), true) = (links, heard) else { return };
+            let viewer = mako::viewer::markdown::is_markdown(url) || mako::grid::is_table(url);
+            let Some(followed) = followed.filter(|_| viewer) else {
+                (links.refuse)(url.to_string());
+                return;
+            };
+            super::judging(followed, || (links.navigate)(url.to_string()));
         }
     }
 
     unsafe impl NSObjectProtocol for FileLinkHandler {}
 );
 
-fn local_file(url: &str) -> Option<PathBuf> {
-    let url = url::Url::parse(url).ok().filter(|u| u.scheme() == "file" && u.host_str().is_none_or(str::is_empty))?;
-    url.to_file_path().ok()
+fn is_local_file(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| u.scheme() == "file" && u.host_str().is_none_or(str::is_empty) && u.to_file_path().is_ok())
 }
 
 fn hear_file_links(view: &WebView) -> wry::Result<()> {
@@ -1102,51 +1104,6 @@ fn hear_file_links(view: &WebView) -> wry::Result<()> {
 }
 
 const GUARD_HANDLER: &str = "makoGuard";
-```
-
-`load_resolved` resolves a link's file off the main thread and loads it
-in `webview`, if that view still shows `page`: the resolved file's
-address, with its own folder as the read access, or, if it couldn't be
-resolved, the file as written (`load_file`). The view and the page wait
-on the main thread (`PENDING_LOADS`, by a number), so nothing but the
-path and the number crosses threads. A thread is started per such click
-and ends with its resolve; one held by a mount that has stopped
-answering holds only that click.
-
-```rust
-thread_local! {
-    static PENDING_LOADS: RefCell<std::collections::HashMap<u64, (objc2::rc::Weak<WKWebView>, String)>> = RefCell::new(std::collections::HashMap::new());
-    static NEXT_LOAD: Cell<u64> = const { Cell::new(0) };
-}
-
-fn load_resolved(webview: &WKWebView, page: String, path: PathBuf) {
-    let id = NEXT_LOAD.get();
-    NEXT_LOAD.set(id + 1);
-    PENDING_LOADS.with(|p| p.borrow_mut().insert(id, (objc2::rc::Weak::from_retained(&webview.retain()), page)));
-    let resolve = move || {
-        let real = path.canonicalize().ok();
-        dispatch2::DispatchQueue::main().exec_async(move || {
-            let Some((weak, page)) = PENDING_LOADS.with(|p| p.borrow_mut().remove(&id)) else { return };
-            let Some(webview) = weak.load() else { return };
-            if current_url_of(&webview) != page {
-                crate::testlog::event!("file-link-late", { "page": page });
-                return;
-            }
-            let resolved = real.as_ref().and_then(|r| Some((url::Url::from_file_path(r).ok()?, r.parent()?)));
-            match resolved {
-                Some((file, folder)) => {
-                    load_file_at(&webview, file.as_str(), folder);
-                }
-                None => {
-                    load_file(&webview, url::Url::from_file_path(&path).map(String::from).unwrap_or_default().as_str());
-                }
-            }
-        });
-    };
-    if std::thread::Builder::new().name("mako-file-link".into()).spawn(resolve).is_err() {
-        PENDING_LOADS.with(|p| p.borrow_mut().remove(&id));
-    }
-}
 ```
 
 ## Which view was clicked
@@ -3246,34 +3203,16 @@ letting the page read the folder it is in and everything below it, so a
 local page shows its own images, stylesheets and scripts (the Human,
 2026-11-14). An address that isn't a local file path goes to wry.
 
-`load_file` is that load for a view WebKit gives: it answers whether the
-address was a local file's, and so loaded; `load_file_at` is the same
-with the folder given. A local page's link out of its folder is loaded
-with the folder of the file it resolves to ("A local page's links out
-of its folder"), so the page it opens reads its own folder.
-
 ```rust
 pub fn load_url(view: &WebView, url: &str) -> wry::Result<()> {
-    if load_file(&view.webview(), url) {
-        return Ok(());
-    }
-    view.load_url(url)
-}
-
-fn load_file(webview: &WKWebView, url: &str) -> bool {
     let path = url::Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
-    match path.as_ref().and_then(|p| p.parent()) {
-        Some(folder) => load_file_at(webview, url, folder),
-        None => false,
-    }
-}
-
-fn load_file_at(webview: &WKWebView, url: &str, folder: &Path) -> bool {
-    let Some(folder) = folder.to_str() else { return false };
-    let Some(file) = NSURL::URLWithString(&NSString::from_str(url)) else { return false };
+    let Some(folder) = path.as_ref().and_then(|p| p.parent()).and_then(|f| f.to_str()) else {
+        return view.load_url(url);
+    };
+    let Some(file) = NSURL::URLWithString(&NSString::from_str(url)) else { return view.load_url(url) };
     let folder = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(folder), true);
-    unsafe { webview.loadFileURL_allowingReadAccessToURL(&file, &folder) };
-    true
+    unsafe { view.webview().loadFileURL_allowingReadAccessToURL(&file, &folder) };
+    Ok(())
 }
 ```
 

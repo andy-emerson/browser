@@ -35967,16 +35967,24 @@ def scenario_local_file_title():
 
 
 def scenario_local_links_anywhere():
-    """D88 as changed (the Human, 2026-12-04 22:41): a link the user clicks
-    on a local page opens any local file, wherever it is; a local page's
-    script still opens no Markdown or table file, and a web page's link
-    opens no local file.
+    """The Human's ruling of 2026-12-05 06:22, (a): a link the user clicks
+    on a local page opens a Markdown or table file wherever it is; a local
+    page's script still opens no Markdown or table file, and a web page's
+    link opens no local file.
+
+    Step 1 asserts what Linux does today, which the ruling records as a
+    known bug, to be closed later: a clicked link to an HTML file outside
+    the page's folder opens (WebKitGTK follows it; Mako doesn't judge it).
+    On macOS such a link is refused with a notice (PageFileLink; not
+    checked here). When the bug is closed this check is to be turned
+    round.
 
     root/a/links.html has three links, each a third of the page, top to
     bottom: ../b/x.html, ../b/n.md and ../b/t.csv (all outside its
     folder). Each step types links.html in e1's place first.
 
-    1. A click on ../b/x.html loads it in e1 (its commit), titled "x page".
+    1. A click on ../b/x.html loads it in e1 (its commit), titled "x page"
+       (the known bug, above).
     2. A click on ../b/n.md opens it in the Markdown viewer in e1's place,
        judged (markdown-open, entry-opened markdown judged).
     3. A click on ../b/t.csv opens it in the grid in e1's place, judged,
@@ -36064,7 +36072,8 @@ def scenario_local_links_anywhere():
     ev = events(log)
     label = "D88 local links anywhere"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
-    check(f"{label}: a clicked link to an HTML file in a sibling folder opens it", bool(seen.get("x")) and bool(seen.get("x title")))
+    check(f"{label}: known bug (the Human, 2026-12-05): on Linux a clicked link to an HTML file in a sibling folder still opens",
+          bool(seen.get("x")) and bool(seen.get("x title")))
     for name, kind in (("n", "Markdown viewer"), ("t", "grid")):
         opened = (seen.get(name) or {}).get("detail") or {}
         check(f"{label}: a clicked link to a {'.md' if name == 'n' else '.csv'} outside the folder opens it in the {kind}, judged",

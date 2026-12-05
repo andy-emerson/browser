@@ -473,8 +473,15 @@ keeps its site data (its sign-in passwords are kept by that, under
 "Dialogs"), `navigate`, which judges every navigation,
 `behind`, which opens a link in the background, and `on_link`, which
 logs a link's action (all under "Navigations"), `judge`, how a download chosen from
-the link menu is judged (under "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails, given the
-address that failed.
+the link menu is judged (under "Downloading from the link menu"), `on_failed`, what to do when the main frame's load fails, given the
+address that failed, `as_table`, Open as Table from the page's menu, and
+`refuse_file`, the notice for a local page's link out of its folder to a
+file that isn't a viewer's, which only macOS gives (`macos.md`, "A local
+page's links out of its folder"): WebKitGTK follows such a link itself,
+so it is unused here. That a Linux local page's clicked link opens an
+HTML or other file outside its folder is a known bug (the Human's ruling
+of 2026-12-05 06:22: only a viewer's file opens from anywhere), left as
+it is for now.
 The view is built, its navigations judged (`judge_navigations`, under
 "Navigations"), and the browser's keys that the page doesn't take heard
 (`keys_after_page`, under "The keys"); then its downloads followed (`Downloads::watch`, under
@@ -568,6 +575,7 @@ pub fn build_content(
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
     as_table: impl Fn() + 'static,
+    _refuse_file: impl Fn(String) + 'static,
 ) -> wry::Result<WebView> {
     let builder = match opener {
         Some(o) => builder.with_related_view(o.opener.webview.clone()),

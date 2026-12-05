@@ -364,13 +364,16 @@
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu']) listen(type, press);
   for (const type of ['click', 'auxclick', 'dblclick']) listen(type, click);
 
-  // ---- A local page's link out of its folder (D88 as changed, the
-  // Human, 2026-12-04; src/wrapper/macos.md, "A local page's links out of
-  // its folder"). A link the user clicks on a local page opens any local
-  // file. WebKit on macOS reads a local page's folder only, and drops a
-  // link out of it before the browser is asked, so this reports such a
-  // click to the browser, which judges it as a followed link and opens
-  // it itself, and prevents its default. Only on macOS (WebKitGTK follows
+  // ---- A local page's link out of its folder (the Human's ruling of
+  // 2026-12-05 06:22, (a); src/wrapper/macos.md, "A local page's links
+  // out of its folder"). A link the user clicks on a local page opens a
+  // Markdown or table file wherever it is; any other file only in the
+  // page's folder or below. WebKit on macOS reads a local page's folder
+  // only, and drops a link out of it before the browser is asked, so this
+  // reports such a click to the browser and prevents its default: one to
+  // a viewer's file (viewerFile) the browser judges as a followed link and
+  // opens itself; one to any other file it refuses, with its notice,
+  // rather than leave the click doing nothing. Only on macOS (WebKitGTK follows
   // such a link itself), through the guard's handler, in this world only;
   // only in the top-level page, and only for the user's own click (listen: trusted),
   // not stopped by the guard above (registered before this), on a file:
@@ -379,6 +382,10 @@
   // the primary button with no modifier opens it here, the middle button
   // or ⌘ behind. Return on a focused link is reported when the engine's
   // click from the key is trusted.
+  // The viewers' files by name, as the browser names them
+  // (viewer::markdown::is_md, grid::OPENS_BY_ITSELF); the browser judges
+  // each again by its own rule.
+  const viewerFile = /\.(md|csv|parquet|pq|arrow|ipc|feather)$/i;
   const fileLink = (e) => {
     const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.makoGuard;
     if (!handler || !navigator.platform.startsWith('Mac') || location.protocol !== 'file:' || e.defaultPrevented) return;
@@ -400,8 +407,9 @@
     to.hash = '';
     if (to.href.startsWith(new URL('.', location.href).href)) return;
     e.preventDefault();
+    const how = viewerFile.test(to.pathname) ? (behind ? 'behind' : 'here') : 'refused';
     try {
-      handler.postMessage('F\t' + (behind ? 'behind' : 'here') + '\t' + to.href);
+      handler.postMessage('F\t' + how + '\t' + to.href);
     } catch (err) {
       // The handler went: the link stays where WebKit left it.
     }
