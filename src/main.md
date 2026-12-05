@@ -6267,6 +6267,14 @@ impl Browser {
     fn discard(&mut self, id: &str) {
         let Some(key) = self.ui.rows.page(id).map(|p| self.page_doc_key(id, &p.url)) else { return };
         testlog::event!("markdown-discarded", { "url": key.0, "judged": key.1 });
+        let gen = match self.running.get(id) {
+            Some(Running::Markdown(m)) if self.new_documents.contains(&key.0) => Some(m.gen),
+            _ => None,
+        };
+        if let Some(gen) = gen {
+            self.docs.insert(key.clone(), Doc::Reading { page: id.to_string(), gen });
+            return self.markdown_read(key, Ok(Vec::new()));
+        }
         self.docs.remove(&key);
         self.sync_all_markdown();
     }

@@ -37740,6 +37740,85 @@ def scenario_markdown_new():
           nav is not None and "mako-new" not in text and nav_rows(nav) == [], text[:400])
 
 
+def scenario_markdown_new_unsaved():
+    """W5 tasks 4 and 5: a new document's typed text is unsaved edits, as a
+    file's are, and Discard of it empties the text without reading
+    anything.
+
+    1. New Markdown on the empty view's launcher; "Draft" typed.
+    2. Ctrl+R (Reload): asked (it has unsaved edits). Discard: the text is
+       dropped (markdown-discarded) and made empty at once, with no read
+       for it (no markdown-read after); the page stays, in Edit, its text
+       area empty.
+    3. "Again" typed, then Ctrl+W (the last page of the document): asked.
+       Discard: the page and its lane close. Nothing was downloaded."""
+    home, downloads = unsaved_home("new")
+    data = WORK / f"md-new-unsaved-data-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        t = click_launcher_card(st, wid, NEW_MARKDOWN_CARD, "New Markdown")
+        made = t and logged(lambda e: e["event"] == "new-document", "a new document made", after=t)
+        if not made:
+            return
+        entry, url = made["detail"]["entry"], made["detail"]["url"]
+        seen["url"] = url
+        if not logged(is_event("editor-ready", entry=entry), "its editor ready", after=t):
+            return
+        ed_wait_text(st, entry, "", "the text area empty")
+        xdo("type", "Draft")
+        if ed_wait_text(st, entry, "Draft", "the typed text") != "Draft":
+            return
+        time.sleep(0.3)
+        t = seen["t reload"] = time.time()
+        xdo("key", "ctrl+r")
+        asked = seen["reload"] = unsaved_asked(entry, "reload", t, "Ctrl+R")
+        if not asked:
+            return
+        t = seen["t discard"] = unsaved_discard(wid, asked[2])
+        seen["discarded"] = logged(lambda e: e["event"] == "markdown-discarded" and e["detail"]["url"] == url,
+                                   "the text dropped", after=t)
+        seen["doc"] = logged(is_event("markdown-doc", url=url, ready=True), "the text made empty", after=t)
+        seen["emptied"] = ed_wait_text(st, entry, "", "the text area emptied") == ""
+        time.sleep(0.5)
+        seen["t typed"] = time.time()
+        xdo("type", "Again")
+        if ed_wait_text(st, entry, "Again", "typed again") != "Again":
+            return
+        time.sleep(0.3)
+        t = seen["t close"] = time.time()
+        xdo("key", "ctrl+w")
+        asked = seen["close"] = unsaved_asked(entry, "close", t, "Ctrl+W")
+        if not asked:
+            return
+        t = unsaved_discard(wid, asked[2])
+        seen["closed"] = unsaved_closed(entry, t, "the page closed")
+        seen["entry"] = entry
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    ev = events(log)
+    label = "W5 new document, unsaved"
+    url, entry = seen.get("url"), seen.get("entry")
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: Reload of a new document with typed text asks", bool(seen.get("reload")))
+    reads = [e["detail"] for e in ev if e["event"] == "markdown-read" and e["detail"].get("url") == url
+             and e["t"] >= seen.get("t discard", 0)]
+    check(f"{label}: Discard empties its text at once, with no read for it",
+          bool(seen.get("discarded")) and bool(seen.get("doc")) and seen.get("emptied") is True and reads == [], reads)
+    modes = [e["detail"]["mode"] for e in ev if e["event"] == "markdown-mode" and e["detail"]["entry"] == entry
+             and seen.get("t discard", 0) <= e["t"] <= seen.get("t typed", 0)]
+    shown = [e for e in ev if e["event"] == "arrange" and entry not in e["detail"]["shown"]
+             and seen.get("t discard", 0) <= e["t"] <= seen.get("t typed", 0)]
+    check(f"{label}: ... and the page stays open, in Edit", shown == [] and set(modes) <= {"edit"}, (modes, len(shown)))
+    check(f"{label}: Ctrl+W on the last page of a new document with typed text asks; Discard then closes it",
+          bool(seen.get("close")) and bool(seen.get("closed")))
+    check(f"{label}: nothing was downloaded", list(downloads.iterdir()) == [], [p.name for p in downloads.iterdir()])
+
+
 def scenario_markdown_new_refused():
     """The review of 24b57df: a new document's address (mako-new:N) is made
     by New Markdown alone; no page, drop or typing can name one into a
@@ -37763,8 +37842,9 @@ def scenario_markdown_new_refused():
     6. The hand-written lane, selected: its page opens as a web page whose
        load the policy refuses, never in the viewer.
     No page but the user's opens on U, and no other new document is made.
-    7. Reopen: attack.html's page closed, then the document's; Ctrl+Shift+T
-       brings back attack.html, not the document, and nothing else."""
+    7. Reopen: attack.html's page closed, then the document's (its typed
+       text asks first: Discard); Ctrl+Shift+T brings back attack.html,
+       not the document, and nothing else."""
     root = WORK / f"md-refused-{time.time_ns()}"
     root.mkdir(parents=True)
     attack = root / "attack.html"
@@ -37859,6 +37939,12 @@ def scenario_markdown_new_refused():
             t = time.time()
             if not handled(st, "pane", {"type": "close", "page": pid}):
                 return
+            if pid == doc:
+                # Its typed text is unsaved edits (W5 task 4): asked, and Discarded.
+                asked = seen["asked"] = unsaved_asked(doc, "close", t, "the document's close")
+                if not asked:
+                    return
+                unsaved_discard(wid, asked[2])
             logged(lambda e: e["event"] == "pane" and pid not in [p.get("id") for p in pane_pages(e["detail"])], f"{pid} gone", after=t)
         t = seen["t reopen"] = time.time()
         xdo("key", "ctrl+shift+t")
@@ -37891,6 +37977,7 @@ def scenario_markdown_new_refused():
                     for p in pane_pages(e["detail"])} - {seen.get("doc"), "e2", "e3", "e5"})
     check(f"{label}: no page but the user's opened as the document, no other was made, and no page was added",
           opened_u == [seen.get("doc")] and len(made) == 1 and extra == [], (opened_u, len(made), extra))
+    check(f"{label}: closing the document, its typed text unsaved, asks first", bool(seen.get("asked")))
     after = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["t"] >= (seen.get("t reopen") or 1e18)]
     reopened = ((seen.get("reopened") or {}).get("detail") or {}).get("entry")
     check(f"{label}: Reopen brings back the web page closed before it, not the new document, and nothing more",
@@ -38605,6 +38692,7 @@ SCENARIOS = {
     "markdown-unsaved-quit": scenario_markdown_unsaved_quit,
     "markdown-ways-to-edit": scenario_markdown_ways_to_edit,
     "markdown-new": scenario_markdown_new,
+    "markdown-new-unsaved": scenario_markdown_new_unsaved,
     "markdown-new-refused": scenario_markdown_new_refused,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
