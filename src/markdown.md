@@ -1077,13 +1077,15 @@ the user followed (or the page's own first load):
 
 - **The page itself** (`Here`): its first load, or a link to a heading of
   it (`#id`); the view goes ahead.
-- **Another `.md` file of the folder or below** (`Markdown`), by the same
-  steps as an image, and named `.md` both as written and as resolved: it
-  opens in the viewer, in this page's place, as the `file:` address of
-  the file it resolved to (`real`), so what opens is the file that was
-  judged, not whatever its name leads to by then. That page's reach is
-  then its own folder (D88): from `notes/sub/b.md`, a link back to
-  `../a.md` is refused.
+- **Another `.md` file anywhere** (`Markdown`), in the folder or out of
+  it (the Human, 2026-12-05 06:47: a Markdown page runs no script, so
+  nothing can steer the user's click; this changes D231's "its own folder
+  and below"), named `.md` both as written and as resolved, and a plain
+  file once resolved (`opens_anywhere`): it opens in the viewer, in this
+  page's place, as the `file:` address of the file it resolved to, so
+  what opens is the file that was judged, not whatever its name leads to
+  by then, and it is checked again as it opens (`Reach::judged`). That
+  page's own reach for images is then its own folder (D88).
 - **A table file anywhere** (`Table`): a CSV, Parquet or Arrow IPC file
   (`grid::opens_by_itself`), named so both as written and as resolved,
   in the folder or out of it, under the rule for a local page's clicked
@@ -1093,8 +1095,8 @@ the user followed (or the page's own first load):
   (`main.md`, "A table").
 - **A web address** (`Web`), `http:` or `https:`: it opens as a new lane
   at the top (D225, D217), checked there as a typed address is.
-- **Anything else** (`Refused`): a Markdown file outside the folder, a
-  file that is neither Markdown nor a table (a `.txt`, a `.html`, an
+- **Anything else** (`Refused`): a file that is neither Markdown nor a
+  table (a `.txt`, a `.html`, an
   image), a missing file, an address with a query, a `mailto:` or any
   other scheme. The view stays where it is.
 
@@ -1147,11 +1149,13 @@ impl Reach {
                 Err(why) => Link::Refused(why),
             };
         }
+        if let Some(named) = self.named(address).ok().filter(|n| is_md(n)) {
+            return match opens_anywhere(&named, is_md) {
+                Ok(file) => Link::Markdown(file),
+                Err(why) => Link::Refused(why),
+            };
+        }
         match self.local(address) {
-            Ok((named, _, real)) if is_md(&named) && is_md(&real) => match Url::from_file_path(&real) {
-                Ok(file) => Link::Markdown(file.to_string()),
-                Err(()) => Link::Refused(Refusal::Outside),
-            },
             Ok(_) => Link::Refused(Refusal::NotMarkdown),
             Err(why) => Link::Refused(why),
         }

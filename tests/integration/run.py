@@ -33243,8 +33243,9 @@ def scenario_markdown_viewer():
        handler would have fired; no title but "a.md" (then "b.md") is
        ever sent.
     4. Links, followed with the keyboard (a click on the page, then Tab
-       to the link and Return; md_key_link): ../secret.md is
-       refused (Refused(Outside)) and nothing opens; b.md opens in e1's
+       to the link and Return; md_key_link): ../secret.md, outside the
+       file's folder, opens in e1's place, in the viewer, judged (the
+       Human, 2026-12-05 06:47); a.md typed again, b.md opens in e1's
        place, in the viewer.
     5. From b.md: notes.txt is refused (Refused(NotMarkdown)), and the web
        link opens as a new lane at the top (e3 in e4, first in the pane),
@@ -33281,11 +33282,14 @@ def scenario_markdown_viewer():
             (p.get("id"), p.get("title")) for r in e["detail"].get("rows", []) for p in row_pages(r)],
             "e1 titled a.md", after=t)
         screenshot("markdown-a")
-        # 4. ../secret.md, refused; then b.md.
+        # 4. ../secret.md, opened; a.md again; then b.md.
         t = seen["t up"] = md_key_link(wid, ["Tab", "Return"], "up")
-        seen["up"] = md_link("e1", up + "secret.md", "Refused(Outside)", t, "../secret.md refused")
-        watch_on(time.time(), 0.5)  # the subject: a refused link opens nothing
-        seen["after up"] = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] == "entry-opened"]
+        seen["up"] = md_link("e1", up + "secret.md", "Markdown", t, "../secret.md followed")
+        seen["up opened"] = md_opened("e1", "file://" + str(root / "secret.md"), t, "../secret.md in e1's place")
+        t = time.time()
+        if not (handled(st, "bar", {"type": "navigate", "input": a_url}) and md_opened("e1", a_url, t, "a.md again")
+                and md_request(page, 200, t, "a.md served again")):
+            return
         t = seen["t b"] = md_key_link(wid, ["Tab", "Tab", "Return"], "b")
         seen["b link"] = md_link("e1", at + "b.md", "Markdown", t, "b.md followed")
         seen["b"] = md_opened("e1", b_url, t, "b.md in e1's place")
@@ -33317,10 +33321,11 @@ def scenario_markdown_viewer():
     check(f"{label}: an image from the web is asked for", bool(seen.get("web image")))
     titles = [x for x in md_titles(ev, "e1") if x]
     check(f"{label}: no script runs: the hook's image is refused, and no title but the files' names is sent",
-          bool(seen.get("hook image")) and set(titles) <= {"a.md", "b.md"} and "a.md" in titles,
+          bool(seen.get("hook image")) and set(titles) <= {"a.md", "b.md", "secret.md"} and "a.md" in titles,
           sorted(set(titles)))
-    check(f"{label}: a ../ link is refused, and nothing opens", bool(seen.get("up")) and seen.get("after up") == [],
-          seen.get("after up"))
+    up_opened = (seen.get("up opened") or {}).get("detail") or {}
+    check(f"{label}: a ../ link to a .md opens it in the viewer, in the page's place, judged",
+          bool(seen.get("up")) and up_opened.get("judged") is True, up_opened)
     check(f"{label}: a link to another .md opens it in the viewer, in the page's place",
           bool(seen.get("b link")) and bool(seen.get("b")) and bool(seen.get("b page")))
     check(f"{label}: a link to a non-.md file is refused", bool(seen.get("txt")))
@@ -33879,8 +33884,8 @@ def scenario_markdown_behind():
 
 
 def scenario_markdown_viewer_behind():
-    """D218 inside the Markdown viewer (W4 on W2), and the folder rule
-    checked again when a lane made that way opens.
+    """D218 inside the Markdown viewer (W4 on W2), and a lane made that way
+    checked again when it opens.
 
     notes/a.md, typed into the first row, links in order: b.md ("Notes
     B"), the test server's /md-web over https ("Web lane"), c.md ("Notes
@@ -33895,10 +33900,9 @@ def scenario_markdown_viewer_behind():
     2. The web link opened behind: a lane (open-behind, not markdown)
        named "Web lane", right after the opener as any opened-behind web
        link's is, and the server isn't asked for /md-web.
-    3. c.md opened behind, then "Up" followed with Return: refused
-       (Refused(Outside)), with the notice "Markdown files open from here
-       only from this file's folder" (Refused::MarkdownLink), and nothing
-       opens.
+    3. c.md opened behind, then "Up" (outside the file's folder) opened
+       behind too: a waiting lane named "Up" (the Human, 2026-12-05 06:47:
+       a Markdown page's .md link opens wherever the file is).
     4. b.md is swapped for a symbolic link to ../secret.md. The c.md lane,
        selected, opens in the viewer, judged, its page served (control).
        The b.md lane, selected, opens judged and its page is refused as
@@ -33914,7 +33918,6 @@ def scenario_markdown_viewer_behind():
     a_url, b_url, c_url = ("file://" + str(notes / n) for n in ("a.md", "b.md", "c.md"))
     web = "https://public.test:8443/md-web"
     at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
-    refusal = "Markdown files open from here only from this file's folder"
     moved = "This file's name now leads to another file"
     seen = {}
 
@@ -33947,13 +33950,12 @@ def scenario_markdown_viewer_behind():
         t = seen["t web"] = md_key_link(wid, ["Tab", "Tab", "ctrl+Return"], "web behind")
         seen["web behind"] = logged(is_event("open-behind", entry="e1", url=web), "the web link opened behind", after=t)
         seen["web lane"] = lane(web, "Web lane", t, "the web lane, named by its link")
-        # 3. c.md behind; Up followed, refused.
+        # 3. c.md behind; Up behind too.
         t = md_key_link(wid, ["Tab", "Tab", "Tab", "ctrl+Return"], "c behind")
         seen["c lane"] = lane(c_url, "Notes C", t, "the c.md lane, named by its link")
-        t = seen["t up"] = md_key_link(wid, ["Tab", "Tab", "Tab", "Tab", "Return"], "up")
-        seen["up"] = md_link("e1", at.rsplit("/", 2)[0] + "/secret.md", "Refused(Outside)", t, "../secret.md refused")
-        seen["up notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal,
-                                   "the Markdown link's refusal notice", after=t)
+        t = seen["t up"] = md_key_link(wid, ["Tab", "Tab", "Tab", "Tab", "ctrl+Return"], "up behind")
+        seen["up"] = md_link("e1", at.rsplit("/", 2)[0] + "/secret.md", "Markdown", t, "../secret.md judged")
+        seen["up lane"] = lane("file://" + str(root / "secret.md"), "Up", t, "the ../secret.md lane, named by its link")
         watch_on(time.time(), 1)  # the subject: nothing opens, and no lane loads, before the selects
         seen["t swap"] = time.time()
         # 4. Swap b.md; select c's lane, then b's.
@@ -33989,14 +33991,14 @@ def scenario_markdown_viewer_behind():
           bool(w) and w.get("markdown") is None and bool(seen.get("web lane")) and web_asked == [], (w, web_asked))
     stayed = [e["detail"] for e in before if e["event"] in ("markdown-here", "markdown-open", "entry-opened")]
     check(f"{label}: the page stays where it is: nothing opens in its place or in the viewer", stayed == [], stayed)
-    check(f"{label}: a link outside the file's folder is refused, with Refused::MarkdownLink's notice",
-          bool(seen.get("up")) and bool(seen.get("up notice")))
+    check(f"{label}: a .md link outside the file's folder opened behind makes a waiting lane too",
+          bool(seen.get("up")) and bool(seen.get("up lane")))
     c_open, c_req = [(seen.get(k) or {}).get("detail") or {} for k in ("c opened", "c served")]
     check(f"{label}: control: a waiting lane whose file is unchanged opens, judged, its page served",
           c_open.get("judged") is True and c_req.get("status") == 200 and c_req.get("refused") is None, (c_open, c_req))
     b_open, b_req = [(seen.get(k) or {}).get("detail") or {} for k in ("b opened", "b served")]
     secret = [e["detail"] for e in ev if e["event"] == "markdown-request" and "secret" in e["detail"]["url"]]
-    check(f"{label}: a waiting lane whose file now leads out of the folder is refused when selected, with the notice",
+    check(f"{label}: a waiting lane whose file now leads to another file is refused when selected, with the notice",
           b_open.get("judged") is True and b_req.get("refused") == "Moved" and bool(seen.get("b notice"))
           and secret == [], (b_open, b_req, secret))
 
@@ -36201,6 +36203,94 @@ def scenario_markdown_table_links():
 
 
 
+def scenario_markdown_md_anywhere():
+    """The Human, 2026-12-05 06:47: a Markdown page's link to another .md
+    opens wherever the file is (a Markdown page runs no script, so nothing
+    steers the click), judged, and a lane made from such a link is checked
+    again when it opens.
+
+    notes/m.md, typed into the first row, links in order: ../other.md
+    ("Other"), ../out.md ("Out"), both outside its folder.
+
+    1. ../other.md opened behind with Ctrl+Return: judged (markdown-link
+       Markdown, behind), a waiting lane named "Other".
+    2. ../out.md followed with Return: opens in the viewer in e1's place,
+       judged, its page served.
+    3. other.md is swapped for a symbolic link to secret.md (another .md).
+       Its lane, selected, opens judged and its page is refused as Moved,
+       with the notice "This file's name now leads to another file";
+       nothing of secret.md is served."""
+    root = table_folder()
+    notes = root / "notes"
+    notes.mkdir()
+    (root / "other.md").write_text("# Other\n")
+    (root / "out.md").write_text("# Out\n")
+    (root / "secret.md").write_text("# Secret\n")
+    m = notes / "m.md"
+    m.write_text("# Page M\n\n[Other](../other.md)\n\n[Out](../out.md)\n")
+    url = lambda p: "file://" + str(p)
+    m_url, other_url, out_url = url(m), url(root / "other.md"), url(root / "out.md")
+    up = "mako-md://local" + urllib.parse.quote(str(root)) + "/"
+    moved = "This file's name now leads to another file"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": m_url}):
+            return
+        if not (md_opened("e1", m_url, t, "m.md in the viewer") and md_request(up + "notes/m.md", 200, t, "m.md served")
+                and logged(lambda e: e["event"] == "pane" and ("e1", "m.md") in [
+                    (p.get("id"), p.get("title")) for p in pane_pages(e["detail"])], "e1 titled m.md", after=t)):
+            return
+        # 1. ../other.md behind.
+        t = md_key_link(wid, ["Tab", "ctrl+Return"], "other behind")
+        seen["other judged"] = logged(lambda e: e["event"] == "markdown-link" and e["detail"]["url"] == up + "other.md"
+                                      and e["detail"]["link"].startswith("Markdown") and e["detail"]["behind"] is True,
+                                      "../other.md judged for behind", after=t)
+        seen["other lane"] = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], other_url)[1] is not None
+                                    and pane_page(e["detail"], other_url)[1].get("title") == "Other",
+                                    "the ../other.md lane, named by its link", after=t)
+        if not seen["other lane"]:
+            return
+        # 2. ../out.md followed.
+        t = md_key_link(wid, ["Tab", "Tab", "Return"], "out")
+        seen["out judged"] = md_link("e1", up + "out.md", "Markdown", t, "../out.md judged")
+        seen["out opened"] = md_opened("e1", out_url, t, "../out.md in e1's place")
+        seen["out served"] = md_request(up + "out.md", 200, t, "out.md served")
+        # 3. Swap other.md; select its lane.
+        (root / "other.md").unlink()
+        (root / "other.md").symlink_to("secret.md")
+        row, page = pane_page(seen["other lane"]["detail"], other_url)
+        t = seen["t select"] = time.time()
+        if not (row and handled(st, "pane", {"type": "select", "row": row["id"]})):
+            return
+        seen["other opened"] = logged(is_event("entry-opened", entry=page["id"], kind="markdown", url=other_url),
+                                      "other.md's lane opens in the viewer", after=t)
+        seen["other served"] = logged(lambda e: e["event"] == "markdown-request" and e["detail"]["url"] == up + "other.md",
+                                      "other.md's page answered", after=t)
+        seen["notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == moved,
+                                "the moved page's notice", after=t)
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "Markdown .md anywhere"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: a .md link outside the page's folder opened behind makes a waiting lane",
+          bool(seen.get("other judged")) and bool(seen.get("other lane")))
+    out = (seen.get("out opened") or {}).get("detail") or {}
+    check(f"{label}: a .md link outside the page's folder opens it in the viewer in the page's place, judged",
+          bool(seen.get("out judged")) and out.get("judged") is True and bool(seen.get("out served")), out)
+    o_open, o_req = [(seen.get(k) or {}).get("detail") or {} for k in ("other opened", "other served")]
+    secret = [e["detail"] for e in ev if e["event"] == "markdown-request" and "secret" in e["detail"]["url"]]
+    check(f"{label}: a waiting lane whose file was swapped for a link to another file is refused as it opens, with the notice",
+          o_open.get("judged") is True and o_req.get("refused") == "Moved" and bool(seen.get("notice")) and secret == [],
+          (o_open, o_req, secret))
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -36414,6 +36504,7 @@ SCENARIOS = {
     "markdown-table-links": scenario_markdown_table_links,
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,
+    "markdown-md-anywhere": scenario_markdown_md_anywhere,
 }
 
 

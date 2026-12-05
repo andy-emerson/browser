@@ -6760,7 +6760,7 @@ fn a_refused_viewer_link_says_why() {
         assert_eq!(Refused::PageTableLink(why).reason(), page(why), "a table's reads as a Markdown file's");
     }
     let md = |why| Refused::MarkdownLink(why).reason();
-    assert_eq!(md(LinkWhy::OutsideFolder), "Markdown files open from here only from this file's folder");
+    assert_eq!(md(LinkWhy::OutsideFolder), "This file can't be opened from here", "no folder rule for Markdown files now");
     assert_eq!(md(LinkWhy::Other), "Only Markdown files, table files and web pages open from here");
     assert_eq!(md(LinkWhy::OtherKind), md(LinkWhy::Other));
     assert_eq!(md(LinkWhy::Moved), page(LinkWhy::Moved));

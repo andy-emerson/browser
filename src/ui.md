@@ -4078,9 +4078,9 @@ in a notice instead ("The notices"):
   Every route gives it to a notice, with its sentence (`main.md`,
   `navigate_user` and `dropped`), never to the error page; its heading
   is its sentence, only so the match is whole.
-- `MarkdownLink`: a Markdown page's link to anything but a Markdown file
-  in its own folder or below, a table file anywhere, or a web page (W4,
-  W6, `wrapper/mod.md`, "The Markdown viewer"), said in a notice;
+- `MarkdownLink`: a Markdown page's link to anything but a Markdown or
+  table file, wherever it is, or a web page (W4, W6, `wrapper/mod.md`,
+  "The Markdown viewer"), said in a notice;
 - `PageMarkdownLink`: a local web page's link to a Markdown file that
   doesn't open (W4), said in a notice;
 - `PageTableLink`: the same for a link to a table file (W6).
@@ -4095,8 +4095,7 @@ Each of the three carries why (`LinkWhy`), so the notice says it: a
 link that asks for a new window (a viewer's file opens in the page's
 place only), a file that isn't there or can't be read, one whose name
 leads to a file of another kind, a lane whose file's name has led to
-another file since its link was judged, and, from a Markdown page, a
-`.md` outside its folder. A refusal of no such cause (another scheme, an
+another file since its link was judged. A refusal of no such cause (another scheme, an
 address with a query, a page that isn't local) says only what opens from
 there. `link_why` reads the cause from the viewer's own refusal
 (`viewer::markdown::Refusal`).
@@ -4163,7 +4162,6 @@ impl Refused {
             Refused::FromPage => "Refused: a page's link can't open a file, data or blob address here",
             Refused::Folder => "This can't be opened here",
             Refused::PageFileLink => "Only Markdown and table files open from outside this page's folder",
-            Refused::MarkdownLink(LinkWhy::OutsideFolder) => "Markdown files open from here only from this file's folder",
             Refused::MarkdownLink(LinkWhy::NewWindow | LinkWhy::OtherKind | LinkWhy::Other) => {
                 "Only Markdown files, table files and web pages open from here"
             }

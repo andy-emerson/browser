@@ -1017,8 +1017,9 @@ fn symbolic_links_are_judged_by_where_they_lead() {
     assert_eq!(reach.image(&tree.at("out.png")).map(|(_, _, k)| k), Err(Refusal::Outside));
     assert_eq!(reach.image(&tree.at("outdir/secret.png")).map(|(_, _, k)| k), Err(Refusal::Outside));
     assert_eq!(reach.image(&tree.at("outdir/notes/pic.png")).map(|(_, _, k)| k), Ok("image/png"), "back inside");
-    assert_eq!(reach.link(&tree.at("out.md")), Link::Refused(Refusal::Outside));
-    assert_eq!(reach.link(&tree.at("outdir/secret.md")), Link::Refused(Refusal::Outside));
+    let secret = Url::from_file_path(tree.0.join("secret.md").canonicalize().unwrap()).unwrap().to_string();
+    assert_eq!(reach.link(&tree.at("out.md")), Link::Markdown(secret.clone()), "a .md anywhere, as the file it leads to");
+    assert_eq!(reach.link(&tree.at("outdir/secret.md")), Link::Markdown(secret));
     assert_eq!(reach.link(&tree.at("txt.md")), Link::Refused(Refusal::NotMarkdown));
 }
 ```
@@ -1045,14 +1046,17 @@ fn a_linked_folder_is_its_real_folder() {
 
 ### Links
 
-The page itself, with a fragment, goes ahead; another `.md` of the folder
-or below opens as the `file:` address of the file it resolves to; a web address opens as a lane;
-everything else is refused: outside the folder (by `../`, encoded or
-not, or an absolute path), not Markdown, not there, or another scheme.
+The page itself, with a fragment, goes ahead; another `.md`, of the
+folder, below it or outside it (by `../` or an absolute path; the Human,
+2026-12-05 06:47), opens as the `file:` address of the file it resolves
+to; a web address opens as a lane; everything else is refused: a `..`
+hidden behind an encoded slash, not Markdown, a file
+outside the folder that is neither Markdown nor a table, not there, or
+another scheme.
 
 ```rust
 #[test]
-fn links_open_markdown_of_the_folder_and_web_pages_only() {
+fn links_open_markdown_from_anywhere_and_web_pages_only() {
     let tree = Tree::new("links-plain", false);
     let reach = tree.reach();
     let file = |p: &str| Url::from_file_path(tree.0.join(p).canonicalize().unwrap()).unwrap().to_string();
@@ -1062,11 +1066,13 @@ fn links_open_markdown_of_the_folder_and_web_pages_only() {
     assert_eq!(reach.link(&tree.at("sub/c.md#x")), Link::Markdown(file("notes/sub/c.md")));
     assert_eq!(reach.link("https://example.com/a?b#c"), Link::Web("https://example.com/a?b#c".to_string()));
     assert_eq!(reach.link("http://example.com"), Link::Web("http://example.com/".to_string()));
+    assert_eq!(reach.link(&tree.at("../secret.md")), Link::Markdown(file("secret.md")), "outside the folder");
+    let absolute = format!("mako-md://local{}", Url::from_file_path(tree.0.join("secret.md")).unwrap().path());
+    assert_eq!(reach.link(&absolute), Link::Markdown(file("secret.md")), "by an absolute path");
+    assert_eq!(reach.link(&tree.at("%2e%2e/secret.md")), Link::Markdown(file("secret.md")), "`%2e%2e` is `..` to the URL parser");
     for (address, why) in [
-        (tree.at("../secret.md"), Refusal::Outside),
-        (tree.at("%2e%2e/secret.md"), Refusal::Outside),
         (tree.at("..%2Fsecret.md"), Refusal::Outside),
-        (format!("mako-md://local{}", Url::from_file_path(tree.0.join("secret.md")).unwrap().path()), Refusal::Outside),
+        (tree.at("../secret.png"), Refusal::Outside),
         (tree.at("notes.txt"), Refusal::NotMarkdown),
         (tree.at("pic.png"), Refusal::NotMarkdown),
         (tree.at("missing.md"), Refusal::NotFound),
@@ -1083,8 +1089,9 @@ fn links_open_markdown_of_the_folder_and_web_pages_only() {
 }
 ```
 
-A page opened from a link has its own folder: from `sub/c.md`, `../a.md`
-is out of reach.
+A page opened from a link has its own folder for its images: from
+`sub/c.md`, `d.png` beside it loads, and `../pic.png` doesn't; a link to
+`../a.md` opens, as a `.md` anywhere does.
 
 ```rust
 #[test]
@@ -1092,8 +1099,10 @@ fn a_linked_page_reaches_its_own_folder() {
     let tree = Tree::new("own-folder", false);
     let Link::Markdown(c) = tree.reach().link(&tree.at("sub/c.md")) else { panic!("c.md opens") };
     let reach = Reach::of(&c).unwrap();
-    assert_eq!(reach.link(&reach.page().replace("c.md", "../a.md")), Link::Refused(Refusal::Outside));
+    let a = Url::from_file_path(tree.0.join("notes/a.md").canonicalize().unwrap()).unwrap().to_string();
+    assert_eq!(reach.link(&reach.page().replace("c.md", "../a.md")), Link::Markdown(a));
     assert_eq!(reach.image(&reach.page().replace("c.md", "d.png")).map(|(_, _, k)| k), Ok("image/png"));
+    assert_eq!(reach.image(&reach.page().replace("c.md", "../pic.png")).map(|(_, _, k)| k), Err(Refusal::Outside));
 }
 ```
 
@@ -1102,7 +1111,7 @@ extended, the Human, 2026-12-04): of the folder, below it, or outside it
 (by `../`, or by a symbolic link that leads out), as the file it resolves
 to. One named a table that resolves to something else, one that isn't
 there, and a JSON file (which doesn't open in the grid by itself) are
-refused; a `.md` outside the folder still is.
+refused.
 
 ```rust
 #[cfg(unix)]
@@ -1124,7 +1133,6 @@ fn a_markdown_page_opens_a_table_from_anywhere() {
         (tree.at("txt.csv"), Refusal::NotMarkdown),
         (tree.at("missing.csv"), Refusal::NotFound),
         (tree.at("t.json"), Refusal::NotMarkdown),
-        (tree.at("../secret.md"), Refusal::Outside),
     ] {
         assert_eq!(reach.link(&address), Link::Refused(why), "{address}");
     }
