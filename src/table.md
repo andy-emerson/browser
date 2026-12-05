@@ -262,6 +262,11 @@ enum Source {
 }
 ```
 
+A table is opened from its path, its format the path's (`open`, or
+`open_as` with a format), or from a file already open (`open_file`), for
+a caller that has judged which file it is first (`grid.md`, "The
+reader").
+
 ```rust
 impl Table {
     pub fn open(path: &Path) -> Result<Table> {
@@ -272,7 +277,10 @@ impl Table {
     }
 
     pub fn open_as(path: &Path, format: Format) -> Result<Table> {
-        let file = File::open(path)?;
+        Table::open_file(File::open(path)?, format)
+    }
+
+    pub fn open_file(file: File, format: Format) -> Result<Table> {
         guarded(|| {
             let (schema, source) = match format {
                 Format::Csv | Format::Ndjson => {

@@ -1230,11 +1230,7 @@ impl Reach {
     }
 
     pub fn render_and_links(&self) -> (String, Vec<(String, String)>) {
-        let opened = self.real().and_then(|real| {
-            let (file, at) = open_in(real.parent()?, &self.file).ok()?;
-            (at == real).then_some(file)
-        });
-        let (body, links) = match opened.map(|file| read_capped(file, MAX_BYTES)) {
+        let (body, links) = match self.opened().map(|file| read_capped(file, MAX_BYTES)) {
             Some(Ok(Some(bytes))) => to_html_and_links(&String::from_utf8_lossy(&bytes)),
             Some(Ok(None)) => ("<p>This file is too large to show: it is over 4 MB.</p>\n".to_string(), Vec::new()),
             _ => ("<p>This file couldn't be read.</p>\n".to_string(), Vec::new()),
@@ -1244,6 +1240,22 @@ impl Reach {
 
     pub fn refused_page(&self) -> String {
         page_html(&self.title(), "<p>This file was refused: its name now leads to another file.</p>\n")
+    }
+}
+```
+
+`opened` is that open: the page's file, opened bounded by the folder of
+the file it resolved to, or nothing if what was opened is not that file
+(`real`). The grid's reader opens a `judged` table file with it too
+(`grid.md`, "The reader"), so a table lane made from a link is held to
+the same rule as a Markdown one.
+
+```rust
+impl Reach {
+    pub fn opened(&self) -> Option<File> {
+        let real = self.real()?;
+        let (file, at) = open_in(real.parent()?, &self.file).ok()?;
+        (at == real).then_some(file)
     }
 }
 ```

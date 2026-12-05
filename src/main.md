@@ -3740,10 +3740,7 @@ impl Browser {
     fn open_markdown_behind(&mut self, id: &str, file: &str, title: &str) {
         let Ok(url) = self.user_address(file, false) else { return };
         let Some(page) = self.ui.rows.open_behind(id, &url, title) else { return };
-        let why = match self.running.get(id) {
-            Some(Running::Markdown(_)) => ui::Refused::MarkdownLink,
-            _ => ui::Refused::PageMarkdownLink,
-        };
+        let why = link_refusal(&url, !matches!(self.running.get(id), Some(Running::Markdown(_))));
         self.judged.insert(page.clone(), (url.clone(), why));
         testlog::event!("open-behind", { "entry": id, "url": url, "page": page, "title": title, "markdown": true });
         self.apply();
@@ -5022,6 +5019,22 @@ names the one page it shows). Any other is late: it is logged
 (`markdown-late`) and dropped, so it never replaces the page the user
 went to since.
 
+`link_refusal` is the refusal a link's page is noted in `judged` with,
+and so the notice it gets if its name leads elsewhere when it opens: a
+table file's (`PageTableLink`; only a local web page links to one), or a
+Markdown file's from a web page (`PageMarkdownLink`) or from a Markdown
+page (`MarkdownLink`).
+
+```rust
+fn link_refusal(url: &str, from_page: bool) -> ui::Refused {
+    match (grid::is_table(url), from_page) {
+        (true, _) => ui::Refused::PageTableLink,
+        (false, true) => ui::Refused::PageMarkdownLink,
+        (false, false) => ui::Refused::MarkdownLink,
+    }
+}
+```
+
 `open_web_lane` opens a web address a Markdown page linked to as a new
 lane, first in the list as every new lane is (D225, D217), and selected,
 as a favorite opens one (`open_lane`, which checks it as an address and
@@ -5045,8 +5058,7 @@ impl Browser {
             return;
         }
         testlog::event!("markdown-here", { "entry": id, "url": url });
-        let why = if asked.is_some() { ui::Refused::PageMarkdownLink } else { ui::Refused::MarkdownLink };
-        self.judged.insert(id.to_string(), (url.clone(), why));
+        self.judged.insert(id.to_string(), (url.clone(), link_refusal(&url, asked.is_some())));
         self.ui.rows.set_url(id, &url);
         self.ui.rows.set_title(id, "");
         self.stop(id);
@@ -5103,7 +5115,18 @@ no other. The data stays in Rust: the page is sent the columns, the
 count, the rows it asks for as they come into view, and the value of the
 cell selected (`grid::Reply`).
 
-Its `entry-opened` event names its kind, `table`.
+A table opened from a link (in the page's place, or as a lane that
+waited) is noted in `judged`, as a Markdown page made that way is ("A
+Markdown page"), and is opened `judged` by its reader for as long as it
+keeps that address (`grid::Reader::open`, with `markdown::Reach::judged`):
+if its name now leads elsewhere, the reader refuses it (`grid::Reply::Refused`)
+and nothing of the file it leads to is read, and the refusal noted with
+it (`PageTableLink`) is sent to main as the page's (`ViewEvent::Refused`),
+which shows it in a notice if the page is focused. A table the user
+named is opened by its name.
+
+Its `entry-opened` event names its kind, `table`, and whether it was
+opened `judged`.
 
 In a test-hooks build, `MAKO_TEST_COUNT_DELAY_MS` holds a count's reply
 (`counted` or `count-failed`) that long in the reader's thread before it
@@ -5125,14 +5148,19 @@ impl Browser {
         if let Some(name) = path.file_name() {
             self.ui.rows.set_title(id, &grid::inert(&name.to_string_lossy()));
         }
+        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, why)| why);
+        let reach = judged.and_then(|_| viewer::markdown::Reach::of(url)).map(viewer::markdown::Reach::judged);
         let replies = to.clone();
-        let reader = grid::Reader::open(path, move |reply| {
+        let reader = grid::Reader::open(path, reach, move |reply| {
             #[cfg(feature = "test-hooks")]
             test_count_delay(&reply);
+            if let (grid::Reply::Refused { .. }, Some(why)) = (&reply, judged) {
+                replies.send(ViewEvent::Refused(why));
+            }
             replies.send(ViewEvent::TableReply(reply));
         });
         self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()) }));
-        testlog::event!("entry-opened", { "entry": id, "kind": "table", "url": url });
+        testlog::event!("entry-opened", { "entry": id, "kind": "table", "url": url, "judged": judged.is_some() });
         true
     }
 }
@@ -5187,6 +5215,7 @@ impl Browser {
                 testlog::event!("grid-reply", { "entry": id, "type": "opened", "rows": rows, "columns": columns.len() });
             }
             grid::Reply::Failed { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "failed", "message": message }),
+            grid::Reply::Refused { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "refused", "message": message }),
             grid::Reply::Counted { rows } => testlog::event!("grid-reply", { "entry": id, "type": "counted", "rows": rows }),
             grid::Reply::CountFailed { message } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "count-failed", "message": message });

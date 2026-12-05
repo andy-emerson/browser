@@ -350,8 +350,9 @@ body { display: flex; flex-direction: column; }
     select(0, 0);
   }
 
-  function failed(reply) {
+  function failed(reply, heading) {
     for (const id of ["bar", "grid", "status"]) $(id).hidden = true;
+    if (heading) $("failed-heading").textContent = heading;
     $("failed-file").textContent = reply.name;
     $("failed-message").textContent = reply.message;
     $("failed").hidden = false;
@@ -378,6 +379,9 @@ body { display: flex; flex-direction: column; }
           break;
         case "failed":
           failed(reply);
+          break;
+        case "refused":
+          failed(reply, "This file was refused");
           break;
         case "counted":
           total = reply.rows;

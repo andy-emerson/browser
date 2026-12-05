@@ -28,6 +28,7 @@ reader, and passes the page's asks to it and its replies to the page.
 
 ```rust
 use crate::table::{self, Cell, Format, Table};
+use crate::viewer::markdown::Reach;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -330,6 +331,9 @@ own:
 - `failed`: the file couldn't be opened (a bad, truncated or wrong-format
   file, a file not there), with the reader's error: the page shows its
   error page instead of the grid;
+- `refused`: the file was refused before anything of it was read (a
+  `judged` file whose name now leads elsewhere, "The reader"), with why:
+  the page shows its error page, saying the file was refused;
 - `counted`, or `count-failed` with the reader's error: the rows of a CSV
   or JSON file, once counted;
 - `rows`: the lines of an ask for rows (`fetch`), from its first row and
@@ -354,6 +358,7 @@ pub struct Column {
 pub enum Reply {
     Opened { name: String, format: &'static str, columns: Vec<Column>, rows: Option<usize>, limit: usize },
     Failed { name: String, message: String },
+    Refused { name: String, message: String },
     Counted { rows: usize },
     CountFailed { message: String },
     Rows { seq: u64, from: usize, left: usize, lines: Vec<Line> },
@@ -383,16 +388,33 @@ closes the file.
 If the thread can't be started, the page is told the file couldn't be
 opened, with the system's error.
 
+A table whose address is the file a page's link resolved to (one opened
+in the page's place, or behind and waiting: `main.md`, "A table") is
+opened `judged`, as such a Markdown page is (`markdown.md`, "What the
+page may load"): its address was the file's real path when the folder
+rule let the link through, and must still be when the reader opens it.
+If the name now leads elsewhere (the file was swapped for a symbolic
+link out of the folder while the lane waited), the file is refused
+(`Reply::Refused`, `MOVED`) and nothing of the file it leads to is read;
+otherwise the reader reads the file it judged (`Reach::opened`). The
+check is made on the reader's thread, as every open of the file is. A
+table the user named (typed, dropped, picked) is opened by its name, as
+a Markdown page the user named is.
+
 ```rust
+pub const MOVED: &str = "Its name now leads to another file.";
+
 pub struct Reader {
     asks: mpsc::Sender<GridMessage>,
 }
 
 impl Reader {
-    pub fn open(path: PathBuf, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
+    pub fn open(path: PathBuf, judged: Option<Reach>, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
         let (asks, taken) = mpsc::channel();
         let (name, answer) = (shown(&file_name(&path)), reply.clone());
-        let started = std::thread::Builder::new().name("mako-table".into()).spawn(move || serve(&path, &taken, &answer));
+        let started = std::thread::Builder::new()
+            .name("mako-table".into())
+            .spawn(move || serve(&path, judged.as_ref(), &taken, &answer));
         if let Err(e) = started {
             reply(Reply::Failed { name, message: format!("the file's reader couldn't start: {e}") });
         }
@@ -411,13 +433,21 @@ fn file_name(path: &Path) -> String {
 }
 ```
 
-`serve` opens the file and says so (`opened`, or `failed` and the thread
-ends), then answers the asks (`answer`).
+`serve` opens the file and says so (`opened`, or `failed` or `refused`
+and the thread ends), then answers the asks (`answer`).
 
 ```rust
-fn serve(path: &Path, asks: &mpsc::Receiver<GridMessage>, reply: &impl Fn(Reply)) {
+fn serve(path: &Path, judged: Option<&Reach>, asks: &mpsc::Receiver<GridMessage>, reply: &impl Fn(Reply)) {
     let name = shown(&file_name(path));
-    let mut table = match Table::open(path) {
+    let opened = match judged {
+        None => Table::open(path),
+        Some(reach) if reach.moved() => return reply(Reply::Refused { name, message: MOVED.into() }),
+        Some(reach) => match (reach.opened(), Format::from_path(path)) {
+            (Some(file), Some(format)) => Table::open_file(file, format),
+            _ => Err(table::Error("the file couldn't be read".into())),
+        },
+    };
+    let mut table = match opened {
         Ok(table) => table,
         Err(e) => return reply(Reply::Failed { name, message: inert(&e.0) }),
     };

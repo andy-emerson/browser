@@ -392,7 +392,7 @@ rows; and answers a cell, whole and inert.
 ```rust
 fn reader(path: PathBuf) -> (Reader, Receiver<Reply>) {
     let (to, from) = mpsc::channel();
-    (Reader::open(path, move |r| drop(to.send(r))), from)
+    (Reader::open(path, None, move |r| drop(to.send(r))), from)
 }
 
 #[test]
@@ -472,6 +472,43 @@ fn a_column_s_type_is_sent_inert() {
     let Reply::Opened { columns, .. } = replies.recv().unwrap() else { panic!("not opened") };
     let kind = &columns[0].kind;
     assert!(kind.starts_with("Struct(") && !kind.chars().any(|c| c == '\u{202e}' || c.is_control()), "{kind}");
+}
+```
+
+A `judged` table (one whose address is the file a page's link resolved
+to) is opened while its name is still that file, and refused once its
+name leads elsewhere: swapped for a symbolic link out of its folder, it
+is answered `refused`, with `MOVED`, and nothing else (the thread ends,
+having read nothing of the file it leads to). The same file named by the
+user, not `judged`, opens where it leads, as a dotfiles manager's link
+does. This fails if a judged table is opened by its name alone.
+
+```rust
+#[test]
+fn a_judged_table_is_refused_once_its_name_leads_elsewhere() {
+    let folder = Folder::new("judged");
+    let notes = folder.0.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let b = notes.join("b.csv");
+    std::fs::write(&b, "id\n1\n").unwrap();
+    let secret = folder.write("secret.csv", "secret\nx\n");
+    let url = url::Url::from_file_path(&b).unwrap().to_string();
+    let judged = || Some(Reach::of(&url).unwrap().judged());
+    let open = |judged: Option<Reach>| {
+        let (to, from) = mpsc::channel();
+        (Reader::open(b.clone(), judged, move |r| drop(to.send(r))), from)
+    };
+    let (_reader, replies) = open(judged());
+    let Reply::Opened { columns, .. } = replies.recv().unwrap() else { panic!("not opened while its name is the file") };
+    assert_eq!(columns[0].name, "id");
+    std::fs::remove_file(&b).unwrap();
+    std::os::unix::fs::symlink("../secret.csv", &b).unwrap();
+    let (_reader, replies) = open(judged());
+    assert_eq!(replies.recv().unwrap(), Reply::Refused { name: "b.csv".into(), message: MOVED.into() });
+    assert!(replies.recv().is_err(), "nothing after the refusal");
+    let (_reader, replies) = open(None);
+    let Reply::Opened { columns, .. } = replies.recv().unwrap() else { panic!("not opened as named") };
+    assert_eq!((columns[0].name.as_str(), secret.exists()), ("secret", true));
 }
 ```
 
