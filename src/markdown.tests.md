@@ -1847,37 +1847,85 @@ fn a_local_page_opens_a_table_from_anywhere_by_a_followed_link_only() {
 }
 ```
 
-A local page's link is in its folder by where both really are
-(`in_folder_of`, which macOS asks of a link opened behind to a file that
-isn't a viewer's): a file of the folder or below is; one whose `%2F`
-spelling decodes to a path out of it isn't, nor one through a linked
-folder inside it that leads out, nor one that isn't there, nor any from
-a page that isn't local.
+A local page's link opened behind to a file that isn't a viewer's is
+judged by where both really are (`behind_file`, which macOS asks): a
+file of the folder or below opens, as the file it resolves to; one whose
+`%2F` spelling decodes to a path out of it doesn't, nor one through a
+linked folder inside it that leads out, nor one that isn't there, nor a
+folder (the page's own, `./` or `.`, whose read access would be the
+folder above), nor any from a page that isn't local. A path whose
+percent-encoding doesn't decode (a bare `%`, `%ZZ`, bytes that aren't
+UTF-8) names no file there, and is refused.
 
 ```rust
 #[cfg(unix)]
 #[test]
-fn a_link_is_in_the_folder_by_where_it_really_leads() {
+fn a_file_opened_behind_must_really_be_a_file_of_the_folder() {
     let tree = Tree::new("in-folder", false);
     std::fs::create_dir_all(tree.0.join("x")).unwrap();
     std::fs::write(tree.0.join("x/evil.html"), "e").unwrap();
     std::fs::write(tree.0.join("notes/page.html"), "p").unwrap();
+    std::fs::write(tree.0.join("notes/z.html"), "z").unwrap();
     std::os::unix::fs::symlink(tree.0.join("x"), tree.0.join("notes/l")).unwrap();
     let file = |p: &str| Url::from_file_path(tree.0.join(p)).unwrap().to_string();
+    let real = |p: &str| Url::from_file_path(tree.0.join(p).canonicalize().unwrap()).unwrap().to_string();
     let page = file("notes/page.html");
-    assert!(in_folder_of(&page, &file("notes/b.md")));
-    assert!(in_folder_of(&page, &file("notes/sub/c.md")));
-    let notes = file("notes/");
-    for outside in [
-        format!("{notes}..%2Fx%2Fevil.html"),
-        format!("{notes}sub/..%2F..%2Fx%2Fevil.html"),
-        file("notes/l/evil.html"),
-        file("x/evil.html"),
-        file("notes/missing.html"),
+    assert_eq!(behind_file(&page, &file("notes/z.html")), Ok(real("notes/z.html")));
+    assert_eq!(behind_file(&page, &file("notes/sub/c.md")), Ok(real("notes/sub/c.md")));
+    assert_eq!(behind_file(&page, &format!("{}/sub/../z.html", file("notes"))), Ok(real("notes/z.html")));
+    let notes = format!("{}/", file("notes"));
+    assert!(notes.ends_with("/notes/"), "{notes}");
+    for (target, why) in [
+        (format!("{notes}..%2Fx%2Fevil.html"), Refusal::Outside),
+        (format!("{notes}sub/..%2F..%2Fx%2Fevil.html"), Refusal::Outside),
+        (file("notes/l/evil.html"), Refusal::Outside),
+        (file("x/evil.html"), Refusal::Outside),
+        (file("notes/missing.html"), Refusal::NotFound),
+        (notes.clone(), Refusal::NotMarkdown),
+        (format!("{notes}."), Refusal::NotMarkdown),
+        (file("notes/sub"), Refusal::NotMarkdown),
     ] {
-        assert!(!in_folder_of(&page, &outside), "{outside}");
+        assert_eq!(behind_file(&page, &target), Err(why), "{target}");
     }
-    assert!(!in_folder_of("https://example.com/", &file("notes/b.md")));
+    assert_eq!(behind_file("https://example.com/", &file("notes/z.html")), Err(Refusal::Outside));
+    for broken in ["z%ZZ.html", "z%.html", "z%FF.html", "%E2%82.html"] {
+        assert_eq!(behind_file(&page, &format!("{notes}{broken}")), Err(Refusal::NotFound), "a path that doesn't decode: {broken}");
+    }
+}
+```
+
+A lane made from such a link is checked again as it loads
+(`still_itself`): its file, unchanged, passes; swapped after it was
+judged for a symbolic link (to a file out of the folder, or by a folder
+of its path), it is refused as moved; gone, or now a folder, refused too.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn a_file_lane_is_refused_if_its_name_leads_elsewhere_when_it_loads() {
+    let tree = Tree::new("still-itself", false);
+    std::fs::write(tree.0.join("notes/page.html"), "p").unwrap();
+    std::fs::create_dir_all(tree.0.join("notes/d")).unwrap();
+    for name in ["z.html", "y.html", "w.html", "d/v.html"] {
+        std::fs::write(tree.0.join("notes").join(name), "f").unwrap();
+    }
+    std::fs::write(tree.0.join("evil.html"), "e").unwrap();
+    let page = Url::from_file_path(tree.0.join("notes/page.html")).unwrap().to_string();
+    let lane = |name: &str| behind_file(&page, Url::from_file_path(tree.0.join("notes").join(name)).unwrap().as_str()).unwrap();
+    let (z, y, w, v) = (lane("z.html"), lane("y.html"), lane("w.html"), lane("d/v.html"));
+    assert_eq!(still_itself(&z), Ok(()), "unchanged");
+    std::fs::remove_file(tree.0.join("notes/y.html")).unwrap();
+    std::os::unix::fs::symlink(tree.0.join("evil.html"), tree.0.join("notes/y.html")).unwrap();
+    assert_eq!(still_itself(&y), Err(Refusal::Moved), "swapped for a link out of the folder");
+    std::fs::rename(tree.0.join("notes/d"), tree.0.join("notes/d2")).unwrap();
+    std::fs::create_dir_all(tree.0.join("elsewhere")).unwrap();
+    std::fs::write(tree.0.join("elsewhere/v.html"), "e").unwrap();
+    std::os::unix::fs::symlink(tree.0.join("elsewhere"), tree.0.join("notes/d")).unwrap();
+    assert_eq!(still_itself(&v), Err(Refusal::Moved), "a folder of its path swapped for a link");
+    std::fs::remove_file(tree.0.join("notes/w.html")).unwrap();
+    assert_eq!(still_itself(&w), Err(Refusal::NotFound), "gone");
+    std::fs::create_dir_all(tree.0.join("notes/w.html")).unwrap();
+    assert_eq!(still_itself(&w), Err(Refusal::NotMarkdown), "a folder now");
 }
 ```
 

@@ -408,16 +408,19 @@
     // Judged by the decoded path, as the browser judges it: a slash hidden
     // by its encoding (%2F, %5C) makes a path that reads as the folder's
     // but leads elsewhere, so such a link counts as out of the folder.
-    let path;
+    // A path that doesn't decode (a bare %, %ZZ, bytes that aren't UTF-8)
+    // can't be judged as the browser would read it, so it counts as out of
+    // the folder and as no viewer's file: refused, with the notice.
+    let path = null;
     try {
       path = decodeURIComponent(to.pathname);
     } catch (err) {
-      return;
+      path = null;
     }
-    const hidden = /%2f|%5c/i.test(to.pathname);
+    const hidden = path === null || /%2f|%5c/i.test(to.pathname);
     if (!hidden && to.href.startsWith(new URL('.', location.href).href)) return;
     e.preventDefault();
-    const how = viewerFile.test(path) ? (behind ? 'behind' : 'here') : 'refused';
+    const how = path !== null && viewerFile.test(path) ? (behind ? 'behind' : 'here') : 'refused';
     try {
       handler.postMessage('F\t' + how + '\t' + to.href);
     } catch (err) {

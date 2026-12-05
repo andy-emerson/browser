@@ -1003,7 +1003,7 @@ script said) is judged as a link the user followed (`wrapper::judging`,
 (`wrapper/mod.md`, `judge`), which opens it itself, judged and checked
 again as it opens, as any such link is; it never loads in the view. Any
 other is refused with its notice (`FileLinks::refuse`,
-`ui::Refused::PageFileLink`), where WebKit alone would have dropped the
+`ui::Refused::PageFileLink`, `OutsideFolder`), where WebKit alone would have dropped the
 click with no word: a local page's script can steer the user's click (a
 link swapped as it is pressed, or an invisible link over the page), so
 only a viewer's file, which runs nothing, opens from outside the folder
@@ -2131,7 +2131,7 @@ provisional).
 pub const LOADS_FOLDERS: bool = false;
 ```
 
-`BEHIND_IN_FOLDER` says whether a local page's link opened behind to a
+`behind_in_folder` says whether a local page's link opened behind to a
 file that is neither Markdown nor a table must lie in the page's folder
 or below (`wrapper/mod.md`, `judge`). On macOS it must: a click on such
 a link out of the folder opens nothing (the Human's ruling of 2026-12-05
@@ -2139,7 +2139,9 @@ a link out of the folder opens nothing (the Human's ruling of 2026-12-05
 nothing either.
 
 ```rust
-pub const BEHIND_IN_FOLDER: bool = true;
+pub fn behind_in_folder() -> bool {
+    true
+}
 ```
 
 ## The saved store

@@ -1751,12 +1751,27 @@ grid in the page's place (W6): `opens_from_as` is `opens_from` with the
 kind of file asked for, which the name must have as written and as
 resolved (`NotMarkdown` otherwise, the refusal's name kept from W4).
 
-`in_folder_of` says whether a local page's link leads to a file in the
-page's folder or below by where both really are: the page's folder
-resolved (`Reach::folder`), and the link's path decoded and resolved,
-every `..` and symbolic link followed. A file that isn't there, or a
-page that isn't local, is not in the folder. It reads the disk, so the
-wrapper asks it on the view's reader (`wrapper/mod.md`, `judge`).
+`behind_file` judges a local page's link opened behind to a file that is
+neither Markdown nor a table, where that must be in the page's folder or
+below (`wrapper/mod.md`, `judge`): by where both really are, the page's
+folder resolved (`Reach::folder`), and the link's path decoded and
+resolved, every `..` and symbolic link followed. It gives the `file:`
+address of the file it resolved to, so the lane's load reads that
+file's own folder, never one above the page's. A file out of the folder
+(`Outside`), one that isn't there (`NotFound`), and a folder or
+anything else that isn't a plain file (`NotMarkdown`, of another kind:
+a link to the page's own folder, `./`, whose read access would be the
+folder above), are refused, and so is any link from a page that isn't
+local. It reads the disk, so the wrapper asks it on the view's reader.
+
+`still_itself` is that lane's check as it loads, the same as a Markdown
+or table lane's (`Reach::moved`): its address, the file's real path when
+it was judged, must still be the real path of a plain file, or it is
+refused (`Moved`: its name now leads to another file, a folder of its
+path swapped for a symbolic link, say; `NotFound`; `NotMarkdown`). A
+file put in its place under the same name is read, as for a Markdown
+lane. It reads the disk too, and main asks it off its thread
+(`main.md`, `open_page`).
 
 `opens_anywhere` opens a linked file wherever it is, bounded by the
 folder it resolves to, by the same steps as a file of a page's folder
@@ -1779,13 +1794,30 @@ pub fn opens_from_as(page: Option<&str>, target: &str, followed: bool, kind: fn(
     opens_anywhere(&named, kind)
 }
 
-pub fn in_folder_of(page: &str, target: &str) -> bool {
-    let folder = Reach::of(page).map(|r| r.folder().to_path_buf());
-    let file = Url::parse(target).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
-    match (folder, file.and_then(|f| f.canonicalize().ok())) {
-        (Some(folder), Some(real)) => real.starts_with(&folder),
-        _ => false,
+pub fn behind_file(page: &str, target: &str) -> Result<String, Refusal> {
+    let folder = Reach::of(page).ok_or(Refusal::Outside)?.folder().to_path_buf();
+    let named = Url::parse(target).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
+    let real = named.ok_or(Refusal::Scheme)?.canonicalize().map_err(|_| Refusal::NotFound)?;
+    if !real.starts_with(&folder) {
+        return Err(Refusal::Outside);
     }
+    if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
+        return Err(Refusal::NotMarkdown);
+    }
+    Url::from_file_path(&real).map(String::from).map_err(|()| Refusal::Outside)
+}
+
+pub fn still_itself(url: &str) -> Result<(), Refusal> {
+    let path = Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
+    let path = path.ok_or(Refusal::Scheme)?;
+    let real = path.canonicalize().map_err(|_| Refusal::NotFound)?;
+    if real != path {
+        return Err(Refusal::Moved);
+    }
+    if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
+        return Err(Refusal::NotMarkdown);
+    }
+    Ok(())
 }
 
 pub fn opens_anywhere(named: &Path, kind: fn(&Path) -> bool) -> Result<String, Refusal> {

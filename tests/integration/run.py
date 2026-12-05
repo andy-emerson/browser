@@ -37089,7 +37089,8 @@ def scenario_local_html_behind_outside():
     local-links-anywhere's step 1 does for a click in place): a middle
     click on a link to ../b/x.html opens it behind, as a click opens it in
     place. On macOS it is refused with a notice (BEHIND_IN_FOLDER,
-    markdown::in_folder_of; not checked here). When the bug is closed
+    markdown::behind_file; checked on Linux under macOS's rule by
+    local-file-behind-rule). When the bug is closed
     this check is to be turned round.
 
     root/a/links.html, typed into e1, has two links, each half the page:
@@ -37150,6 +37151,146 @@ def scenario_local_html_behind_outside():
     lanes = [e["detail"] for e in ev if e["event"] == "open-behind" and e["t"] >= seen.get("t hidden", float("inf"))]
     check(f"{label}: a link whose path hides a slash in its encoding is refused behind, with a notice, and makes no lane",
           bool(seen.get("hidden")) and bool(seen.get("notice")) and lanes == [], lanes)
+
+
+def scenario_local_file_behind_rule():
+    """macOS's rule for a local page's link opened behind to a file that
+    is neither Markdown nor a table (the Human's ruling of 2026-12-05
+    06:22, (a); the review of 05aadb3), run on Linux with the test hook
+    that asks for it (MAKO_TEST_BEHIND_IN_FOLDER): the file must really be
+    a file of the page's folder or below, its lane is noted as made from
+    such a link (navigator link = "file"), and it is checked again when
+    it loads, after a relaunch too.
+
+    root/a/links.html, typed into e1, has four links, each a quarter of
+    the page, top to bottom: z.html and w.html (beside it), ../b/x.html
+    (outside its folder), and ./ (its own folder).
+
+    1. Middle clicks on z.html and w.html: each judged (file-behind, as
+       its real path) and opened behind as a waiting lane.
+    2. A middle click on ../b/x.html: refused (Refuse(PageFileLink),
+       Outside) with the notice "Only Markdown and table files open from
+       outside this page's folder", and no lane.
+    3. A middle click on ./: refused (NotMarkdown: no file) with the
+       notice "This file's name leads to a file of another kind", and no
+       lane (its read access would have been the folder above).
+    4. The browser quits; the navigator holds both lanes marked "file".
+       z.html is swapped for a symbolic link to ../b/x.html, and the
+       browser relaunched on the same data. The w.html lane, selected, is
+       checked (file-checked, no refusal) and loads w.html; the z.html
+       lane, selected, is refused (file-checked, PageFileLink(Moved)) with
+       the notice "This file's name now leads to another file", and
+       nothing loads in it."""
+    root = table_folder()
+    a, b = root / "a", root / "b"
+    a.mkdir()
+    b.mkdir()
+    (a / "z.html").write_text("<!doctype html><title>z page</title><p>z")
+    (a / "w.html").write_text("<!doctype html><title>w page</title><p>w")
+    (b / "x.html").write_text("<!doctype html><title>x page</title><p>x")
+    strip = "position:fixed;left:0;right:0;height:25%;display:block"
+    (a / "links.html").write_text(
+        "<!doctype html><title>links</title>"
+        f"<a href=\"z.html\" style=\"{strip};top:0\">Z</a>"
+        f"<a href=\"w.html\" style=\"{strip};top:25%\">W</a>"
+        f"<a href=\"../b/x.html\" style=\"{strip};top:50%\">X</a>"
+        f"<a href=\"./\" style=\"{strip};top:75%\">Folder</a>")
+    url = lambda p: "file://" + str(p)
+    links_url, z_url, w_url, x_url = url(a / "links.html"), url(a / "z.html"), url(a / "w.html"), url(b / "x.html")
+    folder_url = url(a) + "/"
+    data = WORK / f"file-behind-data-{time.time_ns()}"
+    hook = {"MAKO_TEST_BEHIND_IN_FOLDER": "1"}
+    seen = {}
+
+    def notice(text, after, what):
+        return logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == text, what, after=after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": links_url}):
+            return
+        if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                      and e["detail"]["url"] == links_url, "links.html loaded", after=t):
+            return
+        a_ = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+        r = arranged_pages(a_)[0]
+        at = lambda quarter: (str(r[0] + r[2] // 2), str(r[1] + (2 * quarter + 1) * r[3] // 8))
+        for name, u, quarter in (("z", z_url, 0), ("w", w_url, 1)):
+            t = time.time()
+            xdo("mousemove", "--window", wid, *at(quarter), "click", "2")
+            seen[f"{name} judged"] = logged(is_event("file-behind", entry="e1", url=u), f"{name}.html judged", after=t)
+            seen[f"{name} lane"] = logged(lambda e: e["event"] == "open-behind" and e["detail"]["url"] == u
+                                          and e["detail"].get("file") is True, f"{name}.html's lane", after=t)
+        t = seen["t refusals"] = time.time()
+        xdo("mousemove", "--window", wid, *at(2), "click", "2")
+        seen["x"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("url") == x_url
+                           and e["detail"].get("decision") == "Refuse(PageFileLink)", "../b/x.html refused", after=t)
+        seen["x notice"] = notice("Only Markdown and table files open from outside this page's folder", t, "its notice")
+        t = time.time()
+        xdo("mousemove", "--window", wid, *at(3), "click", "2")
+        seen["folder"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("url") == folder_url
+                                and e["detail"].get("decision") == "Refuse(PageFileLink)", "./ refused", after=t)
+        seen["folder notice"] = notice("This file's name leads to a file of another kind", t, "its notice")
+        watch_on(time.time(), 1)  # the subject: no lane for either refusal
+        seen["t end"] = time.time()
+        seen["end"] = True
+
+    log = steps_run(None, drive, data_dir=data, extra=hook)
+    ev = events(log)
+    label = "File behind, macOS's rule"
+    check(f"{label}: control: every step was reached", seen.get("end") is True, sorted(seen))
+    for name in ("z", "w"):
+        check(f"{label}: a middle click on {name}.html beside the page makes a waiting lane, judged as its real path",
+              bool(seen.get(f"{name} judged")) and bool(seen.get(f"{name} lane")))
+    lanes = [e["detail"] for e in ev if e["event"] == "open-behind" and seen.get("t refusals", 0) <= e["t"]]
+    check(f"{label}: a middle click on a file outside the folder is refused (Outside), with its notice, and makes no lane",
+          (seen.get("x") or {}).get("detail", {}).get("why") == "Outside" and bool(seen.get("x notice")), seen.get("x"))
+    check(f"{label}: a middle click on the page's own folder (./) is refused (no file), with its notice, and makes no lane",
+          (seen.get("folder") or {}).get("detail", {}).get("why") == "NotMarkdown" and bool(seen.get("folder notice"))
+          and lanes == [], (seen.get("folder"), lanes))
+    text = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
+    check(f"{label}: both lanes are saved marked as made from such a link",
+          text.count('link = "file"') == 2, text[-600:])
+    (a / "z.html").unlink()
+    (a / "z.html").symlink_to("../b/x.html")
+    again = {}
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        pane = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], z_url)[1] is not None
+                      and pane_page(e["detail"], w_url)[1] is not None, "both lanes in the pane after the relaunch")
+        if not pane:
+            return
+        for name, u in (("w", w_url), ("z", z_url)):
+            row, page = pane_page(pane["detail"], u)
+            t = again[f"t {name}"] = time.time()
+            if not (row and handled(st, "pane", {"type": "select", "row": row["id"]})):
+                return
+            again[f"{name} page"] = page["id"]
+            again[f"{name} checked"] = logged(is_event("file-checked", entry=page["id"], url=u), f"{name}.html checked", after=t)
+            if name == "w":
+                again["w loaded"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                           and e["detail"]["entry"] == page["id"] and e["detail"]["url"] == w_url,
+                                           "w.html loaded", after=t)
+            else:
+                again["z notice"] = notice("This file's name now leads to another file", t, "the moved lane's notice")
+                watch_on(time.time(), 1)  # the subject: nothing loads in the refused lane
+        again["end"] = True
+
+    log2 = steps_run(None, relaunch, data_dir=data, extra=hook)
+    ev2 = events(log2)
+    check(f"{label}: relaunched: control: every step was reached", again.get("end") is True, sorted(again))
+    w = (again.get("w checked") or {}).get("detail") or {}
+    check(f"{label}: relaunched, an unchanged lane is checked and loads its file",
+          bool(w) and w.get("refused") is None and bool(again.get("w loaded")), w)
+    z = (again.get("z checked") or {}).get("detail") or {}
+    z_loads = [e["detail"] for e in ev2 if e["event"] == "page-load" and e["detail"].get("entry") == again.get("z page")]
+    check(f"{label}: relaunched, a lane whose file was swapped for a link out of the folder is refused, with the notice, and loads nothing",
+          z.get("refused") == "PageFileLink(Moved)" and bool(again.get("z notice")) and z_loads == [], (z, z_loads))
 
 
 SCENARIOS = {
@@ -37372,6 +37513,7 @@ SCENARIOS = {
     "markdown-md-anywhere": scenario_markdown_md_anywhere,
     "local-html-behind": scenario_local_html_behind,
     "local-html-behind-outside": scenario_local_html_behind_outside,
+    "local-file-behind-rule": scenario_local_file_behind_rule,
 }
 
 

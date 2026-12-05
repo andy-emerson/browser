@@ -7074,14 +7074,20 @@ fn a_refused_viewer_link_says_why() {
     assert_eq!(md(LinkWhy::Other), "Only Markdown files, table files and web pages open from here");
     assert_eq!(md(LinkWhy::OtherKind), md(LinkWhy::Other));
     assert_eq!(md(LinkWhy::Moved), page(LinkWhy::Moved));
-    assert_eq!(Refused::PageFileLink.reason(), "Only Markdown and table files open from outside this page's folder");
-    assert_eq!(Refused::PageFileLink.heading(), "This link was refused");
+    assert_eq!(Refused::PageFileLink(LinkWhy::OutsideFolder).reason(), "Only Markdown and table files open from outside this page's folder");
+    assert_eq!(Refused::PageFileLink(LinkWhy::OutsideFolder).heading(), "This link was refused");
+    assert_eq!(Refused::PageFileLink(LinkWhy::Moved).reason(), page(LinkWhy::Moved));
+    assert_eq!(Refused::PageFileLink(LinkWhy::OtherKind).reason(), page(LinkWhy::OtherKind), "a folder, not a file");
+    assert_eq!(page(LinkWhy::Busy), "This file can't be read just now", "a busy reader isn't a folder rule");
+    assert_eq!(Refused::PageFileLink(LinkWhy::Busy).reason(), page(LinkWhy::Busy));
+    assert_eq!(link_why(R::Busy), LinkWhy::Busy);
+    assert_eq!(LinkFrom::File.refused(), Refused::PageFileLink(LinkWhy::Moved));
     for r in [Refused::MarkdownLink(LinkWhy::Other), Refused::PageMarkdownLink(LinkWhy::Other), Refused::PageTableLink(LinkWhy::Moved)] {
         assert!(!r.reason().contains("page's folder"), "{r:?}");
     }
     assert_eq!(
         [R::NotFound, R::Unreadable, R::NotMarkdown, R::Moved, R::Outside, R::Scheme, R::Busy].map(link_why),
-        [LinkWhy::Missing, LinkWhy::Missing, LinkWhy::OtherKind, LinkWhy::Moved, LinkWhy::OutsideFolder, LinkWhy::Other, LinkWhy::Other]
+        [LinkWhy::Missing, LinkWhy::Missing, LinkWhy::OtherKind, LinkWhy::Moved, LinkWhy::OutsideFolder, LinkWhy::Other, LinkWhy::Busy]
     );
 }
 ```
@@ -8309,6 +8315,23 @@ fn a_mark_is_written_for_its_page_at_its_address_and_reads_back() {
     assert_eq!(moved.matches("link = ").count(), 1, "gone elsewhere, the page has no mark\n{moved}");
     assert!(n.set_url("e1", a));
     assert_eq!(n.to_toml_marked(&noted), text, "back at the noted address, as `judged` checks it there");
+}
+```
+
+A lane made from a local page's link opened behind to a file that is
+neither Markdown nor a table (macOS) is marked `file`, and reads back as
+such, so it is checked again as it loads after a restart (the review of
+05aadb3). This fails if the new value doesn't round-trip.
+
+```rust
+#[test]
+fn a_file_links_mark_reads_back() {
+    let page = Page { id: "e1".into(), title: String::new(), url: "file:///s/z.html".into(), kind: Kind::Page, zoom: None };
+    let n = Navigator::from_items(vec![loose(row("e2", page, None))]);
+    let text = n.to_toml_marked(&marks(&[("e1", "file:///s/z.html", LinkFrom::File)]));
+    assert!(text.contains("url = \"file:///s/z.html\"\nkind = \"page\"\nlink = \"file\"\n"), "{text}");
+    let (_, read) = Navigator::read_toml(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    assert_eq!(read, marks(&[("e1", "file:///s/z.html", LinkFrom::File)]));
 }
 ```
 

@@ -108,7 +108,7 @@ can't depend on the binary, and so its tests run as unit tests.
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command`,
 `mark_keyboard`, `watch_full_screen` and `choose_file`), `place`, `raise`, `raise_dialogs`, `Divider`
-(with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`, `BEHIND_IN_FOLDER`,
+(with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`, `behind_in_folder`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
 `Finder` and `print`, `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
@@ -468,6 +468,16 @@ What a page's view or shell reports:
   file's (`file`, the one it resolved to). Main gives it a lane that
   waits unloaded, as `OpenBehind`'s, and opens it in the Markdown viewer
   once it is selected.
+- `FileBehind`: a file that is neither Markdown nor a table, which a
+  local web page linked to and the user opened behind, where the file
+  must be in the page's folder or below (`behind_in_folder`, macOS):
+  judged so (`judge`, by `markdown::behind_file`), with the link's
+  address (`link`, for its text) and the file's (`file`, the one it
+  resolved to). Main gives it a lane that waits unloaded, noted as made
+  from such a link, and checks it again when it loads.
+- `FileChecked`: that check's answer for the page's file (`url`): `None`
+  if its name still leads to itself, or the refusal (main's
+  `open_page`).
 - `SignInSent`: a name and password typed in an address were just sent,
   answering the page's request for a sign-in (`ui::ViewNavigator`'s
   `typed_sign_in`): the site as the address names it and the user name as
@@ -508,6 +518,8 @@ pub enum ViewEvent {
     OpenAsTable,
     OpenWeb(String),
     MarkdownBehind { link: String, file: String },
+    FileBehind { link: String, file: String },
+    FileChecked { url: String, refused: Option<ui::Refused> },
     SignInSent { site: String, name: String },
 }
 ```
@@ -1432,7 +1444,7 @@ pub fn build_content_view(
         move || table.send(ViewEvent::OpenAsTable),
         move |url: String| {
             testlog::event!("navigation", { "entry": file_refused.key.page, "url": url, "decision": "Refuse(PageFileLink)" });
-            file_refused.send(ViewEvent::Refused(ui::Refused::PageFileLink));
+            file_refused.send(ViewEvent::Refused(ui::Refused::PageFileLink(ui::LinkWhy::OutsideFolder)));
         },
         move |site: String, name: String| sent.send(ViewEvent::SignInSent { site, name }),
     )?;
@@ -2379,17 +2391,21 @@ its folder").
 A local page's link to any other local file that the user opens behind
 opens what a click would open in its place (the Human, 2026-12-05 06:47;
 `ui::opens_behind_from`, in main). Where a click out of the page's
-folder opens nothing (`BEHIND_IN_FOLDER`: macOS, by the ruling of
-2026-12-05 06:22, (a)), the file must be in the page's folder or below
-by where it really is (`markdown::in_folder_of`: its path decoded and
-resolved, symbolic links included, against the page's folder resolved),
-not by how the link spells it: `..%2F..%2Fx%2Fevil.html` and a linked
-folder inside the page's folder both lead out. That reads the disk, so
-it is judged on the view's reader; the page stays where it is whatever
-the answer, a file inside is sent as `OpenBehind`, and one outside is
-refused with its notice (`ui::Refused::PageFileLink`). On Linux a click
-out of the folder opens the file (the known bug), so behind opens it
-too, and this isn't asked.
+folder opens nothing (`behind_in_folder`: macOS, by the ruling of
+2026-12-05 06:22, (a)), the file must be a plain file in the page's
+folder or below by where it really is (`markdown::behind_file`: its path
+decoded and resolved, symbolic links included, against the page's folder
+resolved), not by how the link spells it: `..%2F..%2Fx%2Fevil.html` and a
+linked folder inside the page's folder both lead out, and a link to the
+folder itself (`./`) is no file. That reads the disk, so it is judged on
+the view's reader; the page stays where it is whatever the answer, a
+file inside is sent as the file it resolved to (`FileBehind`), whose
+lane main notes and checks again as it loads, so the read access its
+load grants is that file's own folder, never one above the page's; one
+outside, or no file, is refused with its notice
+(`ui::Refused::PageFileLink`, with why; a reader that couldn't be started
+gives `Busy`). On Linux a click out of the folder opens the file (the
+known bug), so behind opens it too, and this isn't asked.
 
 A refusal ends the blank-swap record of that address
 (`ViewNavigator::refused`, `ui.md`): the hook reports no failure, so
@@ -2453,16 +2469,24 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, reader: &Reader, url: St
         }
         return false;
     }
-    if FOLLOWED.get() == Followed::Behind && crate::wrapper::BEHIND_IN_FOLDER && url.starts_with("file:") {
+    if FOLLOWED.get() == Followed::Behind && crate::wrapper::behind_in_folder() && url.starts_with("file:") {
         let page = nav.borrow().committed().map(str::to_string);
         let to = to.clone();
         reader.run(Box::new(move |read| {
-            let inside = read && page.as_deref().is_some_and(|p| viewer::markdown::in_folder_of(p, &url));
-            if inside {
-                to.send(ViewEvent::OpenBehind(url));
+            let judged = if read {
+                page.as_deref().map_or(Err(viewer::markdown::Refusal::Outside), |p| viewer::markdown::behind_file(p, &url))
             } else {
-                testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(PageFileLink)" });
-                to.send(ViewEvent::Refused(ui::Refused::PageFileLink));
+                Err(viewer::markdown::Refusal::Busy)
+            };
+            match judged {
+                Ok(file) => {
+                    testlog::event!("file-behind", { "entry": to.key.page, "url": file, "link": url });
+                    to.send(ViewEvent::FileBehind { link: url, file });
+                }
+                Err(why) => {
+                    testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(PageFileLink)", "why": format!("{why:?}") });
+                    to.send(ViewEvent::Refused(ui::Refused::PageFileLink(ui::link_why(why))));
+                }
             }
         }));
         return false;

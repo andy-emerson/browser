@@ -2910,6 +2910,8 @@ impl Browser {
             ViewEvent::MarkdownBehind { link, file } => {
                 self.open_markdown_behind(id, &file, &wrapper::take_link_title(key, &link));
             }
+            ViewEvent::FileBehind { link, file } => self.open_file_behind(id, &file, &wrapper::take_link_title(key, &link)),
+            ViewEvent::FileChecked { url, refused } => self.file_checked(id, &url, refused),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
             ViewEvent::Icon(png) => {
@@ -3801,6 +3803,14 @@ address isn't the file's own (one through a symbolic link, say): that
 lane shows its address until it loads. A Markdown page's always comes
 later, by the file's address (`LinkLabel`).
 
+A local page's link opened behind to a file that is neither Markdown
+nor a table comes the same way, as the file it resolved to, where the
+file must be in the page's folder or below (`ViewEvent::FileBehind`;
+`wrapper::behind_in_folder`, macOS): `open_file_behind` makes its
+waiting lane, as `open_behind` would (`ui::opens_behind_from`), and
+notes it in `judged` as made from such a link (`ui::LinkFrom::File`), so
+it is checked again as it loads (`open_page`).
+
 ```rust
 impl Browser {
     fn open_markdown_behind(&mut self, id: &str, file: &str, title: &str) {
@@ -3812,6 +3822,18 @@ impl Browser {
         };
         self.judged.insert(page.clone(), (url.clone(), from));
         testlog::event!("open-behind", { "entry": id, "url": url, "page": page, "title": title, "markdown": true });
+        self.apply();
+    }
+
+    fn open_file_behind(&mut self, id: &str, file: &str, title: &str) {
+        let page = self.ui.rows.page(id).map(|p| p.url.clone()).unwrap_or_default();
+        if !ui::opens_behind_from(&page, file) {
+            testlog::event!("navigation", { "entry": id, "url": file, "decision": "Refuse(FromPage)" });
+            return;
+        }
+        let Some(page) = self.ui.rows.open_behind(id, file, title) else { return };
+        self.judged.insert(page.clone(), (file.to_string(), ui::LinkFrom::File));
+        testlog::event!("open-behind", { "entry": id, "url": file, "page": page, "title": title, "file": true });
         self.apply();
     }
 
@@ -4847,6 +4869,24 @@ the site-data member says (D167, `wrapper::build_content_view`): looser
 memory (D46), whose end a test-hooks build logs (`watch_store`, under
 "Test hooks"); a new page's, in its opener's.
 
+A page made from a local page's link opened behind to a file that is
+neither Markdown nor a table, noted in `judged` as such
+(`ui::LinkFrom::File`, while it keeps that address; it outlives a
+restart as every mark does), is checked again before it loads, as a
+Markdown or table lane is as it is read: its address, the file's real
+path when the link was judged in the page's folder, must still be the
+real path of a plain file (`markdown::still_itself`). The check reads
+the disk, so it runs on a thread of its own (`check_file`, one for each
+such page opened, which ends with its answer: a mount that stopped
+answering holds only it), and its answer comes back as
+`ViewEvent::FileChecked`: then the page loads, if it still has that
+address (`file_checked`), or the refusal is said in a notice if the page
+is focused, and nothing loads (`Refused::PageFileLink`: `Moved` if its
+name now leads to another file; `Busy` if the thread couldn't start).
+Only macOS notes such pages (`wrapper::behind_in_folder`); its read
+access is then the file's own folder (`wrapper::load_url`), never one
+above the page it came from. Logged as `file-checked`.
+
 ```rust
 impl Browser {
     fn open_page(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
@@ -4865,11 +4905,41 @@ impl Browser {
         };
         self.set_zoom(id, &running.view);
         self.running.insert(id.to_string(), Running::Page(running));
-        testlog::event!("entry-opened", { "entry": id, "kind": "page" });
-        self.load_user(id, url);
+        let file_link = self.judged.get(id).is_some_and(|(at, from)| at == url && *from == ui::LinkFrom::File);
+        testlog::event!("entry-opened", { "entry": id, "kind": "page", "judged": file_link });
+        if file_link {
+            check_file(to, url);
+        } else {
+            self.load_user(id, url);
+        }
         true
     }
 
+    fn file_checked(&mut self, id: &str, url: &str, refused: Option<ui::Refused>) {
+        let current = self.ui.rows.page(id).is_some_and(|p| p.url == url);
+        testlog::event!("file-checked", { "entry": id, "url": url, "refused": refused.map(|r| format!("{r:?}")), "current": current });
+        match refused {
+            None if current => self.load_user(id, url),
+            None => {}
+            Some(why) if self.focused().as_deref() == Some(id) => self.notify(ui::NoticeKind::Refused(why)),
+            Some(_) => {}
+        }
+    }
+}
+
+fn check_file(to: &wrapper::ViewSender, url: &str) {
+    let (sender, address) = (to.clone(), url.to_string());
+    let check = move || {
+        let refused = viewer::markdown::still_itself(&address).err().map(|why| match why {
+            viewer::markdown::Refusal::Moved => ui::LinkFrom::File.refused(),
+            other => ui::Refused::PageFileLink(ui::link_why(other)),
+        });
+        sender.send(ViewEvent::FileChecked { url: address, refused });
+    };
+    if std::thread::Builder::new().name("mako-file-check".into()).spawn(check).is_err() {
+        let refused = Some(ui::Refused::PageFileLink(ui::LinkWhy::Busy));
+        to.send(ViewEvent::FileChecked { url: url.to_string(), refused });
+    }
 }
 
 impl Maker {

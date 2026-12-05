@@ -2477,15 +2477,24 @@ bar, or typed as a `file:` address, opens (`ui::refuses_folder`; M5 Q26).
 pub const LOADS_FOLDERS: bool = true;
 ```
 
-`BEHIND_IN_FOLDER` says whether a local page's link opened behind to a
+`behind_in_folder` says whether a local page's link opened behind to a
 file that is neither Markdown nor a table must lie in the page's folder
 or below (`wrapper/mod.md`, `judge`). Not on Linux: WebKitGTK follows a
 click on such a link out of the folder in place, so behind opens it
 too, as a click would (the known bug of the Human's ruling of 2026-12-05
-06:22, left as it is for now).
+06:22, left as it is for now). A test-hooks build with
+`MAKO_TEST_BEHIND_IN_FOLDER` set takes macOS's rule, so the tests can
+run on Linux the judging, the lane's note and its check at load that
+macOS relies on.
 
 ```rust
-pub const BEHIND_IN_FOLDER: bool = false;
+pub fn behind_in_folder() -> bool {
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("MAKO_TEST_BEHIND_IN_FOLDER").is_some() {
+        return true;
+    }
+    false
+}
 ```
 
 ## Content rules

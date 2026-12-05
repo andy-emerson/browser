@@ -236,8 +236,15 @@ pub struct Page {
 which refusal a Markdown file's page gets if its file now leads
 elsewhere (`refused`, for `LinkWhy::Moved`; `Refused`, under "The error
 page"): `markdown`, a Markdown page's (`Refused::MarkdownLink`), or
-`page`, a web page's (`Refused::PageMarkdownLink`). A table file's page
-gets the table link's refusal from either (main's `link_refusal`).
+`page`, a web page's (`Refused::PageMarkdownLink`), or `file`, a local
+web page's link opened behind to a file that is neither Markdown nor a
+table, which macOS lets through only from the page's folder or below
+(`Refused::PageFileLink`; `wrapper/mod.md`, `judge`), and whose lane is
+checked again as it loads (main's `open_page`). A table file's page gets
+the table link's refusal from any (main's `link_refusal`). `file` is new
+in version 6's files as this build writes them: a build that doesn't
+know it reads it as `markdown` (`lenient_link`), a mark that is checked,
+as it reads any value it doesn't know.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +252,7 @@ gets the table link's refusal from either (main's `link_refusal`).
 pub enum LinkFrom {
     Markdown,
     Page,
+    File,
 }
 
 impl LinkFrom {
@@ -252,6 +260,7 @@ impl LinkFrom {
         match self {
             LinkFrom::Markdown => Refused::MarkdownLink(LinkWhy::Moved),
             LinkFrom::Page => Refused::PageMarkdownLink(LinkWhy::Moved),
+            LinkFrom::File => Refused::PageFileLink(LinkWhy::Moved),
         }
     }
 }
@@ -4187,18 +4196,23 @@ in a notice instead ("The notices"):
 - `PageMarkdownLink`: a local web page's link to a Markdown file that
   doesn't open (W4), said in a notice;
 - `PageTableLink`: the same for a link to a table file (W6).
-- `PageFileLink`: a local web page's link the user clicked to a file
-  that is neither Markdown nor a table, outside the page's folder, which
-  on macOS opens nowhere (the Human's ruling of 2026-12-05 06:22, (a):
-  only a viewer's file opens from anywhere; `macos.md`, "A local page's
-  links out of its folder"), said in a notice. WebKitGTK follows such a
-  link itself, so Linux never gives it.
+- `PageFileLink`: a local web page's link the user clicked or opened
+  behind to a file that is neither Markdown nor a table, which on macOS
+  opens only from the page's folder or below (the Human's ruling of
+  2026-12-05 06:22, (a): only a viewer's file opens from anywhere;
+  `macos.md`, "A local page's links out of its folder"; `wrapper/mod.md`,
+  `judge`), said in a notice: one out of the folder (`OutsideFolder`),
+  a folder rather than a file (`OtherKind`), and a lane made from such a
+  link whose file's name has led to another file since (`Moved`).
+  WebKitGTK follows such a link itself, so Linux gives it only where a
+  test hook asks for macOS's rule (`wrapper::behind_in_folder`).
 
-Each of the three carries why (`LinkWhy`), so the notice says it: a
+Each of the four carries why (`LinkWhy`), so the notice says it: a
 link that asks for a new window (a viewer's file opens in the page's
 place only), a file that isn't there or can't be read, one whose name
 leads to a file of another kind, a lane whose file's name has led to
-another file since its link was judged. A refusal of no such cause (another scheme, an
+another file since its link was judged, and a link judged while the
+page's reader couldn't be started (`Busy`). A refusal of no such cause (another scheme, an
 address with a query, a page that isn't local) says only what opens from
 there. `link_why` reads the cause from the viewer's own refusal
 (`viewer::markdown::Refusal`).
@@ -4218,7 +4232,7 @@ pub enum Refused {
     MarkdownLink(LinkWhy),
     PageMarkdownLink(LinkWhy),
     PageTableLink(LinkWhy),
-    PageFileLink,
+    PageFileLink(LinkWhy),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4228,6 +4242,7 @@ pub enum LinkWhy {
     OtherKind,
     Moved,
     OutsideFolder,
+    Busy,
     Other,
 }
 
@@ -4238,7 +4253,8 @@ pub fn link_why(why: crate::viewer::markdown::Refusal) -> LinkWhy {
         R::NotMarkdown | R::NotImage => LinkWhy::OtherKind,
         R::Moved => LinkWhy::Moved,
         R::Outside => LinkWhy::OutsideFolder,
-        R::NotOurs | R::Query | R::Scheme | R::Frame | R::TooLarge | R::Budget | R::Unasked | R::Busy => LinkWhy::Other,
+        R::Busy => LinkWhy::Busy,
+        R::NotOurs | R::Query | R::Scheme | R::Frame | R::TooLarge | R::Budget | R::Unasked => LinkWhy::Other,
     }
 }
 
@@ -4251,7 +4267,7 @@ impl Refused {
             | Refused::MarkdownLink(_)
             | Refused::PageMarkdownLink(_)
             | Refused::PageTableLink(_)
-            | Refused::PageFileLink => {
+            | Refused::PageFileLink(_) => {
                 "This link was refused"
             }
             Refused::Folder => "This can't be opened here",
@@ -4264,15 +4280,16 @@ impl Refused {
             Refused::Policy(reason) => reason.notice(),
             Refused::FromPage => "Refused: a page's link can't open a file, data or blob address here",
             Refused::Folder => "This can't be opened here",
-            Refused::PageFileLink => "Only Markdown and table files open from outside this page's folder",
+            Refused::PageFileLink(LinkWhy::OutsideFolder) => "Only Markdown and table files open from outside this page's folder",
             Refused::MarkdownLink(LinkWhy::NewWindow | LinkWhy::OtherKind | LinkWhy::Other) => {
                 "Only Markdown files, table files and web pages open from here"
             }
-            Refused::MarkdownLink(why) | Refused::PageMarkdownLink(why) | Refused::PageTableLink(why) => match why {
+            Refused::MarkdownLink(why) | Refused::PageMarkdownLink(why) | Refused::PageTableLink(why) | Refused::PageFileLink(why) => match why {
                 LinkWhy::NewWindow => "This file can't open in a new window",
                 LinkWhy::Missing => "This file isn't there, or can't be read",
                 LinkWhy::OtherKind => "This file's name leads to a file of another kind",
                 LinkWhy::Moved => "This file's name now leads to another file",
+                LinkWhy::Busy => "This file can't be read just now",
                 LinkWhy::OutsideFolder | LinkWhy::Other => "This file can't be opened from here",
             },
         }
@@ -4321,7 +4338,7 @@ pub fn refusal(input: &str, why: Refused) -> Refusal {
         | Refused::MarkdownLink(_)
         | Refused::PageMarkdownLink(_)
         | Refused::PageTableLink(_)
-        | Refused::PageFileLink => {
+        | Refused::PageFileLink(_) => {
             normalize_input(input).unwrap_or_else(given)
         }
     };
@@ -6669,8 +6686,9 @@ is new, and a build before it sets a version-6 file aside as a version
 it doesn't know (D31). A version-5 file is read as version 6 with no
 marks: every page in it was saved before a mark could be, and opens as
 one the user named; a `link` in it, whatever its value, is ignored. In
-a version-6 file, a `link` that isn't `markdown` or `page` (another
-word, a number, a list) can't be honoured as written, so it is read as
+a version-6 file, a `link` that isn't `markdown`, `page` or `file`
+(another word, a number, a list; `file` too, to a build before it was
+added) can't be honoured as written, so it is read as
 the safer choice: the page is checked as it opens, with a Markdown
 page's link's refusal (`lenient_link`), and the rest of the file reads,
 as a bad zoom or tab costs only itself. A mark on a page that isn't a
@@ -7190,8 +7208,8 @@ fn lenient_tab<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tab, D::Error> 
 
 `lenient_link` reads a page's `link` the same way, as any TOML value,
 but what it can't read is the safer choice, not none: a page with a
-`link` was made from a link, so a value that isn't `markdown` or `page`
-is a Markdown page's link (`LinkFrom::Markdown`), checked as it opens.
+`link` was made from a link, so a value that isn't `markdown`, `page`
+or `file` is a Markdown page's link (`LinkFrom::Markdown`), checked as it opens.
 A version-5 or older file's `link`, read here too, is then dropped
 whatever it held (`read_toml`), so it never damages one.
 
