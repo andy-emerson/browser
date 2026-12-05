@@ -2,26 +2,27 @@
 
 A browser for running browser apps, whether they're served from the web or from your own machine. It's written in Rust, on top of the WebKit that comes with macOS and Linux.
 
-> **Status: early development. Nothing is ready to use yet.** The first seven stages are built and pass their checks on Linux and macOS. A Chromium-based version is being built alongside, in its own repository.
+> **Status: early development. Nothing is ready to use yet.** The first eight stages are built and pass their checks on Linux and macOS. A Chromium-based version is being built alongside, in its own repository.
 
 ## What it does today
 
 These work on Linux and macOS, except where noted:
 
-- **A browser window.** Back, forward, reload, Home and New sit left of the address field; the trust shield, Downloads and Settings (a gear on macOS, ☰ on Linux) sit right of it. The address field shows the real address of the page, with the site's domain emphasized, and a star to keep the page as a favorite. A refused or failed address gets a clear error page in the page's place, not a message in the address field.
-- **Lanes of up to three pages** in a Sidebar. A lane shows its pages side by side, with dividers you can drag. The page you're using has a thin grey outline and gets the keys. Drag a page within its lane, onto another lane, or between lanes to make a new one. Group lanes in named sections you can collapse. Your lanes and sections are still there when you reopen the browser, which starts at the launcher with nothing loaded until you choose.
+- **A browser window.** Back, forward, reload, Home and New sit left of the address field; the trust shield, Downloads and Settings (a gear on macOS, ☰ on Linux) sit right of it. The address field shows the real address of the page, with the site's domain emphasized, and a star to keep the page as a favorite. A refused or failed address gets a clear error page in the page's place, not a message in the address field. The bell at the far right opens your notices, which stay until you deal with them, and merges repeats into one.
+- **Search from the address field** with Brave Search. A list under the field suggests from your history, favorites and open lanes, and nothing you type leaves your machine until you press Return. A password typed or pasted before an address's host is never sent to the search engine: while untrusted the address is refused, and while trusted the page opens without it, and it is sent only as your sign-in to that site, with a notice saying where it went.
+- **Lanes of up to three pages** in a Sidebar. A lane shows its pages side by side, with dividers you can drag. The page you're using has a thin grey outline and gets the keys. Drag a page within its lane, onto another lane, or between lanes to make a new one. Group lanes in named sections you can collapse. Your lanes and sections are still there when you reopen the browser, which starts at the launcher with nothing loaded until you choose. New lanes go at the top. Drop a favorite or a History item on the Open tab to add a lane without loading it. A link you open in the background waits, named by its text, until you select it.
 - **History and Favorites** are tabs of the Sidebar beside Open, each with a filter. Favorites can be pages or whole lanes, kept in sections: add one with the star, by right-clicking a lane, or by dragging a page or lane onto the Favorites tab. Clear History is at the foot of the History tab.
 - **Keyboard shortcuts** as in Safari on macOS and Chrome or Firefox on Linux: new lane, close lane, reopen a closed lane, next and previous lane, the address field, reload, back and forward, find, zoom, print, history and favorites. A terminal gets every key while you use it, except the keys that move to the next or previous lane (Ctrl+Page Down and Up on Linux, ⇧⌘] and ⇧⌘[ on macOS). Middle-click or ⌘-click (Ctrl-click on Linux) opens a link in a lane in the background.
-- **Menus** as each system has them: the menu bar on macOS, and a ☰ menu on Linux. A Settings window for your home page, downloads folder, default zoom, light or dark appearance, and what the trust switch changes; Keyboard Shortcuts; and Clear Browsing Data.
+- **Menus** as each system has them: the menu bar on macOS, and a ☰ menu on Linux. A Settings window for your home page, downloads folder, default zoom, light or dark appearance, what the trust switch changes, and how it starts; Keyboard Shortcuts; and Clear Browsing Data.
 - **Find in page, zoom and printing**, WebKit's own. On Linux, find says how many matches there are; on macOS it says only when there are none.
 - **New opens a launcher:** type an address, click Terminal, or click one of your favorites. Drop a file on it, or on the address field, to open it. Home takes the page you're in back to your home page, the launcher unless you set one.
 - **Icons** of the pages in the Sidebar.
 - **Ads and trackers blocked.** EasyList and EasyPrivacy are downloaded the first time you start the browser, and kept up to date when they expire, checked at launch and when the computer wakes. Blocking starts once they're ready.
-- **One switch to trust the web.** The shield button: filled, the web is untrusted, which is how it starts every time; clear, trusted. Flipping it reloads the pages on screen; the others reload when you next show them. By default:
+- **One switch to trust the web.** The shield button: filled, the web is untrusted; clear, trusted. It starts the way you left it, or always untrusted if you choose that in Settings. Flipping it reloads the pages on screen; the others reload when you next show them. By default:
   - **Untrusted:** ads and trackers are blocked, every page keeps its own cookies and storage in memory only, and nothing a page stores, no sign-in you type, and no history outlives the page.
   - **Trusted:** nothing is blocked, sites keep you signed in across restarts, and visits are kept in your history.
 
-  In Settings you can fix any of the three (blocking, site data, history) at its safer or looser setting whatever the switch says. Favorites are yours, so they're kept either way.
+  In Settings you can fix any of the four (blocking, site data, history, passwords in addresses) at its safer or looser setting whatever the switch says. Favorites are yours, so they're kept either way.
 - **What you're about to click stays put.** While your pointer rests on a page, content loading above doesn't move what's under it, and a preview floating over the page doesn't count as what's under it. And if what's under a still pointer changes, your next click doesn't go to it until you move the mouse.
 - **Downloads.** Files go to your Downloads folder, or one you choose. The Downloads button opens a small panel of this run's downloads, newest first, with their progress. On macOS a download can be paused, resumed and cancelled; on Linux, cancelled. A download cut off part way is never shown as finished.
 - **Pop-ups and dialogs as you'd expect.** A link that opens a new window opens a new lane. Alerts, prompts and sign-in boxes appear over the page that asked, and the rest of the browser stays usable; going somewhere else closes them.
@@ -31,14 +32,14 @@ These work on Linux and macOS, except where noted:
   - Websites load over HTTPS. Apps on your own machine and devices on your local network, such as a router, may use plain HTTP.
   - A website's own requests can't reach your local network, with two known exceptions: a public page framed inside a local app, and a public name that points at a local address.
   - Websites can't open files on your computer or launch other programs, and can't talk to the browser itself or to the terminal.
-  - An address you type never runs as code, and an address carrying a username or password is refused.
+  - An address you type never runs as code. An address carrying a username or password is refused, except a password you type yourself while trusted (above).
 - **Full screen**, the way each platform's WebKit does it. Esc always leaves it. On macOS there's no "Press Esc" notice, as WebKit shows none there.
 - **Files you type** (`file:` addresses) open, and on macOS a file can use the files in its own folder and below.
 - **Built-in terminals** running your usual shell, as many as you like, from the launcher.
   - A multi-line paste waits at the prompt when your shell supports it (zsh does, and bash from 5.1). Characters you can't see are removed from every paste.
   - Closing a terminal works like closing a terminal window on your desktop.
 
-On macOS a web page can't take over Mako's ⌘ keys, and web pages are told the browser is Safari, so sites treat it as one. Typing a search into the address field isn't built yet.
+On macOS a web page can't take over Mako's ⌘ keys, and web pages are told the browser is Safari, so sites treat it as one.
 
 ## What it values
 
