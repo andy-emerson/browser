@@ -1416,8 +1416,9 @@ since nothing in it may run. What it may load and open is the library's
 (`viewer::markdown`, "The viewer's reach"); this is the view around it.
 Every part of the builder is part of its contract:
 
-- **No scripts.** The page has none: `to_html` drops the file's raw HTML,
-  and the page is ours around it. The engine runs none either:
+- **No scripts.** The page has none: `to_html` keeps only the raw HTML
+  its allowlist names, written anew (`markdown.md`, "Raw HTML"), and the
+  page is ours around it. The engine runs none either:
   JavaScript is turned off in the view before it loads anything
   (`wrapper::no_scripts`, by platform), and every answer carries the
   policy `markdown::CSP`, which names no script source. The view has no
