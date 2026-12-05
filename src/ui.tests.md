@@ -747,6 +747,7 @@ fn a_page_may_not_hand_the_launcher_a_file_or_data_address() {
         let url = normalize_input(input).unwrap();
         assert!(page_may_hand(&url), "{input}");
     }
+    assert!(!page_may_hand("mako-new:1"), "a new document's address, as the engine gives a link's");
 }
 ```
 
@@ -1964,6 +1965,10 @@ fn only_the_users_last_closed_web_pages_reopen_last_first() {
     assert!(n.close(&launcher), "a launcher");
     assert!(n.close_itself("e3"), "a page closing itself");
     assert!(!n.can_reopen(), "none of them is kept");
+
+    let mut n = Navigator::from_items(vec![loose(row_with("e10", vec![md("e1", "mako-new:1"), md("e2", "mako-new:1")]))]);
+    assert!(n.close("e2") && n.close("e1"), "a new document, both halves of its split");
+    assert!(!n.can_reopen(), "a new document isn't kept: its text went with it");
 
     let pages: Vec<Page> = (1..=REOPEN_DEPTH + 3).map(|i| page(&format!("q{i}"), Kind::Page)).collect();
     let rows = pages.into_iter().enumerate().map(|(i, p)| row(&format!("s{i}"), p, None)).collect();
@@ -5582,7 +5587,7 @@ fn a_refusal_has_its_heading_address_and_reason() {
         address: "file:///etc/passwd".into(),
         reason: "Refused: a page's link can't open a file, data or blob address here".into(),
     });
-    for reason in [Reason::Unparseable, Reason::Credentials, Reason::Script, Reason::PlainHttp] {
+    for reason in [Reason::Unparseable, Reason::Credentials, Reason::Script, Reason::PlainHttp, Reason::NewDocument] {
         assert_eq!(Refused::Policy(reason).reason(), reason.notice());
     }
 }

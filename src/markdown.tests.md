@@ -1224,7 +1224,7 @@ fn a_new_document_has_no_file_and_reaches_no_folder() {
     }
     assert!(!is_markdown(&new_document(1)) && Reach::of(&new_document(1)).is_none());
     let reach = Reach::new_document();
-    assert!(reach.is_new() && !reach.is_judged() && !reach.moved());
+    assert!(!reach.is_judged() && !reach.moved());
     assert_eq!((reach.page(), reach.file(), reach.title().as_str()), ("mako-md://local/Untitled.md", Path::new("/Untitled.md"), "Untitled"));
     assert_eq!(reach.read(), Read::Bytes(Vec::new()));
     let tree = Tree::new("new-document", false);

@@ -345,9 +345,9 @@ once the loop has ended, when there is no one left to tell.
   `docs`, each edited file's text, by its address and whether its
   pages were made from a link ("The Markdown editor"), and
   `downloads_due`, the Markdown pages whose download waits for their
-  file's text to be read ("Downloading"), and `new_documents`, how many
-  new documents the launcher has made this run, which numbers their
-  addresses ("A new document"); and `typed_sign_in`, the name and password split from an
+  file's text to be read ("Downloading"), and `new_documents`, the
+  addresses of the new documents New Markdown has made this run, the only
+  ones that open as a document ("A new document"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
   hands it to that page's load (`load_user`);
 - `backgrounds`, the background the engine last reported for each view
@@ -431,7 +431,7 @@ struct Browser {
     modes: ui::Modes,
     docs: HashMap<DocKey, Doc>,
     downloads_due: Vec<(String, DocKey)>,
-    new_documents: u64,
+    new_documents: std::collections::HashSet<String>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -969,7 +969,7 @@ impl Browser {
             modes,
             docs: HashMap::new(),
             downloads_due: Vec::new(),
-            new_documents: 0,
+            new_documents: std::collections::HashSet::new(),
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -3301,9 +3301,26 @@ empty document, in Edit, in the launcher's place: as Terminal does, the
 launcher's page becomes it, keeping its id and its row, and on the empty
 view's launcher a new launcher row is made for it first. Its page is a
 web page whose address is the next new document's
-(`markdown::new_document`, numbered by `new_documents` and never one a
-page of the rows holds already), titled "Untitled", and its mode is Edit
-(`modes`). From there it is a Markdown page as any other ("A Markdown
+(`markdown::new_document`, the first number neither made this run nor
+held by a page of the rows, as a navigator file written by hand could
+hold one: so no two are alike, and no such page becomes a document),
+titled "Untitled", and its mode is Edit (`modes`).
+
+**Only New Markdown makes one.** A page opens as a new document only if
+its address is one this action made this run (`new_documents`, asked by
+`open`). Nothing else can put one in a page: the request policy refuses
+a `mako-new:` address to every navigation, typed, dropped or a page's
+own (`viewer::check`, `Reason::NewDocument`; typed or dropped,
+`mako-new:1`, which has no scheme as the field reads it (a digit after
+the colon is a port's), is a search, never the document); a page may not hand one to
+the launcher or the bar, or open one behind (`ui::page_may_hand`); and a
+page's new window for one is refused before a row is made
+(`wrapper/mod.md`, `open_new_window`). A page that holds one anyway (a
+navigator file written by hand) opens as a web page, whose load the
+policy refuses, never as the document. A closed new document isn't kept
+to be reopened (`ui::Navigator::keep_closed`): its text went with it.
+
+From its making it is a Markdown page as any other ("A Markdown
 page", "The Markdown editor"): its text is read as a file's is, on its
 reader, and a new document's read is the empty text
 (`markdown::Reach::new_document`), so it has a text of its own, by its
@@ -3317,17 +3334,13 @@ lasts the run, and closing its page drops its text (`prune_docs`).
 ```rust
 impl Browser {
     fn new_document(&mut self, id: &str) {
-        let url = loop {
-            self.new_documents += 1;
-            let url = viewer::markdown::new_document(self.new_documents);
-            if !self.ui.rows.rows().iter().flat_map(|r| &r.pages).any(|p| p.url == url) {
-                break url;
-            }
-        };
+        let held = |url: &String| self.new_documents.contains(url) || self.ui.rows.rows().iter().flat_map(|r| &r.pages).any(|p| p.url == *url);
+        let url = (self.new_documents.len() as u64 + 1..).map(viewer::markdown::new_document).find(|u| !held(u)).expect("a number not taken");
         let page = if id == EMPTY { self.ui.rows.new_launcher() } else { id.to_string() };
         if !self.ui.rows.dropped(&page, std::slice::from_ref(&url)) {
             return;
         }
+        self.new_documents.insert(url.clone());
         testlog::event!("new-document", { "entry": page, "url": url });
         self.judged.remove(&page);
         self.ui.rows.set_title(&page, "Untitled");
@@ -3412,13 +3425,16 @@ impl Browser {
 
 `refused_from_page` is D147's check, for a drop on the launcher or the
 bar: an item dragged from one of our web pages (`from_view`) that is a
-`file:`, `data:` or `blob:` address is refused, logged as the policy's
+`file:`, `data:` or `blob:` address, or a new document's as the page
+gave it (`mako-new:1`, which the field would otherwise read as a search),
+is refused, logged as the policy's
 refusals are, and why it was refused returned (`ui::Refused::FromPage`).
 
 ```rust
 impl Browser {
     fn refused_from_page(&self, item: &str, from_view: bool) -> Option<ui::Refused> {
-        let url = ui::normalize_input(item).filter(|u| from_view && !ui::page_may_hand(u))?;
+        let ours = viewer::markdown::is_new_document(item.trim()).then(|| item.trim().to_string());
+        let url = ours.or_else(|| ui::normalize_input(item).filter(|u| !ui::page_may_hand(u))).filter(|_| from_view)?;
         testlog::event!("navigation", { "url": url, "user": true, "decision": "Refuse(FromPage)" });
         Some(ui::Refused::FromPage)
     }
@@ -4885,7 +4901,7 @@ impl Browser {
             None => self.open_launcher(id, gen, &to),
             Some(page) => match page.kind {
                 Kind::Launcher => self.open_launcher(id, gen, &to),
-                Kind::Page if viewer::markdown::is_markdown(&page.url) || viewer::markdown::is_new_document(&page.url) => {
+                Kind::Page if viewer::markdown::is_markdown(&page.url) || self.new_documents.contains(&page.url) => {
                     self.open_markdown(id, gen, &to, &page.url)
                 }
                 Kind::Page => self.open_page(id, gen, &to, &page.url),
@@ -9296,6 +9312,7 @@ fn extra_notice(ui: &mut ui::Ui) {
             ui::Refused::Policy(Reason::Credentials),
             ui::Refused::Policy(Reason::Script),
             ui::Refused::Policy(Reason::PlainHttp),
+            ui::Refused::Policy(Reason::NewDocument),
         ];
         let n = n.to_str().and_then(|n| n.parse::<usize>().ok()).unwrap_or(1).min(kinds.len());
         for &why in kinds[..n].iter().rev() {

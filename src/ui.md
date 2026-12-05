@@ -1627,7 +1627,9 @@ a page that closed itself wasn't closed by the user) is kept in `reopenable`:
 the page, the row it was in, its place there, that row's section (if it
 was in one) and the row's place there or in the list. Terminals and
 launchers aren't kept: a terminal's shell can't come back, and a launcher
-holds nothing. Only the last `REOPEN_DEPTH` are kept, in memory only, as
+holds nothing. Nor is a new document (W5, `markdown::new_document`): its
+text goes with its last page (`main.md`, `prune_docs`), and reopening it
+would show an empty page where the user had written. Only the last `REOPEN_DEPTH` are kept, in memory only, as
 browsers keep a short list of closed tabs; they are never saved.
 
 ```rust
@@ -1696,7 +1698,7 @@ impl Navigator {
         let row = self.row(s);
         let Some(at) = row.place_of(page) else { return };
         let p = &row.pages[at];
-        if p.kind != Kind::Page || p.url.is_empty() {
+        if p.kind != Kind::Page || p.url.is_empty() || crate::viewer::markdown::is_new_document(&p.url) {
             return;
         }
         let kept = ClosedPage { page: p.clone(), row: row.id.clone(), at, section: self.section_id(s), place: s.at };
@@ -2055,13 +2057,17 @@ A link dragged from one of the browser's web pages onto the launcher, or
 onto the address field (M5 T12), may
 not be a `file:`, `data:` or `blob:` address (D147): a page mustn't steer
 the user into opening their own files, or content it made, with a typed
-address's standing. `page_may_hand` says whether a page may hand the launcher or the bar an
+address's standing. Nor may it be a new document's (`mako-new:`, W5),
+which only the browser's New Markdown makes: so a page's link to one
+opened behind (`main.md`, `open_behind`), or dragged (`main.md`,
+`refused_from_page`, which asks of the text as the page gave it, before
+`mako-new:1` could read as a search), opens nothing. `page_may_hand` says whether a page may hand the launcher or the bar an
 address (one `normalize_input` gave, so its scheme is in lower case).
 Drops from outside the browser and typed addresses aren't asked.
 
 ```rust
 pub fn page_may_hand(url: &str) -> bool {
-    !["file:", "data:", "blob:"].iter().any(|s| url.starts_with(s))
+    !["file:", "data:", "blob:", "mako-new:"].iter().any(|s| url.starts_with(s))
 }
 ```
 
@@ -4274,6 +4280,7 @@ impl crate::viewer::Reason {
             Reason::Unparseable => "Not a valid address",
             Reason::Credentials => "Refused: address contains a username or password",
             Reason::Script => "Refused: a typed address can't run a script",
+            Reason::NewDocument => "Refused: a new document is opened only from New Markdown",
             Reason::PlainHttp => "Refused: plain HTTP is only allowed on your local network",
         }
     }

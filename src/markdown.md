@@ -1221,7 +1221,11 @@ web page in the navigator too, and needs an address, which is its
 identity for the run: one file's pages share one text (E4), and the two
 halves of a new document's split share one in the same way, by the
 address they share. `new_document` is the address of the `n`th, on a
-scheme of our own, `mako-new`, that nothing loads (`is_new_document`).
+scheme of our own, `mako-new` (`is_new_document`). Anyone can write such
+an address, so its scheme alone is no proof it is ours: main opens a page
+as a new document only at an address its New Markdown made this run, and
+the request policy refuses `mako-new:` to every navigation, typed,
+dropped or a page's own (`viewer::check`; `main.md`, "A new document").
 The address lives only in memory: the navigator's file never holds one
 (`ui.md`, "The file": a new document's page is left out when the
 navigator is written), the history records only `http`, `https` and
@@ -1324,10 +1328,6 @@ impl Reach {
         let (file, parent) = (PathBuf::from("/Untitled.md"), PathBuf::from("/"));
         let page = format!("{ORIGIN}/Untitled.md");
         Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page, judged: false, new: true }
-    }
-
-    pub fn is_new(&self) -> bool {
-        self.new
     }
 
     pub fn judged(self) -> Reach {

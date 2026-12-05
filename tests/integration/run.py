@@ -37207,6 +37207,163 @@ def scenario_markdown_new():
           nav is not None and "mako-new" not in text and nav_rows(nav) == [], text[:400])
 
 
+def scenario_markdown_new_refused():
+    """The review of 24b57df: a new document's address (mako-new:N) is made
+    by New Markdown alone; no page, drop or typing can name one into a
+    page, and a closed new document isn't kept to be reopened.
+
+    The navigator's file, written by hand, holds a lane of a local web page
+    (attack.html) beside a launcher, and a lane whose one page is
+    `mako-new:1`. New Markdown on the empty view makes the user's document,
+    which skips the number that file holds (mako-new:2, U), and "secret"
+    is typed in it. attack.html, written then, names U four ways:
+    1. a link, middle-clicked: refused (by the policy as the engine asks,
+       Refuse(NewDocument), or as opened behind, Refuse(FromPage)), no
+       open-behind;
+    2. a target=_blank link, clicked: the new window refused
+       (Refuse(NewDocument)), no row made;
+    3. a button whose script calls window.open(U): the same;
+    4. a link dragged onto the launcher beside it: refused
+       (Refuse(FromPage)).
+    5. Typed: `mako-new:x` is refused (Refuse(NewDocument)), and U typed
+       opens no document (with a digit after the colon it is a search).
+    6. The hand-written lane, selected: its page opens as a web page whose
+       load the policy refuses, never in the viewer.
+    No page but the user's opens on U, and no other new document is made.
+    7. Reopen: attack.html's page closed, then the document's; Ctrl+Shift+T
+       brings back attack.html, not the document, and nothing else."""
+    root = WORK / f"md-refused-{time.time_ns()}"
+    root.mkdir(parents=True)
+    attack = root / "attack.html"
+    attack.write_text("<!doctype html><title>attack</title>")
+    attack_url = "file://" + str(attack)
+    data = WORK / f"md-refused-data-{time.time_ns()}"
+    data.mkdir(parents=True)
+    (data / "navigator.toml").write_text(
+        'version = 5\n\n[[item]]\nkind = "row"\nid = "e1"\n\n'
+        f'[[item.page]]\nid = "e2"\ntitle = ""\nurl = {json.dumps(attack_url)}\nkind = "page"\n\n'
+        '[[item.page]]\nid = "e3"\ntitle = ""\nurl = ""\nkind = "launcher"\n\n'
+        '[[item]]\nkind = "row"\nid = "e4"\n\n'
+        '[[item.page]]\nid = "e5"\ntitle = ""\nurl = "mako-new:1"\nkind = "page"\n')
+    seen = {}
+
+    def refusal(url, decision, after, what):
+        return logged(lambda e: e["event"] == "navigation" and e["detail"].get("url") == url
+                      and e["detail"].get("decision") == decision, what, after=after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        t = click_launcher_card(st, wid, NEW_MARKDOWN_CARD, "New Markdown")
+        made = t and logged(lambda e: e["event"] == "new-document", "the user's new document", after=t)
+        if not made:
+            return
+        doc, u = made["detail"]["entry"], made["detail"]["url"]
+        seen["u"], seen["doc"] = u, doc
+        if not logged(is_event("editor-ready", entry=doc), "its editor ready", after=t):
+            return
+        xdo("type", "secret")
+        if ed_wait_text(st, doc, "secret", "the user's text") != "secret":
+            return
+        attack.write_text(
+            "<!doctype html><title>attack</title><style>body{margin:0}a,button{display:block;height:110px;margin:0 0 20px;"
+            "width:100%;font-size:20px}</style>"
+            f'<a id="behind" href="{u}">behind</a>'
+            f'<a id="blank" href="{u}" target="_blank">blank</a>'
+            f'<button id="open" onclick="window.open(\'{u}\')">open</button>'
+            f'<a id="drag" href="{u}">drag me</a>')
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e1"}):
+            return
+        if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == "e2",
+                      "attack.html loaded", after=t):
+            return
+        a = logged(lambda e: e["event"] == "arrange" and e["detail"].get("shown") == ["e2", "e3"], "the lane arranged", after=t)
+        if not (a and logged(is_event("launcher-ready", entry="e3"), "the launcher beside it", after=t)):
+            return
+        page, launcher = arranged_pages(a["detail"])[:2]
+        x = str(int(page[0] + page[2] / 2))
+        # 1. Middle click.
+        t = seen["t behind"] = time.time()
+        xdo("mousemove", "--window", wid, x, str(int(page[1] + 55)), "click", "2")
+        seen["behind"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("url") == u
+                                and e["detail"].get("decision") in ("Refuse(NewDocument)", "Refuse(FromPage)"),
+                                "the middle click refused", after=t)
+        # 2. target=_blank.
+        t = time.time()
+        xdo("mousemove", "--window", wid, x, str(int(page[1] + 185)), "click", "1")
+        seen["blank"] = refusal(u, "Refuse(NewDocument)", t, "the target=_blank window refused")
+        # 3. window.open.
+        t = time.time()
+        xdo("mousemove", "--window", wid, x, str(int(page[1] + 315)), "click", "1")
+        seen["open"] = refusal(u, "Refuse(NewDocument)", t, "window.open refused")
+        # 4. Dragged onto the launcher.
+        o = window_origin(wid)
+        t = time.time()
+        seen["dragged"] = drag_onto("launcher", o[0] + int(page[0] + 60), o[1] + int(page[1] + 445),
+                                    o[0] + int(launcher[0] + launcher[2] / 2), o[1] + int(launcher[1] + 300))
+        seen["drag"] = refusal(u, "Refuse(FromPage)", t, "the drag refused")
+        # 5. Typed.
+        t = time.time()
+        handled(st, "bar", {"type": "navigate", "input": "mako-new:x"})
+        seen["typed x"] = refusal("mako-new:x", "Refuse(NewDocument)", t, "mako-new:x typed, refused")
+        t = time.time()
+        handled(st, "bar", {"type": "navigate", "input": u})
+        seen["typed u"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("decision") == "Allow"
+                                 and e["detail"].get("url", "").startswith("https://search.brave.com/"), "U typed, read as a search",
+                                 after=t)
+        # 6. The hand-written lane.
+        t = seen["t hand"] = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e4"}):
+            seen["hand"] = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == "e5", "the hand-written page opened",
+                                  after=t)
+            seen["hand refused"] = refusal("mako-new:1", "Refuse(NewDocument)", t, "its load refused")
+        watch_on(time.time(), 1.0)  # the subject: nothing more opens
+        seen["t end attacks"] = time.time()
+        # 7. Reopen.
+        for pid in ("e2", doc):
+            t = time.time()
+            if not handled(st, "pane", {"type": "close", "page": pid}):
+                return
+            logged(lambda e: e["event"] == "pane" and pid not in [p.get("id") for p in pane_pages(e["detail"])], f"{pid} gone", after=t)
+        t = seen["t reopen"] = time.time()
+        xdo("key", "ctrl+shift+t")
+        seen["reopened"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("url") == attack_url
+                                  and e["detail"].get("decision") == "Allow", "attack.html reopened", after=t)
+        watch_on(time.time(), 1.0)  # the subject: the document doesn't come back
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    label = "W5 new document refused"
+    u = seen.get("u")
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: the user's document skips the number a hand-written page holds", u == "mako-new:2", u)
+    behind = [e for e in ev if e["event"] == "open-behind" and e["t"] >= (seen.get("t behind") or 0)]
+    check(f"{label}: a page's link to it, middle-clicked, is refused and opens nothing behind",
+          bool(seen.get("behind")) and behind == [], behind)
+    check(f"{label}: a target=_blank link to it is refused before a row is made", bool(seen.get("blank")))
+    check(f"{label}: window.open of it is refused before a row is made", bool(seen.get("open")))
+    check(f"{label}: a page's link to it, dragged onto the launcher, is refused", seen.get("dragged") is True and bool(seen.get("drag")))
+    check(f"{label}: typed, mako-new:x is refused, and {u} reads as a search, never the document",
+          bool(seen.get("typed x")) and bool(seen.get("typed u")))
+    hand = (seen.get("hand") or {}).get("detail") or {}
+    check(f"{label}: a hand-written mako-new: page opens as a web page whose load is refused, never in the viewer",
+          hand.get("kind") == "page" and bool(seen.get("hand refused")), hand)
+    opened_u = [e["detail"]["entry"] for e in ev if e["event"] == "entry-opened" and e["detail"].get("url") in (u, "mako-new:1")
+                and e["detail"].get("kind") == "markdown"]
+    made = [e for e in ev if e["event"] == "new-document"]
+    extra = sorted({p.get("id") for e in ev if e["event"] == "pane" and e["t"] <= (seen.get("t end attacks") or 0)
+                    for p in pane_pages(e["detail"])} - {seen.get("doc"), "e2", "e3", "e5"})
+    check(f"{label}: no page but the user's opened as the document, no other was made, and no page was added",
+          opened_u == [seen.get("doc")] and len(made) == 1 and extra == [], (opened_u, len(made), extra))
+    after = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["t"] >= (seen.get("t reopen") or 1e18)]
+    reopened = ((seen.get("reopened") or {}).get("detail") or {}).get("entry")
+    check(f"{label}: Reopen brings back the web page closed before it, not the new document, and nothing more",
+          bool(reopened) and after == [{"entry": reopened, "kind": "page"}], after)
+
+
 def scenario_markdown_download_fail():
     """The review of 9368b3c: a Markdown download that can't be written
     ends, failed, and leaves nothing; one whose text couldn't be read is
@@ -37503,6 +37660,7 @@ SCENARIOS = {
     "markdown-download-fail": scenario_markdown_download_fail,
     "markdown-ways-to-edit": scenario_markdown_ways_to_edit,
     "markdown-new": scenario_markdown_new,
+    "markdown-new-refused": scenario_markdown_new_refused,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,

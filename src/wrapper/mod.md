@@ -2432,6 +2432,11 @@ link followed in that page), and would leave an empty row. It is logged
 as `markdown-refused` (`NewWindow`), and the bar says so, as for a
 refused link of the page.
 
+So is a new page for a new document's address (`mako-new:`, W5), which
+only the browser's New Markdown makes: a row holding it would open the
+user's document there. It is logged as a refused navigation
+(`Refuse(NewDocument)`), and the bar says why.
+
 ```rust
 pub type NewWindow = Rc<dyn Fn(String, &NewWindowFeatures) -> NewWindowResponse>;
 ```
@@ -2444,6 +2449,11 @@ fn open_new_window(to: &ViewSender, open: NewWindow) -> impl Fn(String, NewWindo
         if viewer::markdown::is_markdown(&url) {
             testlog::event!("markdown-refused", { "entry": to.key.page, "url": url, "why": "NewWindow" });
             to.send(ViewEvent::Refused(ui::Refused::PageMarkdownLink));
+            return NewWindowResponse::Deny;
+        }
+        if viewer::markdown::is_new_document(&url) {
+            testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(NewDocument)" });
+            to.send(ViewEvent::Refused(ui::Refused::Policy(viewer::Reason::NewDocument)));
             return NewWindowResponse::Deny;
         }
         open(url, &features)
