@@ -2253,7 +2253,9 @@ popup is open (the ☰ menu's height follows its level and its items,
 `ui::Ui::menu_height`), the view is placed there first (`place_popup`,
 the arrangement's own placing), and, while it is on screen, the
 outline's clear area takes its new place (`Container::keep_popup_clear`,
-the popup's part of `keep_clear`), without arranging the rest. It logs
+the popup's part of `keep_clear`), without arranging the rest. That the
+outline is then drawn clear of the resized menu on Linux is unchecked:
+no test reads the outline's clear area after a resize. It logs
 `popup` with which is open (`open`, none when closed), the ☰ menu's
 level (`level`) and its place (`place`). A level's change may show one
 frame of the old level at the new size, as a later state does (the
