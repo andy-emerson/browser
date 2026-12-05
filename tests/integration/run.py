@@ -33196,6 +33196,37 @@ def md_link(entry, url, link, after, what):
                   and e["detail"]["url"] == url and e["detail"]["link"].startswith(link), what, after=after)
 
 
+def md_bar(st, wid, url, after, what):
+    """The bar's state on a Markdown page at `url`: waits for the address
+    event that gives the field the file's address, takes the menus' state
+    logged in the same push (push_bar logs `menus` just before `address`),
+    and reads the bar's Reload button and the field (bar-rects). Returns
+    {"address", "menus", "reload", "field"} (the address event's detail,
+    {command: enabled}, the button's item, the field's item), each None or
+    {} where it wasn't seen."""
+    address = logged(lambda e: e["event"] == "address" and e["detail"]["url"] == url, f"the field at {what}",
+                     after=after)
+    menus = address and [e for e in events(CURRENT["log"]) if e["event"] == "menus" and e["t"] <= address["t"]][-1:]
+    items = our_items(st, "bar-rects", f"the bar on {what}") or []
+    named = {i.get("mako"): i for i in items}
+    return {"address": address and address["detail"],
+            "menus": {i.get("command"): i.get("enabled") for i in ((menus or [{}])[0].get("detail") or {}).get("items") or []},
+            "reload": named.get("button#reload") or {}, "field": named.get("div#display") or {}}
+
+
+def md_bar_ok(bar):
+    """Whether md_bar's reading is the bar a Markdown page should have: its
+    file's address in the field (the address event's, and the text the
+    field shows), not refused; the Reload button and item
+    enabled; find, zoom and printing greyed."""
+    a, m = bar.get("address") or {}, bar.get("menus") or {}
+    shown = (bar.get("field") or {}).get("text")
+    return (a.get("markdown") is True and a.get("refused") is False and bar.get("reload", {}).get("disabled") is False
+            and isinstance(shown, str) and bool(a.get("url")) and a["url"] in shown
+            and m.get("reload") is True and m.get("find") is False and m.get("print") is False
+            and m.get("zoom-in") is False)
+
+
 def md_opened(entry, url, after, what):
     """Waits for `entry` to open in the Markdown viewer on `url`."""
     return logged(is_event("entry-opened", entry=entry, kind="markdown", url=url), what, after=after)
@@ -33246,7 +33277,12 @@ def scenario_markdown_viewer():
        its address loaded from the test server.
     6. The navigator saves e1 as a web page (kind "page") at b.md's file:
        address; relaunched on that file and the row selected, e1 opens in
-       the viewer again."""
+       the viewer again.
+    On a.md (typed), b.md (reached by a link) and b.md relaunched, the bar
+    holds the file's file: address (the address event and the field's
+    text), the Reload button and item are enabled, and find, zoom and
+    printing are greyed (md_bar); relaunched, the Reload button, clicked
+    with the real pointer, reads b.md again (200)."""
     reset_server_log()
     root = markdown_tree("viewer")
     a, b = root / "notes" / "a.md", root / "notes" / "b.md"
@@ -33266,6 +33302,7 @@ def scenario_markdown_viewer():
             return
         seen["opened"] = md_opened("e1", a_url, t, "a.md in the viewer")
         seen["page"] = md_request(page, 200, t, "the page served")
+        seen["bar a"] = md_bar(st, wid, a_url, t, "a.md, typed")
         seen["pic"] = md_request(at + "pic.png", 200, t, "pic.png served")
         seen["refused images"] = [md_request(u, 404, t, f"{u} refused")
                                   for u in (up + "secret.png", "mako-md://local/etc/passwd")]
@@ -33285,6 +33322,7 @@ def scenario_markdown_viewer():
         seen["b link"] = md_link("e1", at + "b.md", "Markdown", t, "b.md followed")
         seen["b"] = md_opened("e1", b_url, t, "b.md in e1's place")
         seen["b page"] = seen["b"] and md_request(at + "b.md", 200, t, "b.md served")
+        seen["bar b"] = md_bar(st, wid, b_url, t, "b.md, reached by a link")
         # 5. notes.txt, refused; the web link, a new lane at the top.
         t = seen["t txt"] = md_key_link(wid, ["Tab", "Return"], "txt")
         seen["txt"] = md_link("e1", at + "notes.txt", "Refused(NotMarkdown)", t, "notes.txt refused")
@@ -33304,6 +33342,10 @@ def scenario_markdown_viewer():
     check(f"{label}: a typed .md file: address opens in the viewer, served on its scheme",
           bool(seen.get("opened")) and bool(seen.get("page")), seen.get("opened") and seen["opened"]["detail"])
     check(f"{label}: ... titled with its file's name", bool(seen.get("title")))
+    check(f"{label}: on a typed Markdown page the field holds its file: address, and Reload is enabled (button and "
+          "item), find, zoom and printing greyed", md_bar_ok(seen.get("bar a") or {}), seen.get("bar a"))
+    check(f"{label}: on a Markdown page reached by a link the field holds its file: address, and Reload is enabled",
+          md_bar_ok(seen.get("bar b") or {}), seen.get("bar b"))
     check(f"{label}: an image beside the file is served", bool(seen.get("pic")))
     refused = [e and e["detail"]["refused"] for e in seen.get("refused images") or []]
     enc = [e["detail"] for e in ev if e["event"] == "markdown-request" and "secret.png" in e["detail"]["url"]]
@@ -33335,9 +33377,21 @@ def scenario_markdown_viewer():
         if handled(st, "pane", {"type": "select", "row": "e2"}):
             again["opened"] = md_opened("e1", b_url, t, "e1 in the viewer after a relaunch")
             again["page"] = again["opened"] and md_request(at + "b.md", 200, t, "b.md served after a relaunch")
+            again["bar"] = md_bar(st, window_id(), b_url, t, "b.md, relaunched")
+            r = again["bar"]["reload"].get("rect")
+            if isinstance(r, list) and len(r) == 4:
+                t = time.time()
+                xdo("mousemove", "--window", window_id(), str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+                again["reload click"] = logged(is_event("chrome-message", message="Reload"), "the bar's Reload clicked",
+                                               after=t)
+                again["reloaded"] = md_request(at + "b.md", 200, t, "b.md read again for the Reload button")
     steps_run(None, relaunch, data_dir=data)
     check(f"{label}: relaunched, the saved page opens in the viewer again",
           bool(again.get("opened")) and bool(again.get("page")))
+    check(f"{label}: relaunched, the field holds its file: address, and Reload is enabled",
+          md_bar_ok(again.get("bar") or {}), again.get("bar"))
+    check(f"{label}: the bar's Reload button, clicked, reads the file again",
+          bool(again.get("reload click")) and bool(again.get("reloaded")))
 
 
 def scenario_markdown_ways_in():
@@ -33350,7 +33404,9 @@ def scenario_markdown_ways_in():
     3. Followed from a web page: page.html, a local page typed into a new
        row (e5), whose link over the whole page goes to a.md; a click on
        it opens a.md in e5's place, in the viewer; the web page itself
-       never loads a.md (markdown-open, then no page-load of a.md)."""
+       never loads a.md (markdown-open, then no page-load of a.md).
+    Each way, the bar then holds a.md's file: address, with Reload
+    enabled (md_bar)."""
     if not DRAG_SOURCE.exists():
         check("markdown ways in: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
         return
@@ -33383,12 +33439,14 @@ def scenario_markdown_ways_in():
             seen["dropped"] = drag_onto("launcher", *native, *on_launcher)
             wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the drop")
             seen["drop"] = md_opened("e1", a_url, t, "the dropped .md in the viewer")
+            seen["bar drop"] = md_bar(st, wid, a_url, t, "a dropped .md")
             # 2. Picked.
             t = time.time()
             if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New's launcher")):
                 return
             t = click_drop_card(st, wid, "pick")
             seen["pick"] = t and md_opened("e3", a_url, t, "the picked .md in the viewer")
+            seen["bar pick"] = t and md_bar(st, wid, a_url, t, "a picked .md")
             # 3. Followed from a local web page.
             t = time.time()
             if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's second launcher")):
@@ -33405,6 +33463,7 @@ def scenario_markdown_ways_in():
             seen["handed"] = logged(is_event("markdown-open", entry="e5", url=a_url), "the web page's link handed to main",
                                     after=t)
             seen["followed"] = md_opened("e5", a_url, t, "the followed .md in the viewer, in e5's place")
+            seen["bar followed"] = md_bar(st, wid, a_url, t, "a .md followed from a web page")
             seen["end"] = time.time()
         finally:
             if src.poll() is None:
@@ -33423,6 +33482,9 @@ def scenario_markdown_ways_in():
     in_web = [e for e in ev if e["event"] == "page-load" and e["detail"]["url"] == a_url]
     check(f"{label}: a local web page's link to a .md opens it in the viewer, in the page's place, never in the web view",
           bool(seen.get("handed")) and bool(seen.get("followed")) and in_web == [], in_web)
+    for way in ("drop", "pick", "followed"):
+        check(f"{label}: on a .md {way}, the field holds its file: address, and Reload is enabled, find, zoom and "
+              "printing greyed", md_bar_ok(seen.get(f"bar {way}") or {}), seen.get(f"bar {way}"))
 
 
 def browser_stat():

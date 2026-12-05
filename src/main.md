@@ -6418,14 +6418,20 @@ address (`window.open()`, `take_born`) is a web page, never the launcher.
 While the focused page, or the empty view, shows the error page (D141),
 the bar is given the refused address instead, with Back possible where
 something was there before, and Reload for a failed load's
-(`refused`, `can_reload`; "Refused addresses"). A focused terminal gives
+(`refused`, `can_reload`; "Refused addresses"). A focused Markdown page
+("A Markdown page") gives the file's `file:` address, the page's own in
+the rows, not its view's (which is the viewer's `mako-md:` one), so the
+field shows the file and Reload reads it again (`reload_markdown`); it
+has no history and never shows as loading, and the bar is told it is a
+Markdown page (`markdown`), on which find, zoom and printing don't act. A focused terminal gives
 the folder its shell started in (`viewer::start_folder`), shown from home
 (`ui::folder_shown`), which the bar shows with "Terminal" (D176). The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
 whatever is focused (D154). The state reaches the bar's page as a script
 (`update_bar`, below), numbered for the tests (`bar_number`). The test
 log's `address` event gives the shield as `trust`: `"trusted"` or
 `"untrusted"`, the launcher's state (`empty_page`) as `empty`, and
-whether the field holds a refused address as `refused`, the star's
+whether the field holds a refused address as `refused`, whether the
+focused page is a Markdown page as `markdown`, the star's
 state as `starrable` and `starred` (M6 T16), the notice just come as
 `notice` (its details, or empty), and the bell as `bell`: the count of
 notices open and whether the notice pane is open.
@@ -6457,6 +6463,12 @@ impl Browser {
             })
         });
         let page = page.or_else(|| {
+            let id = self.focused()?;
+            let Some(Running::Markdown(_)) = self.running.get(&id) else { return None };
+            let url = self.ui.rows.page(&id)?.url.clone();
+            Some(ui::BarPage { url, markdown: true, ..ui::BarPage::default() })
+        });
+        let page = page.or_else(|| {
             let terminal = self.ui.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
             let folder = viewer::start_folder().filter(|_| terminal)?;
             Some(ui::BarPage { folder: ui::folder_shown(&folder, dirs::home_dir().as_deref()), ..ui::BarPage::default() })
@@ -6473,6 +6485,7 @@ impl Browser {
                 "url": state.url, "domain": state.display.domain, "notice": notice, "terminal": state.terminal,
                 "folder": state.folder,
                 "loading": state.loading, "empty": state.empty_page, "refused": state.refused, "seq": seq,
+                "markdown": state.markdown,
                 "starrable": state.starrable, "starred": state.starred,
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
                 "shield": state.shield,

@@ -3463,6 +3463,11 @@ page reads (`assets/chrome/index.html`).
   `data:` or `about:` page. The star is greyed otherwise, never hidden
   (D121's rule). `starred` is set when that address is in the favorites,
   and the star is filled.
+- `markdown` is set when the active viewer is a Markdown page (`main.md`,
+  "A Markdown page"): `url` is then its file's `file:` address, which
+  the field shows and Reload reads again, as a web page's; find, zoom and
+  printing don't act on it (`menu_items`); it can be starred, as its
+  lane can from the pane. The bar's page isn't sent it.
 - `menu_button` is what the bar's last button (☰ on Linux, the gear on the Mac) does on this system
   (`menu_button`, below), and the name and tooltip it has for it. It is
   the system's, so it never changes in a run.
@@ -3491,6 +3496,8 @@ pub struct ChromeState {
     pub starrable: bool,
     pub starred: bool,
     pub menu_button: MenuButtonState,
+    #[serde(skip)]
+    pub markdown: bool,
 }
 ```
 
@@ -5445,7 +5452,8 @@ show (`ViewNavigator::shown`), whether it is loading, and whether back and
 forward are possible. With no web page focused, it is the default:
 nothing; for a focused terminal, main gives the folder its shell started
 in (`folder`, shown as `folder_shown` writes it), which the bar shows only
-for a terminal. While the error page shows (`refused`), main gives the refused
+for a terminal. For a focused Markdown page main gives the file's `file:`
+address, and `markdown`. While the error page shows (`refused`), main gives the refused
 address instead, with nothing loading, Back possible where something was
 there before the error page, and, for a failed load's, Reload
 (`can_reload`).
@@ -5460,6 +5468,7 @@ pub struct BarPage {
     pub can_go_forward: bool,
     pub refused: bool,
     pub can_reload: bool,
+    pub markdown: bool,
 }
 ```
 
@@ -5590,6 +5599,7 @@ impl Ui {
             can_go_home: self.can_go_home(page.refused),
             can_reload: page.can_reload,
             menu_button: menu_button_state(SYSTEM),
+            markdown: ours && page.markdown,
         };
         if !forced && self.last_bar.as_ref() == Some(&state) {
             return None;
@@ -10921,13 +10931,14 @@ active viewer is and can do is read from the bar's state last sent
 (`last_bar`), which says it: a web page (with an address shown, not a
 terminal, the launcher, the empty view or an error page) can reload, and
 a failed load's error page too (`can_reload`); Back and Forward as the bar
-shows them; Stop while a page loads. Before the bar's first state, none
-of those four applies. Close row needs something shown; Home is enabled where the bar's Home
+shows them; Stop while a page loads. A Markdown page (`markdown`) has an
+address shown, so it can reload, as its own Reload reads the file again.
+Before the bar's first state, none of those four applies. Close row needs something shown; Home is enabled where the bar's Home
 button is (`can_go_home`, below). Reopen needs a page kept
 (`can_reopen`). Next and Previous need a row to go to, among the rows
 they walk (`walkable`: the rows the pane draws, a collapsed section's
 not counted but for the selected row). Find, zoom and print apply to a web page
-only (D139: with an address shown, not its error page), as Reload does;
+only (D139: with an address shown, not its error page, nor a Markdown page, whose view they don't act on);
 Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
 Size not at the default, as Safari greys them; and none applies where it
 can't act on the active viewer's kind (`acts_on`, above). The others always apply,
@@ -10967,6 +10978,7 @@ impl Ui {
     pub fn menu_items(&self, system: System) -> Vec<MenuItemState> {
         let bar = self.last_bar.as_ref();
         let web = bar.is_some_and(|b| !b.refused && !b.terminal && !b.empty_page && !b.nothing_shown && !b.url.is_empty());
+        let view = web && !bar.is_some_and(|b| b.markdown);
         let focused = self.rows.focused_page();
         let viewer = match focused {
             _ if bar.is_some_and(|b| b.refused) => None,
@@ -10997,11 +11009,11 @@ impl Ui {
                     Command::Back => bar.is_some_and(|b| b.can_go_back),
                     Command::Forward => bar.is_some_and(|b| b.can_go_forward),
                     Command::NextRow | Command::PreviousRow => can_move,
-                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => web,
+                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => view,
                     Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
                     Command::ToggleLaneFavorite => self.lane_target().is_some(),
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
-                        web && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
+                        view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
                 };
                 let enabled = enabled && viewer.is_none_or(|v| command.acts_on(v));

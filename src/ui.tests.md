@@ -11390,7 +11390,9 @@ fn enabled(ui: &Ui, system: System) -> HashSet<Command> {
 An item is greyed where it doesn't apply to the active viewer (D180),
 judged from the bar's state last sent, which says what the active viewer
 is: Reload for a web page (or a failed load's error page), Back and
-Forward where the page can go, Stop while it loads; none of the four for
+Forward where the page can go, Stop while it loads; a Markdown page as
+a web page at its file's address, but for find, zoom and printing, which
+don't act on it; none of the four for
 a terminal or the launcher, or with nothing shown; Add to Favorites
 where the star applies (M6 T16: a web page that can be starred, not its
 error page); Close row and Home
@@ -11436,6 +11438,15 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     assert!(!on.contains(&ToggleFavorite), "nothing to star on an error page");
     ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, ..BarPage::default() }, false, false);
     assert!(!enabled(&ui, System::Linux).contains(&Reload), "a refused address's error page");
+    let markdown = ui.bar(BarPage { url: "file:///n/a.md".into(), markdown: true, ..BarPage::default() }, false, false).unwrap();
+    assert_eq!((markdown.url.as_str(), markdown.markdown, markdown.starrable), ("file:///n/a.md", true, true), "its file's address");
+    for system in [System::Linux, System::Mac] {
+        assert_eq!(
+            enabled(&ui, system),
+            always.iter().copied().chain([CloseRow, Home, Reload, NextRow, PreviousRow, ToggleFavorite]).collect(),
+            "a Markdown page on {system:?}: Reload, but no find, zoom or printing"
+        );
+    }
 
     assert!(ui.rows.select("r1"));
     ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false);
