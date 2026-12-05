@@ -1635,7 +1635,10 @@ fn the_page_is_served_only_for_a_navigation_to_it() {
     assert_eq!(serving.answer(&page), Answer::Refused(Refusal::Unasked), "no navigation yet");
     assert_eq!(serving.link(&page), Link::Here);
     assert!(matches!(serving.answer(&page), Answer::Page(_)));
-    assert_eq!(serving.answer(&page), Answer::Refused(Refusal::Unasked), "an img of the page itself");
+    assert_eq!(serving.answer(&page), Answer::Refused(Refusal::Unasked), "the page asked twice for one navigation");
+    assert_eq!(serving.link(&page), Link::Here);
+    assert_eq!(serving.answer_as(&page, false), Answer::Refused(Refusal::Unasked), "an img of the page itself");
+    assert!(matches!(serving.answer(&page), Answer::Page(_)), "the navigation's leave kept for its own document");
     assert_eq!(serving.answer(&format!("{page}?1")), Answer::Refused(Refusal::Query));
     assert_eq!(serving.link(&format!("{page}#a")), Link::Here);
     assert!(matches!(serving.answer(&page), Answer::Page(_)), "a reload after a heading's link");

@@ -113,14 +113,22 @@ body[data-mode="preview"] textarea { display: none; }
   // from anywhere else is refused here, whatever it carries: on Linux the
   // browser refuses it before the page sees it (wrapper/mod.md), and on
   // macOS, where it doesn't for this view, this is what refuses it. A drag
-  // is the page's own when it started in the page (dragstart) and hasn't
-  // ended (dragend).
-  let ownDrag = false;
-  document.addEventListener("dragstart", () => { ownDrag = true; }, true);
-  document.addEventListener("dragend", () => { ownDrag = false; }, true);
+  // is the page's own when it carries the token the page gave it as it
+  // started (dragstart): a type of its own, which a drag from outside
+  // can't carry. Any drag that comes in without the token ends the last
+  // one's token, so a drag whose end never came (no dragend) can't let a
+  // later one from outside in.
+  let token = null;
+  const own = (e) => token !== null && !!e.dataTransfer && [...e.dataTransfer.types].includes(token);
+  document.addEventListener("dragstart", (e) => {
+    token = `application/x-mako-editor-${Math.random().toString(36).slice(2)}`;
+    if (e.dataTransfer) e.dataTransfer.setData(token, "");
+  }, true);
+  document.addEventListener("dragend", () => { token = null; }, true);
   for (const ev of ["dragenter", "dragover", "drop"]) {
     document.addEventListener(ev, (e) => {
-      if (ownDrag) return;
+      if (own(e)) return;
+      token = null;
       e.preventDefault();
       e.stopPropagation();
       if (e.dataTransfer) e.dataTransfer.dropEffect = "none";

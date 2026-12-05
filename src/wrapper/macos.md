@@ -4807,9 +4807,11 @@ Every other action is passed on to wry's delegate, around which the
 judge is told whether it is a link activated in the main frame, as
 `FrontDelegate` does; were wry's gone, it is judged here and cancelled
 unless allowed. Every other call goes to wry's
-(`forwardingTargetForSelector:`). The view has no downloads, dialogs or
-window of its own to answer for, so nothing else of `FrontDelegate` is
-needed.
+(`forwardingTargetForSelector:`), but the web content process ending
+(`webViewWebContentProcessDidTerminate:`), which is told to `ended` too
+(W5: it ends a split preview's render, `wrapper/mod.md`, `Rendered`), and
+then passed on. The view has no downloads, dialogs or window of its own
+to answer for, so nothing else of `FrontDelegate` is needed.
 
 It is held as `FrontDelegate` is ("Who holds it", above): weakly by the
 view, and by wry's navigation delegate through a tie (`MarkdownTie`),
@@ -4822,6 +4824,7 @@ pub fn build_markdown(
     builder: WebViewBuilder,
     navigate: impl Fn(String) -> bool + 'static,
     on_link: impl Fn(i64, &str) + 'static,
+    ended: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
     let navigate: Rc<dyn Fn(String) -> bool> = Rc::new(navigate);
     let wry_judges = navigate.clone();
@@ -4832,7 +4835,7 @@ pub fn build_markdown(
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
     let Some(navigation) = navigation else { return Ok(view) };
-    let ivars = MarkdownFrontIvars { navigation: objc2::rc::Weak::from_retained(&navigation), behind };
+    let ivars = MarkdownFrontIvars { navigation: objc2::rc::Weak::from_retained(&navigation), behind, ended: Box::new(ended) };
     let front = MarkdownFront::alloc().set_ivars(ivars);
     let front: Retained<MarkdownFront> = unsafe { msg_send![super(front), init] };
     unsafe {
@@ -4847,6 +4850,7 @@ pub fn build_markdown(
 struct MarkdownFrontIvars {
     navigation: objc2::rc::Weak<AnyObject>,
     behind: Behind,
+    ended: Box<dyn Fn()>,
 }
 
 define_class!(
@@ -4878,6 +4882,14 @@ define_class!(
                     decide.call((policy,));
                 }
             })
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn process_ended(&self, webview: &AnyObject) {
+            (self.ivars().ended)();
+            if let Some(wry) = self.navigation_answering(sel!(webViewWebContentProcessDidTerminate:)) {
+                let _: () = unsafe { msg_send![&*wry, webViewWebContentProcessDidTerminate: webview] };
+            }
         }
 
         #[unsafe(method(respondsToSelector:))]

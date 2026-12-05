@@ -35686,7 +35686,10 @@ def scenario_markdown_edit_toggle():
         t = seen["t key"] = time.time()
         xdo("key", "ctrl+shift+p")
         seen["key edit"] = ed_mode("e1", "edit", t, "Ctrl+Shift+P: Edit")
-        seen["menus"] = [e for e in events(CURRENT["log"]) if e["event"] == "menus" and e["t"] >= t][-1:]
+        menus = logged(lambda e: e["event"] == "menus" and any(i.get("command") == "toggle-preview" and i.get("title") == "Show Preview"
+                                                               for i in e["detail"].get("items") or []),
+                       "the menus told the page is in Edit", after=t)
+        seen["menus"] = [menus] if menus else []
         t = seen["t key 2"] = time.time()
         xdo("key", "ctrl+shift+p")
         seen["key preview"] = ed_mode("e1", "preview", t, "Ctrl+Shift+P again: Preview")
@@ -36296,6 +36299,260 @@ def scenario_markdown_failed_retry():
     check(f"{label}: Reload reads it again, and the text area holds it",
           bool(seen.get("retry")) and bool(seen.get("ready")) and seen.get("text") == "# Small\n")
 
+    # In a split, Reload with the preview half focused reads the file again
+    # for the editor half (the review of ed2961e).
+    g = md_file("retry-split", "# Big\n\n" + "x" * (4 << 20) + "\n", name="big.md")
+    gurl = "file://" + str(g)
+    split = {}
+
+    def in_split(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, gurl, "e1", "big.md in Preview") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#split", "Split")
+        done = t and logged(lambda e: e["event"] == "markdown-split", "split", after=t)
+        if not done:
+            return
+        preview = done["detail"]["preview"]
+        split["failed"] = logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["ready"] is False,
+                                 "the editor half's read fails", after=t)
+        g.write_text("# Small split\n")
+        arr = [x for x in events(CURRENT["log"]) if x["event"] == "arrange" and x["detail"]["shown"] == ["e1", preview]]
+        r = arr and arr[-1]["detail"]["pages"][1]
+        if not r:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+        if not logged(lambda x: x["event"] == "view-clicked" and x["detail"]["page"] == preview, "the preview clicked", after=t):
+            return
+        t = time.time()
+        xdo("key", "ctrl+r")
+        split["ready"] = logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["ready"] is True,
+                                "Reload in the preview half reads the file again", after=t)
+        split["text"] = ed_wait_text(st, "e1", "# Small split\n", "the editor half holds it")
+        split["end"] = time.time()
+
+    steps_run(None, in_split)
+    check(f"{label}: control: the split's steps were reached", split.get("end") is not None, sorted(split))
+    check(f"{label}: in a split, Reload in the preview half reads the file again for the editor half",
+          bool(split.get("failed")) and bool(split.get("ready")) and split.get("text") == "# Small split\n")
+
+
+def scenario_markdown_render_self_image():
+    """W5 task 2, the review of ed2961e: an image of the page itself can't
+    take a reload's one serving. selfimg.md shows itself as an image twenty
+    times (![](selfimg.md)), and each request of the page is held 1 s
+    (MAKO_TEST_MARKDOWN_STALL), so the images are asked for while renders
+    are under way. In a split, a key and then a burst of keys: from the log
+    the preview's renders never overlap, every render ends with its page
+    served (none refused), and the last is of all the keys."""
+    f = md_file("selfimg", "# Self\n\n" + "![](selfimg.md)\n\n" * 20, name="selfimg.md")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "selfimg.md in Preview") is None:
+            return
+        _, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        seen["preview"] = preview
+        ed_wait_text(st, "e1", f.read_text(), "the editor holds the file")
+        t = seen["t type"] = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "a")
+        logged(lambda e: e["event"] == "render-start" and e["detail"]["entry"] == preview, "the key's render", after=t)
+        xdo("type", "bcd")
+        seen["last"] = ed_render(preview, t, "the render of all the keys", tail="abcd")
+        e = seen["last"] and logged(lambda e: e["event"] == "render-end" and e["detail"]["entry"] == preview,
+                                    "its end", after=seen["last"]["t"])
+        if e:
+            watch_on(e["t"], 2.0)  # the subject: no render ends refused after it
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_STALL": "selfimg:1"})
+    ev = events(log)
+    label = "W5 self-image"
+    preview = seen.get("preview")
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    renders = ed_renders(ev, preview)
+    check(f"{label}: the preview's renders never overlap", never_overlap(renders), [n for n, _ in renders])
+    ends = [e["detail"]["how"] for e in ev if e["event"] == "render-end" and e["detail"]["entry"] == preview]
+    check(f"{label}: every render ends with its page served, none refused", ends and set(ends) == {"served"}, ends)
+    imgs = [e for e in ev if e["event"] == "markdown-request" and e["detail"]["status"] == 200
+            and e["detail"]["url"].endswith("/selfimg.md") and e["t"] >= (seen.get("t type") or 0)]
+    renders_served = [e for e in ev if e["event"] == "markdown-render" and e["detail"].get("entry") == preview
+                      and e["t"] >= (seen.get("t type") or 0)]
+    check(f"{label}: the page is served only to its renders, never to an image of itself",
+          len(imgs) == len(renders_served), (len(imgs), len(renders_served)))
+
+
+def scenario_markdown_split_named():
+    """W5 task 2, the review of ed2961e: a page the user names is unmarked,
+    both halves of its split. b.md is a page made from a link (`link =
+    "markdown"`, its file where it was). Split; the editor half focused,
+    the user types b.md's address into the bar; the navigator saved after
+    holds neither half with a `link`."""
+    root = markdown_tree("split-named")
+    url = "file://" + str(root / "notes" / "b.md")
+    data = WORK / f"md-named-data-{time.time_ns()}"
+    data.mkdir(parents=True)
+    (data / "navigator.toml").write_text(
+        f'version = 7\n\n[[item]]\nkind = "row"\nid = "e1"\n\n[[item.page]]\nid = "e2"\ntitle = "b.md"\n'
+        f'url = {json.dumps(url)}\nkind = "page"\nlink = "markdown"\n')
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e1"}):
+            return
+        if not logged(is_event("editor-ready", entry="e2"), "the page's bar ready", after=t):
+            return
+        _, preview = ed_split(st, wid, "e2", "Split")
+        if preview is None:
+            return
+        seen["preview"] = preview
+        seen["marked"] = [(p.get("id"), p.get("link")) for _, ps in nav_rows(read_nav(data)) or [] for p in ps]
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url}):
+            return
+        seen["reopened"] = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == preview
+                                  and e["detail"]["judged"] is False, "the preview half built again, unmarked", after=t)
+        seen["end"] = time.time()
+
+    steps_run(None, drive, data_dir=data)
+    label = "W5 split named"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: before, both halves are marked",
+          seen.get("marked") == [("e2", "markdown"), (seen.get("preview"), "markdown")], seen.get("marked"))
+    pages = [(p.get("id"), p.get("link")) for _, ps in nav_rows(read_nav(data)) or [] for p in ps]
+    check(f"{label}: named by the user, neither half keeps the mark, and the preview is opened unmarked",
+          pages == [("e2", None), (seen.get("preview"), None)] and bool(seen.get("reopened")), pages)
+
+
+def scenario_markdown_editor_drag():
+    """W5 task 2: text dragged within the editor's text area is taken there
+    (the Human, 2026-12-05), on Linux, with the page's refusal of drags
+    from outside in place. In Edit, "alpha beta gamma": the word beta,
+    selected with the keys, is dragged with the real pointer past gamma
+    and dropped there; the area's text then has beta after gamma (moved or
+    copied, as the engine chooses), and Rust agrees (the Preview renders
+    it)."""
+    f = md_file("drag", "alpha beta gamma\n")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "a.md in Preview") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#edit", "Edit")
+        if not (t and ed_mode("e1", "edit", t, "Edit")):
+            return
+        ed_wait_text(st, "e1", "alpha beta gamma\n", "the area holds the file")
+        area = (ed_items(st, "e1", "the text area").get("textarea#text") or {}).get("rect")
+        if not area:
+            return
+        # The text starts at the area's padding (24 px), 14 px monospace: about 8.4 px a character.
+        y = int(area[1] + 24 + 11)
+        x = lambda col: int(area[0] + 24 + col * 8.4 + 4)
+        # beta selected by the keys (a double click's timing is the machine's
+        # to judge under load): to the start, past "alpha ", then four
+        # characters with Shift.
+        xdo("key", "ctrl+Home")
+        xdo("key", "--delay", "40", *["Right"] * 6)
+        xdo("key", "--delay", "40", *["shift+Right"] * 4)
+        time.sleep(0.5)
+        screenshot("markdown-editor-drag-selected")
+        xdo("mousemove", "--window", wid, str(x(7)), str(y), "mousedown", "1")
+        time.sleep(0.5)
+        for step in range(1, 40):
+            time.sleep(0.05)
+            xdo("mousemove", "--window", wid, str(x(7) + step * 3), str(y + (step % 2)))
+        time.sleep(0.5)
+        screenshot("markdown-editor-drag-over")
+        xdo("mouseup", "1")
+        time.sleep(0.5)
+        seen["after"] = ed_text(st, "e1", "the area after the drag")
+        t = ed_click(st, wid, "e1", "button#preview", "Preview")
+        seen["render"] = t and ed_render("e1", t, "the moved text rendered", tail=(seen.get("after") or "")[-10:] or None)
+        seen["end"] = time.time()
+
+    steps_run(None, drive)
+    label = "W5 editor drag"
+    after = seen.get("after") or ""
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    # Whether the engine moves the text or copies it there is its own
+    # (WebKitGTK has done both under xdotool's pointer); either way the
+    # drag was taken, and dropped where it was let go.
+    check(f"{label}: beta, dragged past gamma, is dropped there",
+          after.rstrip("\n").endswith("gammabeta") or after.rstrip("\n").endswith("gamma beta"), repr(after))
+    check(f"{label}: Rust holds the moved text (the preview renders it)", bool(seen.get("render")))
+
+
+def scenario_markdown_judged_doc():
+    """W5 task 2, the review of ed2961e: a page made from a link reads its
+    own text, through its own check, never one a page the user named read.
+
+    notes/b.md is a symbolic link to ../secret.md, out of its folder. Lane
+    e1 holds b.md as the user named it (no mark), in Edit: its editor reads
+    the secret file, as the user's name leads there. Lane e3 holds b.md made
+    from a link (`link = "markdown"`), in Edit too: its own read is refused
+    (moved), and its text area never holds the secret file's text."""
+    root = markdown_tree("judged-doc")
+    notes = root / "notes"
+    (notes / "b.md").unlink()
+    (notes / "b.md").symlink_to("../secret.md")
+    url = "file://" + str(notes / "b.md")
+    data = WORK / f"md-judged-doc-{time.time_ns()}"
+    data.mkdir(parents=True)
+    page = lambda pid, extra: (f'[[item.page]]\nid = "{pid}"\ntitle = "b.md"\nurl = {json.dumps(url)}\nkind = "page"\n'
+                               f'mode = "edit"\n{extra}')
+    (data / "navigator.toml").write_text(
+        'version = 7\n\n[[item]]\nkind = "row"\nid = "e1"\n\n' + page("e2", "") +
+        '\n[[item]]\nkind = "row"\nid = "e3"\n\n' + page("e4", 'link = "markdown"\n'))
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e1"}):
+            return
+        if not logged(is_event("editor-ready", entry="e2"), "the named page's editor ready", after=t):
+            return
+        seen["named"] = ed_wait_text(st, "e2", "# Secret\n", "the named page's editor holds where its name leads")
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e3"}):
+            return
+        seen["judged doc"] = logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["judged"] is True,
+                                    "the link-made page's own read", after=t)
+        if not logged(is_event("editor-ready", entry="e4"), "its editor ready", after=t):
+            return
+        time.sleep(1.0)
+        seen["judged text"] = ed_text(st, "e4", "the link-made page's text area")
+        seen["end"] = time.time()
+
+    steps_run(None, drive, data_dir=data)
+    label = "W5 judged text"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: the named page reads where its name leads", seen.get("named") == "# Secret\n", seen.get("named"))
+    check(f"{label}: the link-made page reads its own text, refused as moved",
+          ((seen.get("judged doc") or {}).get("detail") or {}).get("ready") is False, seen.get("judged doc"))
+    check(f"{label}: its text area never holds the secret file", "Secret" not in str(seen.get("judged text")),
+          seen.get("judged text"))
+
 
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
@@ -36463,6 +36720,10 @@ SCENARIOS = {
     "markdown-render-busy": scenario_markdown_render_busy,
     "markdown-split-judged": scenario_markdown_split_judged,
     "markdown-failed-retry": scenario_markdown_failed_retry,
+    "markdown-render-self-image": scenario_markdown_render_self_image,
+    "markdown-split-named": scenario_markdown_split_named,
+    "markdown-editor-drag": scenario_markdown_editor_drag,
+    "markdown-judged-doc": scenario_markdown_judged_doc,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,

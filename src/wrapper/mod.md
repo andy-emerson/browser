@@ -468,8 +468,9 @@ What a page's view or shell reports:
   editor answers even that (`editor.md`, "Answering the page"), so the
   bridge passes it on rather than dropping it.
 - `MarkdownRead`: a Markdown file's bytes, read on its page's reader for
-  the editor (`read_for_editing`), with the file's address; or the
-  sentence for why there are none (too large, unreadable).
+  the editor (`read_for_editing`), with the file's address and whether
+  the page was made from a link (its text is kept apart, `main.md`); or
+  the sentence for why there are none (too large, unreadable).
 - `Rendered`: a Markdown page's view had its page answered, or can't
   have it: served (`served`), served as refused (`moved`), refused
   (`refused`), answered busy (`busy`), or its web process ended
@@ -514,7 +515,7 @@ pub enum ViewEvent {
     OpenWeb(String),
     MarkdownBehind { link: String, file: String },
     Editor(Option<viewer::editor::EditorMessage>),
-    MarkdownRead { url: String, read: Result<Vec<u8>, String> },
+    MarkdownRead { url: String, judged: bool, read: Result<Vec<u8>, String> },
     Rendered(&'static str),
     SignInSent { site: String, name: String },
 }
@@ -1537,7 +1538,11 @@ view ("Content views"): on Linux on the engine's policy signal,
 in place of wry's handler; on the Mac in front of wry's navigation
 delegate, after a press in the view that could have made it. Either way
 the judge is told how the link was followed (`judging`), and a link
-opened behind (`Followed::Behind`) never navigates the view.
+opened behind (`Followed::Behind`) never navigates the view. It also tells main when the view's web
+process ends (`ViewEvent::Rendered`, `process`): on Linux by the engine's
+signal (`on_process_ended`), on the Mac by the front piece in front of
+wry's navigation delegate (`webViewWebContentProcessDidTerminate:`,
+unchecked on a Mac).
 
 ```rust
 pub fn build_markdown_view(
@@ -1548,7 +1553,7 @@ pub fn build_markdown_view(
     reader: &MarkdownReader,
 ) -> wry::Result<(WebView, std::sync::Arc<viewer::markdown::Serving>)> {
     let serving = std::sync::Arc::new(viewer::markdown::Serving::new(reach));
-    let (served, judged, me, told, link) = (serving.clone(), serving.clone(), to.clone(), to.clone(), to.clone());
+    let (served, judged, me, told, link, ended) = (serving.clone(), serving.clone(), to.clone(), to.clone(), to.clone(), to.clone());
     let (reads, follows) = (reader.0.clone(), reader.0.clone());
     let builder = WebViewBuilder::new()
         .with_incognito(true)
@@ -1579,10 +1584,9 @@ pub fn build_markdown_view(
         move |button: i64, modifiers: &str| {
             testlog::event!("link-action", { "entry": link.key.page, "button": button, "modifiers": modifiers });
         },
+        move || ended.send(ViewEvent::Rendered("process")),
     )?;
     crate::wrapper::no_scripts(&view);
-    let ended = to.clone();
-    crate::wrapper::on_process_ended(&view, move || ended.send(ViewEvent::Rendered("process")));
     container.mark_keyboard(&view, ui::Holder::Page);
     crate::wrapper::guard_drags(
         &view,
@@ -1674,8 +1678,12 @@ reload's request answered `Unasked`, say), since that render ended too.
 Busy answers and the view's web process ending tell main the same
 (`build_markdown_view`). A document is told from an image by what the
 engine says it accepts (`is_document`: a request accepting `text/html`
-first, as a navigation's does, where an image's accepts images): an
-`img` naming the page itself, refused as `Unasked`, ends no render. A page refused as `Moved` is served as our page saying so, and
+first, as a navigation's does, where an image's accepts images; one
+saying nothing is taken for a document, which errs toward ending a
+render): only a document may be served the page
+(`Serving::answer_as`), and an `img` naming the page itself is refused
+as `Unasked`, takes nothing from the reload's own request, and ends no
+render. A page refused as `Moved` is served as our page saying so, and
 `moved`, its notice, is sent to main (`ViewEvent::Refused`), which shows
 it if the page is focused. Every answer carries `markdown::CSP`, and each is logged
 (`markdown-request`) with the address, its status and, for a refusal,
@@ -1692,7 +1700,7 @@ fn serve_markdown(
     let address = request.uri().to_string();
     #[cfg(feature = "test-hooks")]
     stall_for_test(&address);
-    let (status, kind, body, why): (u16, &str, Vec<u8>, Option<String>) = match serving.answer(&address) {
+    let (status, kind, body, why): (u16, &str, Vec<u8>, Option<String>) = match serving.answer_as(&address, is_document(request)) {
         Answer::Page(html) => {
             let text = serving.text();
             testlog::event!("markdown-render", {
@@ -1736,7 +1744,7 @@ fn rendered_tail(text: Option<&str>) -> String {
 }
 
 fn is_document(request: &Request<Vec<u8>>) -> bool {
-    request.headers().get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_some_and(|a| a.starts_with("text/html"))
+    request.headers().get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_none_or(|a| a.starts_with("text/html"))
 }
 ```
 
@@ -1929,7 +1937,7 @@ can't take the job answers at once that the file couldn't be read.
 ```rust
 pub fn read_for_editing(reader: &MarkdownReader, reach: viewer::markdown::Reach, url: String, to: &ViewSender) {
     use viewer::markdown::Read;
-    let to = to.clone();
+    let (to, judged) = (to.clone(), reach.is_judged());
     reader.0.run(Box::new(move |read| {
         let read = match read.then(|| if reach.moved() { Read::Unreadable } else { reach.read() }) {
             Some(Read::Bytes(bytes)) => Ok(bytes),
@@ -1937,7 +1945,7 @@ pub fn read_for_editing(reader: &MarkdownReader, reach: viewer::markdown::Reach,
             Some(Read::Unreadable) | None => Err("This file couldn't be read.".to_string()),
         };
         testlog::event!("markdown-read", { "entry": to.key.page, "url": url, "ok": read.is_ok() });
-        to.send(ViewEvent::MarkdownRead { url, read });
+        to.send(ViewEvent::MarkdownRead { url, judged, read });
     }));
 }
 ```

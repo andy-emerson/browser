@@ -711,9 +711,11 @@ pub fn build_markdown(
     builder: WebViewBuilder,
     navigate: impl Fn(String) -> bool + 'static,
     on_link: impl Fn(i64, &str) + 'static,
+    ended: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
     let view = container.build(builder)?;
     judge_navigations(&view, navigate, |_| {}, on_link);
+    on_process_ended(&view, ended);
     Ok(view)
 }
 ```

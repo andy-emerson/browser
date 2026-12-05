@@ -341,8 +341,8 @@ once the loop has ended, when there is no one left to tell.
   they open, kept over a restart in the navigator's file ("A Markdown
   page"); `modes`, each Markdown page's mode (Edit, Preview, or a split's
   half, `ui::Modes`), kept over a restart in the navigator's file too, and
-  `docs`, each edited file's text, by its address ("The Markdown
-  editor"); and `typed_sign_in`, the name and password split from an
+  `docs`, each edited file's text, by its address and whether its
+  pages were made from a link ("The Markdown editor"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
   hands it to that page's load (`load_user`);
 - `backgrounds`, the background the engine last reported for each view
@@ -423,7 +423,7 @@ struct Browser {
     blank_titles: std::collections::HashSet<String>,
     judged: ui::Marks,
     modes: ui::Modes,
-    docs: HashMap<String, Doc>,
+    docs: HashMap<DocKey, Doc>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -1861,6 +1861,11 @@ impl Browser {
             None => self.ui.rows.typed(&url),
         };
         self.judged.remove(&page);
+        if let Some(partner) = self.split_partner(&page).filter(|p| self.ui.rows.page(p).is_some_and(|p| p.url == url)) {
+            if self.judged.remove(&partner).is_some() {
+                self.stop(&partner);
+            }
+        }
         *self.typed_sign_in.borrow_mut() = sign_in.map(|s| (page.clone(), s));
         if over_empty {
             self.from_launcher.insert(page.clone());
@@ -2946,7 +2951,7 @@ impl Browser {
                 self.open_markdown_behind(id, &file, &wrapper::take_link_title(key, &link));
             }
             ViewEvent::Editor(message) => self.handle_editor(id, message),
-            ViewEvent::MarkdownRead { url, read } => self.markdown_read(&url, read),
+            ViewEvent::MarkdownRead { url, judged, read } => self.markdown_read((url, judged), read),
             ViewEvent::Rendered(how) => self.rendered(id, how),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
@@ -5182,8 +5187,11 @@ impl Browser {
             _ => return false,
         };
         self.retry_doc(&url);
-        self.sync_markdown(&id);
-        let text = self.doc_text(&url);
+        self.sync_all_markdown();
+        let text = match self.running.get(&id) {
+            Some(Running::Markdown(m)) => self.doc_text(&m.doc_key()),
+            _ => None,
+        };
         if let Some(Running::Markdown(m)) = self.running.get_mut(&id) {
             let live = m.mode == ui::Mode::SplitPreview;
             if let Some(p) = &mut m.preview {
@@ -5226,7 +5234,12 @@ kept while the page lives:
   in `apply_as`). Download is greyed until it is built (task 3).
 
 **One text per file** (E4). The text being edited is `docs`', by the
-file's address: read once, on the page's reader, the first time a page of
+file's address, and apart for pages made from a link (`judged`): such a
+page's text is read through its own check (`Reach::judged`, refused if
+its name now leads elsewhere), never taken from a text a page the user
+named filled, which may have followed the name out of the folder (the
+review of ed2961e). So a file has one text for the pages the user named
+and one for those a link made: read once, on the page's reader, the first time a page of
 that file goes to Edit (`ensure_doc`, `wrapper::read_for_editing`), with
 line feeds alone and the file's line endings remembered (E9,
 `editor::Buffer::from_file`). Every page of that file edits and previews
@@ -5257,16 +5270,24 @@ enum Doc {
     Failed(String),
 }
 
+type DocKey = (String, bool);
+
+impl MarkdownView {
+    fn doc_key(&self) -> DocKey {
+        (self.url.clone(), self.reach.is_judged())
+    }
+}
+
 impl Browser {
-    fn doc_text(&self, url: &str) -> Option<std::sync::Arc<str>> {
-        match self.docs.get(url) {
+    fn doc_text(&self, key: &DocKey) -> Option<std::sync::Arc<str>> {
+        match self.docs.get(key) {
             Some(Doc::Ready { buffer, .. }) => Some(buffer.text().into()),
             _ => None,
         }
     }
 
-    fn doc_notice(&self, url: &str) -> &str {
-        match self.docs.get(url) {
+    fn doc_notice(&self, key: &DocKey) -> &str {
+        match self.docs.get(key) {
             Some(Doc::Failed(why)) => why,
             _ => "",
         }
@@ -5318,7 +5339,7 @@ impl Browser {
             }
         }
         if matches!(mode, Mode::Preview | Mode::SplitPreview) {
-            let text = self.doc_text(&m.url);
+            let text = self.doc_text(&m.doc_key());
             let live = mode == Mode::SplitPreview;
             match &mut m.preview {
                 Some(p) if !opening && editing(was) => render(id, p, text, live),
@@ -5337,7 +5358,7 @@ impl Browser {
         if m.editor.is_none() && m.preview.is_none() {
             return false;
         }
-        let bar = editor::Bar::of(mode, self.ui.rows.lane_has_room(id), self.doc_notice(&m.url));
+        let bar = editor::Bar::of(mode, self.ui.rows.lane_has_room(id), self.doc_notice(&m.doc_key()));
         if let Some(e) = m.editor.as_mut().filter(|e| e.ready && e.bar.as_ref() != Some(&bar)) {
             let _ = e.view.evaluate_script(&editor::ToEditor::Bar(bar.clone()).script());
             e.bar = Some(bar);
@@ -5374,7 +5395,7 @@ fn render(id: &str, p: &mut Preview, text: Option<std::sync::Arc<str>>, live: bo
 impl Browser {
     fn rendered(&mut self, id: &str, how: &str) {
         let Some(Running::Markdown(m)) = self.running.get(id) else { return };
-        let text = self.doc_text(&m.url);
+        let text = self.doc_text(&m.doc_key());
         let Some(Running::Markdown(m)) = self.running.get_mut(id) else { return };
         let Some(p) = m.preview.as_mut().filter(|p| p.renders.running()) else { return };
         testlog::event!("render-end", { "entry": id, "how": how });
@@ -5401,17 +5422,18 @@ again: Edit, or Reload, starts the read once more (`retry_doc`, from
 impl Browser {
     fn ensure_doc(&mut self, id: &str, m: &MarkdownView) {
         let alive = |page: &String, gen: u64| (page == id && gen == m.gen) || self.running.get(page).is_some_and(|r| r.gen() == gen);
-        match self.docs.get(&m.url) {
+        match self.docs.get(&m.doc_key()) {
             Some(Doc::Reading { page, gen }) if !alive(page, *gen) => {}
             Some(_) => return,
             None => {}
         }
-        self.docs.insert(m.url.clone(), Doc::Reading { page: id.to_string(), gen: m.gen });
+        self.docs.insert(m.doc_key(), Doc::Reading { page: id.to_string(), gen: m.gen });
         wrapper::read_for_editing(&m.reader, m.reach.clone(), m.url.clone(), &m.to);
     }
 
-    fn markdown_read(&mut self, url: &str, read: Result<Vec<u8>, String>) {
-        if !matches!(self.docs.get(url), Some(Doc::Reading { .. })) {
+    fn markdown_read(&mut self, key: DocKey, read: Result<Vec<u8>, String>) {
+        let url = key.0.as_str();
+        if !matches!(self.docs.get(&key), Some(Doc::Reading { .. })) {
             return;
         }
         let doc = match read {
@@ -5422,12 +5444,13 @@ impl Browser {
             Err(why) => Doc::Failed(why),
         };
         let crlf = matches!(doc, Doc::Ready { endings: editor::LineEndings::Crlf, .. });
-        testlog::event!("markdown-doc", { "url": url, "ready": matches!(doc, Doc::Ready { .. }), "crlf": crlf });
-        self.docs.insert(url.to_string(), doc);
-        if let Some(Doc::Ready { buffer, .. }) = self.docs.get(url) {
+        testlog::event!("markdown-doc", { "url": url, "judged": key.1, "ready": matches!(doc, Doc::Ready { .. }), "crlf": crlf });
+        self.docs.insert(key.clone(), doc);
+        if let Some(Doc::Ready { buffer, .. }) = self.docs.get(&key) {
             for r in self.running.values_mut() {
                 let Running::Markdown(m) = r else { continue };
-                if let Some(e) = m.editor.as_mut().filter(|e| e.ready && m.url == url) {
+                let same = m.doc_key() == key;
+                if let Some(e) = m.editor.as_mut().filter(|e| e.ready && same) {
                     let _ = e.view.evaluate_script(&e.text.text(buffer).script());
                 }
             }
@@ -5436,15 +5459,17 @@ impl Browser {
     }
 
     fn retry_doc(&mut self, url: &str) {
-        if matches!(self.docs.get(url), Some(Doc::Failed(_))) {
-            testlog::event!("markdown-doc-retry", { "url": url });
-            self.docs.remove(url);
+        for key in [(url.to_string(), false), (url.to_string(), true)] {
+            if matches!(self.docs.get(&key), Some(Doc::Failed(_))) {
+                testlog::event!("markdown-doc-retry", { "url": url, "judged": key.1 });
+                self.docs.remove(&key);
+            }
         }
     }
 
     fn prune_docs(&mut self) {
         let rows = self.ui.rows.rows();
-        self.docs.retain(|url, _| rows.iter().flat_map(|r| &r.pages).any(|p| p.url == *url));
+        self.docs.retain(|(url, _), _| rows.iter().flat_map(|r| &r.pages).any(|p| p.url == *url));
     }
 }
 ```
@@ -5462,13 +5487,14 @@ sent the bar's state, and the text once there is one.
 impl Browser {
     fn handle_editor(&mut self, id: &str, message: Option<EditorMessage>) {
         let Some(Running::Markdown(m)) = self.running.get_mut(id) else { return };
+        let key = m.doc_key();
         let Some(e) = m.editor.as_mut() else { return };
         if matches!(message, Some(EditorMessage::Ready {})) {
             testlog::event!("editor-ready", { "entry": id });
             e.ready = true;
             e.bar = None;
         }
-        let answer = match self.docs.get_mut(&m.url) {
+        let answer = match self.docs.get_mut(&key) {
             Some(Doc::Ready { buffer, endings }) => {
                 let answer = e.text.answer(buffer, message);
                 testlog::event!("editor", {
@@ -5481,24 +5507,23 @@ impl Browser {
                 None => editor::Answer::Nothing,
             },
         };
-        let url = m.url.clone();
         match answer {
             editor::Answer::Send(to) => {
                 let _ = e.view.evaluate_script(&to.script());
             }
-            editor::Answer::Changed => self.edited(id, &url),
+            editor::Answer::Changed => self.edited(id, &key),
             editor::Answer::Asked(ask) => self.ask(id, ask),
             editor::Answer::Nothing => {}
         }
         self.sync_markdown(id);
     }
 
-    fn edited(&mut self, id: &str, url: &str) {
-        let Some(Doc::Ready { buffer, .. }) = self.docs.get(url) else { return };
+    fn edited(&mut self, id: &str, key: &DocKey) {
+        let Some(Doc::Ready { buffer, .. }) = self.docs.get(key) else { return };
         let text: std::sync::Arc<str> = buffer.text().into();
         for (page, r) in self.running.iter_mut() {
             let Running::Markdown(m) = r else { continue };
-            if m.url != url {
+            if m.doc_key() != *key {
                 continue;
             }
             if page != id {
@@ -5544,6 +5569,13 @@ greyed button would do (the page greys them, but Rust decides):
   close it, and the editor is left in Edit (`unsplit`).
 - **Download**: not built yet (task 3), so nothing.
 
+`split_partner` is a split's other half (`apply_as` keeps the pairs
+whole, so it is the page beside). A page the user names (an address
+typed into it, `navigate_user`) loses its link mark, and so does its
+split's other half at the same address, whose view is built again
+unmarked: the two show one file, named by the user (the review of
+ed2961e).
+
 ```rust
 impl Browser {
     fn ask(&mut self, id: &str, ask: Ask) {
@@ -5555,11 +5587,7 @@ impl Browser {
             (Ask::Edit, Mode::Preview) => self.set_mode(id, Mode::Edit),
             (Ask::Preview, Mode::Edit) => self.set_mode(id, Mode::Preview),
             (Ask::Split, Mode::SplitEdit) => {
-                let beside = self.ui.rows.rows().into_iter().find_map(|r| {
-                    let at = r.pages.iter().position(|p| p.id == id)?;
-                    r.pages.get(at + 1).map(|p| p.id.clone())
-                });
-                if let Some(preview) = beside {
+                if let Some(preview) = self.split_partner(id) {
                     self.close_page(&preview);
                 }
             }
@@ -5576,6 +5604,18 @@ impl Browser {
             }
             _ => {}
         }
+    }
+
+    fn split_partner(&self, id: &str) -> Option<String> {
+        self.ui.rows.rows().into_iter().find_map(|r| {
+            let at = r.pages.iter().position(|p| p.id == id)?;
+            let other = match ui::mode_of(&self.modes, &r.pages[at]) {
+                ui::Mode::SplitEdit => r.pages.get(at + 1),
+                ui::Mode::SplitPreview => r.pages.get(at.checked_sub(1)?),
+                ui::Mode::Edit | ui::Mode::Preview => None,
+            }?;
+            Some(other.id.clone())
+        })
     }
 
     fn set_mode(&mut self, id: &str, mode: ui::Mode) {

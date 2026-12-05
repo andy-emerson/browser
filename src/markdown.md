@@ -1284,6 +1284,10 @@ impl Reach {
         Reach { judged: true, ..self }
     }
 
+    pub fn is_judged(&self) -> bool {
+        self.judged
+    }
+
     pub fn moved(&self) -> bool {
         self.judged && self.real() != Some(self.file.as_path())
     }
@@ -1992,7 +1996,11 @@ many.
   the page be served (`asked`). Anything else that asks for the page's
   address, an `img` naming the file itself, is refused (`Unasked`): it
   would render the file again for each, up to a second of work each
-  time. A navigation to a heading of the page (`#id`) asks nothing of
+  time. Only a document request may take the navigation's leave
+  (`answer_as` with `document`, which the wrapper tells by the request's
+  Accept header): an image of the page is refused outright and leaves it,
+  so it can't take the page's one serving from the reload that asked for
+  it (the review of ed2961e). `answer` is a document's answer. A navigation to a heading of the page (`#id`) asks nothing of
   the handler and leaves the page askable once more: one render at most.
 - **A budget of image bytes** (`PAGE_BUDGET`, 64 MiB) for each serving
   of the page: each image served is taken from it, and an image that
@@ -2087,8 +2095,12 @@ impl Serving {
     }
 
     pub fn answer(&self, address: &str) -> Answer {
+        self.answer_as(address, true)
+    }
+
+    pub fn answer_as(&self, address: &str, document: bool) -> Answer {
         if self.reach.is_page(address) {
-            if !self.asked.swap(false, Ordering::SeqCst) {
+            if !document || !self.asked.swap(false, Ordering::SeqCst) {
                 return Answer::Refused(Refusal::Unasked);
             }
             self.left.store(PAGE_BUDGET, Ordering::SeqCst);
