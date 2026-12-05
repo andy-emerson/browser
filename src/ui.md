@@ -11779,8 +11779,9 @@ impl Command {
 
 `menu_items` is each command's item as it is now: its title, whether it
 is for the active viewer's kind at all (`kind`), and whether it applies
-now (`enabled`, never without `kind`). The two are one rule, each
-command's arm giving both, so they can't drift apart. The Mac's menu bar
+now (`enabled`, never without `kind`). The two are one rule: `kind`
+is what the command is for (`on_markdown`, `acts_on`), and `enabled`
+its arm's state within that, so they can't drift apart. The Mac's menu bar
 greys an item that doesn't apply now, whatever the reason (D180); Linux's
 ☰ menu leaves out an item not for this kind of viewer, and greys one that
 is but doesn't apply now (the Human, 2026-12-05: hidden by the page's

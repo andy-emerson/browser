@@ -11898,7 +11898,9 @@ Each level of the ☰ menu is as tall as its rows and lines
 `MENU_SEPARATOR` a line). With every item shown (`menu_level_heights`),
 the top level is its six submenus, a line and Settings…: 196 px; File
 is its header and six items in four groups, 3 lines: 214; Edit 112;
-View and History, the tallest, a header and eight items in four groups:
+View and History, the tallest, a header and eight items in four groups
+(View holds nine, but its Edit/Preview toggle and Open as Table are for
+different kinds of page, `on_markdown`, so a level shows eight at most):
 264; Window 87; Help 62. The tallest fits under the bar of a window of
 the first size, 1200 by 800, with room to spare, and of the minimum
 size, 320 px tall, `BAR_INSET` kept below it: the menu never
