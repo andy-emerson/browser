@@ -1201,6 +1201,56 @@ fn a_page_is_served_at_its_own_path() {
 }
 ```
 
+### A new document
+
+A new document's address is ours (`mako-new`), one per number, and no
+other address is one; it isn't a Markdown file's, and has no file reach.
+Its own reach is named `/Untitled.md`, titled "Untitled", and reads the
+empty text. Nothing of the disk is reached from it: an image or a `.md`
+of a real folder, named by its absolute path, is refused before it is
+opened, while the page itself and a web address are judged as from any
+page. Its page is served from the text, titled "Untitled", and from no
+text as the empty document. This fails if a new document reads a file,
+or opens an image or a page from the disk.
+
+```rust
+#[test]
+fn a_new_document_has_no_file_and_reaches_no_folder() {
+    assert_eq!(new_document(1), "mako-new:1");
+    assert_ne!(new_document(1), new_document(2));
+    assert!(is_new_document(&new_document(7)));
+    for other in ["file:///n/Untitled.md", "mako-md://local/Untitled.md", "https://x.test/", "mako-new", ""] {
+        assert!(!is_new_document(other), "{other}");
+    }
+    assert!(!is_markdown(&new_document(1)) && Reach::of(&new_document(1)).is_none());
+    let reach = Reach::new_document();
+    assert!(reach.is_new() && !reach.is_judged() && !reach.moved());
+    assert_eq!((reach.page(), reach.file(), reach.title().as_str()), ("mako-md://local/Untitled.md", Path::new("/Untitled.md"), "Untitled"));
+    assert_eq!(reach.read(), Read::Bytes(Vec::new()));
+    let tree = Tree::new("new-document", false);
+    let real = |rest: &str| format!("mako-md://local{}", Url::from_file_path(tree.0.join(rest)).unwrap().path());
+    assert!(tree.reach().image(&real("notes/pic.png")).is_ok(), "control: a file's page reaches the image");
+    assert_eq!(reach.image(&real("notes/pic.png")).map(|(_, _, k)| k), Err(Refusal::NotFound));
+    assert_eq!(reach.link(&real("notes/b.md")), Link::Refused(Refusal::NotFound));
+    assert_eq!(reach.link("mako-md://local/b.md"), Link::Refused(Refusal::NotFound));
+    assert_eq!(reach.link("mako-md://local/Untitled.md#top"), Link::Here);
+    assert_eq!(reach.link("https://example.com/"), Link::Web("https://example.com/".into()));
+    let serving = Serving::new(reach);
+    let page = serving.reach().page().to_string();
+    assert_eq!(serving.link(&page), Link::Here);
+    match serving.answer(&page) {
+        Answer::Page(html) => assert!(html.contains("<title>Untitled</title>") && html.contains("<main>\n</main>"), "{html}"),
+        other => panic!("{other:?}"),
+    }
+    serving.set_text(Some("# Typed".into()));
+    assert_eq!(serving.link(&page), Link::Here);
+    match serving.answer(&page) {
+        Answer::Page(html) => assert!(html.contains("<title>Untitled</title>") && html.contains("Typed</h1>"), "{html}"),
+        other => panic!("{other:?}"),
+    }
+}
+```
+
 ### A folder to reach into
 
 `Tree` is a folder made for one test, removed when it ends:

@@ -3780,6 +3780,21 @@ fn suggestions_stop_at_the_limit_and_the_search_is_last() {
 }
 ```
 
+A new document's page (W5) is an open lane's page whose address opens
+nothing, so it is never suggested, though its title matches; a file's
+Markdown page beside it is. This fails if typing "Untitled" offers an
+address that leads nowhere.
+
+```rust
+#[test]
+fn a_new_document_is_never_suggested() {
+    let mut lanes = Navigator::from_items(vec![loose(row_with("r1", vec![md("e1", "mako-new:1"), md("e2", "file:///n/Untitled.md")]))]);
+    assert!(lanes.set_title("e1", "Untitled") && lanes.set_title("e2", "Untitled.md"));
+    let got = suggest("Untitled", &history_of(&[]), &Favorites::default(), &lanes, 8);
+    assert_eq!(page_urls(&got), ["file:///n/Untitled.md"]);
+}
+```
+
 The inline completion (D216) is the rest of the best page's address,
 without its scheme, when that address starts with the typed text. The
 typed letters keep their case and the remainder keeps the address's.
@@ -5376,6 +5391,7 @@ fn the_launchers_messages_parse_and_nothing_else_does() {
     assert_eq!(parse_launcher(r#"{"type":"ready"}"#), Some(LauncherMessage::Ready {}));
     assert_eq!(parse_launcher(r#"{"type":"terminal"}"#), Some(LauncherMessage::Terminal {}));
     assert_eq!(parse_launcher(r#"{"type":"open-file"}"#), Some(LauncherMessage::OpenFile {}));
+    assert_eq!(parse_launcher(r#"{"type":"new-markdown"}"#), Some(LauncherMessage::NewMarkdown {}));
     let padded = format!(r#"{{"type":"terminal"{}}}"#, " ".repeat(MAX_MESSAGE_BYTES));
     for raw in [
         r#"{"type":"terminal","page":"e1"}"#,
@@ -5389,6 +5405,8 @@ fn the_launchers_messages_parse_and_nothing_else_does() {
         r#"{"type":"terminal","type":"terminal"}"#,
         r#"{"type":"open-file","path":"/etc/passwd"}"#,
         r#"{"type":"open-file","url":"file:///etc/passwd"}"#,
+        r#"{"type":"new-markdown","url":"mako-new:1"}"#,
+        r#"{"type":"new-markdown","text":"x"}"#,
         padded.as_str(),
     ] {
         assert_eq!(parse_launcher(raw), None, "{raw:.60}");
@@ -15135,6 +15153,49 @@ fn modes_are_written_beside_their_pages_and_read_back() {
     want.remove("e6");
     assert_eq!(read, want);
     assert_eq!(again.to_toml_saved(&Marks::new(), &read), text);
+}
+```
+
+A new document (W5) is left out of the file, with its mode: its page,
+and a row or a split it leaves with no page, so the lane isn't
+restored, while the rest of the row, and a section it leaves empty, are
+written and read back. No file holds a `mako-new` address. This fails if
+a new document's address reaches the file, or an emptied row is written.
+
+```rust
+#[test]
+fn new_documents_are_left_out_of_the_file() {
+    let a = "file:///n/a.md";
+    let n = Navigator::from_items(vec![
+        loose(row_with("e10", vec![md("e1", a), md("e2", "mako-new:1")])),
+        loose(row_with("e11", vec![md("e3", "mako-new:2"), md("e4", "mako-new:2")])),
+        section("e12", "Notes", vec![row_with("e13", vec![md("e5", "mako-new:3")])]),
+    ]);
+    let set = modes(&[("e2", "mako-new:1", Mode::Edit), ("e3", "mako-new:2", Mode::SplitEdit), ("e4", "mako-new:2", Mode::SplitPreview)]);
+    let text = n.to_toml_saved(&Marks::new(), &set);
+    assert!(!text.contains("mako-new") && !text.contains("mode = "), "{text}");
+    let (again, _, read) = Navigator::read_toml_saved(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    assert!(read.is_empty());
+    let rows: Vec<(String, Vec<String>)> =
+        again.rows().iter().map(|r| (r.id.clone(), r.pages.iter().map(|p| p.id.clone()).collect())).collect();
+    assert_eq!(rows, [("e10".to_string(), vec!["e1".to_string()])]);
+    assert!(matches!(&again.items()[1], Item::Section(s) if s.id == "e12" && s.rows.is_empty()), "the section stays, empty");
+}
+```
+
+A new document's pill reads "Markdown" under its title, and has no
+tooltip while it isn't running: its address is never shown. This fails
+if the address shows on hover, or the line says "Empty".
+
+```rust
+#[test]
+fn a_new_documents_pill_shows_no_address() {
+    let n = Navigator::from_items(vec![loose(row_with("r1", vec![md("e1", "mako-new:1")]))]);
+    let mut ui = Ui::new(n, String::new());
+    assert!(ui.rows.set_title("e1", "Untitled"));
+    let pill = ui.pane(|_| false).rows[0].pages[0].clone();
+    assert_eq!((pill.title.as_str(), pill.detail.as_str(), pill.tooltip.as_str()), ("Untitled", "Markdown", ""));
+    assert!(!pill.can_add_favorite, "a new document can't be a favorite");
 }
 ```
 

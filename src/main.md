@@ -345,7 +345,9 @@ once the loop has ended, when there is no one left to tell.
   `docs`, each edited file's text, by its address and whether its
   pages were made from a link ("The Markdown editor"), and
   `downloads_due`, the Markdown pages whose download waits for their
-  file's text to be read ("Downloading"); and `typed_sign_in`, the name and password split from an
+  file's text to be read ("Downloading"), and `new_documents`, how many
+  new documents the launcher has made this run, which numbers their
+  addresses ("A new document"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
   hands it to that page's load (`load_user`);
 - `backgrounds`, the background the engine last reported for each view
@@ -429,6 +431,7 @@ struct Browser {
     modes: ui::Modes,
     docs: HashMap<DocKey, Doc>,
     downloads_due: Vec<(String, DocKey)>,
+    new_documents: u64,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -966,6 +969,7 @@ impl Browser {
             modes,
             docs: HashMap::new(),
             downloads_due: Vec::new(),
+            new_documents: 0,
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -3233,7 +3237,8 @@ dropped and `apply` building the pages); from the empty view's launcher
 it opens as a new lane (`open_lane`, under "The tabs' messages"); and
 removing either takes it off the list (`favorites_changed`, under "The
 favorites"). Its drop card (W4) asks for the file picker (`pick_file`,
-under "The drop card").
+under "The drop card"), and its New Markdown card (W5) for a new
+document in its place (`new_document`, under "A new document").
 
 ```rust
 impl Browser {
@@ -3280,7 +3285,55 @@ impl Browser {
                     self.apply();
                 }
             }
+            LauncherMessage::NewMarkdown {} => {
+                testlog::event!("launcher-message", { "entry": id, "message": "NewMarkdown" });
+                self.new_document(id);
+            }
         }
+    }
+}
+```
+
+### A new document
+
+The launcher's New Markdown card (W5 task 5) opens the editor on a new,
+empty document, in Edit, in the launcher's place: as Terminal does, the
+launcher's page becomes it, keeping its id and its row, and on the empty
+view's launcher a new launcher row is made for it first. Its page is a
+web page whose address is the next new document's
+(`markdown::new_document`, numbered by `new_documents` and never one a
+page of the rows holds already), titled "Untitled", and its mode is Edit
+(`modes`). From there it is a Markdown page as any other ("A Markdown
+page", "The Markdown editor"): its text is read as a file's is, on its
+reader, and a new document's read is the empty text
+(`markdown::Reach::new_document`), so it has a text of its own, by its
+address, that its pages share (E4), a split's two halves included;
+Preview, Split, ⇧⌘P / Ctrl+Shift+P and Download act on it as on a file's
+page, and a Download is written as `Untitled.md`, numbered when the name
+is taken ("Downloading"). Its address is never saved, recorded or
+starred, and the bar shows none (`markdown.md`, "A new document"): it
+lasts the run, and closing its page drops its text (`prune_docs`).
+
+```rust
+impl Browser {
+    fn new_document(&mut self, id: &str) {
+        let url = loop {
+            self.new_documents += 1;
+            let url = viewer::markdown::new_document(self.new_documents);
+            if !self.ui.rows.rows().iter().flat_map(|r| &r.pages).any(|p| p.url == url) {
+                break url;
+            }
+        };
+        let page = if id == EMPTY { self.ui.rows.new_launcher() } else { id.to_string() };
+        if !self.ui.rows.dropped(&page, std::slice::from_ref(&url)) {
+            return;
+        }
+        testlog::event!("new-document", { "entry": page, "url": url });
+        self.judged.remove(&page);
+        self.ui.rows.set_title(&page, "Untitled");
+        self.modes.insert(page, (url, ui::Mode::Edit));
+        self.stop(id);
+        self.apply();
     }
 }
 ```
@@ -4832,7 +4885,9 @@ impl Browser {
             None => self.open_launcher(id, gen, &to),
             Some(page) => match page.kind {
                 Kind::Launcher => self.open_launcher(id, gen, &to),
-                Kind::Page if viewer::markdown::is_markdown(&page.url) => self.open_markdown(id, gen, &to, &page.url),
+                Kind::Page if viewer::markdown::is_markdown(&page.url) || viewer::markdown::is_new_document(&page.url) => {
+                    self.open_markdown(id, gen, &to, &page.url)
+                }
                 Kind::Page => self.open_page(id, gen, &to, &page.url),
                 Kind::Terminal => self.open_terminal(id, gen, &to),
             },
@@ -5109,7 +5164,8 @@ is being edited, else none), and loaded.
 ```rust
 impl Browser {
     fn open_markdown(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
-        let Some(reach) = viewer::markdown::Reach::of(url) else { return false };
+        let reach = if viewer::markdown::is_new_document(url) { Some(viewer::markdown::Reach::new_document()) } else { viewer::markdown::Reach::of(url) };
+        let Some(reach) = reach else { return false };
         let page = reach.page().to_string();
         let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| from.refused());
         let (reach, moved) = match judged {
@@ -5708,7 +5764,8 @@ being read for the editor waits for it (`downloads_due`) and starts when
 it comes (`markdown_read`), from the text, or as a failed download if the
 read failed (the editor's bar says why). The bytes are the text with the
 file's line endings put back (E9, `editor::Buffer::bytes`), written on
-the page's reader under the file's own name in the downloads folder,
+the page's reader under the file's own name (a new document's
+`Untitled.md`, `markdown::Reach::new_document`) in the downloads folder,
 numbered if that name is taken there, all or nothing
 (`wrapper::save_download`). The download is listed with the engine's,
 numbered from the same count (`wrapper::Downloads::number`): started as
@@ -5775,9 +5832,10 @@ There is no address field in it, since the bar's takes the address (see
 
 Its page (`assets/launcher/launcher.html`) is laid out as JupyterLab's
 launcher is: under a heading for each kind of thing, a grid of cards, one
-click each. **Start** holds the things it makes, Terminal now, naming the
-shell and the folder it starts in ("zsh in ~"), and the drop card, which
-opens a file dropped or picked ("The drop card", W4); a kind added later is a card
+click each. **Start** holds the things it makes: Terminal, naming the
+shell and the folder it starts in ("zsh in ~"); New Markdown, which opens
+the editor on a new, empty document ("A new document", W5); and the drop
+card, which opens a file dropped or picked ("The drop card", W4); a kind added later is a card
 there, and none is shown before it is built. **Favorites** holds every favorite (M6 T16), a page or a lane, each a card
 with a small control to remove it. A page opens in the launcher's place;
 a lane card opens a new lane. A favorite is shown by its title over its
@@ -5785,7 +5843,8 @@ site; one with no title by its address (its path over its host, a file's
 name over its folder), so no two untitled ones look alike. With no favorite
 and no section, a dashed outline says how one is added. An empty section
 is still a section, and the outline stays hidden while one is drawn. Every card's face is a small picture of what it opens: Terminal's is
-a terminal, in the terminal's own colours, font and cursor; a favorite's is
+a terminal, in the terminal's own colours, font and cursor; New
+Markdown's a page holding a heading's and three lines' grey bars; a favorite's is
 a page under a strip standing for the bar, with its site's initial (a
 site's icon is kept only while its page is open, D170, so an initial is
 what every favorite can show). Why this layout: the launcher is where
@@ -7177,7 +7236,9 @@ something was there before, and Reload for a failed load's
 the rows, not its view's (which is the viewer's `mako-md:` one), so the
 field shows the file and Reload reads it again (`reload_markdown`); it
 has no history and never shows as loading, and the bar is told it is a
-Markdown page (`markdown`), on which find, zoom and printing don't act. A focused terminal gives
+Markdown page (`markdown`), on which find, zoom and printing don't act.
+A new document ("A new document") gives no address: the field is empty,
+as a new page's is, and the star doesn't show. A focused terminal gives
 the folder its shell started in (`viewer::start_folder`), shown from home
 (`ui::folder_shown`), which the bar shows with "Terminal" (D176). The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
 whatever is focused (D154). The state reaches the bar's page as a script
@@ -7219,7 +7280,7 @@ impl Browser {
         let page = page.or_else(|| {
             let id = self.focused()?;
             let Some(Running::Markdown(m)) = self.running.get(&id) else { return None };
-            let url = self.ui.rows.page(&id)?.url.clone();
+            let url = Some(self.ui.rows.page(&id)?.url.clone()).filter(|u| !viewer::markdown::is_new_document(u)).unwrap_or_default();
             Some(ui::BarPage { url, markdown: true, markdown_mode: Some(m.mode), ..ui::BarPage::default() })
         });
         let page = page.or_else(|| {

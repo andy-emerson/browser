@@ -36886,6 +36886,327 @@ def scenario_markdown_download():
     check(f"{label}: the menus' Download Markdown is enabled on the page", menus.get("download-markdown") is True, menus.get("download-markdown"))
 
 
+NEW_MARKDOWN_CARD = "button#new-markdown"
+
+
+def click_launcher_card(st, wid, name, what):
+    """Waits for the shown launcher's card `name` (DROP_CARD,
+    NEW_MARKDOWN_CARD) and clicks its middle with the real pointer, then
+    moves the pointer off it. Returns the time of the click, or None."""
+    origin = window_origin(wid)
+    items = launcher_shows(st, name, what) or []
+    r = next((i for i in items if i.get("mako") == name and i.get("view") == "launcher"), {}).get("rect")
+    if not (origin and isinstance(r, list) and len(r) == 4):
+        check(f"the card {name}'s place is known ({what})", False, r)
+        return None
+    t = time.time()
+    xdo("mousemove", str(origin[0] + int(r[0] + r[2] / 2)), str(origin[1] + int(r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "700", "700")
+    return t
+
+
+def md_opened_at(url, after, what):
+    """Waits for a page, whichever, to open in the Markdown viewer on
+    `url`. Returns its entry id, or None."""
+    e = logged(lambda e: e["event"] == "entry-opened" and e["detail"].get("kind") == "markdown"
+               and e["detail"].get("url") == url, what, after=after)
+    return e and e["detail"]["entry"]
+
+
+def new_lane_launcher(st, what):
+    """New, from the bar: waits for its launcher to be ready. Returns its
+    entry id, or None."""
+    t = time.time()
+    if not handled(st, "bar", {"type": "new"}):
+        return None
+    e = logged(lambda e: e["event"] == "launcher-ready" and e["detail"]["entry"] != "", f"New's launcher ({what})", after=t)
+    return e and e["detail"]["entry"]
+
+
+def md_saved_ok(entry, after, what):
+    """Waits for `entry`'s Markdown download to be written (markdown-saved,
+    ok)."""
+    return logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["entry"] == entry and e["detail"]["ok"] is True,
+                  what, after=after)
+
+
+def ed_exercise(st, wid, entry, text, what):
+    """Works a Markdown page's editor bar, as it was opened (in Preview,
+    its editor's page ready): reads the bar (Edit, Preview, Split and
+    Download enabled, Preview pressed); Edit, clicked: Edit, its text
+    area holding `text`; Preview, clicked: Preview; Split, clicked: a
+    split, its preview rendered; Split again on the editor: unsplit, in
+    Edit; Preview again; Download: written. Returns {step: result}, each
+    truthy where it held, and "end" once every step was reached."""
+    got = {}
+    bar = ed_items(st, entry, f"{what}: the bar")
+    got["bar"] = all((bar.get(f"button#{b}") or {}).get("disabled") is False for b in ("edit", "preview", "split", "download")) \
+        and (bar.get("button#preview") or {}).get("pressed") == "true"
+    t = ed_click(st, wid, entry, "button#edit", f"{what}: Edit")
+    got["edit"] = t and ed_mode(entry, "edit", t, f"{what}: Edit")
+    got["text"] = got["edit"] and ed_wait_text(st, entry, text, f"{what}: the text area holds the file") == text
+    t = ed_click(st, wid, entry, "button#preview", f"{what}: Preview")
+    got["preview"] = t and ed_mode(entry, "preview", t, f"{what}: Preview")
+    t, preview = ed_split(st, wid, entry, f"{what}: Split")
+    got["split"] = bool(preview) and ed_mode(entry, "split-edit", t, f"{what}: the editor half")
+    if not got["split"]:
+        return got
+    t = ed_click(st, wid, entry, "button#split", f"{what}: unsplit")
+    got["unsplit"] = t and ed_mode(entry, "edit", t, f"{what}: unsplit, in Edit")
+    t = ed_click(st, wid, entry, "button#preview", f"{what}: Preview again")
+    got["preview again"] = t and ed_mode(entry, "preview", t, f"{what}: Preview again")
+    t = ed_click(st, wid, entry, "button#download", f"{what}: Download")
+    got["download"] = t and md_saved_ok(entry, t, f"{what}: downloaded")
+    got["end"] = True
+    return got
+
+
+def scenario_markdown_ways_to_edit():
+    """W5 task 5: Edit works on a Markdown page however it was opened.
+
+    Each of the five ways in (W4) opens a page in Preview under the
+    editor's bar, and there Edit (the text area holding the file), Preview,
+    Split (a split, then unsplit by Split on its editor) and Download (a
+    copy written to the downloads folder) work (ed_exercise):
+
+    1. dropped: notes/a.md dragged from another program onto the empty
+       view's launcher;
+    2. picked: the drop card of New's launcher, answered by the picker's
+       hook with a.md;
+    3. typed: notes/b.md's file: address typed over New's launcher;
+    4. followed from a web page: page.html typed over New's launcher, its
+       link (over the whole page) clicked: a.md in its place;
+    5. followed from a Markdown page: on that a.md, its second link, b.md,
+       by Tab, Tab and Return: b.md in its place.
+
+    The downloads folder ($HOME/Downloads, empty at first) then holds a
+    copy for each, a.md's three numbered as their name is taken."""
+    if not DRAG_SOURCE.exists():
+        check("markdown ways to edit: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    root = markdown_tree("ways-edit")
+    a, b = root / "notes" / "a.md", root / "notes" / "b.md"
+    a_url, b_url = "file://" + str(a), "file://" + str(b)
+    html_url = "file://" + str(root / "notes" / "page.html")
+    a_text, b_text = a.read_text(), b.read_text()
+    home = WORK / f"home-ways-{time.time_ns()}"
+    (home / ".config").mkdir(parents=True)
+    (home / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
+    folder = home / "Downloads"
+    folder.mkdir()
+    src_out = WORK / f"md-source-edit-{time.time_ns()}.log"
+    seen = {}
+
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
+    def drive(st):
+        wid = window_id()
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(a)})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            if not (wid and fid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+                return
+            bo, fo = window_origin(wid), window_origin(fid[0])
+            # 1. Dropped.
+            n = len(source_says("source-dragend"))
+            t = time.time()
+            drag_onto("launcher", fo[0] + 200, fo[1] + 20, bo[0] + 300, bo[1] + 600)
+            wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the drop")
+            entry = md_opened_at(a_url, t, "the dropped .md in the viewer")
+            if not (entry and logged(is_event("editor-ready", entry=entry), "the dropped page's bar", after=t)):
+                return
+            seen["dropped"] = ed_exercise(st, wid, entry, a_text, "dropped")
+        finally:
+            if src.poll() is None:
+                os.killpg(src.pid, 15)
+                if wait_proc(src, "the drag source, after SIGTERM", 10) is None:
+                    os.killpg(src.pid, 9)
+                    wait_proc(src, "the drag source, after SIGKILL", 10)
+        # 2. Picked.
+        if not new_lane_launcher(st, "for the pick"):
+            return
+        t = click_drop_card(st, wid, "pick")
+        entry = t and md_opened_at(a_url, t, "the picked .md in the viewer")
+        if not (entry and logged(is_event("editor-ready", entry=entry), "the picked page's bar", after=t)):
+            return
+        seen["picked"] = ed_exercise(st, wid, entry, a_text, "picked")
+        # 3. Typed.
+        if not new_lane_launcher(st, "for the typed address"):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": b_url}):
+            return
+        entry = md_opened_at(b_url, t, "the typed .md in the viewer")
+        if not (entry and logged(is_event("editor-ready", entry=entry), "the typed page's bar", after=t)):
+            return
+        seen["typed"] = ed_exercise(st, wid, entry, b_text, "typed")
+        # 4. Followed from a local web page.
+        page = new_lane_launcher(st, "for the web page")
+        t = time.time()
+        if not (page and handled(st, "bar", {"type": "navigate", "input": html_url})):
+            return
+        if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["url"] == html_url,
+                      "the local web page loaded", after=t):
+            return
+        t = click_window(wid, 600, 400)
+        entry = md_opened_at(a_url, t, "the .md followed from the web page, in its place")
+        if not (entry and logged(is_event("editor-ready", entry=entry), "the followed page's bar", after=t)):
+            return
+        seen["from page"] = ed_exercise(st, wid, entry, a_text, "followed from a web page")
+        # 5. Followed from a Markdown page: a.md's second link, b.md.
+        t = md_key_link(wid, ["Tab", "Tab", "Return"], "b.md from a.md")
+        entry = md_opened_at(b_url, t, "b.md followed from a.md, in its place")
+        if not (entry and logged(is_event("editor-ready", entry=entry), "the linked page's bar", after=t)):
+            return
+        seen["from markdown"] = ed_exercise(st, wid, entry, b_text, "followed from a Markdown page")
+        seen["end"] = time.time()
+
+    steps_run(None, drive, extra={"HOME": str(home), "MAKO_TEST_FILE_CHOICE": json.dumps([str(a)])})
+    label = "W5 ways to edit"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    for way in ("dropped", "picked", "typed", "from page", "from markdown"):
+        got = seen.get(way) or {}
+        failed = sorted(k for k in ("bar", "edit", "text", "preview", "split", "unsplit", "preview again", "download") if not got.get(k))
+        check(f"{label}: a .md {way}: its bar acts, and Edit (the file's text), Preview, Split (and unsplit) and Download work",
+              got.get("end") is True and failed == [], failed)
+    names = sorted(p.name for p in folder.iterdir())
+    content = {p.name: p.read_text() for p in folder.iterdir()}
+    check(f"{label}: each way's Download wrote its file's text, a name taken numbered",
+          names == ["a (1).md", "a (2).md", "a.md", "b (1).md", "b.md"]
+          and all(content[n] == (a_text if n.startswith("a") else b_text) for n in names), names)
+
+
+def scenario_markdown_new():
+    """W5 task 5: the launcher's New Markdown card opens the editor on a
+    new, empty document.
+
+    1. On the empty view's launcher, New Markdown, clicked with the real
+       pointer: the launcher's lane holds a Markdown page whose address is
+       a new document's (mako-new:1, new-document), in Edit, its text area
+       empty; its pill is titled "Untitled"; the bar's field is empty, the
+       page a Markdown page, the star not shown.
+    2. Typed, with no click into the text area first: "# Hello", each key
+       an edit Rust applies.
+    3. Split: the preview beside it renders the text; " world" typed then
+       redraws it. Split again on the editor: unsplit, in Edit.
+    4. Ctrl+Shift+P: Preview, rendered from the text; again: Edit.
+    5. Download: Untitled.md in the downloads folder, holding the text;
+       again: Untitled (1).md.
+    6. New, then New Markdown on its launcher: another new document
+       (mako-new:2), empty: each new document has its own text.
+    The navigator's file then holds no new document, nor a lane made only
+    of one: a new document lasts the run."""
+    home = WORK / f"home-new-{time.time_ns()}"
+    (home / ".config").mkdir(parents=True)
+    (home / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
+    folder = home / "Downloads"
+    folder.mkdir()
+    data = WORK / f"md-new-data-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        # 1. The card.
+        t = seen["t card"] = click_launcher_card(st, wid, NEW_MARKDOWN_CARD, "New Markdown on the empty view")
+        made = t and logged(lambda e: e["event"] == "new-document", "a new document made", after=t)
+        if not made:
+            return
+        entry = seen["entry"] = made["detail"]["entry"]
+        seen["made"] = made["detail"]
+        seen["opened"] = md_opened(entry, "mako-new:1", t, "the new document in the viewer")
+        seen["mode"] = logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == entry
+                              and e["detail"]["mode"] == "edit" and e["detail"]["opening"], "opened in Edit", after=t)
+        if not logged(is_event("editor-ready", entry=entry), "its editor's page ready", after=t):
+            return
+        seen["doc"] = logged(is_event("markdown-doc", url="mako-new:1", ready=True), "its text made", after=t)
+        seen["empty"] = ed_wait_text(st, entry, "", "the text area empty") == ""
+        seen["bar"] = ed_items(st, entry, "the new document's bar")
+        seen["address"] = logged(lambda e: e["event"] == "address" and e["detail"]["markdown"] is True, "the bar on it", after=t)
+        # 2. Typed.
+        t = seen["t typed"] = time.time()
+        xdo("type", "# Hello")
+        seen["typed"] = ed_wait_text(st, entry, "# Hello", "the typed text")
+        # 3. Split.
+        t, preview = ed_split(st, wid, entry, "Split")
+        seen["split render"] = preview and ed_render(preview, t, "the split's preview from the text", tail="# Hello")
+        if not preview:
+            return
+        t = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", " world")
+        seen["live"] = ed_render(preview, t, "the preview redrawn as it is typed", tail="# Hello world")
+        t = ed_click(st, wid, entry, "button#split", "unsplit")
+        seen["unsplit"] = t and ed_mode(entry, "edit", t, "unsplit, in Edit")
+        # 4. The key.
+        t = time.time()
+        xdo("key", "ctrl+shift+p")
+        seen["key preview"] = ed_mode(entry, "preview", t, "Ctrl+Shift+P: Preview")
+        seen["key render"] = ed_render(entry, t, "the preview rendered from the text", tail="# Hello world")
+        t = time.time()
+        xdo("key", "ctrl+shift+p")
+        seen["key edit"] = ed_mode(entry, "edit", t, "Ctrl+Shift+P again: Edit")
+        # 5. Download.
+        t = ed_click(st, wid, entry, "button#download", "Download")
+        seen["download"] = t and md_saved_ok(entry, t, "downloaded")
+        t = ed_click(st, wid, entry, "button#download", "Download again")
+        seen["again"] = t and md_saved_ok(entry, t, "downloaded again")
+        # 6. A second.
+        if not new_lane_launcher(st, "for a second new document"):
+            return
+        t = click_launcher_card(st, wid, NEW_MARKDOWN_CARD, "New Markdown on New's launcher")
+        second = t and logged(lambda e: e["event"] == "new-document", "a second new document", after=t)
+        if not second:
+            return
+        seen["second"] = second["detail"]
+        if logged(is_event("editor-ready", entry=second["detail"]["entry"]), "its editor's page ready", after=t):
+            seen["second empty"] = ed_wait_text(st, second["detail"]["entry"], "", "the second's text area empty") == ""
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    ev = events(log)
+    label = "W5 new document"
+    entry = seen.get("entry")
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: New Markdown on the empty view's launcher opens a new document, in Edit, its text empty",
+          (seen.get("made") or {}).get("url") == "mako-new:1" and bool(seen.get("opened")) and bool(seen.get("mode"))
+          and bool(seen.get("doc")) and seen.get("empty") is True, seen.get("made"))
+    bar = seen.get("bar") or {}
+    check(f"{label}: its bar is the editor's: Edit pressed, the text area shown, Split and Download enabled",
+          (bar.get("button#edit") or {}).get("pressed") == "true" and (bar.get("textarea#text") or {}).get("visible") is True
+          and (bar.get("button#split") or {}).get("disabled") is False and (bar.get("button#download") or {}).get("disabled") is False,
+          {k: v for k, v in bar.items() if k.startswith("button") or k.startswith("textarea")})
+    address = (seen.get("address") or {}).get("detail") or {}
+    check(f"{label}: the bar's field is empty on it, and the star isn't shown",
+          address.get("url") == "" and address.get("starrable") is False, address)
+    titles = md_titles(ev, entry) if entry else []
+    check(f"{label}: its pill is titled Untitled", "Untitled" in titles and set(titles) <= {"", "Untitled"}, titles)
+    answers = [e["detail"]["answer"] for e in ev if e["event"] == "editor" and e["detail"]["entry"] == entry
+               and e["t"] >= (seen.get("t typed") or 0) and e["detail"]["answer"] != "asked"]
+    check(f"{label}: typed with no click first, the keys are edits Rust applies",
+          seen.get("typed") == "# Hello" and "changed" in answers, (seen.get("typed"), answers[:12]))
+    check(f"{label}: Split works on it: the preview renders the text, and redraws as it is typed",
+          bool(seen.get("split render")) and bool(seen.get("live")) and bool(seen.get("unsplit")))
+    check(f"{label}: Ctrl+Shift+P toggles Preview and Edit on it",
+          bool(seen.get("key preview")) and bool(seen.get("key render")) and bool(seen.get("key edit")))
+    content = {p.name: p.read_text() for p in folder.iterdir()}
+    check(f"{label}: Download writes Untitled.md with the text, and again, numbered, Untitled (1).md",
+          bool(seen.get("download")) and bool(seen.get("again"))
+          and content == {"Untitled.md": "# Hello world", "Untitled (1).md": "# Hello world"}, content)
+    check(f"{label}: a second new document has its own address and its own, empty text",
+          (seen.get("second") or {}).get("url") == "mako-new:2" and seen.get("second empty") is True, seen.get("second"))
+    nav = read_nav(data)
+    text = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
+    check(f"{label}: the navigator's file holds no new document, nor a lane made only of one",
+          nav is not None and "mako-new" not in text and nav_rows(nav) == [], text[:400])
+
+
 def scenario_markdown_download_fail():
     """The review of 9368b3c: a Markdown download that can't be written
     ends, failed, and leaves nothing; one whose text couldn't be read is
@@ -37180,6 +37501,8 @@ SCENARIOS = {
     "markdown-judged-doc": scenario_markdown_judged_doc,
     "markdown-download": scenario_markdown_download,
     "markdown-download-fail": scenario_markdown_download_fail,
+    "markdown-ways-to-edit": scenario_markdown_ways_to_edit,
+    "markdown-new": scenario_markdown_new,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,
