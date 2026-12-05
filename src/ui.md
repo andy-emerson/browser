@@ -2394,7 +2394,7 @@ Trust, one for its note, one for At launch and one for each member of the trust 
 (`MEMBERS`); then Block lists, `SETTINGS_LISTS_ROW` for their check,
 whose time goes under its button. The page's CSS gives the same sizes.
 So the settings fit without scrolling. The window is this size on
-every screen: the Mac's, the taller, is 624 high, its title bar
+every screen: the Mac's, the taller, is 668 high, its title bar
 besides, and a screen with less room than that cuts its bottom off,
 since only its place is put on a screen (`settings_frame`), not its
 size. The window isn't
@@ -3595,6 +3595,16 @@ Today's kinds:
   (`viewer::Ended::notice`). Acknowledge-only.
 - **`ErrorPageUnshown`**: an error page's view couldn't be built, so its
   heading and reason are said here instead. Acknowledge-only.
+- **`PasswordRefused`**: an address typed with a password before its
+  host was refused, the passwords-in-addresses member being at its safer
+  form (the Human, 2026-12-04, b1). The error page says so in the page's
+  place, as for any refused address, and this notice is the way to the
+  setting: **Settings** opens the Settings window. Its condition: the
+  member still at its safer form (`NoticeConditions`' `passwords_open`
+  false), so a flip to trusted while it follows the switch, or setting it
+  to Always open, takes it away. Text with a space that holds a password
+  is refused in either form, and gives no such notice: no setting opens
+  it.
 
 A kind with a condition tells of a state, so one of it is open at a
 time: adding another while one is open adds nothing (`Notices::add`).
@@ -3626,6 +3636,7 @@ pub enum NoticeKind {
     Refused(Refused),
     ShellEnded(String),
     ErrorPageUnshown { heading: &'static str, reason: String },
+    PasswordRefused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3648,9 +3659,11 @@ impl NoticeAction {
 What a kind's condition is read from (`NoticeConditions`), which main
 gives as things stand whenever the bar is sent its state: whether the
 switch is trusted, whether At launch is still unread (it was at launch,
-and the user hasn't set it since, `Ui::launch_unread`), and whether a
+and the user hasn't set it since, `Ui::launch_unread`), whether a
 page has no view: the ids of the navigator's pages, in any lane, with
-neither a view nor an error page in their place.
+neither a view nor an error page in their place, and whether a typed
+address's password opens now (`passwords_open`: the passwords-in-addresses
+member's looser form).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -3658,6 +3671,7 @@ pub struct NoticeConditions {
     pub trusted: bool,
     pub launch_unread: bool,
     pub unopened: Vec<String>,
+    pub passwords_open: bool,
 }
 
 impl NoticeKind {
@@ -3668,6 +3682,7 @@ impl NoticeKind {
             NoticeKind::Refused(why) => why.heading(),
             NoticeKind::ShellEnded(_) => "A shell ended with an error",
             NoticeKind::ErrorPageUnshown { heading, .. } => heading,
+            NoticeKind::PasswordRefused => "A password in an address was refused",
         }
     }
 
@@ -3678,12 +3693,14 @@ impl NoticeKind {
             NoticeKind::Refused(why) => why.reason().to_string(),
             NoticeKind::ShellEnded(text) => text.clone(),
             NoticeKind::ErrorPageUnshown { reason, .. } => reason.clone(),
+            NoticeKind::PasswordRefused => "An address typed with a password before its host isn't opened. Passwords in addresses, in Settings, chooses when it is.".to_string(),
         }
     }
 
     pub fn actions(&self) -> &'static [NoticeAction] {
         match self {
             NoticeKind::TrustAtLaunch => &[NoticeAction::TrustNow, NoticeAction::Settings],
+            NoticeKind::PasswordRefused => &[NoticeAction::Settings],
             _ => &[],
         }
     }
@@ -3693,7 +3710,7 @@ impl NoticeKind {
     }
 
     pub fn has_condition(&self) -> bool {
-        matches!(self, NoticeKind::TrustAtLaunch | NoticeKind::PageNotOpened { .. })
+        matches!(self, NoticeKind::TrustAtLaunch | NoticeKind::PageNotOpened { .. } | NoticeKind::PasswordRefused)
     }
 
     pub fn same_state(&self, other: &NoticeKind) -> bool {
@@ -3707,6 +3724,7 @@ impl NoticeKind {
         match self {
             NoticeKind::TrustAtLaunch => !now.trusted && now.launch_unread,
             NoticeKind::PageNotOpened { page, .. } => now.unopened.contains(page),
+            NoticeKind::PasswordRefused => !now.passwords_open,
             _ => true,
         }
     }
@@ -3718,6 +3736,7 @@ impl NoticeKind {
             NoticeKind::Refused(_) => "refused",
             NoticeKind::ShellEnded(_) => "shell-ended",
             NoticeKind::ErrorPageUnshown { .. } => "error-page-unshown",
+            NoticeKind::PasswordRefused => "password-refused",
         }
     }
 }
@@ -4367,7 +4386,8 @@ pub fn refuses_folder(url: &str, loads_folders: bool) -> bool {
 `search_or_address` is what the address field does with typed text (D215).
 Text carrying a password is never a search, space or not: some word of it
 holds `name:password@` before a host (`holds_password`), and it is an
-address the request policy refuses for its credentials (D20), so the
+address, refused for its credentials (D20) unless the trust switch's
+passwords-in-addresses member is looser (`user_address`, below), so the
 password never reaches the search engine (the Human, 2026-12-01). Other
 text with a space is a search, always, even when it starts with a scheme.
 Text without one is a search when it has no dot and no scheme, or when it
@@ -4433,8 +4453,9 @@ fn holds_password(text: &str) -> bool {
 - **An `@` before the host.** Text whose typed authority (`typed_authority`)
   has an `@` is an address only when it carries a password
   (`typed_password`): `user:pass@host`, `user:pass@nas:8080` and
-  `a@b:c@host` are addresses the request policy refuses for their
-  credentials (D20), and are never sent to the search engine. A user
+  `a@b:c@host` are addresses, refused for their credentials (D20) or
+  opened, as the passwords-in-addresses member says (`user_address`),
+  and are never sent to the search engine. A user
   name alone (`bob@nas`, `foo@bar`, `someone@example.com`) or nothing
   before the `@` (`@name`) is a search: it is most likely an e-mail
   address or a handle. An `@` in the path (`youtube.com/@channel`) is not
@@ -4507,7 +4528,8 @@ fn port_and_path(text: &str) -> bool {
 
 `address_only` is the check a real address has always had, and the one a
 drop, a favorite, a history item and a Home address still take: they stay
-addresses (D215). `user_address` is the address field. It asks
+addresses (D215), and a password in them is always refused.
+`user_address` is the address field. It asks
 `search_or_address` first and, for a search, loads
 `https://search.brave.com/search?q=` plus the text percent-encoded
 (UTF-8, unreserved characters left as themselves). An address then takes
@@ -4517,35 +4539,49 @@ typed (`viewer::check`, D20), or it is a folder the engine shows nothing
 for (`refuses_folder`, with the platform's `loads_folders`). Text with a
 space is an address only when it holds a password, and `normalize_input`
 takes no text with a space, so it is refused for its credentials here,
-with the reason the policy gives a password. The policy
+with the reason the policy gives a password, whatever `passwords` says.
+The policy
 is asked first, so an address it refuses says the policy's reason. The
 bound is on the URL made, since normalizing can lengthen the text
 (non-ASCII in a path is percent-encoded), and the search URL is bounded
 the same way.
 
+`passwords` is the passwords-in-addresses member's form now (`true`,
+looser). Looser, an address with no space carrying a password is judged
+by the policy as if it had no name and password (`without_sign_in`), so
+it is still refused for anything else (plain HTTP to a public host), and
+is given back as typed, password and all; main then splits the sign-in
+from it before anything loads or is kept (`split_sign_in`). A user name
+with no password is refused for its credentials in either form: the
+member is the password's.
+
 ```rust
 pub fn address_only(input: &str, loads_folders: bool) -> Result<String, Refused> {
     let url = normalize_input(input).ok_or(Refused::NotAnAddress)?;
-    accepted(url, loads_folders)
+    accepted(url, loads_folders, false)
 }
 
-pub fn user_address(input: &str, loads_folders: bool) -> Result<String, Refused> {
+pub fn user_address(input: &str, loads_folders: bool, passwords: bool) -> Result<String, Refused> {
     match search_or_address(input) {
         Typed::Search(text) => {
-            accepted(format!("https://search.brave.com/search?q={}", percent_encode(&text)), loads_folders)
+            accepted(format!("https://search.brave.com/search?q={}", percent_encode(&text)), loads_folders, false)
         }
         Typed::Address(text) if text.contains(char::is_whitespace) => {
             Err(Refused::Policy(crate::viewer::Reason::Credentials))
         }
-        Typed::Address(_) => address_only(input, loads_folders),
+        Typed::Address(_) => {
+            let url = normalize_input(input).ok_or(Refused::NotAnAddress)?;
+            accepted(url, loads_folders, passwords)
+        }
     }
 }
 
-fn accepted(url: String, loads_folders: bool) -> Result<String, Refused> {
+fn accepted(url: String, loads_folders: bool, passwords: bool) -> Result<String, Refused> {
     if url.len() > MAX_URL {
         return Err(Refused::NotAnAddress);
     }
-    if let crate::viewer::Decision::Refuse(reason) = crate::viewer::check(&url, true) {
+    let judged = if passwords { without_sign_in(&url) } else { url.clone() };
+    if let crate::viewer::Decision::Refuse(reason) = crate::viewer::check(&judged, true) {
         return Err(Refused::Policy(reason));
     }
     if refuses_folder(&url, loads_folders) {
@@ -4563,6 +4599,99 @@ fn percent_encode(text: &str) -> String {
         }
     }
     out
+}
+```
+
+### A password typed in an address, looser
+
+An address the field opened with a password in it (the
+passwords-in-addresses member looser) is never loaded as it is: WebKit
+would commit it with its name and password, and the field, the lane,
+`navigator.toml`, `history.toml` and a favorite would hold the password
+(probed on WebKitGTK, 2026-12-04). `split_sign_in` takes the sign-in out
+of it: the address with no name and password, which is all that is
+loaded, shown and kept, and the name and password (decoded from the
+URL's percent-encoding), with the origin they were typed for
+(`TypedSignIn`). An address with no password gives no sign-in, and comes
+back as it was. `without_sign_in` is the address alone, which is also
+what the policy judges (`accepted`).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedSignIn {
+    scheme: String,
+    host: String,
+    port: Option<u16>,
+    pub name: String,
+    pub password: String,
+}
+
+pub fn split_sign_in(url: &str) -> (String, Option<TypedSignIn>) {
+    let Ok(mut parsed) = Url::parse(url) else { return (url.to_string(), None) };
+    let Some(password) = parsed.password().map(percent_decode) else { return (url.to_string(), None) };
+    let sign_in = TypedSignIn {
+        scheme: parsed.scheme().to_string(),
+        host: bare_host(parsed.host_str().unwrap_or_default()),
+        port: parsed.port_or_known_default(),
+        name: percent_decode(parsed.username()),
+        password,
+    };
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    (parsed.into(), Some(sign_in))
+}
+
+fn without_sign_in(url: &str) -> String {
+    split_sign_in(url).0
+}
+```
+
+`password_would_open` says whether typed text, refused at the safer
+form, would open at the looser one with a sign-in: so the refusal is the
+member's, and its notice can offer Settings (`NoticeKind::PasswordRefused`).
+Text with a space, a user name with no password, and an address the
+policy refuses for anything else would be refused either way.
+
+```rust
+pub fn password_would_open(input: &str, loads_folders: bool) -> bool {
+    user_address(input, loads_folders, true).is_ok_and(|url| split_sign_in(&url).1.is_some())
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[i], bytes.get(i + 1).copied().and_then(hex), bytes.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn bare_host(host: &str) -> String {
+    host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
+}
+```
+
+`answers` says whether a request for a sign-in is one the typed sign-in
+answers: to the origin it was typed for, the scheme, host and port the
+engine reports for the request (an IPv6 host with or without its
+brackets, any case).
+
+```rust
+impl TypedSignIn {
+    pub fn answers(&self, scheme: &str, host: &str, port: Option<u16>) -> bool {
+        self.scheme.eq_ignore_ascii_case(scheme) && self.host == bare_host(host) && self.port == port
+    }
 }
 ```
 
@@ -5919,6 +6048,19 @@ with no mark waits for the next save.
   (`asked`, below), until that load commits, fails or is stopped. It is
   how a page swapped for a blank one is told (below).
 
+- **A sign-in typed in the address** (`sign_in`, the passwords-in-addresses
+  member looser): the name and password split from the address the user
+  typed (`split_sign_in`), set as the user's navigation starts
+  (`sign_in_typed`; every other user navigation sets none). It answers
+  the first request for a sign-in from the origin it was typed for
+  (`typed_sign_in`), once: that request takes it, answered or not. A
+  request that comes after a failure (the server refused it) is never
+  answered from it, so the sign-in box shows, as for a kept sign-in
+  (`wrapper/mod.md`, "The kept sign-ins"). It also ends at the view's
+  next commit, at the user's stop, and when the page's process ends, so
+  it never outlives the load it was typed for, but for a load that
+  failed, whose sign-in waits for the next commit or user navigation.
+
 ```rust
 #[derive(Default)]
 pub struct ViewNavigator {
@@ -5926,6 +6068,7 @@ pub struct ViewNavigator {
     user: Vec<Option<String>>,
     dropped: Option<String>,
     asked: Option<String>,
+    sign_in: Option<TypedSignIn>,
 }
 ```
 
@@ -5953,6 +6096,7 @@ impl ViewNavigator {
         let marked = !self.user.is_empty();
         self.user.clear();
         self.asked = None;
+        self.sign_in = None;
         marked || first
     }
 
@@ -5964,6 +6108,7 @@ impl ViewNavigator {
     pub fn cancel(&mut self) {
         self.user.clear();
         self.asked = None;
+        self.sign_in = None;
     }
 
     pub fn failed(&mut self, url: &str) {
@@ -5977,10 +6122,22 @@ impl ViewNavigator {
 
     pub fn ended(&mut self) {
         self.asked = None;
+        self.sign_in = None;
     }
 
     pub fn committed(&self) -> Option<&str> {
         self.committed.as_deref()
+    }
+
+    pub fn sign_in_typed(&mut self, sign_in: Option<TypedSignIn>) {
+        self.sign_in = sign_in;
+    }
+
+    pub fn typed_sign_in(&mut self, scheme: &str, host: &str, port: Option<u16>, retry: bool) -> Option<TypedSignIn> {
+        if !self.sign_in.as_ref().is_some_and(|s| s.answers(scheme, host, port)) {
+            return None;
+        }
+        self.sign_in.take().filter(|_| !retry)
     }
 }
 ```
@@ -7675,6 +7832,18 @@ main applies it:
   them together.
 - **History** (`History`): safer, no visit is recorded; looser, each is
   appended to `history.toml` (D168; `main.md`, `committed`).
+- **Passwords in addresses** (`AddressPasswords`, the Human,
+  2026-12-04): an address typed with a password before its host
+  (`user:pass@host`, no space). Safer, it is refused, as the request
+  policy refuses it (D20), and a notice offers Settings
+  (`NoticeKind::PasswordRefused`); looser, it opens: the address is
+  loaded without its name and password, which answer the server's first
+  request for a sign-in instead, once (`split_sign_in`, `ViewNavigator`'s
+  `typed_sign_in`), so the password is never in the field, the history,
+  the lanes or a favorite (the Human, 2026-12-04, a1). Text with a space
+  that holds a password is refused either way, and a typed address with a
+  user name but no password (`https://user@host`) is refused either way
+  too (`user_address`).
 
 What isn't a member: the pages loading again at a flip, which follows
 from each web page's view taking its rules once, as it is made (D154);
@@ -7700,9 +7869,10 @@ pub enum Member {
     Blocking,
     SiteData,
     History,
+    AddressPasswords,
 }
 
-pub const MEMBERS: [Member; 3] = [Member::Blocking, Member::SiteData, Member::History];
+pub const MEMBERS: [Member; 4] = [Member::Blocking, Member::SiteData, Member::History, Member::AddressPasswords];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Link {
@@ -7731,7 +7901,9 @@ member takes now, given the switch. Blocking and site data are each
 given to a web page's view once, as it is made, and never changed in a
 living view (D154), so a change to either applies to the pages on screen
 only by their loading again in new views, as at a flip; the history's
-applies from the next visit on (`Member::applies_live`). `views_differ`
+applies from the next visit on, and passwords in addresses' from the
+next address typed (`Member::applies_live`), so a change of either ends
+no page. `views_differ`
 says whether a change of the settings, from `self` to `to`, with the
 switch at `trusted`, changes what a web page's view made now would take:
 main then ends every web page, as a flip does, and only then. With no
@@ -7747,6 +7919,7 @@ pub struct TrustLinks {
     pub blocking: Link,
     pub site_data: Link,
     pub history: Link,
+    pub address_passwords: Link,
 }
 
 impl Member {
@@ -7755,11 +7928,12 @@ impl Member {
             Member::Blocking => "blocking",
             Member::SiteData => "site-data",
             Member::History => "history",
+            Member::AddressPasswords => "address-passwords",
         }
     }
 
     pub fn applies_live(self) -> bool {
-        self == Member::History
+        matches!(self, Member::History | Member::AddressPasswords)
     }
 }
 
@@ -7769,6 +7943,7 @@ impl TrustLinks {
             Member::Blocking => self.blocking,
             Member::SiteData => self.site_data,
             Member::History => self.history,
+            Member::AddressPasswords => self.address_passwords,
         }
     }
 
@@ -7777,6 +7952,7 @@ impl TrustLinks {
             Member::Blocking => self.blocking = link,
             Member::SiteData => self.site_data = link,
             Member::History => self.history = link,
+            Member::AddressPasswords => self.address_passwords = link,
         }
         self
     }
@@ -7803,7 +7979,7 @@ edit by hand: `home` and `downloads` as text (empty for the default),
 `option-as-meta` as `true` or `false`, `trust-at-launch` as
 `"as-quit"` or `"always-untrusted"`, then a table,
 `[trust]`, with a line for each member, by its key (`blocking`,
-`site-data`, `history`), whose value is its setting: `"follow-trust"`,
+`site-data`, `history`, `address-passwords`), whose value is its setting: `"follow-trust"`,
 `"always-safer"` or `"always-looser"`. A folder is
 written as its path's text; one whose path isn't valid UTF-8 is never
 chosen (`main.md`, "The settings"), so none is lost here.

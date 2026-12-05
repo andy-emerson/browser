@@ -141,6 +141,14 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
       <option value="always-looser">Always record</option></select></div>
   </div>
   <div class="setting">
+    <label class="name" for="trust-address-passwords">Passwords in addresses</label>
+    <div class="control"><select id="trust-address-passwords" data-member="address-passwords"
+      title="An address typed with a password before its host (name:password@host). Opened, the password signs in to the site and is never shown or kept in the address.">
+      <option value="follow-trust">Follow the trust switch</option>
+      <option value="always-safer">Never open</option>
+      <option value="always-looser">Always open</option></select></div>
+  </div>
+  <div class="setting">
     <label class="name" for="trust-at-launch">At launch</label>
     <div class="control"><select id="trust-at-launch"
       title="Whether the shield starts trusted after a restart.">

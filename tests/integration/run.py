@@ -3092,6 +3092,118 @@ def scenario_typed_addresses():
           not any(x.startswith("/sub/file-") for x in p), p)
 
 
+def scenario_typed_password():
+    """A password typed before the host is a member of the trust switch (the
+    Human, 2026-12-04, rulings a1 and b1), shown with the test server's
+    /auth page (HTTP Basic, ub-user:ub-pass). One run, the member following
+    the switch:
+
+    - Untrusted, `http://ub-user:ub-pass@localhost:8080/auth?n=u` is
+      refused: the error page (Credentials), a password-refused notice whose
+      Settings action opens the Settings window and answers it, and the
+      server never asked.
+    - Trusted, the same address with ?n=t opens: the server gets /auth?n=t
+      with the typed name and password as its Authorization, answered from
+      the address (typed-sign-in) with no sign-in box, and the page commits
+      as http://localhost:8080/auth?n=t. No bar state after the typing
+      holds the password.
+    - Trusted, the same with a space after it is refused (the error page),
+      never asked for and never searched.
+    - Untrusted again, with the member set to Always open (no page ended),
+      ?n=f opens with the Authorization as above.
+
+    After the run no file in the data folder holds the password, nor the
+    name and password as the header encodes them, while history.toml holds
+    the trusted visit, without them. Fails with the member reverted: the
+    trusted address is refused, as the untrusted one."""
+    import base64
+    reset_server_log()
+    label = "typed password"
+    data = WORK / f"typed-password-{time.time_ns()}"
+    b = "http://localhost:8080/auth"
+    typed = lambda n: f"http://ub-user:ub-pass@localhost:8080/auth?n={n}"
+    want_auth = "Basic " + base64.b64encode(b"ub-user:ub-pass").decode()
+    s = {}
+
+    def asked(path, after):
+        return [e for e in server_log() if e["path"] == path and e["t"] >= after]
+
+    def drive(st):
+        if not bar_ready():
+            return
+        nav = handled(st, "bar", {"type": "navigate", "input": typed("u")})
+        if not nav:
+            return
+        s["refused"] = logged(lambda e: e["event"] == "error-page" and "password" in e["detail"]["reason"],
+                              "the untrusted address's error page", after=nav["t"])
+        s["notice"] = logged(is_event("notice-added", kind="password-refused"), "the password notice", after=nav["t"])
+        watch_on(nav["t"], 1.0)  # the subject: /auth?n=u is never asked for
+        s["untrusted asked"] = asked("/auth?n=u", nav["t"])
+        nid = (s["notice"] or {}).get("detail", {}).get("id")
+        t = nid and st.send("notices", {"type": "act", "id": nid, "action": "settings"})
+        s["action"] = t and logged(is_event("notice-action", id=nid, action="settings"), "Settings acted on", after=t)
+        s["window"] = t and logged(is_event("settings-window", open=True), "the Settings window", after=t)
+        s["gone"] = t and bell_at(t, 0, "the notice answered")
+        f = flip(st, True)
+        if not f:
+            return
+        nav = handled(st, "bar", {"type": "navigate", "input": typed("t")})
+        s["t_trusted"] = nav and nav["t"]
+        s["loaded"] = nav and finished(f"{b}?n=t", nav["t"])
+        s["signed"] = nav and logged(is_event("typed-sign-in", host="localhost"), "the typed sign-in answered",
+                                     after=nav["t"])
+        s["trusted asked"] = nav and asked("/auth?n=t", nav["t"])
+        s["t_spaced"] = time.time()
+        spaced = typed("s") + " x"
+        nav = handled(st, "bar", {"type": "navigate", "input": spaced})
+        s["spaced"] = nav and logged(lambda e: e["event"] == "error-page" and "password" in e["detail"]["reason"],
+                                     "the spaced text's error page", after=nav["t"])
+        if nav:
+            watch_on(nav["t"], 1.0)  # the subject: it is never asked for
+            s["spaced asked"] = asked("/auth?n=s", nav["t"])
+        f = flip(st, False)
+        m = f and trust_step(st, "address-passwords", "always-looser")
+        s["links"] = m and trust_links(m["t"], "the member's change logged")
+        nav = m and handled(st, "bar", {"type": "navigate", "input": typed("f")})
+        s["fixed"] = nav and finished(f"{b}?n=f", nav["t"])
+        s["fixed asked"] = nav and asked("/auth?n=f", nav["t"])
+        s["t_end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    check(f"{label}: untrusted, the address is refused with its error page", bool(s.get("refused")), s.get("refused"))
+    check(f"{label}: ... and a notice that is answered, not acknowledged",
+          bool(s.get("notice")) and s["notice"]["detail"].get("acknowledge") is False, s.get("notice"))
+    check(f"{label}: ... and the server never asked", s.get("untrusted asked") == [], s.get("untrusted asked"))
+    check(f"{label}: the notice's Settings opens the Settings window, and answers it",
+          bool(s.get("action")) and bool(s.get("window")) and bool(s.get("gone")),
+          (s.get("action"), s.get("window"), s.get("gone")))
+    auths = [e.get("auth") for e in (s.get("trusted asked") or [])]
+    check(f"{label}: trusted, the address opens, and the server gets the typed name and password",
+          bool(s.get("loaded")) and want_auth in auths, (s.get("loaded"), auths))
+    check(f"{label}: ... answered from the address, with no sign-in box",
+          bool(s.get("signed")) and not any(e["event"] == "dialog-asked" for e in ev), s.get("signed"))
+    commits_t = commits(log, lambda u: "auth?n=t" in u)
+    check(f"{label}: ... and the page commits without them", commits_t == [f"{b}?n=t"], commits_t)
+    shown = [e["detail"]["url"] for e in ev if e["event"] == "address" and s.get("t_spaced")
+             and s["t_trusted"] <= e["t"] < s["t_spaced"]]
+    check(f"{label}: ... and no state of the address field holds the password, from the typing on",
+          bool(shown) and f"{b}?n=t" in shown and not any("ub-pass" in u for u in shown), shown)
+    check(f"{label}: text with a space holding a password is refused while trusted, never asked for",
+          bool(s.get("spaced")) and s.get("spaced asked") == [], (s.get("spaced"), s.get("spaced asked")))
+    links = s.get("links") or {}
+    check(f"{label}: set to Always open: no page ended",
+          links.get("ends_pages") is False and (links.get("members") or {}).get("address-passwords", {}).get("looser") is True,
+          links)
+    auths = [e.get("auth") for e in (s.get("fixed asked") or [])]
+    check(f"{label}: ... and untrusted, the address opens with the typed name and password",
+          bool(s.get("fixed")) and want_auth in auths, (s.get("fixed"), auths))
+    held = files_holding(data, ["ub-pass", want_auth.split()[1]])
+    visits, _ = history_visits(data)
+    check(f"{label}: no file in the data folder holds the password, while the history holds the visit",
+          held == [] and f"{b}?n=t" in [u for u, _ in visits], (held, visits))
+
+
 def scenario_typed_address_bound():
     """M5 T5, UB-P2: one place bounds and refuses a typed address. What the
     bar sends is turned into the address to load (normalized) and only then
@@ -28852,7 +28964,7 @@ GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
 # and below its three groups, each under a 28 px heading (M6 T35):
 # General's four settings' rows, Trust's note, At launch and its three
 # members' rows, and the block lists' (Terminal's group is the Mac's only).
-SETTINGS_SIZE = (400, 8 + 3 * 28 + 9 * 44 + 56 + 8)
+SETTINGS_SIZE = (400, 8 + 3 * 28 + 10 * 44 + 56 + 8)
 # Its groups (M6 T35): each a role=group labelled by its heading's id.
 SETTINGS_GROUPS = (("general-head", "General"), ("trust-head", "Trust"), ("lists-head", "Block lists"))
 # Which group each of the window's elements sits in on Linux (M6 T35), by
@@ -28865,7 +28977,7 @@ SETTINGS_MEMBERSHIP = {
     "div#option-row": "terminal-head", "div#terminal-head": "terminal-head", "input#option-as-meta": "terminal-head",
     "div#trust-head": "trust-head", "span#trust-note": "trust-head", "select#trust-blocking": "trust-head",
     "select#trust-site-data": "trust-head", "select#trust-history": "trust-head",
-    "select#trust-at-launch": "trust-head",
+    "select#trust-address-passwords": "trust-head", "select#trust-at-launch": "trust-head",
     "div#lists-head": "lists-head", "button#check-lists": "lists-head", "span#lists-updated": "lists-head",
     "div#general-head": "general-head",
 }
@@ -29054,10 +29166,11 @@ def inside_all(items, names, place):
 
 SETTINGS_CONTROLS = ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance",
                      "span#trust-note", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
-                     "select#trust-at-launch", "button#check-lists", "span#lists-updated")
+                     "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists",
+                     "span#lists-updated")
 # The trust switch's members (ui.md, MEMBERS), by their keys, and each
 # one's three settings as the file and the page's lists write them.
-TRUST_MEMBERS = ("blocking", "site-data", "history")
+TRUST_MEMBERS = ("blocking", "site-data", "history", "address-passwords")
 TRUST_DEFAULTS = [[m, "follow-trust"] for m in TRUST_MEMBERS]
 
 
@@ -29213,14 +29326,16 @@ def scenario_settings():
         # Tab goes round its controls and stays in it.
         sid = seen["for tabs"] = settings_by_key("for Tab")
         names = ["input#home", "button#choose-downloads", "select#zoom", "select#appearance", "select#trust-blocking",
-                 "select#trust-site-data", "select#trust-history", "select#trust-at-launch", "button#check-lists"]
+                 "select#trust-site-data", "select#trust-history", "select#trust-address-passwords",
+                 "select#trust-at-launch", "button#check-lists"]
         for key, want in [("Tab", n) for n in names] + [("Tab", names[0]), ("shift+Tab", names[-1])]:
             xdo("key", key)
             got = shows(lambda: focused_in(st, "settings-rects", "tab"), lambda v: v == want,
                         f"{key} to move the keyboard to {want}")
             seen["tabs"].append((key, want, got))
-        # A click in the browser's window leaves it open.
-        t = click_window(wid, 700, 400)
+        # A click in the browser's window, clear of the Settings window
+        # (400 to 800 across), leaves it open.
+        t = click_window(wid, 1000, 400)
         watch_on(t, 0.5)  # the subject: no close on a click in the browser's window
         seen["click kept"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "settings-window" and e["t"] >= t]
         seen["click shown"] = settings_windows()
@@ -29689,7 +29804,7 @@ def scenario_settings():
     # version-1 file is written again at launch, its damage set aside.
     text = (f'version = 2\nhome = "{SETTINGS_HOME}"\ndownloads = ""\nzoom = 1.3\nappearance = "system"\n'
             'option-as-meta = false\ntrust-at-launch = "as-quit"\n\n[trust]\nblocking = "follow-trust"\n'
-            'history = "follow-trust"\nsite-data = "follow-trust"\n')
+            'history = "follow-trust"\nsite-data = "follow-trust"\naddress-passwords = "follow-trust"\n')
     (bad / "settings.toml").write_text(text)
     write_rows(bad, [("e2", ("e1", FIND_A, "page"), ("e3", "", "settings")), ("e5", ("e4", "", "settings"), None)])
     damaged = {}
@@ -29943,6 +30058,7 @@ def scenario_settings_lists():
 # would take.
 
 TRUST_VARIANTS = {"blocking": "Blocking", "site-data": "SiteData", "history": "History",
+                  "address-passwords": "AddressPasswords",
                   "follow-trust": "Follows", "always-safer": "Safer", "always-looser": "Looser"}
 
 
@@ -30084,7 +30200,8 @@ def scenario_trust_settings():
     check(f"{label}: ... and every member follows the switch, in the window's state", first.get("trust") == TRUST_DEFAULTS,
           first.get("trust"))
     for n, ok, r in inside_all(s.get("items"), ("span#trust-note", "select#trust-blocking", "select#trust-site-data",
-                                                "select#trust-history", "select#trust-at-launch"), SETTINGS_PLACE):
+                                                "select#trust-history", "select#trust-address-passwords",
+                                                "select#trust-at-launch"), SETTINGS_PLACE):
         check(f"{label}: the Trust group has {n}, shown, inside the window", ok, r)
     note = ((s.get("items") or {}).get("span#trust-note") or {}).get("text") or ""
     check(f"{label}: ... its note says a change to blocking or site data may reload open pages",
@@ -30098,7 +30215,8 @@ def scenario_trust_settings():
     check(f"{label}: ... the history, never recording, is safer whatever the switch",
           hist == {"link": "always-safer", "looser": False}, hist)
     check(f"{label}: saved in settings.toml's [trust] table",
-          s.get("file 1") == {"blocking": "follow-trust", "site-data": "always-safer", "history": "always-safer"},
+          s.get("file 1") == {"blocking": "follow-trust", "site-data": "always-safer", "history": "always-safer",
+                              "address-passwords": "follow-trust"},
           s.get("file 1"))
     bl = s.get("blocking links") or {}
     check(f"{label}: blocking fixed looser while untrusted, with no lists installed: looser now, and no page ends "
@@ -30135,7 +30253,8 @@ def scenario_trust_settings():
 
     log = steps_run(None, run2, data_dir=data)
     ev = events(log)
-    want = [["blocking", "always-looser"], ["site-data", "always-looser"], ["history", "always-safer"]]
+    want = [["blocking", "always-looser"], ["site-data", "always-looser"], ["history", "always-safer"],
+            ["address-passwords", "follow-trust"]]
     check(f"{label}: after a relaunch the members are as set, with no damage",
           (r.get("state") or {}).get("trust") == want and not any(e["event"] == "settings-damaged" for e in ev),
           (r.get("state") or {}).get("trust"))
@@ -30756,7 +30875,8 @@ def scenario_notice_launch_reads():
         run = {}
         data = WORK / f"notice-{name}-{time.time_ns()}"
         text = 'version = 2\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n\n[trust]\n' \
-               'blocking = "follow-trust"\nhistory = "follow-trust"\nsite-data = "follow-trust"\n' if version == 2 else 'version = 1\nzoom = 1.5\n'
+               'address-passwords = "follow-trust"\nblocking = "follow-trust"\nhistory = "follow-trust"\n' \
+               'site-data = "follow-trust"\n' if version == 2 else 'version = 1\nzoom = 1.5\n'
         write_unread_launch(data, text)
 
         def run3(st, run=run):
@@ -33762,6 +33882,7 @@ SCENARIOS = {
     "local-network": scenario_local_network_guard,
     "plain-http": scenario_plain_http,
     "typed": scenario_typed_addresses,
+    "typed-password": scenario_typed_password,
     "pdf": scenario_pdf,
     "address": scenario_address_field,
     "chrome-lock": scenario_chrome_lock,

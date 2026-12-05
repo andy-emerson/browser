@@ -4480,6 +4480,10 @@ define_class!(
                 return done.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
             }
             let key = sign_in_key(webview, self.ivars().keeps_site_data, challenge);
+            if let Some(typed) = answer_typed(challenge, &self.ivars().nav) {
+                key.keep(&typed);
+                return done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&typed) as *mut NSURLCredential));
+            }
             if let Some(kept) = key.answer_from_kept(challenge) {
                 return done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&kept) as *mut NSURLCredential));
             }
@@ -6503,6 +6507,34 @@ fn same_credential(a: &NSURLCredential, b: &NSURLCredential) -> bool {
         _ => false,
     };
     same(a.user(), b.user()) && same(a.password(), b.password())
+}
+```
+
+`answer_typed` is the name and password typed in the address the view is
+loading, as a credential for the session, if the challenge is the first
+for a sign-in from the origin they were typed for
+(`ViewNavigator::typed_sign_in`): its protection space's protocol, host
+and port, never a proxy's, and not after a failure
+(`previousFailureCount`). It is then kept as one typed in the box is
+(`keep`), and the answer is logged (`typed-sign-in`, with the host),
+never with the name or password. As on Linux; unchecked on a Mac.
+
+```rust
+fn answer_typed(challenge: &NSURLAuthenticationChallenge, nav: &RefCell<mako::ui::ViewNavigator>) -> Option<Retained<NSURLCredential>> {
+    let space = challenge.protectionSpace();
+    if space.isProxy() {
+        return None;
+    }
+    let scheme = space.protocol().map(|p| p.to_string()).unwrap_or_default();
+    let host = space.host().to_string();
+    let port = u16::try_from(space.port()).ok().filter(|p| *p != 0);
+    let typed = nav.borrow_mut().typed_sign_in(&scheme, &host, port, challenge.previousFailureCount() > 0)?;
+    crate::testlog::event!("typed-sign-in", { "host": host });
+    Some(NSURLCredential::credentialWithUser_password_persistence(
+        &NSString::from_str(&typed.name),
+        &NSString::from_str(&typed.password),
+        NSURLCredentialPersistence::ForSession,
+    ))
 }
 ```
 
