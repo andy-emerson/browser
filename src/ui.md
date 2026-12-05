@@ -4082,15 +4082,22 @@ in a notice instead ("The notices"):
   in its own folder or below, a table file anywhere, or a web page (W4,
   W6, `wrapper/mod.md`, "The Markdown viewer"), said in a notice;
 - `PageMarkdownLink`: a local web page's link to a Markdown file that
-  doesn't open (W4): one named `.md` that resolves to something else, or
-  isn't there, or one that asks for a new window, said in a notice;
-- `PageTableLink`: the same for a link to a table file (W6), and the
-  notice for a table lane made from a link whose name now leads
-  elsewhere.
+  doesn't open (W4), said in a notice;
+- `PageTableLink`: the same for a link to a table file (W6).
 
-The sentences are the ones the bar's notice gave before (`Reason::notice`
-for the policy's), so what the user reads is unchanged; the heading is
-new. A load the engine refused or that failed is shown on the same page
+Each of the three carries why (`LinkWhy`), so the notice says it: a
+link that asks for a new window (a viewer's file opens in the page's
+place only), a file that isn't there or can't be read, one whose name
+leads to a file of another kind, a lane whose file's name has led to
+another file since its link was judged, and, from a Markdown page, a
+`.md` outside its folder. A refusal of no such cause (another scheme, an
+address with a query, a page that isn't local) says only what opens from
+there. `link_why` reads the cause from the viewer's own refusal
+(`viewer::markdown::Refusal`).
+
+The other sentences are the ones the bar's notice gave before
+(`Reason::notice` for the policy's), so what the user reads is
+unchanged; the heading is new. A load the engine refused or that failed is shown on the same page
 (`Failure`, below; O7, D174).
 
 ```rust
@@ -4100,9 +4107,30 @@ pub enum Refused {
     Policy(crate::viewer::Reason),
     FromPage,
     Folder,
-    MarkdownLink,
-    PageMarkdownLink,
-    PageTableLink,
+    MarkdownLink(LinkWhy),
+    PageMarkdownLink(LinkWhy),
+    PageTableLink(LinkWhy),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkWhy {
+    NewWindow,
+    Missing,
+    OtherKind,
+    Moved,
+    OutsideFolder,
+    Other,
+}
+
+pub fn link_why(why: crate::viewer::markdown::Refusal) -> LinkWhy {
+    use crate::viewer::markdown::Refusal as R;
+    match why {
+        R::NotFound | R::Unreadable => LinkWhy::Missing,
+        R::NotMarkdown | R::NotImage => LinkWhy::OtherKind,
+        R::Moved => LinkWhy::Moved,
+        R::Outside => LinkWhy::OutsideFolder,
+        R::NotOurs | R::Query | R::Scheme | R::Frame | R::TooLarge | R::Budget | R::Unasked | R::Busy => LinkWhy::Other,
+    }
 }
 
 impl Refused {
@@ -4110,7 +4138,9 @@ impl Refused {
         match self {
             Refused::NotAnAddress => "This isn't an address",
             Refused::Policy(_) => "This address was refused",
-            Refused::FromPage | Refused::MarkdownLink | Refused::PageMarkdownLink | Refused::PageTableLink => "This link was refused",
+            Refused::FromPage | Refused::MarkdownLink(_) | Refused::PageMarkdownLink(_) | Refused::PageTableLink(_) => {
+                "This link was refused"
+            }
             Refused::Folder => "This can't be opened here",
         }
     }
@@ -4121,9 +4151,17 @@ impl Refused {
             Refused::Policy(reason) => reason.notice(),
             Refused::FromPage => "Refused: a page's link can't open a file, data or blob address here",
             Refused::Folder => "This can't be opened here",
-            Refused::MarkdownLink => "Only Markdown files in this file's folder, and web pages, open from here",
-            Refused::PageMarkdownLink => "Only Markdown files in this page's folder open from here",
-            Refused::PageTableLink => "Only table files in this page's folder open from here",
+            Refused::MarkdownLink(LinkWhy::OutsideFolder) => "Markdown files open from here only from this file's folder",
+            Refused::MarkdownLink(LinkWhy::NewWindow | LinkWhy::OtherKind | LinkWhy::Other) => {
+                "Only Markdown files, table files and web pages open from here"
+            }
+            Refused::MarkdownLink(why) | Refused::PageMarkdownLink(why) | Refused::PageTableLink(why) => match why {
+                LinkWhy::NewWindow => "This file can't open in a new window",
+                LinkWhy::Missing => "This file isn't there, or can't be read",
+                LinkWhy::OtherKind => "This file's name leads to a file of another kind",
+                LinkWhy::Moved => "This file's name now leads to another file",
+                LinkWhy::OutsideFolder | LinkWhy::Other => "This file can't be opened from here",
+            },
         }
     }
 }
@@ -4167,9 +4205,9 @@ pub fn refusal(input: &str, why: Refused) -> Refusal {
         Refused::Policy(_)
         | Refused::FromPage
         | Refused::Folder
-        | Refused::MarkdownLink
-        | Refused::PageMarkdownLink
-        | Refused::PageTableLink => {
+        | Refused::MarkdownLink(_)
+        | Refused::PageMarkdownLink(_)
+        | Refused::PageTableLink(_) => {
             normalize_input(input).unwrap_or_else(given)
         }
     };

@@ -33757,7 +33757,7 @@ def scenario_markdown_from_page():
         seen["blank refused"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == b_url
                                        and e["detail"]["why"] == "NewWindow", "the new page for b.md refused", after=t)
         seen["blank notice"] = logged(lambda e: e["event"] == "address" and e["detail"]["notice"]
-                                      == "Only Markdown files in this page's folder open from here", "the bar's notice",
+                                      == "This file can't open in a new window", "the bar's notice",
                                       after=t)
         watch_on(time.time(), 1)  # the subject: no new row is made afterwards
         seen["after blank"] = [e["detail"] for e in events(CURRENT["log"])
@@ -33896,13 +33896,14 @@ def scenario_markdown_viewer_behind():
        named "Web lane", right after the opener as any opened-behind web
        link's is, and the server isn't asked for /md-web.
     3. c.md opened behind, then "Up" followed with Return: refused
-       (Refused(Outside)), with the notice "Only Markdown files in this
-       file's folder, and web pages, open from here" (Refused::MarkdownLink),
-       and nothing opens.
+       (Refused(Outside)), with the notice "Markdown files open from here
+       only from this file's folder" (Refused::MarkdownLink), and nothing
+       opens.
     4. b.md is swapped for a symbolic link to ../secret.md. The c.md lane,
        selected, opens in the viewer, judged, its page served (control).
        The b.md lane, selected, opens judged and its page is refused as
-       Moved, with the same notice; nothing of secret.md is served."""
+       Moved, with the notice "This file's name now leads to another
+       file"; nothing of secret.md is served."""
     reset_server_log()
     root = markdown_tree("viewer-behind")
     notes = root / "notes"
@@ -33913,7 +33914,8 @@ def scenario_markdown_viewer_behind():
     a_url, b_url, c_url = ("file://" + str(notes / n) for n in ("a.md", "b.md", "c.md"))
     web = "https://public.test:8443/md-web"
     at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
-    refusal = "Only Markdown files in this file's folder, and web pages, open from here"
+    refusal = "Markdown files open from here only from this file's folder"
+    moved = "This file's name now leads to another file"
     seen = {}
 
     def lane(url, title, after, what):
@@ -33968,7 +33970,7 @@ def scenario_markdown_viewer_behind():
             seen[f"{name} served"] = logged(lambda e: e["event"] == "markdown-request"
                                             and e["detail"]["url"] == at + f"{name}.md", f"{name}.md's page answered",
                                             after=t)
-        seen["b notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal,
+        seen["b notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == moved,
                                   "the moved page's notice", after=seen["t select b"])
         seen["end"] = time.time()
 
@@ -35803,15 +35805,16 @@ def scenario_table_from_page():
        then open-behind marked markdown): two waiting lanes, unloaded.
     2. A click on the target=_blank link asks for a new page, refused
        before any view is made (markdown-refused, NewWindow), with the
-       notice "Only table files in this page's folder open from here",
+       notice "This file can't open in a new window",
        and no new page opens.
     3. A click on ../secret.csv (outside the page's folder) opens it in
        the grid in the page's place, judged.
     4. b.csv is swapped for a symbolic link to ../secret.csv. The c.csv
        lane, selected, opens in the grid judged, its rows read (control).
        The b.csv lane, selected, opens judged and its reader refuses it
-       (grid-reply refused), with the same notice; the reader never says
-       it opened (nothing of secret.csv is read)."""
+       (grid-reply refused), with the notice "This file's name now leads
+       to another file"; the reader never says it opened (nothing of
+       secret.csv is read)."""
     root = table_folder()
     notes = root / "notes"
     notes.mkdir()
@@ -35827,10 +35830,9 @@ def scenario_table_from_page():
         f"<a href=\"b.csv\" target=\"_blank\" style=\"{strip};top:75%\">B in a new page</a>")
     url = lambda p: "file://" + str(p)
     page_url, b_url, c_url, secret_url = url(notes / "links.html"), url(notes / "b.csv"), url(notes / "c.csv"), url(root / "secret.csv")
-    refusal = "Only table files in this page's folder open from here"
     seen = {}
 
-    def notice(after, what):
+    def notice(after, what, refusal="This file can't open in a new window"):
         return logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal, what, after=after)
 
     def drive(st):
@@ -35890,7 +35892,7 @@ def scenario_table_from_page():
                                             f"{name}.csv's lane opens as a table", after=t)
             kind = "rows" if name == "c" else "refused"
             seen[f"{name} reply"] = table_reply(page["id"], kind, t, f"{name}.csv's reader: {kind}")
-        seen["b notice"] = notice(seen["t select b"], "the moved table's notice")
+        seen["b notice"] = notice(seen["t select b"], "the moved table's notice", "This file's name now leads to another file")
         watch_on(time.time(), 1)  # the subject: the refused reader says nothing more
         seen["end"] = time.time()
 
@@ -36114,7 +36116,7 @@ def scenario_markdown_table_links():
     url = lambda p: "file://" + str(p)
     m_url, t_url, b_url, out_url = url(m), url(notes / "t.csv"), url(notes / "b.csv"), url(root / "out.csv")
     at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
-    refusal = "Only table files in this page's folder open from here"
+    refusal = "This file's name now leads to another file"
     seen = {}
 
     def lane(u, title, after, what):

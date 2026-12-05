@@ -1622,7 +1622,7 @@ fn markdown_link(serving: &viewer::markdown::Serving, to: &ViewSender, url: &str
         }
         Link::Markdown(file) | Link::Table(file) => to.send(ViewEvent::OpenMarkdown { file, asked: None }),
         Link::Web(address) => to.send(ViewEvent::OpenWeb(address)),
-        Link::Refused(_) => to.send(ViewEvent::Refused(ui::Refused::MarkdownLink)),
+        Link::Refused(why) => to.send(ViewEvent::Refused(ui::Refused::MarkdownLink(ui::link_why(why)))),
     }
     false
 }
@@ -2027,7 +2027,7 @@ fn open_new_window(to: &ViewSender, open: NewWindow) -> impl Fn(String, NewWindo
         testlog::event!("new-window", { "entry": to.key.page, "url": url });
         if let Some(file) = ViewerFile::of(&url) {
             testlog::event!("markdown-refused", { "entry": to.key.page, "url": url, "why": "NewWindow" });
-            to.send(ViewEvent::Refused(file.refused()));
+            to.send(ViewEvent::Refused(file.refused(ui::LinkWhy::NewWindow)));
             return NewWindowResponse::Deny;
         }
         open(url, &features)
@@ -2440,7 +2440,7 @@ fn page_markdown(to: &ViewSender, url: &str, judged: Result<String, viewer::mark
         Err(why) => {
             testlog::event!("markdown-refused", { "entry": to.key.page, "url": url, "why": format!("{why:?}") });
             if why != viewer::markdown::Refusal::Frame {
-                to.send(ViewEvent::Refused(file.refused()));
+                to.send(ViewEvent::Refused(file.refused(ui::link_why(why))));
             }
         }
     }
@@ -2460,7 +2460,8 @@ page would reopen in the grid after a relaunch, since its saved address
 is the file's. A link to a JSON file goes ahead in the web page's view,
 as text, as a typed one does. `ViewerFile` says which kind a link's file
 is, the name it must have (`opens_from_as`), and which refusal the bar
-gives.
+gives, with why (`ui::link_why`: the file isn't there, is of another
+kind, or the link asked for a new window).
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2487,10 +2488,10 @@ impl ViewerFile {
         }
     }
 
-    fn refused(self) -> ui::Refused {
+    fn refused(self, why: ui::LinkWhy) -> ui::Refused {
         match self {
-            ViewerFile::Markdown => ui::Refused::PageMarkdownLink,
-            ViewerFile::Table => ui::Refused::PageTableLink,
+            ViewerFile::Markdown => ui::Refused::PageMarkdownLink(why),
+            ViewerFile::Table => ui::Refused::PageTableLink(why),
         }
     }
 }

@@ -4977,7 +4977,7 @@ impl Browser {
         let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, why)| why);
         let (reach, moved) = match judged {
             Some(why) => (reach.judged(), why),
-            None => (reach, ui::Refused::MarkdownLink),
+            None => (reach, ui::Refused::MarkdownLink(ui::LinkWhy::Moved)),
         };
         let (view, reader) = match wrapper::build_markdown_view(&self.container, to, reach, moved) {
             Ok(v) => v,
@@ -5032,14 +5032,15 @@ went to since.
 and so the notice it gets if its name leads elsewhere when it opens: a
 table file's (`PageTableLink`, from a local web page or a Markdown page), or a
 Markdown file's from a web page (`PageMarkdownLink`) or from a Markdown
-page (`MarkdownLink`).
+page (`MarkdownLink`), each for why: its name now leads to another file
+(`ui::LinkWhy::Moved`).
 
 ```rust
 fn link_refusal(url: &str, from_page: bool) -> ui::Refused {
     match (grid::is_table(url), from_page) {
-        (true, _) => ui::Refused::PageTableLink,
-        (false, true) => ui::Refused::PageMarkdownLink,
-        (false, false) => ui::Refused::MarkdownLink,
+        (true, _) => ui::Refused::PageTableLink(ui::LinkWhy::Moved),
+        (false, true) => ui::Refused::PageMarkdownLink(ui::LinkWhy::Moved),
+        (false, false) => ui::Refused::MarkdownLink(ui::LinkWhy::Moved),
     }
 }
 ```

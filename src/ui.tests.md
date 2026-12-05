@@ -6718,8 +6718,13 @@ refusal repeated piles up.
 ```rust
 #[test]
 fn viewer_refusals_merge_by_kind_and_text() {
-    let kinds =
-        [Refused::MarkdownLink, Refused::PageMarkdownLink, Refused::PageTableLink, Refused::FromPage].map(NoticeKind::Refused);
+    let kinds = [
+        Refused::MarkdownLink(LinkWhy::OutsideFolder),
+        Refused::PageMarkdownLink(LinkWhy::Missing),
+        Refused::PageTableLink(LinkWhy::NewWindow),
+        Refused::FromPage,
+    ]
+    .map(NoticeKind::Refused);
     let mut n = Notices::default();
     let ids: Vec<u64> = kinds.iter().map(|k| n.add(k.clone(), "11:00".into()).unwrap()).collect();
     assert_eq!(kinds.iter().map(|k| k.title()).collect::<std::collections::HashSet<_>>().len(), 1, "one title");
@@ -6730,6 +6735,42 @@ fn viewer_refusals_merge_by_kind_and_text() {
     }
     assert_eq!(n.count(), 4, "and with nothing else");
     assert!(ids.iter().all(|&id| n.get(id).map(|x| x.count) == Some(2)));
+}
+```
+
+A refused link to a viewer's file says why, in a short sentence that is
+true of the case that made it (the review of 297d6ff: the sentences
+named the page's folder after a clicked link came to open a file
+anywhere). Each cause the viewer's refusal can carry reads as itself,
+and a Markdown page's refusals of no particular cause name what does
+open from there, tables included. This fails if a sentence names a
+folder rule a local page no longer has, or two causes read alike.
+
+```rust
+#[test]
+fn a_refused_viewer_link_says_why() {
+    use crate::viewer::markdown::Refusal as R;
+    let page = |why| Refused::PageMarkdownLink(why).reason();
+    assert_eq!(page(LinkWhy::NewWindow), "This file can't open in a new window");
+    assert_eq!(page(LinkWhy::Missing), "This file isn't there, or can't be read");
+    assert_eq!(page(LinkWhy::OtherKind), "This file's name leads to a file of another kind");
+    assert_eq!(page(LinkWhy::Moved), "This file's name now leads to another file");
+    assert_eq!(page(LinkWhy::Other), "This file can't be opened from here");
+    for why in [LinkWhy::NewWindow, LinkWhy::Missing, LinkWhy::OtherKind, LinkWhy::Moved, LinkWhy::Other] {
+        assert_eq!(Refused::PageTableLink(why).reason(), page(why), "a table's reads as a Markdown file's");
+    }
+    let md = |why| Refused::MarkdownLink(why).reason();
+    assert_eq!(md(LinkWhy::OutsideFolder), "Markdown files open from here only from this file's folder");
+    assert_eq!(md(LinkWhy::Other), "Only Markdown files, table files and web pages open from here");
+    assert_eq!(md(LinkWhy::OtherKind), md(LinkWhy::Other));
+    assert_eq!(md(LinkWhy::Moved), page(LinkWhy::Moved));
+    for r in [Refused::MarkdownLink(LinkWhy::Other), Refused::PageMarkdownLink(LinkWhy::Other), Refused::PageTableLink(LinkWhy::Moved)] {
+        assert!(!r.reason().contains("page's folder"), "{r:?}");
+    }
+    assert_eq!(
+        [R::NotFound, R::Unreadable, R::NotMarkdown, R::Moved, R::Outside, R::Scheme, R::Busy].map(link_why),
+        [LinkWhy::Missing, LinkWhy::Missing, LinkWhy::OtherKind, LinkWhy::Moved, LinkWhy::OutsideFolder, LinkWhy::Other, LinkWhy::Other]
+    );
 }
 ```
 
