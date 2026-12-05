@@ -36291,6 +36291,78 @@ def scenario_markdown_md_anywhere():
           (o_open, o_req, secret))
 
 
+def scenario_local_html_behind():
+    """The Human, 2026-12-05 06:47: a middle click or a Ctrl-click is the
+    user's own action (D126, D166), so it opens behind what a click would
+    open in place; on a local page, a link to an HTML file of its own
+    folder makes a waiting lane (D147 refuses a page's drag of a file:
+    link, not this; outside-drops and bar-drops check the drags).
+
+    a/links.html, typed into e1, has one link over its top half, to
+    z.html beside it.
+
+    1. A middle click on it: open-behind with z.html's address, a lane
+       that waits unloaded, named by the link's text "Z"; the page stays
+       (no navigation of e1 away from links.html), and no refusal.
+    2. Selected, the lane loads z.html, titled "z page"."""
+    root = table_folder()
+    a = root / "a"
+    a.mkdir()
+    (a / "z.html").write_text("<!doctype html><title>z page</title><p>z")
+    (a / "links.html").write_text(
+        "<!doctype html><title>links</title>"
+        "<a href=\"z.html\" style=\"position:fixed;left:0;right:0;top:0;height:50%;display:block\">Z</a>")
+    links_url, z_url = "file://" + str(a / "links.html"), "file://" + str(a / "z.html")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": links_url}):
+            return
+        if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                      and e["detail"]["url"] == links_url, "links.html loaded", after=t):
+            return
+        a_ = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+        r = arranged_pages(a_)[0]
+        t = seen["t middle"] = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + r[2] // 2), str(r[1] + r[3] // 4), "click", "2")
+        seen["behind"] = logged(is_event("open-behind", entry="e1", url=z_url), "z.html opened behind", after=t)
+        seen["lane"] = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], z_url)[1] is not None
+                              and pane_page(e["detail"], z_url)[1].get("title") == "Z", "the waiting lane, named", after=t)
+        watch_on(time.time(), 1)  # the subject: the page stays, and no refusal comes
+        seen["t select"] = time.time()
+        if not seen["lane"]:
+            return
+        row, page = pane_page(seen["lane"]["detail"], z_url)
+        t = time.time()
+        if not (row and handled(st, "pane", {"type": "select", "row": row["id"]})):
+            return
+        seen["page"] = page["id"]
+        seen["loaded"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                and e["detail"]["entry"] == page["id"] and e["detail"]["url"] == z_url,
+                                "z.html loaded in its lane", after=t)
+        seen["titled"] = logged(lambda e: e["event"] == "pane" and (page["id"], "z page") in [
+            (p.get("id"), p.get("title")) for p in pane_pages(e["detail"])], "the lane titled z page", after=t)
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "Local HTML behind"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    _, waiting = pane_page((seen.get("lane") or {}).get("detail"), z_url)
+    check(f"{label}: a middle click on a local page's link to an HTML file of its folder makes a waiting lane, named",
+          bool(seen.get("behind")) and bool(waiting) and waiting.get("running") is False, waiting)
+    span = [e for e in ev if seen.get("t middle", 0) <= e["t"] < seen.get("t select", 0)]
+    moved = [e["detail"] for e in span if e["event"] == "page-load" and e["detail"].get("entry") == "e1"]
+    refused = [e["detail"] for e in span if (e["event"] == "navigation" and str(e["detail"].get("decision", "")).startswith("Refuse"))
+               or e["event"] == "notice-added"]
+    check(f"{label}: the page stays, and nothing is refused", moved == [] and refused == [], (moved, refused))
+    check(f"{label}: selected, the lane loads the file", bool(seen.get("loaded")) and bool(seen.get("titled")))
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -36505,6 +36577,7 @@ SCENARIOS = {
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,
     "markdown-md-anywhere": scenario_markdown_md_anywhere,
+    "local-html-behind": scenario_local_html_behind,
 }
 
 

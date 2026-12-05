@@ -750,6 +750,28 @@ fn a_page_may_not_hand_the_launcher_a_file_or_data_address() {
 }
 ```
 
+A link the user opens behind opens what a click would in place (the
+Human, 2026-12-05 06:47): a local page's link to a local file (its HTML
+page, say) makes a waiting lane, though no page may hand one by a drag
+(D147, above); a web page's never does, nor a `data:`, `blob:` or
+`javascript:` address from any page. A web address opens behind from
+either.
+
+```rust
+#[test]
+fn a_link_opened_behind_opens_what_a_click_would() {
+    let local = "file:///home/u/site/index.html";
+    let web = "https://a.example/";
+    assert!(opens_behind_from(local, "file:///home/u/site/about.html"));
+    assert!(!page_may_hand("file:///home/u/site/about.html"), "D147 still refuses the drag");
+    assert!(!opens_behind_from(web, "file:///home/u/site/about.html"));
+    for url in ["data:text/html,hi", "blob:https://a.example/1", "javascript:alert(1)"] {
+        assert!(!opens_behind_from(local, url) && !opens_behind_from(web, url), "{url}");
+    }
+    assert!(opens_behind_from(local, "https://b.example/") && opens_behind_from(web, "https://b.example/"));
+}
+```
+
 What is dropped on the launcher opens there (D143): the first URL in the
 launcher's own page, which keeps its id and its row's place, and each of
 the others in a new single row of its own, right after the launcher's row,

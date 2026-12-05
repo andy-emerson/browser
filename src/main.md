@@ -3711,11 +3711,15 @@ Ctrl/⌘-click, comes from the page's view with its address, which the
 navigation policy has allowed (`wrapper/mod.md`, "Content views"), and
 the link's text when that same view reported it (`take_link_title`, by
 the view's key). Its
-address comes from the page, so it may not be one a page can't hand the
-browser (D147, `ui::page_may_hand`: `file:`, `data:`, `blob:`), nor a
-`javascript:` one: in a row of its own it would be loaded as the user's,
-with no page to stop it, and WebKit keeps a page from opening those
-itself, but not a row the browser makes. Such a link is refused, logged
+address comes from the page, but the middle click or Ctrl/⌘-click is
+the user's own, so it opens behind what a click would open in place
+(`ui::opens_behind_from`; the Human, 2026-12-05 06:47): a local page's
+link to a local file (an HTML page of its folder, say) makes a waiting
+lane, though no page may hand one by a drag (D147). A `data:`, `blob:`
+or `javascript:` one never does, nor a web page's `file:` one: in a row
+of its own it would be loaded as the user's, with no page to stop it,
+and WebKit keeps a page from opening those itself, but not a row the
+browser makes. Such a link is refused, logged
 as a page's refused navigation is (`navigation`, with the page's
 `entry`), and said in a notice if
 its page is the active one. Otherwise the navigator gives it a new row
@@ -3756,7 +3760,8 @@ impl Browser {
     }
 
     fn open_behind(&mut self, id: &str, url: &str, title: &str) {
-        if !ui::page_may_hand(url) || url.starts_with("javascript:") {
+        let page = self.ui.rows.page(id).map(|p| p.url.clone()).unwrap_or_default();
+        if !ui::opens_behind_from(&page, url) {
             testlog::event!("navigation", { "entry": id, "url": url, "decision": "Refuse(FromPage)" });
             if self.focused().as_deref() == Some(id) {
                 self.notify(ui::NoticeKind::Refused(ui::Refused::FromPage));

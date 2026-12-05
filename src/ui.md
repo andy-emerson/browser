@@ -1932,6 +1932,27 @@ pub fn page_may_hand(url: &str) -> bool {
 }
 ```
 
+A link the user opens behind, by a middle click or a Ctrl/⌘-click, is the
+user's own action (D126, D166), not the page steering, so it opens
+behind what a click would open in the page's place, under the same
+rules (the Human, 2026-12-05 06:47; D147 stays for drags):
+`opens_behind_from` says whether `page`'s link to `url`, already allowed
+by the navigation policy, may make a waiting lane. A `file:` address may
+from a local (`file:`) page, whose click opens it in place; never from a
+web page, whose click WebKit doesn't follow to a `file:` address. A
+`data:`, `blob:` or `javascript:` address never may: in a lane of its
+own it would load with a typed address's standing, away from the page
+that made it.
+
+```rust
+pub fn opens_behind_from(page: &str, url: &str) -> bool {
+    if url.starts_with("javascript:") {
+        return false;
+    }
+    page_may_hand(url) || (url.starts_with("file:") && page.starts_with("file:"))
+}
+```
+
 The typed authority is the text up to the first `/`, `\`, `?` or `#`: the
 part that can hold credentials and the host. An `@` after one of those is in
 the path, query or fragment, and is part of the address, as in
