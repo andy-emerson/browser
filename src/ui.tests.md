@@ -751,6 +751,38 @@ fn a_page_may_not_hand_the_launcher_a_file_or_data_address() {
 }
 ```
 
+A link the user opens behind opens what a click would in place (the
+Human, 2026-12-05 06:47): a local page's link to a local file (its HTML
+page, say) makes a waiting lane, though no page may hand one by a drag
+(D147, above); a web page's never does, nor a `data:`, `blob:` or
+`javascript:` address from any page. A web address opens behind from
+either.
+
+```rust
+#[test]
+fn a_link_opened_behind_opens_what_a_click_would() {
+    let local = "file:///home/u/site/index.html";
+    let web = "https://a.example/";
+    assert!(opens_behind_from(local, "file:///home/u/site/about.html"));
+    assert!(!page_may_hand("file:///home/u/site/about.html"), "D147 still refuses the drag");
+    assert!(!opens_behind_from(web, "file:///home/u/site/about.html"));
+    for url in ["data:text/html,hi", "blob:https://a.example/1", "javascript:alert(1)"] {
+        assert!(!opens_behind_from(local, url) && !opens_behind_from(web, url), "{url}");
+    }
+    assert!(opens_behind_from(local, "https://b.example/") && opens_behind_from(web, "https://b.example/"));
+    for hidden in [
+        "file:///home/u/site/..%2F..%2Fx%2Fevil.html",
+        "file:///home/u/site/..%2f..%2fx%2fevil.html",
+        "file:///home/u/site/..%5C..%5Cx%5Cevil.html",
+        "file:///home/u/site/a%5cb.html",
+    ] {
+        assert!(!opens_behind_from(local, hidden), "an encoded slash: {hidden}");
+    }
+    assert!(opens_behind_from(local, "file:///home/u/site/a%20b.html"), "another encoding is no slash");
+    assert!(opens_behind_from(local, "file:///home/u/site/a.html?q=%2F"), "nor one in the query");
+}
+```
+
 What is dropped on the launcher opens there (D143): the first URL in the
 launcher's own page, which keeps its id and its row's place, and each of
 the others in a new single row of its own, right after the launcher's row,
@@ -5398,6 +5430,7 @@ fn the_launchers_messages_parse_and_nothing_else_does() {
     assert_eq!(parse_launcher(r#"{"type":"terminal"}"#), Some(LauncherMessage::Terminal {}));
     assert_eq!(parse_launcher(r#"{"type":"open-file"}"#), Some(LauncherMessage::OpenFile {}));
     assert_eq!(parse_launcher(r#"{"type":"new-markdown"}"#), Some(LauncherMessage::NewMarkdown {}));
+    assert_eq!(parse_launcher(r#"{"type":"open-table"}"#), Some(LauncherMessage::OpenTable {}));
     let padded = format!(r#"{{"type":"terminal"{}}}"#, " ".repeat(MAX_MESSAGE_BYTES));
     for raw in [
         r#"{"type":"terminal","page":"e1"}"#,
@@ -5413,6 +5446,7 @@ fn the_launchers_messages_parse_and_nothing_else_does() {
         r#"{"type":"open-file","url":"file:///etc/passwd"}"#,
         r#"{"type":"new-markdown","url":"mako-new:1"}"#,
         r#"{"type":"new-markdown","text":"x"}"#,
+        r#"{"type":"open-table","path":"/etc/passwd"}"#,
         padded.as_str(),
     ] {
         assert_eq!(parse_launcher(raw), None, "{raw:.60}");
@@ -6878,6 +6912,23 @@ fn the_notice_kinds_read_as_ruled() {
 }
 ```
 
+A page whose document has no title is titled, if it is a local file, by
+the file's name, inert (B3: a JSON file shown as text read "Local
+file"); a web page, or an address that isn't a file's, gets none, and
+its pill keeps its host.
+
+```rust
+#[test]
+fn an_untitled_local_file_is_titled_by_its_name() {
+    assert_eq!(untitled_title("file:///home/u/tables/people.json"), "people.json");
+    assert_eq!(untitled_title("file:///home/u/notes%20a.txt"), "notes a.txt", "percent-decoded, as the path is");
+    assert_eq!(untitled_title("file:///home/u/a%E2%80%AEb.txt"), "a⟨U+202E⟩b.txt", "a name's controls show inert");
+    assert_eq!(untitled_title("https://example.com/people.json"), "", "a web page gets none");
+    assert_eq!(untitled_title("file:///"), "", "no file name");
+    assert_eq!(untitled_title("not an address"), "");
+}
+```
+
 A notice stays until it is answered, acknowledged, or its condition no
 longer holds; there is no timer. Trust at launch holds while the switch
 is untrusted and At launch unread: a flip by any means (the conditions
@@ -7072,29 +7123,80 @@ fn identical_notices_merge_into_one_with_a_count() {
 }
 ```
 
-The Markdown viewer's refusals (W4) are notices like every other
-refusal, and merge by the same rule: a Markdown page's refused link
-(`MarkdownLink`) and a web page's refused link to a Markdown file
-(`PageMarkdownLink`) share their title with a page's refused `file:`
-link (`FromPage`), "This link was refused", but not their text, so each
+The Markdown viewer's and the grid's refusals (W4, W6) are notices like
+every other refusal, and merge by the same rule: a Markdown page's
+refused link (`MarkdownLink`), a web page's refused link to a Markdown
+file (`PageMarkdownLink`) and its refused link to a table file
+(`PageTableLink`) share their title with a page's refused `file:` link
+(`FromPage`), "This link was refused", but not their text, so each
 merges only with itself. Each is acknowledge-only. This fails if two
-refusals with one title but different text merge, or a Markdown refusal
-repeated piles up.
+refusals with one title but different text merge, or a Markdown or table
+refusal repeated piles up.
 
 ```rust
 #[test]
-fn markdown_refusals_merge_by_kind_and_text() {
-    let kinds = [Refused::MarkdownLink, Refused::PageMarkdownLink, Refused::FromPage].map(NoticeKind::Refused);
+fn viewer_refusals_merge_by_kind_and_text() {
+    let kinds = [
+        Refused::MarkdownLink(LinkWhy::OutsideFolder),
+        Refused::PageMarkdownLink(LinkWhy::Missing),
+        Refused::PageTableLink(LinkWhy::NewWindow),
+        Refused::FromPage,
+    ]
+    .map(NoticeKind::Refused);
     let mut n = Notices::default();
     let ids: Vec<u64> = kinds.iter().map(|k| n.add(k.clone(), "11:00".into()).unwrap()).collect();
     assert_eq!(kinds.iter().map(|k| k.title()).collect::<std::collections::HashSet<_>>().len(), 1, "one title");
-    assert_eq!(kinds.iter().map(|k| k.detail()).collect::<std::collections::HashSet<_>>().len(), 3, "three texts");
+    assert_eq!(kinds.iter().map(|k| k.detail()).collect::<std::collections::HashSet<_>>().len(), 4, "four texts");
     assert!(kinds.iter().all(|k| k.acknowledge_only()));
     for (k, &id) in kinds.iter().zip(&ids) {
         assert_eq!(n.add(k.clone(), "11:01".into()), Some(id), "merged with itself: {k:?}");
     }
-    assert_eq!(n.count(), 3, "and with nothing else");
+    assert_eq!(n.count(), 4, "and with nothing else");
     assert!(ids.iter().all(|&id| n.get(id).map(|x| x.count) == Some(2)));
+}
+```
+
+A refused link to a viewer's file says why, in a short sentence that is
+true of the case that made it (the review of 297d6ff: the sentences
+named the page's folder after a clicked link came to open a file
+anywhere). Each cause the viewer's refusal can carry reads as itself,
+and a Markdown page's refusals of no particular cause name what does
+open from there, tables included. This fails if a sentence names a
+folder rule a local page no longer has, or two causes read alike.
+
+```rust
+#[test]
+fn a_refused_viewer_link_says_why() {
+    use crate::viewer::markdown::Refusal as R;
+    let page = |why| Refused::PageMarkdownLink(why).reason();
+    assert_eq!(page(LinkWhy::NewWindow), "This file can't open in a new window");
+    assert_eq!(page(LinkWhy::Missing), "This file isn't there, or can't be read");
+    assert_eq!(page(LinkWhy::OtherKind), "This file's name leads to a file of another kind");
+    assert_eq!(page(LinkWhy::Moved), "This file's name now leads to another file");
+    assert_eq!(page(LinkWhy::Other), "This file can't be opened from here");
+    for why in [LinkWhy::NewWindow, LinkWhy::Missing, LinkWhy::OtherKind, LinkWhy::Moved, LinkWhy::Other] {
+        assert_eq!(Refused::PageTableLink(why).reason(), page(why), "a table's reads as a Markdown file's");
+    }
+    let md = |why| Refused::MarkdownLink(why).reason();
+    assert_eq!(md(LinkWhy::OutsideFolder), "This file can't be opened from here", "no folder rule for Markdown files now");
+    assert_eq!(md(LinkWhy::Other), "Only Markdown files, table files and web pages open from here");
+    assert_eq!(md(LinkWhy::OtherKind), md(LinkWhy::Other));
+    assert_eq!(md(LinkWhy::Moved), page(LinkWhy::Moved));
+    assert_eq!(Refused::PageFileLink(LinkWhy::OutsideFolder).reason(), "Only Markdown and table files open from outside this page's folder");
+    assert_eq!(Refused::PageFileLink(LinkWhy::OutsideFolder).heading(), "This link was refused");
+    assert_eq!(Refused::PageFileLink(LinkWhy::Moved).reason(), page(LinkWhy::Moved));
+    assert_eq!(Refused::PageFileLink(LinkWhy::OtherKind).reason(), page(LinkWhy::OtherKind), "a folder, not a file");
+    assert_eq!(page(LinkWhy::Busy), "This file can't be read just now", "a busy reader isn't a folder rule");
+    assert_eq!(Refused::PageFileLink(LinkWhy::Busy).reason(), page(LinkWhy::Busy));
+    assert_eq!(link_why(R::Busy), LinkWhy::Busy);
+    assert_eq!(LinkFrom::File.refused(), Refused::PageFileLink(LinkWhy::Moved));
+    for r in [Refused::MarkdownLink(LinkWhy::Other), Refused::PageMarkdownLink(LinkWhy::Other), Refused::PageTableLink(LinkWhy::Moved)] {
+        assert!(!r.reason().contains("page's folder"), "{r:?}");
+    }
+    assert_eq!(
+        [R::NotFound, R::Unreadable, R::NotMarkdown, R::Moved, R::Outside, R::Scheme, R::Busy].map(link_why),
+        [LinkWhy::Missing, LinkWhy::Missing, LinkWhy::OtherKind, LinkWhy::Moved, LinkWhy::OutsideFolder, LinkWhy::Other, LinkWhy::Busy]
+    );
 }
 ```
 
@@ -8321,6 +8423,50 @@ fn a_mark_is_written_for_its_page_at_its_address_and_reads_back() {
     assert_eq!(moved.matches("link = ").count(), 1, "gone elsewhere, the page has no mark\n{moved}");
     assert!(n.set_url("e1", a));
     assert_eq!(n.to_toml_marked(&noted), text, "back at the noted address, as `judged` checks it there");
+}
+```
+
+A lane made from a local page's link opened behind to a file that is
+neither Markdown nor a table (macOS) is marked `file`, and reads back as
+such, so it is checked again as it loads after a restart (the review of
+05aadb3). This fails if the new value doesn't round-trip.
+
+```rust
+#[test]
+fn a_file_links_mark_reads_back() {
+    let page = Page { id: "e1".into(), title: String::new(), url: "file:///s/z.html".into(), kind: Kind::Page, zoom: None };
+    let n = Navigator::from_items(vec![loose(row("e2", page, None))]);
+    let text = n.to_toml_marked(&marks(&[("e1", "file:///s/z.html", LinkFrom::File)]));
+    assert!(text.contains("url = \"file:///s/z.html\"\nkind = \"page\"\nlink = \"file\"\n"), "{text}");
+    let (_, read) = Navigator::read_toml(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    assert_eq!(read, marks(&[("e1", "file:///s/z.html", LinkFrom::File)]));
+}
+```
+
+A `link` value this build doesn't know is still a mark, checked as the
+page opens by its address (the review of 36627c9): on a Markdown or a
+table file's address, a Markdown page's link, which its viewer checks;
+on any other, an HTML page's say, a file link, which main checks as the
+lane loads (`open_page`, refused if its name now leads elsewhere:
+`markdown::still_itself`). This fails if an unknown value on an HTML
+lane reads as a mark only a viewer acts on.
+
+```rust
+#[test]
+fn an_unknown_mark_is_checked_whatever_the_page() {
+    let page = |id: &str, url: &str| format!("\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"{url}\"\nkind = \"page\"\nlink = \"mystery\"\n");
+    let text = format!(
+        "version = 6\n{}{}{}{}",
+        item_toml("e2"),
+        page("e1", "file:///s/z.html"),
+        page("e3", "file:///s/n.md"),
+        page("e4", "file:///s/t.csv"),
+    );
+    let (_, read) = Navigator::read_toml(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    assert_eq!(
+        read,
+        marks(&[("e1", "file:///s/z.html", LinkFrom::File), ("e3", "file:///s/n.md", LinkFrom::Markdown), ("e4", "file:///s/t.csv", LinkFrom::Markdown)])
+    );
 }
 ```
 
@@ -10926,8 +11072,8 @@ fn each_command_has_its_key_on_each_system() {
         (TogglePreview, k(c('p'), "cmd+shift")),
         (DownloadMarkdown, k(c('s'), "cmd")),
     ];
-    assert_eq!(mac.len(), Command::ALL.len() - 2, "the menus' own two items have no key (T9)");
-    assert_eq!(linux.len(), Command::ALL.len() - 3, "nor has Use selection for find on Linux");
+    assert_eq!(mac.len(), Command::ALL.len() - 3, "the menus' own two items have no key (T9), nor has Open as Table (W6)");
+    assert_eq!(linux.len(), Command::ALL.len() - 4, "nor has Use selection for find on Linux");
     for (system, table) in [(System::Linux, &linux[..]), (System::Mac, &mac[..])] {
         for &(command, key) in table {
             assert_eq!(chord(system, command), Some(key), "{system:?} {command:?}");
@@ -11334,7 +11480,7 @@ fn the_menus_are_d180s_on_each_system() {
         [
             ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, DownloadMarkdown, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious, UseSelectionForFind]),
-            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview]),
+            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview, OpenAsTable]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![KeyboardShortcuts]),
@@ -11345,7 +11491,7 @@ fn the_menus_are_d180s_on_each_system() {
         [
             ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, DownloadMarkdown, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious]),
-            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview]),
+            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview, OpenAsTable]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![KeyboardShortcuts]),
@@ -11367,7 +11513,8 @@ fn the_menus_are_d180s_on_each_system() {
 Every command with a key has exactly one item (D180), on each system,
 in a menu (on Linux, a submenu of the ☰ menu) or among `top_items`;
 the only items without a key are the two that open a panel, Clear
-Browsing Data… and Keyboard Shortcuts. This fails if a command with a
+Browsing Data… and Keyboard Shortcuts, and Open as Table (W6), which
+browsers give no key. This fails if a command with a
 key has no item, or two, or an item without a key creeps in.
 
 ```rust
@@ -11385,7 +11532,7 @@ fn every_command_with_a_key_has_one_item() {
             }
         }
         let keyless: Vec<Command> = items.iter().copied().filter(|&c| chord(system, c).is_none()).collect();
-        assert_eq!(keyless, [ClearBrowsingData, KeyboardShortcuts], "{system:?}");
+        assert_eq!(keyless, [OpenAsTable, ClearBrowsingData, KeyboardShortcuts], "{system:?}");
     }
 }
 ```
@@ -11549,7 +11696,7 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
     use Command::*;
     let web = [
         Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize, ToggleFavorite,
-        ToggleLaneFavorite, TogglePreview, DownloadMarkdown,
+        ToggleLaneFavorite, TogglePreview, DownloadMarkdown, OpenAsTable,
     ];
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
@@ -11588,6 +11735,50 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
             }
         }
     }
+}
+```
+
+Open as Table (W6) applies only to a web page whose address is a local
+JSON file's and that isn't marked for the grid already; marking it
+(`open_as_table`) holds while the page's address is that one, takes no
+other page or kind, and is taken off by `not_as_table` or by the page
+going elsewhere. Nothing of it is in the saved navigator. This fails if
+the item applies to a CSV (which opens in the grid by itself), a web
+address or a launcher, or if the mark outlives the address.
+
+```rust
+#[test]
+fn open_as_table_applies_to_a_local_json_page_and_marks_it_for_this_run() {
+    let enabled = |ui: &Ui| {
+        ui.menu_items(System::Linux).into_iter().find(|i| i.command == Command::OpenAsTable).is_some_and(|i| i.enabled)
+    };
+    let mut ui = sample_ui();
+    let json = "file:///tmp/data.json";
+    let id = ui.rows.typed(json);
+    ui.bar(BarPage { url: json.into(), ..BarPage::default() }, false, false);
+    assert!(enabled(&ui), "a local JSON page shown as text");
+    assert!(ui.menu_applies(System::Linux, Command::OpenAsTable) && ui.menu_applies(System::Mac, Command::OpenAsTable));
+    let saved = ui.rows.to_toml();
+    assert!(ui.open_as_table(&id));
+    assert!(ui.shows_as_table(ui.rows.page(&id).unwrap()));
+    assert!(!enabled(&ui), "not once it is in the grid");
+    assert!(!ui.open_as_table(&id), "marked once");
+    assert_eq!(ui.rows.to_toml(), saved, "nothing of the mark is saved");
+    assert!(ui.rows.set_url(&id, "file:///tmp/other.json"));
+    assert!(!ui.shows_as_table(ui.rows.page(&id).unwrap()), "the mark holds only for its address");
+    assert!(ui.open_as_table(&id));
+    ui.not_as_table(&id);
+    assert!(!ui.shows_as_table(ui.rows.page(&id).unwrap()), "taken off");
+    for url in ["file:///tmp/data.csv", "https://example.com/data.json", "file:///tmp/notes.md"] {
+        assert!(ui.rows.set_url(&id, url));
+        ui.bar(BarPage { url: url.into(), ..BarPage::default() }, false, false);
+        assert!(!enabled(&ui), "{url}");
+        assert!(!ui.open_as_table(&id), "{url}");
+    }
+    let launcher = ui.rows.new_launcher();
+    ui.bar(BarPage::default(), false, false);
+    assert!(!enabled(&ui) && !ui.open_as_table(&launcher), "a launcher");
+    assert!(!ui.open_as_table("nobody"));
 }
 ```
 

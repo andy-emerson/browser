@@ -32,7 +32,8 @@ also builds and copies the T1 spike's drag source
 (examples/spike_pane_drag.rs), a second program the outside-drops
 scenario drags text from, and the drop receiver
 (examples/drop_receiver.rs), a second program the drag-out scenario
-drags onto. The M5 scenarios (upload, clipboard,
+drags onto, and the table fixture writer (examples/table_fixture.rs),
+which writes the table scenarios' Parquet and Arrow files from CSV. The M5 scenarios (upload, clipboard,
 permissions) also need xclip.
 
 Runs are isolated, so two can't collide. The builds come first, each run's
@@ -120,6 +121,7 @@ BUILT_BIN = TARGET / "debug" / "mako-browser"
 TEST_HOOKS_FEATURE = "test-hooks"
 BUILT_DRAG_SOURCE = TARGET / "debug" / "examples" / "spike_pane_drag"
 BUILT_DROP_RECEIVER = TARGET / "debug" / "examples" / "drop_receiver"
+BUILT_TABLE_FIXTURE = TARGET / "debug" / "examples" / "table_fixture"
 CERT_DIR = Path(os.environ.get("MAKO_TEST_CERTS", "/home/claude/testenv"))
 DISPLAY = None  # set by start_display()
 # The slots keep their names from before the rename to Mako, so that runs
@@ -145,6 +147,7 @@ BIN = WORK / "mako-browser"
 PLAIN_BIN = WORK / "mako-browser-plain"
 DRAG_SOURCE = WORK / "spike_pane_drag"
 DROP_RECEIVER = WORK / "drop_receiver"
+TABLE_FIXTURE = WORK / "table_fixture"
 # A worker of a --jobs run (see run_jobs) is given its own folder inside
 # the run's artifacts folder, MAKO_WORKER_ART.
 ART = Path(os.environ.get("MAKO_WORKER_ART") or os.environ.get("MAKO_ARTIFACTS", WORK / "artifacts"))
@@ -6704,7 +6707,8 @@ def scenario_test_hooks():
 #                                 (M5 part 2's T0b, D179: MovePage and MoveOut
 #                                 replace 'Pair { .., side: Right }' and
 #                                 'Unpair { row: "e2" }')
-#   entry-opened   {entry, kind}  a page's view was built ("page"/"terminal")
+#   entry-opened   {entry, kind}  a page's view was built ("page"/"terminal";
+#                                 "table" for a table's grid, W6)
 #   entry-stopped  {entry}        a page's view was dropped
 #   entry-open-failed {entry}
 #   stale-event    {key}          key "PAGE#GEN"
@@ -18092,7 +18096,7 @@ MENU_BUTTON = "button#menu"
 MENU_SUBMENUS = {
     "File": [["new-row", "reopen-closed-row"], ["open-address"], ["close-row"], ["download-markdown", "print"]],
     "Edit": [["find", "find-next", "find-previous"]],
-    "View": [["toggle-rows", "show-downloads"], ["reload", "stop"], ["zoom-in", "zoom-out", "actual-size"], ["toggle-preview"]],
+    "View": [["toggle-rows", "show-downloads"], ["reload", "stop"], ["zoom-in", "zoom-out", "actual-size"], ["toggle-preview", "open-as-table"]],
     "History": [["back", "forward", "home"], ["show-history", "show-favorites"], ["toggle-favorite", "toggle-lane-favorite"],
                 ["clear-browsing-data"]],
     "Window": [["next-row", "previous-row"]],
@@ -18107,7 +18111,7 @@ MENU_KEYS = {
     "stop": "Esc", "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "toggle-preview": "Ctrl+Shift+P",
     "back": "Alt+Left", "forward": "Alt+Right", "home": "Alt+Home", "show-history": "Ctrl+H", "show-favorites": "Ctrl+B",
     "toggle-favorite": "Ctrl+D", "toggle-lane-favorite": "Ctrl+Shift+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab",
-    "previous-row": "Ctrl+Shift+Tab", "settings": "Ctrl+,", "keyboard-shortcuts": "",
+    "previous-row": "Ctrl+Shift+Tab", "settings": "Ctrl+,", "keyboard-shortcuts": "", "open-as-table": "",
 }
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
 SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
@@ -33877,6 +33881,7 @@ TAB_IDS = {"open": "button#tab-open", "history": "button#tab-history", "favorite
 #                                  answer, path null for a cancel), or "skipped"
 # ui-rects gives each launcher element's computed outline-style (`ring`).
 DROP_CARD = "button#open-file"
+TABLE_CARD = "button#open-table"
 DROP_CARD_TEXT = "Drop a file here to open it"
 
 
@@ -33904,12 +33909,15 @@ def drop_card_of(items):
     return next((i for i in items or [] if i.get("mako") == DROP_CARD and i.get("view") == "launcher"), {})
 
 
-def click_drop_card(st, wid, what):
-    """Waits for the shown launcher's drop card and clicks its middle with
-    the real pointer, then moves the pointer off it. Returns the time of the
+def click_drop_card(st, wid, what, card=None):
+    """Waits for the shown launcher's drop card (or the card `card`, a
+    selector such as TABLE_CARD) and clicks its middle with the real
+    pointer, then moves the pointer off it. Returns the time of the
     click, or None."""
     origin = window_origin(wid)
-    r = drop_card_of(launcher_shows(st, DROP_CARD, what)).get("rect")
+    card = card or DROP_CARD
+    items = launcher_shows(st, card, what)
+    r = next((i for i in items or [] if i.get("mako") == card and i.get("view") == "launcher"), {}).get("rect")
     if not (origin and isinstance(r, list) and len(r) == 4):
         check(f"the drop card's place is known ({what})", False, r)
         return None
@@ -34279,8 +34287,9 @@ def scenario_markdown_viewer():
        handler would have fired; no title but "a.md" (then "b.md") is
        ever sent.
     4. Links, followed with the keyboard (a click on the page, then Tab
-       to the link and Return; md_key_link): ../secret.md is
-       refused (Refused(Outside)) and nothing opens; b.md opens in e1's
+       to the link and Return; md_key_link): ../secret.md, outside the
+       file's folder, opens in e1's place, in the viewer, judged (the
+       Human, 2026-12-05 06:47); a.md typed again, b.md opens in e1's
        place, in the viewer.
     5. From b.md: notes.txt is refused (Refused(NotMarkdown)), and the web
        link opens as a new lane at the top (e3 in e4, first in the pane),
@@ -34323,11 +34332,14 @@ def scenario_markdown_viewer():
             (p.get("id"), p.get("title")) for r in e["detail"].get("rows", []) for p in row_pages(r)],
             "e1 titled a.md", after=t)
         screenshot("markdown-a")
-        # 4. ../secret.md, refused; then b.md.
+        # 4. ../secret.md, opened; a.md again; then b.md.
         t = seen["t up"] = md_key_link(wid, ["Tab", "Return"], "up")
-        seen["up"] = md_link("e1", up + "secret.md", "Refused(Outside)", t, "../secret.md refused")
-        watch_on(time.time(), 0.5)  # the subject: a refused link opens nothing
-        seen["after up"] = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] == "entry-opened"]
+        seen["up"] = md_link("e1", up + "secret.md", "Markdown", t, "../secret.md followed")
+        seen["up opened"] = md_opened("e1", "file://" + str(root / "secret.md"), t, "../secret.md in e1's place")
+        t = time.time()
+        if not (handled(st, "bar", {"type": "navigate", "input": a_url}) and md_opened("e1", a_url, t, "a.md again")
+                and md_request(page, 200, t, "a.md served again")):
+            return
         t = seen["t b"] = md_key_link(wid, ["Tab", "Tab", "Return"], "b")
         seen["b link"] = md_link("e1", at + "b.md", "Markdown", t, "b.md followed")
         seen["b"] = md_opened("e1", b_url, t, "b.md in e1's place")
@@ -34364,10 +34376,11 @@ def scenario_markdown_viewer():
     check(f"{label}: an image from the web is asked for", bool(seen.get("web image")))
     titles = [x for x in md_titles(ev, "e1") if x]
     check(f"{label}: no script runs: the hook's image is refused, and no title but the files' names is sent",
-          bool(seen.get("hook image")) and set(titles) <= {"a.md", "b.md"} and "a.md" in titles,
+          bool(seen.get("hook image")) and set(titles) <= {"a.md", "b.md", "secret.md"} and "a.md" in titles,
           sorted(set(titles)))
-    check(f"{label}: a ../ link is refused, and nothing opens", bool(seen.get("up")) and seen.get("after up") == [],
-          seen.get("after up"))
+    up_opened = (seen.get("up opened") or {}).get("detail") or {}
+    check(f"{label}: a ../ link to a .md opens it in the viewer, in the page's place, judged",
+          bool(seen.get("up")) and up_opened.get("judged") is True, up_opened)
     check(f"{label}: a link to another .md opens it in the viewer, in the page's place",
           bool(seen.get("b link")) and bool(seen.get("b")) and bool(seen.get("b page")))
     check(f"{label}: a link to a non-.md file is refused", bool(seen.get("txt")))
@@ -34830,13 +34843,15 @@ def scenario_markdown_stall():
 
 
 def scenario_markdown_from_page():
-    """W4 T3, D88: a local web page opens a .md file in the viewer only
-    from its own folder or below, and only from the page itself, never
-    from a frame.
+    """W4 T3, D88 as changed (the Human, 2026-12-04 22:41): a local web
+    page opens a .md file in the viewer from a link the user clicks,
+    wherever the file is, and only from the page itself, never from a
+    frame.
 
     1. notes/sub/up.html, typed into e1, has one link over the whole page,
-       to ../a.md (outside its folder): a click is refused (markdown-refused,
-       Outside), nothing opens in the viewer, and the page stays.
+       to ../a.md (outside its folder): a click opens it in the viewer in
+       the page's place (markdown-open, then e1 opened as Markdown,
+       judged).
     2. notes/frame.html, typed into a new row (e3), frames b.md (its own
        folder): the frame's request is refused (markdown-refused, Frame),
        nothing opens in the viewer, and the page loads and stays.
@@ -34872,8 +34887,9 @@ def scenario_markdown_from_page():
         if not seen["up"]:
             return
         t = seen["t click"] = click_window(wid, 600, 400)
-        seen["clicked"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == a_url,
-                                 "the link to ../a.md refused", after=t)
+        seen["clicked"] = logged(is_event("markdown-open", entry="e1", url=a_url), "the link to ../a.md judged", after=t)
+        seen["up opened"] = logged(is_event("entry-opened", entry="e1", kind="markdown", url=a_url),
+                                   "../a.md in the viewer", after=t)
         t = time.time()
         if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New")):
             return
@@ -34899,7 +34915,7 @@ def scenario_markdown_from_page():
         seen["blank refused"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == b_url
                                        and e["detail"]["why"] == "NewWindow", "the new page for b.md refused", after=t)
         seen["blank notice"] = logged(lambda e: e["event"] == "address" and e["detail"]["notice"]
-                                      == "Only Markdown files in this page's folder open from here", "the bar's notice",
+                                      == "This file can't open in a new window", "the bar's notice",
                                       after=t)
         watch_on(time.time(), 1)  # the subject: no new row is made afterwards
         seen["after blank"] = [e["detail"] for e in events(CURRENT["log"])
@@ -34912,13 +34928,14 @@ def scenario_markdown_from_page():
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
     opened = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["detail"].get("kind") == "markdown"]
     handed = [e["detail"] for e in ev if e["event"] == "markdown-open"]
-    check(f"{label}: a local page's link to a .md outside its folder is refused",
-          bool(seen.get("clicked")) and seen["clicked"]["detail"]["why"] == "Outside",
-          seen.get("clicked") and seen["clicked"]["detail"])
+    up = (seen.get("up opened") or {}).get("detail") or {}
+    check(f"{label}: a local page's clicked link to a .md outside its folder opens it in the viewer, judged",
+          bool(seen.get("clicked")) and up.get("judged") is True, up)
     check(f"{label}: a frame never opens the viewer, even for a .md of the page's own folder",
           bool(seen.get("frame")) and seen["frame"]["detail"]["why"] == "Frame" and bool(seen.get("frame page")),
           seen.get("frame") and seen["frame"]["detail"])
-    check(f"{label}: nothing opens in the viewer", opened == [] and handed == [], (opened, handed))
+    check(f"{label}: nothing else opens in the viewer", [o["url"] for o in opened] == [a_url]
+          and [h["url"] for h in handed] == [a_url], (opened, handed))
     check(f"{label}: a target=_blank link to a .md is refused with the bar's notice, and makes no new row",
           bool(seen.get("blank refused")) and bool(seen.get("blank notice")) and seen.get("after blank") == [],
           seen.get("after blank"))
@@ -34927,8 +34944,8 @@ def scenario_markdown_from_page():
 
 def scenario_markdown_behind():
     """D218 on a local page's Markdown link (W4 on W2): a link to a .md
-    opened behind waits as any link opened behind does, and the folder
-    rule still holds.
+    opened behind waits as any link opened behind does, wherever the file
+    is (D88 as changed, the Human, 2026-12-04 22:41).
 
     1. notes/behind.html, typed into the first row, has two links, each
        over half the page: b.md ("Notes B", its own folder) above,
@@ -34937,8 +34954,9 @@ def scenario_markdown_behind():
        open-behind with b.md's address and the link's text): the page
        stays (no markdown-here, nothing opens in the viewer), and the new
        lane waits unselected and unloaded, its pill "Notes B".
-    3. A Ctrl-click on ../secret.md is refused (markdown-refused, Outside),
-       with the notice for it, and opens nothing behind.
+    3. A Ctrl-click on ../secret.md (outside the page's folder) opens it
+       behind too (markdown-behind, open-behind marked markdown), named
+       "Secret".
     4. Selected, the waiting lane opens b.md in the Markdown viewer."""
     root = markdown_tree("behind")
     notes = root / "notes"
@@ -34984,12 +35002,9 @@ def scenario_markdown_behind():
         xdo("keydown", "ctrl")
         xdo("click", "1")
         xdo("keyup", "ctrl")
-        seen["refused"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == secret_url,
-                                 "../secret.md refused", after=t)
-        seen["notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"]
-                                == "Only Markdown files in this page's folder open from here", "the refusal's notice",
-                                after=t)
-        watch_on(time.time(), 1)  # the subject: nothing opens behind, in place or in the viewer before the select
+        seen["secret"] = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == entry
+                                and e["detail"]["url"] == secret_url, "../secret.md opened behind", after=t)
+        watch_on(time.time(), 1)  # the subject: nothing opens in place or in the viewer before the select
         seen["t select"] = time.time()
         # 4. Selected, it opens in the viewer.
         row, _ = pane_page(seen["pane"]["detail"] if seen["pane"] else None, b_url)
@@ -35014,17 +35029,16 @@ def scenario_markdown_behind():
                 or (e["event"] == "entry-opened" and e["detail"].get("kind") == "markdown")
                 or (e["event"] == "page-load" and e["detail"].get("entry") == entry and e["detail"].get("url") != page_url)]
     check(f"{label}: the page stays, and nothing opens in the viewer while the lane waits", in_place == [], in_place)
-    refused = (seen.get("refused") or {}).get("detail") or {}
-    secret_behind = [e["detail"] for e in ev if e["event"] in ("open-behind", "markdown-behind")
-                     and e["detail"].get("url") == secret_url]
-    check(f"{label}: a Ctrl-click on a .md outside the page's folder is refused, with its notice, and opens nothing",
-          refused.get("why") == "Outside" and bool(seen.get("notice")) and secret_behind == [], (refused, secret_behind))
+    secret = (seen.get("secret") or {}).get("detail") or {}
+    refused = [e["detail"] for e in ev if e["event"] == "markdown-refused"]
+    check(f"{label}: a Ctrl-click on a .md outside the page's folder opens it behind too, named by the link's text",
+          secret.get("markdown") is True and secret.get("title") == "Secret" and refused == [], (secret, refused))
     check(f"{label}: selected, the waiting lane opens the file in the Markdown viewer", bool(seen.get("opened")))
 
 
 def scenario_markdown_viewer_behind():
-    """D218 inside the Markdown viewer (W4 on W2), and the folder rule
-    checked again when a lane made that way opens.
+    """D218 inside the Markdown viewer (W4 on W2), and a lane made that way
+    checked again when it opens.
 
     notes/a.md, typed into the first row, links in order: b.md ("Notes
     B"), the test server's /md-web over https ("Web lane"), c.md ("Notes
@@ -35039,14 +35053,14 @@ def scenario_markdown_viewer_behind():
     2. The web link opened behind: a lane (open-behind, not markdown)
        named "Web lane", right after the opener as any opened-behind web
        link's is, and the server isn't asked for /md-web.
-    3. c.md opened behind, then "Up" followed with Return: refused
-       (Refused(Outside)), with the notice "Only Markdown files in this
-       file's folder, and web pages, open from here" (Refused::MarkdownLink),
-       and nothing opens.
+    3. c.md opened behind, then "Up" (outside the file's folder) opened
+       behind too: a waiting lane named "Up" (the Human, 2026-12-05 06:47:
+       a Markdown page's .md link opens wherever the file is).
     4. b.md is swapped for a symbolic link to ../secret.md. The c.md lane,
        selected, opens in the viewer, judged, its page served (control).
        The b.md lane, selected, opens judged and its page is refused as
-       Moved, with the same notice; nothing of secret.md is served."""
+       Moved, with the notice "This file's name now leads to another
+       file"; nothing of secret.md is served."""
     reset_server_log()
     root = markdown_tree("viewer-behind")
     notes = root / "notes"
@@ -35057,7 +35071,7 @@ def scenario_markdown_viewer_behind():
     a_url, b_url, c_url = ("file://" + str(notes / n) for n in ("a.md", "b.md", "c.md"))
     web = "https://public.test:8443/md-web"
     at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
-    refusal = "Only Markdown files in this file's folder, and web pages, open from here"
+    moved = "This file's name now leads to another file"
     seen = {}
 
     def lane(url, title, after, what):
@@ -35089,13 +35103,12 @@ def scenario_markdown_viewer_behind():
         t = seen["t web"] = md_key_link(wid, ["Tab", "Tab", "ctrl+Return"], "web behind")
         seen["web behind"] = logged(is_event("open-behind", entry="e1", url=web), "the web link opened behind", after=t)
         seen["web lane"] = lane(web, "Web lane", t, "the web lane, named by its link")
-        # 3. c.md behind; Up followed, refused.
+        # 3. c.md behind; Up behind too.
         t = md_key_link(wid, ["Tab", "Tab", "Tab", "ctrl+Return"], "c behind")
         seen["c lane"] = lane(c_url, "Notes C", t, "the c.md lane, named by its link")
-        t = seen["t up"] = md_key_link(wid, ["Tab", "Tab", "Tab", "Tab", "Return"], "up")
-        seen["up"] = md_link("e1", at.rsplit("/", 2)[0] + "/secret.md", "Refused(Outside)", t, "../secret.md refused")
-        seen["up notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal,
-                                   "the Markdown link's refusal notice", after=t)
+        t = seen["t up"] = md_key_link(wid, ["Tab", "Tab", "Tab", "Tab", "ctrl+Return"], "up behind")
+        seen["up"] = md_link("e1", at.rsplit("/", 2)[0] + "/secret.md", "Markdown", t, "../secret.md judged")
+        seen["up lane"] = lane("file://" + str(root / "secret.md"), "Up", t, "the ../secret.md lane, named by its link")
         watch_on(time.time(), 1)  # the subject: nothing opens, and no lane loads, before the selects
         seen["t swap"] = time.time()
         # 4. Swap b.md; select c's lane, then b's.
@@ -35112,7 +35125,7 @@ def scenario_markdown_viewer_behind():
             seen[f"{name} served"] = logged(lambda e: e["event"] == "markdown-request"
                                             and e["detail"]["url"] == at + f"{name}.md", f"{name}.md's page answered",
                                             after=t)
-        seen["b notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal,
+        seen["b notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == moved,
                                   "the moved page's notice", after=seen["t select b"])
         seen["end"] = time.time()
 
@@ -35131,14 +35144,14 @@ def scenario_markdown_viewer_behind():
           bool(w) and w.get("markdown") is None and bool(seen.get("web lane")) and web_asked == [], (w, web_asked))
     stayed = [e["detail"] for e in before if e["event"] in ("markdown-here", "markdown-open", "entry-opened")]
     check(f"{label}: the page stays where it is: nothing opens in its place or in the viewer", stayed == [], stayed)
-    check(f"{label}: a link outside the file's folder is refused, with Refused::MarkdownLink's notice",
-          bool(seen.get("up")) and bool(seen.get("up notice")))
+    check(f"{label}: a .md link outside the file's folder opened behind makes a waiting lane too",
+          bool(seen.get("up")) and bool(seen.get("up lane")))
     c_open, c_req = [(seen.get(k) or {}).get("detail") or {} for k in ("c opened", "c served")]
     check(f"{label}: control: a waiting lane whose file is unchanged opens, judged, its page served",
           c_open.get("judged") is True and c_req.get("status") == 200 and c_req.get("refused") is None, (c_open, c_req))
     b_open, b_req = [(seen.get(k) or {}).get("detail") or {} for k in ("b opened", "b served")]
     secret = [e["detail"] for e in ev if e["event"] == "markdown-request" and "secret" in e["detail"]["url"]]
-    check(f"{label}: a waiting lane whose file now leads out of the folder is refused when selected, with the notice",
+    check(f"{label}: a waiting lane whose file now leads to another file is refused when selected, with the notice",
           b_open.get("judged") is True and b_req.get("refused") == "Moved" and bool(seen.get("b notice"))
           and secret == [], (b_open, b_req, secret))
 
@@ -35163,9 +35176,10 @@ def scenario_markdown_behind_relaunch():
     1. c.md's lane, selected, opens in the viewer judged, its page served
        (control).
     2. b.md's lane, selected, opens judged and its page is refused as
-       Moved, with the notice a web page's Markdown link gets ("Only
-       Markdown files in this page's folder open from here",
-       Refused::PageMarkdownLink); nothing of secret.md is served.
+       Moved, with the notice a web page's Markdown link gets when its
+       file now leads elsewhere ("This file's name now leads to another
+       file", Refused::PageMarkdownLink(Moved)); nothing of secret.md is
+       served.
     3. b.md's address typed into its lane is a page the user named: it
        opens unjudged, by its name, and is served.
     4. c.md's lane is closed (b.md's stays selected), c.md is swapped for
@@ -35191,7 +35205,7 @@ def scenario_markdown_behind_relaunch():
     page_url = "file://" + str(notes / "relaunch.html")
     b_url, c_url = "file://" + str(notes / "b.md"), "file://" + str(notes / "c.md")
     at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
-    refusal = "Only Markdown files in this page's folder open from here"
+    refusal = "This file's name now leads to another file"
     data = WORK / f"md-behind-relaunch-{time.time_ns()}"
     seen = {}
 
@@ -35302,7 +35316,7 @@ def scenario_markdown_behind_relaunch():
           (r_open, r_req))
     secret = [e["detail"] for e in ev2 if e["event"] == "markdown-request" and "secret" in e["detail"]["url"]]
     check(f"{label}: relaunched, a lane whose file now leads out of the folder is refused when selected, "
-          "with a web page's link's notice",
+          "with the moved file's notice",
           b_open.get("judged") is True and b_req.get("refused") == "Moved" and bool(seen2.get("b notice"))
           and secret == [], (b_open, b_req, secret))
     check(f"{label}: its address typed into it opens it by its name, unjudged, and served",
@@ -35362,9 +35376,9 @@ def scenario_markdown_viewer_relaunch():
     Run 2, on that file: e.md's lane, selected, opens judged and is served
     (control); each of b.md's, c.md's and the first lane, selected, opens
     judged and is refused as Moved, with the notice a Markdown page's
-    link gets ("Only Markdown files in this file's folder, and web pages,
-    open from here", Refused::MarkdownLink); nothing of secret.md is
-    served. Then b.md's lane again: Home makes it the launcher, keeping
+    link gets when its file now leads elsewhere ("This file's name now
+    leads to another file", Refused::MarkdownLink(Moved)); nothing of
+    secret.md is served. Then b.md's lane again: Home makes it the launcher, keeping
     its id, and a lane favorite whose first address is b.md (then e.md),
     opened with a real click on its card (open_lane_here), is the user's
     choice: b.md opens in that id unjudged, by its name, and is served,
@@ -35378,7 +35392,7 @@ def scenario_markdown_viewer_relaunch():
     (notes / "a.md").write_text("# Page A\n\n[Notes B](b.md)\n\n[Notes C](c.md)\n\n[Notes E](e.md)\n\n[Notes D](d.md)\n")
     url = {n: "file://" + str(notes / f"{n}.md") for n in "abcde"}
     at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
-    refusal = "Only Markdown files in this file's folder, and web pages, open from here"
+    refusal = "This file's name now leads to another file"
     data = WORK / f"md-viewer-relaunch-{time.time_ns()}"
     seen = {}
 
@@ -35483,7 +35497,7 @@ def scenario_markdown_viewer_relaunch():
                     ("d", "the page that followed a link in its own place")):
         check(f"{label}: relaunched, {what} is still checked: refused once its file leads out of the folder",
               got[n][0].get("judged") is True and got[n][1].get("refused") == "Moved" and secret == [], (got[n], secret))
-    check(f"{label}: the refusal's notice is a Markdown page's link's", bool(seen2.get("notice")))
+    check(f"{label}: the refusal's notice is the moved file's", bool(seen2.get("notice")))
     l_open, l_req = [(seen2.get(f"b lane {w}") or {}).get("detail") or {} for w in ("opened", "served")]
     check(f"{label}: Home, then a lane favorite whose first address is the marked file, opens it by its name, "
           "unjudged, and served", bool(seen2.get("lane msg")) and l_open.get("judged") is False
@@ -38538,6 +38552,1747 @@ def scenario_markdown_unsaved_quit():
           and [e for e in ev if e["event"] == "unsaved-asked"] == [], code)
 
 
+# ---------------------------------------------------------------- W6: the table grid
+#
+# A CSV, Parquet, JSON or Arrow file typed as a file: address opens in the
+# grid (W6 T3; src/grid.md, main.md "A table"). The grid's page is ours,
+# and the scenarios read what it shows with a live step of Rust's own:
+#
+#   Step ["grid", label]: logs `grid` {label, entry, grid}: for the focused
+#   page, if it is a table whose page is ready, what its grid shows
+#   (main.md's GRID): `name`, `value` and `note` (the query bar: the
+#   selected cell's name, its value, and the note beside it), `status`
+#   (the count), `failed`, `heading`, `file` and `message` (the error
+#   page), `strays` (elements in the drawing area that aren't the page's
+#   own), and `items`, each element drawn in view: {mako ("cell",
+#   "error-row", "row-number", "letter", "name", "corner"), row, col,
+#   text, cut, selected, rect (window coordinates)}. `grid` is null when
+#   the focused page isn't such a table.
+#
+# The browser logs `grid-ready`, each `grid-ask` the page sends, and each
+# `grid-reply` the reader sends back ({type: opened, failed, counted,
+# count-failed, rows (seq, from, lines, errors) or cell (seq, row, col,
+# cut)}). A probe sent after a reply is logged runs after that reply's
+# script in the page (one view runs its scripts in order), so it sees it.
+
+def table_folder():
+    d = WORK / f"tables-{time.time_ns()}"
+    d.mkdir()
+    return d
+
+
+def table_convert(csv_path, out):
+    """Writes the CSV file's rows as Parquet or Arrow (examples/table_fixture)."""
+    if not TABLE_FIXTURE.exists():
+        check("tables: control: the fixture writer (examples/table_fixture) was built", False, TABLE_FIXTURE)
+        return None
+    r = subprocess.run([str(TABLE_FIXTURE), str(csv_path), str(out)], capture_output=True, text=True)
+    check(f"tables: control: {out.name} written", r.returncode == 0, r.stderr[-400:])
+    return out if r.returncode == 0 else None
+
+
+def table_reply(entry, kind, after, what, timeout=WAIT, **detail):
+    return logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == entry and e["detail"]["type"] == kind
+                  and all(e["detail"].get(k) == v for k, v in detail.items()), what, after=after, timeout=timeout)
+
+
+def table_typed(st, path, entry, what, kind="opened", address=None):
+    """Types `path`'s file: address (or `address`) in the bar and waits for
+    its grid: the view opened as a table, its page ready, and the reader's
+    `opened` (or `kind`). Returns (the time typed, that reply) or (t, None)."""
+    t = time.time()
+    if not handled(st, "bar", {"type": "navigate", "input": address or "file://" + str(path)}):
+        return t, None
+    opened = logged(is_event("entry-opened", entry=entry, kind="table"), f"{what} opened as a table", after=t)
+    ready = opened and logged(is_event("grid-ready", entry=entry), f"{what}'s grid ready", after=t)
+    return t, ready and table_reply(entry, kind, t, f"{what}: the reader's {kind}")
+
+
+def grid_probe(st, label):
+    """What the focused grid shows (the `grid` step), or None."""
+    t = st.send("grid", label)
+    e = logged(lambda e: e["event"] == "grid" and e["detail"]["label"] == label, f"the grid's answer ({label})", after=t)
+    return e and e["detail"]["grid"]
+
+
+def grid_cells(grid, mako="cell"):
+    """The grid's items of one kind by (row, col): their text."""
+    return {(i["row"], i["col"]): i["text"] for i in (grid or {}).get("items", []) if i["mako"] == mako}
+
+
+def grid_item(grid, mako, row, col):
+    return next((i for i in (grid or {}).get("items", []) if i["mako"] == mako and i["row"] == row and i["col"] == col), None)
+
+
+def grid_click(wid, grid, row, col):
+    """A real click on the cell's middle; returns the time before, or None."""
+    item = grid_item(grid, "cell", row, col)
+    if not item:
+        check(f"tables: control: cell ({row}, {col}) is drawn to click", False, sorted(grid_cells(grid))[:8])
+        return None
+    t = time.time()
+    r = item["rect"]
+    xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    return t
+
+
+def grid_rows_after(entry, after, what):
+    """Waits for the grid's first ask for rows after `after`, and the
+    reader's answer to it (or to a later ask, which Rust answers instead
+    when both wait together)."""
+    ask = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == entry and "from" in e["detail"],
+                 f"{what}: rows asked for", after=after)
+    return ask and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == entry and e["detail"]["type"] == "rows"
+                          and e["detail"]["seq"] >= ask["detail"]["seq"], f"{what}: the rows answered", after=after)
+
+
+def table_mark():
+    """The X server's count of drawings so far, for table_shot."""
+    XCONN.drain()
+    return XCONN.drawn_count
+
+
+def table_shot(name, since):
+    """A screenshot for the reader of the artifacts (no check reads it),
+    taken once the X server has reported a drawing in the content area
+    since `since` (table_mark), so it shows the grid, not an older frame."""
+    drawn_after((0, 46, 1200, 754), f"the grid drawn for {name}", since)
+    screenshot(name)
+
+
+def grid_cell_shown(st, entry, after, label, row, col):
+    """Waits for the reader's answer for cell (row, col), then probes."""
+    if not table_reply(entry, "cell", after, f"the value of ({row}, {col}) ({label})", row=row, col=col):
+        return None
+    return grid_probe(st, label)
+
+
+def scenario_table_open():
+    """W6 T3: a CSV, Parquet and Arrow file each open in the grid; a JSON
+    file opens as text (the Human, 2026-12-04; table-json has the rest).
+
+    The same three rows (id, name, city) in each format, typed as a file:
+    address: the first over the empty view (e1 in row e2), each next one in
+    e1's place. For each: the reader opens it (Parquet and Arrow with their
+    count, CSV counted after the first rows); the grid shows the
+    column letters A to C over the file's names, the row numbers 1 to 3
+    down the left, and the rows' values, numbers aligned right; the count
+    in the status ("3 rows · 3 columns · CSV"). The bar shows the file's
+    address, and the pane the file's name. Then the same rows as
+    newline-delimited JSON, typed in e1's place, open as text in a web
+    page's view, never a table's; and the CSV is typed there again. The
+    navigator saves e1 as a web page (kind "page") at the CSV's file:
+    address; relaunched and its row selected, it opens in the grid again."""
+    folder = table_folder()
+    csv = folder / "people.csv"
+    csv.write_text("id,name,city\n1,Ann,Oslo\n2,Bo,Lima\n3,Cy,Rome\n")
+    files = [("CSV", csv), ("Parquet", table_convert(csv, folder / "people.parquet")),
+             ("Arrow", table_convert(csv, folder / "people.arrow"))]
+    nd = folder / "people.ndjson"
+    nd.write_text('{"id":1,"name":"Ann","city":"Oslo"}\n{"id":2,"name":"Bo","city":"Lima"}\n{"id":3,"name":"Cy","city":"Rome"}\n')
+    nd_url = "file://" + str(nd)
+    data = WORK / f"table-open-data-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        for fmt, path in files:
+            if path is None:
+                continue
+            t, opened = table_typed(st, path, "e1", path.name)
+            if not opened:
+                return
+            rows = table_reply("e1", "rows", t, f"{path.name}'s first rows")
+            counted = table_reply("e1", "counted", t, f"{path.name} counted", rows=3) if opened["detail"]["rows"] is None else None
+            table_reply("e1", "cell", t, f"{path.name}: A1's value", row=0, col=0)
+            seen[fmt] = {"opened": opened["detail"], "rows": rows and rows["detail"], "counted": counted and counted["detail"],
+                         "grid": grid_probe(st, f"open {fmt}"),
+                         "bar": logged(lambda e: e["event"] == "address" and e["detail"]["url"] == "file://" + str(path),
+                                       f"the bar shows {path.name}'s address", after=t),
+                         "pane": logged(lambda e: e["event"] == "pane" and ("e1", path.name) in [
+                             (p.get("id"), p.get("title")) for r in e["detail"].get("rows", []) for p in row_pages(r)],
+                             f"the pane names {path.name}", after=t)}
+        t = seen["t json"] = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": nd_url}):
+            return
+        seen["json"] = logged(is_event("entry-opened", entry="e1", kind="page"), "the JSON file in a web page's view", after=t)
+        seen["json loaded"] = seen["json"] and logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                                      and e["detail"]["url"] == nd_url, "the JSON file loaded as text", after=t)
+        typed_csv = time.time()
+        if not table_typed(st, csv, "e1", "people.csv again")[1]:
+            return
+        seen["t csv again"] = typed_csv
+        seen["end"] = True
+
+    log = steps_run(None, drive, data_dir=data)
+    label = "W6 table open"
+    check(f"{label}: control: every file was opened", seen.get("end") is True, sorted(seen))
+    want = {(r, c): v for r, line in enumerate([["1", "Ann", "Oslo"], ["2", "Bo", "Lima"], ["3", "Cy", "Rome"]])
+            for c, v in enumerate(line)}
+    for fmt, _ in files:
+        s = seen.get(fmt) or {}
+        g = s.get("grid") or {}
+        check(f"{label}: {fmt}: the reader opens it with its three columns, the count {'with them' if fmt in ('Parquet', 'Arrow') else 'after the first rows'}",
+              (s.get("opened") or {}).get("columns") == 3
+              and ((s.get("opened") or {}).get("rows") == 3 if fmt in ("Parquet", "Arrow") else bool(s.get("counted")))
+              and (s.get("rows") or {}).get("lines") == 3, (s.get("opened"), s.get("rows"), s.get("counted")))
+        check(f"{label}: {fmt}: column letters over the file's names, row numbers down the left",
+              grid_cells(g, "letter") == {(None, 0): "A", (None, 1): "B", (None, 2): "C"}
+              and grid_cells(g, "name") == {(None, 0): "id", (None, 1): "name", (None, 2): "city"}
+              and grid_cells(g, "row-number") == {(0, None): "1", (1, None): "2", (2, None): "3"},
+              (grid_cells(g, "letter"), grid_cells(g, "name"), grid_cells(g, "row-number")))
+        check(f"{label}: {fmt}: the rows' values in their cells", grid_cells(g) == want, grid_cells(g))
+        check(f"{label}: {fmt}: the status gives the count", g.get("status") == f"3 rows · 3 columns · {fmt}", g.get("status"))
+        check(f"{label}: {fmt}: the query bar shows A1, the cell selected first, and its value",
+              g.get("name") == "A1" and g.get("value") == "1", (g.get("name"), g.get("value")))
+        check(f"{label}: {fmt}: the bar shows the file's address, and the pane its name",
+              bool(s.get("bar")) and bool(s.get("pane")))
+    ev = events(log)
+    in_grid = [e for e in ev if e["event"] == "entry-opened" and e["detail"].get("kind") == "table"
+               and e["detail"].get("url") == nd_url]
+    check(f"{label}: a JSON file typed opens as text in a web page's view, never in the grid",
+          bool(seen.get("json")) and bool(seen.get("json loaded")) and in_grid == [], in_grid)
+    pages = nav_pages(read_nav(data))
+    last = csv
+    check(f"{label}: the table is saved as a web page at its file: address",
+          {"id": "e1", "kind": "page", "url": "file://" + str(last)} in [{k: p.get(k) for k in ("id", "kind", "url")} for p in pages],
+          pages)
+    again = {}
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            again["opened"] = logged(is_event("entry-opened", entry="e1", kind="table"), "e1 a table after a relaunch", after=t)
+            again["rows"] = again["opened"] and table_reply("e1", "rows", t, "its rows after a relaunch")
+    steps_run(None, relaunch, data_dir=data)
+    check(f"{label}: relaunched, the saved table opens in the grid again", bool(again.get("opened")) and bool(again.get("rows")))
+
+
+def scenario_table_select():
+    """W6 T3: a cell is selected by a click and by the keys, and the query
+    bar shows its value.
+
+    A CSV of 300 rows and 6 columns (row r, column c holds "r<r>c<c>").
+    A click on the cell of row 3 (shown "4"), column B selects it: it is
+    drawn selected, its column letter and row number are marked, and the
+    query bar names it B4 and shows its value. Then Down (B5), Right (C5),
+    Home (A5), End (F5), Page Down (a screen lower, the row in view), Up,
+    and Ctrl+Home (A1): each named in the query bar with its value.
+
+    Then, relaunched with the count held back 4 s (MAKO_TEST_COUNT_DELAY_MS),
+    Ctrl+End before the count, and a click on a cell in view before it
+    comes: once counted, the clicked cell stays selected, and the grid
+    doesn't jump to the end (a selection cancels a jump still waiting)."""
+    folder = table_folder()
+    path = folder / "grid.csv"
+    cols = 6
+    path.write_text(",".join(f"h{c}" for c in range(cols)) + "\n"
+                    + "".join(",".join(f"r{r}c{c}" for c in range(cols)) + "\n" for r in range(300)))
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=300)):
+            return
+        g = grid_probe(st, "before")
+        t = grid_click(wid, g, 3, 1)
+        if t is None:
+            return
+        seen["click"] = grid_cell_shown(st, "e1", t, "click", 3, 1)
+        for key, (row, col) in [("Down", (4, 1)), ("Right", (4, 2)), ("Home", (4, 0)), ("End", (4, cols - 1))]:
+            t = time.time()
+            xdo("key", key)
+            seen[key] = grid_cell_shown(st, "e1", t, key, row, col)
+        t = time.time()
+        xdo("key", "Next")
+        e = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "row" in e["detail"]
+                   and e["detail"]["row"] > 10, "the cell a screen lower asked for", after=t)
+        if e:
+            seen["page row"] = e["detail"]["row"]
+            seen["Next"] = grid_cell_shown(st, "e1", t, "Next", e["detail"]["row"], cols - 1)
+            t = time.time()
+            xdo("key", "Up")
+            seen["Up"] = grid_cell_shown(st, "e1", t, "Up", e["detail"]["row"] - 1, cols - 1)
+        t, mark = time.time(), table_mark()
+        xdo("key", "ctrl+Home")
+        seen["ctrl+Home"] = grid_cell_shown(st, "e1", t, "ctrl+Home", 0, 0)
+        table_shot("table-select", mark)
+
+    def cancel(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t0, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t0, "the first rows")):
+            return
+        if grid_click(wid, grid_probe(st, "cancel first"), 0, 0) is None:
+            return
+        t = time.time()
+        xdo("key", "ctrl+End")
+        if not logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("row", 0) > 0,
+                      "Ctrl+End's cell asked for", after=t):
+            return
+        g = grid_probe(st, "cancel after ctrl+End")
+        shown = sorted(r for r, c in grid_cells(g) if c == 1)
+        if not shown:
+            check("tables: control: cells drawn after Ctrl+End", False, g and g.get("name"))
+            return
+        seen["cancel row"] = row = shown[0]
+        t = grid_click(wid, g, row, 1)
+        seen["cancel click"] = t and logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1"
+                                            and e["detail"].get("row") == row and e["detail"].get("col") == 1,
+                                            "the clicked cell asked for", after=t)
+        seen["cancel counted"] = table_reply("e1", "counted", t0, "counted, held back", rows=300, timeout=WAIT + 4)
+        seen["cancel"] = seen["cancel counted"] and grid_probe(st, "cancel counted")
+
+    steps_run(None, drive)
+    steps_run(None, cancel, extra={"MAKO_TEST_COUNT_DELAY_MS": "4000"})
+    label = "W6 table select"
+    g = seen.get("click") or {}
+    item = grid_item(g, "cell", 3, 1) or {}
+    check(f"{label}: a click selects the cell, drawn selected, and the query bar names it and shows its value",
+          item.get("selected") is True and g.get("name") == "B4" and g.get("value") == "r3c1"
+          and sum(1 for i in g.get("items", []) if i.get("selected")) == 1, (item, g.get("name"), g.get("value")))
+    for key, name, value in [("Down", "B5", "r4c1"), ("Right", "C5", "r4c2"), ("Home", "A5", "r4c0"), ("End", "F5", "r4c5"),
+                             ("ctrl+Home", "A1", "r0c0")]:
+        s = seen.get(key) or {}
+        check(f"{label}: {key} selects {name} and the query bar shows {value}",
+              s.get("name") == name and s.get("value") == value
+              and (grid_item(s, "cell", int(name[1:]) - 1, ord(name[0]) - 65) or {}).get("selected") is True,
+              (s.get("name"), s.get("value")))
+    row = seen.get("page row")
+    s, u = seen.get("Next") or {}, seen.get("Up") or {}
+    check(f"{label}: Page Down moves a screen down, the row in view, and Up one back",
+          isinstance(row, int) and row > 20 and s.get("name") == f"F{row + 1}" and s.get("value") == f"r{row}c5"
+          and grid_item(s, "cell", row, 5) is not None
+          and u.get("name") == f"F{row}" and u.get("value") == f"r{row - 1}c5", (row, s.get("name"), u.get("name")))
+    row, clicked, counted = seen.get("cancel row"), seen.get("cancel click"), seen.get("cancel counted")
+    check(f"{label}: control: Ctrl+End and the click came before the held-back count",
+          bool(clicked) and bool(counted) and counted["t"] > clicked["t"], (clicked and clicked["t"], counted and counted["t"]))
+    c = seen.get("cancel") or {}
+    check(f"{label}: a click before the count cancels Ctrl+End's jump: the clicked cell stays selected once counted",
+          isinstance(row, int) and row < 299 and c.get("name") == f"B{row + 1}" and c.get("status") == "300 rows · 6 columns · CSV"
+          and (grid_item(c, "cell", row, 1) or {}).get("selected") is True, (row, c.get("name"), c.get("status")))
+
+
+def scenario_table_inert():
+    """W6 T3: the file's text is shown inertly, and a cut value as cut.
+
+    A CSV whose cells hold markup (`<b>bold</b><img src=x onerror=…>`), a
+    right-to-left override (U+202E), control characters (a bell, an
+    escape sequence, a quoted line break) and a value of 12,000
+    characters, longer than the reader's 10,000. The grid shows the markup
+    as its text, with no element made of it (`strays` 0), the override as
+    ⟨U+202E⟩ and the controls as their symbols (␇ ␛ ␊), each cell one
+    line; the long value is drawn cut. Selected, the override's cell shows
+    the same in the query bar, and the long one its text with a note that
+    it was cut. A file whose name holds an override and a bell is named in
+    the pane with their stand-ins (odd⟨U+202E⟩name␇.csv)."""
+    folder = table_folder()
+    path = folder / "odd.csv"
+    named = folder / "odd\u202ename\x07.csv"
+    named.write_text("a\n1\n")
+    long = "x" * 12000
+    path.write_text('what,text\nmarkup,<b>bold</b><img src=x onerror=alert(1)>\nbidi,abc‮def\n'
+                    f'controls,"bell\x07esc\x1b[31mred\nnext"\nlong,{long}\n', encoding="utf-8")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the rows") and table_reply("e1", "counted", t, "counted", rows=4)):
+            return
+        g = seen["grid"] = grid_probe(st, "shown")
+        t = grid_click(wid, g, 1, 1)
+        seen["bidi"] = t and grid_cell_shown(st, "e1", t, "bidi", 1, 1)
+        t = grid_click(wid, g, 3, 1)
+        seen["long"] = t and grid_cell_shown(st, "e1", t, "long", 3, 1)
+        t, opened = table_typed(st, named, "e1", "the oddly named file",
+                                address="file://" + urllib.parse.quote(str(named)))
+        seen["title"] = opened and logged(lambda e: e["event"] == "pane" and ("e1", "odd⟨U+202E⟩name␇.csv") in [
+            (p.get("id"), p.get("title")) for r in e["detail"].get("rows", []) for p in row_pages(r)],
+            "the pane names the oddly named file", after=t)
+
+    steps_run(None, drive)
+    label = "W6 table inert"
+    g = seen.get("grid") or {}
+    cells = grid_cells(g)
+    check(f"{label}: markup shows as its text, and no element is made of it",
+          cells.get((0, 1)) == "<b>bold</b><img src=x onerror=alert(1)>" and g.get("strays") == 0, (cells.get((0, 1)), g.get("strays")))
+    check(f"{label}: a right-to-left override shows as ⟨U+202E⟩, the text around it in order",
+          cells.get((1, 1)) == "abc⟨U+202E⟩def", cells.get((1, 1)))
+    check(f"{label}: control characters show as their symbols, the cell one line",
+          cells.get((2, 1)) == "bell␇esc␛[31mred␊next", cells.get((2, 1)))
+    item = grid_item(g, "cell", 3, 1) or {}
+    check(f"{label}: a value longer than the reader's 10,000 characters is drawn cut",
+          item.get("cut") is True and item.get("text") == "x" * 200 + "…"
+          and not any(i.get("cut") for i in g.get("items", []) if i is not item), item.get("cut"))
+    b = seen.get("bidi") or {}
+    check(f"{label}: the override's cell, selected, shows the same in the query bar",
+          b.get("name") == "B2" and b.get("value") == "abc⟨U+202E⟩def" and b.get("note") == "", (b.get("value"), b.get("note")))
+    lg = seen.get("long") or {}
+    check(f"{label}: the cut value, selected, shows the reader's 10,000 characters with a note that it was cut",
+          lg.get("value") == "x" * 10000 + "…" and "cut" in (lg.get("note") or "") and "10,000" in (lg.get("note") or ""),
+          ((lg.get("value") or "")[-5:], len(lg.get("value") or ""), lg.get("note")))
+    check(f"{label}: a file's name in the pane shows its override and bell as their stand-ins",
+          bool(seen.get("title")))
+
+
+def scenario_table_errors():
+    """W6 T3: a row the reader can't read shows as an error, and the
+    others are kept; a byte that isn't UTF-8 shows as U+FFFD in its field;
+    a file that can't be opened shows the error page.
+
+    A CSV of 1,100 rows, past the 1,000 rows the reader looks at to find
+    the columns: row 1,024, the first of its block of 1,024 rows, holds a
+    byte that isn't UTF-8, and the last row, 1,099, is longer than the
+    32 MB one CSV read may hold. Ctrl+End goes to the last cell (B1100),
+    whose row is an error row ("too long to show"), and it is the only
+    error row there. Page Up three times brings the block's edge into view:
+    every row there is cells with their values, row 1,024's word with
+    U+FFFD where the byte was. Then a file that isn't Parquet, typed in its
+    place, and a pretty-printed JSON file, typed there (it opens as text)
+    and then opened with Open as Table from the ☰ menu: the grid shows its
+    error page with the file's name and the reader's error, and the
+    browser goes on (a third file still opens)."""
+    folder = table_folder()
+    path = folder / "broken.csv"
+    with open(path, "wb") as f:
+        f.write(b"n,word\n")
+        for r in range(1099):
+            f.write(f"{r},w{r}\n".encode() if r != 1024 else b"1024,bad\xff\n")
+        f.write(b"1099," + b"x" * (33 << 20) + b"\n")
+    bad = folder / "bad.parquet"
+    bad.write_bytes(b"this is not a parquet file")
+    pretty = folder / "pretty.json"
+    pretty.write_text('{\n  "a": 1\n}\n')
+    good = folder / "good.csv"
+    good.write_text("a\n1\n")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the rows") and table_reply("e1", "counted", t, "counted", rows=1100)):
+            return
+        g = grid_probe(st, "first")
+        if grid_click(wid, g, 0, 0) is None:
+            return
+        t = time.time()
+        xdo("key", "ctrl+End")
+        last = logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "rows"
+                      and e["detail"]["from"] + e["detail"]["lines"] == 1100, "the last rows answered", after=t)
+        seen["end"] = last and grid_cell_shown(st, "e1", t, "end", 1099, 1)
+        for _ in range(2):
+            t = time.time()
+            xdo("key", "Prior")
+            if not logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "cell",
+                          "the cell a screen up answered", after=t):
+                return
+        t = time.time()
+        xdo("key", "Prior")
+        r = grid_rows_after("e1", t, "the rows around the block's edge")
+        seen["edge"] = r and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1"
+                                    and e["detail"]["type"] == "cell", "the third cell up answered", after=t) \
+            and grid_probe(st, "edge")
+        t, failed = table_typed(st, bad, "e1", bad.name, kind="failed")
+        seen[bad.name] = failed and {"reply": failed["detail"], "grid": grid_probe(st, bad.name)}
+        # A JSON file opens as text; Open as Table, from the ☰ menu's View, asks
+        # the grid for it (table-json).
+        t = time.time()
+        if not (handled(st, "bar", {"type": "navigate", "input": "file://" + str(pretty)})
+                and logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                           and e["detail"]["url"] == "file://" + str(pretty), "pretty.json loaded as text", after=t)):
+            return
+        _, items = open_menu_at(st, wid, "View", "Open as Table on pretty.json")
+        r = (items or {}).get("item-open-as-table", {}).get("rect")
+        if not r:
+            return
+        t = click_at(wid, r)
+        opened = logged(is_event("entry-opened", entry="e1", kind="table"), "pretty.json opened as a table", after=t)
+        failed = opened and logged(is_event("grid-ready", entry="e1"), "pretty.json's grid ready", after=t) \
+            and table_reply("e1", "failed", t, "pretty.json: the reader's failed")
+        seen[pretty.name] = failed and {"reply": failed["detail"], "grid": grid_probe(st, pretty.name)}
+        t, opened = table_typed(st, good, "e1", good.name)
+        seen["after"] = opened and table_reply("e1", "rows", t, "the third file's rows")
+
+    steps_run(None, drive)
+    label = "W6 table errors"
+    end = seen.get("end") or {}
+    errs_end = {i["row"]: i["text"] for i in end.get("items", []) if i["mako"] == "error-row"}
+    check(f"{label}: Ctrl+End goes to the last cell, its row shown as an error row",
+          end.get("name") == "B1100" and (end.get("note") or "").startswith("Error: "),
+          (end.get("name"), end.get("note")))
+    check(f"{label}: the row too long to read is the only error row, with the reader's error",
+          list(errs_end) == [1099] and "too long to show" in errs_end[1099], errs_end)
+    g = seen.get("edge") or {}
+    errs = {i["row"]: i["text"] for i in g.get("items", []) if i["mako"] == "error-row"}
+    cells = grid_cells(g)
+    numbers = grid_cells(g, "row-number")
+    shown_rows = sorted(r for r, _ in numbers)
+    before = [r for r in shown_rows if r < 1024]
+    after = [r for r in shown_rows if r >= 1024]
+    check(f"{label}: control: the block's edge is in view", bool(before) and bool(after), shown_rows[:3] + shown_rows[-3:])
+    word = lambda r: "bad\ufffd" if r == 1024 else f"w{r}"
+    check(f"{label}: every row at the block's edge shows its values, none an error row",
+          not errs and all(cells.get((r, 0)) == str(r) and cells.get((r, 1)) == word(r)
+                           and numbers.get((r, None)) == str(r + 1) for r in shown_rows),
+          (sorted(errs), [(r, cells.get((r, 1))) for r in after[:2]]))
+    check(f"{label}: the byte that isn't UTF-8 shows as U+FFFD in its field", cells.get((1024, 1)) == "bad\ufffd",
+          cells.get((1024, 1)))
+    for name in ("bad.parquet", "pretty.json"):
+        s = seen.get(name) or {}
+        fg = s.get("grid") or {}
+        check(f"{label}: {name} shows the error page with its name and the reader's error",
+              fg.get("failed") is True and fg.get("heading") == "This file can’t be opened" and fg.get("file") == name
+              and bool(fg.get("message")) and fg.get("message") == (s.get("reply") or {}).get("message"),
+              (fg.get("failed"), fg.get("file"), fg.get("message")))
+    check(f"{label}: the browser goes on: a third file opens after them", bool(seen.get("after")))
+
+
+def scenario_table_scroll():
+    """W6 T3: scrolling to the end of a file of a million rows.
+
+    A CSV of 1,000,000 rows (row r: r, "name<r>", r*7 mod 1000) and the
+    same as Parquet. For each: Ctrl+End selects the last cell (C1000000); the grid
+    asks for the rows at the end, and the reader answers; the last row's
+    values are drawn, numbered 1000000, and the query bar names it. The
+    CSV's count is held back 5 s (MAKO_TEST_COUNT_DELAY_MS), so its first
+    probe and its Ctrl+End both come before it: the probe sees
+    "counting…", and the key goes to the end once the count comes. The
+    time from the key to the end's rows answered is printed (a measurement
+    of this run, not a check), and a check bounds it at 10 s (Parquet) and
+    30 s (CSV, which counts first, 5 s of it held back), loose enough for a
+    debug build on a busy machine. Then the mouse wheel scrolls up from the
+    end, 30 steps: the grid asks for the rows coming into view, and draws
+    them with their values."""
+    folder = table_folder()
+    n = 1_000_000
+    csv = folder / "million.csv"
+    with open(csv, "w") as f:
+        f.write("id,name,score\n")
+        f.writelines(f"{r},name{r},{r * 7 % 1000}\n" for r in range(n))
+    pq = table_convert(csv, folder / "million.parquet")
+    seen = {}
+
+    def run_one(st, wid, fmt, path):
+        t, opened = table_typed(st, path, "e1", path.name)
+        first = opened and table_reply("e1", "rows", t, f"{fmt}: the first rows")
+        if not first:
+            return
+        s = seen[fmt] = {"probe": grid_probe(st, f"{fmt} first"), "t probe": time.time()}
+        g = s["probe"]
+        if grid_click(wid, g, 0, 0) is None:
+            return
+        # The CSV's reader is held in its count, so A1's value waits for it.
+        if fmt == "Parquet" and not table_reply("e1", "cell", t, f"{fmt}: A1's value", row=0, col=0):
+            return
+        t, mark = time.time(), table_mark()
+        s["t key"] = t
+        xdo("key", "ctrl+End")
+        end = logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "rows"
+                     and e["detail"]["from"] + e["detail"]["lines"] == n, f"{fmt}: the last row answered", after=t, timeout=120)
+        if not end:
+            return
+        s["latency"] = end["t"] - t
+        print(f"     {fmt}: Ctrl+End to the last row's rows answered: {s['latency']:.2f} s")
+        s["counted"] = next((e for e in events(CURRENT["log"]) if e["event"] == "grid-reply" and e["detail"]["entry"] == "e1"
+                             and e["detail"]["type"] == "counted" and e["t"] >= first["t"]), None)
+        cell = table_reply("e1", "cell", t, f"{fmt}: the last row's value", row=n - 1)
+        s["end"] = cell and grid_probe(st, f"{fmt} end")
+        if fmt == "Parquet":
+            table_shot("table-scroll-end", mark)
+        # The wheel: 30 steps up, past the rows already here.
+        g = s["end"] or {}
+        item = grid_item(g, "cell", n - 1, 1)
+        if item:
+            r = item["rect"]
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] - 100)))
+            t = time.time()
+            xdo("click", "--repeat", "30", "4")
+            if grid_rows_after("e1", t, f"{fmt}: the wheel"):
+                s["wheel"] = grid_probe(st, f"{fmt} wheel")
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        for fmt, path in (("CSV", csv), ("Parquet", pq)):
+            if path is not None:
+                run_one(st, wid, fmt, path)
+        seen["done"] = True
+
+    try:
+        steps_run(None, drive, extra={"MAKO_TEST_COUNT_DELAY_MS": "5000"})
+    finally:
+        for f in folder.iterdir():
+            f.unlink()
+    label = "W6 table scroll"
+    check(f"{label}: control: both files were scrolled", seen.get("done") is True and "CSV" in seen and "Parquet" in seen, sorted(seen))
+    for fmt, bound in (("CSV", 30), ("Parquet", 10)):
+        s = seen.get(fmt) or {}
+        g = s.get("end") or {}
+        cells = grid_cells(g)
+        last = n - 1
+        check(f"{label}: {fmt}: Ctrl+End shows the last row's values, numbered 1,000,000, named in the query bar",
+              cells.get((last, 0)) == str(last) and cells.get((last, 1)) == f"name{last}"
+              and cells.get((last, 2)) == str(last * 7 % 1000)
+              and grid_cells(g, "row-number").get((last, None)) == "1000000" and g.get("name") == "C1000000"
+              and g.get("value") == str(last * 7 % 1000) and g.get("status") == f"1,000,000 rows · 3 columns · {fmt}",
+              ({k: v for k, v in cells.items() if k[0] == last}, g.get("name"), g.get("status")))
+        lat = s.get("latency")
+        check(f"{label}: {fmt}: the end's rows are answered within {bound} s of the key",
+              isinstance(lat, float) and lat < bound, lat)
+        w = s.get("wheel") or {}
+        rows_w = sorted({r for r, _ in grid_cells(w)})
+        check(f"{label}: {fmt}: 30 wheel steps up from the end draw the rows above it, with their values",
+              bool(rows_w) and rows_w[-1] < last and all(grid_cells(w).get((r, 1)) == f"name{r}" for r in rows_w),
+              rows_w[:2] + rows_w[-2:])
+    c = seen.get("CSV") or {}
+    probe = c.get("probe") or {}
+    counted = c.get("counted")
+    status = probe.get("status")
+    check(f"{label}: CSV: control: the first probe and Ctrl+End came before the count",
+          counted is not None and isinstance(c.get("t key"), float) and counted["t"] > c["t key"] > c.get("t probe", 1e18),
+          (c.get("t probe"), c.get("t key"), counted and counted["t"]))
+    check(f"{label}: CSV: the count shows as counting… before it is known", status == "counting… · 3 columns · CSV", status)
+
+
+# The extensions the Table card's picker shows (grid.md, OPENS_BY_ITSELF).
+TABLE_CARD_ONLY = ["csv", "parquet", "pq", "arrow", "ipc", "feather"]
+
+
+def table_opened(entry, url, after, what):
+    """Waits for `entry` to open as a table on `url`, and its reader's
+    first rows. Returns the rows reply, or None."""
+    opened = logged(is_event("entry-opened", entry=entry, kind="table", url=url), what, after=after)
+    return opened and table_reply(entry, "rows", after, f"{what}: its rows")
+
+
+def scenario_table_ways_in():
+    """W6 T4: each way a CSV, Parquet or Arrow file reaches the grid (the
+    Human, 2026-12-04), as W4's markdown-ways-in does for a .md.
+
+    1. Dropped: people.csv, dragged from another program (the drag
+       source) onto the empty view's launcher, opens in the grid (e1).
+    2. Picked from the drop card: a click on New's launcher's drop card
+       (e3), answered by the picker's hook with people.parquet, opens it
+       in the grid there.
+    3. Picked from the Table card: a click on New's next launcher's Table
+       card (e5), the picker asked for table files only (the hook logs
+       the extensions it would show), answered with people.arrow, opens it
+       in the grid there.
+    4. Dropped on the address field: people.csv, from the drag source,
+       onto e5's bar field, opens in the grid in e5's place.
+    5. Followed from a local page: page.html, typed into a new lane (e7),
+       whose link over the whole page goes to people.csv; a click opens
+       it in the grid in e7's place, and the web page never loads it.
+    6. The same page's link to people.ndjson goes ahead in the web page's
+       view, as text: JSON opens in the grid only when asked."""
+    if not DRAG_SOURCE.exists():
+        check("table ways in: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    folder = table_folder()
+    csv = folder / "people.csv"
+    csv.write_text("id,name,city\n1,Ann,Oslo\n2,Bo,Lima\n3,Cy,Rome\n")
+    pq = table_convert(csv, folder / "people.parquet")
+    arrow = table_convert(csv, folder / "people.arrow")
+    nd = folder / "people.ndjson"
+    nd.write_text('{"id":1}\n{"id":2}\n')
+    if not (pq and arrow):
+        return
+    (folder / "page.html").write_text(
+        "<!doctype html><title>table link page</title>"
+        "<a href=\"people.csv\" style=\"position:fixed;inset:0;display:block\">to people.csv</a>")
+    (folder / "json.html").write_text(
+        "<!doctype html><title>json link page</title>"
+        "<a href=\"people.ndjson\" style=\"position:fixed;inset:0;display:block\">to people.ndjson</a>")
+    url = lambda p: "file://" + str(p)
+    src_out = WORK / f"table-source-{time.time_ns()}.log"
+    seen = {}
+
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
+    def drive(st):
+        wid = window_id()
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(csv)})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            if not (wid and fid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+                return
+            bo, fo = window_origin(wid), window_origin(fid[0])
+            native, on_launcher = (fo[0] + 200, fo[1] + 20), (bo[0] + 300, bo[1] + 600)
+            # 1. Dropped on the launcher.
+            n = len(source_says("source-dragend"))
+            t = time.time()
+            seen["dropped"] = drag_onto("launcher", *native, *on_launcher)
+            wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the drop")
+            seen["drop"] = table_opened("e1", url(csv), t, "the dropped CSV in the grid")
+            # 2. Picked from the drop card.
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New's launcher")):
+                return
+            t = click_drop_card(st, wid, "pick")
+            seen["pick"] = t and table_opened("e3", url(pq), t, "the picked Parquet file in the grid")
+            # 3. Picked from the Table card.
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's second launcher")):
+                return
+            t = click_drop_card(st, wid, "table card", card=TABLE_CARD)
+            seen["asked"] = t and logged(is_event("launcher-message", entry="e5", message="OpenTable"),
+                                         "the Table card's message", after=t)
+            seen["hook"] = t and logged(lambda e: e["event"] == "file-chooser" and e["detail"].get("state") == "hook",
+                                        "the picker asked for", after=t)
+            seen["card"] = t and table_opened("e5", url(arrow), t, "the Arrow file picked from the Table card in the grid")
+            # 4. Dropped on the address field.
+            at = field_drop_point(bar_rects(st, "w6 field"))
+            if not at:
+                return
+            n = len(source_says("source-dragend"))
+            t = time.time()
+            seen["field dropped"] = drag_onto("bar", *native, bo[0] + at[0], bo[1] + at[1])
+            wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the field drop")
+            seen["field"] = table_opened("e5", url(csv), t, "the CSV dropped on the field in the grid, in e5's place")
+            # 5. Followed from a local page.
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and made_home("e7", t, "New's third launcher")):
+                return
+            t = time.time()
+            if not handled(st, "bar", {"type": "navigate", "input": url(folder / "page.html")}):
+                return
+            seen["html"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                  and e["detail"]["entry"] == "e7" and e["detail"]["url"] == url(folder / "page.html"),
+                                  "the local page loaded in e7", after=t)
+            if not seen["html"]:
+                return
+            t = seen["t click"] = click_window(wid, 600, 400)
+            seen["handed"] = logged(is_event("markdown-open", entry="e7", url=url(csv)), "the page's link handed to main", after=t)
+            seen["followed"] = table_opened("e7", url(csv), t, "the followed CSV in the grid, in e7's place")
+            # 6. A local page's link to JSON: text, in the page's view.
+            t = time.time()
+            if not handled(st, "bar", {"type": "navigate", "input": url(folder / "json.html")}):
+                return
+            if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                          and e["detail"]["url"] == url(folder / "json.html"), "the JSON link page loaded", after=t):
+                return
+            t = seen["t json click"] = click_window(wid, 600, 400)
+            seen["json"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                  and e["detail"]["url"] == url(nd), "the linked JSON loaded as text in the page's view", after=t)
+            seen["end"] = time.time()
+        finally:
+            if src.poll() is None:
+                os.killpg(src.pid, 15)
+                if wait_proc(src, "the drag source, after SIGTERM", 10) is None:
+                    os.killpg(src.pid, 9)
+                    wait_proc(src, "the drag source, after SIGKILL", 10)
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_FILE_CHOICE": json.dumps([str(pq), str(arrow)])})
+    ev = events(log)
+    label = "W6 table ways in"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: a CSV dropped on the launcher opens in the grid", seen.get("dropped") is True and bool(seen.get("drop")))
+    check(f"{label}: a Parquet file picked from the drop card opens in the grid", bool(seen.get("pick")))
+    hook = (seen.get("hook") or {}).get("detail") or {}
+    check(f"{label}: the Table card asks for the picker showing table files only (CSV, Parquet, Arrow)",
+          bool(seen.get("asked")) and hook.get("only") == TABLE_CARD_ONLY, hook)
+    check(f"{label}: an Arrow file picked from the Table card opens in the grid", bool(seen.get("card")))
+    check(f"{label}: a CSV dropped on the address field opens in the grid", seen.get("field dropped") is True and bool(seen.get("field")))
+    in_web = [e for e in ev if e["event"] == "page-load" and e["detail"]["url"] == url(csv)]
+    check(f"{label}: a local page's link to a CSV opens it in the grid, in the page's place, never in the web view",
+          bool(seen.get("handed")) and bool(seen.get("followed")) and in_web == [], in_web)
+    as_table = [e for e in ev if e["event"] == "entry-opened" and e["detail"].get("url") == url(nd)]
+    check(f"{label}: a local page's link to JSON opens it as text in the page's view, not in the grid",
+          bool(seen.get("json")) and as_table == [], as_table)
+
+
+def scenario_table_json():
+    """W6 T4: a JSON file opens as text, and Open as Table shows it in the
+    grid (the Human, 2026-12-04), from the ☰ menu's View section (Linux's
+    View menu) and from the page's right-click menu.
+
+    1. people.json (newline-delimited) typed over the empty view (e1 in
+       row e2) loads in a web page's view, as text. Opened, the ☰ menu has
+       Open as Table enabled; chosen there, e1 opens in the grid on the
+       same address, its rows read, and the menu then greys it.
+    2. people.csv typed in a new lane (e3) opens in the grid by itself;
+       the ☰ menu greys Open as Table there.
+    3. people.jsonl typed in a new lane (e5) loads as text; its
+       right-click menu has Open as Table, which shows it in the grid.
+    4. people.json typed again in e1's place: as text again (typing takes
+       the mark off).
+    5. Relaunched with e5 chosen as table and saved as a web page at its
+       file: address, its row selected: e5 opens as text, a web page's
+       view. A JSON page shown as a table keeps nothing of it in the saved
+       navigator, pending the Human's ruling on how a relaunch should
+       keep it (the coordinator, 2026-12-04).
+
+    The right-click menu has no Open as Table where it doesn't apply: on
+    people.csv's grid (step 2; a menu comes up, but it is the grid view's
+    own, which our hook never sees, so no context-menu event is logged),
+    and, typed in e3's place after it, on a local HTML page (page.html)
+    and on a remote page whose address ends in .json
+    (https://public.test:8443/people.json, an HTML page from the test
+    server), whose menus are logged without it."""
+    folder = table_folder()
+    rows = '{"id":1,"name":"Ann"}\n{"id":2,"name":"Bo"}\n{"id":3,"name":"Cy"}\n'
+    js, jl = folder / "people.json", folder / "people.jsonl"
+    js.write_text(rows)
+    jl.write_text(rows)
+    csv = folder / "people.csv"
+    csv.write_text("id,name\n1,Ann\n")
+    (folder / "page.html").write_text("<!doctype html><title>plain page</title><p style=\"height:100vh\">plain</p>")
+    url = lambda p: "file://" + str(p)
+    remote = "https://public.test:8443/people.json"
+    data = WORK / f"table-json-data-{time.time_ns()}"
+    seen = {}
+
+    def right_menu(wid, what):
+        """Right-clicks the content view's middle and waits for a menu's
+        window; returns (whether one came up, the context-menu event our
+        hook logged for it or None), then closes it with Escape."""
+        before = visible_ids()
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "3")
+        up = bool(wait_until(lambda: visible_ids() - before, f"the right-click menu's window on {what}", x=True,
+                             alive=CURRENT.get("proc")))
+        logged_menu = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] == "context-menu"]
+        xdo("key", "Escape")
+        wait_until(lambda: not (visible_ids() - before), f"the right-click menu on {what} closed", x=True,
+                   alive=CURRENT.get("proc"))
+        return up, (logged_menu[-1] if logged_menu else None)
+
+    def labels(menu):
+        return [(i["label"] or "").replace("_", "") for i in ((menu or {}).get("detail") or {}).get("items", [])]
+
+    def as_text(entry, path, after, what):
+        opened = logged(is_event("entry-opened", entry=entry, kind="page"), f"{what} in a web page's view", after=after)
+        return opened and logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                 and e["detail"]["entry"] == entry and e["detail"]["url"] == url(path),
+                                 f"{what} loaded as text", after=after)
+
+    def menu_item(wid, what):
+        _, items = open_menu_at(st_ref["st"], wid, "View", what)
+        return (items or {}).get("item-open-as-table")
+
+    st_ref = {}
+
+    def drive(st):
+        st_ref["st"] = st
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        # 1. Typed JSON: text; Open as Table from the ☰ menu.
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url(js)}):
+            return
+        seen["text"] = as_text("e1", js, t, "people.json")
+        if not seen["text"]:
+            return
+        item = menu_item(wid, "on people.json")
+        seen["item"] = item
+        if not (item and isinstance(item.get("rect"), list)):
+            return
+        t = seen["t menu"] = click_at(wid, item["rect"])
+        seen["menu chose"] = logged(is_event("open-as-table", entry="e1"), "Open as Table from the menu", after=t)
+        seen["menu grid"] = table_opened("e1", url(js), t, "people.json in the grid from the menu")
+        seen["menu grid view"] = grid_probe(st, "json from the menu")
+        seen["item after"] = menu_item(wid, "on people.json as a table")
+        xdo("key", "Escape")
+        # 2. A CSV: in the grid by itself, the item greyed.
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New's launcher")):
+            return
+        t, opened = table_typed(st, csv, "e3", "people.csv")
+        seen["csv"] = opened
+        seen["csv item"] = menu_item(wid, "on people.csv")
+        xdo("key", "Escape")
+        seen["csv right"] = right_menu(wid, "people.csv's grid")
+        for name, address in (("html", url(folder / "page.html")), ("remote", remote)):
+            t = time.time()
+            if not handled(st, "bar", {"type": "navigate", "input": address}):
+                return
+            if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                          and e["detail"]["entry"] == "e3" and e["detail"]["url"] == address, f"{address} loaded in e3",
+                          after=t):
+                return
+            seen[f"{name} right"] = right_menu(wid, address)
+        # 3. Typed JSONL: text; Open as Table from the right-click menu.
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's second launcher")):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url(jl)}):
+            return
+        seen["jl text"] = as_text("e5", jl, t, "people.jsonl")
+        if not seen["jl text"]:
+            return
+        before = visible_ids()
+        t = seen["t right"] = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "3")
+        if not wait_until(lambda: visible_ids() - before, "the right-click menu's window on screen", x=True,
+                          alive=CURRENT.get("proc")):
+            return
+        if not choose_menu_item("Open as Table", t):
+            return
+        seen["right chose"] = logged(is_event("open-as-table", entry="e5"), "Open as Table from the right-click menu", after=t)
+        seen["right grid"] = table_opened("e5", url(jl), t, "people.jsonl in the grid from the right-click menu")
+        # 4. Typed again: text again.
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e2"}):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url(js)}):
+            return
+        seen["again"] = as_text("e1", js, t, "people.json typed again")
+        seen["end"] = True
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    label = "W6 table json"
+    check(f"{label}: control: every step was reached", seen.get("end") is True, sorted(seen))
+    check(f"{label}: a JSON file typed opens as text in a web page's view", bool(seen.get("text")))
+    check(f"{label}: the ☰ menu's View section has Open as Table, enabled on a local JSON page shown as text",
+          bool(seen.get("item")) and not (seen.get("item") or {}).get("disabled"), seen.get("item"))
+    g = seen.get("menu grid view") or {}
+    check(f"{label}: Open as Table from the menu shows the JSON page in the grid, on the same address",
+          bool(seen.get("menu chose")) and bool(seen.get("menu grid")) and grid_cells(g).get((0, 1)) == "Ann",
+          grid_cells(g))
+    check(f"{label}: the menu greys Open as Table on the page once it is a table, and on a CSV's grid",
+          (seen.get("item after") or {}).get("disabled") is True and (seen.get("csv item") or {}).get("disabled") is True
+          and bool(seen.get("csv")), (seen.get("item after"), seen.get("csv item")))
+    csv_up, csv_menu = seen.get("csv right") or (False, None)
+    check(f"{label}: a CSV's grid has a right-click menu with no Open as Table (none of ours: no context-menu logged)",
+          csv_up and csv_menu is None, labels(csv_menu))
+    for name, what in (("html", "a local HTML page"), ("remote", "a remote page whose address ends in .json")):
+        up, menu = seen.get(f"{name} right") or (False, None)
+        check(f"{label}: {what}'s right-click menu has no Open as Table",
+              up and bool(labels(menu)) and "Open as Table" not in labels(menu), labels(menu))
+    check(f"{label}: Open as Table from the page's right-click menu shows it in the grid",
+          bool(seen.get("right chose")) and bool(seen.get("right grid")))
+    check(f"{label}: the JSON file typed again opens as text again", bool(seen.get("again")))
+    pages = nav_pages(read_nav(data))
+    saved = {p.get("id"): {k: p.get(k) for k in ("kind", "url")} for p in pages}
+    check(f"{label}: the page shown as a table is saved as a web page at its file: address, and nothing more",
+          saved.get("e5") == {"kind": "page", "url": url(jl)}
+          and [p for p in pages if p.get("id") == "e5" and set(p) - {"id", "title", "url", "kind", "zoom"}] == [], saved)
+    again = {}
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e6"}):
+            again["text"] = as_text("e5", jl, t, "e5 after a relaunch")
+        again["end"] = True
+
+    log2 = steps_run(None, relaunch, data_dir=data)
+    tables = [e for e in events(log2) if e["event"] == "entry-opened" and e["detail"].get("kind") == "table"]
+    check(f"{label}: relaunched, a JSON page shown as a table opens as text (pending the Human's ruling)",
+          bool(again.get("text")) and tables == [], tables)
+
+
+def scenario_table_from_page():
+    """W6 on W4: a local web page's links to table files open as its links
+    to .md files do, wherever the file is (D88 as changed, the Human,
+    2026-12-04 22:41), and a lane made from such a link is checked again
+    when it opens, as a Markdown lane is.
+
+    notes/links.html, typed over the empty view (e1), has four links, each
+    a quarter of the page, top to bottom: b.csv, c.csv (its own folder),
+    ../secret.csv (outside it) and b.csv again with target=_blank.
+
+    1. Middle clicks on b.csv and c.csv open each behind (markdown-behind,
+       then open-behind marked markdown): two waiting lanes, unloaded.
+    2. A click on the target=_blank link asks for a new page, refused
+       before any view is made (markdown-refused, NewWindow), with the
+       notice "This file can't open in a new window",
+       and no new page opens.
+    3. A click on ../secret.csv (outside the page's folder) opens it in
+       the grid in the page's place, judged.
+    4. b.csv is swapped for a symbolic link to ../secret.csv. The c.csv
+       lane, selected, opens in the grid judged, its rows read (control).
+       The b.csv lane, selected, opens judged and its reader refuses it
+       (grid-reply refused), with the notice "This file's name now leads
+       to another file"; the reader never says it opened (nothing of
+       secret.csv is read)."""
+    root = table_folder()
+    notes = root / "notes"
+    notes.mkdir()
+    (root / "secret.csv").write_text("secret\nhidden\n")
+    (notes / "b.csv").write_text("id,name\n1,Ann\n")
+    (notes / "c.csv").write_text("id,name\n2,Bo\n")
+    strip = "position:fixed;left:0;right:0;height:25%;display:block"
+    (notes / "links.html").write_text(
+        "<!doctype html><title>table links</title>"
+        f"<a href=\"b.csv\" style=\"{strip};top:0\">Table B</a>"
+        f"<a href=\"c.csv\" style=\"{strip};top:25%\">Table C</a>"
+        f"<a href=\"../secret.csv\" style=\"{strip};top:50%\">Secret</a>"
+        f"<a href=\"b.csv\" target=\"_blank\" style=\"{strip};top:75%\">B in a new page</a>")
+    url = lambda p: "file://" + str(p)
+    page_url, b_url, c_url, secret_url = url(notes / "links.html"), url(notes / "b.csv"), url(notes / "c.csv"), url(root / "secret.csv")
+    seen = {}
+
+    def notice(after, what, refusal="This file can't open in a new window"):
+        return logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal, what, after=after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": page_url}):
+            return
+        up = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                    and e["detail"]["url"] == page_url, "links.html loaded", after=t)
+        if not up:
+            return
+        entry = seen["entry"] = up["detail"]["entry"]
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+        r = arranged_pages(a)[0]
+        at = lambda quarter: (str(r[0] + r[2] // 2), str(r[1] + (2 * quarter + 1) * r[3] // 8))
+        # 1. b.csv and c.csv behind.
+        for name, u, quarter in (("b", b_url, 0), ("c", c_url, 1)):
+            t = time.time()
+            xdo("mousemove", "--window", wid, *at(quarter), "click", "2")
+            seen[f"{name} judged"] = logged(is_event("markdown-behind", entry=entry, url=u), f"{name}.csv judged for behind",
+                                            after=t)
+            seen[f"{name} behind"] = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == entry
+                                            and e["detail"]["url"] == u, f"{name}.csv opened behind", after=t)
+            if not seen[f"{name} behind"]:
+                return
+        seen["pane"] = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], b_url)[1] is not None
+                              and pane_page(e["detail"], c_url)[1] is not None, "both waiting lanes in the pane",
+                              after=seen["c behind"]["t"] - 0.001)
+        # 2. The target=_blank link.
+        t = seen["t blank"] = time.time()
+        xdo("mousemove", "--window", wid, *at(3), "click", "1")
+        seen["blank"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == b_url
+                               and e["detail"]["why"] == "NewWindow", "the new page for b.csv refused", after=t)
+        seen["blank notice"] = notice(t, "the new page's refusal notice")
+        watch_on(time.time(), 1)  # the subject: nothing opens in the grid, and no new page, before the next click
+        # 3. ../secret.csv, followed.
+        t = seen["t secret"] = time.time()
+        xdo("mousemove", "--window", wid, *at(2), "click", "1")
+        seen["secret"] = logged(is_event("markdown-open", entry=entry, url=secret_url), "../secret.csv judged", after=t)
+        seen["secret opened"] = logged(is_event("entry-opened", entry=entry, kind="table", url=secret_url),
+                                       "../secret.csv in the grid", after=t)
+        seen["secret reply"] = table_reply(entry, "rows", t, "../secret.csv's reader: rows")
+        seen["t swap"] = time.time()
+        # 4. Swap b.csv; select c's lane, then b's.
+        (notes / "b.csv").unlink()
+        (notes / "b.csv").symlink_to("../secret.csv")
+        pane = (seen["pane"] or {}).get("detail")
+        for name, u in (("c", c_url), ("b", b_url)):
+            row, page = pane_page(pane, u)
+            t = seen[f"t select {name}"] = time.time()
+            if not (row and handled(st, "pane", {"type": "select", "row": row["id"]})):
+                return
+            seen[f"{name} page"] = page["id"]
+            seen[f"{name} opened"] = logged(is_event("entry-opened", entry=page["id"], kind="table", url=u),
+                                            f"{name}.csv's lane opens as a table", after=t)
+            kind = "rows" if name == "c" else "refused"
+            seen[f"{name} reply"] = table_reply(page["id"], kind, t, f"{name}.csv's reader: {kind}")
+        seen["b notice"] = notice(seen["t select b"], "the moved table's notice", "This file's name now leads to another file")
+        watch_on(time.time(), 1)  # the subject: the refused reader says nothing more
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W6 table from a page"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    for name in ("b", "c"):
+        behind = (seen.get(f"{name} behind") or {}).get("detail") or {}
+        check(f"{label}: a middle click on {name}.csv in the page's folder opens it behind as a waiting lane",
+              bool(seen.get(f"{name} judged")) and behind.get("markdown") is True, behind)
+    _, waiting = pane_page((seen.get("pane") or {}).get("detail"), b_url)
+    check(f"{label}: the lane waits unloaded", bool(waiting) and waiting.get("running") is False, waiting)
+    secret = (seen.get("secret opened") or {}).get("detail") or {}
+    check(f"{label}: a clicked link to a table outside the page's folder opens it in the grid, judged",
+          bool(seen.get("secret")) and secret.get("judged") is True and bool(seen.get("secret reply")), secret)
+    before = [e for e in ev if seen.get("t blank", 0) <= e["t"] < seen.get("t secret", 0)]
+    opened = [e["detail"] for e in before if e["event"] in ("entry-opened", "markdown-open", "markdown-here")]
+    check(f"{label}: a target=_blank link to a table is refused (NewWindow) with PageTableLink's notice, and opens nothing",
+          bool(seen.get("blank")) and bool(seen.get("blank notice")) and opened == [], opened)
+    c_open = (seen.get("c opened") or {}).get("detail") or {}
+    check(f"{label}: control: a waiting table lane whose file is unchanged opens judged, its rows read",
+          c_open.get("judged") is True and bool(seen.get("c reply")), c_open)
+    b_open = (seen.get("b opened") or {}).get("detail") or {}
+    b_page = seen.get("b page")
+    b_replies = [e["detail"]["type"] for e in ev if e["event"] == "grid-reply" and e["detail"]["entry"] == b_page]
+    check(f"{label}: a waiting table lane whose file now leads outside the folder is refused as it opens, with the notice",
+          b_open.get("judged") is True and b_replies == ["refused"] and bool(seen.get("b notice")),
+          (b_open, b_replies, seen.get("b notice")))
+
+
+def scenario_local_file_title():
+    """B3: a local file page whose document has no title is titled by the
+    file's name, as familiar browsers title a text or JSON file's tab, not
+    "Local file" (the pill's detail line).
+
+    1. tables/people.json typed with nothing selected (e1): it loads as
+       text in a web page's view, and its lane is titled "people.json".
+    2. untitled.html (a local page with no <title>) typed in e1's place:
+       titled "untitled.html".
+    3. titled.html (a local page titled "Own title") typed in e1's place:
+       its own title stands (control)."""
+    folder = table_folder()
+    (folder / "people.json").write_text('{"id":1,"name":"Ann"}\n')
+    (folder / "untitled.html").write_text("<!doctype html><p>no title here")
+    (folder / "titled.html").write_text("<!doctype html><title>Own title</title><p>titled")
+    url = lambda name: "file://" + str(folder / name)
+    seen = {}
+
+    def titled(title, after, what):
+        return logged(lambda e: e["event"] == "pane" and ("e1", title) in [
+            (p.get("id"), p.get("title")) for p in pane_pages(e["detail"])], what, after=after)
+
+    def drive(st):
+        if not bar_ready():
+            return
+        for name, title in (("people.json", "people.json"), ("untitled.html", "untitled.html"), ("titled.html", "Own title")):
+            t = time.time()
+            if not handled(st, "bar", {"type": "navigate", "input": url(name)}):
+                return
+            seen[f"{name} loaded"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                            and e["detail"]["url"] == url(name), f"{name} loaded", after=t)
+            seen[name] = titled(title, t, f"e1 titled {title}")
+        seen["end"] = time.time()
+
+    steps_run(None, drive)
+    label = "B3 local file title"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: a JSON file shown as text is titled by its file name", bool(seen.get("people.json")))
+    check(f"{label}: a local page with no title is titled by its file name", bool(seen.get("untitled.html")))
+    check(f"{label}: control: a local page's own title stands", bool(seen.get("titled.html")))
+
+
+def scenario_local_links_anywhere():
+    """The Human's ruling of 2026-12-05 06:22, (a): a link the user clicks
+    on a local page opens a Markdown or table file wherever it is; a local
+    page's script still opens no Markdown or table file, and a web page's
+    link opens no local file.
+
+    Step 1 asserts what Linux does today, which the ruling records as a
+    known bug, to be closed later: a clicked link to an HTML file outside
+    the page's folder opens (WebKitGTK follows it; Mako doesn't judge it).
+    On macOS such a link is refused with a notice (PageFileLink; not
+    checked here). When the bug is closed this check is to be turned
+    round.
+
+    root/a/links.html has three links, each a third of the page, top to
+    bottom: ../b/x.html, ../b/n.md and ../b/t.csv (all outside its
+    folder). Each step types links.html in e1's place first.
+
+    1. A click on ../b/x.html loads it in e1 (its commit), titled "x page"
+       (the known bug, above).
+    2. A click on ../b/n.md opens it in the Markdown viewer in e1's place,
+       judged (markdown-open, entry-opened markdown judged).
+    3. A click on ../b/t.csv opens it in the grid in e1's place, judged,
+       its rows read.
+    4. a/script.html?n.md and a/script.html?t.csv, typed, each set
+       location to that file of ../b/ once loaded: refused (markdown-refused,
+       Frame), and nothing opens in the viewer or the grid.
+    5. A web page (the test server's /link) whose one link is ../b/x.html's
+       file: address, then one whose link is n.md's: each click reaches the
+       page (/report/link-clicked), and nothing local opens: no navigation
+       to the file is judged, nothing commits in e1 but the web page, and
+       nothing opens in the viewer."""
+    reset_server_log()
+    root = table_folder()
+    a, b = root / "a", root / "b"
+    a.mkdir()
+    b.mkdir()
+    (b / "x.html").write_text("<!doctype html><title>x page</title><p>x")
+    (b / "n.md").write_text("# N\n")
+    (b / "t.csv").write_text("id,name\n1,Ann\n")
+    strip = "position:fixed;left:0;right:0;height:33%;display:block"
+    (a / "links.html").write_text(
+        "<!doctype html><title>links</title>"
+        f"<a href=\"../b/x.html\" style=\"{strip};top:0\">X</a>"
+        f"<a href=\"../b/n.md\" style=\"{strip};top:33%\">N</a>"
+        f"<a href=\"../b/t.csv\" style=\"{strip};top:66%\">T</a>")
+    (a / "script.html").write_text(
+        "<!doctype html><title>script</title><script>"
+        "addEventListener('load', () => { location.href = '../b/' + location.search.slice(1); });</script>")
+    url = lambda p: "file://" + str(p)
+    links_url, x_url, n_url, t_url = url(a / "links.html"), url(b / "x.html"), url(b / "n.md"), url(b / "t.csv")
+    seen = {}
+
+    def loaded(address, after, what):
+        return logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                      and e["detail"]["url"] == address, what, after=after)
+
+    def typed(st, address, what):
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": address}):
+            return None
+        return loaded(address, t, what) and t
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        for n, (name, address) in enumerate((("x", x_url), ("n", n_url), ("t", t_url))):
+            if not typed(st, links_url, f"links.html for {name}"):
+                return
+            a_ = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+            r = arranged_pages(a_)[0]
+            t = seen[f"t {name}"] = time.time()
+            xdo("mousemove", "--window", wid, str(r[0] + r[2] // 2), str(r[1] + (2 * n + 1) * r[3] // 6), "click", "1")
+            if name == "x":
+                seen["x"] = loaded(x_url, t, "x.html loaded")
+                seen["x title"] = logged(lambda e: e["event"] == "pane" and ("e1", "x page") in [
+                    (p.get("id"), p.get("title")) for p in pane_pages(e["detail"])], "e1 titled x page", after=t)
+            else:
+                kind = "markdown" if name == "n" else "table"
+                seen[f"{name} judged"] = logged(is_event("markdown-open", entry="e1", url=address), f"{name} judged", after=t)
+                seen[name] = logged(is_event("entry-opened", entry="e1", kind=kind, url=address), f"{name} opened", after=t)
+                if name == "t":
+                    seen["t rows"] = table_reply("e1", "rows", t, "t.csv's reader: rows")
+        seen["t script"] = time.time()
+        for name, address in (("n", n_url), ("t", t_url)):
+            t = time.time()
+            if not typed(st, url(a / "script.html") + "?" + f"{name}.{'md' if name == 'n' else 'csv'}", f"script.html for {name}"):
+                return
+            seen[f"script {name}"] = logged(lambda e: e["event"] == "markdown-refused" and e["detail"]["url"] == address,
+                                            f"the script's {name} refused", after=t)
+        watch_on(time.time(), 1)  # the subject: nothing opens after the scripts' refusals
+        seen["t web"] = time.time()
+        for name, address in (("x", x_url), ("n", n_url)):
+            web = "https://public.test:8443/link?to=" + urllib.parse.quote(address, safe="")
+            if not typed(st, web, f"the web page linking to {name}"):
+                return
+            t = click_window(wid, 600, 400)
+            seen[f"web {name}"] = wait_server(lambda q: q == "/report/link-clicked", f"the click on the web link to {name}",
+                                              after=t)
+            watch_on(time.time(), 1)  # the subject: nothing local opens after the click
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "D88 local links anywhere"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: known bug (the Human, 2026-12-05): on Linux a clicked link to an HTML file in a sibling folder still opens",
+          bool(seen.get("x")) and bool(seen.get("x title")))
+    for name, kind in (("n", "Markdown viewer"), ("t", "grid")):
+        opened = (seen.get(name) or {}).get("detail") or {}
+        check(f"{label}: a clicked link to a {'.md' if name == 'n' else '.csv'} outside the folder opens it in the {kind}, judged",
+              bool(seen.get(f"{name} judged")) and opened.get("judged") is True and (name == "n" or bool(seen.get("t rows"))),
+              opened)
+    scripted = [e["detail"] for e in ev if seen.get("t script", 0) <= e["t"] < seen.get("t web", 0)
+                and e["event"] in ("markdown-open", "markdown-here", "markdown-behind")
+                or (e["event"] == "entry-opened" and e["detail"].get("kind") in ("markdown", "table")
+                    and seen.get("t script", 0) <= e["t"] < seen.get("t web", 0))]
+    check(f"{label}: a local page's script that sets location to a .md or a .csv outside its folder is refused (Frame), and opens nothing",
+          all((seen.get(f"script {n}") or {}).get("detail", {}).get("why") == "Frame" for n in ("n", "t")) and scripted == [],
+          ([(seen.get(f"script {n}") or {}).get("detail") for n in ("n", "t")], scripted))
+    web = [e for e in ev if e["t"] >= seen.get("t web", float("inf"))]
+    local = [(e["event"], e["detail"]) for e in web if e["event"] in ("navigation", "page-load", "markdown-open", "markdown-refused", "entry-opened")
+             and str(e["detail"].get("url", "")).startswith(("file:", "mako-md:"))]
+    check(f"{label}: a web page's clicked link to a local HTML or .md file opens nothing local",
+          bool(seen.get("web x")) and bool(seen.get("web n")) and local == [], local)
+
+
+def scenario_markdown_table_links():
+    """D232 as extended (the Human, 2026-12-04 20:29 and 22:41): a
+    Markdown page's link to a table file opens in the grid, wherever the
+    file is, judged, and a lane made from such a link is checked again
+    when it opens.
+
+    notes/m.md, typed into the first row, links in order: t.csv ("Table
+    T", its own folder), ../out.csv ("Out", outside it), b.csv ("Table
+    B"). Each link is reached with the keyboard (md_key_link).
+
+    1. t.csv and b.csv opened behind with Ctrl+Return: judged
+       (markdown-link Table, behind) and sent behind (open-behind,
+       markdown): two waiting lanes, named by the links' text.
+    2. ../out.csv followed with Return: judged (markdown-link Table) and
+       opened in the grid in the page's place (e1), judged, its rows
+       read.
+    3. b.csv is swapped for a symbolic link to ../secret.csv. The t.csv
+       lane, selected, opens in the grid judged, its rows read (control);
+       the b.csv lane, selected, opens judged and its reader refuses it
+       (grid-reply refused), with the table link's notice."""
+    root = table_folder()
+    notes = root / "notes"
+    notes.mkdir()
+    (root / "secret.csv").write_text("secret\nhidden\n")
+    (root / "out.csv").write_text("id,name\n3,Cy\n")
+    (notes / "t.csv").write_text("id,name\n1,Ann\n")
+    (notes / "b.csv").write_text("id,name\n2,Bo\n")
+    m = notes / "m.md"
+    m.write_text("# Page M\n\n[Table T](t.csv)\n\n[Out](../out.csv)\n\n[Table B](b.csv)\n")
+    url = lambda p: "file://" + str(p)
+    m_url, t_url, b_url, out_url = url(m), url(notes / "t.csv"), url(notes / "b.csv"), url(root / "out.csv")
+    at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
+    refusal = "This file's name now leads to another file"
+    seen = {}
+
+    def lane(u, title, after, what):
+        return logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], u)[1] is not None
+                      and pane_page(e["detail"], u)[1].get("title") == title, what, after=after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": m_url}):
+            return
+        if not (md_opened("e1", m_url, t, "m.md in the viewer") and md_request(at + "m.md", 200, t, "m.md served")
+                and logged(lambda e: e["event"] == "pane" and ("e1", "m.md") in [
+                    (p.get("id"), p.get("title")) for p in pane_pages(e["detail"])], "e1 titled m.md", after=t)):
+            return
+        # 1. t.csv and b.csv behind.
+        for name, u, tabs, title in (("t", t_url, 1, "Table T"), ("b", b_url, 3, "Table B")):
+            t = md_key_link(wid, ["Tab"] * tabs + ["ctrl+Return"], f"{name} behind")
+            seen[f"{name} judged"] = logged(lambda e: e["event"] == "markdown-link" and e["detail"]["url"] == at + f"{name}.csv"
+                                            and e["detail"]["link"].startswith("Table") and e["detail"]["behind"] is True,
+                                            f"{name}.csv judged for behind", after=t)
+            seen[f"{name} behind"] = logged(is_event("open-behind", entry="e1", url=u), f"{name}.csv opened behind", after=t)
+            seen[f"{name} lane"] = lane(u, title, t, f"the {name}.csv lane, named by its link")
+            if not seen[f"{name} lane"]:
+                return
+        # 2. ../out.csv, followed.
+        t = seen["t out"] = md_key_link(wid, ["Tab", "Tab", "Return"], "out")
+        seen["out judged"] = md_link("e1", at.rsplit("/", 2)[0] + "/out.csv", "Table", t, "../out.csv judged")
+        seen["out opened"] = logged(is_event("entry-opened", entry="e1", kind="table", url=out_url),
+                                    "../out.csv in the grid", after=t)
+        seen["out rows"] = table_reply("e1", "rows", t, "../out.csv's reader: rows")
+        seen["t swap"] = time.time()
+        # 3. Swap b.csv; select t's lane, then b's.
+        (notes / "b.csv").unlink()
+        (notes / "b.csv").symlink_to("../secret.csv")
+        pane = (seen["b lane"] or {}).get("detail")
+        for name, u in (("t", t_url), ("b", b_url)):
+            row, page = pane_page(pane, u)
+            t = seen[f"t select {name}"] = time.time()
+            if not (row and handled(st, "pane", {"type": "select", "row": row["id"]})):
+                return
+            seen[f"{name} page"] = page["id"]
+            seen[f"{name} opened"] = logged(is_event("entry-opened", entry=page["id"], kind="table", url=u),
+                                            f"{name}.csv's lane opens as a table", after=t)
+            kind = "rows" if name == "t" else "refused"
+            seen[f"{name} reply"] = table_reply(page["id"], kind, t, f"{name}.csv's reader: {kind}")
+        seen["b notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal,
+                                  "the moved table's notice", after=seen["t select b"])
+        watch_on(time.time(), 1)  # the subject: the refused reader says nothing more
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W6 markdown table links"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    for name in ("t", "b"):
+        behind = (seen.get(f"{name} behind") or {}).get("detail") or {}
+        check(f"{label}: a Ctrl+Return on {name}.csv in the page's folder opens it behind as a waiting lane",
+              bool(seen.get(f"{name} judged")) and behind.get("markdown") is True, behind)
+    out = (seen.get("out opened") or {}).get("detail") or {}
+    check(f"{label}: a link to a table outside the page's folder opens it in the grid in the page's place, judged",
+          bool(seen.get("out judged")) and out.get("judged") is True and bool(seen.get("out rows")), out)
+    t_open = (seen.get("t opened") or {}).get("detail") or {}
+    check(f"{label}: control: a waiting table lane whose file is unchanged opens judged, its rows read",
+          t_open.get("judged") is True and bool(seen.get("t reply")), t_open)
+    b_open = (seen.get("b opened") or {}).get("detail") or {}
+    b_replies = [e["detail"]["type"] for e in ev if e["event"] == "grid-reply" and e["detail"]["entry"] == seen.get("b page")]
+    check(f"{label}: a waiting table lane whose file was swapped for a link elsewhere is refused as it opens, with the notice",
+          b_open.get("judged") is True and b_replies == ["refused"] and bool(seen.get("b notice")),
+          (b_open, b_replies, seen.get("b notice")))
+
+
+
+def scenario_markdown_md_anywhere():
+    """The Human, 2026-12-05 06:47: a Markdown page's link to another .md
+    opens wherever the file is (a Markdown page runs no script, so nothing
+    steers the click), judged, and a lane made from such a link is checked
+    again when it opens.
+
+    notes/m.md, typed into the first row, links in order: ../other.md
+    ("Other"), ../out.md ("Out"), both outside its folder.
+
+    1. ../other.md opened behind with Ctrl+Return: judged (markdown-link
+       Markdown, behind), a waiting lane named "Other".
+    2. ../out.md followed with Return: opens in the viewer in e1's place,
+       judged, its page served.
+    3. other.md is swapped for a symbolic link to secret.md (another .md).
+       Its lane, selected, opens judged and its page is refused as Moved,
+       with the notice "This file's name now leads to another file";
+       nothing of secret.md is served."""
+    root = table_folder()
+    notes = root / "notes"
+    notes.mkdir()
+    (root / "other.md").write_text("# Other\n")
+    (root / "out.md").write_text("# Out\n")
+    (root / "secret.md").write_text("# Secret\n")
+    m = notes / "m.md"
+    m.write_text("# Page M\n\n[Other](../other.md)\n\n[Out](../out.md)\n")
+    url = lambda p: "file://" + str(p)
+    m_url, other_url, out_url = url(m), url(root / "other.md"), url(root / "out.md")
+    up = "mako-md://local" + urllib.parse.quote(str(root)) + "/"
+    moved = "This file's name now leads to another file"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": m_url}):
+            return
+        if not (md_opened("e1", m_url, t, "m.md in the viewer") and md_request(up + "notes/m.md", 200, t, "m.md served")
+                and logged(lambda e: e["event"] == "pane" and ("e1", "m.md") in [
+                    (p.get("id"), p.get("title")) for p in pane_pages(e["detail"])], "e1 titled m.md", after=t)):
+            return
+        # 1. ../other.md behind.
+        t = md_key_link(wid, ["Tab", "ctrl+Return"], "other behind")
+        seen["other judged"] = logged(lambda e: e["event"] == "markdown-link" and e["detail"]["url"] == up + "other.md"
+                                      and e["detail"]["link"].startswith("Markdown") and e["detail"]["behind"] is True,
+                                      "../other.md judged for behind", after=t)
+        seen["other lane"] = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], other_url)[1] is not None
+                                    and pane_page(e["detail"], other_url)[1].get("title") == "Other",
+                                    "the ../other.md lane, named by its link", after=t)
+        if not seen["other lane"]:
+            return
+        # 2. ../out.md followed.
+        t = md_key_link(wid, ["Tab", "Tab", "Return"], "out")
+        seen["out judged"] = md_link("e1", up + "out.md", "Markdown", t, "../out.md judged")
+        seen["out opened"] = md_opened("e1", out_url, t, "../out.md in e1's place")
+        seen["out served"] = md_request(up + "out.md", 200, t, "out.md served")
+        # 3. Swap other.md; select its lane.
+        (root / "other.md").unlink()
+        (root / "other.md").symlink_to("secret.md")
+        row, page = pane_page(seen["other lane"]["detail"], other_url)
+        t = seen["t select"] = time.time()
+        if not (row and handled(st, "pane", {"type": "select", "row": row["id"]})):
+            return
+        seen["other opened"] = logged(is_event("entry-opened", entry=page["id"], kind="markdown", url=other_url),
+                                      "other.md's lane opens in the viewer", after=t)
+        seen["other served"] = logged(lambda e: e["event"] == "markdown-request" and e["detail"]["url"] == up + "other.md",
+                                      "other.md's page answered", after=t)
+        seen["notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == moved,
+                                "the moved page's notice", after=t)
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "Markdown .md anywhere"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: a .md link outside the page's folder opened behind makes a waiting lane",
+          bool(seen.get("other judged")) and bool(seen.get("other lane")))
+    out = (seen.get("out opened") or {}).get("detail") or {}
+    check(f"{label}: a .md link outside the page's folder opens it in the viewer in the page's place, judged",
+          bool(seen.get("out judged")) and out.get("judged") is True and bool(seen.get("out served")), out)
+    o_open, o_req = [(seen.get(k) or {}).get("detail") or {} for k in ("other opened", "other served")]
+    secret = [e["detail"] for e in ev if e["event"] == "markdown-request" and "secret" in e["detail"]["url"]]
+    check(f"{label}: a waiting lane whose file was swapped for a link to another file is refused as it opens, with the notice",
+          o_open.get("judged") is True and o_req.get("refused") == "Moved" and bool(seen.get("notice")) and secret == [],
+          (o_open, o_req, secret))
+
+
+def scenario_local_html_behind():
+    """The Human, 2026-12-05 06:47: a middle click or a Ctrl-click is the
+    user's own action (D126, D166), so it opens behind what a click would
+    open in place; on a local page, a link to an HTML file of its own
+    folder makes a waiting lane (D147 refuses a page's drag of a file:
+    link, not this; outside-drops and bar-drops check the drags).
+
+    a/links.html, typed into e1, has one link over its top half, to
+    z.html beside it.
+
+    1. A middle click on it: open-behind with z.html's address, a lane
+       that waits unloaded, named by the link's text "Z"; the page stays
+       (no navigation of e1 away from links.html), and no refusal.
+    2. Selected, the lane loads z.html, titled "z page"."""
+    root = table_folder()
+    a = root / "a"
+    a.mkdir()
+    (a / "z.html").write_text("<!doctype html><title>z page</title><p>z")
+    (a / "links.html").write_text(
+        "<!doctype html><title>links</title>"
+        "<a href=\"z.html\" style=\"position:fixed;left:0;right:0;top:0;height:50%;display:block\">Z</a>")
+    links_url, z_url = "file://" + str(a / "links.html"), "file://" + str(a / "z.html")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": links_url}):
+            return
+        if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                      and e["detail"]["url"] == links_url, "links.html loaded", after=t):
+            return
+        a_ = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+        r = arranged_pages(a_)[0]
+        t = seen["t middle"] = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + r[2] // 2), str(r[1] + r[3] // 4), "click", "2")
+        seen["behind"] = logged(is_event("open-behind", entry="e1", url=z_url), "z.html opened behind", after=t)
+        seen["lane"] = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], z_url)[1] is not None
+                              and pane_page(e["detail"], z_url)[1].get("title") == "Z", "the waiting lane, named", after=t)
+        watch_on(time.time(), 1)  # the subject: the page stays, and no refusal comes
+        seen["t select"] = time.time()
+        if not seen["lane"]:
+            return
+        row, page = pane_page(seen["lane"]["detail"], z_url)
+        t = time.time()
+        if not (row and handled(st, "pane", {"type": "select", "row": row["id"]})):
+            return
+        seen["page"] = page["id"]
+        seen["loaded"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                and e["detail"]["entry"] == page["id"] and e["detail"]["url"] == z_url,
+                                "z.html loaded in its lane", after=t)
+        seen["titled"] = logged(lambda e: e["event"] == "pane" and (page["id"], "z page") in [
+            (p.get("id"), p.get("title")) for p in pane_pages(e["detail"])], "the lane titled z page", after=t)
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "Local HTML behind"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    _, waiting = pane_page((seen.get("lane") or {}).get("detail"), z_url)
+    check(f"{label}: a middle click on a local page's link to an HTML file of its folder makes a waiting lane, named",
+          bool(seen.get("behind")) and bool(waiting) and waiting.get("running") is False, waiting)
+    span = [e for e in ev if seen.get("t middle", 0) <= e["t"] < seen.get("t select", 0)]
+    moved = [e["detail"] for e in span if e["event"] == "page-load" and e["detail"].get("entry") == "e1"]
+    refused = [e["detail"] for e in span if (e["event"] == "navigation" and str(e["detail"].get("decision", "")).startswith("Refuse"))
+               or e["event"] == "notice-added"]
+    check(f"{label}: the page stays, and nothing is refused", moved == [] and refused == [], (moved, refused))
+    check(f"{label}: selected, the lane loads the file", bool(seen.get("loaded")) and bool(seen.get("titled")))
+
+
+def scenario_local_html_behind_outside():
+    """The review of 0348b23: a local page's link opened behind to an HTML
+    file outside its folder.
+
+    Step 1 asserts what Linux does today, which the Human's ruling of
+    2026-12-05 06:22 records as a known bug, to be closed later (as
+    local-links-anywhere's step 1 does for a click in place): a middle
+    click on a link to ../b/x.html opens it behind, as a click opens it in
+    place. On macOS it is refused with a notice (behind_in_folder(),
+    markdown::behind_file; checked on Linux under macOS's rule by
+    local-file-behind-rule). When the bug is closed
+    this check is to be turned round.
+
+    root/a/links.html, typed into e1, has two links, each half the page:
+    ../b/x.html above, and the same file spelt with encoded slashes,
+    ..%2Fb%2Fx.html, below.
+
+    1. A middle click on ../b/x.html: open-behind with its address, a
+       waiting lane (the known bug).
+    2. A middle click on ..%2Fb%2Fx.html: refused (navigation
+       Refuse(FromPage), with its notice), and no lane is made: a path
+       that hides a slash in its encoding never opens behind, on either
+       system."""
+    root = table_folder()
+    a, b = root / "a", root / "b"
+    a.mkdir()
+    b.mkdir()
+    (b / "x.html").write_text("<!doctype html><title>x page</title><p>x")
+    half = "position:fixed;left:0;right:0;height:50%;display:block"
+    (a / "links.html").write_text(
+        "<!doctype html><title>links</title>"
+        f"<a href=\"../b/x.html\" style=\"{half};top:0\">X</a>"
+        f"<a href=\"..%2Fb%2Fx.html\" style=\"{half};top:50%\">Hidden</a>")
+    links_url, x_url = "file://" + str(a / "links.html"), "file://" + str(b / "x.html")
+    hidden_url = "file://" + str(a) + "/..%2Fb%2Fx.html"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": links_url}):
+            return
+        if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                      and e["detail"]["url"] == links_url, "links.html loaded", after=t):
+            return
+        a_ = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+        r = arranged_pages(a_)[0]
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + r[2] // 2), str(r[1] + r[3] // 4), "click", "2")
+        seen["x"] = logged(is_event("open-behind", entry="e1", url=x_url), "../b/x.html opened behind", after=t)
+        t = seen["t hidden"] = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + r[2] // 2), str(r[1] + 3 * r[3] // 4), "click", "2")
+        seen["hidden"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("url") == hidden_url
+                                and e["detail"].get("decision") == "Refuse(FromPage)", "the hidden-slash link refused",
+                                after=t)
+        seen["notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["title"] == "This link was refused",
+                                "its notice", after=t)
+        watch_on(time.time(), 1)  # the subject: no lane is made for it
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "Local HTML behind, outside"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: known bug (the Human, 2026-12-05): on Linux a middle click on a link to an HTML file outside the folder opens it behind",
+          bool(seen.get("x")))
+    lanes = [e["detail"] for e in ev if e["event"] == "open-behind" and e["t"] >= seen.get("t hidden", float("inf"))]
+    check(f"{label}: a link whose path hides a slash in its encoding is refused behind, with a notice, and makes no lane",
+          bool(seen.get("hidden")) and bool(seen.get("notice")) and lanes == [], lanes)
+
+
+def scenario_local_file_behind_rule():
+    """macOS's rule for a local page's link opened behind to a file that
+    is neither Markdown nor a table (the Human's ruling of 2026-12-05
+    06:22, (a); the review of 05aadb3), run on Linux with the test hook
+    that asks for it (MAKO_TEST_BEHIND_IN_FOLDER): the file must really be
+    a file of the page's folder or below, its lane is noted as made from
+    such a link (navigator link = "file"), and it is checked again when
+    it loads, after a relaunch too.
+
+    root/a/links.html, typed into e1, has four links, each a quarter of
+    the page, top to bottom: z.html and w.html (beside it), ../b/x.html
+    (outside its folder), and ./ (its own folder).
+
+    1. Middle clicks on z.html and w.html: each judged (file-behind, as
+       its real path) and opened behind as a waiting lane.
+    2. A middle click on ../b/x.html: refused (Refuse(PageFileLink),
+       Outside) with the notice "Only Markdown and table files open from
+       outside this page's folder", and no lane.
+    3. A middle click on ./: refused (NotMarkdown: no file) with the
+       notice "This file's name leads to a file of another kind", and no
+       lane (its read access would have been the folder above).
+    4. The browser quits; the navigator holds both lanes marked "file".
+       z.html is swapped for a symbolic link to ../b/x.html, both marks
+       are rewritten as a value this build doesn't know ("mystery",
+       which must still read as a mark that is checked: the review of
+       36627c9), and the browser relaunched on the same data. The w.html lane, selected, is
+       checked (file-checked, no refusal) and loads w.html; the z.html
+       lane, selected, is refused (file-checked, PageFileLink(Moved)) with
+       the notice "This file's name now leads to another file", and
+       nothing loads in it."""
+    root = table_folder()
+    a, b = root / "a", root / "b"
+    a.mkdir()
+    b.mkdir()
+    (a / "z.html").write_text("<!doctype html><title>z page</title><p>z")
+    (a / "w.html").write_text("<!doctype html><title>w page</title><p>w")
+    (b / "x.html").write_text("<!doctype html><title>x page</title><p>x")
+    strip = "position:fixed;left:0;right:0;height:25%;display:block"
+    (a / "links.html").write_text(
+        "<!doctype html><title>links</title>"
+        f"<a href=\"z.html\" style=\"{strip};top:0\">Z</a>"
+        f"<a href=\"w.html\" style=\"{strip};top:25%\">W</a>"
+        f"<a href=\"../b/x.html\" style=\"{strip};top:50%\">X</a>"
+        f"<a href=\"./\" style=\"{strip};top:75%\">Folder</a>")
+    url = lambda p: "file://" + str(p)
+    links_url, z_url, w_url, x_url = url(a / "links.html"), url(a / "z.html"), url(a / "w.html"), url(b / "x.html")
+    folder_url = url(a) + "/"
+    data = WORK / f"file-behind-data-{time.time_ns()}"
+    hook = {"MAKO_TEST_BEHIND_IN_FOLDER": "1"}
+    seen = {}
+
+    def notice(text, after, what):
+        return logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == text, what, after=after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": links_url}):
+            return
+        if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                      and e["detail"]["url"] == links_url, "links.html loaded", after=t):
+            return
+        a_ = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+        r = arranged_pages(a_)[0]
+        at = lambda quarter: (str(r[0] + r[2] // 2), str(r[1] + (2 * quarter + 1) * r[3] // 8))
+        for name, u, quarter in (("z", z_url, 0), ("w", w_url, 1)):
+            t = time.time()
+            xdo("mousemove", "--window", wid, *at(quarter), "click", "2")
+            seen[f"{name} judged"] = logged(is_event("file-behind", entry="e1", url=u), f"{name}.html judged", after=t)
+            seen[f"{name} lane"] = logged(lambda e: e["event"] == "open-behind" and e["detail"]["url"] == u
+                                          and e["detail"].get("file") is True, f"{name}.html's lane", after=t)
+        t = seen["t refusals"] = time.time()
+        xdo("mousemove", "--window", wid, *at(2), "click", "2")
+        seen["x"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("url") == x_url
+                           and e["detail"].get("decision") == "Refuse(PageFileLink)", "../b/x.html refused", after=t)
+        seen["x notice"] = notice("Only Markdown and table files open from outside this page's folder", t, "its notice")
+        t = time.time()
+        xdo("mousemove", "--window", wid, *at(3), "click", "2")
+        seen["folder"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("url") == folder_url
+                                and e["detail"].get("decision") == "Refuse(PageFileLink)", "./ refused", after=t)
+        seen["folder notice"] = notice("This file's name leads to a file of another kind", t, "its notice")
+        watch_on(time.time(), 1)  # the subject: no lane for either refusal
+        seen["t end"] = time.time()
+        seen["end"] = True
+
+    log = steps_run(None, drive, data_dir=data, extra=hook)
+    ev = events(log)
+    label = "File behind, macOS's rule"
+    check(f"{label}: control: every step was reached", seen.get("end") is True, sorted(seen))
+    for name in ("z", "w"):
+        check(f"{label}: a middle click on {name}.html beside the page makes a waiting lane, judged as its real path",
+              bool(seen.get(f"{name} judged")) and bool(seen.get(f"{name} lane")))
+    lanes = [e["detail"] for e in ev if e["event"] == "open-behind" and seen.get("t refusals", 0) <= e["t"]]
+    check(f"{label}: a middle click on a file outside the folder is refused (Outside), with its notice, and makes no lane",
+          (seen.get("x") or {}).get("detail", {}).get("why") == "Outside" and bool(seen.get("x notice")), seen.get("x"))
+    check(f"{label}: a middle click on the page's own folder (./) is refused (no file), with its notice, and makes no lane",
+          (seen.get("folder") or {}).get("detail", {}).get("why") == "NotMarkdown" and bool(seen.get("folder notice"))
+          and lanes == [], (seen.get("folder"), lanes))
+    text = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
+    check(f"{label}: both lanes are saved marked as made from such a link",
+          text.count('link = "file"') == 2, text[-600:])
+    (a / "z.html").unlink()
+    (a / "z.html").symlink_to("../b/x.html")
+    if text:
+        (data / "navigator.toml").write_text(text.replace('link = "file"', 'link = "mystery"'))
+    again = {}
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        pane = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], z_url)[1] is not None
+                      and pane_page(e["detail"], w_url)[1] is not None, "both lanes in the pane after the relaunch")
+        if not pane:
+            return
+        for name, u in (("w", w_url), ("z", z_url)):
+            row, page = pane_page(pane["detail"], u)
+            t = again[f"t {name}"] = time.time()
+            if not (row and handled(st, "pane", {"type": "select", "row": row["id"]})):
+                return
+            again[f"{name} page"] = page["id"]
+            again[f"{name} checked"] = logged(is_event("file-checked", entry=page["id"], url=u), f"{name}.html checked", after=t)
+            if name == "w":
+                again["w loaded"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                           and e["detail"]["entry"] == page["id"] and e["detail"]["url"] == w_url,
+                                           "w.html loaded", after=t)
+            else:
+                again["z notice"] = notice("This file's name now leads to another file", t, "the moved lane's notice")
+                watch_on(time.time(), 1)  # the subject: nothing loads in the refused lane
+        again["end"] = True
+
+    log2 = steps_run(None, relaunch, data_dir=data, extra=hook)
+    ev2 = events(log2)
+    check(f"{label}: relaunched: control: every step was reached", again.get("end") is True, sorted(again))
+    w = (again.get("w checked") or {}).get("detail") or {}
+    check(f"{label}: relaunched, an unchanged lane is checked and loads its file",
+          bool(w) and w.get("refused") is None and bool(again.get("w loaded")), w)
+    z = (again.get("z checked") or {}).get("detail") or {}
+    z_loads = [e["detail"] for e in ev2 if e["event"] == "page-load" and e["detail"].get("entry") == again.get("z page")]
+    check(f"{label}: relaunched, a lane whose file was swapped for a link out of the folder is refused, with the notice, and loads nothing",
+          z.get("refused") == "PageFileLink(Moved)" and bool(again.get("z notice")) and z_loads == [], (z, z_loads))
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -38770,6 +40525,21 @@ SCENARIOS = {
     "list-updates-upgrade": scenario_list_updates_upgrade,
     "list-updates-load-failure": scenario_list_updates_load_failure,
     "blocklists-caps": scenario_blocklists_caps,
+    "table-open": scenario_table_open,
+    "table-select": scenario_table_select,
+    "table-inert": scenario_table_inert,
+    "table-errors": scenario_table_errors,
+    "table-scroll": scenario_table_scroll,
+    "table-ways-in": scenario_table_ways_in,
+    "table-json": scenario_table_json,
+    "table-from-page": scenario_table_from_page,
+    "markdown-table-links": scenario_markdown_table_links,
+    "local-links-anywhere": scenario_local_links_anywhere,
+    "local-file-title": scenario_local_file_title,
+    "markdown-md-anywhere": scenario_markdown_md_anywhere,
+    "local-html-behind": scenario_local_html_behind,
+    "local-html-behind-outside": scenario_local_html_behind_outside,
+    "local-file-behind-rule": scenario_local_file_behind_rule,
 }
 
 
@@ -38821,6 +40591,12 @@ def build(src=ROOT):
         check("the drop receiver (examples/drop_receiver) builds", receiver.returncode == 0, receiver.stderr[-600:])
         if receiver.returncode == 0:
             shutil.copy2(BUILT_DROP_RECEIVER, DROP_RECEIVER)
+        # The table scenarios' Parquet and Arrow writer.
+        fixture = subprocess.run(["cargo", "build", "--example", TABLE_FIXTURE.name], cwd=src, env=env,
+                                 capture_output=True, text=True)
+        check("the table fixture writer (examples/table_fixture) builds", fixture.returncode == 0, fixture.stderr[-600:])
+        if fixture.returncode == 0:
+            shutil.copy2(BUILT_TABLE_FIXTURE, TABLE_FIXTURE)
 
 
 HOOKS_BUILT = {"ok": False}
@@ -39314,7 +41090,7 @@ def worker():
     procs, real = [], sys.stdout
     print(f"Worker run folder {WORK}, artifacts in {ART}", flush=True)
     try:
-        for b in (BIN, PLAIN_BIN, DRAG_SOURCE, DROP_RECEIVER):
+        for b in (BIN, PLAIN_BIN, DRAG_SOURCE, DROP_RECEIVER, TABLE_FIXTURE):
             if (built / b.name).exists():
                 try:  # a link where it can be, so N workers don't take N copies' room
                     os.link(built / b.name, b)

@@ -1,0 +1,559 @@
+# Grid: tests
+
+The tests of the grid's plain Rust (`grid.md`). They are the body of the
+`tests` module inside `grid`, so `super::*` is the module. Paging is
+tested against `Fake`, a source that reads short and fails rows on
+purpose, and against real files the tests write, each into a folder of
+its own under the system's temporary folder.
+
+```rust
+use super::*;
+use std::sync::mpsc::Receiver;
+```
+
+## Fixtures
+
+A test's folder is removed when the test ends, passed or failed.
+
+```rust
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(tag: &str) -> Folder {
+        let dir = std::env::temp_dir().join(format!("mako-grid-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Folder(dir)
+    }
+
+    fn write(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+```
+
+`Fake` holds its rows, each its cells or the error a read of it gives,
+and reads at most `per_read` rows at once; a read whose rows include one
+in error fails whole, with that row's error, as the reader fails a block.
+`cut` names the cells its `cell` says were cut. It records every read.
+
+```rust
+struct Fake {
+    rows: Vec<Result<Vec<String>, String>>,
+    per_read: usize,
+    cut: Vec<(usize, usize)>,
+    reads: Vec<(usize, usize)>,
+    counted: bool,
+}
+
+impl Fake {
+    fn new(rows: usize, per_read: usize) -> Fake {
+        let rows = (0..rows).map(|r| Ok(vec![format!("a{r}"), format!("b{r}"), format!("c{r}")])).collect();
+        Fake { rows, per_read, cut: Vec::new(), reads: Vec::new(), counted: false }
+    }
+}
+
+impl Source for Fake {
+    fn row_count(&mut self) -> table::Result<usize> {
+        self.counted = true;
+        Ok(self.rows.len())
+    }
+
+    fn rows(&mut self, a: usize, b: usize) -> table::Result<Vec<Vec<String>>> {
+        self.reads.push((a, b));
+        let end = b.min(a + self.per_read).min(self.rows.len());
+        let mut out = Vec::new();
+        for row in self.rows.get(a..end).unwrap_or_default() {
+            match row {
+                Ok(cells) => out.push(cells.clone()),
+                Err(e) => return Err(table::Error(e.clone())),
+            }
+        }
+        Ok(out)
+    }
+
+    fn cell(&mut self, row: usize, col: usize) -> table::Result<Option<Cell>> {
+        match self.rows.get(row) {
+            Some(Ok(cells)) => Ok(cells.get(col).map(|t| Cell { text: t.clone(), cut: self.cut.contains(&(row, col)) })),
+            Some(Err(e)) => Err(table::Error(e.clone())),
+            None => Err(table::Error("no row".into())),
+        }
+    }
+}
+
+fn texts(lines: &[Line]) -> Vec<Vec<String>> {
+    lines.iter().map(|l| l.cells.clone()).collect()
+}
+```
+
+## Which addresses
+
+```rust
+#[test]
+fn a_local_table_file_address_opens_in_the_grid() {
+    for name in ["a.csv", "a.parquet", "a.pq", "a.json", "a.ndjson", "a.jsonl", "a.arrow", "a.ipc", "a.feather", "A.CSV"] {
+        let address = format!("file:///tmp/{name}");
+        assert_eq!(table_path(&address), Some(PathBuf::from(format!("/tmp/{name}"))), "{address}");
+    }
+    assert_eq!(table_path("file:///tmp/my%20data.csv?x=1#y"), Some(PathBuf::from("/tmp/my data.csv")));
+    assert!(is_table("file://localhost/tmp/a.csv"));
+}
+
+#[test]
+fn csv_parquet_and_arrow_open_by_themselves_and_json_only_when_asked() {
+    for name in ["a.csv", "a.parquet", "a.pq", "a.arrow", "a.ipc", "a.feather", "A.CSV", "a.PARQUET"] {
+        let address = format!("file:///tmp/{name}");
+        assert!(is_table(&address) && !is_json(&address), "{address}");
+    }
+    for name in ["a.json", "a.ndjson", "a.jsonl", "A.JSON"] {
+        let address = format!("file:///tmp/{name}");
+        assert!(!is_table(&address) && is_json(&address), "{address}");
+        assert!(table_path(&address).is_some(), "{address}");
+    }
+    for address in ["https://example.com/a.json", "file:///tmp/a.txt", "file:///tmp/a.md", "file://server/a.json", ""] {
+        assert!(!is_json(address), "{address}");
+    }
+}
+
+#[test]
+fn the_table_card_s_extensions_are_the_ones_that_open_by_themselves() {
+    for ext in OPENS_BY_ITSELF {
+        assert!(opens_by_itself(Path::new(&format!("a.{ext}"))), "{ext}");
+    }
+    for ext in ["csv", "parquet", "pq", "arrow", "ipc", "feather", "json", "ndjson", "jsonl"] {
+        let named = Path::new(&format!("a.{ext}")).to_path_buf();
+        assert_eq!(opens_by_itself(&named), OPENS_BY_ITSELF.contains(&ext), "{ext}");
+    }
+}
+
+#[test]
+fn nothing_else_opens_in_the_grid() {
+    for address in [
+        "https://example.com/a.csv",
+        "http://localhost/a.parquet",
+        "file:///tmp/a.txt",
+        "file:///tmp/a.md",
+        "file:///tmp/csv",
+        "file:///tmp/",
+        "file://server/share/a.csv",
+        "data:text/csv,a,b",
+        "a.csv",
+        "",
+    ] {
+        assert!(!is_table(address), "{address}");
+    }
+}
+```
+
+## The page's messages
+
+```rust
+#[test]
+fn the_grid_s_messages_parse() {
+    assert_eq!(parse_grid(r#"{"type":"ready"}"#), Some(GridMessage::Ready {}));
+    assert_eq!(
+        parse_grid(r#"{"type":"rows","seq":7,"from":100,"to":300,"left":0,"right":100}"#),
+        Some(GridMessage::Rows { seq: 7, from: 100, to: 300, left: 0, right: 100 })
+    );
+    assert_eq!(
+        parse_grid(r#"{"type":"cell","seq":8,"row":999999,"col":3}"#),
+        Some(GridMessage::Cell { seq: 8, row: 999_999, col: 3 })
+    );
+}
+
+#[test]
+fn a_message_outside_the_closed_set_is_dropped() {
+    for raw in [
+        r#"{"type":"open","path":"/etc/passwd"}"#,
+        r#"{"type":"cell","seq":1,"row":0,"col":0,"path":"/etc/passwd"}"#,
+        r#"{"type":"rows","seq":1,"from":0,"to":10,"left":0}"#,
+        r#"{"type":"rows","seq":1,"from":-1,"to":10,"left":0,"right":1}"#,
+        r#"{"type":"rows","seq":1,"from":0.5,"to":10,"left":0,"right":1}"#,
+        r#"{"type":"cell","seq":-1,"row":0,"col":0}"#,
+        r#"{"type":"cell","seq":1,"row":"0","col":0}"#,
+        r#"["cell",1,0,0]"#,
+        r#"{"type":"Ready"}"#,
+        "not json",
+    ] {
+        assert_eq!(parse_grid(raw), None, "{raw}");
+    }
+}
+
+#[test]
+fn an_ask_for_rows_asks_for_something_and_not_too_much() {
+    let rows = |from: usize, to: usize, left: usize, right: usize| {
+        parse_grid(&format!(r#"{{"type":"rows","seq":1,"from":{from},"to":{to},"left":{left},"right":{right}}}"#))
+    };
+    assert!(rows(0, 1, 0, 1).is_some());
+    assert!(rows(5, 5 + MAX_ASK_ROWS, 9, 9 + MAX_ASK_COLUMNS).is_some());
+    assert!(rows(5, 5, 0, 1).is_none());
+    assert!(rows(6, 5, 0, 1).is_none());
+    assert!(rows(0, 1, 3, 3).is_none());
+    assert!(rows(0, 1, 4, 3).is_none());
+    assert!(rows(5, 6 + MAX_ASK_ROWS, 0, 1).is_none());
+    assert!(rows(0, 1, 9, 10 + MAX_ASK_COLUMNS).is_none());
+}
+
+#[test]
+fn an_oversized_message_is_dropped_before_it_is_parsed() {
+    let padded = format!(r#"{{"type":"ready"{}}}"#, " ".repeat(crate::ui::MAX_MESSAGE_BYTES));
+    assert_eq!(parse_grid(&padded), None);
+}
+```
+
+## The text shown
+
+```rust
+#[test]
+fn control_characters_show_as_their_symbols() {
+    assert_eq!(inert("a\u{7}b\u{1b}[31mc"), "a␇b␛[31mc");
+    assert_eq!(inert("line\r\nnext\tcell\0"), "line␍␊next␉cell␀");
+    assert_eq!(inert("\u{7f}"), "␡");
+    assert_eq!(inert("\u{85}\u{9b}"), "⟨U+0085⟩⟨U+009B⟩");
+}
+
+#[test]
+fn bidirectional_controls_show_as_their_code_points() {
+    assert_eq!(inert("abc\u{202e}fed"), "abc⟨U+202E⟩fed");
+    for (c, shown) in [
+        ('\u{200e}', "⟨U+200E⟩"),
+        ('\u{200f}', "⟨U+200F⟩"),
+        ('\u{061c}', "⟨U+061C⟩"),
+        ('\u{202a}', "⟨U+202A⟩"),
+        ('\u{2066}', "⟨U+2066⟩"),
+        ('\u{2069}', "⟨U+2069⟩"),
+        ('\u{2028}', "⟨U+2028⟩"),
+        ('\u{2029}', "⟨U+2029⟩"),
+    ] {
+        assert_eq!(inert(&c.to_string()), shown);
+    }
+}
+
+#[test]
+fn other_text_is_unchanged() {
+    let text = "<b>bold</b> & \"q\" café 👩\u{200d}💻 שלום 123";
+    assert_eq!(inert(text), text);
+}
+
+#[test]
+fn a_grid_cell_is_cut_for_display_at_grid_chars() {
+    let exactly = "x".repeat(GRID_CHARS);
+    assert_eq!(shown(&exactly), exactly);
+    let longer = "é".repeat(GRID_CHARS + 1);
+    assert_eq!(shown(&longer), format!("{}…", "é".repeat(GRID_CHARS)));
+    assert_eq!(shown("a\u{202e}b"), "a⟨U+202E⟩b");
+}
+```
+
+## Paging
+
+```rust
+#[test]
+fn a_short_read_is_asked_again_from_where_it_stopped() {
+    let mut fake = Fake::new(100, 3);
+    let lines = fetch(&mut fake, 10, 20, 0, 3);
+    assert_eq!(lines.len(), 10);
+    assert_eq!(lines[0].cells, ["a10", "b10", "c10"]);
+    assert_eq!(lines[9].cells, ["a19", "b19", "c19"]);
+    assert_eq!(fake.reads, [(10, 20), (13, 20), (16, 20), (19, 20)]);
+}
+
+#[test]
+fn a_fetch_past_the_end_returns_the_rows_there_are() {
+    let mut fake = Fake::new(5, 100);
+    assert_eq!(texts(&fetch(&mut fake, 3, 10, 0, 1)), [["a3"], ["a4"]]);
+    assert!(fetch(&mut fake, 5, 10, 0, 1).is_empty());
+    assert!(fetch(&mut fake, 7, 10, 0, 1).is_empty());
+}
+
+#[test]
+fn only_the_columns_asked_for_are_sent() {
+    let mut fake = Fake::new(3, 100);
+    assert_eq!(texts(&fetch(&mut fake, 0, 2, 1, 3)), [["b0", "c0"], ["b1", "c1"]]);
+    assert_eq!(texts(&fetch(&mut fake, 0, 1, 2, 50)), [["c0"]]);
+    assert_eq!(texts(&fetch(&mut fake, 0, 1, 7, 9)), [Vec::<String>::new()]);
+}
+
+#[test]
+fn a_row_in_error_is_one_error_line_and_the_others_are_kept() {
+    let mut fake = Fake::new(6, 100);
+    fake.rows[2] = Err("row 2 is too long to show".into());
+    let lines = fetch(&mut fake, 0, 6, 0, 1);
+    assert_eq!(lines.len(), 6);
+    assert_eq!(lines[2], Line { error: Some("row 2 is too long to show".into()), cells: vec![], cut: vec![] });
+    for (i, line) in lines.iter().enumerate().filter(|(i, _)| *i != 2) {
+        assert_eq!(line.cells, [format!("a{i}")]);
+        assert_eq!(line.error, None);
+    }
+}
+
+#[test]
+fn a_last_row_in_error_ends_the_fetch_cleanly() {
+    let mut fake = Fake::new(3, 100);
+    fake.rows[2] = Err("bad".into());
+    let lines = fetch(&mut fake, 1, 3, 0, 1);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1].error.as_deref(), Some("bad"));
+}
+
+#[test]
+fn an_error_s_text_is_inert() {
+    let mut fake = Fake::new(1, 100);
+    fake.rows[0] = Err("bad \u{202e}line\n".into());
+    assert_eq!(fetch(&mut fake, 0, 1, 0, 1)[0].error.as_deref(), Some("bad ⟨U+202E⟩line␊"));
+}
+
+#[test]
+fn a_cut_cell_is_said_to_be_cut_and_a_file_s_own_ellipsis_is_not() {
+    let mut fake = Fake::new(2, 100);
+    fake.rows[0] = Ok(vec!["long…".into(), "own…".into(), "plain".into()]);
+    fake.cut = vec![(0, 0)];
+    let lines = fetch(&mut fake, 0, 2, 0, 3);
+    assert_eq!(lines[0].cut, [0]);
+    assert_eq!(lines[0].cells, ["long…", "own…", "plain"]);
+    assert!(lines[1].cut.is_empty());
+}
+
+#[test]
+fn cells_are_sent_inert() {
+    let mut fake = Fake::new(1, 100);
+    fake.rows[0] = Ok(vec!["\u{7}\u{202e}x".into()]);
+    assert_eq!(fetch(&mut fake, 0, 1, 0, 1)[0].cells, ["␇⟨U+202E⟩x"]);
+}
+```
+
+Through the real reader: a CSV of 30,000 rows, more than one read's
+`table::MAX_ROWS`, read whole in one fetch; and a cell longer than the
+reader's `MAX_CHARS`, cut and said to be.
+
+```rust
+#[test]
+fn a_real_file_is_fetched_past_one_read() {
+    let folder = Folder::new("fetch");
+    let mut text = String::from("n,sq\n");
+    for i in 0..30_000 {
+        text.push_str(&format!("{i},{}\n", i * i));
+    }
+    let mut t = Table::open(&folder.write("big.csv", &text)).unwrap();
+    let lines = fetch(&mut t, 5, 25_000, 0, 2);
+    assert_eq!(lines.len(), 24_995);
+    assert_eq!(lines[0].cells, ["5", "25"]);
+    assert_eq!(lines[24_994].cells, ["24999", "624950001"]);
+}
+
+#[test]
+fn a_real_cut_cell_is_said_to_be_cut() {
+    let folder = Folder::new("cut");
+    let long = "y".repeat(table::MAX_CHARS + 10);
+    let mut t = Table::open(&folder.write("long.csv", &format!("a,b\n{long},x…\n"))).unwrap();
+    let lines = fetch(&mut t, 0, 1, 0, 2);
+    assert_eq!(lines[0].cut, [0]);
+    assert_eq!(lines[0].cells[0], format!("{}…", "y".repeat(GRID_CHARS)));
+    assert_eq!(lines[0].cells[1], "x…");
+}
+```
+
+## The replies
+
+```rust
+#[test]
+fn a_reply_is_the_page_s_call_with_json() {
+    let reply = Reply::Rows {
+        seq: 3,
+        from: 10,
+        left: 1,
+        lines: vec![
+            Line { error: None, cells: vec!["</script>\"'".into()], cut: vec![1] },
+            Line { error: Some("bad".into()), cells: vec![], cut: vec![] },
+        ],
+    };
+    assert_eq!(
+        reply.script(),
+        r#"window.mako && window.mako.take({"type":"rows","seq":3,"from":10,"left":1,"lines":[{"cells":["</script>\"'"],"cut":[1]},{"error":"bad","cells":[],"cut":[]}]});"#
+    );
+    assert_eq!(Reply::Counted { rows: 5 }.script(), r#"window.mako && window.mako.take({"type":"counted","rows":5});"#);
+}
+```
+
+## The reader
+
+The reader's thread, given a real file: it says the file opened, with
+its columns; answers the first ask for rows; and only then counts a CSV's
+rows; and answers a cell, whole and inert.
+
+```rust
+fn reader(path: PathBuf) -> (Reader, Receiver<Reply>) {
+    let (to, from) = mpsc::channel();
+    (Reader::open(path, None, move |r| drop(to.send(r))), from)
+}
+
+#[test]
+fn the_reader_opens_answers_and_counts_after_the_first_rows() {
+    let folder = Folder::new("reader");
+    let path = folder.write("t.csv", "id,name\n1,ann\n2,\"b\u{202e}c\"\n3,\n");
+    let (reader, replies) = reader(path);
+    let Reply::Opened { name, format, columns, rows, limit } = replies.recv().unwrap() else { panic!("not opened") };
+    assert_eq!((name.as_str(), format, rows, limit), ("t.csv", "CSV", None, table::MAX_CHARS));
+    assert_eq!(columns[0], Column { name: "id".into(), kind: "Int64".into(), numeric: true });
+    assert_eq!(columns[1], Column { name: "name".into(), kind: "Utf8".into(), numeric: false });
+    reader.ask(GridMessage::Rows { seq: 1, from: 0, to: 10, left: 0, right: 2 });
+    let Reply::Rows { seq: 1, from: 0, left: 0, lines } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["1", "ann"], ["2", "b⟨U+202E⟩c"], ["3", ""]]);
+    assert_eq!(replies.recv().unwrap(), Reply::Counted { rows: 3 });
+    reader.ask(GridMessage::Cell { seq: 2, row: 1, col: 1 });
+    assert_eq!(
+        replies.recv().unwrap(),
+        Reply::Cell { seq: 2, row: 1, col: 1, text: Some("b⟨U+202E⟩c".into()), cut: false, error: None }
+    );
+    reader.ask(GridMessage::Cell { seq: 3, row: 2, col: 1 });
+    assert_eq!(replies.recv().unwrap(), Reply::Cell { seq: 3, row: 2, col: 1, text: None, cut: false, error: None });
+    reader.ask(GridMessage::Cell { seq: 4, row: 9, col: 0 });
+    assert!(matches!(replies.recv().unwrap(), Reply::Cell { seq: 4, text: None, error: Some(_), .. }));
+}
+
+#[test]
+fn a_parquet_file_s_count_comes_with_its_columns() {
+    use arrow_array::{ArrayRef, Int64Array, RecordBatch};
+    let folder = Folder::new("parquet");
+    let path = folder.0.join("t.parquet");
+    let batch = RecordBatch::try_from_iter([("n", std::sync::Arc::new(Int64Array::from(vec![4, 5, 6])) as ArrayRef)]).unwrap();
+    let mut w = parquet::arrow::ArrowWriter::try_new(std::fs::File::create(&path).unwrap(), batch.schema(), None).unwrap();
+    w.write(&batch).unwrap();
+    w.close().unwrap();
+    let (reader, replies) = reader(path);
+    let Reply::Opened { format, rows, .. } = replies.recv().unwrap() else { panic!("not opened") };
+    assert_eq!((format, rows), ("Parquet", Some(3)));
+    reader.ask(GridMessage::Rows { seq: 1, from: 1, to: 3, left: 0, right: 1 });
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["5"], ["6"]]);
+}
+
+#[test]
+fn a_bad_file_is_a_failure_and_no_panic() {
+    let folder = Folder::new("bad");
+    for (name, bytes) in [
+        ("bin.csv", &b"PAR1\0\0\0binary"[..]),
+        ("bad.parquet", &b"not parquet at all"[..]),
+        ("bad.arrow", &b"ARROW1"[..]),
+        ("pretty.json", &b"{\n  \"a\": 1\n}\n"[..]),
+    ] {
+        let path = folder.0.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let (_reader, replies) = reader(path);
+        match replies.recv().unwrap() {
+            Reply::Failed { name: n, message } => assert!(n == name && !message.is_empty(), "{name}: {message}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    let (_reader, replies) = reader(folder.0.join("missing.csv"));
+    assert!(matches!(replies.recv().unwrap(), Reply::Failed { .. }));
+}
+```
+
+A column's type is sent inert. A nested column's type names its fields,
+which are the file's text; Arrow 60 writes them escaped as Rust does
+(`"a\u{202e}b"`), so this holds without `inert` today, and checks the
+guarantee against a later Arrow that writes them raw.
+
+```rust
+#[test]
+fn a_column_s_type_is_sent_inert() {
+    let folder = Folder::new("kind");
+    let path = folder.write("t.ndjson", concat!(r#"{"o":{"a\u202eb\u0007":1}}"#, "\n"));
+    let (_reader, replies) = reader(path);
+    let Reply::Opened { columns, .. } = replies.recv().unwrap() else { panic!("not opened") };
+    let kind = &columns[0].kind;
+    assert!(kind.starts_with("Struct(") && !kind.chars().any(|c| c == '\u{202e}' || c.is_control()), "{kind}");
+}
+```
+
+A `judged` table (one whose address is the file a page's link resolved
+to) is opened while its name is still that file, and refused once its
+name leads elsewhere: swapped for a symbolic link out of its folder, it
+is answered `refused`, with `MOVED`, and nothing else (the thread ends,
+having read nothing of the file it leads to). The same file named by the
+user, not `judged`, opens where it leads, as a dotfiles manager's link
+does. This fails if a judged table is opened by its name alone.
+
+```rust
+#[test]
+fn a_judged_table_is_refused_once_its_name_leads_elsewhere() {
+    let folder = Folder::new("judged");
+    let notes = folder.0.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let notes = std::fs::canonicalize(&notes).unwrap();
+    let b = notes.join("b.csv");
+    std::fs::write(&b, "id\n1\n").unwrap();
+    let secret = folder.write("secret.csv", "secret\nx\n");
+    let url = url::Url::from_file_path(&b).unwrap().to_string();
+    let judged = || Some(Reach::of(&url).unwrap().judged());
+    let open = |judged: Option<Reach>| {
+        let (to, from) = mpsc::channel();
+        (Reader::open(b.clone(), judged, move |r| drop(to.send(r))), from)
+    };
+    let (_reader, replies) = open(judged());
+    let Reply::Opened { columns, .. } = replies.recv().unwrap() else { panic!("not opened while its name is the file") };
+    assert_eq!(columns[0].name, "id");
+    std::fs::remove_file(&b).unwrap();
+    std::os::unix::fs::symlink("../secret.csv", &b).unwrap();
+    let (_reader, replies) = open(judged());
+    assert_eq!(replies.recv().unwrap(), Reply::Refused { name: "b.csv".into(), message: MOVED.into() });
+    assert!(replies.recv().is_err(), "nothing after the refusal");
+    let (_reader, replies) = open(None);
+    let Reply::Opened { columns, .. } = replies.recv().unwrap() else { panic!("not opened as named") };
+    assert_eq!((columns[0].name.as_str(), secret.exists()), ("secret", true));
+}
+```
+
+`answer` itself, on `Fake`: asks waiting together are answered as one,
+the cell first and then the last ask for rows; the count waits for the
+first rows; and the thread ends when its channel closes.
+
+```rust
+#[test]
+fn waiting_asks_are_answered_as_the_last_of_each_and_the_count_comes_after_the_first_rows() {
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    asks.send(GridMessage::Ready {}).unwrap();
+    asks.send(GridMessage::Cell { seq: 1, row: 0, col: 0 }).unwrap();
+    asks.send(GridMessage::Rows { seq: 2, from: 0, to: 2, left: 0, right: 1 }).unwrap();
+    asks.send(GridMessage::Rows { seq: 3, from: 4, to: 6, left: 0, right: 1 }).unwrap();
+    asks.send(GridMessage::Cell { seq: 4, row: 5, col: 2 }).unwrap();
+    let worker = std::thread::spawn(move || {
+        let mut fake = Fake::new(10, 100);
+        answer(&mut fake, false, &taken, &move |r| drop(to.send(r)));
+        fake
+    });
+    assert_eq!(replies.recv().unwrap(), Reply::Cell { seq: 4, row: 5, col: 2, text: Some("c5".into()), cut: false, error: None });
+    let Reply::Rows { seq: 3, from: 4, lines, .. } = replies.recv().unwrap() else { panic!("not the last rows") };
+    assert_eq!(texts(&lines), [["a4"], ["a5"]]);
+    assert_eq!(replies.recv().unwrap(), Reply::Counted { rows: 10 });
+    asks.send(GridMessage::Cell { seq: 5, row: 1, col: 1 }).unwrap();
+    assert!(matches!(replies.recv().unwrap(), Reply::Cell { seq: 5, .. }));
+    drop(asks);
+    let fake = worker.join().unwrap();
+    assert!(fake.counted);
+    assert_eq!(fake.reads, [(4, 6)]);
+}
+
+#[test]
+fn no_count_before_the_first_rows_are_asked_for() {
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    asks.send(GridMessage::Cell { seq: 1, row: 0, col: 0 }).unwrap();
+    drop(asks);
+    let mut fake = Fake::new(3, 100);
+    answer(&mut fake, false, &taken, &move |r| drop(to.send(r)));
+    assert!(!fake.counted);
+    assert!(matches!(replies.try_recv(), Ok(Reply::Cell { seq: 1, .. })));
+    assert!(replies.try_recv().is_err());
+}
+```

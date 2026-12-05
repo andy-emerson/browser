@@ -480,8 +480,15 @@ keeps its site data (its sign-in passwords are kept by that, under
 "Dialogs"), `navigate`, which judges every navigation,
 `behind`, which opens a link in the background, and `on_link`, which
 logs a link's action (all under "Navigations"), `judge`, how a download chosen from
-the link menu is judged (under "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails, given the
-address that failed.
+the link menu is judged (under "Downloading from the link menu"), `on_failed`, what to do when the main frame's load fails, given the
+address that failed, `as_table`, Open as Table from the page's menu, and
+`refuse_file`, the notice for a local page's link out of its folder to a
+file that isn't a viewer's, which only macOS gives (`macos.md`, "A local
+page's links out of its folder"): WebKitGTK follows such a link itself,
+so it is unused here. That a Linux local page's clicked link opens an
+HTML or other file outside its folder is a known bug (the Human's ruling
+of 2026-12-05 06:22: only a viewer's file opens from anywhere), left as
+it is for now.
 The view is built, its navigations judged (`judge_navigations`, under
 "Navigations"), and the browser's keys that the page doesn't take heard
 (`keys_after_page`, under "The keys"); then its downloads followed (`Downloads::watch`, under
@@ -557,7 +564,7 @@ before it loads anything. A view that keeps its site data uses the saved
 store's context, whose icons are kept in its folder ("The saved store"),
 and a new page's is its opener's.
 
-The boundary's one function takes all eleven things a platform needs to
+The boundary's one function takes all fourteen things a platform needs to
 build the view.
 
 ```rust
@@ -574,6 +581,8 @@ pub fn build_content(
     on_link: impl Fn(i64, &str) + 'static,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
+    as_table: impl Fn() + 'static,
+    _refuse_file: impl Fn(String) + 'static,
     sent: impl Fn(String, String) + 'static,
 ) -> wry::Result<WebView> {
     let builder = match opener {
@@ -602,7 +611,7 @@ pub fn build_content(
             before_commit: event != webkit2gtk::LoadEvent::Committed,
         })
     });
-    watch_link_menu(&view, judge);
+    watch_link_menu(&view, judge, as_table);
     Ok(view)
 }
 ```
@@ -641,7 +650,7 @@ navigation would (review round 3; `open-behind`'s synthetic page). That
 holds whether WebKit asks about the click as a navigation or, for a link that names a new window (`target=_blank`), as
 a new window: judged by `navigate` like any navigation of the page, and,
 if allowed, handed to `behind` (a local page's link to a Markdown file
-is handed on by the judge itself, once its folder rule is checked:
+is handed on by the judge itself, once it is judged:
 `wrapper/mod.md`, `judge`); either way the page doesn't navigate and no
 window is made. WebKit's mouse buttons are GDK's: 1 the left, 2 the
 middle, and 0 for none. Ctrl+Return on a link that has the keyboard
@@ -761,9 +770,10 @@ item's action holds the view weakly: the menu, which holds the action, is
 WebKit's, and outlives nothing of ours.
 
 ```rust
-fn watch_link_menu(view: &WebView, judge: impl Fn(String) -> bool + 'static) {
+fn watch_link_menu(view: &WebView, judge: impl Fn(String) -> bool + 'static, as_table: impl Fn() + 'static) {
     use webkit2gtk::{ContextMenuAction, HitTestResultExt};
     let judge = Rc::new(judge);
+    let as_table: Rc<dyn Fn()> = Rc::new(as_table);
     view.webview().connect_context_menu(move |webview, menu, _event, hit| {
         let (judge, view) = (judge.clone(), webview.downgrade());
         let download: Rc<dyn Fn(String)> = Rc::new(move |address| {
@@ -777,9 +787,30 @@ fn watch_link_menu(view: &WebView, judge: impl Fn(String) -> bool + 'static) {
             _ => hit.media_uri(),
         };
         replace_downloads(menu, |action| address_of(action).map(|a| a.to_string()), download);
+        if webview.uri().is_some_and(|uri| mako::grid::is_json(&uri)) {
+            add_open_as_table(menu, as_table.clone());
+        }
         log_menu(menu);
         false
     });
+}
+```
+
+`add_open_as_table` puts Open as Table at the menu's end, after a line,
+over a page whose address is a local JSON file's (`grid::is_json`; the
+view's own current address, as WebKit has it): chosen, it does what the
+view was given (`as_table`, which sends `ViewEvent::OpenAsTable`, W6), and
+main shows the page in the grid. The item's action has a name of its own,
+as the Download items' do (B61). The action holds what to do, which holds
+the view's sender only, not the view.
+
+```rust
+fn add_open_as_table(menu: &webkit2gtk::ContextMenu, as_table: Rc<dyn Fn()>) {
+    use webkit2gtk::{ContextMenuExt, ContextMenuItem};
+    let action = gio::SimpleAction::new("mako-open-as-table", None);
+    action.connect_activate(move |_, _| as_table());
+    menu.append(&ContextMenuItem::new_separator());
+    menu.append(&ContextMenuItem::from_gaction(&action, "Open as Table", None));
 }
 ```
 
@@ -1816,8 +1847,11 @@ so a file chosen always has a path. Its answer comes through its
 `response` signal: the file's path for Open, none for Cancel, Escape or
 the window closed; it is destroyed then, and the answer handed on
 (`done`). One at a time: a second click while one is up does nothing
-(`PICKING`), and logs that it was skipped. The test log has
-`file-chooser` as it shows (`open`), and as it is answered (`closed`,
+(`PICKING`), and logs that it was skipped. Given extensions (`only`, the
+Table card's, W6), it shows only files named with one of them, in any
+case (`only_these`: `Data.Csv` as well as `data.csv` and `DATA.CSV`);
+given none, any file. The test log has
+`file-chooser` as it shows (`open`, with `only`), and as it is answered (`closed`,
 with the file's path, or none).
 
 ```rust
@@ -1826,7 +1860,7 @@ thread_local! {
 }
 
 impl Container {
-    pub fn choose_file(&self, title: &str, done: impl Fn(Option<PathBuf>) + 'static) {
+    pub fn choose_file(&self, title: &str, only: &[&str], done: impl Fn(Option<PathBuf>) + 'static) {
         if PICKING.with(Cell::get) {
             crate::testlog::event!("file-chooser", { "state": "skipped" });
             return;
@@ -1840,6 +1874,9 @@ impl Container {
         );
         dialog.set_modal(true);
         dialog.set_select_multiple(false);
+        if !only.is_empty() {
+            dialog.set_filter(&only_these(only));
+        }
         dialog.connect_response(move |d, response| {
             let file = if response == gtk::ResponseType::Accept { d.filename() } else { None };
             let path = file.as_ref().map(|p| p.display().to_string());
@@ -1851,8 +1888,35 @@ impl Container {
         });
         PICKING.with(|c| c.set(true));
         dialog.show();
-        crate::testlog::event!("file-chooser", { "state": "open" });
+        crate::testlog::event!("file-chooser", { "state": "open", "only": only });
     }
+}
+```
+
+`only_these` is the picker's filter for `only`: a GTK pattern is matched
+with case (GTK 3's `add_pattern`; `add_suffix`, which isn't, is GTK 4's),
+so each extension's letters are written as a class of both cases
+(`any_case`: `csv` is `*.[cC][sS][vV]`).
+
+```rust
+fn only_these(only: &[&str]) -> gtk::FileFilter {
+    let filter = gtk::FileFilter::new();
+    for ext in only {
+        filter.add_pattern(&format!("*.{}", any_case(ext)));
+    }
+    filter
+}
+
+fn any_case(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_ascii_alphabetic() {
+                format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase())
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 ```
 
@@ -2428,6 +2492,26 @@ bar, or typed as a `file:` address, opens (`ui::refuses_folder`; M5 Q26).
 
 ```rust
 pub const LOADS_FOLDERS: bool = true;
+```
+
+`behind_in_folder` says whether a local page's link opened behind to a
+file that is neither Markdown nor a table must lie in the page's folder
+or below (`wrapper/mod.md`, `judge`). Not on Linux: WebKitGTK follows a
+click on such a link out of the folder in place, so behind opens it
+too, as a click would (the known bug of the Human's ruling of 2026-12-05
+06:22, left as it is for now). A test-hooks build with
+`MAKO_TEST_BEHIND_IN_FOLDER` set takes macOS's rule, so the tests can
+run on Linux the judging, the lane's note and its check at load that
+macOS relies on.
+
+```rust
+pub fn behind_in_folder() -> bool {
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("MAKO_TEST_BEHIND_IN_FOLDER").is_some() {
+        return true;
+    }
+    false
+}
 ```
 
 ## Content rules

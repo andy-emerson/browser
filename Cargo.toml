@@ -41,6 +41,19 @@ comrak = { version = "1.2", default-features = false, features = ["attributes"] 
 # The Markdown viewer's maths, LaTeX to MathML Core (src/markdown.md,
 # "Maths"; D47). MIT.
 math-core = "0.9"
+# The table viewer's readers (src/table.md): Apache Arrow's, not Polars (the
+# Human's ruling on D228, 2026-12-01). The versions and features are those
+# measured by `tests/measure/polars.sh arrow` (commit 36f40c8, about 15 MB of
+# a stripped release binary); Parquet and Arrow IPC keep the codecs Polars'
+# readers have. arrow-cast, which turns values into display text, is already
+# in the tree through arrow-csv and arrow-json.
+arrow-array = "60"
+arrow-schema = "60"
+arrow-cast = "60"
+arrow-csv = "60"
+arrow-json = "60"
+arrow-ipc = { version = "60", features = ["lz4", "zstd"] }
+parquet = { version = "60", default-features = false, features = ["arrow", "snap", "brotli", "flate2-zlib-rs", "lz4", "zstd"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"

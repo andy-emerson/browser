@@ -29,6 +29,8 @@ use tangle::tangle_file;
 const ENFORCED: &[&str] = &[
     "src/blocklist.md",
     "src/blocklist.tests.md",
+    "src/grid.md",
+    "src/grid.tests.md",
     "src/lib.md",
     "src/main.md",
     "src/main.tests.md",
@@ -36,6 +38,8 @@ const ENFORCED: &[&str] = &[
     "src/markdown.tests.md",
     "src/editor.md",
     "src/editor.tests.md",
+    "src/table.md",
+    "src/table.tests.md",
     "src/testlog.md",
     "src/ui.md",
     "src/ui.tests.md",

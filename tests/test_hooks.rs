@@ -192,6 +192,11 @@ const HOOKS: &[&str] = &[
     "MAKO_TEST_EXTRA_NOTICE",
     // W4 T4: the launcher's file picker's answers (main.md, "The drop card").
     "MAKO_TEST_FILE_CHOICE",
+    // W6 T3: a table's count held back (main.md, `test_count_delay`).
+    "MAKO_TEST_COUNT_DELAY_MS",
+    // macOS's rule for a local page's file links opened behind, on Linux
+    // (wrapper/linux.md, `behind_in_folder`).
+    "MAKO_TEST_BEHIND_IN_FOLDER",
     // The pane's drag step and its script (main.md, `pane_drag`).
     "pane-drag",
     // W4 T3: a Markdown view's reader held, as by a mount that stopped answering

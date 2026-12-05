@@ -437,7 +437,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 ### D34. Where the code and the documents live (rewritten)
 - **Question:** Where are the code and the project's documents kept?
 - **Options:** A repository on a hosting service; the Human's computer; the Claude Project.
-- **Decision** (the Human, 2026-11-21): the GitHub repository `github.com/andy-emerson/browser` is the source of both the code and the documents (README.md at its root; WHAT, WHY, HOW, the plans, reviews and research under `docs/`). The Claude Project holds copies, kept in step, so each chat can read them; AGENTS.md stays the Project's own instructions. The Human is the author of every commit; Claude is its committer (`Claude <noreply@anthropic.com>`) and a co-author (a `Co-Authored-By` line) (the Human, 2026-11-22, option A: the author of record stays the Human, as AGENTS.md says; the commits pushed before then are left as they are). The history from before the repository was rewritten to say so, its old commit names mapped to the new in `docs/commit-map.txt`.
+- **Decision** (the Human, 2026-11-21): the GitHub repository `github.com/andy-emerson/browser` is the source of both the code and the documents (README.md at its root; WHAT, WHY, HOW, the plans, reviews and research under `docs/`). The Claude Project holds copies, kept in step, so each chat can read them; AGENTS.md stays the Project's own instructions. The Human is the author of every commit; Claude is its committer (`Claude <noreply@anthropic.com>`) and a co-author (a `Co-Authored-By` line) (the Human, 2026-11-22, option A: the author of record stays the Human, as AGENTS.md says; the commits pushed before then are left as they are). The history from before the repository was rewritten to say so, its old commit names mapped to the new in `docs/archive/commit-map.txt`.
 - **Why:** The reopen trigger was met: a repository was created. A repository keeps history across sessions, which the Project can't, and gives the Mac a branch to fetch instead of a zip. The Human is the author of record of anything that leaves the conversation (AGENTS.md).
 - **Strategy:** None: a constraint set by the Human.
 - **Principles:** None.
@@ -992,15 +992,22 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Changes:** D66: its reopen trigger "WebKit's way out proves insufficient" was checked on macOS and isn't met.
 - **Reopen trigger:** None (the Human).
 
-### D88. A typed `file:` page reads its own folder and below
-- **Question:** What may a page opened from a typed `file:` address load?
-- **Options:** (A) Only the file itself. (B) Its own folder and everything below it. (C) Anything on the disk.
-- **Decision:** B (the Human, 2026-11-14). On macOS the file is loaded with WebKit's own call for local files, which takes the folder the page may read. On Linux it reads what WebKitGTK allows a file page, which hasn't been checked against this rule.
-- **Why:** A local page needs its own images, stylesheets and scripts, which usually sit beside it or below it. On macOS, wry's ordinary load did nothing for a `file:` address, so a typed file opened blank. C would let any local page read the user's whole disk.
+### D88. A local page reads its own folder and below; its clicked links open a viewer's file anywhere
+- **Question:** What may a page opened from a typed `file:` address load, and where may its links lead?
+- **Options, what it loads:** (A) Only the file itself. (B) Its own folder and everything below it. (C) Anything on the disk.
+- **Options, its links** (2026-12-04 and 05): the folder and below for every file; any local file; Markdown and table files anywhere and any other file only in the folder and below; local HTML pages reading only themselves (Chrome's model).
+- **Decision:**
+  - **What it loads: B** (the Human, 2026-11-14). On macOS the file is loaded with WebKit's own call for local files, which takes the folder the page may read. On Linux it reads what WebKitGTK allows a file page, which hasn't been checked against this rule. Reopened and kept (the Human, 2026-11-28 09:21, planning W3), with the network as for any page.
+  - **Its links. Changed** (the Human, 2026-12-04 22:41: any local file; narrowed 2026-12-05 06:22, ruling (a)): a link the user clicks in the page's main frame to a **Markdown or table file** (`.md`; `.csv`, `.parquet` or `.pq`, `.arrow`, `.ipc` or `.feather`, in any letter case) opens wherever the file is, judged by its real path, in the Markdown viewer or the grid in the page's place, and is checked again when its lane opens, also after a restart (D231, D232). Any **other file outside the page's folder**: on macOS it is refused with a notice, "Only Markdown and table files open from outside this page's folder"; on Linux WebKitGTK opens it, as before, which is a known bug (`HOW.md`, B101). Inside the folder, nothing changed.
+  - **Opened behind. Changed** (the Human, 2026-12-05 06:47; D126, D166): a middle-click or Ctrl/⌘-click on a local page's link opens behind exactly what a left click would open in its place, as a lane that waits (D218); before, a `file:` link opened behind was refused as D147's. A `file:` link opened behind whose path hides a slash in its encoding (`%2F` or `%5C`) is refused. On macOS a file that is neither Markdown nor a table opens behind only if it really lies in the page's folder or below (its path decoded and resolved, symbolic links followed), else it is refused with the notice above. Such a lane is made at the file's real path and marked (`link = "file"`); each time it loads, also after a restart, its address must still be the real path of a plain file, or nothing loads and the notice says its name now leads to another file. A link to the page's own folder, or to anything but a plain file, is refused.
+  - **How macOS hears the click:** WebKit on macOS drops a link out of the page's folder before it asks the browser, so the anchoring script reports the user's own click on such a link (a trusted event, in the main frame, with no window named) through `makoGuard` in its isolated world (D184 as changed), and Rust judges it as a followed link. A click the page's script makes is never reported. Unchecked on a Mac (`wrapper/macos.md`, "A local page's links out of its folder").
+  - **Unchanged:** a local page's scripts can't read files outside its folder; Mako never launches anything; a web page's links never open a local file; a Markdown page serves only images of its own folder and below.
+- **Why:** A local page needs its own images, stylesheets and scripts, which usually sit beside it or below it. On macOS, wry's ordinary load did nothing for a `file:` address, so a typed file opened blank. C would let any local page read the user's whole disk. For the links, Familiarity for the viewers: a local page's link to a document or a data file opens it, as in other browsers, and the viewers run no scripts and read nothing but images, so the file opened can't reach further. The 22:41 version (any local file) was narrowed because a local page's script can steer the user's click (an address swapped as it is pressed, an invisible link over the whole page), and, with downloads not asking first (D94), a page could save an HTML file into Downloads and open it with one click, with read access to all of Downloads (the security review, 2026-12-05).
+- **Rejected:** for what it loads, no network for file pages (local pages loading fonts or libraries from the web would break) and only the file itself (pages with images beside them would break). For the links: the folder only for every file (unfamiliar, and silent on the Mac, where WebKit drops the click with no word); any local file (the Downloads chain); local HTML pages reading only themselves (Chrome's model: it closes the chain but breaks saved pages' own images and styles; a later decision for HTML).
 - **Strategy:** Meet expectations (it's what browsers do with a local page).
 - **Principles:** Familiarity, Trust.
-- **Reopened and kept** (the Human, 2026-11-28 09:21, planning W3): a local file page keeps its own folder and below, with the network as for any page. Rejected: no network for file pages (local pages loading fonts or libraries from the web would break); only the file itself (pages with images beside them would break).
-- **Reopen trigger:** The Linux check (W3) shows WebKitGTK allows more or less.
+- **Changes:** D147 (a link opened behind is no longer one of its refusals).
+- **Reopen trigger:** The Linux check (W3) shows WebKitGTK allows more or less; the Linux bug (B101) is closed; or HTML files get Chrome's model.
 
 ### D89. M10 is not part of v1
 - **Question:** Is M10 (what the window research doesn't fold into M4, and Windows) part of v1?
@@ -1328,6 +1335,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
   - **A left click does what the link or page asks:** load in the same lane, or open a new page as a new lane, shown at once. A page opened by script (a sign-in window) is one of these.
   - **The user can choose instead,** from the right-click menu: open the link in a new lane without going to it.
   - **Any new lane the user isn't taken to waits, unloaded, until the user selects it,** however it came about: the user's choice, or a page opening one in the background.
+- **What a link opened behind opens** (the Human, 2026-12-05 06:47, D88 as changed): exactly what a left click would open in the page's place, a local page's `file:` link and a Markdown or table file included, judged by the same rules.
 - **Why:** The user decides how a link opens, as in every browser, and the page can still ask. A lane the user didn't go to costs nothing until they do. Every page-opened window is created at once, so a sign-in window keeps its opener on both platforms without the engine having to say.
 - **Principles:** Familiarity, Minimalism.
 - **Changes:** D105.
@@ -1477,10 +1485,11 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Changes:** D110.
 
 ### D147. A page can't hand the launcher a local file
-- **Decision** (the Human, 2026-11-15): a link dragged from a web page onto the launcher may not be a `file:`, `data:` or `blob:` address; it is refused (`blob:` added by the Human the same day). Drops from outside the browser (a file manager) and typed addresses are unaffected.
+- **Decision** (the Human, 2026-11-15): a link dragged from a web page onto the launcher (or the bar, D194) may not be a `file:`, `data:` or `blob:` address; it is refused (`blob:` added by the Human the same day). Drops from outside the browser (a file manager) and typed addresses are unaffected.
+- **Scope: drags only** (the Human, 2026-12-05 06:47). A link the user opens behind (D126, D166) is the user's own act, not the page handing a file: it opens behind what a click would open in place, under D88's rule for links. Until then a local page's `file:` link opened behind was refused as one of these. A `data:`, `blob:` or `javascript:` link opened behind is still refused.
 - **Why:** A page mustn't steer the user into opening their own files, or content it made, with a typed address's standing. Browsers strip `file:` links from a page's drags for the same reason.
 - **Principles:** Security, Familiarity.
-- **Changes:** D143.
+- **Changes:** D143. **Changed by:** D88 (its scope, 2026-12-05).
 
 ### D148. Drops reach the dimmed half of a pair
 - **Decision** (the Human, 2026-11-15): the dimming over the unfocused half of a pair lets drops through, so a drop on either half reaches that half and follows the same rules (D144, D147).
@@ -1626,7 +1635,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Decision** (the Human, 2026-11-21): the total stays capped at 2,000 characters (as Chromium caps it on Windows and macOS), for a dialog's message, a sign-in's realm and a prompt's default text (Q34, Q38).
   - **Breaking.** Before the words go into the view, every stretch longer than 100 characters without a line break is broken after the last space or `/` within each 100. Only where there is neither is it broken at exactly 100, on a code point, as Chromium's `ElideRectangleString` breaks a long word.
   - **The breaks are only for showing:** they aren't counted in the cap, and never put in a prompt's default text.
-  - **The evidence** is `docs/measurements-m5-dialog-text.md`. macOS is still to be measured, and the smaller of the two systems' figures sets the cap.
+  - **The evidence** is `docs/measurements/measurements-m5-dialog-text.md`. macOS is still to be measured, and the smaller of the two systems' figures sets the cap.
 - **Why:** Breaking long stretches fixes the freeze at its cause. 2,000 is the largest total measured under a 16 ms frame on the checks made (one prose run in ten reached 18.7 ms). Breaking at spaces and `/` keeps words and paths whole, and a code-point break keeps to what Chromium does, with no Unicode library.
 - **Principles:** Familiarity, Simplicity.
 - **Reopen trigger:** The Mac's measurement; a dialog that freezes below the cap.
@@ -1660,7 +1669,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
   - **Linux:** Back, Forward and Home are also the browser's before the page, because WebKitGTK's scrolling swallows them otherwise (Epiphany does the same). Escape is Stop only from a page. Commands map by physical key.
   - **The Mac:** wry hands every ⌘ key to the menus first, so a page can take none of Mako's command keys. Next and Previous lane are greyed in a terminal, so ⌃Tab reaches it.
   - **Reopen closed lane** keeps 10 user-closed web pages, in memory.
-  - **Opening behind:** links opened behind go after the page's lane, in click order. Ctrl/⌘+Return on a focused link opens it behind (Chrome).
+  - **Opening behind:** links opened behind go after the page's lane, in click order. Ctrl/⌘+Return on a focused link opens it behind (Chrome). What opens behind is what a left click would open in place (D126 and D88, as changed 2026-12-05).
   - **Full screen:** in a page's full screen, commands that change what's shown do nothing.
   - **Home's keys:** ⇧⌘H on the Mac (Safari), Alt+Home on Linux (Firefox).
 - **Reopen trigger reached:** on Linux a terminal takes every key, Ctrl+Tab included, so there is no keyboard way out of a terminal (the Agent's question, 2026-11-23; G33 in HOW).
@@ -1830,9 +1839,9 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Question:** The widget guard (Q37: a press held back before the engine sees it, against a page that rewrites itself with `document.open()`) needs the anchoring script to tell the browser whether a press would land on something new. Linux's outline grey needs to hear a page's colour scheme change. Both are messages from a content view, which D7 and D127 say has no channel to the browser. Nothing recorded this (M5's code review, R3).
 - **Options:** A WHY entry recording the exception and its limits, with `no_bridge` naming the two handlers as the only ones allowed; remove the channels (losing the widget guard, Q37).
 - **Decision** (the Human, 2026-11-23 20:34, R3): keep the channel, record it, test it, and revisit it after the test ("not test and forget"). As built:
-  - **Two script-message handlers, on Linux only:** `makoGuard`, for the anchoring script's world, and `makoBackground`, for a world of its own. Each is registered only in its isolated world, so the page's own scripts can't reach it.
-  - **What they read:** `makoGuard` reads a 0 or 1 and a place on the screen; `makoBackground` reads nothing of the message, and re-reads the colour.
-  - **macOS:** neither is registered there, and the widget guard isn't built.
+  - **Two script-message handlers** (both on Linux; on macOS only `makoGuard`, below): `makoGuard`, for the anchoring script's world, and `makoBackground`, for a world of its own. Each is registered only in its isolated world, so the page's own scripts can't reach it.
+  - **What they read:** on Linux, `makoGuard` reads a 0 or 1 and a place on the screen, and the address and text of the link under the pointer (D218); `makoBackground` reads nothing of the message, and re-reads the colour.
+  - **macOS:** `makoBackground` isn't registered, and the widget guard isn't built. **Changed** (W6, for D88 as changed 2026-12-05): `makoGuard` is registered on macOS too, in the anchoring script's world only, and carries one message there: the user's own click on a local page's `file:` link out of its folder, `F`, a tab, `here`, `behind` or `refused`, a tab, and the address. Rust ignores it unless it comes from the main frame of a content view showing a `file:` page and names a `file:` address with no host, and judges the address itself, whatever the script said; the guard's other messages are ignored there. Two handler names stay the limit (D7, R3), so no third was added. Unchecked on a Mac (`wrapper/macos.md`, "A local page's links out of its folder").
   - **The check:** `tests/no_bridge.rs` fails on any other handler, and on either one outside an isolated world.
 - **Why:** The widget guard closes a hole the script can't close from inside the page. The worst a forged message could do is hold presses back, and a page can't reach an isolated world in the first place.
 - **Principles:** Security (the guard); made against Trust's Keep it apart (D7), as a narrow, tested exception.
@@ -1866,7 +1875,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D187. M5.5: a probe of Chromium (CEF) as a second engine
 - **Question:** Two WebKits that differ (WKWebView and WebKitGTK), with WebView2 to come, make each change two or three changes, and WebKit keeps lacking things Mako needs: favicons on macOS, a count in macOS's find, and downloads, dialogs and full screen done twice. Is Chromium through CEF, one engine on all three systems, worth its costs (size, our own security updates, macOS helper apps and notarization, Google's defaults)?
-- **Decision** (the Human, 2026-11-23 20:42): approve the M5.5 plan (`docs/plans/M5.5-draft.md`). It is a 1–2 day probe on a throwaway branch, on Linux and the Mac, answering P1–P8 with measurements.
+- **Decision** (the Human, 2026-11-23 20:42): approve the M5.5 plan (`docs/archive/plans/M5.5-draft.md`). It is a 1–2 day probe on a throwaway branch, on Linux and the Mac, answering P1–P8 with measurements.
   - **Pass:** it passes only if all of these hold: no private interfaces or patched CEF; at least five of seven pain points the same on both systems; blocking at request time; and at least half the platform code gone.
   - **Fail:** it fails if macOS packaging is unreliable, a Chromium update costs more than about a day, or Chromium makes contact that can't be turned off.
   - **Size and lines** are reported, not judged.
@@ -2216,7 +2225,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
   - **Full Pandoc** comes later, as an optional part (a lean core).
   - **Raw HTML** (the Human, 2026-12-04): cleaned as GitHub cleans it. A short list of harmless tags and attributes is kept, cleaned in Rust before the page is built, and everything else is removed; scripts stay off, and an image or link inside it follows the viewer's folder and link rules (D231). The list is the built one, `src/markdown.md`'s "Raw HTML". Until 2026-12-04 it was (a), dropped whole.
   - **Mermaid** shows as code. Drawing it is an optional part, fetched the first time a document uses it (the Human, 2026-12-04; not built).
-  - **Links and images: (a)**, as the local-file rule (D88): links to `.md` files open in the viewer, web links open as pages in a new lane at the top (D217), images load from the file's folder and below or from the web.
+  - **Links and images: (a)**, as the local-file rule (D88): links to `.md` files open in the viewer and links to table files in the grid, wherever the file is (D231, D232), web links open as pages in a new lane at the top (D217), images load from the file's folder and below or from the web.
   - **Maths: (a)**, `$…$` inline and `$$…$$` for display, as MathML (D47).
 - **Why:** comrak covers nearly all of the wider dialect in Rust for about 0.9 MB (`src/markdown.md`, "What it costs"). Pandoc's attribute divs, trailing-colon divs and simple or multiline tables would need a parser of our own (this decision's first reopen trigger), and Pandoc itself is GPL and large. Raw HTML follows GitHub, the largest single source of Markdown files, whose files use `<details>`, `<kbd>` and the like; cleaning it in Rust keeps D47's rule that a file can't run or embed anything. Over (e): a setting is more to learn and test for little gain.
 - **Rejected:** writing our own pre-pass for Pandoc's forms; accepting the gaps unguarded, where a trailing-colon fence swallowed the document; dropping raw HTML whole (GitHub's files lose their collapsible sections and keys).
@@ -2248,14 +2257,15 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Trust is a customizable master switch; take the safer path, and say so once; Familiarity (browsers keep their state). **Changes:** D154 ("the switch is never stored").
 - **Reopen trigger:** A shared-computer user is surprised by a trusted launch.
 
-### D228. The table viewer: files only, on Polars (G37)
-- **Question:** Where does the table viewer's engine run, and which engine?
-- **Options:** (a) GlueSQL with Arrow; (b) DuckDB embedded; (c) Polars, trimmed to the formats used, in Rust; (d) DuckDB compiled to WebAssembly in the page; Arrow alone with no SQL; Arrow with a SQL subset of our own. DataFusion was ruled out earlier as too large (the Human, 2026-11-27).
-- **Decision** (the Human, 2026-11-28 11:07): (c). The viewer opens files (CSV, Parquet, JSON, Arrow IPC), not databases. Polars runs in Rust, built with only the formats and SQL used; rows go to the page as it scrolls. The query bar takes Polars' SQL, a practical PostgreSQL-flavoured subset for querying (joins, `WITH`, window functions, aggregates; no `INSERT` or `UPDATE`). Arrow Flight SQL (W8) is dropped for now: databases are a later addition, as a client whose Arrow results become one more table in the same grid.
-- **Why:** Polars is a data-frame library, not a database: it reads files directly with no import and no database file, which is what the Human meant. It is Arrow-based, fast, MIT-licensed, and has the analysis functions a data viewer needs. Over GlueSQL and DuckDB: both are embedded databases, which the Human didn't want. Over the WebAssembly engine: a large script in our own page, with the data passing through the page. Over Arrow alone: no query bar.
-- **Principles:** One thing well; Minimalism (files only, databases later); Trust (data stays in Rust).
+### D228. The table viewer: files only, read with Apache Arrow (G37)
+- **Question:** Where does the table viewer's reading run, and on what?
+- **Options:** (a) GlueSQL with Arrow; (b) DuckDB embedded; (c) Polars, trimmed to the formats used, in Rust; (d) DuckDB compiled to WebAssembly in the page; (e) Arrow alone, with no SQL; (f) Arrow with a SQL subset of our own. DataFusion was ruled out earlier as too large (the Human, 2026-11-27).
+- **Decision** (the Human, 2026-11-28 11:07: (c); **changed** 2026-12-01 19:20 to (e) for W6, with the SQL engine left to W7): the viewer opens files (CSV, Parquet, JSON lines, Arrow IPC), not databases, read in Rust with Apache Arrow's readers (arrow-csv, arrow-json, arrow-ipc, parquet). Rows go to the page only as it scrolls; the data stays in Rust. The SQL engine for the query bar (W7) is an optional part, chosen when W7 is planned. Arrow Flight SQL (W8) is dropped for now: databases are a later addition, as a client whose Arrow results become one more table in the same grid.
+- **Why:** W6's first task measured Polars at 91.5 MB added to a release build (63.7 MB at its minimum) against the 30 MB line the Human set, a stop; Arrow's readers add 15.0 MB, with first screens in milliseconds (`tests/measure/polars.sh` on the branch `w6/t1-polars`, `36f40c8`, not merged). Over GlueSQL and DuckDB: both are embedded databases, which the Human didn't want. Over the WebAssembly engine: a large script in our own page, with the data passing through the page.
+- **Rejected:** Polars in the core (its size); GlueSQL and DuckDB (embedded databases); DuckDB as WebAssembly in the page (the data through the page).
+- **Principles:** a lean core; Trust (the data stays in Rust); One thing well; Minimalism (files only, databases later).
 - **Closes:** G37. **Drops for now:** W8 and its gate G38.
-- **Reopen trigger:** W6's first task finds Polars' added size or its speed unacceptable (a stop, back to the Human); or the Human wants databases.
+- **Reopen trigger:** W7's planning, for the SQL engine; or the Human wants databases.
 
 ### D229. Notices live in a notice pane
 - **Question:** Where do notices go, how do several show, and how do they leave?
@@ -2311,10 +2321,24 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
   - **Its own scheme.** A Markdown page is served on our own scheme (`mako-md://local/<path>`), never as a `file:` page. Rust answers each request after resolving the path, symbolic links included, and refuses anything outside the file's folder and below. Only the page and the folder's images are served. Files are opened, then checked by the opened file's real path.
   - **No scripts:** JavaScript is off in the view, and every answer carries a strict policy naming no script source.
   - **Caps:** the file at 4 MiB, an image at 32 MiB, and a page's images together at 64 MiB.
-  - **From a local web page:** it may open a `.md` only in its own folder or below, by a user's click in its main frame (D88's folder rule).
-  - **A lane made from a link** is checked again when it opens, and stays checked after a restart and when reopened (the Human, 2026-12-04: nothing changes over a restart). `navigator.toml` version 6 marks such a page (`link`); older files read with no marks. A page the user names (typed, dropped, picked) is unmarked.
+  - **From a Markdown page. Changed** (the Human, 2026-12-05 06:47): a link to another `.md` opens wherever the file is, judged by its real path, as a link to a table does (D232). Until then it was the file's own folder and below. A Markdown page runs no script, so nothing can steer the user's click.
+  - **From a local web page:** a user's click in its main frame opens a `.md` wherever it is, judged (D88 as changed 2026-12-05). Until then it was the page's own folder and below.
+  - **A lane made from a link** is checked again when it opens, and stays checked after a restart and when reopened (the Human, 2026-12-04: nothing changes over a restart). `navigator.toml` version 6 marks such a page (`link`); older files read with no marks. A page the user names (typed, dropped, picked) is unmarked. A lane made from a link to a table file is checked the same way, with the same marks (W6); one whose address can't be placed doesn't open.
   - **The reader: (a)**, one reading thread per Markdown view, so a stalled disk stalls only the page that reads it.
 - **Why:** Isolating the cause over detecting it: it needs no number anyone picked, and no timer. A thread stuck on a dead mount stays until its read returns, which is stated as the cost (`src/wrapper/mod.md`, "One reader per view").
-- **Rejected:** (b), a timer, and arbitrary; (c), arbitrary; (d), more code for little gain; (e), not possible on hung mounts; for a lane restored from a link, opening it as a typed address is (it changed over a restart).
+- **Rejected:** (b), a timer, and arbitrary; (c), arbitrary; (d), more code for little gain; (e), not possible on hung mounts; for a lane restored from a link, opening it as a typed address is (it changed over a restart); for a Markdown page's links, its own folder and below (unfamiliar, and the page can't steer a click).
 - **Principles:** Trust; no timers (D57); D86 (fix causes).
+- **Reopen trigger:** None.
+
+### D232. Which files open as a table, and how
+- **Question:** Which files open in the grid by themselves, and how does JSON get there?
+- **Options:** not recorded beyond the one rejected below.
+- **Decision** (the Human, 2026-12-04 08:01–08:09, option (c) of those put):
+  - **CSV, Parquet and Arrow** (`.csv`; `.parquet` or `.pq`; `.arrow`, `.ipc` or `.feather`, in any letter case) open in the grid by every way in: a typed `file:` address, a drop on the launcher or the address field, the drop card's picker, the Table card's picker, and a local page's link (D88). The Table card's picker lists only these.
+  - **JSON** is not opened as a table by itself: it opens as text, as WebKit shows it. **Open as Table** is in the View menu (Linux: the ☰ menu) and the right-click menu, enabled only on a local JSON page shown as text.
+  - **Not remembered over a restart** (the Human, 2026-12-04 20:15): a JSON page opened as a table reopens as text. Rejected: a saved `view` field (a format change) and a marker in the address.
+  - **From a Markdown page** (the Human, 2026-12-04 20:29): a link to a table file opens in the grid, wherever the table is, judged, as a local web page's does.
+- **Why:** Most JSON isn't a table (only newline-delimited JSON is), and opening it in the grid showed an error where the browser used to show text.
+- **Rejected:** JSON opening in the grid by itself, as W6's third task first built it.
+- **Principles:** Familiarity (a JSON file looks as it does in other browsers).
 - **Reopen trigger:** None.

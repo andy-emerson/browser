@@ -1,6 +1,6 @@
 # Measuring a dialog's words (Linux)
 
-The scripts behind `docs/measurements-m5-dialog-text.md`. Run every step
+The scripts behind `docs/measurements/measurements-m5-dialog-text.md`. Run every step
 from this folder: the scripts look for the measuring copy's binary in
 `bin/`, keep their scratch in `work/`, and take every OUTDIR as a folder
 under this one.

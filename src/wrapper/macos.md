@@ -14,7 +14,7 @@ WebKitGTK's filters (`viewer.md`). The block lists are downloaded with Foundatio
 
 macOS is built and tested by the Human, not by the Agent (D49): this file
 isn't compiled where the rest is checked. What was seen on a Mac is in
-the Agent's record, `docs/plans/M5-mac-sessions.md`, and the Human's
+the Agent's record, `docs/archive/plans/M5-mac-sessions.md`, and the Human's
 manual-check results, which the notes below cite by session and step.
 The whole file, as of M5 part 2's `640cda9`, was built on a Mac (the
 record's requests 66 to 69, 2026-11-23: it built, and `cargo test` and
@@ -872,6 +872,8 @@ pub fn build_content(
     on_link: impl Fn(i64, &str) + 'static,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
+    as_table: impl Fn() + 'static,
+    refuse_file: impl Fn(String) + 'static,
     sent: impl Fn(String, String) + 'static,
 ) -> wry::Result<WebView> {
     let navigate: Rc<dyn Fn(String) -> bool> = Rc::new(navigate);
@@ -901,10 +903,12 @@ pub fn build_content(
     hook_link_menu(&view);
     let pressed = Rc::new(mako::ui::PressSeen::default());
     watch_presses(&view, pressed.clone());
+    remember_file_links(&view, FileLinks { navigate: navigate.clone(), refuse: Box::new(refuse_file) });
     let behind = Behind { navigate, open: Box::new(behind), log: Box::new(on_link), pressed };
-    front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, (ended, Box::new(sent)));
+    front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, (ended, Box::new(sent)), Box::new(as_table));
     if opener.is_none() {
         add_anchoring(&view)?;
+        hear_file_links(&view)?;
     }
     Ok(view)
 }
@@ -926,8 +930,9 @@ controller (`view.manager()`, wry's handle on it), in a named
 `WKContentWorld` (`worldWithName:`), which WebKit keeps apart from the
 page's world. It is injected at document start, in every frame (not for
 the main frame only: the click guard runs in each, and the script anchors
-only in the top-level frame). No script message handler is added, in that
-world or any other. It needs
+only in the top-level frame). The one script message handler in that
+world is added beside it ("A local page's links out of its folder"); none
+is added in any other. It needs
 the `WKUserScript` and `WKContentWorld` features of `objc2-web-kit`
 (`Cargo.toml`).
 
@@ -954,6 +959,155 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
     }
     Ok(())
 }
+```
+
+### A local page's links out of its folder
+
+A local page is loaded with its own folder as its read access
+(`load_url`), and WebKit drops a link out of that folder before it asks
+the navigation delegate anything (the Human's hands-on, manual check step
+237). But a link the user clicks on a local page opens a Markdown or
+table file wherever it is (the Human's ruling of 2026-12-05 06:22, (a);
+any other file only in the page's folder or below, which WebKit's read
+access already allows). So the anchoring script, in its own world,
+reports a click out of the folder on the top-level page itself and
+prevents its default (`assets/content/anchoring.js`, "A local page's
+link out of its folder"): a genuine one (`isTrusted`), in the main
+frame, of the primary button with no modifier (here) or of the middle
+button or with ⌘ (behind), on a `file:` link with no host, out of the
+page's folder, with no target naming another window. Its one channel is the click
+guard's script message handler, `makoGuard` (one of the two R3 allows),
+added in the anchoring script's world only
+(`addScriptMessageHandler:contentWorld:name:`, macOS 11), so the page's
+own world has no `window.webkit` of ours and its scripts can't send one;
+a page's script that clicks a link (`a.click()`) makes an event that
+isn't trusted, which the script never reports. The guard's own messages
+(a copy's report, a link's text) come on it too and are ignored here:
+the guard at the widget is not built on macOS ("The guard at the
+widget"). The script sends this message on macOS only
+(`navigator.platform`), since WebKitGTK follows such a link itself.
+
+The message is `F`, a tab, `here` or `behind` for a viewer's file by
+its name, or `refused` for any other, a tab, and the link's address. It
+is judged in the view that sent it, named by the message
+itself (`WKScriptMessage`'s `webView`), not the one the handler was
+added for: a pop-up's view shares its opener's user content controller
+(`build_content`, `opener`), so its script's messages reach the
+opener's handler. Every content view, a pop-up's included, is
+remembered with its own judge (`FileLinks`, kept weakly by view in
+`FILE_LINK_VIEWS`); a message from a view that isn't one of them, or
+that isn't showing a `file:` page, or isn't from its main frame, or
+names anything but a `file:` address with no host, is ignored.
+
+A link to a Markdown or table file (`markdown::is_markdown`,
+`grid::is_table`, the browser's own judgement of the name, whatever the
+script said) is judged as a link the user followed (`wrapper::judging`,
+`Followed::Here` or `Behind`) by that view's own judge
+(`wrapper/mod.md`, `judge`), which opens it itself, judged and checked
+again as it opens, as any such link is; it never loads in the view. Any
+other is refused with its notice (`FileLinks::refuse`,
+`ui::Refused::PageFileLink`, `OutsideFolder`), where WebKit alone would have dropped the
+click with no word: a local page's script can steer the user's click (a
+link swapped as it is pressed, or an invisible link over the page), so
+only a viewer's file, which runs nothing, opens from outside the folder
+(the security review of 2026-12-05). Each report is logged
+(`file-link`).
+
+What isn't covered: Return on a focused link is reported only if WebKit
+makes its click from the key a trusted event (`detail` 0), and ⌘-Return
+only if that click carries ⌘; a page's own listener that prevents the
+click's default runs after the script's, so such a link is followed
+anyway; a link in a frame, one naming another window, or a `file:` link
+with a host (`file://server/…`) is left to WebKit, which drops it out
+of the folder. Unchecked: not yet built or run on macOS; the handler's
+class declares no protocol, as the navigation delegates here don't, on
+the reading that WebKit calls its selector without asking.
+
+```rust
+struct FileLinks {
+    navigate: Rc<dyn Fn(String) -> bool>,
+    refuse: Box<dyn Fn(String)>,
+}
+
+thread_local! {
+    static FILE_LINK_VIEWS: RefCell<Vec<(objc2::rc::Weak<WKWebView>, Rc<FileLinks>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn remember_file_links(view: &WebView, links: FileLinks) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    FILE_LINK_VIEWS.with(|views| {
+        let mut views = views.borrow_mut();
+        views.retain(|(v, _)| v.load().is_some());
+        views.push((objc2::rc::Weak::from_retained(&webview), Rc::new(links)));
+    });
+}
+
+fn file_links_of(webview: &WKWebView) -> Option<Rc<FileLinks>> {
+    FILE_LINK_VIEWS.with(|views| {
+        views.borrow().iter().find(|(v, _)| v.load().is_some_and(|v| std::ptr::eq(&*v, webview))).map(|(_, l)| l.clone())
+    })
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "MakoFileLinks"]
+    struct FileLinkHandler;
+
+    impl FileLinkHandler {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _controller: &AnyObject, message: &AnyObject) {
+            let main: bool = unsafe {
+                let frame: Option<Retained<AnyObject>> = msg_send![message, frameInfo];
+                frame.is_some_and(|f| msg_send![&*f, isMainFrame])
+            };
+            let body: Option<Retained<AnyObject>> = unsafe { msg_send![message, body] };
+            let Some(text) = body.as_deref().and_then(|b| b.downcast_ref::<NSString>()).map(|t| t.to_string()) else { return };
+            let Some((how, url)) = text.strip_prefix("F\t").and_then(|r| r.split_once('\t')) else { return };
+            let followed = match how {
+                "here" => Some(super::Followed::Here),
+                "behind" => Some(super::Followed::Behind),
+                "refused" => None,
+                _ => return,
+            };
+            let sender: Option<Retained<WKWebView>> = unsafe { msg_send![message, webView] };
+            let links = sender.as_deref().and_then(file_links_of);
+            let page = sender.as_deref().map(current_url_of).unwrap_or_default();
+            let heard = main && links.is_some() && page.starts_with("file:") && is_local_file(url);
+            crate::testlog::event!("file-link", { "url": url, "how": how, "heard": heard });
+            let (Some(links), true) = (links, heard) else { return };
+            let viewer = mako::viewer::markdown::is_markdown(url) || mako::grid::is_table(url);
+            let Some(followed) = followed.filter(|_| viewer) else {
+                (links.refuse)(url.to_string());
+                return;
+            };
+            super::judging(followed, || (links.navigate)(url.to_string()));
+        }
+    }
+
+    unsafe impl NSObjectProtocol for FileLinkHandler {}
+);
+
+fn is_local_file(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| u.scheme() == "file" && u.host_str().is_none_or(str::is_empty) && u.to_file_path().is_ok())
+}
+
+fn hear_file_links(view: &WebView) -> wry::Result<()> {
+    use objc2_web_kit::WKContentWorld;
+    let mtm = MainThreadMarker::new().ok_or(wry::Error::InitScriptError)?;
+    let handler: Retained<FileLinkHandler> = unsafe { msg_send![FileLinkHandler::alloc(), init] };
+    unsafe {
+        let world = WKContentWorld::worldWithName(&NSString::from_str(super::ANCHORING_WORLD), mtm);
+        let _: () = msg_send![
+            &*view.manager(),
+            addScriptMessageHandler: &*handler,
+            contentWorld: &*world,
+            name: &*NSString::from_str(GUARD_HANDLER)
+        ];
+    }
+    Ok(())
+}
+
+const GUARD_HANDLER: &str = "makoGuard";
 ```
 
 ## Which view was clicked
@@ -1180,8 +1334,9 @@ pub fn watch_menus(_view: &WebView) -> Rc<Cell<bool>> {
 ## The guard at the widget
 
 Not built on macOS yet (`wrapper/mod.md`, "The guard at the widget",
-Q37): no handler is registered, so the script's messages go nowhere and
-only its own guard runs, as before. A link's text (D218) is reported
+Q37): its handler is registered only to hear a local page's links out of
+its folder ("A local page's links out of its folder"), and the guard's
+own messages are ignored, so only the script's own guard runs, as before. A link's text (D218) is reported
 through that same handler, so on a Mac the lane opened behind keeps an
 empty title until the page loads. The design, and what to check on a
 Mac, are in the Mac list (M5, "T3 Q37").
@@ -1572,14 +1727,17 @@ the folder chooser above is on the Settings window. Its answer comes to
 the completion handler: the file's path for `NSModalResponseOK` (1), if
 its URL is a file's, none otherwise; it is handed on (`done`). One sheet
 at a time on the window (`attachedSheet`): a second click while one is up
-does nothing, logged as skipped. Public API only (D160). The test log has
+does nothing, logged as skipped. Given extensions (`only`, the Table
+card's, W6), the panel offers only files named with one of them
+(`allowedFileTypes`, deprecated since macOS 12 for content types but
+still answered, and the extensions are what the reader goes by). Public API only (D160). The test log has
 `file-chooser` as it shows (`open`) and as it is answered (`closed`).
 
 Unchecked on a Mac: all of it, written from Apple's documentation.
 
 ```rust
 impl Container {
-    pub fn choose_file(&self, title: &str, done: impl Fn(Option<PathBuf>) + 'static) {
+    pub fn choose_file(&self, title: &str, only: &[&str], done: impl Fn(Option<PathBuf>) + 'static) {
         let window = self.window.ns_window() as *mut AnyObject;
         let sheet: *mut AnyObject = unsafe { msg_send![window, attachedSheet] };
         if !sheet.is_null() {
@@ -1592,6 +1750,11 @@ impl Container {
             let _: () = msg_send![&*panel, setCanChooseDirectories: false];
             let _: () = msg_send![&*panel, setAllowsMultipleSelection: false];
             let _: () = msg_send![&*panel, setMessage: &*NSString::from_str(title)];
+            if !only.is_empty() {
+                let types: Vec<Retained<NSString>> = only.iter().map(|ext| NSString::from_str(ext)).collect();
+                let types = NSArray::from_retained_slice(&types);
+                let _: () = msg_send![&*panel, setAllowedFileTypes: &*types];
+            }
             let answered = panel.clone();
             let handler = RcBlock::new(move |response: isize| {
                 let file = if response == 1 {
@@ -1606,7 +1769,7 @@ impl Container {
             });
             let _: () = msg_send![&*panel, beginSheetModalForWindow: window, completionHandler: &*handler];
         }
-        crate::testlog::event!("file-chooser", { "state": "open" });
+        crate::testlog::event!("file-chooser", { "state": "open", "only": only });
     }
 }
 ```
@@ -1972,6 +2135,19 @@ provisional).
 
 ```rust
 pub const LOADS_FOLDERS: bool = false;
+```
+
+`behind_in_folder` says whether a local page's link opened behind to a
+file that is neither Markdown nor a table must lie in the page's folder
+or below (`wrapper/mod.md`, `judge`). On macOS it must: a click on such
+a link out of the folder opens nothing (the Human's ruling of 2026-12-05
+06:22, (a); "A local page's links out of its folder"), so behind opens
+nothing either.
+
+```rust
+pub fn behind_in_folder() -> bool {
+    true
+}
 ```
 
 ## The saved store
@@ -3030,7 +3206,11 @@ commit.
 
 ```rust
 pub fn current_url(view: &WebView) -> String {
-    let url = unsafe { view.webview().URL() };
+    current_url_of(&view.webview())
+}
+
+fn current_url_of(webview: &WKWebView) -> String {
+    let url = unsafe { webview.URL() };
     url.and_then(|url| url.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
 }
 ```
@@ -4208,6 +4388,7 @@ the view would get no front piece, and run on wry's delegates alone.
 ```rust
 type SignIns = (Rc<RefCell<mako::ui::ViewNavigator>>, Box<dyn Fn(String, String)>);
 
+#[allow(clippy::too_many_arguments)]
 fn front_delegates(
     view: &WebView,
     downloads: &Downloads,
@@ -4216,6 +4397,7 @@ fn front_delegates(
     behind: Behind,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
     (nav, sent): SignIns,
+    as_table: Box<dyn Fn()>,
 ) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
@@ -4234,6 +4416,7 @@ fn front_delegates(
         on_failed: Box::new(on_failed),
         nav,
         sent,
+        as_table,
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -4321,6 +4504,7 @@ struct FrontDelegateIvars {
     on_failed: Box<dyn Fn(super::LoadFailed) -> bool>,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
     sent: Box<dyn Fn(String, String)>,
+    as_table: Box<dyn Fn()>,
 }
 ```
 
@@ -4715,6 +4899,11 @@ define_class!(
             if let Some(item) = item {
                 self.download_with(item);
             }
+        }
+
+        #[unsafe(method(openAsTable:))]
+        fn open_as_table(&self, _item: Option<&AnyObject>) {
+            (self.ivars().as_table)();
         }
 
         #[unsafe(method(respondsToSelector:))]
@@ -5118,8 +5307,36 @@ of WKWebView (`super`). Then it takes the menu's Download items.
 unsafe extern "C-unwind" fn link_menu_will_open(view: &WKWebView, _cmd: Sel, menu: &AnyObject, event: *mut AnyObject) {
     let _: () = unsafe { msg_send![super(view, objc2::class!(WKWebView)), willOpenMenu: menu, withEvent: event] };
     take_download_items(view, menu);
-    if front_of(view).is_none() {
-        drop_web_search(menu);
+    match front_of(view) {
+        None => drop_web_search(menu),
+        Some(front) => add_open_as_table(view, menu, &front),
+    }
+}
+```
+
+**Open as Table.** Over a content view whose address is a local JSON
+file's (`grid::is_json`, from WKWebView's own `URL`), the menu gets
+Open as Table at its end, after a line (W6), as on Linux: an
+`NSMenuItem` whose target is the view's front piece and whose action,
+`openAsTable:`, does what `build_content` was given (`as_table`, which
+sends `ViewEvent::OpenAsTable`), and main shows the page in the grid. A
+menu item holds its target weakly; the front piece lives as long as the
+view is wry's (above). Unchecked: not yet built or run on macOS.
+
+```rust
+fn add_open_as_table(view: &WKWebView, menu: &AnyObject, front: &FrontDelegate) {
+    let url = unsafe { view.URL() }.and_then(|url| url.absoluteString()).map(|s| s.to_string());
+    if !url.is_some_and(|url| mako::grid::is_json(&url)) {
+        return;
+    }
+    unsafe {
+        let line: Retained<AnyObject> = msg_send![objc2::class!(NSMenuItem), separatorItem];
+        let _: () = msg_send![menu, addItem: &*line];
+        let item: Retained<AnyObject> = msg_send![objc2::class!(NSMenuItem), new];
+        let _: () = msg_send![&*item, setTitle: &*NSString::from_str("Open as Table")];
+        let _: () = msg_send![&*item, setTarget: front];
+        let _: () = msg_send![&*item, setAction: sel!(openAsTable:)];
+        let _: () = msg_send![menu, addItem: &*item];
     }
 }
 ```
