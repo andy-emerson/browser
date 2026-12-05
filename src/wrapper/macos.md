@@ -266,6 +266,8 @@ impl Container {
 
     pub fn keep_clear(&self, _clear: [Option<Rect>; 4]) {}
 
+    pub fn keep_popup_clear(&self, _popup: Option<Rect>) {}
+
     pub fn outline(&self, outline: Option<Outline>) {
         let Some(mtm) = MainThreadMarker::new() else { return };
         let Some(parent) = content_view(&self.window) else { return };

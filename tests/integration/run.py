@@ -18348,9 +18348,16 @@ def scenario_menu():
             return
         seen["arr"], seen["empty"], seen["empty state"] = arr, items, menus_state_now()
         k = seen["keys"]
-        for name, key in (("down", "Down"), ("down 2", "Down"), ("up", "Up"), ("end", "End"), ("home", "Home")):
+        # Each key's effect is read until it shows (up to five reads): the
+        # page may not have handled a key yet when its read is answered.
+        for name, key, want in (("down", "Down", "submenu-file"), ("down 2", "Down", "submenu-view"),
+                                ("up", "Up", "submenu-file"), ("end", "End", "item-settings"),
+                                ("home", "Home", "submenu-file")):
             xdo("key", key)
-            k[name] = menu_focused(popup_rects(st, f"key {name}"))
+            for _ in range(5):
+                k[name] = menu_focused(popup_rects(st, f"key {name}"))
+                if k[name] == want:
+                    break
         # Right opens File (its row has the keyboard), Left goes back.
         seen["right"] = menu_key_go(st, "Right", "File", "Right on File")
         k["right"] = menu_focused(seen["right"][1])
@@ -18667,10 +18674,10 @@ def scenario_menu_markdown():
     Human, 2026-12-05), by the rule the Mac's menu bar greys by
     (ui::Ui::menu_items, its kind half): a Markdown page (notes/a.md, typed) and then an
     ordinary web page (bb-one, typed) differ. On the Markdown page, File
-    holds Download Markdown and View the Edit/Preview toggle, but no Print or zoom, and Edit, whose find doesn't act on a
-    Markdown view, is hidden; on the web page File holds Print and no
-    Download Markdown, View holds Zoom In and no Show Editor, and Edit is
-    shown. Each level is as tall as its rows, unscrolled, at 1200 by 800."""
+    holds Download Markdown and View the Edit/Preview toggle; Print, the
+    zoom and Edit's find are there, greyed (not built for a Markdown view
+    yet); on the web page File holds Print and no Download Markdown, View
+    holds Zoom In, enabled, and no Edit/Preview toggle. Each level is as tall as its rows, unscrolled, at 1200 by 800."""
     root = markdown_tree("menu")
     a_url = "file://" + str(root / "notes" / "a.md")
     seen = {}
@@ -18721,14 +18728,18 @@ def scenario_menu_markdown():
                   "unscrolled", bool(applies[0]) and ok, what)
     rows = lambda page, level: menu_rows(((seen.get(page) or {}).get(level) or (None, None))[1])[0]
     md_file, md_view, md_top = rows("md", "File"), rows("md", "View"), rows("md", "top")
-    check(f"{label}: on the Markdown page File holds Download Markdown, not Print; View Show Editor, no zoom",
-          "item-download-markdown" in md_file and "item-print" not in md_file and "item-toggle-preview" in md_view
-          and "item-zoom-in" not in md_view, (md_file, md_view))
-    check(f"{label}: ... and Edit, none of whose items apply there, is hidden", bool(md_top) and "submenu-edit" not in md_top,
-          md_top)
+    check(f"{label}: on the Markdown page File holds Download Markdown, View the Edit/Preview toggle",
+          "item-download-markdown" in md_file and "item-toggle-preview" in md_view, (md_file, md_view))
+    grey = lambda page, level: {n for n, i in ((((seen.get(page) or {}).get(level) or (None, None))[1]) or {}).items()
+                                if isinstance(n, str) and n.startswith("item-") and i.get("disabled") is True}
+    check(f"{label}: ... and Print and the zoom are there, greyed (not built for it yet)",
+          {"item-print"} <= grey("md", "File") and {"item-zoom-in", "item-zoom-out", "item-actual-size"} <= grey("md", "View"),
+          (grey("md", "File"), grey("md", "View")))
+    check(f"{label}: ... and Edit is shown", "submenu-edit" in md_top, md_top)
     web_file, web_view, web_top = rows("web", "File"), rows("web", "View"), rows("web", "top")
-    check(f"{label}: on the web page File holds Print, not Download Markdown; View Zoom In, not Show Editor",
-          "item-print" in web_file and "item-download-markdown" not in web_file and "item-zoom-in" in web_view
+    check(f"{label}: on the web page File holds Print, not Download Markdown; View Zoom In, enabled, not the "
+          "Edit/Preview toggle", "item-print" in web_file and "item-download-markdown" not in web_file
+          and "item-zoom-in" in web_view and "item-zoom-in" not in grey("web", "View")
           and "item-toggle-preview" not in web_view, (web_file, web_view))
     check(f"{label}: ... and Edit is shown", "submenu-edit" in web_top, web_top)
 

@@ -11718,8 +11718,12 @@ fn the_popup_is_sent_the_items_for_the_kind_greyed_by_the_moment() {
     let md = names(&md);
     assert!(sub(&md, "View").contains(&"toggle-preview"), "a Markdown page: the Edit/Preview toggle ({md:?})");
     assert!(sub(&md, "File").contains(&"download-markdown"), "a Markdown page: Download Markdown ({md:?})");
-    assert!(!sub(&md, "File").contains(&"print"), "printing isn't for its kind ({md:?})");
-    assert!(!sub(&md, "View").contains(&"zoom-in") && !md.iter().any(|(t, _)| *t == "Edit"), "find and zoom aren't for its kind ({md:?})");
+    let (_, md_subs, _) = menu(&ui, System::Linux);
+    let g = greyed(&md_subs);
+    assert_eq!(sub(&md, "Edit"), ["find", "find-next", "find-previous"], "Edit is shown on a Markdown page ({md:?})");
+    for c in ["print", "find", "find-next", "find-previous", "zoom-in", "zoom-out", "actual-size"] {
+        assert!(g.contains(&c), "{c}: there, greyed on a Markdown page (not built for it yet) ({g:?})");
+    }
     assert!(ui.open_popup(Popup::ClearData));
     assert_eq!(ui.popup_state(System::Linux), Some(PopupState::ClearData { history: true, cookies: true, cache: true }));
     assert!(ui.open_popup(Popup::Shortcuts));
@@ -11764,9 +11768,14 @@ fn the_menu_shows_one_level_at_a_time() {
     ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
     assert!(ui.open_submenu(Some("Edit")), "a web page: Edit is shown");
     assert!(ui.close_panels() && ui.open_popup(Popup::Menu) && ui.open_submenu(Some("Edit")));
-    ui.bar(BarPage { url: "file:///home/a/notes.md".into(), markdown: true, markdown_mode: Some(Mode::Edit), ..BarPage::default() }, false, false);
-    assert_eq!(level(&ui), None, "a Markdown page under it hides Edit: the top level is shown");
+    ui.rows.new_launcher();
+    ui.bar(BarPage::default(), false, false);
+    assert_eq!(level(&ui), None, "the launcher under it hides Edit: the top level is shown");
     assert_eq!(ui.menu_height(), menu_box_height(ui.button_menu(System::Linux).0.len() + 1, 1));
+    assert!(ui.rows.select("r4"));
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
+    assert!(ui.button_menu(System::Linux).0.iter().any(|s| s.title == "Edit"), "Edit is shown again");
+    assert_eq!(level(&ui), None, "the hidden level was forgotten: it doesn't come back with its submenu");
 }
 ```
 

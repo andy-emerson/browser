@@ -2366,6 +2366,9 @@ impl Browser {
         };
         if moved && place.is_some() {
             self.place_popup(place);
+            if self.popup_shown.get() {
+                self.container.keep_popup_clear(place);
+            }
         }
         let open = self.ui.popup().map(ui::Popup::name);
         let level = match &sent.0 {

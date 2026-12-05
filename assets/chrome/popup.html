@@ -205,8 +205,8 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
     let focus = changed ? null : had;
     if (want && want.level === level) {
       focus = want.focus === "first" ? (items()[1]?.dataset.mako ?? null) : want.focus;
-      want = null;
     }
+    want = null;
     const again = focus && menu.querySelector(`[data-mako="${focus}"]`);
     if (again && !again.disabled) again.focus();
     else if (changed && document.activeElement && document.activeElement !== document.body) document.activeElement.blur();

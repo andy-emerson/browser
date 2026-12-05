@@ -264,6 +264,11 @@ impl Container {
         }
     }
 
+    pub fn keep_popup_clear(&self, popup: Option<Rect>) {
+        let [find, notices, downloads, _] = self.clear.get().unwrap_or([None; 4]);
+        self.keep_clear([find, notices, downloads, popup]);
+    }
+
     pub fn outline(&self, outline: Option<Outline>) {
         if self.outline.get() != outline {
             self.outline.set(outline);

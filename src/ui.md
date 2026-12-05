@@ -5274,7 +5274,7 @@ pub struct Ui {
     icons: std::collections::HashMap<String, String>,
     errors: std::collections::HashMap<String, ErrorPill>,
     popup: Option<Popup>,
-    menu_level: Option<&'static str>,
+    menu_level: std::cell::Cell<Option<&'static str>>,
     pub settings: Settings,
     pub favorites: Favorites,
     titled: std::collections::HashMap<String, String>,
@@ -5307,7 +5307,7 @@ impl Ui {
             icons: std::collections::HashMap::new(),
             errors: std::collections::HashMap::new(),
             popup: None,
-            menu_level: None,
+            menu_level: std::cell::Cell::new(None),
             settings: Settings::default(),
             favorites: Favorites::default(),
             titled: std::collections::HashMap::new(),
@@ -11540,15 +11540,13 @@ impl Ui {
                     Command::Back => (true, bar.is_some_and(|b| b.can_go_back)),
                     Command::Forward => (true, bar.is_some_and(|b| b.can_go_forward)),
                     Command::NextRow | Command::PreviousRow => (true, can_move),
-                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => {
-                        (!markdown, view)
-                    }
+                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => (true, view),
                     Command::ToggleFavorite => (true, bar.is_some_and(|b| b.starrable)),
                     Command::ToggleLaneFavorite => (true, self.lane_target().is_some()),
                     Command::TogglePreview => (markdown, bar.is_some_and(|b| matches!(b.markdown_mode, Some(Mode::Edit | Mode::Preview)))),
                     Command::DownloadMarkdown => (markdown, bar.is_some_and(|b| b.markdown_mode.is_some())),
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => (
-                        !markdown,
+                        true,
                         view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id)),
                     ),
                 };
@@ -11889,7 +11887,7 @@ impl Ui {
     pub fn open_popup(&mut self, popup: Popup) -> bool {
         let changed = self.popup != Some(popup);
         if changed {
-            self.menu_level = None;
+            self.menu_level.set(None);
         }
         let downloads = self.downloads.close();
         let suggest = self.close_suggest();
@@ -11898,7 +11896,7 @@ impl Ui {
     }
 
     pub fn close_popup(&mut self) -> Option<Popup> {
-        self.menu_level = None;
+        self.menu_level.set(None);
         self.popup.take()
     }
 
@@ -11914,7 +11912,7 @@ impl Ui {
             },
         };
         let changed = self.shown_level() != level;
-        self.menu_level = level;
+        self.menu_level.set(level);
         changed
     }
 
@@ -12078,8 +12076,12 @@ impl Ui {
     }
 
     fn shown_level(&self) -> Option<&'static str> {
-        let level = self.menu_level?;
-        self.button_menu(System::Linux).0.iter().any(|s| s.title == level).then_some(level)
+        let level = self.menu_level.get()?;
+        let shown = self.button_menu(System::Linux).0.iter().any(|s| s.title == level);
+        if !shown {
+            self.menu_level.set(None);
+        }
+        shown.then_some(level)
     }
 
     pub fn popup_state(&self, system: System) -> Option<PopupState> {
