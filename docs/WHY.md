@@ -79,13 +79,15 @@ Where the platforms differ, a question can get a different answer on each platfo
 
 **The shield's one rule** (the Human, 2026-11-23, R1; closed by the Human, 2026-11-23): **everything tied to the shield follows one rule, for now.** Untrusted, nothing outlives the page's store: cookies, site data, sign-ins and icons go at the first of its lane closing, quitting and a flip, and no visit is recorded. Trusted, they are kept. Each may later become an option the user sets. Evidence: D167, D168, D170, D182.
 
-**Trust is a customizable master switch** (the Human, 2026-11-25 00:59; its open question closed by the Human, 2026-11-27 23:08): the trust switch owns no behaviour of its own. It switches a set of behaviours, its members, each with a safer form and a looser one: untrusted gives the safer, trusted the looser. Each member has a setting that follows the switch or fixes it at one form (one form, not a form for each side). A new behaviour with a safer and a looser form joins the set, following the switch. Evidence: D154, D167, D168, and M6's Trust settings. Reopen trigger: a behaviour that can't be stated as safer or looser.
+**Trust is a customizable master switch** (the Human, 2026-11-25 00:59; its open question closed by the Human, 2026-11-27 23:08): the trust switch owns no behaviour of its own. It switches a set of behaviours, its members, each with a safer form and a looser one: untrusted gives the safer, trusted the looser. Each member has a setting that follows the switch or fixes it at one form (one form, not a form for each side). A new behaviour with a safer and a looser form joins the set, following the switch. Evidence: D154, D167, D168, M6's Trust settings, D227 (trust at launch) and D215 (passwords in addresses). Reopen trigger: a behaviour that can't be stated as safer or looser.
 
 **The shield governs what sites leave behind, not what the user chooses to keep** (the Human, 2026-11-27 23:08): a scope on the shield's one rule. Untrusted, nothing a site stores outlives the page; what the user keeps by their own act, such as a favorite, is kept either way, as a bookmark made in a private window is. Evidence: D204.
 
 **The container decides** (the Human, 2026-11-25 11:31; recorded 2026-11-27 23:08): where one thing works inside another, the one it works inside decides how it looks. Websites follow Mako's Appearance, not the system's. Evidence: D208.
 
 **A debug build may add logging, never behaviour** (the Human, 2026-11-28 09:00–09:07): a debug or test build differs from the release build only in what it records. It opens no port, takes no extra command, and loosens no check. Tests drive the app from outside, as a person would. It applies to both tracks, this repository and `mako-browser`. Evidence: the removal of the Chromium track's test-only remote debugging port (2026-11-28). **Scope** (the Human, 2026-11-28 09:15): it governs every build a person runs, debug or release. The `test-hooks` build (WHAT, "Test hooks") is outside it: it is never shipped or handed to anyone and exists only for the automated suite, which drives it with stand-in servers, exit timers and the pane's drag driver. Rejected: rewriting the suite to drive only from outside (weeks of work for no user-facing gain).
+
+**Take the safer path, and say so once** (the Human, 2026-12-01; worded 2026-12-04): when Mako can't honour a saved choice, or changes one on its own, it takes the safer path, says so once in the notice pane, and offers one click to what you chose. Never a dialog. Not at quit, where you are present and asked directly (D226). Evidence: D227 (trust at launch); D31 (a damaged lanes file set aside and said once); D230; the deferred Appearance notice. Reopen trigger: notices pile up at launch often enough to be noise.
 
 Optimization isn't a principle. It's the one justified exception to Simplicity, and the root itself guides it: being better at the one thing. Evidence: D5, D11, D13, D31, D32, D37, D43, D44.
 
@@ -304,6 +306,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Known risk:** In full screen a page can draw a fake address bar (B20, D66).
 - **Known risk:** A public frame inside a local app is judged as that app, so it can reach the local network (B1, G17; accepted for now by the Human, 2026-11-10).
 - **Reopen trigger:** WebKit marks its local-network setting stable (then Let it do its job).
+- **Changed by:** D215 (a password typed before a host is a member of the trust switch: refused at its safer form, opened as a sign-in at its looser one).
 
 ### D21. Page clipboard reads
 - **Question:** May a page read the clipboard without the user pasting?
@@ -1432,6 +1435,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** "Addresses belong in the address bar." No other browser puts messages in place of the address.
 - **Principles:** Familiarity.
 - **Changes:** the notices of M1–M3 (WHAT.md, "Notices"), D130 (a notice no longer changes what the field shows).
+- **Changed by:** D229 (notices live in a notice pane opened by a bell).
 
 ### D142. The link menu is the engine's
 - **Decision** (the Human, 2026-11-15): on both systems the right-click menu is WebKit's own (Open Link, Open Link in New Window, Download Linked File, Copy Link…), except on macOS its download items, which are ours (D160). "Open Link in New Window" makes a new lane and goes to it (D126). Opening a link in a lane that waits unloaded is left for later, with the shortcuts' background-open clicks (G16).
@@ -1920,6 +1924,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** Addresses belong in the address bar (D141). An error page is what every browser shows for a refused address. A page's own text never reaches the field or our page.
 - **Principles:** Familiarity, Security.
 - **Changes:** D141.
+- **Changed by:** D229 (the notice icon and its panel are replaced by the bell and the notice pane; a notice stays until answered, acknowledged or no longer true).
 
 ### D191. muda on the trusted list
 - **Question:** Native menus on macOS (B40) need a menu library tao doesn't give.
@@ -2038,6 +2043,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Options:** (a) keep the panel; (b) a window of its own, as Safari's.
 - **Decision** (the Human, 2026-11-25 01:05–01:09; the Mac's icon, 2026-11-26 12:59): (b). The settings are in groups. The bar's last button is a gear on the Mac, which opens Settings, and ☰ on Linux, which opens the menu holding Settings…. ⌘, and Ctrl+, open it too.
 - **Why:** A Mac app's settings are a window of their own. On each system the button's icon matches what it does: the same layout, different icons.
+- **Kept since** (the Human, 2026-12-04): Linux's Settings window takes Escape and Ctrl+W, as GNOME dialogs do. Each system's bar carries only its own icon (☰ on Linux, the gear on the Mac), placed by Rust when the page is served, so neither ships the other's unused icon.
 - **Principles:** Familiarity. **Changes:** D198 (panel → window), D188.
 - **Reopen trigger:** None.
 
@@ -2070,7 +2076,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Reopen trigger:** A common site's floating control needs holding.
 
 ### D211. Selecting on press, and the drop preview (S3, S4)
-- **Decision** (the Human, 2026-11-24 21:24): a lane is selected on press (Chrome's tabs). While dragging, the viewers preview the drop: live for running lanes, a placeholder card for the others, so a drag never starts a site.
+- **Decision** (the Human, 2026-11-24 21:24): a lane is selected on press (Chrome's tabs). While dragging, the viewers preview the drop: live for running lanes, a placeholder card for the others, so a drag never starts a site. After a press in the Sidebar, no tooltip shows until the pointer moves, as browsers do (on Linux, where WebKitGTK's late answer to the pointer's arrival showed an unloaded pill's address after its lane had started; found by the full-screen scenario, W2).
 - **Why:** Familiarity; and Security for the placeholder (no visit without a choice).
 - **Reopen trigger:** None.
 
@@ -2098,14 +2104,34 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Familiarity; Security (no other site's icon or title beside the failed address).
 - **Reopen trigger:** The Human's revisit, in use.
 
-### D215. Searching from the address field (reopens D180's exclusion)
+### D215. What the address field treats as an address (reopens D180's exclusion)
 - **Question:** What does the address field do with text that isn't an address?
-- **Options:** (a) nothing, as D180 has it; (b) search with a fixed engine; (c) search with an engine chosen in Settings, with a default.
-- **Decision** (the Human, 2026-11-27 23:09–23:20; changed 2026-11-28 08:27 from (c) to (b)): (b), Brave Search, with no Search setting. Text with a space, or with no dot and no scheme, is a search; `localhost`, IP addresses and anything with a scheme stay addresses. What the field suggests is D216.
-- **Why:** Every browser searches from its address field, so the exclusion cost familiarity and bought nothing. Brave Search has its own index, profiles no one and offers an API. One engine needs no setting and no list to keep (Minimalism); a setting can come later without a format break, since nothing is stored. Over DuckDuckGo: mostly Bing's index, with its ads through Microsoft. Over Google: it profiles users.
-- **Principles:** Familiarity, Minimalism.
-- **Changes:** D180.
-- **Reopen trigger:** Brave's results prove too weak in use, its terms change, or the Human wants another engine.
+- **Options:**
+  - (a) nothing, as D180 had it;
+  - (b) search with one fixed engine;
+  - (c) search with an engine chosen in Settings.
+- **Decision** (the Human, 2026-11-27 to 11-28; refined 2026-12-01, R3 to R5, and 2026-12-04): (b), Brave Search, with no setting. What the field suggests is D216. Typed text is read in this order:
+  1. **Text holding a password before a host** (`name:password@host`) is never searched. With no space it is a **member of the trust switch** (the Human, 2026-12-04, a1 and b1), with its own setting in Settings › Trust, "Passwords in addresses": Follow the trust switch (the default), Never open, or Always open. Changing it reloads no page. `settings.toml` is version 3 for it (D230).
+     - **Safer form (untrusted, by default):** refused. The error page shows in the page's place, and a notice offers one click to Settings.
+     - **Looser form (trusted):** the address loads **without** the name and password, which answer that site's first sign-in request once, kept or forgotten as a password typed in a site's sign-in box is (D182). The password never appears in the address field, the history, the lanes or a favorite.
+     - **A notice each time it is sent** (the Human, 2026-12-04 22:36): "Sent your sign-in to <site> as <name>", naming the site as the address really names it, never the password. It is posted the moment the name and password are sent, so it is true whether or not the site accepts them, and even if the page closes.
+     - Text with a space that holds a password is refused in both forms. A typed address with a user name but no password (`https://user@host`) is refused in both forms too.
+  2. **Text with a space** is a search, even when it starts like a scheme (`HTTP: the definitive guide`).
+  3. **A single name with a port and a path** (`nas:8080/`, `nas:8080/admin`) is an address over `http://` (D78). A bare `name:port` (`nas:8080`, `chapter:12`) is a search (the Human, 2026-12-04: as built).
+  4. **`localhost`, IP addresses, anything with a scheme, and text with a dot** stay addresses. Other text with no dot and no scheme is a search.
+  5. **Text with an `@` but no password** (`bob@nas`, `someone@example.com`) is a search: with no colon it holds no password in a form a browser would send (confirmed by the Human, 2026-12-04).
+- **Why:** Every browser searches from its address field. Brave Search has its own index and profiles no one. One engine needs no setting.
+  - A password before a host follows the trust switch, as its other members do. Chrome and Firefox open such addresses (Firefox warns first). Taking the password out of the address keeps it out of every saved record, and the switch still decides whether it is used at all (disguised addresses such as `www.mybank.com:login@evil.example`, plain `http://`, accidental pastes). The notice names the real site, as Firefox's warning does, without a dialog.
+  - Refusing a password with a space in both forms follows the trust principle: a pasted secret never goes to a search engine. A search for that syntax is a rare loss.
+  - "A space means search" removes a list of schemes that D215 never defined, and text with a space could never open as an address anyway.
+  - Port-and-path keeps D78's local addresses without making `chapter:12` a web address. This follows Firefox, which visits a host followed by a path.
+- **Rejected:**
+  - For a password before a host: always refused (unfamiliar; breaks router and NAS admin pages); a standalone setting (the switch already has a pattern for this); loading the address as typed (the password shown and saved in plain text); stripping it from saved files afterwards (the engine's own history keeps it); a confirmation dialog (no dialogs).
+  - For the overlap of a password and a space: letting the space win, which sends the password to Brave; and stripping the password before searching, which silently rewrites what was typed.
+  - For names with ports: any `name:port` being an address (Chrome's rule), which turns `chapter:12` into a URL; known hosts from history only (a lookup the suggestion list already nearly does); and every single name being a search, which breaks D78.
+- **Principles:** Familiarity, Minimalism, Trust; trust is a customizable master switch.
+- **Changes:** D180. Refines D78 for single names, and D20 for a typed password, which is refused only at its safer form.
+- **Reopen trigger:** Brave's results prove weak, its terms change, or real local addresses are refused often.
 
 ### D216. The address field filters what you've saved
 - **Question:** How does the address field suggest what you might mean?
@@ -2126,7 +2152,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 ### D218. Lanes added without visiting; no queue (closes D18's future feature)
 - **Question:** Is there a read-later queue?
 - **Options:** (a) none; (b) a "Later" section in Favorites; (c) a Queue tab.
-- **Decision** (the Human, 2026-11-28 08:27–08:39): (a), no designated queue. Instead, pages can be added to the Open tab without going to them, and a page doesn't load until its lane is selected: ⌘-click or middle-click on a link makes such a lane (it no longer loads in the background), as does dragging an item from History or Favorites into the Open tab. A drag's preview shows only pages already loaded, and placeholder cards for the rest (as built, D211).
+- **Decision** (the Human, 2026-11-28 08:27–08:39): (a), no designated queue. Instead, pages can be added to the Open tab without going to them, and a page doesn't load until its lane is selected: ⌘-click or middle-click on a link makes such a lane (it no longer loads in the background), as does dragging an item from History or Favorites into the Open tab. A drag's preview shows only pages already loaded, and placeholder cards for the rest (as built, D211). A lane added from a link is named by the link's text until it loads. An unloaded lane's second line in the Sidebar shows its site, or "Local file", with the full address on hover (the Human, 2026-12-04; the full address as the second line was rejected as unfamiliar).
 - **Why:** Saving for later is the Open tab itself plus Favorites, with nothing loading until wanted, so nothing new to learn and nothing reaching the network unasked.
 - **Principles:** Minimalism; Security (no load without the user's choice). **Changes:** D18, D83 (the queue in M8), the background open of a link (it no longer loads).
 - **Reopen trigger:** Unloaded lanes pile up unread.
@@ -2208,9 +2234,12 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 ### D227. Trust at launch: as it was at quit, by a setting (changes D154)
 - **Question:** D154 starts every launch untrusted. The Human found it annoying. Should the switch be remembered?
 - **Options:** (a) remember it as it was at quit; (b) a setting, "At launch: as it was at quit / always untrusted", defaulting to as it was at quit; (c) as before, always untrusted.
-- **Decision** (the Human, 2026-11-28 10:43–10:49): (b). The very first launch, with nothing remembered, is untrusted.
-- **Why:** Since D201 a launch loads nothing until the user chooses, so starting trusted no longer signs a page in on its own: the switch is just already on when the user chooses. The setting keeps "always untrusted" for someone who shares a computer, under the master-switch principle.
-- **Principles:** Trust is a customizable master switch; Familiarity (browsers keep their state). **Changes:** D154 ("the switch is never stored"), and through it WHAT's Launch and Trust sections and README's "how it starts every time", to be redrawn when it is built.
+- **Decision** (the Human, 2026-11-28 10:43–10:49; refined 2026-12-01): (b).
+  - A first launch, with no settings file, is untrusted, with no notice.
+  - If the setting can't be read (a bad value, an unreadable file, or a missing line in a current-version file, D230), Mako launches **untrusted** and posts a notice with **Trust now** and **Settings** (D229).
+- **Why:** Since D201 a launch loads nothing until the user chooses, so starting trusted no longer signs a page in on its own: the switch is just already on when the user chooses. The setting keeps "always untrusted" for someone who shares a computer, under the master-switch principle. A failure to read the choice lands on the safer side, under the principle that Mako takes the safer path when it can't honour a saved choice.
+- **Rejected:** for a setting that can't be read, falling back to "as it was at quit", which fails open.
+- **Principles:** Trust is a customizable master switch; take the safer path, and say so once; Familiarity (browsers keep their state). **Changes:** D154 ("the switch is never stored").
 - **Reopen trigger:** A shared-computer user is surprised by a trusted launch.
 
 ### D228. The table viewer: files only, on Polars (G37)
@@ -2222,3 +2251,49 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Closes:** G37. **Drops for now:** W8 and its gate G38.
 - **Reopen trigger:** W6's first task finds Polars' added size or its speed unacceptable (a stop, back to the Human); or the Human wants databases.
 
+### D229. Notices live in a notice pane
+- **Question:** Where do notices go, how do several show, and how do they leave?
+- **Decision** (the Human, 2026-12-01 to 12-04):
+  - **The bell.** A bell at the bar's right end, with a count badge, opens and closes a notice pane on the right. Escape closes it too; a click on the page doesn't.
+  - **The pane floats** over the page and never narrows it. The Sidebar may be open at the same time.
+  - **At launch,** the pane opens by itself once when there are launch notices, without taking the keyboard.
+  - **Notices.** Each is a collapsed line that expands when selected.
+    - Notices that only need acknowledging show a ✓ on their line.
+    - Notices that need an answer show their buttons only when expanded.
+  - **The top of the pane** has two buttons:
+    - **Sort**, which flips between "Newest first" and "Oldest first";
+    - **Acknowledge All**, greyed out when nothing awaits acknowledgement. It never answers a notice that needs an answer.
+  - **Identical notices merge into one** with a count.
+  - **A notice leaves** only when it is answered, acknowledged, or no longer true. There are no timers.
+  - Notice kinds, their actions and their conditions form a closed set in Rust, and only the pane can act on them.
+- **Why:**
+  - Seeing every open notice at once, before deciding any, avoids regretting an early choice (the Human's concern about several notices at launch).
+  - The bell is familiar.
+  - Floating keeps pages usable at any window width.
+  - Merging repeats stops a page from flooding the pane without hiding anything unseen.
+- **Rejected:**
+  - one notice at a time;
+  - the "‹ n of m ›" pager;
+  - a notice panel under the bar;
+  - "Clear All" that answers notices with defaults, rejected for risk;
+  - a maximum count, which makes notices vanish unseen;
+  - only one pane open at a time, which is unfamiliar and closes the Sidebar;
+  - a pane that pushes pages, which squeezes them in small windows;
+  - notices as a Settings tab, which hides the count and puts actions far from the page;
+  - a pop-up alert that fades, which needs a timer.
+- **Principles:** Familiarity, Trust; no timers (D57).
+- **Intended uses, not built:** a developer feed behind the Develop toggle (W11); a summary of what blocking caught.
+- **Changes:** D141, D190 (the notice icon and its panel).
+- **Reopen trigger:** the floating pane feels crowded beside the Sidebar.
+
+### D230. Settings files carry a version, and migration fills only what's missing
+- **Question:** What does a settings file from before a setting existed mean, and how is it brought up to date?
+- **Decision** (the Human, 2026-12-04):
+  - `settings.toml` is version 3. Versions 1 and 2 are older: version 1 came before this rule, and version 2 before passwords in addresses (D215).
+  - Reading an older version fills each **missing** key with its default and saves the file at once. Bad values stay as written and are reported as damage.
+  - In a current-version file, a missing key is damage and is reported one by one.
+  - Saves write a temporary file and rename it, so a failed save never loses the file.
+- **Why:** A file that predates a setting is a cause to fix once (migration), not a case for every launch to guess at.
+- **Rejected:** treating a missing line as unset for ever.
+- **Principles:** Take the safer path, and say so once.
+- **Reopen trigger:** None.

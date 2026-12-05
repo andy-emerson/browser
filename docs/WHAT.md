@@ -32,7 +32,7 @@ The code is organized in four parts by job (D62). This is the account of how the
   - the navigation bar and the address field;
   - the Sidebar: its Open, History and Favorites tabs, and the lanes and sections;
   - the launcher New opens, with the favorites;
-  - the panels over the page: the downloads panel, the find bar, the notice panel, Linux's ☰ menu, Clear Browsing Data… and Keyboard Shortcuts;
+  - the panels over the page (the downloads panel, the find bar, the suggestion list under the address field, Linux's ☰ menu, Clear Browsing Data… and Keyboard Shortcuts), and the notice pane on the right;
   - the Settings window and the error page;
   - the layout of the views, the dividers and the active viewer's outline;
   - the keys and the menus' items;
@@ -60,7 +60,7 @@ A typed address shows the parts working together:
 
 | View | Trust | Message channel to the browser | Loads | Milestone |
 |---|---|---|---|---|
-| UI views: the navigation bar; the Sidebar; the downloads panel; the find bar; the popup (Linux's ☰ menu, Clear Browsing Data…, Keyboard Shortcuts); the error page | Level 1, ours | Yes, every message checked against its own closed set | The browser's own bundled pages only | Bar M1; pane M2; lanes M3; panels, popup, error page M5 |
+| UI views: the navigation bar; the Sidebar; the downloads panel; the find bar; the popup (Linux's ☰ menu, Clear Browsing Data…, Keyboard Shortcuts); the error page; the suggestion list; the notice pane | Level 1, ours | Yes, every message checked against its own closed set | The browser's own bundled pages only | Bar M1; pane M2; lanes M3; panels, popup, error page M5; suggestion list, notice pane W2 |
 | Launcher view, one per lane New made, until the user chooses | Level 1, ours | Yes, messages with no fields | The browser's own bundled page only | M4 |
 | The Settings window's page, at most one, in a window of its own | Level 1, ours | Yes, every message checked | The browser's own bundled page only | Page M5; window M6 |
 | Terminal view, one per terminal page | Level 1, ours | Yes, to its own shell | The browser's own bundled page only | M2 |
@@ -69,14 +69,14 @@ A typed address shows the parts working together:
 ## Intended behaviour
 
 ### Launch and layout
-- **Launch** (D54 as ruled 2026-11-24, D154). Every launch starts untrusted at the launcher, with nothing loaded: no lane is selected, no page loads and no shell starts until the user chooses. Everything else is as it was at quit: the lanes and their sections, each section open or collapsed, each page's zoom, the Sidebar open or closed and its tab, and the window's frame. If reading a file left a notice, the Sidebar opens. The same launcher shows whenever nothing is left to show.
-- **Layout.** The UI computes each view's rectangle from four things: the window size, whether the pane is open, the selected lane, and its dividers. It resizes the views whenever any of these change. The panels lie over the page and never move it. The window's minimum size is 600 by 320 (D198; with the Sidebar open, the pages keep 300 pixels).
-- **Navigation bar** (D171, D169, D180). Left to right:
+- **Launch** (D54 as ruled 2026-11-24, D227). Every launch starts at the launcher, with nothing loaded: no lane is selected, no page loads and no shell starts until the user chooses. Everything else is as it was at quit: the lanes and their sections, each section open or collapsed, each page's zoom, the Sidebar open or closed and its tab, and the window's frame. The trust switch starts as the At launch setting says: by default as it was at quit, and untrusted at a first launch or when the setting can't be read (D227). If reading a file left a notice in the Sidebar, the Sidebar opens. Notices found at launch open the notice pane once, without taking the keyboard. The same launcher shows whenever nothing is left to show.
+- **Layout.** The UI computes each view's rectangle from four things: the window size, whether the pane is open, the selected lane, and its dividers. It resizes the views whenever any of these change. The panels lie over the page and never move it. The notice pane floats over the right edge of the page area, as wide as the Sidebar, and never narrows the pages, with or without the Sidebar. Views over the pages stack, from the bottom up: the notice pane, page dialogs, the find bar, the downloads panel, the suggestion list, pop-ups. The find bar sits beside the notice pane, and over it only when the page has no room beside it. On macOS a page's dialog is drawn inside the page's view, so it stays under the notice pane (`HOW.md`). The window's minimum size is 600 by 320 (D198; with the Sidebar open, the pages keep 300 pixels).
+- **Navigation bar** (D171, D169, D180, D229). Left to right:
   - the Sidebar button (a sidebar icon);
   - Back, Forward, Reload/Stop, Home and New;
-  - the address field, which holds the active viewer's kind icon at its left, and at its right the favorites star and the notice icon;
-  - the shield and Downloads;
-  - last, ☰ on Linux, which opens the menu, and a gear on the Mac, which opens Settings (the Human, 2026-11-24).
+  - the address field, which holds the active viewer's kind icon at its left, and at its right the favorites star;
+  - the shield, Downloads, and ☰ on Linux (the menu) or a gear on the Mac (Settings), each system's bar carrying only its own icon;
+  - last, the bell, which opens and closes the notice pane and shows how many notices are open.
 
   The bar is always shown. A page that wants the whole screen uses full screen (D16, D66). Its keyboard order is the order seen.
 - **The active viewer** (D176) is the focused page of the selected lane, where the keys go. A grey outline is drawn just inside its edges, in a lane of one, two or three alike. The grey is dark on a light background and light on a dark one, chosen from the background the engine reports. The bar's kind icon shows whether it is a web page, a terminal, or the launcher. The pane marks the active page in a lane of two or three. Only the active viewer has a live caret, and an inactive terminal's block cursor is hollow. Nothing is dimmed, and there are no name strips.
@@ -96,7 +96,7 @@ A typed address shows the parts working together:
   - **A terminal** gets every key on Linux, the reserved ones included (Ctrl+W deletes a word). Ctrl+Page Down and Ctrl+Page Up are the one way out: they change lanes from a terminal too. On the Mac, ⌘ keys are the app's and Ctrl keys the terminal's, as in Mac terminals. Next and previous lane are greyed there, so ⌃Tab reaches the terminal. Option types characters, unless Option as Meta is set.
   - **Our own views** (the bar, which holds the keyboard for the launcher; the pane; the error page; a dialog; the panels) send every command to the browser, but Escape, which is the view's own.
   - **On the Mac** the menu takes every ⌘ command key before any view, so a page can take none of them. This is a known difference from Linux.
-- **Opening behind** (D126, D166). A middle click on a link, or a click with ⌘ (Mac) or Ctrl (Linux), or Return with ⌘ or Ctrl on a focused link, opens it in a new lane after its page's lanes, in click order. The new lane isn't shown and waits unloaded until selected. A `file:`, `data:`, `blob:` or `javascript:` link opened this way is refused. Only the user opens a link behind (D96):
+- **Opening behind** (D126, D166). A middle click on a link, or a click with ⌘ (Mac) or Ctrl (Linux), or Return with ⌘ or Ctrl on a focused link, opens it in a new lane after its page's lanes, in click order. The new lane isn't shown and waits unloaded until selected, named by the link's text until it loads (D218). A `file:`, `data:`, `blob:` or `javascript:` link opened this way is refused. Only the user opens a link behind (D96):
   - On Linux, WebKitGTK says whether the user made the click.
   - On macOS, WebKit doesn't say, so the browser counts the presses and keys it sees in the view (D183). Only a press that could open a link behind lets one open, and at most two can be in hand. A plain press, or the page being replaced, clears them.
   - A stated limit on macOS: a page that isn't replaced keeps unspent presses until the next ordinary press or key.
@@ -110,14 +110,18 @@ A typed address shows the parts working together:
     - Window: Next Lane and Previous Lane, with macOS's own items;
     - Help: Keyboard Shortcuts.
 
-    ⌘C, ⌘V and ⌘Q work. ⌘Q runs the same teardown and save as closing the window. The browser's own views' right-click menu has no "Search with …" (Mako doesn't search from the field).
+    ⌘C, ⌘V and ⌘Q work. ⌘Q runs the same teardown and save as closing the window. The browser's own views' right-click menu has no "Search with …".
   - **Linux** has no menu bar. The ☰ menu at the bar's right end holds the same commands, in sections, as a view of ours drawn in greys. It leaves out Cut, Copy and Paste (the page's own), About, and Use Selection for Find. Down, Up, Home, End, Return, Space and Escape work in it as in GTK's menus.
   - **Clear Browsing Data…** is a panel with three choices, all checked to start: the history, cookies and site data, and the cache. It clears what was kept while the trust settings let pages keep it (see Trust).
   - **Keyboard Shortcuts** is a panel listing Mako's keys for each viewer, and the shell's common keys, marked as the shell's. Panels are read and dismissed: neither is a lane (D188).
 - **Settings** (D180, D188, D198). Settings… (the gear on the Mac) opens the Settings window, a window of its own. There is at most one.
-  - **The settings:** the Home address (D169); the Downloads folder (GTK's or AppKit's folder chooser); the Default zoom; Appearance (light, dark or the system's, the default); on the Mac only, Terminal: Option as Meta (off by default); and Trust, one setting for each member of the trust switch (see Trust).
+  - **The settings:** the Home address (D169); the Downloads folder (GTK's or AppKit's folder chooser); the Default zoom; Appearance (light, dark or the system's, the default); on the Mac only, Terminal: Option as Meta (off by default); Trust, one setting for each member of the trust switch, Passwords in addresses among them (see Trust); and At launch: as it was at quit (the default) or always untrusted (D227).
   - **The block lists** have Check for updates now, with when they last updated. These are the lists' own state, not a setting.
-  - **How a value is kept:** each is read on its own, so a bad value falls back alone. A damaged file is left until the first change, then set aside (`settings.toml.damaged-…`) before the new one is written.
+  - **How a value is kept:** each value is read on its own, and a bad one falls back alone. `settings.toml` is version 3 (D230):
+    - An older file (version 1 or 2) gets defaults for any missing keys and is saved at once, every value it held kept as written.
+    - In a current file, a missing key is damage, reported like a bad value.
+    - A damaged file is left until the first change, then set aside (`settings.toml.damaged-…`) before a new one is written.
+    - Every save writes a temporary file and renames it.
 
 ### Pages and the navigator
 - **Page navigator** (M3, D37–D45, D177–D179).
@@ -132,11 +136,12 @@ A typed address shows the parts working together:
     - **The scroll bar's room** is always kept (`overflow-y: scroll`; WebKitGTK ignores `scrollbar-gutter`), so a scroll bar coming or going never moves a page. With classic scroll bars an empty track shows.
     - The page moved or joined becomes active. There is no unpair button.
   - **Closing.** A pill's close button removes that page, and a lane left empty disappears. If it was the selected lane, the lane that takes its place is selected, or else the last lane. A page that closes its own window (`window.close()`, as a sign-in window does) goes the same way (D113), except that its opener's lane is selected (D193).
-  - **New** (on the bar, D118) adds a lane at the end holding a launcher, and selects it. Where new lanes go is reopened in M8 (D43).
+  - **New** (on the bar, D118) adds a lane holding a launcher first in the list, before any section, and selects it (D217). An address typed with nothing selected makes its lane there too.
+  - **Lanes added without visiting** (D218). A favorite or a History item dropped on the Open tab becomes a lane where it is dropped, unloaded and not selected; it loads only when selected, as a link opened behind does.
   - **Home** (D169) turns the active viewer into home: the launcher, unless the Home address is set, which opens as if typed, with the same checks. Over an error page in the launcher's place, Home clears it back to the launcher. A page's zoom goes when Home makes it the launcher.
   - **Sections.** "+ Section" at the foot of the Open tab makes one. A section can be renamed, deleted (its lanes stay, loose) and collapsed. Lanes and pages drag in and out of sections with the same drag.
   - **Hidden pages** keep running, as WebKit runs them (D30). A page gets its view when its lane is first selected.
-  - **Pills** show the page's title and icon (D170). A launcher's pill reads "New", with "Launcher" as its detail (D192). A `file:` page's detail is "Local file" (D90).
+  - **Pills** show the page's title and icon (D170). A launcher's pill reads "New", with "Launcher" as its detail (D192). A `file:` page's detail is "Local file" (D90). An unloaded lane's pill shows what is known without a visit (the link's text, or the History or favorite title), its site or "Local file" as its second line, and its full address on hover (D218). On Linux, after a press in the Sidebar no tooltip shows until the pointer moves.
 - **The launcher** (D118, D192). This is our own view in the new lane, from which the user picks what the lane becomes.
   - **Start:** a Terminal card makes the lane a terminal, with its own shell, and there can be several.
   - **Favorites:** one card for every favorite, in the list's order, with the sections as headings; a lane favorite is one card. A card opens its page, or its lane's pages, in the launcher's place, checked as a typed address is. Opened from the empty view's launcher, a lane favorite opens as a new lane. Each card's × removes it.
@@ -163,9 +168,9 @@ A typed address shows the parts working together:
   - A public page framed inside a local app is judged as part of that app, so it can reach the local network (B1, G17).
 - **Addresses.**
   - A typed `javascript:` URL is refused: a typed address never runs as code.
-  - A URL carrying credentials (`user:pass@host`) is refused, whether typed or reached from a page. In a typed address, credentials are looked for only before the host ends, at the first `/`, `\`, `?` or `#`. So an `@` in a path, such as `youtube.com/@channel`, is part of the address.
+  - A URL carrying credentials (`user:pass@host`) is refused when a page reaches it. Typed, a password before the host follows the trust switch's Passwords in addresses member (D215; see Trust), and a user name with no password is refused. In a typed address, credentials are looked for only before the host ends, at the first `/`, `\`, `?` or `#`. So an `@` in a path, such as `youtube.com/@channel`, is part of the address.
   - A typed `file:` URL opens the file. On macOS the page may read its own folder and everything below it, so it shows its own images, stylesheets and scripts. On Linux it reads what WebKitGTK allows a file page.
-  - On macOS a folder, or a package such as an app, typed or dropped, is refused behind the notice icon, because WebKit shows nothing for one (D196).
+  - On macOS a folder, or a package such as an app, typed or dropped, is refused with a notice in the notice pane, because WebKit shows nothing for one (D196).
   - A typed `data:` or `mailto:` URL opens, as other browsers allow (D20).
   - An address typed without a scheme gets `http://` when its host is local, and `https://` otherwise (D78).
 - **Full screen** (D66, D77). A page may stay full screen only while it is shown and active.
@@ -179,7 +184,7 @@ A typed address shows the parts working together:
 - **Trusted views** show only their bundled pages, refuse every navigation away from them, and ignore links, text and files dropped from outside (D7, D45). The exceptions are the launcher and the bar, which take a drop natively, so their pages never see it (D118, D194).
 - **Messages.** Each message from a trusted view is parsed and checked against that view's own set of allowed messages before the browser acts on it. Unknown or malformed messages are dropped.
 - **The user agent.** On macOS web pages are sent Safari's user agent, with the installed Safari's version, so sites treat the browser as Safari (M6). If that version can't be read, the view keeps WKWebView's own.
-- **Address field.** It shows the URL the engine reports for the active content view, with the registrable domain emphasized and the rest de-emphasized. When activated, it shows the whole URL as plain, editable text. It never shows anything the page supplies, and it holds only the address (D141).
+- **Address field.** It shows the URL the engine reports for the active content view, with the registrable domain emphasized and the rest de-emphasized. When activated, it shows the whole URL as plain, editable text. It never shows anything the page supplies, and it holds only the address (D141). Typed text is an address or a Brave search by D215's rules; a password before a host is never searched. While typing, a list under the field shows the best matches from what's saved (history as recorded, favorites, open lanes), with "Search Brave for …" last when the text is a search, and the best one completed in the field. Accepting a completion opens the saved address exactly (D216). Nothing leaves the machine while typing.
 - **Drops on the bar** (D194). Anything with an address dropped anywhere on the bar opens in the active lane as if typed, with the same checks. That includes a link, a URL as text, and a file from outside. A `file:`, `data:` or `blob:` link dragged from one of our web pages is refused (D147). On macOS the bar's drop is native and asks the drag's source whether it came from a page of ours.
 - **Error pages** (D141, D174, D190). Our own page in the page's place, with the address kept in the field. Nothing on it comes from a page. It shows:
   - a typed address refused, as not an address or by the request policy;
@@ -189,19 +194,28 @@ A typed address shows the parts working together:
   Back on an error page goes where the press finds it. Reload retries a failed load. A failed load's error page goes when the page under it commits, and a refused address's stays until Back, a new address, or the page's close.
 
   Known limits: WebKit loads a restricted port (`:9`) as a blank page with no failure reported, and Reload retries a failed form submission as a plain load.
-- **Notices** (D141, D190). The notice icon at the field's right end is always there, and greyed when there is no notice. Clicking it opens the notice panel below the bar, and the user's next action there clears it. It holds the notices with no page to replace:
-  - text dropped on the bar that isn't an address, which names none of it;
-  - a folder on macOS;
-  - a page's refused navigation, including a refused link to open behind;
-  - a partly refused drop on the launcher;
-  - a shell that ended with an error.
+- **Notices** (D229). The bell at the bar's right end opens the notice pane, which floats over the page's right edge.
+  - Each notice is a line that expands to show its details and buttons.
+  - A notice that only needs acknowledging has a ✓ on its line. One that needs an answer (Trust now, Settings) shows its buttons when expanded.
+  - Sort switches between Newest first and Oldest first. Acknowledge All, greyed when there is nothing to acknowledge, clears every acknowledge-only notice.
+  - Identical notices merge into one with a count.
+  - A notice leaves when answered, acknowledged, or no longer true (no timers). The pane's messages are a closed set, and Rust acts only on notices still open.
 
-  A blocked pop-up and a started download have no notice. A terminal shows its one notice itself, for a paste too large to take. A damaged file of ours, or the first failed save or history append in a run, gets a notice in the pane.
+  The kinds today:
+  - trust at launch couldn't be read (Trust now, Settings), which stays while the switch is untrusted and At launch unset;
+  - a page couldn't be opened, which stays until that page opens or is closed;
+  - refused addresses and refused navigations with no error page to show them: text dropped on the bar that isn't an address, a folder on macOS, a page's refused navigation or link to open behind, a partly refused drop on the launcher;
+  - a password typed in an address refused (Settings), which stays while Passwords in addresses is at its safer form;
+  - a sign-in typed in an address sent: "Sent your sign-in to <site> as <name>";
+  - a shell that ended with an error;
+  - an error page that couldn't be built.
+
+  A blocked pop-up and a started download have no notice. A terminal shows its one notice itself, for a paste too large to take. The Sidebar keeps its own notice for damaged files and failed saves or history appends.
 
 ### Trust and blocking
 - **The trust switch** (D106, D154). Trust is one switch for the whole open web: untrusted (level 3) or trusted (level 2).
   - Our own views are level 1, and nothing can be switched into it: trusting never gives a page a channel to the browser.
-  - The browser starts untrusted at every launch, and the switch is never stored.
+  - The switch is kept over a restart, in `navigator.toml`, and set at launch by the At launch setting (D227).
   - Each web page's view takes its rules and its store from the switch once, when it is made. No trust change happens inside a living view.
 - **The shield** (D130, D154, D171). It is a bar button right of the address field. It is filled while blocking is on (untrusted), empty when trusted, and has no colour. A click flips the switch. It never hides, is never greyed out, and has no hold, since it changes only when the user clicks it.
 - **A flip ends every web page** (D154, D195).
@@ -210,9 +224,9 @@ A typed address shows the parts working together:
   - A pop-up goes with its opener.
   - Our own views and downloads under way are left as they are. On macOS a paused download can't be resumed after a flip (B50).
   - An open find bar closes, keeping its text.
-- **What the switch governs** (D107, D167, D168, D170, D182). The switch is a master switch the user can customize (the Human's principle, 2026-11-25). It owns no behaviour of its own. It switches its members, each of which has a safer form and a looser one: blocking, site data (with sign-ins and icons, one store), and the history. Untrusted gives each member its safer form and trusted its looser one, unless the member's own setting in Settings fixes it at one form. A change of a setting that changes what a new web page's view would take ends every web page, as a flip does. With every member following the switch, the default:
-  - **Untrusted**, each web page has a store of its own, in memory only (D46), shared with the pages it opens (D126). Its cookies, site data, sign-ins and icons go with the last view on that store: at the latest at the first of its lane closing, the browser quitting and a flip. Its visits are never recorded. Ads and trackers are blocked.
-  - **Trusted**, every web page shares WebKit's own saved store (`web-data` in the data folder on Linux; WebKit's default store on macOS, where WebKit puts an app's). So trusted logins and site data survive a restart. A sign-in typed in a trusted box is kept until quit, for every trusted view. Icons are kept on disk. Visits are recorded. Nothing is blocked.
+- **What the switch governs** (D107, D167, D168, D170, D182). The switch is a master switch the user can customize (the Human's principle, 2026-11-25). It owns no behaviour of its own. It switches its members, each of which has a safer form and a looser one: blocking, site data (with sign-ins and icons, one store), the history, and passwords in addresses (D215). Untrusted gives each member its safer form and trusted its looser one, unless the member's own setting in Settings fixes it at one form. A change of a setting that changes what a new web page's view would take ends every web page, as a flip does; the history and passwords in addresses apply at once and reload no page. With every member following the switch, the default:
+  - **Untrusted**, each web page has a store of its own, in memory only (D46), shared with the pages it opens (D126). Its cookies, site data, sign-ins and icons go with the last view on that store: at the latest at the first of its lane closing, the browser quitting and a flip. Its visits are never recorded. Ads and trackers are blocked. An address typed with a password before its host is refused, with its error page and a notice offering Settings.
+  - **Trusted**, every web page shares WebKit's own saved store (`web-data` in the data folder on Linux; WebKit's default store on macOS, where WebKit puts an app's). So trusted logins and site data survive a restart. A sign-in typed in a trusted box is kept until quit, for every trusted view. Icons are kept on disk. Visits are recorded. Nothing is blocked. An address typed with a password before its host loads without its name and password, which answer that site's first sign-in request once and are kept as a sign-in typed in a box is; the password never reaches the field, the history, the lanes or a favorite, and a notice says "Sent your sign-in to <site> as <name>" the moment it is sent.
   - **Kept apart.** Nothing of an untrusted store ever reaches the saved one, and sign-ins typed in one mode are never used in the other (Q24).
 - **The history** (D168). It is `history.toml` in the data folder. It begins with `version = 1`, and one `[[visit]]` table is appended per visit, never rewritten. A visit holds the address, the page's first non-empty title, and the time in UTC (RFC 3339, to the second).
   - **A visit is** a top-level commit of an `http`, `https` or `file` page: a typed address, a link, Back, Forward, Reload, a redirect's end, or a saved lane selected. Fragments and `pushState` aren't visits.
@@ -318,15 +332,14 @@ A typed address shows the parts working together:
   A default folder from before the name, `untitled-browser`, is moved to the new one once at launch, if the new one isn't there yet, and safely against two instances. If the move fails, the old folder is used and the pane says so. The local-network rules compiled under the old identifier are then removed.
 
   The files:
-  - `navigator.toml`, the lanes and pages in the user's order: version 5: loose lanes and sections in the user's order, each section with its name, whether it is collapsed and its lanes of up to three; the Sidebar's tab; the window's frame; each page's zoom; the launcher a kind of its own (D44, D177, D192). Versions 1–4 are converted as they are read, and written as version 5 at the next save. Some files are kept beside it as `navigator.toml.damaged-…`, and the browser starts empty (D31): one it can't read, one whose ids are out of range (D79), or one of a version it doesn't know.
-  - `settings.toml`, the settings (D180), version 1.
+  - `navigator.toml`, the lanes and pages in the user's order: version 5: loose lanes and sections in the user's order, each section with its name, whether it is collapsed and its lanes of up to three; the Sidebar's tab; the window's frame; each page's zoom; the launcher a kind of its own (D44, D177, D192); the trust switch as it was at quit (`trusted`, D227). Versions 1–4 are converted as they are read, and written as version 5 at the next save. Some files are kept beside it as `navigator.toml.damaged-…`, and the browser starts empty (D31): one it can't read, one whose ids are out of range (D79), or one of a version it doesn't know.
+  - `settings.toml`, the settings (D180), version 3 (D230); versions 1 and 2 are read and written again at once as version 3.
   - `history.toml`, the visits recorded (D168).
   - `favorites.toml`, the favorites: version 3, pages and lanes, loose or in sections, in the shape of `navigator.toml`'s. Versions 1 and 2 are read.
   - on Linux `web-data`, WebKit's saved store for trusted pages: cookies, site data and cache, in WebKit's own formats. On both systems `web-data/icons` holds trusted pages' icons: WebKitGTK's favicon database on Linux, and the browser's own files on macOS. Untrusted icons are kept in memory only. On macOS the trusted store's data is where WebKit keeps an app's (under `~/Library`; unchecked which folders).
   - on Linux `content-rules`, the compiled local-network rules (on macOS WebKit keeps them, in a store per data folder);
   - `block-lists`: `installed.toml`, naming the set of block rules in force, its lists and their rule counts; `lists-<set>`, the lists' texts that set was built from, with `checks.toml`, each list's validators, last good check and stated expiry; and on Linux the compiled sets. A new set gets a new number, so a crash while compiling can't damage the set in force.
 
-  Trust isn't stored (D154).
 - **When the navigator is saved:**
   - right after a user action that changes it;
   - when a navigation the user started commits;
@@ -443,7 +456,7 @@ flowchart TD
   subgraph UI
     layout["Layout and divider<br/>M1"]
     ipc["Message checking<br/>M1"]
-    chrome["Navigation bar: address field, notices<br/>M1"]
+    chrome["Navigation bar: address field, notices<br/>M1; search and suggestions, the bell W2"]
     pane["Sidebar<br/>M2"]
     nav["Page navigator and navigator.toml<br/>M2"]
     lanes["Lanes, split view, focus, the launcher at launch<br/>M3; three per lane M5"]
@@ -455,18 +468,17 @@ flowchart TD
     drag["Dragging pills and lanes on the pointer's events<br/>M5"]
     icons["Favicons in pills<br/>M5"]
     barnew["The bar's order: New, Home, the shield and Downloads<br/>M5"]
-    field["Error pages and the notice icon; drops on the bar<br/>M5"]
+    field["Error pages and notices; drops on the bar<br/>M5; the notice pane W2"]
     dpanel["The downloads panel<br/>M5"]
     trustdata["Trusted mode's store and history; Clear Browsing Data<br/>M5"]
-    settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6"]
+    settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6; At launch and version 3 W2"]
     prompts["Permission prompts<br/>Chromium track, C4"]
     sections["Sections in the Sidebar; navigator.toml v5<br/>M6"]
     tabs["The Sidebar's History and Favorites tabs<br/>M6"]
     favorites["Favorites: the star, lanes, sections, favorites.toml<br/>M6"]
-    members["The trust switch's members and their settings<br/>M6"]
+    members["The trust switch's members and their settings<br/>M6; passwords in addresses W2"]
     ua["Safari's user agent (macOS)<br/>M6"]
-    rearrange["Where new lanes go<br/>M8"]
-    queue["The queue<br/>M8"]
+    rearrange["Where new lanes go; lanes added without visiting<br/>W2"]
     search["Local search<br/>M9"]
   end
   subgraph Viewer
@@ -517,7 +529,6 @@ flowchart TD
   settings --> members
   content1 --> ua
   lanes --> rearrange
-  lanes --> queue
   content1 --> popview
   lanes --> popview
   wrap --> downloads
@@ -589,7 +600,7 @@ flowchart TD
 
 ## Built map
 
-M1, M2, M3, Simplify and M4 are earned on Linux, M4 is earned on macOS too (the Human, 2026-11-22), M5 is earned (the Human, 2026-11-24), and M6 is earned (the Human, 2026-11-27). Whether M1–Simplify are earned on macOS is `HOW.md`'s to record. This map is the intended map with only the built nodes and the edges between them. The built nodes are these:
+M1, M2, M3, Simplify and M4 are earned on Linux, M4 is earned on macOS too (the Human, 2026-11-22), M5 is earned (the Human, 2026-11-24), M6 is earned (the Human, 2026-11-27), and W2 is earned (the Human, 2026-12-04, delegated). Whether M1–Simplify are earned on macOS is `HOW.md`'s to record. This map is the intended map with only the built nodes and the edges between them. The built nodes are these:
 
 ```mermaid
 flowchart TD
@@ -616,7 +627,7 @@ flowchart TD
   subgraph UI
     layout["Layout and divider<br/>M1"]
     ipc["Message checking<br/>M1"]
-    chrome["Navigation bar: address field, notices<br/>M1"]
+    chrome["Navigation bar: address field, notices<br/>M1; search and suggestions, the bell W2"]
     pane["Sidebar<br/>M2"]
     nav["Page navigator and navigator.toml<br/>M2"]
     lanes["Lanes, split view, focus, the launcher at launch<br/>M3; three per lane M5"]
@@ -628,15 +639,16 @@ flowchart TD
     drag["Dragging pills and lanes on the pointer's events<br/>M5"]
     icons["Favicons in pills<br/>M5"]
     barnew["The bar's order: New, Home, the shield and Downloads<br/>M5"]
-    field["Error pages and the notice icon; drops on the bar<br/>M5"]
+    field["Error pages and notices; drops on the bar<br/>M5; the notice pane W2"]
     dpanel["The downloads panel<br/>M5"]
     trustdata["Trusted mode's store and history; Clear Browsing Data<br/>M5"]
-    settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6"]
+    settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6; At launch and version 3 W2"]
     sections["Sections in the Sidebar; navigator.toml v5<br/>M6"]
     tabs["The Sidebar's History and Favorites tabs<br/>M6"]
     favorites["Favorites: the star, lanes, sections, favorites.toml<br/>M6"]
-    members["The trust switch's members and their settings<br/>M6"]
+    members["The trust switch's members and their settings<br/>M6; passwords in addresses W2"]
     ua["Safari's user agent (macOS)<br/>M6"]
+    rearrange["Where new lanes go; lanes added without visiting<br/>W2"]
   end
   subgraph Viewer
     content1["Content view and its store<br/>M1; a store per page M3"]
@@ -676,6 +688,7 @@ flowchart TD
   layout --> lanes
   lanes --> sections
   lanes --> tabs
+  lanes --> rearrange
   trustdata --> tabs
   tabs --> favorites
   launcher --> favorites
@@ -743,7 +756,7 @@ Every built node and edge appears in the intended map. Node labels name the mile
 
 ## v1
 
-v1 is the version ready for public release: Working (M3) plus the everyday features (M4–M6) and the niche ones, the reasons this browser exists. The everyday features came first, so they were designed into the window together: M4 the wrapper side, M5 the UI side, M6 the Sidebar, favorites, Settings and trust settings. The niche features are the terminal's (drops, a guarded middle-click route, a terminal's link opened in a page), the Sidebar's (where new lanes go, the queue, bookmarks if G31 places them), local content (what local file pages may reach, local search), a Markdown viewer and editor, and a table viewer with queries. `HOW.md` holds their milestones and order.
+v1 is the version ready for public release: Working (M3) plus the everyday features (M4–M6) and the niche ones, the reasons this browser exists. The everyday features came first, so they were designed into the window together: M4 the wrapper side, M5 the UI side, M6 the Sidebar, favorites, Settings and trust settings. The niche features are the terminal's (drops, a guarded middle-click route, a terminal's link opened in a page), the Sidebar's and the address field's (where new lanes go, lanes added without visiting, search and suggestions), local content (what local file pages may reach, local search), a Markdown viewer and editor, and a table viewer with queries. `HOW.md` holds their milestones and order.
 
 The dialogs refactor (D186), permission prompts and saved passwords moved to the Chromium track, `mako-browser`, which uses this browser as its oracle (C4 there). Windows (M10) is not part of v1.
 
@@ -760,5 +773,4 @@ Excluded from v1 by decision:
 - extensions (D6);
 - sync and accounts (D15);
 - a collapsible navigation bar (D16);
-- a second chrome layout (D157);
-- searching from the address field (D180).
+- a second chrome layout (D157).

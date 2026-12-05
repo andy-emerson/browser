@@ -3105,7 +3105,7 @@ fn text_with_a_space_or_no_dot_and_no_scheme_is_a_search() {
     ];
     for (input, trimmed, query) in searches {
         assert_eq!(search_or_address(input), Typed::Search(trimmed.into()), "{input}");
-        assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input}");
     }
     let addresses = [
         "example.com",
@@ -3120,21 +3120,21 @@ fn text_with_a_space_or_no_dot_and_no_scheme_is_a_search() {
     ];
     for input in addresses {
         assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
-        assert_eq!(user_address(input, true), address_only(input, true), "{input} stays on the address checks");
+        assert_eq!(user_address(input, true, false), address_only(input, true), "{input} stays on the address checks");
     }
-    assert_eq!(user_address("example.com", false).as_deref(), Ok("https://example.com/"));
-    assert_eq!(user_address("  example.com  ", false).as_deref(), Ok("https://example.com/"));
-    assert_eq!(user_address("localhost", false).as_deref(), Ok("http://localhost/"));
-    assert_eq!(user_address("localhost:8080", false).as_deref(), Ok("http://localhost:8080/"));
-    assert_eq!(user_address("127.0.0.1", false).as_deref(), Ok("http://127.0.0.1/"));
-    assert_eq!(user_address("[::1]:3000", false).as_deref(), Ok("http://[::1]:3000/"));
-    assert_eq!(user_address("about:blank", false).as_deref(), Ok("about:blank"));
-    assert_eq!(user_address("http://x", false).as_deref(), Ok("http://x/"));
-    assert_eq!(user_address("file:///tmp", true).ok().as_deref(), normalize_input("file:///tmp").as_deref());
+    assert_eq!(user_address("example.com", false, false).as_deref(), Ok("https://example.com/"));
+    assert_eq!(user_address("  example.com  ", false, false).as_deref(), Ok("https://example.com/"));
+    assert_eq!(user_address("localhost", false, false).as_deref(), Ok("http://localhost/"));
+    assert_eq!(user_address("localhost:8080", false, false).as_deref(), Ok("http://localhost:8080/"));
+    assert_eq!(user_address("127.0.0.1", false, false).as_deref(), Ok("http://127.0.0.1/"));
+    assert_eq!(user_address("[::1]:3000", false, false).as_deref(), Ok("http://[::1]:3000/"));
+    assert_eq!(user_address("about:blank", false, false).as_deref(), Ok("about:blank"));
+    assert_eq!(user_address("http://x", false, false).as_deref(), Ok("http://x/"));
+    assert_eq!(user_address("file:///tmp", true, false).ok().as_deref(), normalize_input("file:///tmp").as_deref());
     assert_eq!(search_or_address(""), Typed::Address(String::new()));
     assert_eq!(search_or_address("   "), Typed::Address(String::new()));
-    assert_eq!(user_address("", false), Err(Refused::NotAnAddress));
-    assert_eq!(user_address("   ", false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address("", false, false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address("   ", false, false), Err(Refused::NotAnAddress));
 }
 ```
 
@@ -3167,7 +3167,7 @@ fn text_with_a_space_is_a_search_whatever_it_starts_with() {
         ("nas:8080 admin", "nas%3A8080%20admin"),
     ] {
         assert_eq!(search_or_address(input), Typed::Search(input.trim().into()), "{input}");
-        assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input}");
     }
     for (input, opens) in [
         ("http://x", "http://x/"),
@@ -3179,13 +3179,13 @@ fn text_with_a_space_is_a_search_whatever_it_starts_with() {
         ("example.com:8080/path", "https://example.com:8080/path"),
     ] {
         assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
-        assert_eq!(user_address(input, true).as_deref(), Ok(opens), "{input}");
+        assert_eq!(user_address(input, true, false).as_deref(), Ok(opens), "{input}");
     }
     for input in ["javascript:alert(1)", "JavaScript:alert(1)", "javascript:"] {
         assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
-        assert_eq!(user_address(input, false), Err(Refused::Policy(crate::viewer::Reason::Script)), "{input}");
+        assert_eq!(user_address(input, false, false), Err(Refused::Policy(crate::viewer::Reason::Script)), "{input}");
     }
-    assert_eq!(user_address("http://", false), Err(Refused::NotAnAddress), "a scheme with no host, no space");
+    assert_eq!(user_address("http://", false, false), Err(Refused::NotAnAddress), "a scheme with no host, no space");
 }
 ```
 
@@ -3208,7 +3208,7 @@ fn typed_text_is_refused_for_credentials_only_with_a_password() {
     for input in ["user:pass@host", "user:pass@nas:8080", "  user:pass@host  ", "a@b:c@host", "https://user:pass@x"] {
         assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
         assert_eq!(
-            user_address(input, false),
+            user_address(input, false, false),
             Err(Refused::Policy(crate::viewer::Reason::Credentials)),
             "{input} is refused for its credentials"
         );
@@ -3222,12 +3222,12 @@ fn typed_text_is_refused_for_credentials_only_with_a_password() {
         ("user:@host", "user%3A%40host"),
     ] {
         assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input}");
-        assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input}");
     }
-    assert_eq!(user_address("youtube.com/@channel", false).as_deref(), Ok("https://youtube.com/@channel"));
+    assert_eq!(user_address("youtube.com/@channel", false, false).as_deref(), Ok("https://youtube.com/@channel"));
     assert_eq!(search_or_address("https://bob@example.com"), Typed::Address("https://bob@example.com".into()));
     assert_eq!(
-        user_address("https://bob@example.com", false),
+        user_address("https://bob@example.com", false, false),
         Err(Refused::Policy(crate::viewer::Reason::Credentials)),
         "a scheme and a user name: as before, refused for the user name"
     );
@@ -3258,7 +3258,7 @@ fn a_password_is_refused_with_or_without_a_space() {
     ] {
         assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
         assert_eq!(
-            user_address(input, false),
+            user_address(input, false, false),
             Err(Refused::Policy(crate::viewer::Reason::Credentials)),
             "{input} is refused for its credentials"
         );
@@ -3270,8 +3270,245 @@ fn a_password_is_refused_with_or_without_a_space() {
         ("https://bob@x y", "https%3A%2F%2Fbob%40x%20y"),
     ] {
         assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input}");
-        assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input}");
     }
+}
+```
+
+A password typed before a host is a member of the trust switch (the
+Human, 2026-12-04): `user_address`'s `passwords` is its form now. Safer,
+the address is refused for its credentials, as above; looser, it is
+given back with its password, for main to split the sign-in from
+(`split_sign_in`), while the policy still refuses it for anything else
+(plain HTTP to a public host). In either form text with a space that
+holds a password is refused, a user name with no password and a scheme
+is refused, and one with no scheme is searched. The setting is tied to
+the rule through `TrustLinks::looser`: following the switch, the
+password opens only while trusted; fixed, it opens always or never,
+whatever the switch. `password_would_open` is true only for what the
+looser form would open with a sign-in. This fails if the looser form
+refuses a password, the safer form opens one, a space or a lone user name
+opens in either, or a fixed setting follows the switch.
+
+```rust
+#[test]
+fn a_password_before_the_host_opens_only_in_the_looser_form() {
+    let refused = Err(Refused::Policy(crate::viewer::Reason::Credentials));
+    for (input, opens) in [
+        ("user:pass@example.com", "https://user:pass@example.com/"),
+        ("http://ub-user:ub-pass@127.0.0.1:8080/auth", "http://ub-user:ub-pass@127.0.0.1:8080/auth"),
+        ("admin:hunter2@router.local", "http://admin:hunter2@router.local/"),
+        ("https://user:p%40ss@x.example/a", "https://user:p%40ss@x.example/a"),
+    ] {
+        assert_eq!(user_address(input, false, false), refused, "{input}, safer");
+        assert_eq!(user_address(input, false, true).as_deref(), Ok(opens), "{input}, looser");
+        assert!(password_would_open(input, false), "{input}");
+    }
+    assert_eq!(
+        user_address("http://user:pass@example.com/", false, true),
+        Err(Refused::Policy(crate::viewer::Reason::PlainHttp)),
+        "looser, the policy still judges the rest"
+    );
+    assert!(!password_would_open("http://user:pass@example.com/", false));
+    for input in ["user:pass@host x", "https://user:pass@x y", "my login is user:pass@host"] {
+        for passwords in [false, true] {
+            assert_eq!(user_address(input, false, passwords), refused, "{input}, looser {passwords}: never searched, never opened");
+        }
+        assert!(!password_would_open(input, false), "{input}");
+    }
+    for passwords in [false, true] {
+        assert_eq!(user_address("https://bob@example.com", false, passwords), refused, "a user name alone, looser {passwords}");
+        assert_eq!(
+            user_address("bob@nas", false, passwords),
+            Ok("https://search.brave.com/search?q=bob%40nas".to_string()),
+            "no colon, no password: a search, looser {passwords}"
+        );
+    }
+    assert!(!password_would_open("https://bob@example.com", false));
+    assert_eq!(address_only("user:pass@example.com", false), refused, "a drop, a favorite, Home: always refused");
+
+    let opens = |links: TrustLinks, trusted: bool| {
+        user_address("user:pass@example.com", false, links.looser(Member::AddressPasswords, trusted)).is_ok()
+    };
+    let d = TrustLinks::default();
+    assert!(!opens(d, false) && opens(d, true), "following the switch");
+    let safer = d.with(Member::AddressPasswords, Link::Safer);
+    assert!(!opens(safer, false) && !opens(safer, true), "fixed safer: never");
+    let looser = d.with(Member::AddressPasswords, Link::Looser);
+    assert!(opens(looser, false) && opens(looser, true), "fixed looser: always");
+}
+```
+
+`split_sign_in` takes the name and password out of an address the field
+opened, so the address loaded, shown and kept holds neither: the name
+and password are decoded from the URL's percent-encoding, with the
+origin they were typed for, which a request for a sign-in must match
+(`answers`: scheme, host and port, a default port as its number, an
+IPv6 host with or without brackets). An address with no password is
+given back as it was, with no sign-in. This fails if the password stays
+in the address, the name or password is still encoded, or another
+origin is answered.
+
+```rust
+#[test]
+fn the_sign_in_is_split_from_the_address() {
+    let (url, sign_in) = split_sign_in("http://ub-user:ub-pass@127.0.0.1:8080/auth?x=1#f");
+    assert_eq!(url, "http://127.0.0.1:8080/auth?x=1#f");
+    let sign_in = sign_in.expect("a sign-in");
+    assert_eq!((sign_in.name.as_str(), sign_in.password.as_str()), ("ub-user", "ub-pass"));
+    assert!(sign_in.answers("http", "127.0.0.1", Some(8080)));
+    assert!(!sign_in.answers("https", "127.0.0.1", Some(8080)), "another scheme");
+    assert!(!sign_in.answers("http", "127.0.0.2", Some(8080)), "another host");
+    assert!(!sign_in.answers("http", "127.0.0.1", Some(8081)), "another port");
+
+    let (url, sign_in) = split_sign_in("https://a%40b:p%40ss%20w@Example.COM/");
+    assert_eq!(url, "https://example.com/");
+    let sign_in = sign_in.unwrap();
+    assert_eq!((sign_in.name.as_str(), sign_in.password.as_str()), ("a@b", "p@ss w"));
+    assert!(sign_in.answers("HTTPS", "EXAMPLE.com", Some(443)), "the default port, any case");
+
+    let (url, sign_in) = split_sign_in("http://u:p@[::1]:3000/");
+    assert_eq!(url, "http://[::1]:3000/");
+    assert!(sign_in.unwrap().answers("http", "::1", Some(3000)), "IPv6 without its brackets");
+
+    for plain in ["https://example.com/", "https://bob@example.com/", "about:blank", "not a url"] {
+        assert_eq!(split_sign_in(plain), (plain.to_string(), None), "{plain}");
+    }
+}
+```
+
+The view's navigator holds the sign-in typed in the address for the
+user's navigation it came with, and gives it to the first request for a
+sign-in from its origin, once (`typed_sign_in`): a request from another
+origin leaves it; a request after a failure takes it without answering,
+so the box shows; the next commit, the user's stop, the page's process
+ending and the next user navigation each end it. This fails if it
+answers twice, answers a retry or another origin, or outlives its load.
+
+```rust
+#[test]
+fn a_typed_sign_in_answers_its_origin_once() {
+    let sign_in = || split_sign_in("http://u:p@127.0.0.1:8080/auth").1;
+    let mut nav = ViewNavigator::default();
+    nav.sign_in_typed(sign_in());
+    assert_eq!(nav.typed_sign_in("http", "other.test", Some(8080), false), None, "another origin");
+    let answer = nav.typed_sign_in("http", "127.0.0.1", Some(8080), false).expect("its origin");
+    assert_eq!((answer.name.as_str(), answer.password.as_str()), ("u", "p"));
+    assert_eq!(nav.typed_sign_in("http", "127.0.0.1", Some(8080), false), None, "once");
+
+    nav.sign_in_typed(sign_in());
+    assert_eq!(nav.typed_sign_in("http", "127.0.0.1", Some(8080), true), None, "a retry: the server refused it");
+    assert_eq!(nav.typed_sign_in("http", "127.0.0.1", Some(8080), false), None, "and it is gone");
+
+    let ends: [fn(&mut ViewNavigator); 4] = [
+        |n| {
+            n.commit("http://127.0.0.1:8080/auth");
+        },
+        ViewNavigator::cancel,
+        ViewNavigator::ended,
+        |n| n.sign_in_typed(None),
+    ];
+    for (i, end) in ends.into_iter().enumerate() {
+        let mut nav = ViewNavigator::default();
+        nav.sign_in_typed(sign_in());
+        end(&mut nav);
+        assert_eq!(nav.typed_sign_in("http", "127.0.0.1", Some(8080), false), None, "ending {i}");
+    }
+}
+```
+
+A sign-in typed for the scheme's default port answers a request there
+however the port is given: the URL parser gives `http://host/` port 80
+and `https://host/` port 443, while WebKitGTK reports a request on the
+default port as 0, which `answer_typed` passes as none (found at review,
+2026-12-04: the box showed for `http://user:pass@127.0.0.1/`). An
+explicit default port typed is the same port. A port 0 typed is no
+port, and answers nothing, whatever the engine reports. This fails if a
+default port given as none or 0 isn't matched to the scheme's own, a
+default is matched to another port, or a typed port 0 is taken for the
+default.
+
+```rust
+#[test]
+fn a_typed_sign_in_answers_its_default_port_however_it_is_given() {
+    for (typed, scheme, port) in [
+        ("http://u:p@127.0.0.1/auth", "http", 80),
+        ("http://u:p@127.0.0.1:80/auth", "http", 80),
+        ("https://u:p@example.com/", "https", 443),
+        ("https://u:p@example.com:443/", "https", 443),
+    ] {
+        let sign_in = split_sign_in(typed).1.unwrap();
+        let host = if scheme == "http" { "127.0.0.1" } else { "example.com" };
+        for reported in [None, Some(0), Some(port)] {
+            assert!(sign_in.answers(scheme, host, reported.filter(|p| *p != 0)), "{typed}: {reported:?}");
+            assert!(sign_in.answers(scheme, host, reported), "{typed}: {reported:?} as given");
+        }
+        assert!(!sign_in.answers(scheme, host, Some(8080)), "{typed}: another port");
+        assert!(!sign_in.answers(if scheme == "http" { "https" } else { "http" }, host, None), "{typed}: another scheme");
+    }
+    let on_8080 = split_sign_in("http://u:p@127.0.0.1:8080/").1.unwrap();
+    assert!(!on_8080.answers("http", "127.0.0.1", None), "a port of its own isn't the default");
+    let on_0 = split_sign_in("http://u:p@127.0.0.1:0/").1.unwrap();
+    for reported in [None, Some(0), Some(80)] {
+        assert!(!on_0.answers("http", "127.0.0.1", reported), "a typed port 0 answers nothing: {reported:?}");
+    }
+}
+```
+
+A typed sign-in's `Debug` shows where it is for and never the name or
+password, so neither can reach a log or a panic message. This fails if
+either is written.
+
+```rust
+#[test]
+fn a_typed_sign_ins_debug_hides_the_name_and_password() {
+    let sign_in = split_sign_in("https://someone:hunter2@example.com/").1.unwrap();
+    let debug = format!("{sign_in:?}");
+    assert!(debug.contains("example.com") && debug.contains("<hidden>"), "{debug}");
+    assert!(!debug.contains("hunter2") && !debug.contains("someone"), "{debug}");
+}
+```
+
+When a typed sign-in is sent, the view tells main at once, and the
+notice (`SignInSent`) says only what is true then: that it was sent,
+not that the site took it. It names the site as the address really names
+it and the user name, never the password: a user name dressed as a site
+reads "Sent your sign-in to evil.example as www.bank.com"; a port of the
+site's own is named, a default one isn't; a control, bidi or
+line-breaking character in the name (U+202E, U+2028, U+2029, a newline)
+is written as its code, so it can't reorder or break the words. It is
+acknowledge-only, with no condition, and the same sending again merges
+into it. This fails if the password is shown, the site named is the one
+the user name claims, a hidden or line-breaking character is shown as
+itself, or the wording claims more than the sending.
+
+```rust
+#[test]
+fn a_sent_typed_sign_in_is_told_with_its_real_site_and_never_its_password() {
+    let notice = |typed: &str| {
+        let sign_in = split_sign_in(typed).1.unwrap();
+        NoticeKind::SignInSent { site: sign_in.site(), name: sign_in.name_shown() }
+    };
+    let kind = notice("https://www.bank.com:secret@evil.example/login");
+    assert_eq!(kind.detail(), "Sent your sign-in to evil.example as www.bank.com");
+    assert!(!kind.title().contains("secret") && !kind.detail().contains("secret"));
+    assert!(!kind.title().contains("Signed in") && !kind.detail().contains("Signed in"), "sent, not accepted");
+    assert!(kind.acknowledge_only() && !kind.has_condition());
+    let mut n = Notices::default();
+    let id = n.add(kind.clone(), "22:40".into()).unwrap();
+    assert_eq!(n.add(kind, "22:41".into()), Some(id), "the same sending again merges");
+    assert_eq!(n.get(id).unwrap().count, 2);
+
+    assert_eq!(notice("http://admin:pw@127.0.0.1:8080/").detail(), "Sent your sign-in to 127.0.0.1:8080 as admin");
+    assert_eq!(notice("http://admin:pw@[::1]/").detail(), "Sent your sign-in to [::1] as admin");
+    assert_eq!(
+        notice("https://moc.knab%E2%80%AE:pw@evil.example/").detail(),
+        "Sent your sign-in to evil.example as moc.knab\\u{202e}"
+    );
+    assert_eq!(
+        notice("https://a%E2%80%A8b%E2%80%A9c%0Ad:pw@evil.example/").detail(),
+        "Sent your sign-in to evil.example as a\\u{2028}b\\u{2029}c\\u{a}d"
+    );
 }
 ```
 
@@ -3299,9 +3536,9 @@ fn a_malformed_or_hidden_name_with_a_port_and_a_path_is_a_search() {
         ("nas:8080/\u{200B}x", "nas%3A8080%2F%E2%80%8Bx"),
     ] {
         assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input:?}");
-        assert_eq!(user_address(input, false), Ok(brave(query)), "{input:?}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input:?}");
     }
-    assert_eq!(user_address("nas:8080/x", false).as_deref(), Ok("http://nas:8080/x"), "the control: a plain name opens");
+    assert_eq!(user_address("nas:8080/x", false, false).as_deref(), Ok("http://nas:8080/x"), "the control: a plain name opens");
 }
 ```
 
@@ -3329,15 +3566,15 @@ fn a_name_with_a_port_and_a_path_is_an_address_and_with_a_port_alone_a_search() 
         ("localhost:8080/x", "http://localhost:8080/x"),
     ] {
         assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
-        assert_eq!(user_address(input, false).as_deref(), Ok(opens), "{input}");
+        assert_eq!(user_address(input, false, false).as_deref(), Ok(opens), "{input}");
     }
     for input in ["nas:8080", "chapter:12", "error:404", "nas/admin", "nas:8080?x=1"] {
         assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input}");
     }
-    assert_eq!(user_address("http://nas:8080", false).as_deref(), Ok("http://nas:8080/"), "with its scheme, an address");
+    assert_eq!(user_address("http://nas:8080", false, false).as_deref(), Ok("http://nas:8080/"), "with its scheme, an address");
     assert_eq!(search_or_address("nas:8080/admin x"), Typed::Search("nas:8080/admin x".into()), "a space still searches");
     assert_eq!(search_or_address("foo:bar"), Typed::Address("foo:bar".into()));
-    assert_eq!(user_address("foo:bar", false).as_deref(), Ok("foo:bar"));
+    assert_eq!(user_address("foo:bar", false, false).as_deref(), Ok("foo:bar"));
 }
 ```
 
@@ -3353,12 +3590,12 @@ fn a_drop_a_favorite_and_a_history_item_stay_addresses() {
         assert_eq!(address_only(input, false), Err(Refused::NotAnAddress), "{input}");
     }
     assert_eq!(address_only("nas:8080", false).as_deref(), Ok("http://nas:8080/"));
-    assert_ne!(user_address("nas:8080", false).as_deref(), address_only("nas:8080", false).as_deref());
+    assert_ne!(user_address("nas:8080", false, false).as_deref(), address_only("nas:8080", false).as_deref());
     for input in ["example.com", "  example.com  ", "localhost", "localhost:8080", "127.0.0.1", "[::1]:3000", "about:blank", "http://x"] {
-        assert_eq!(address_only(input, false), user_address(input, false), "{input}");
+        assert_eq!(address_only(input, false), user_address(input, false, false), "{input}");
         assert!(address_only(input, false).is_ok(), "{input}");
     }
-    assert_eq!(address_only("javascript:alert(1)", false), user_address("javascript:alert(1)", false));
+    assert_eq!(address_only("javascript:alert(1)", false), user_address("javascript:alert(1)", false, false));
 }
 ```
 
@@ -3674,8 +3911,8 @@ fn accepting_the_inline_completion_opens_the_stored_address() {
         assert!(ui.move_suggest(1));
         assert_eq!(ui.completed_suggestion(&shown), None, "{url}: the arrows moved; that is suggest-open's");
     }
-    assert!(user_address("tmp/notes", false).unwrap().starts_with("https://search.brave.com/"), "the visible text of a file: row is a search");
-    assert_eq!(user_address("example.org/a", false).as_deref(), Ok("https://example.org/a"), "and of an http: row is https:");
+    assert!(user_address("tmp/notes", false, false).unwrap().starts_with("https://search.brave.com/"), "the visible text of a file: row is a search");
+    assert_eq!(user_address("example.org/a", false, false).as_deref(), Ok("https://example.org/a"), "and of an http: row is https:");
     let mut ui = Ui::new(Navigator::new(), String::new());
     assert_eq!(ui.completed_suggestion("anything"), None, "no list");
     ui.set_suggest("two words", vec![Suggestion::Search("two words".into())], String::new());
@@ -5640,22 +5877,22 @@ fn every_way_in_takes_one_folder_decision() {
     let file_url = url::Url::from_file_path(&file).unwrap().to_string();
     let gone_url = url::Url::from_file_path(dir.join("gone")).unwrap().to_string();
     for folder in [&dir_url, &bare_dir_url, &typed_dir, &package_url] {
-        assert_eq!(user_address(folder, false), Err(Refused::Folder), "{folder}");
-        assert_eq!(user_address(folder, true), Ok(normalize_input(folder).unwrap()), "{folder}, shown where folders are");
-        assert_eq!(user_address(&format!("  {folder}  "), false), Err(Refused::Folder), "{folder}, typed with spaces");
+        assert_eq!(user_address(folder, false, false), Err(Refused::Folder), "{folder}");
+        assert_eq!(user_address(folder, true, false), Ok(normalize_input(folder).unwrap()), "{folder}, shown where folders are");
+        assert_eq!(user_address(&format!("  {folder}  "), false, false), Err(Refused::Folder), "{folder}, typed with spaces");
     }
     for taken in [&file_url, &gone_url, "https://example.com/", "example.com"] {
-        assert_eq!(user_address(taken, false), Ok(normalize_input(taken).unwrap()), "{taken}");
+        assert_eq!(user_address(taken, false, false), Ok(normalize_input(taken).unwrap()), "{taken}");
     }
     assert_eq!(address_only("not an address at all", false), Err(Refused::NotAnAddress));
     assert_eq!(
-        user_address("not an address at all", false),
+        user_address("not an address at all", false, false),
         Ok("https://search.brave.com/search?q=not%20an%20address%20at%20all".to_string())
     );
-    assert_eq!(user_address("", false), Err(Refused::NotAnAddress));
-    assert_eq!(user_address(&format!("{dir_url}{}", "a".repeat(MAX_URL)), false), Err(Refused::NotAnAddress));
-    assert_eq!(user_address("javascript:alert(1)", false), Err(Refused::Policy(crate::viewer::Reason::Script)));
-    assert_eq!(user_address("http://example.com/", false), Err(Refused::Policy(crate::viewer::Reason::PlainHttp)));
+    assert_eq!(user_address("", false, false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address(&format!("{dir_url}{}", "a".repeat(MAX_URL)), false, false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address("javascript:alert(1)", false, false), Err(Refused::Policy(crate::viewer::Reason::Script)));
+    assert_eq!(user_address("http://example.com/", false, false), Err(Refused::Policy(crate::viewer::Reason::PlainHttp)));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
@@ -6634,7 +6871,7 @@ condition, goes while it still holds, or a state's notice is doubled.
 #[test]
 fn a_notice_goes_when_its_condition_ends() {
     let not_opened = |page: &str, name: &str| NoticeKind::PageNotOpened { page: page.into(), name: name.into() };
-    let unread = NoticeConditions { trusted: false, launch_unread: true, unopened: vec!["e1".into(), "e2".into()] };
+    let unread = NoticeConditions { trusted: false, launch_unread: true, unopened: vec!["e1".into(), "e2".into()], passwords_open: false };
     let mut n = Notices::default();
     let tal = n.add(NoticeKind::TrustAtLaunch, "10:00".into()).expect("added");
     let page = n.add(not_opened("e1", "a.test"), "10:01".into()).expect("added");
@@ -6653,6 +6890,34 @@ fn a_notice_goes_when_its_condition_ends() {
     assert_eq!(n.prune(&NoticeConditions::default()), Vec::<u64>::new(), "an event's notice has no condition");
     assert_eq!(n.sorted().iter().map(|x| x.id).collect::<Vec<_>>(), vec![again, shell]);
     assert_eq!(n.get(shell).map(|x| x.count), Some(2));
+}
+```
+
+A password typed in an address and refused at the member's safer form
+gives a notice whose one answer is Settings (`PasswordRefused`, the
+Human, 2026-12-04, b1): not acknowledge-only, one open at a time, and
+gone once the member's looser form is in force (`passwords_open`: a flip
+while it follows the switch, or Always open), or once Settings is taken.
+This fails if it has no Settings action, can be acknowledged away
+unanswered, piles up, or stays once a password would open.
+
+```rust
+#[test]
+fn a_refused_password_offers_settings_until_it_would_open() {
+    let kind = NoticeKind::PasswordRefused;
+    assert_eq!(kind.actions(), &[NoticeAction::Settings]);
+    assert!(!kind.acknowledge_only() && kind.has_condition());
+    let safer = NoticeConditions::default();
+    let looser = NoticeConditions { passwords_open: true, ..NoticeConditions::default() };
+    let mut n = Notices::default();
+    let id = n.add(kind.clone(), "21:00".into()).expect("added");
+    assert_eq!(n.add(kind.clone(), "21:01".into()), None, "one open at a time");
+    assert!(!n.acknowledge(id) && n.acknowledge_all() == 0, "answered, not acknowledged");
+    assert_eq!(n.prune(&safer), Vec::<u64>::new(), "still refused");
+    assert_eq!(n.prune(&looser), vec![id], "a password would open now");
+    let id = n.add(kind, "21:02".into()).unwrap();
+    assert_eq!(n.act(id, NoticeAction::Settings), Some(NoticeAction::Settings));
+    assert_eq!(n.count(), 0, "Settings answers it");
 }
 ```
 
@@ -6896,19 +7161,22 @@ fn an_unread_trust_at_launch_is_told_apart() {
 }
 ```
 
-The version (the Human, 2026-12-04, Q1): a version-1 file is read with
-each key it lacks at its default (At launch as it was at quit,
-unreported) and is written again at once as version 2, the settings it
-held kept; a version-2 file lacking a key is damaged: that key, a
-`[trust]` member, or the table, each reported as missing and at its
-default, the file left as it is until the first change. This fails if
-an old file were left old, lost a setting it held, or a current file's
-missing key passed unreported.
+The version (the Human, 2026-12-04, Q1, D230): an older file, version 1
+or 2, is read with each key it lacks at its default (At launch as it
+was at quit, a member following the switch, unreported) and is written
+again at once as version 3, the settings it held kept. A version-2 file
+as the browser before passwords in addresses wrote it, every key but
+`address-passwords`, is no damage. A version-3 file lacking a key is
+damaged: that key, a `[trust]` member, or the table, each reported as
+missing and at its default, the file left as it is until the first
+change. This fails if an old file were left old, lost a setting it
+held, or were reported damaged for a key from after it, or a current
+file's missing key passed unreported.
 
 ```rust
 #[test]
 fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() {
-    assert_eq!(SETTINGS_VERSION, 2);
+    assert_eq!(SETTINGS_VERSION, 3);
     let dir = settings_folder("older");
     std::fs::write(dir.join(SETTINGS_FILE), "version = 1\nzoom = 1.5\n[trust]\nhistory = \"always-safer\"\n").unwrap();
     let (file, s, notice) = SettingsFile::read(&dir, false);
@@ -6916,9 +7184,24 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     assert_eq!((s.zoom, s.trust.history, s.trust_at_launch), (1.5, Link::Safer, TrustAtLaunch::AsQuit));
     let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
     assert_eq!(written, s.to_toml(), "written again at once, whole");
-    assert!(written.starts_with("version = 2\n") && written.contains("trust-at-launch = \"as-quit\""), "{written}");
+    assert!(written.starts_with("version = 3\n") && written.contains("trust-at-launch = \"as-quit\""), "{written}");
     let (_, again, notice) = SettingsFile::read(&dir, false);
     assert!(notice.is_none() && again == s, "the next launch reads a current file");
+    assert_eq!(s.trust.address_passwords, Link::Follows, "a member the old file never had follows the switch");
+    assert!(written.contains("address-passwords = \"follow-trust\"\n"), "and is written in: {written}");
+
+    let v2 = Settings { zoom: 1.5, trust: TrustLinks::default().with(Member::History, Link::Safer), ..Settings::default() }
+        .to_toml()
+        .replace("version = 3\n", "version = 2\n")
+        .replace("address-passwords = \"follow-trust\"\n", "");
+    let dir3 = settings_folder("older-v2");
+    std::fs::write(dir3.join(SETTINGS_FILE), &v2).unwrap();
+    let (file, s2, notice) = SettingsFile::read(&dir3, false);
+    assert!(!file.launch_unread() && notice.is_none(), "a version-2 file without the new member is no damage: {notice:?}");
+    assert_eq!((s2.zoom, s2.trust.history, s2.trust.address_passwords), (1.5, Link::Safer, Link::Follows));
+    let written = std::fs::read_to_string(dir3.join(SETTINGS_FILE)).unwrap();
+    assert_eq!(written, s2.to_toml(), "written again at once as version 3, whole");
+    let _ = std::fs::remove_dir_all(&dir3);
     let aside = |dir: &Path| std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("damaged")).count();
     assert_eq!(aside(&dir), 0, "nothing set aside: nothing was damaged");
 
@@ -6929,7 +7212,7 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     assert_eq!(aside(&dir), 1, "a damaged old file is set aside before it is written again");
     let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
     assert_eq!(s.zoom, 1.0, "the bad zoom at its default in memory");
-    assert!(written.starts_with("version = 2\n") && written.contains("zoom = 7\n"), "the bad value kept as written: {written}");
+    assert!(written.starts_with("version = 3\n") && written.contains("zoom = 7\n"), "the bad value kept as written: {written}");
     let (_, _, notice) = SettingsFile::read(&dir, false);
     assert!(notice.is_some_and(|n| n.contains("zoom (")), "still damage at the next launch");
 
@@ -6940,14 +7223,17 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     let (file, s, _) = SettingsFile::read(&dir2, false);
     assert!(file.launch_unread() && s.trust_at_launch == TrustAtLaunch::AsQuit, "untrusted this launch");
     let written = std::fs::read_to_string(dir2.join(SETTINGS_FILE)).unwrap();
-    assert!(written.starts_with("version = 2\n") && written.contains("trust-at-launch = \"sometimes\"") && written.contains("mystery = 3"), "{written}");
+    assert!(written.starts_with("version = 3\n") && written.contains("trust-at-launch = \"sometimes\"") && written.contains("mystery = 3"), "{written}");
     let (again, _, notice) = SettingsFile::read(&dir2, false);
     assert!(again.launch_unread(), "and the next launch untrusted too, not as-quit: {written}");
     assert!(notice.is_some_and(|n| n.contains("mystery")), "the unknown key still reported");
     for key in ["home", "downloads", "zoom", "appearance", "option-as-meta"] {
         assert!(written.contains(&format!("\n{key} = ")), "{key} filled in: {written}");
     }
-    assert!(written.contains("[trust]\nblocking = \"follow-trust\"\nhistory = \"follow-trust\"\nsite-data = \"follow-trust\"\n"), "{written}");
+    assert!(
+        written.contains("[trust]\naddress-passwords = \"follow-trust\"\nblocking = \"follow-trust\"\nhistory = \"follow-trust\"\nsite-data = \"follow-trust\"\n"),
+        "{written}"
+    );
     let _ = std::fs::remove_dir_all(&dir2);
 
     for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "trust"] {
@@ -6963,6 +7249,8 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     }
     let text = Settings::default().to_toml().replace("site-data = \"follow-trust\"\n", "");
     assert_eq!(Settings::read(&text, false).problems, vec!["trust.site-data (missing)".to_string()]);
+    let text = Settings::default().to_toml().replace("address-passwords = \"follow-trust\"\n", "");
+    assert_eq!(Settings::read(&text, false).problems, vec!["trust.address-passwords (missing)".to_string()]);
     std::fs::write(dir.join(SETTINGS_FILE), current_without("zoom")).unwrap();
     let (_, _, notice) = SettingsFile::read(&dir, false);
     assert!(notice.is_some_and(|n| n.contains("zoom (missing)") && n.contains("left as it is")), "a current file is not rewritten at launch");
@@ -12027,9 +12315,9 @@ fn the_settings_default_and_survive_their_file() {
     assert!(!d.option_as_meta, "off by default (D166)");
     assert_eq!(d.appearance, Appearance::System, "the system's by default (M6 T34)");
     assert_eq!(d.trust_at_launch, TrustAtLaunch::AsQuit, "as it was at quit (D227)");
-    assert_eq!(SETTINGS_VERSION, 2);
+    assert_eq!(SETTINGS_VERSION, 3);
     let text = d.to_toml();
-    assert!(text.starts_with("version = 2\n"), "{text}");
+    assert!(text.starts_with("version = 3\n"), "{text}");
     assert!(text.contains("trust-at-launch = \"as-quit\""), "{text}");
     assert_eq!(Settings::from_toml(&text, false), (d.clone(), vec![]));
 
@@ -12040,7 +12328,12 @@ fn the_settings_default_and_survive_their_file() {
         zoom: 1.25,
         appearance: Appearance::Dark,
         option_as_meta: true,
-        trust: TrustLinks { blocking: Link::Looser, site_data: Link::Safer, history: Link::Follows },
+        trust: TrustLinks {
+            blocking: Link::Looser,
+            site_data: Link::Safer,
+            history: Link::Follows,
+            address_passwords: Link::Looser,
+        },
         trust_at_launch: TrustAtLaunch::AlwaysUntrusted,
     };
     let text = set.to_toml();
@@ -12151,7 +12444,7 @@ fn trust_at_launch_is_kept_and_a_bad_value_falls_back_alone() {
 ### The trust switch's members
 
 Each member of the trust switch (`Member`: blocking, site data,
-history) takes its looser form while trusted and its safer one while
+history, passwords in addresses) takes its looser form while trusted and its safer one while
 untrusted when it follows the switch (the default), and the one form it
 is fixed at otherwise, whatever the switch (`Link`, `TrustLinks::looser`).
 This fails if a fixed member follows the switch, a following one
@@ -12160,8 +12453,11 @@ doesn't, or a member answers for another.
 ```rust
 #[test]
 fn each_member_takes_the_form_its_setting_gives_for_each_side_of_the_switch() {
-    assert_eq!(MEMBERS, [Member::Blocking, Member::SiteData, Member::History]);
-    assert_eq!(TrustLinks::default(), TrustLinks { blocking: Link::Follows, site_data: Link::Follows, history: Link::Follows });
+    assert_eq!(MEMBERS, [Member::Blocking, Member::SiteData, Member::History, Member::AddressPasswords]);
+    assert_eq!(
+        TrustLinks::default(),
+        TrustLinks { blocking: Link::Follows, site_data: Link::Follows, history: Link::Follows, address_passwords: Link::Follows }
+    );
     for member in MEMBERS {
         for (link, untrusted, trusted) in [(Link::Follows, false, true), (Link::Safer, false, false), (Link::Looser, true, true)] {
             let links = TrustLinks::default().with(member, link);
@@ -12175,15 +12471,15 @@ fn each_member_takes_the_form_its_setting_gives_for_each_side_of_the_switch() {
         }
     }
     let keys: Vec<_> = MEMBERS.into_iter().map(Member::key).collect();
-    assert_eq!(keys, ["blocking", "site-data", "history"]);
+    assert_eq!(keys, ["blocking", "site-data", "history", "address-passwords"]);
 }
 ```
 
 Blocking and site data are each given to a web page's view as it is
 made, so main ends every web page when a change of the settings changes
 the form a view made now would take, with the switch as it is
-(`views_differ`), and only then; the history applies live, so a change
-of it alone never does, and nor does blocking's while no lists are
+(`views_differ`), and only then; the history and passwords in addresses
+apply live, so a change of either alone never does, and nor does blocking's while no lists are
 installed (no view has any to take or lose). This fails if a change that alters a living
 view's form leaves the pages, or one that alters nothing ends them.
 
@@ -12194,6 +12490,7 @@ fn only_a_change_a_view_made_now_would_feel_ends_the_pages() {
     for trusted in [false, true] {
         for link in [Link::Follows, Link::Safer, Link::Looser] {
             assert!(!d.views_differ(&d.with(Member::History, link), trusted, true), "the history never ends pages");
+            assert!(!d.views_differ(&d.with(Member::AddressPasswords, link), trusted, true), "nor do passwords in addresses");
         }
         for member in [Member::Blocking, Member::SiteData] {
             assert!(!d.views_differ(&d.with(member, Link::Follows), trusted, true));
@@ -12358,7 +12655,7 @@ file whose format isn't known, or the problem isn't reported.
 #[test]
 fn a_file_of_no_known_version_gives_every_default() {
     for (text, named) in [
-        ("version = 3\nzoom = 1.5\n", "version 3"),
+        ("version = 4\nzoom = 1.5\n", "version 4"),
         ("zoom = 1.5\n", "version"),
         ("version = \"1\"\nzoom = 1.5\n", "version"),
         ("zoom = = 1.5\n", ""),
@@ -12496,10 +12793,10 @@ fn a_damaged_file_is_left_and_set_aside_at_the_first_change() {
     assert_eq!(aside, 1, "set aside once");
 
     let later = settings_folder("later");
-    std::fs::write(later.join("settings.toml"), "version = 3\nzoom = 1.5\n").unwrap();
+    std::fs::write(later.join("settings.toml"), "version = 4\nzoom = 1.5\n").unwrap();
     let (mut file, s, notice) = SettingsFile::read(&later, false);
     assert_eq!(s, Settings::default());
-    assert!(notice.is_some_and(|n| n.contains("version 3")));
+    assert!(notice.is_some_and(|n| n.contains("version 4")));
     assert!(matches!(file.save(&Settings { zoom: 2.0, ..s }), Saved::Written));
     let aside: Vec<_> = std::fs::read_dir(&later).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(aside.iter().any(|n| n.starts_with("settings.toml.damaged-")), "{aside:?}");
@@ -12526,13 +12823,13 @@ fn a_home_address_is_checked_as_a_typed_address() {
     assert_eq!(home_setting("", false), Ok(String::new()));
     assert_eq!(home_setting("  ", false), Ok(String::new()), "blank is the launcher");
     assert_eq!(home_setting("example.com", false), Ok("https://example.com/".to_string()));
-    assert_eq!(home_setting("http://localhost:8080/home", false), user_address("http://localhost:8080/home", false));
+    assert_eq!(home_setting("http://localhost:8080/home", false), user_address("http://localhost:8080/home", false, false));
     assert_eq!(home_setting("hello", false), Err(Refused::NotAnAddress));
     assert_eq!(home_setting("hello", false), address_only("hello", false));
-    assert!(user_address("hello", false).unwrap().starts_with("https://search.brave.com/search?q="));
+    assert!(user_address("hello", false, false).unwrap().starts_with("https://search.brave.com/search?q="));
     for bad in ["javascript:alert(1)", "file:///etc/"] {
         let refused = home_setting(bad, false).expect_err(bad);
-        assert_eq!(Err(refused), user_address(bad, false), "the field's own answer for {bad}");
+        assert_eq!(Err(refused), user_address(bad, false, false), "the field's own answer for {bad}");
     }
     assert_eq!(home_address(""), Home::Launcher);
     assert_eq!(home_address("https://example.com/"), Home::Address("https://example.com/".into()));
@@ -12761,12 +13058,12 @@ fn the_settings_window_is_as_big_as_its_rows() {
     let rows = |groups: u32, n: u32| SETTINGS_PADDING + groups * SETTINGS_HEADING + n * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING;
     assert_eq!(
         settings_size(System::Linux),
-        (SETTINGS_WIDTH, rows(3, 9)),
-        "General's four, Trust's note, At launch and its three, then the lists, under three headings"
+        (SETTINGS_WIDTH, rows(3, 10)),
+        "General's four, Trust's note, At launch and its four, then the lists, under three headings"
     );
-    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(4, 10)), "and Terminal's heading and Option as Meta's row");
-    assert_eq!(settings_size(System::Linux), (400, 552), "the page's CSS has these numbers");
-    assert_eq!(settings_size(System::Mac), (400, 624), "and the Mac's");
+    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(4, 11)), "and Terminal's heading and Option as Meta's row");
+    assert_eq!(settings_size(System::Linux), (400, 596), "the page's CSS has these numbers");
+    assert_eq!(settings_size(System::Mac), (400, 668), "and the Mac's");
 
     let mut ui = sample_ui();
     assert!(ui.downloads.toggle());
@@ -13098,7 +13395,7 @@ fn the_pages_trust_lists_are_the_members() {
     assert!(list.contains("always-untrusted") && list.contains("Always untrusted"));
     assert!(!list.contains("data-member"), "At launch is not a member");
     let state = serde_json::to_value(MEMBERS.map(|m| (m, Link::Safer))).unwrap();
-    assert_eq!(state, serde_json::json!([["blocking", "always-safer"], ["site-data", "always-safer"], ["history", "always-safer"]]));
+    assert_eq!(state, serde_json::json!([["blocking", "always-safer"], ["site-data", "always-safer"], ["history", "always-safer"], ["address-passwords", "always-safer"]]));
 }
 ```
 

@@ -567,6 +567,7 @@ pub fn build_content(
     on_link: impl Fn(i64, &str) + 'static,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
+    sent: impl Fn(String, String) + 'static,
 ) -> wry::Result<WebView> {
     let builder = match opener {
         Some(o) => builder.with_related_view(o.opener.webview.clone()),
@@ -583,8 +584,8 @@ pub fn build_content(
     add_anchoring(&view)?;
     let ended = nav.clone();
     view.webview().connect_web_process_terminated(move |_, _| ended.borrow_mut().ended());
+    watch_dialogs(&view, &container.fixed, keeps_site_data, nav.clone(), Box::new(sent));
     watch_drops(&view, nav);
-    watch_dialogs(&view, &container.fixed, keeps_site_data);
     view.webview().connect_load_failed(move |_webview, event, uri, error| {
         on_failed(super::LoadFailed {
             url: uri.to_string(),
@@ -3922,6 +3923,30 @@ pub fn forget_sign_ins(trusted: bool) {
 }
 ```
 
+`answer_typed` is the name and password typed in the address the view is
+loading, if the request is the first for a sign-in from the origin they
+were typed for (`ViewNavigator::typed_sign_in`): its protocol, host and
+port as WebKit reports them, never a proxy's, and not after a failure
+(`is_retry`). An answer is logged (`typed-sign-in`, with the host), never
+with the name or password.
+
+```rust
+fn answer_typed(request: &webkit2gtk::AuthenticationRequest, nav: &RefCell<mako::ui::ViewNavigator>) -> Option<mako::ui::TypedSignIn> {
+    use webkit2gtk::AuthenticationRequestExt;
+    if request.is_for_proxy() {
+        return None;
+    }
+    let scheme = request.security_origin().and_then(|o| o.protocol()).map(|p| p.to_string()).unwrap_or_default();
+    let host = request.host().map(|h| h.to_string()).unwrap_or_default();
+    let port = u16::try_from(request.port()).ok().filter(|p| *p != 0);
+    let typed = nav.borrow_mut().typed_sign_in(&scheme, &host, port, request.is_retry());
+    if typed.is_some() {
+        crate::testlog::event!("typed-sign-in", { "host": host });
+    }
+    typed
+}
+```
+
 A known limit, as on macOS: two requests for the same key that come
 before the first is answered (two protected images at once) show two
 boxes, one after the other; one that comes after the first box's OK is
@@ -4003,7 +4028,12 @@ the view's `Dialogs` and connects:
 
 - `script-dialog` and `authenticate`, which queue the dialog (`push`) and
   return `true`, so WebKit draws nothing (a sign-in whose password is kept
-  is answered with it at once, no box: `answer_from_kept`, below); a sign-in's request is watched
+  is answered with it at once, no box: `answer_from_kept`, below); a
+  sign-in typed in the address for that origin (`ViewNavigator`'s
+  `typed_sign_in`, from `nav`, the view's navigator) is answered first,
+  with no box, kept as one typed in the box is (`answer_typed`, below),
+  and told at once to main for its notice (`sent`, with the site and the
+  user name, never the password); a sign-in's request is watched
   for WebKit cancelling it (`cancelled`: WebKit cancels the view's
   unanswered request when its load starts, finishes or fails,
   `webkitWebViewCompleteAuthenticationRequest`), which takes its box down
@@ -4018,7 +4048,13 @@ the view's `Dialogs` and connects:
 The handlers hold the `Dialogs` weakly; the entry holds it strongly.
 
 ```rust
-fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, keeps_site_data: bool) {
+fn watch_dialogs(
+    view: &WebView,
+    fixed: &gtk::Fixed,
+    keeps_site_data: bool,
+    nav: Rc<RefCell<mako::ui::ViewNavigator>>,
+    sent: Box<dyn Fn(String, String)>,
+) {
     let webview = view.webview();
     let (width, height) = webview.size_request();
     let dialogs = Rc::new(Dialogs {
@@ -4050,6 +4086,13 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, keeps_site_data: bool) {
         use webkit2gtk::AuthenticationRequestExt;
         let Some(dialogs) = me.upgrade().filter(|_| is_sign_in(request)) else { return false };
         let key = sign_in_key(request, webview, dialogs.keeps_site_data);
+        if let Some(typed) = answer_typed(request, &nav) {
+            key.keep(&typed.name, &typed.password);
+            let credential = webkit2gtk::Credential::new(&typed.name, &typed.password, webkit2gtk::CredentialPersistence::ForSession);
+            authenticate(request, Some(&credential));
+            sent(typed.site(), typed.name_shown());
+            return true;
+        }
         if let Some(credential) = key.answer_from_kept(request) {
             authenticate(request, Some(&credential));
             return true;

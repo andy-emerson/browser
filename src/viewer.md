@@ -34,7 +34,10 @@ for these (D20). What is left here is what WebKit doesn't refuse:
   before the `@` disguises where a link goes. A server's redirect to one is
   followed: WebKit strips the credentials before it asks the navigation
   hook, so the address it goes to has nothing before its host to disguise
-  it.
+  it. An address typed with a password that the trust switch's
+  passwords-in-addresses member opens never comes here with it: the
+  browser loads it without its name and password, which answer the
+  server's sign-in instead (`ui.md`, "What the trust switch switches").
 - **A typed `javascript:` URL.** A typed address never runs as code. A page's
   own `javascript:` link runs inside that page, as in every browser.
 - **The local-network guard.** A public page's own requests (images,

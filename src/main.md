@@ -338,7 +338,9 @@ once the loop has ended, when there is no one left to tell.
   Markdown pages whose address is the file a link resolved to, with that
   address and the kind of link (`ui::Marks`), which are checked again as
   they open, kept over a restart in the navigator's file ("A Markdown
-  page");
+  page"); and `typed_sign_in`, the name and password split from an
+  address just typed, with the page it goes to, while `navigate_user`
+  hands it to that page's load (`load_user`);
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
@@ -412,6 +414,7 @@ struct Browser {
     refusals: HashMap<String, ErrorPage>,
     backgrounds: HashMap<String, [u8; 3]>,
     from_launcher: std::collections::HashSet<String>,
+    typed_sign_in: RefCell<Option<(String, ui::TypedSignIn)>>,
     loads: std::collections::HashSet<String>,
     blank_titles: std::collections::HashSet<String>,
     judged: ui::Marks,
@@ -892,6 +895,7 @@ impl Browser {
             refusals: HashMap::new(),
             backgrounds: HashMap::new(),
             from_launcher: Default::default(),
+            typed_sign_in: RefCell::new(None),
             loads: Default::default(),
             blank_titles: Default::default(),
             judged,
@@ -1253,6 +1257,11 @@ browser ends:
   names, but only if the view that sent it is still that page's running
   view (`is_current`: the page has one, and it has the key's generation).
   Otherwise the event is stale, and it is logged and dropped.
+  The one exception is a sign-in typed in an address that a view has
+  just sent (`ViewEvent::SignInSent`): it is said in a notice
+  (`ui::NoticeKind::SignInSent`; the Human, 2026-12-04 22:36) whether or
+  not its view is still running, since the name and password were sent
+  either way, even if the page closed or loaded again right after.
 
 ```rust
 impl Browser {
@@ -1329,6 +1338,9 @@ impl Browser {
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
             Event::UserEvent(AppEvent::View { key, event }) if self.is_error_view(&key) => {
                 self.error_view_event(&key.page, event);
+            }
+            Event::UserEvent(AppEvent::View { event: ViewEvent::SignInSent { site, name }, .. }) => {
+                self.notify(ui::NoticeKind::SignInSent { site, name });
             }
             Event::UserEvent(AppEvent::View { key, event }) if self.is_current(&key) => {
                 self.handle_view(&key, event);
@@ -1555,7 +1567,12 @@ impl Browser {
     fn conditions(&self) -> ui::NoticeConditions {
         let unopened =
             self.ui.rows.rows().iter().flat_map(|r| &r.pages).map(|p| p.id.clone()).filter(|id| self.viewless(id)).collect();
-        ui::NoticeConditions { trusted: self.maker.trusted.get(), launch_unread: self.ui.launch_unread, unopened }
+        ui::NoticeConditions {
+            trusted: self.maker.trusted.get(),
+            launch_unread: self.ui.launch_unread,
+            unopened,
+            passwords_open: self.maker.looser(ui::Member::AddressPasswords),
+        }
     }
 
     fn viewless(&self, id: &str) -> bool {
@@ -1729,6 +1746,18 @@ from that launcher by a favorite or a drop is (`dropped`): Back from its
 failed first load makes its row a launcher row, as for a launcher row's
 page.
 
+An address typed with a password before its host is a member of the
+trust switch (`ui.md`, "What the trust switch switches"). At its safer
+form it is refused as above, with its error page, and when the looser
+form would open it, a notice offers Settings too
+(`ui::NoticeKind::PasswordRefused`, `ui::password_would_open`). At its
+looser form the sign-in is split from the address
+(`ui::split_sign_in`): only the address without it is loaded, given to
+the navigator and shown, and the name and password go to the page's view
+with its load (`typed_sign_in`, taken by `load_user`), whichever way the
+page gets its view; whatever is left of it once the page has been
+loaded, or not, is dropped.
+
 ```rust
 impl Browser {
     fn navigate_typed(&mut self, input: &str) {
@@ -1742,6 +1771,13 @@ impl Browser {
         let slot = self.focused().unwrap_or_default();
         let url = match self.user_address(input, typed) {
             Ok(url) => url,
+            Err(why @ ui::Refused::Policy(viewer::Reason::Credentials))
+                if typed && ui::password_would_open(input, wrapper::LOADS_FOLDERS) =>
+            {
+                self.notify(ui::NoticeKind::PasswordRefused);
+                self.show_refusal(slot, ui::refusal(input, why));
+                return None;
+            }
             Err(ui::Refused::NotAnAddress) if !typed => {
                 self.notify(ui::NoticeKind::Refused(ui::Refused::NotAnAddress));
                 return None;
@@ -1755,6 +1791,7 @@ impl Browser {
                 return None;
             }
         };
+        let (url, sign_in) = ui::split_sign_in(&url);
         self.clear_refusal(&slot);
         let committed = |id: &String| matches!(self.running.get(id), Some(Running::Page(p)) if p.nav.borrow().committed().is_some());
         let over_empty = self.focused().is_none();
@@ -1764,6 +1801,7 @@ impl Browser {
             None => self.ui.rows.typed(&url),
         };
         self.judged.remove(&page);
+        *self.typed_sign_in.borrow_mut() = sign_in.map(|s| (page.clone(), s));
         if over_empty {
             self.from_launcher.insert(page.clone());
         }
@@ -1773,6 +1811,7 @@ impl Browser {
             self.stop(&page);
         }
         self.apply();
+        self.typed_sign_in.borrow_mut().take();
         Some(url)
     }
 }
@@ -2793,7 +2832,8 @@ from is focused: the page went nowhere, so its address stays in the
 field, and the notice says why. A load that failed before it committed, of a kind the
 engine shows a page for, shows our error page in the page's place, saying
 what happened (`load_failed`, D174; "Refused addresses"). An error page's message never comes from a page's own
-view (`error_view_event` takes those), so here it changes nothing. A
+view (`error_view_event` takes those), so here it changes nothing, and
+nor does a sign-in sent, which `handle_event` takes first. A
 page's icon (D170) is logged (`page-icon`, its size in bytes, 0 for none)
 and kept for the pane (`ui::Ui::set_icon`), which is sent its state if
 that changed it. A change of full screen goes
@@ -2810,7 +2850,7 @@ impl Browser {
         match event {
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
-            ViewEvent::ErrorPage(_) => {}
+            ViewEvent::ErrorPage(_) | ViewEvent::SignInSent { .. } => {}
             ViewEvent::Dropped { items, from_view } => self.dropped(id, &items, from_view),
             ViewEvent::DragOver(on) => self.launcher_drag(id, on),
             ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
@@ -5292,7 +5332,7 @@ the engine's hook logs its refusals.
 impl Browser {
     fn user_address(&self, input: &str, search: bool) -> Result<String, ui::Refused> {
         let checked = if search {
-            ui::user_address(input, wrapper::LOADS_FOLDERS)
+            ui::user_address(input, wrapper::LOADS_FOLDERS, self.maker.looser(ui::Member::AddressPasswords))
         } else {
             ui::address_only(input, wrapper::LOADS_FOLDERS)
         };
@@ -5315,13 +5355,15 @@ is not checked as typed: only the engine's hook judges it, so a
 `javascript:` address written into the file by hand would run in the new,
 empty page, which the hook never sees. The browser itself only ever saves
 addresses the engine committed or the user typed and the policy allowed.
-It loads through `user_navigates`.
+It loads through `user_navigates`, with the sign-in typed in the address
+for this page, if `navigate_user` holds one (`typed_sign_in`).
 
 ```rust
 impl Browser {
     fn load_user(&self, id: &str, url: &str) {
         let Some(Running::Page(page)) = self.running.get(id) else { return };
-        page.user_navigates(Some(url), |view| wrapper::load_url(view, url));
+        let sign_in = self.typed_sign_in.borrow_mut().take_if(|(p, _)| p == id).map(|(_, s)| s);
+        page.user_navigates_signed(Some(url), sign_in, |view| wrapper::load_url(view, url));
     }
 }
 ```
@@ -5347,12 +5389,22 @@ that one (M5 T17, to the Human). A new kind of user navigation goes
 through here too, so it can't miss them. A view just made has no dialogs, so for a
 saved page opened this ends nothing.
 
+`user_navigates_signed` is the same with the sign-in typed in the
+address, which the view answers its origin's first request for a sign-in
+with (`ui::ViewNavigator::sign_in_typed`); every other user navigation
+sets none, so a sign-in never outlasts the next one.
+
 ```rust
 impl PageView {
     fn user_navigates(&self, url: Option<&str>, go: impl FnOnce(&WebView) -> wry::Result<()>) {
+        self.user_navigates_signed(url, None, go);
+    }
+
+    fn user_navigates_signed(&self, url: Option<&str>, sign_in: Option<ui::TypedSignIn>, go: impl FnOnce(&WebView) -> wry::Result<()>) {
         let mut nav = self.nav.borrow_mut();
         nav.user_started(url);
         nav.asked(url, &wrapper::current_url(&self.view));
+        nav.sign_in_typed(sign_in);
         drop(nav);
         wrapper::end_page_dialogs(&self.view);
         let _ = go(&self.view);
