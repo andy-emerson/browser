@@ -120,8 +120,8 @@ The rules it implements:
   that is still there, and otherwise on the page now at its place, or on
   the last. The focus is the selected row's only, so it isn't saved
   either.
-- **New.** New makes a launcher in a new loose row after the last loose
-  row, selects it, and focuses it (D118). The launcher is a page of the
+- **New.** New makes a launcher in a new loose row at the start of the
+  Open tab, before any section, selects it, and focuses it (D118, D217). The launcher is a page of the
   launcher's kind, with no address; from it the user makes the row a terminal, or types an address in
   the bar, which makes it that web page. Either keeps the page's id.
 - **A typed URL.** With a row selected, a typed URL navigates the focused
@@ -376,7 +376,7 @@ impl Item {
 
 The navigator holds the items, the selected row's id with the place that
 has the focus, what the file keeps of the window (`pane` and `frame`,
-below), and where new ids come from (`Ids`). The items are kept in the one order the
+below) and of the trust switch (`trusted`, D227), and where new ids come from (`Ids`). The items are kept in the one order the
 pane shows them (PN19), a section's rows right after it, so the pane draws
 the list in that order and works out where a drag drops from it, and the
 two can't disagree. The selection and the focus are one `Option`, so with
@@ -391,8 +391,9 @@ over a restart), and keeping them
 here keeps one file and one save. `Ui` opens and closes the pane through
 `set_pane` and changes its tab through `set_tab`, which says whether it
 changed; main sets the frame as it saves (`set_frame`) and reads it as
-it opens the window. A new navigator has the pane closed, on its Open
-tab, and no frame.
+it opens the window. `trusted` is the trust switch as last saved, off
+in a new navigator and in a file that doesn't say (`set_trusted`). A new navigator has the pane closed, on its Open
+tab, no frame, and the switch off.
 
 The pane has three tabs (M6 T36, the Human's ruling of 2026-11-25):
 **Open**, the list of lanes and sections this section is about;
@@ -434,6 +435,7 @@ pub struct Navigator {
     pane: bool,
     tab: Tab,
     frame: Option<Frame>,
+    trusted: bool,
     openers: std::collections::HashMap<String, String>,
     reopenable: Vec<ClosedPage>,
     next: Ids,
@@ -492,10 +494,19 @@ impl Navigator {
             pane: false,
             tab: Tab::Open,
             frame: None,
+            trusted: false,
             openers: std::collections::HashMap::new(),
             reopenable: Vec::new(),
             next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))),
         }
+    }
+
+    pub fn trusted(&self) -> bool {
+        self.trusted
+    }
+
+    pub fn set_trusted(&mut self, trusted: bool) {
+        self.trusted = trusted;
     }
 
     pub fn pane(&self) -> bool {
@@ -690,9 +701,9 @@ impl Navigator {
 }
 ```
 
-`top_place` is where a new loose row goes: right after the last loose row,
-or first if there is none, so in a list converted from an older file new
-rows go before its sections, where they went before (PN19).
+`top_place` is where a loose row comes back when the section it was in
+has gone (`reopen`): right after the last loose row, or first if there
+is none. A new lane does not go there (D217): `push` puts it first.
 
 ```rust
 impl Navigator {
@@ -830,8 +841,8 @@ New adds a launcher row (D118). A typed URL with a row selected replaces the
 focused page with a web page of that URL, keeping its id so its view and its
 place stay, and with an empty title until the engine reports one. Typed over the launcher, that makes the
 launcher's row the page typed. With nothing selected it adds a page
-row. Both add a single row the same way (`push`): a loose row after the
-last loose row (`top_place`), selected and focused, and return its page's id. `typed` returns the id of
+row. Both add a single row the same way (`push`): a loose row first in the
+list, before any section (D217), selected and focused, and return its page's id. `typed` returns the id of
 the page the URL went to, so main knows which view to load it in. The page's id is
 taken first, then the row's.
 
@@ -884,7 +895,7 @@ impl Navigator {
         let page = self.new_id();
         let id = self.new_id();
         let p = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind, zoom: None };
-        let place = self.top_place();
+        let place = Spot { section: None, at: 0 };
         self.insert_row(place, Row::lone(id.clone(), p));
         self.selected = Some((id, 0));
         page
@@ -1196,14 +1207,19 @@ impl Navigator {
 
 `apply_drop` makes the move a drag's release sends (`PaneMessage::is_drop`),
 as main does when the drop comes, and says whether it was made; any other
-message is no drop, and changes nothing. A drag's preview (S4) is the same
-call made on a `trial`: a copy of the navigator that shares nothing with
-it, its ids counted from where the navigator's are but on a counter of
-its own, so a new row the preview makes takes no id from the navigator.
-What the viewers show during a drag is then what the drop will make, by
-the very rules the drop is made by: there is no second account of where a
-page lands or which row ends up selected. The copy keeps no openers and
-nothing to reopen, which no drop reads.
+message is no drop, and changes nothing. A lane added from History or
+Favorites (`AddLane`, D218) is one of those drops. The new row is not
+selected, so the release loads nothing. The preview's trial then selects
+that new row, and its pages, which have no views, are the placeholder
+cards D211 already draws. A drag's
+preview (S4) is the same call made on a `trial`: a copy of the navigator
+that shares nothing with it, its ids counted from where the navigator's
+are but on a counter of its own, so a new row the preview makes takes no
+id from the navigator. What the viewers show during a drag is then what
+the drop will make, by the very rules the drop is made by, except the
+lane added from History or Favorites: the trial selects that row so its
+cards are drawn, and the drop leaves it unselected (D218). The copy keeps
+no openers and nothing to reopen, which no drop reads.
 
 ```rust
 impl Navigator {
@@ -1216,6 +1232,10 @@ impl Navigator {
             PaneMessage::MoveOutTo { page, section, at } => self.move_out_to(page, section.as_deref(), *at),
             PaneMessage::MoveSection { list: SectionList::Open, section, at } => self.move_section(section, *at),
             PaneMessage::MoveSection { .. } => false,
+            PaneMessage::AddLane { urls, titles, section, at } => {
+                let pages: Vec<(String, String)> = urls.iter().cloned().zip(titles.iter().cloned()).collect();
+                self.add_unloaded(section.as_deref(), *at, &pages)
+            }
             _ => false,
         }
     }
@@ -1227,6 +1247,7 @@ impl Navigator {
             pane: self.pane,
             tab: self.tab,
             frame: self.frame,
+            trusted: self.trusted,
             openers: std::collections::HashMap::new(),
             reopenable: Vec::new(),
             next: Ids(std::rc::Rc::new(std::cell::Cell::new(self.next.0.get()))),
@@ -1500,7 +1521,7 @@ address and title, at the default zoom as a new page is: into the row it left, a
 that row is still there with room; into a new row right after that row if
 it is there but full; and if it has gone, into a new row at the row's old
 place (clamped) in its section, if that is still there, or in the list if
-it was loose, and where a new loose row goes (`top_place`) if its section
+it was loose, and after the last loose row (`top_place`) if its section
 has gone. It is selected and focused, as a reopened tab is shown. The
 page's id is taken first, then a new row's. `can_reopen` says whether any
 is kept.
@@ -1573,19 +1594,23 @@ impl Navigator {
 }
 ```
 
-`open_behind` is a link opened in the background, by a middle click or a
-Ctrl/⌘-click (D166, D126): a new web page of `url` in a single row after
-the opener's row, beside it in its section or loose as it is, and after
-the rows the opener has already opened right after it, so a run of such
-clicks keeps their order, as tabs opened in the background do. Nothing
-else changes, the selection and the focus included, so the row waits,
-with no view, until the user selects it (D126). The page is recorded as
-opened by its opener (`openers`), as a page's new page is. It gives the
-new page's id, taken before the row's, or none if the opener is gone.
+`open_behind` is a link opened without going to it, by a middle click or a
+Ctrl/⌘-click (D166, D126, D218): a new web page of `url` in a single row
+after the opener's row, beside it in its section or loose as it is, and
+after the rows the opener has already opened right after it, so a run of
+such clicks keeps their order. Nothing else changes, the selection and
+the focus included, so the row waits, with no view, until the user
+selects it (D201, D218: the same unloaded row a relaunch keeps, not a
+second kind of waiting). Its title is the link's text when the click
+carried any (`bounded_title`), and empty when it didn't, so the pill
+shows that text until the page loads and reports its own. The page is
+recorded as opened by its opener (`openers`), as a page's new page is.
+It gives the new page's id, taken before the row's, or none if the
+opener is gone.
 
 ```rust
 impl Navigator {
-    pub fn open_behind(&mut self, opener: &str, url: &str) -> Option<String> {
+    pub fn open_behind(&mut self, opener: &str, url: &str, title: &str) -> Option<String> {
         let s = self.spot_of(opener)?;
         let mut to = s.at + 1;
         while self
@@ -1597,9 +1622,79 @@ impl Navigator {
         let page = self.new_id();
         let row = self.new_id();
         self.openers.insert(page.clone(), opener.to_string());
-        let p = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page, zoom: None };
+        let p = Page { id: page.clone(), title: bounded_title(title), url: url.to_string(), kind: Kind::Page, zoom: None };
         self.insert_row(Spot { at: to, ..s }, Row::lone(row, p));
         Some(page)
+    }
+}
+```
+
+`name_behind` gives a link's text that arrived after its row was made
+(`LinkLabel`, `main.md`) to the pages `opener` opened behind with that
+address and no title yet, and to no other: a page another view opened,
+or one the user typed, keeps its own name, since the text came from
+`opener`'s page and is about its link. A page `loaded` says has a view is
+skipped too: its own title is on its way. It says whether any title
+changed; an empty text changes nothing.
+
+```rust
+impl Navigator {
+    pub fn name_behind(&mut self, opener: &str, url: &str, title: &str, loaded: impl Fn(&str) -> bool) -> bool {
+        let title = bounded_title(title);
+        if title.is_empty() {
+            return false;
+        }
+        let ids: Vec<String> = self
+            .all()
+            .flat_map(|r| &r.pages)
+            .filter(|p| p.url == url && p.title.is_empty() && !loaded(&p.id))
+            .filter(|p| self.openers.get(&p.id).is_some_and(|o| o == opener))
+            .map(|p| p.id.clone())
+            .collect();
+        let mut changed = false;
+        for id in ids {
+            changed |= self.set_title(&id, &title);
+        }
+        changed
+    }
+}
+```
+
+`add_unloaded` is a lane dropped in from History or Favorites (D218): one
+web page, or a lane favorite's pages in order, up to `MAX_PAGES`, put at
+`at` in `section` (or in the list, when `section` is none) and not
+selected. Each page keeps the title it had in that list. Nothing is
+opened, so the lane waits as a link opened behind does, and loads only
+when the user selects it (D201). An unknown section, no pages, more than
+`MAX_PAGES`, or an empty address or one longer than a URL is kept, adds
+nothing.
+
+```rust
+impl Navigator {
+    pub fn add_unloaded(&mut self, section: Option<&str>, at: usize, pages: &[(String, String)]) -> bool {
+        if pages.is_empty() || pages.len() > MAX_PAGES {
+            return false;
+        }
+        if pages.iter().any(|(url, _)| url.is_empty() || url.len() > MAX_URL) {
+            return false;
+        }
+        if section.is_some_and(|id| self.section_index(id).is_none()) {
+            return false;
+        }
+        let k = section.map(|id| self.section_index(id).expect("the section was just found"));
+        let row_pages = pages
+            .iter()
+            .map(|(url, title)| Page {
+                id: self.new_id(),
+                title: bounded_title(title),
+                url: url.clone(),
+                kind: Kind::Page,
+                zoom: None,
+            })
+            .collect();
+        let row = Row { id: self.new_id(), dividers: Vec::new(), pages: row_pages };
+        self.insert_row(Spot { section: k, at }, row);
+        true
     }
 }
 ```
@@ -1779,8 +1874,8 @@ use url::{Host, Url};
 ### Typed input
 
 `normalize_input` turns what the user typed into a URL to load, or `None` if
-it isn't an address. v1 has no search, so text that isn't an address is not
-sent anywhere; it is simply not loaded.
+it isn't an address. It only shapes an address. Whether other text is a
+search is `search_or_address` (D215), under "Searching from the address field".
 
 This function only shapes the text. It doesn't decide whether the URL may be
 loaded: a scheme is kept as typed, and a URL with credentials is kept with
@@ -1792,7 +1887,10 @@ empty, or has whitespace inside it, is not an address. Text that starts
 with a scheme is parsed as it is, and returned in the parser's standard
 form. Text without one is parsed as if it followed `http://`, to read its
 host the way the engine would; text that doesn't parse that way, has no
-host, or doesn't look like an address, is not one. Then the scheme is
+host, or doesn't look like an address, is not one, unless it carries
+credentials (`user:pass@host`): that is an address whatever its host
+looks like, so the policy refuses it for its credentials (D20) rather
+than it being searched. Then the scheme is
 chosen: an address on the local machine or the local network (by
 `viewer::is_local_network`) gets `http://`, as in other browsers, since
 local apps, routers, printers and NAS boxes mostly serve plain HTTP and D9
@@ -1809,7 +1907,7 @@ pub fn normalize_input(input: &str) -> Option<String> {
     }
     let local = Url::parse(&format!("http://{input}")).ok()?;
     let host = local.host()?;
-    if !looks_like_host(input, &host) {
+    if !has_credentials(&local) && !looks_like_host(input, &host) {
         return None;
     }
     if crate::viewer::is_local_network(&host) {
@@ -1934,6 +2032,15 @@ fn typed_host(input: &str) -> (&str, bool) {
     let authority = typed_authority(input);
     let typed_host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     (typed_host.split(':').next().unwrap_or(""), typed_host.contains(':'))
+}
+```
+
+Whether a parsed URL carries credentials: a user name, a password, or
+both.
+
+```rust
+fn has_credentials(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
 }
 ```
 
@@ -2113,12 +2220,22 @@ An arrangement is a rectangle for every view on screen:
   bar's Downloads button over the pages (and the pane), which keep their
   places (`downloads_panel`).
 - `find`: the find bar (D139), a trusted view of its own over the top
-  right of the page it finds in, or `None` while it is closed (`find_bar`,
-  under "Find, zoom and printing"). The downloads panel lies over it.
+  right of the page it finds in, left of the notice pane where that would
+  cover it, or `None` while it is closed (`find_bar_beside`, under "Find,
+  zoom and printing"). The downloads panel lies over it.
 - `popup`: the ☰ menu, Clear Browsing Data… or Keyboard Shortcuts
   (D180), whichever is open, in a trusted view of its own over the
   others, or `None` while none is (`popup_panel`, under "The keys"). It
   is never open with the downloads panel.
+- `suggest`: the list under the address field (D216), a trusted view of
+  its own over the page, or `None` while the field has no typed text.
+  It is placed under the field (`suggest_panel`) and never takes the
+  keyboard: the keys stay in the field.
+- `notices`: the notice pane (the Human, 2026-12-04), a trusted view of
+  its own at the window's right edge, from the bar's bottom to the
+  window's, or `None` while it is closed. It floats over the right edge
+  of the page area, as the panels do (`notices_panel`): it never pushes
+  or narrows the pages, whether or not the Sidebar is open.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2131,18 +2248,20 @@ pub struct Arrangement {
     pub downloads: Option<Rect>,
     pub find: Option<Rect>,
     pub popup: Option<Rect>,
+    pub suggest: Option<Rect>,
+    pub notices: Option<Rect>,
 }
 ```
 
 `arrange` is what main calls. The bar spans the full width at the top.
-Everything below the bar is split between the pane, if open, and the
-content area, which takes all that remains. So the views never overlap, and
-together they cover the window exactly: the bar's height plus the area's
-height is the window's height, and the pane's width plus the area's width
-is the window's width. Then the views are placed in the area: a single page
-fills it, and a split is divided by `split_area`. The panels are the
-exception, over the others, and `arrange` gives them no place: the UI's
-`layout` does, while one is open.
+Everything below the bar is split between the pane, if open, on the left,
+and the content area, which takes all that remains. So the views never
+overlap, and together they cover the window exactly: the bar's height plus
+the area's height is the window's height, and the pane's width plus the
+area's width is the window's width. Then the views are placed in the area:
+a single page fills it, and a split is divided by `split_area`. The panels
+and the notice pane are the exception, over the others, and `arrange`
+gives them no place: the UI's `layout` does, while one is open.
 
 A window smaller than the minimum is laid out as if it were the minimum. The
 views then extend past the window's edge and are clipped, which is better
@@ -2154,31 +2273,19 @@ for a usable page (300 pixels at the minimum width, D198).
 
 ```rust
 pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
-    arrange_under(BAR_HEIGHT, window_width, window_height, pane_open, content)
-}
-```
-
-While the notice panel is open (D141), it shows in the bar's own view,
-under the bar's buttons, so the bar's view is taller (`bar_height`) and
-everything else starts below it, as `arrange_under` lays it out: the same
-rules, with the bar `bar` pixels tall. It is never taller than half of what
-is below the bar at the minimum height, so `MIN_HEIGHT` still exceeds it.
-
-```rust
-fn arrange_under(bar: u32, window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
     let width = window_width.max(MIN_WIDTH);
     let height = window_height.max(MIN_HEIGHT);
-    let below = height - bar;
+    let below = height - BAR_HEIGHT;
     let pane_width = if pane_open { PANE_WIDTH } else { 0 };
-    let area = Rect { x: pane_width, y: bar, width: width - pane_width, height: below };
+    let area = Rect { x: pane_width, y: BAR_HEIGHT, width: width - pane_width, height: below };
     let (pages, dividers) = match content {
         Content::None => (Vec::new(), Vec::new()),
         Content::Single => (vec![area], Vec::new()),
         Content::Split { edges } => split_area(area, &edges),
     };
-    let pane = pane_open.then_some(Rect { x: 0, y: bar, width: PANE_WIDTH, height: below });
-    let bar = Rect { x: 0, y: 0, width, height: bar };
-    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None }
+    let pane = pane_open.then_some(Rect { x: 0, y: BAR_HEIGHT, width: PANE_WIDTH, height: below });
+    let bar = Rect { x: 0, y: 0, width, height: BAR_HEIGHT };
+    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None, suggest: None, notices: None }
 }
 ```
 
@@ -2193,31 +2300,16 @@ bar's view either clips the bar or shows a strip of empty view below it.
 pub const BAR_HEIGHT: u32 = 44;
 ```
 
-The open notice panel (D141) adds `NOTICE_HEIGHT` to the bar's view,
-room for a notice of a few lines, and never more than half the height
-below the bar, so a short window keeps half of it for the pages. The
-bar's page fills whatever is below its buttons with the panel
-(`assets/chrome/index.html`), so the two can't disagree.
-
-```rust
-pub const NOTICE_HEIGHT: u32 = 96;
-
-pub fn bar_height(window_height: u32, notice_open: bool) -> u32 {
-    let below = window_height.max(MIN_HEIGHT) - BAR_HEIGHT;
-    let extra = if notice_open { NOTICE_HEIGHT } else { 0 };
-    BAR_HEIGHT + extra.min(below / 2)
-}
-```
-
 The downloads panel (D172) drops from the bar's Downloads button, over
 the page rather than pushing it down, as other browsers' downloads
 panels do: a view of its own (`assets/chrome/downloads.html`), its top
 at the bar's bottom, `DOWNLOADS_WIDTH` wide and `DOWNLOADS_HEIGHT` tall,
-its right edge under the button's. One button comes after Downloads on
-both systems, the last control: ☰ on Linux (D180) and the gear on the
-Mac (the Human, 2026-11-24, where it opens the settings, `MenuButton`). So the panel's edge is one button
-(`BUTTON_STEP`: a 34 px button and the 4 px gap before the next) in from
-the bar's end, which is `DOWNLOADS_INSET` (the bar's own padding, the
+its right edge under the button's. Two buttons come after Downloads on
+both systems: ☰ on Linux (D180) and the gear on the Mac (the Human,
+2026-11-24, where it opens the settings, `MenuButton`), then the bell, the
+last control (the Human, 2026-12-04, "The notices"). So the panel's edge
+is two buttons (`BUTTON_STEP` each: a 34 px button and the 4 px gap
+before the next) in from the bar's end, which is `DOWNLOADS_INSET` (the bar's own padding, the
 `nav` rule in `index.html`) from the window's right edge. Nothing else
 moves while it is open. It is placed by the window's width alone, laid out as the minimum
 for a smaller window, like everything else; it fits below the bar at the
@@ -2233,7 +2325,30 @@ pub const BUTTON_STEP: u32 = 38;
 
 pub fn downloads_panel(window_width: u32) -> Rect {
     let width = window_width.max(MIN_WIDTH);
-    Rect { x: width - DOWNLOADS_INSET - BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT }
+    Rect { x: width - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT }
+}
+```
+
+The suggestion list (D216) is the same kind of view, placed under the
+address field rather than under a button, and only while the user is
+typing. The field's left edge is the bar's padding, six buttons and the
+gaps before it, plus the field's own margin (`assets/chrome/index.html`:
+padding 8, button 34, gap 4, margin 4): `FIELD_X`. Four buttons follow
+it (the shield, Downloads, ☰ or the gear, and the bell), so `FIELD_RIGHT`
+is the inset on its right. The list is that wide,
+its top the bar's bottom, and `SUGGEST_HEIGHT` tall, which is eight rows
+and still fits below the bar at the minimum height. Its height is fixed,
+as the downloads panel's is. Nothing is fetched to fill it.
+
+```rust
+pub const FIELD_X: u32 = 240;
+pub const FIELD_RIGHT: u32 = 164;
+pub const SUGGEST_HEIGHT: u32 = 256;
+pub const SUGGEST_LIMIT: usize = 8;
+
+pub fn suggest_panel(window_width: u32) -> Rect {
+    let width = window_width.max(MIN_WIDTH);
+    Rect { x: FIELD_X, y: BAR_HEIGHT, width: width - FIELD_X - FIELD_RIGHT, height: SUGGEST_HEIGHT }
 }
 ```
 
@@ -2246,6 +2361,27 @@ of a row of three have room.
 pub const PANE_WIDTH: u32 = 300;
 ```
 
+The notice pane on the right is the Sidebar's width (the Human,
+2026-12-04), at the window's right edge, below the bar and as tall as
+the Sidebar (`notices_panel`). It floats over the page area as the
+panels do (the Human, 2026-12-04): the pages keep their places whether it
+is open or not, so opening it moves no page, and a page under it is
+covered, not narrowed. At the minimum
+width with the Sidebar open (D198: 600 pixels), it covers all of the
+page area; the bell, or Escape, closes it again. It is placed by the
+window's size alone, laid out as the minimum for a smaller window, like
+everything else.
+
+```rust
+pub const NOTICES_WIDTH: u32 = PANE_WIDTH;
+
+pub fn notices_panel(window_width: u32, window_height: u32) -> Rect {
+    let width = window_width.max(MIN_WIDTH);
+    let height = window_height.max(MIN_HEIGHT);
+    Rect { x: width - NOTICES_WIDTH, y: BAR_HEIGHT, width: NOTICES_WIDTH, height: height - BAR_HEIGHT }
+}
+```
+
 The Settings window (D198 as the Human amended it, 2026-11-25: a window
 of its own, as Safari's, in place of a panel under the bar) is one view
 filling a window (`assets/chrome/settings.html`), which is sized here
@@ -2254,11 +2390,11 @@ filling a window (`assets/chrome/settings.html`), which is sized here
 a `SETTINGS_HEADING` for its small label and its rows: General, a
 `SETTINGS_ROW` for each of Home address, Downloads folder, Default zoom
 and Appearance; on the Mac only, Terminal, one for Option as Meta;
-Trust, one for its note and one for each member of the trust switch
+Trust, one for its note, one for At launch and one for each member of the trust switch
 (`MEMBERS`); then Block lists, `SETTINGS_LISTS_ROW` for their check,
 whose time goes under its button. The page's CSS gives the same sizes.
 So the settings fit without scrolling. The window is this size on
-every screen: the Mac's, the taller, is 580 high, its title bar
+every screen: the Mac's, the taller, is 668 high, its title bar
 besides, and a screen with less room than that cuts its bottom off,
 since only its place is put on a screen (`settings_frame`), not its
 size. The window isn't
@@ -2279,7 +2415,7 @@ pub fn settings_size(system: System) -> (u32, u32) {
     let mac = system == System::Mac;
     let general = 4;
     let terminal = u32::from(mac);
-    let trust = 1 + MEMBERS.len() as u32;
+    let trust = 2 + MEMBERS.len() as u32;
     let groups = 3 + terminal;
     let rows = general + terminal + trust;
     (SETTINGS_WIDTH, SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING)
@@ -2445,10 +2581,10 @@ pub fn with_settings_key(mut items: Vec<MenuItemState>, settings_key: bool) -> V
 The layout is designed for windows no smaller than 600 by 320 (D198,
 which made it 600 from D181's 500 for the Settings button): with the pane
 open (300 wide, D181) the content keeps at least 300 pixels. At 600 the
-bar's address field is narrowest: by the bar's CSS (nine 34-pixel
-buttons on both systems, the ☰ menu's last, 4-pixel gaps,
+bar's address field is narrowest: by the bar's CSS (ten 34-pixel
+buttons on both systems, the bell last, 4-pixel gaps,
 8 pixels of padding each side and the field's own 4-pixel margins) it is
-234 pixels wide, computed (the `settings` integration scenario checks
+196 pixels wide, computed (the `settings` integration scenario checks
 at least 190 and reports the width it measures). Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
@@ -2543,11 +2679,16 @@ is split equally whatever the edges, so it gets the divider's equal share.
 Only on a NaN x, an input the wrapper never gives, is the edge NaN;
 `page_edges` casts it to 0 and clamps, so the page left of the divider is
 at its minimum width. The height plays no part, so any is passed to
-`arrange`, and the content none.
+`arrange`, and the content none. `edge_in` is the same for an area
+already laid out, which the UI's `drag_divider` gives with the notice
+pane open or closed.
 
 ```rust
 pub fn edge_at(window_width: u32, pane_open: bool, edges: &[f64], divider: usize, x: f64) -> f64 {
-    let area = arrange(window_width, 0, pane_open, Content::None).area;
+    edge_in(arrange(window_width, 0, pane_open, Content::None).area, edges, divider, x)
+}
+
+fn edge_in(area: Rect, edges: &[f64], divider: usize, x: f64) -> f64 {
     let n = edges.len() as u32 + 1;
     let available = area.width - (n - 1) * DIVIDER_WIDTH;
     if available < n * MIN_PAGE_WIDTH {
@@ -2565,7 +2706,7 @@ pub fn edge_at(window_width: u32, pane_open: bool, edges: &[f64], divider: usize
 The browser's own interface is made of web views: the navigation bar, the
 rows pane, the launcher (D118), each terminal, the downloads panel, the
 Settings window's page, the popup (the ☰ menu, Clear Browsing Data… and Keyboard
-Shortcuts), the find bar, the error page and the placeholder cards. These trusted views talk to
+Shortcuts), the find bar, the notice pane, the error page and the placeholder cards. These trusted views talk to
 Rust by posting JSON strings. This section defines the messages the bar,
 the pane and the launcher may send and how they are parsed, and the first
 step every view's parser takes, the terminal's included (`viewer.md`); the
@@ -2615,13 +2756,34 @@ Settings… does, or brings it to the front if it is open; it has no menu
 there (`MenuButton`, under "The state sent to the views"). The Settings
 window's controls are its own messages ("The settings"). The
 menu's items are the popup's messages, below: the bar can't choose one.
-The notice icon at the field's right end (D141) asks for its panel, which
-shows the notice, to open or close (`notice-panel`, with `open`); main
-decides, makes the bar's view tall enough for it, and tells the bar's
-page. The star beside it (M6 T16) stars or unstars the shown page
+The bell at the bar's right end (the Human, 2026-12-04, under "The
+notices") opens or closes the notice pane (`toggle-notices`), which names
+nothing; the notices themselves are the notice pane's messages, below,
+so the bar can't act on one. The star at the field's right end (M6 T16) stars or unstars the shown page
 (`toggle-favorite`), which names nothing: it acts on the active viewer,
 as Home does, and only where the bar's state says the star applies
-(`Ui::toggle_favorite`).
+(`Ui::toggle_favorite`). While the user types in the field (D216), each
+change of the text is `suggest`, with that text as `input`, a string no
+longer than `MAX_URL` (an empty one closes the list; a longer one is read
+as an empty one, below). The arrow keys
+stay in the field and move the highlighted row (`suggest-move`, `by`
+only `1` or `-1`); the bar sends them while its list is open and while
+a query it sent is unanswered, since Rust takes each `suggest` before
+the move after it, so a quick ↓ moves on the new list. Return after the
+arrows is `suggest-open`, with the typed text (without the completion)
+as `input`: Rust opens the row the arrows moved to only when its list is
+for that text (`Ui::chosen_suggestion`). With no row moved, or the list
+closed (text too long to be an address), it is Return on the typed
+text, as `navigate`, so a stale row is never opened and the text is
+never dropped. Return
+while the field shows the inline completion it was sent is
+`suggest-accept`, with the field's whole text as `input`: Rust opens the
+completed row's stored address, as Safari and Chrome do, rather than
+reading the visible text, which has lost the scheme (a `file:` address
+would read as a search, `http://` as `https://`). Rust opens the row
+only when that text is still the query and the completion it holds;
+otherwise the text goes as `navigate` would. Any other Return opens the
+field's text as `navigate`.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2642,8 +2804,12 @@ pub enum ChromeMessage {
     OpenSettings {},
     ToggleMenu {},
     ClosePopup {},
-    NoticePanel { open: bool },
+    ToggleNotices {},
     ToggleFavorite {},
+    Suggest { input: String },
+    SuggestMove { by: i64 },
+    SuggestOpen { input: String },
+    SuggestAccept { input: String },
 }
 ```
 
@@ -2737,7 +2903,12 @@ favorite's drag, to place `at` of a section's favorites, or of the
 list's items when `section` is left out, counted as that list ends
 up), naming a favorite by its addresses, in order (`urls`). A drop
 on the Favorites tab during a drag in Open (`favorite-drop`) names the
-page or the lane dropped, by its id. Main adds it as a favorite and
+page or the lane dropped, by its id. A drag the other way (D218), from
+History or Favorites onto the Open list, between lanes or into a
+section, sends `add-lane`: the item's addresses and the titles the list
+showed, and the place, as `move-to` names one. Main adds that lane
+unselected, and only when the list holds the item. Main adds a drop on
+Favorites as a favorite and
 never removes one (`Ui::favorite_drop`): a page, or a lane of one,
 by the star's rule for that page, and a lane of two or three by Add
 Lane to Favorites. An id the rows don't hold, or a lane holding a
@@ -2815,6 +2986,13 @@ pub enum PaneMessage {
         section: Option<String>,
         at: usize,
     },
+    AddLane {
+        urls: Vec<String>,
+        titles: Vec<String>,
+        #[serde(default)]
+        section: Option<String>,
+        at: usize,
+    },
     ClearHistory {},
     FavoriteDrop { id: String },
     Command {
@@ -2839,6 +3017,7 @@ impl PaneMessage {
                 | PaneMessage::MoveTo { .. }
                 | PaneMessage::MoveOutTo { .. }
                 | PaneMessage::MoveSection { .. }
+                | PaneMessage::AddLane { .. }
         )
     }
 }
@@ -2865,6 +3044,31 @@ pub enum LauncherMessage {
     RemoveFavorite { url: String },
     OpenLane { urls: Vec<String> },
     RemoveLane { urls: Vec<String> },
+}
+```
+
+The notice pane (`assets/chrome/notices.html`, under "The notices") may
+say it has loaded (`ready`); answer a notice with one of its kind's
+actions (`act`, the notice's `id` and the action's name, one of those
+`NoticeAction` has: any other makes the message fail to parse);
+acknowledge one (`acknowledge`, its `id`), or every acknowledge-only one
+at once (`acknowledge-all`); choose the order (`sort`, `newest`
+first or not); and close the pane (`close`, Escape while it has the
+keyboard). An id is a number only; whether it names a notice still
+open, and one of a kind that takes that answer, is the notices' to say
+(`Notices::act`, `Notices::acknowledge`), so a message for a notice
+already gone does nothing.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum NoticesMessage {
+    Ready {},
+    Act { id: u64, action: NoticeAction },
+    Acknowledge { id: u64 },
+    AcknowledgeAll {},
+    Sort { newest: bool },
+    Close {},
 }
 ```
 
@@ -2903,14 +3107,25 @@ pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 ```
 
 Each view has its own parser, which reads the message with `parse_within`
-and then adds the checks its fields need. The bar's fields each have one
-check, so its parser adds none: a `navigate`'s input is an address or not
-by `user_address` (below, called by main's) alone, which bounds the URL it makes (`MAX_URL`)
-and answers blank or oversized text with its notice.
+and then adds the checks its fields need. A `navigate`'s input is an
+address or not by `user_address` (below, called by main's) alone, which
+bounds the URL it makes (`MAX_URL`) and answers blank or oversized text
+with its notice. The suggestion list's text (D216) is bounded here, as
+the string the field sends: longer than `MAX_URL` is read as an empty
+one, so the list held for the shorter text before it closes and the bar
+is told so (an ↑↓ and Return after it then has no row to open, and
+Return is on the typed text), and an
+empty one is kept so the list can close. `suggest-move` is only a step
+of one row up or down.
 
 ```rust
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
-    parse_within(raw, MAX_MESSAGE_BYTES)
+    let message: ChromeMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
+    match &message {
+        ChromeMessage::Suggest { input } if input.len() > MAX_URL => Some(ChromeMessage::Suggest { input: String::new() }),
+        ChromeMessage::SuggestMove { by } if *by != 1 && *by != -1 => None,
+        _ => Some(message),
+    }
 }
 ```
 
@@ -2922,6 +3137,30 @@ list gives ids; its parser adds no check.
 ```rust
 pub fn parse_downloads(raw: &str) -> Option<DownloadsMessage> {
     parse_within(raw, MAX_MESSAGE_BYTES)
+}
+```
+
+The suggestion list (D216) has its own messages, as the downloads panel
+does: it may say it has loaded (`ready`), and a press on a row names
+that row's place (`pick`, `index`, counted from the top, within the
+eight the list holds). The bar's keys never come from this view. A
+`pick` past the list's limit is dropped here; a place the list does not
+currently hold is main's to ignore.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SuggestMessage {
+    Ready {},
+    Pick { index: u64 },
+}
+
+pub fn parse_suggest(raw: &str) -> Option<SuggestMessage> {
+    let message: SuggestMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
+    match message {
+        SuggestMessage::Pick { index } if index >= SUGGEST_LIMIT as u64 => None,
+        other => Some(other),
+    }
 }
 ```
 
@@ -2982,6 +3221,11 @@ pub fn parse_pane_numbered(raw: &str) -> Option<(PaneMessage, Option<u64>)> {
         PaneMessage::OpenFavorite { urls } | PaneMessage::RemoveFavorite { urls } | PaneMessage::MoveFavorite { urls, .. } => {
             favorite_urls(urls)
         }
+        PaneMessage::AddLane { urls, titles, .. } => {
+            urls.len() == titles.len()
+                && titles.iter().all(|t| t.chars().count() <= MAX_TITLE_CHARS)
+                && (favorite_urls(urls) || (urls.len() == 1 && urls[0].len() <= MAX_URL && recorded(&urls[0])))
+        }
         PaneMessage::Command { command, .. } => *command == Command::ToggleLaneFavorite,
         _ => true,
     };
@@ -3021,7 +3265,7 @@ fn pane_ids(message: &PaneMessage) -> Vec<&String> {
         | PaneMessage::RemoveFavorite { .. }
         | PaneMessage::ClearHistory {} => vec![],
         PaneMessage::FavoriteDrop { id } | PaneMessage::Command { row: id, .. } => vec![id],
-        PaneMessage::MoveFavorite { section, .. } => section.iter().collect(),
+        PaneMessage::MoveFavorite { section, .. } | PaneMessage::AddLane { section, .. } => section.iter().collect(),
         PaneMessage::Preview { drop: Some(drop) } => pane_ids(drop),
         PaneMessage::Select { row, page: Some(page) } | PaneMessage::Press { row, page: Some(page) } => vec![row, page],
         PaneMessage::Select { row, page: None } | PaneMessage::Press { row, page: None } | PaneMessage::Move { row, .. } => {
@@ -3079,9 +3323,14 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
 }
 ```
 
-The error page's one message is read the same way, and so is a card's.
+The error page's one message is read the same way, and so is a card's,
+and the notice pane's, whose fields serde checks as they are read.
 
 ```rust
+pub fn parse_notices(raw: &str) -> Option<NoticesMessage> {
+    parse_within(raw, MAX_MESSAGE_BYTES)
+}
+
 pub fn parse_error_page(raw: &str) -> Option<ErrorPageMessage> {
     parse_within(raw, MAX_MESSAGE_BYTES)
 }
@@ -3131,9 +3380,11 @@ page reads (`assets/chrome/index.html`).
   (D35; the split is made by `display`). Its `before`, `domain` and `after`
   are sent as fields of the bar's state itself.
 - `loading`, `can_go_back` and `can_go_forward` set the bar's buttons.
-- `notice` is a short message, such as that a shell ended with an error,
-  or empty for none. The bar shows it behind its notice icon, never in the
-  address field (D141).
+- `bell` is what the bell at the bar's right end shows (`BellState`,
+  under "The notices"): how many notices are open, which its badge
+  counts and its name says, whether the notice pane is open, and the
+  newest notice, which the bar's live region reads out once as it comes.
+  No notice is ever in the address field (D141).
 - `pane_open` is whether the menu pane is open.
 - `terminal` is set when the focused page is a terminal, so there is no
   address to display: the field shows the terminal's icon, "Terminal" and
@@ -3191,7 +3442,7 @@ pub struct ChromeState {
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
-    pub notice: String,
+    pub bell: BellState,
     pub pane_open: bool,
     pub terminal: bool,
     pub folder: String,
@@ -3286,6 +3537,408 @@ impl MenuButton {
 }
 ```
 
+### The notices
+
+A notice tells the user something happened that they didn't see happen:
+an address refused where no error page shows, a shell that ended with an
+error, a launch that started untrusted because its setting couldn't be
+read. Every notice is in the notice pane (the Human, 2026-12-04), our own
+trusted view floating over the right edge of the page area, which the
+bell at the bar's right end opens and closes (`assets/chrome/notices.html`,
+`index.html`; its place is `notices_panel`).
+Nothing is ever shown in the address field (D141), and nothing hides by
+itself: there are no timers (D57). A notice stays until one of three
+things:
+
+- it is **answered**: one of its kind's actions is taken (`act`);
+- it is **acknowledged**: a notice that needs no answer (an
+  *acknowledge-only* one) is dismissed by its ✓, or with every other such
+  one by Acknowledge All (`acknowledge`, `acknowledge_all`);
+- its **condition no longer holds**: a kind that tells of a state, not of
+  an event, declares the state that keeps it relevant, and it goes when
+  that state ends, however it ended (`relevant`, `prune`).
+
+What a notice can be is a closed set, here in Rust (`NoticeKind`): its
+title (the collapsed line), its details, its actions (none for an
+acknowledge-only kind) and its condition. A later feature adds a kind.
+The pane is sent each notice's id, its text, its time and its buttons,
+and sends back only an id, with an action's name (`act`) or none
+(`acknowledge`), or nothing at all (`acknowledge-all`, `sort`, `close`); Rust acts
+only on a notice still open, and only with an action its kind has. The
+messages come only from the notice pane's own view, whose page is ours
+(level 1, D106), so neither a web page nor another of our views can send
+them.
+
+Today's kinds:
+
+- **`TrustAtLaunch`**: the `trust-at-launch` setting couldn't be read
+  (`SettingsRead::launch_unread`), so Mako started untrusted. It needs an
+  answer: **Trust now** flips the switch as the shield does, and only
+  from untrusted, so it never takes trust away; **Settings** opens the
+  Settings window. Its condition: still untrusted, and At launch not set
+  since (`NoticeConditions`). So a flip by the shield, or by any other
+  way, takes it away, and so does setting At launch in Settings.
+- **`PageNotOpened`**: a shown page's view couldn't be built. It names
+  the page (`page_name`: its title, or where it is from as its pill's
+  line says, such as its host), so two of them are told apart. Its
+  condition is that page's own (the Human, 2026-12-04: a notice leaves
+  when its condition no longer holds): the page is still in the
+  navigator and still has no view. So it stays while another lane is
+  shown, and goes once the page opens, or once the page or its lane is
+  closed.
+- **`Refused`**: an address refused where no error page shows it (a
+  dropped text that isn't an address, a folder the engine shows nothing
+  for, a page's own refused navigation, a link a page can't hand on),
+  the error page's own heading and reason (`Refused`, under "The error
+  page"). Acknowledge-only.
+- **`ShellEnded`**: a terminal's shell ended with an error
+  (`viewer::Ended::notice`). Acknowledge-only.
+- **`ErrorPageUnshown`**: an error page's view couldn't be built, so its
+  heading and reason are said here instead. Acknowledge-only.
+- **`SignInSent`**: a name and password typed in an address were sent,
+  answering a site's sign-in (the passwords-in-addresses member looser;
+  the Human, 2026-12-04 22:36). It is posted as they are sent, from the
+  view (`ViewEvent::SignInSent`), so it says only what is true then,
+  whatever the server answers: "Sent your sign-in to evil.example as
+  www.bank.com", naming the site as it really is and the user name, so
+  a user name dressed as a site can't pass for where the password went;
+  the password is never shown. One per sending, merging as other
+  events' notices do. Acknowledge-only.
+- **`PasswordRefused`**: an address typed with a password before its
+  host was refused, the passwords-in-addresses member being at its safer
+  form (the Human, 2026-12-04, b1). The error page says so in the page's
+  place, as for any refused address, and this notice is the way to the
+  setting: **Settings** opens the Settings window. Its condition: the
+  member still at its safer form (`NoticeConditions`' `passwords_open`
+  false), so a flip to trusted while it follows the switch, or setting it
+  to Always open, takes it away. Text with a space that holds a password
+  is refused in either form, and gives no such notice: no setting opens
+  it.
+
+A kind with a condition tells of a state, so one of it is open at a
+time: adding another while one is open adds nothing (`Notices::add`).
+For `PageNotOpened` the state is one page's, so it is one per page
+(`same_state`).
+
+A kind without a condition tells of an event, which can come again.
+Identical notices merge into one with a count (the Human, 2026-12-04):
+one the same as a notice still open (the same kind and the same text:
+equal `NoticeKind`s, each of which holds only what its title and its
+text are made from) adds nothing new, but counts that one up (`count`,
+shown as "×12" on its line), moves it to the newest place and gives it
+the new time. Acknowledging it removes it whatever its count. A
+refusal's kind holds its reason, not the address refused: its title and
+text are the reason's fixed heading and sentence (`Refused`), so
+refusals for the same reason merge whatever addresses they were for.
+So a page that is refused again and again, a redirect loop to a refused
+address, makes one notice, not a list it fills.
+
+The pane's own notice (a damaged file read at launch, a save that
+failed) stays in the Sidebar, where it was: it is the Sidebar's state,
+replaced and cleared by what is done there.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoticeKind {
+    TrustAtLaunch,
+    PageNotOpened { page: String, name: String },
+    Refused(Refused),
+    ShellEnded(String),
+    ErrorPageUnshown { heading: &'static str, reason: String },
+    PasswordRefused,
+    SignInSent { site: String, name: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoticeAction {
+    TrustNow,
+    Settings,
+}
+
+impl NoticeAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            NoticeAction::TrustNow => "Trust now",
+            NoticeAction::Settings => "Settings",
+        }
+    }
+}
+```
+
+What a kind's condition is read from (`NoticeConditions`), which main
+gives as things stand whenever the bar is sent its state: whether the
+switch is trusted, whether At launch is still unread (it was at launch,
+and the user hasn't set it since, `Ui::launch_unread`), whether a
+page has no view: the ids of the navigator's pages, in any lane, with
+neither a view nor an error page in their place, and whether a typed
+address's password opens now (`passwords_open`: the passwords-in-addresses
+member's looser form).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NoticeConditions {
+    pub trusted: bool,
+    pub launch_unread: bool,
+    pub unopened: Vec<String>,
+    pub passwords_open: bool,
+}
+
+impl NoticeKind {
+    pub fn title(&self) -> &'static str {
+        match self {
+            NoticeKind::TrustAtLaunch => "Started untrusted",
+            NoticeKind::PageNotOpened { .. } => "A page couldn't be opened",
+            NoticeKind::Refused(why) => why.heading(),
+            NoticeKind::ShellEnded(_) => "A shell ended with an error",
+            NoticeKind::ErrorPageUnshown { heading, .. } => heading,
+            NoticeKind::PasswordRefused => "A password in an address was refused",
+            NoticeKind::SignInSent { .. } => "Sent a sign-in typed in an address",
+        }
+    }
+
+    pub fn detail(&self) -> String {
+        match self {
+            NoticeKind::TrustAtLaunch => "Your trust-at-launch setting couldn't be read, so Mako started untrusted.".to_string(),
+            NoticeKind::PageNotOpened { name, .. } => format!("{name} couldn't be opened. Select its lane to try again."),
+            NoticeKind::Refused(why) => why.reason().to_string(),
+            NoticeKind::ShellEnded(text) => text.clone(),
+            NoticeKind::ErrorPageUnshown { reason, .. } => reason.clone(),
+            NoticeKind::PasswordRefused => "An address typed with a password before its host isn't opened. Passwords in addresses, in Settings, chooses when it is.".to_string(),
+            NoticeKind::SignInSent { site, name } => format!("Sent your sign-in to {site} as {name}"),
+        }
+    }
+
+    pub fn actions(&self) -> &'static [NoticeAction] {
+        match self {
+            NoticeKind::TrustAtLaunch => &[NoticeAction::TrustNow, NoticeAction::Settings],
+            NoticeKind::PasswordRefused => &[NoticeAction::Settings],
+            _ => &[],
+        }
+    }
+
+    pub fn acknowledge_only(&self) -> bool {
+        self.actions().is_empty()
+    }
+
+    pub fn has_condition(&self) -> bool {
+        matches!(self, NoticeKind::TrustAtLaunch | NoticeKind::PageNotOpened { .. } | NoticeKind::PasswordRefused)
+    }
+
+    pub fn same_state(&self, other: &NoticeKind) -> bool {
+        match (self, other) {
+            (NoticeKind::PageNotOpened { page: a, .. }, NoticeKind::PageNotOpened { page: b, .. }) => a == b,
+            _ => self == other,
+        }
+    }
+
+    pub fn relevant(&self, now: &NoticeConditions) -> bool {
+        match self {
+            NoticeKind::TrustAtLaunch => !now.trusted && now.launch_unread,
+            NoticeKind::PageNotOpened { page, .. } => now.unopened.contains(page),
+            NoticeKind::PasswordRefused => !now.passwords_open,
+            _ => true,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            NoticeKind::TrustAtLaunch => "trust-at-launch",
+            NoticeKind::PageNotOpened { .. } => "page-not-opened",
+            NoticeKind::Refused(_) => "refused",
+            NoticeKind::ShellEnded(_) => "shell-ended",
+            NoticeKind::ErrorPageUnshown { .. } => "error-page-unshown",
+            NoticeKind::PasswordRefused => "password-refused",
+            NoticeKind::SignInSent { .. } => "sign-in-sent",
+        }
+    }
+}
+```
+
+`Notices` holds the notices still open, oldest first, each with its id,
+the time of day it last came (`when`, as `clock_time` writes it) and how
+many times it came (`count`, 1 for a notice that came once), and the
+order the pane shows them in: newest first, the default, or oldest first
+(the Human, 2026-12-04; there is no reordering by hand). The order is
+the order of coming, a merged notice's last coming its own, kept in the
+list itself, so two notices in the same millisecond still sort. Ids
+count up from 1 and are never reused in a run, so an old id never names
+a new notice; a merged notice keeps its id, so the pane's keyboard and
+expanded line stay on it, and a message for it still names it.
+
+`add` gives the id of the notice that holds what was added: a new one,
+or the open one it merged into; none when a state's notice is open
+already. `get` is a notice still open, by id.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub id: u64,
+    pub kind: NoticeKind,
+    pub when: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Default)]
+pub struct Notices {
+    open: Vec<Notice>,
+    last_id: u64,
+    oldest_first: bool,
+}
+
+impl Notices {
+    pub fn add(&mut self, kind: NoticeKind, when: String) -> Option<u64> {
+        if kind.has_condition() && self.open.iter().any(|n| n.kind.same_state(&kind)) {
+            return None;
+        }
+        if let Some(at) = self.open.iter().position(|n| n.kind == kind) {
+            let mut same = self.open.remove(at);
+            same.count = same.count.saturating_add(1);
+            same.when = when;
+            let id = same.id;
+            self.open.push(same);
+            return Some(id);
+        }
+        self.last_id += 1;
+        self.open.push(Notice { id: self.last_id, kind, when, count: 1 });
+        Some(self.last_id)
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Notice> {
+        self.open.iter().find(|n| n.id == id)
+    }
+
+    pub fn count(&self) -> usize {
+        self.open.len()
+    }
+
+    pub fn acknowledgeable(&self) -> usize {
+        self.open.iter().filter(|n| n.kind.acknowledge_only()).count()
+    }
+
+    pub fn act(&mut self, id: u64, action: NoticeAction) -> Option<NoticeAction> {
+        let at = self.open.iter().position(|n| n.id == id && n.kind.actions().contains(&action))?;
+        self.open.remove(at);
+        Some(action)
+    }
+
+    pub fn acknowledge(&mut self, id: u64) -> bool {
+        let Some(at) = self.open.iter().position(|n| n.id == id && n.kind.acknowledge_only()) else { return false };
+        self.open.remove(at);
+        true
+    }
+
+    pub fn acknowledge_all(&mut self) -> usize {
+        let before = self.open.len();
+        self.open.retain(|n| !n.kind.acknowledge_only());
+        before - self.open.len()
+    }
+
+    pub fn prune(&mut self, now: &NoticeConditions) -> Vec<u64> {
+        let gone = self.open.iter().filter(|n| !n.kind.relevant(now)).map(|n| n.id).collect();
+        self.open.retain(|n| n.kind.relevant(now));
+        gone
+    }
+
+    pub fn set_newest_first(&mut self, newest: bool) -> bool {
+        let changed = self.oldest_first == newest;
+        self.oldest_first = !newest;
+        changed
+    }
+
+    pub fn newest_first(&self) -> bool {
+        !self.oldest_first
+    }
+
+    pub fn sorted(&self) -> Vec<&Notice> {
+        let mut all: Vec<&Notice> = self.open.iter().collect();
+        if !self.oldest_first {
+            all.reverse();
+        }
+        all
+    }
+
+    pub fn latest(&self) -> Option<&Notice> {
+        self.open.last()
+    }
+}
+```
+
+A notice's time is written as the History tab writes a visit's
+(`clock_time`, under "The pane's History and Favorites tabs"): hours and
+minutes on the 24-hour clock, local. The pane's page can't write it
+itself: our pages read no clock (`tests/no_timers.rs`).
+
+The notice pane is sent the notices in the order chosen, each its id, its
+title, its details, its time, its count, whether it is acknowledge-only
+(a ✓ on its line) and its buttons (each its action's name and label,
+shown once its line is expanded); the order (`newest`), and how many are
+acknowledge-only, so the pane greys out Acknowledge All while none is
+open. The bar is sent the bell's state (`BellState`): the count of
+notices open (a merged one counts once), whether the pane is open, and
+the newest notice's id and words, which the bar's live region reads out
+when a newer one comes: one with a higher id than any read before, so a
+notice merged again is not read out again.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NoticeButtonState {
+    pub action: NoticeAction,
+    pub label: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NoticeItemState {
+    pub id: u64,
+    pub title: &'static str,
+    pub detail: String,
+    pub when: String,
+    pub count: u32,
+    pub acknowledge: bool,
+    pub buttons: Vec<NoticeButtonState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NoticesState {
+    pub items: Vec<NoticeItemState>,
+    pub newest: bool,
+    pub acknowledgeable: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LatestNotice {
+    pub id: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BellState {
+    pub count: usize,
+    pub open: bool,
+    pub latest: Option<LatestNotice>,
+}
+
+impl Notices {
+    pub fn state(&self) -> NoticesState {
+        let item = |n: &Notice| NoticeItemState {
+            id: n.id,
+            title: n.kind.title(),
+            detail: n.kind.detail(),
+            when: n.when.clone(),
+            count: n.count,
+            acknowledge: n.kind.acknowledge_only(),
+            buttons: n.kind.actions().iter().map(|&action| NoticeButtonState { action, label: action.label() }).collect(),
+        };
+        NoticesState { items: self.sorted().into_iter().map(item).collect(), newest: self.newest_first(), acknowledgeable: self.acknowledgeable() }
+    }
+
+    pub fn bell(&self, open: bool) -> BellState {
+        let latest = self.latest().map(|n| LatestNotice { id: n.id, text: format!("{}. {}", n.kind.title(), n.kind.detail()) });
+        BellState { count: self.count(), open, latest }
+    }
+}
+```
+
 The pane is sent the navigator's rows, each as the pane displays it, a
 notice, the number of the last numbered pane message handled
 (`handled`, 0 for none since the pane's page last said it was ready; see
@@ -3357,7 +4010,8 @@ pub struct PaneSection {
 
 A page has its id, its title, a `detail` line (the page's host, "Local
 file" for a `file:` page, "Empty" for any other page with no host,
-"Launcher" for a launcher, or "Terminal" for a terminal), its `kind`
+"Launcher" for a launcher, or "Terminal" for a terminal; running or
+not), its `kind`
 (`page`, `terminal` or `launcher`, the page's own, which the pane uses
 where the detail line would be the wrong test: a host is not a kind),
 whether it is
@@ -3372,6 +4026,9 @@ load that failed"), with no icon, and still its own kind.
 would add it: a page the star could add (`favorite_of`) that is not a
 one-page favorite yet. The Favorites tab's highlight reads these flags
 and lights only for a drop Rust will accept.
+`tooltip` is what the pill shows on hover: a web page's full address
+while it is not running (D218; the Human, 2026-12-04), so an unloaded
+lane says where it will go; empty otherwise, for no tooltip.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3384,6 +4041,7 @@ pub struct PanePage {
     pub active: bool,
     pub icon: String,
     pub can_add_favorite: bool,
+    pub tooltip: String,
 }
 ```
 
@@ -3405,7 +4063,7 @@ pub fn icon_url(png: &[u8]) -> String {
 
 A refused navigation's reason (`viewer::Reason`) becomes a sentence for
 the user: on the error page, when the user asked for the address (below),
-and otherwise in the notice behind the bar's notice icon.
+and otherwise in a notice (`NoticeKind::Refused`, under "The notices").
 
 ```rust
 impl crate::viewer::Reason {
@@ -3428,10 +4086,11 @@ way other browsers show one: our own error page in the view, in the page's
 place, while the address field keeps the address (`main.md`, "Refused
 addresses"). Nothing on it comes from a page. Three things are refused
 this way, each with its own heading (`Refused`), and a fourth is refused
-behind the bar's notice icon instead:
+in a notice instead ("The notices"):
 
-- `NotAnAddress`: typed or dropped text that isn't an address (blank, not
-  one by `normalize_input`, or a URL longer than `MAX_URL`);
+- `NotAnAddress`: blank text, text that is an address but not one
+  `normalize_input` accepts, or a URL longer than `MAX_URL`. A search the
+  address field types is loaded instead (D215, `user_address`);
 - `Policy`: an address the request policy refuses as typed (D20), with
   the policy's reason;
 - `FromPage`: a `file:`, `data:` or `blob:` link dragged from one of our
@@ -3440,7 +4099,7 @@ behind the bar's notice icon instead:
   a folder on disk) dropped on the launcher or the bar, or typed as a
   `file:` address, where the engine shows no folder (macOS;
   `refuses_folder`, below; M5 Q26, the Agent's default, provisional).
-  Every route gives it to the notice icon, with its sentence (`main.md`,
+  Every route gives it to a notice, with its sentence (`main.md`,
   `navigate_user` and `dropped`), never to the error page; its heading
   is its sentence, only so the match is whole.
 
@@ -3502,7 +4161,7 @@ normalized to, so it reads as the browser would have loaded it (a refused
 isn't an address is kept as the user typed it, trimmed, as every browser
 keeps typed text in its field: even when it made a URL, that URL was too
 long to be one. (Only typed text gets here: text dropped that isn't an
-address goes behind the bar's notice icon instead, `main.md`, so a page's
+address is a notice instead, `main.md`, so a page's
 text that isn't an address never reaches the field or our page; M5 T9
 round 2, Q40's provisional default. A page's link that is an address,
 refused, is shown as the refused address, as the URL parser wrote it.) Either way it is then made safe to show
@@ -3568,7 +4227,7 @@ own rule, show none here either (`failure` is `None`): a cancelled load
 (the user's Stop, or a newer navigation; `WebKitNetworkError` 302 on
 Linux, `NSURLErrorCancelled` -999 on macOS), a load a policy decision
 ended (a navigation that became a download, or one the request policy
-refused, which the bar's notice icon tells; 102 of WebKit's policy
+refused, which a notice tells; 102 of WebKit's policy
 errors), and a load a plug-in takes over (204 of WebKit's plug-in
 errors). Those three are the ones WebKitGTK's own default handler for a
 failed load leaves without its error page (`webkitWebViewLoadFail`).
@@ -3718,10 +4377,11 @@ left to the engine.
 
 It is one decision for every way an address comes from the user, the
 launcher's drop, the bar's and an address typed (M5 Q26), made in
-`user_address`, below, which all three go through (`main.md`, "Loading
-what the user asked for"); the refusal goes behind the bar's notice icon,
-as dropped text that isn't an address does, since there is no page to
-show in the row's place.
+`address_only`, below. A typed address reaches it through `user_address`;
+a drop, a favorite and a history item reach it directly (`main.md`,
+"Loading what the user asked for"). The refusal is a notice, as dropped
+text that isn't an address is, since there is
+no page to show in the row's place.
 
 ```rust
 pub fn refuses_folder(url: &str, loads_folders: bool) -> bool {
@@ -3734,26 +4394,543 @@ pub fn refuses_folder(url: &str, loads_folders: bool) -> bool {
 }
 ```
 
-`user_address` turns what the user typed, or dropped on the launcher or
-the bar, into the address to load, or says why it is refused: text that
-isn't an address (`normalize_input`, or a URL longer than `MAX_URL`), an
-address the request policy refuses as typed (`viewer::check`, D20), or a
-folder the engine shows nothing for (`refuses_folder`, with the
-platform's `loads_folders`). The policy is asked first, so an address
-it refuses says the policy's reason. The bound is on the URL made, since normalizing
-can lengthen the text (non-ASCII in a path is percent-encoded), and it is
-the one bound for typed and dropped text alike.
+## Searching from the address field
+
+`search_or_address` is what the address field does with typed text (D215).
+Text carrying a password is never a search, space or not: some word of it
+holds `name:password@` before a host (`holds_password`), and it is an
+address, refused for its credentials (D20) unless the trust switch's
+passwords-in-addresses member is looser (`user_address`, below), so the
+password never reaches the search engine (the Human, 2026-12-01). Other
+text with a space is a search, always, even when it starts with a scheme.
+Text without one is a search when it has no dot and no scheme, or when it
+carries a user name but no password. `localhost`, an IP address, anything
+with a scheme, and a single well-formed name typed with a port and a path
+stay addresses, as does text that is empty after trimming. The strings are
+the text with surrounding whitespace removed. Brave Search is the only
+engine, and there is no setting for another.
 
 ```rust
-pub fn user_address(input: &str, loads_folders: bool) -> Result<String, Refused> {
-    let url = normalize_input(input).filter(|u| u.len() <= MAX_URL).ok_or(Refused::NotAnAddress)?;
-    if let crate::viewer::Decision::Refuse(reason) = crate::viewer::check(&url, true) {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Typed {
+    Address(String),
+    Search(String),
+}
+
+pub fn search_or_address(input: &str) -> Typed {
+    let text = input.trim();
+    if text.is_empty() || holds_password(text) || (!text.contains(char::is_whitespace) && stays_address(text)) {
+        Typed::Address(text.to_string())
+    } else {
+        Typed::Search(text.to_string())
+    }
+}
+```
+
+`holds_password` reads each word of the text (split at whitespace) on
+its own. A word with a scheme, as `has_scheme` recognises it, is parsed,
+and holds a password when the URL has one: `https://user:pass@x`. If it
+doesn't parse (`http://user:pass@`, with no host), the text after the
+scheme and its slashes is read as a word without one, so a password
+isn't searched for want of a host. A word
+without one holds a password by `typed_password`, below: `user:pass@host`,
+`admin:hunter2@router.local`. A password must be non-empty, as the URL
+parser has it, so `user:@host x` and `bob@nas x` are searches. An `@` in a
+path after the host is not in the typed authority, so
+`example.com/a:b@c d` is a search. Every word is read, not only the first,
+since a password typed anywhere in a search would be sent with it.
+
+```rust
+fn holds_password(text: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        if !has_scheme(word) {
+            return typed_password(word);
+        }
+        match Url::parse(word) {
+            Ok(url) => url.password().is_some(),
+            Err(_) => word.split_once(':').is_some_and(|(_, rest)| typed_password(rest.trim_start_matches(['/', '\\']))),
+        }
+    })
+}
+```
+
+`stays_address` decides text with no space, by these rules in order:
+
+- **A scheme.** Text that starts with one, as `has_scheme` recognises it,
+  is an address: `http://x`, `file:///tmp`, `mailto:a@b.c`, `about:blank`,
+  and `javascript:alert(1)`, which the policy then refuses (D20). A word,
+  a colon and a word (`foo:bar`) has a scheme's form, so it is an address
+  too. With a space none of these is reached: `HTTP: the definitive
+  guide`, `About: me`, `javascript: tutorial` and `mailto: x` are
+  searches, as the space says.
+- **An `@` before the host.** Text whose typed authority (`typed_authority`)
+  has an `@` is an address only when it carries a password
+  (`typed_password`): `user:pass@host`, `user:pass@nas:8080` and
+  `a@b:c@host` are addresses, refused for their credentials (D20) or
+  opened, as the passwords-in-addresses member says (`user_address`),
+  and are never sent to the search engine. A user
+  name alone (`bob@nas`, `foo@bar`, `someone@example.com`) or nothing
+  before the `@` (`@name`) is a search: it is most likely an e-mail
+  address or a handle. An `@` in the path (`youtube.com/@channel`) is not
+  in the authority, and doesn't count.
+- **The host.** A host the URL parser reads as an IPv6 address was typed
+  in brackets, and is an address. An IPv4 address has to be four numbers
+  as typed (`looks_like_host`), the line `normalize_input` draws. The
+  name `localhost`, with or without a port, is a loopback name
+  (`viewer::is_loopback`), and an address. Any other single name is an
+  address when typed with a port and a path (`nas:8080/admin`), which
+  `normalize_input` gives `http://` as a local name (D78); with a port and
+  no path (`nas:8080`, `chapter:12`, `error:404`) it is a search, and an
+  intranet name with no path is reached with its scheme
+  (`http://nas:8080`). So `price:100/month` is an address, which the
+  Human accepted (2026-12-01). The name has to pass the check
+  `normalize_input` makes (`looks_like_host`), or the address would only
+  be refused: `-nas:8080/x` and `nas-:8080/x` are searches. Text holding
+  a control character or a hidden one (`viewer::is_hidden`: zero-width
+  characters, bidi controls and other format characters) never takes this
+  route, since the parser drops some of them from the host and the name
+  opened would not be the name shown: `nas`, U+200B, `:8080/x` is a
+  search.
+- **Otherwise** text with a dot is an address, and text without one a
+  search.
+
+```rust
+fn stays_address(text: &str) -> bool {
+    if has_scheme(text) {
+        return true;
+    }
+    if typed_authority(text).contains('@') {
+        return typed_password(text);
+    }
+    let url = Url::parse(&format!("http://{text}")).ok();
+    let address = match url.as_ref().and_then(Url::host) {
+        Some(Host::Ipv6(_)) => true,
+        Some(host @ Host::Ipv4(_)) => looks_like_host(text, &host),
+        Some(host @ Host::Domain(_)) => {
+            crate::viewer::is_loopback(&host)
+                || (port_and_path(text)
+                    && looks_like_host(text, &host)
+                    && !text.chars().any(|c| c.is_control() || crate::viewer::is_hidden(c)))
+        }
+        None => false,
+    };
+    address || text.contains('.')
+}
+```
+
+`typed_password` says whether the typed authority carries a password: a
+`:` in the text before its last `@`, with something after it. The URL
+parser reads the same split, so it is the password the parsed URL has, and
+the one the policy refuses. `port_and_path` says whether the typed host has
+a port and the authority is followed by a path, a `/` (or a `\`, which the
+parser reads as one).
+
+```rust
+fn typed_password(text: &str) -> bool {
+    typed_authority(text)
+        .rsplit_once('@')
+        .and_then(|(userinfo, _)| userinfo.split_once(':'))
+        .is_some_and(|(_, password)| !password.is_empty())
+}
+
+fn port_and_path(text: &str) -> bool {
+    let authority = typed_authority(text);
+    typed_host(text).1 && text[authority.len()..].starts_with(['/', '\\'])
+}
+```
+
+`address_only` is the check a real address has always had, and the one a
+drop, a favorite, a history item and a Home address still take: they stay
+addresses (D215), and a password in them is always refused.
+`user_address` is the address field. It asks
+`search_or_address` first and, for a search, loads
+`https://search.brave.com/search?q=` plus the text percent-encoded
+(UTF-8, unreserved characters left as themselves). An address then takes
+the same checks as `address_only`: not one `normalize_input` accepts, or
+longer than `MAX_URL` once made, or the request policy refuses it as
+typed (`viewer::check`, D20), or it is a folder the engine shows nothing
+for (`refuses_folder`, with the platform's `loads_folders`). Text with a
+space is an address only when it holds a password, and `normalize_input`
+takes no text with a space, so it is refused for its credentials here,
+with the reason the policy gives a password, whatever `passwords` says.
+The policy
+is asked first, so an address it refuses says the policy's reason. The
+bound is on the URL made, since normalizing can lengthen the text
+(non-ASCII in a path is percent-encoded), and the search URL is bounded
+the same way.
+
+`passwords` is the passwords-in-addresses member's form now (`true`,
+looser). Looser, an address with no space carrying a password is judged
+by the policy as if it had no name and password (`without_sign_in`), so
+it is still refused for anything else (plain HTTP to a public host), and
+is given back as typed, password and all; main then splits the sign-in
+from it before anything loads or is kept (`split_sign_in`). A user name
+with no password is refused for its credentials in either form: the
+member is the password's.
+
+```rust
+pub fn address_only(input: &str, loads_folders: bool) -> Result<String, Refused> {
+    let url = normalize_input(input).ok_or(Refused::NotAnAddress)?;
+    accepted(url, loads_folders, false)
+}
+
+pub fn user_address(input: &str, loads_folders: bool, passwords: bool) -> Result<String, Refused> {
+    match search_or_address(input) {
+        Typed::Search(text) => {
+            accepted(format!("https://search.brave.com/search?q={}", percent_encode(&text)), loads_folders, false)
+        }
+        Typed::Address(text) if text.contains(char::is_whitespace) => {
+            Err(Refused::Policy(crate::viewer::Reason::Credentials))
+        }
+        Typed::Address(_) => {
+            let url = normalize_input(input).ok_or(Refused::NotAnAddress)?;
+            accepted(url, loads_folders, passwords)
+        }
+    }
+}
+
+fn accepted(url: String, loads_folders: bool, passwords: bool) -> Result<String, Refused> {
+    if url.len() > MAX_URL {
+        return Err(Refused::NotAnAddress);
+    }
+    let judged = if passwords { without_sign_in(&url) } else { url.clone() };
+    if let crate::viewer::Decision::Refuse(reason) = crate::viewer::check(&judged, true) {
         return Err(Refused::Policy(reason));
     }
     if refuses_folder(&url, loads_folders) {
         return Err(Refused::Folder);
     }
     Ok(url)
+}
+
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+```
+
+### A password typed in an address, looser
+
+An address the field opened with a password in it (the
+passwords-in-addresses member looser) is never loaded as it is: WebKit
+would commit it with its name and password, and the field, the lane,
+`navigator.toml`, `history.toml` and a favorite would hold the password
+(probed on WebKitGTK, 2026-12-04). `split_sign_in` takes the sign-in out
+of it: the address with no name and password, which is all that is
+loaded, shown and kept, and the name and password (decoded from the
+URL's percent-encoding), with the origin they were typed for
+(`TypedSignIn`). An address with no password gives no sign-in, and comes
+back as it was. `without_sign_in` is the address alone, which is also
+what the policy judges (`accepted`).
+
+Its `Debug` names the origin only: the name and password are written
+as `<hidden>`, so no log or panic message can carry them.
+
+```rust
+#[derive(Clone, PartialEq, Eq)]
+pub struct TypedSignIn {
+    scheme: String,
+    host: String,
+    port: Option<u16>,
+    pub name: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for TypedSignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypedSignIn")
+            .field("scheme", &self.scheme)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("name", &"<hidden>")
+            .field("password", &"<hidden>")
+            .finish()
+    }
+}
+
+pub fn split_sign_in(url: &str) -> (String, Option<TypedSignIn>) {
+    let Ok(mut parsed) = Url::parse(url) else { return (url.to_string(), None) };
+    let Some(password) = parsed.password().map(percent_decode) else { return (url.to_string(), None) };
+    let sign_in = TypedSignIn {
+        scheme: parsed.scheme().to_string(),
+        host: bare_host(parsed.host_str().unwrap_or_default()),
+        port: parsed.port_or_known_default(),
+        name: percent_decode(parsed.username()),
+        password,
+    };
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    (parsed.into(), Some(sign_in))
+}
+
+fn without_sign_in(url: &str) -> String {
+    split_sign_in(url).0
+}
+```
+
+`password_would_open` says whether typed text, refused at the safer
+form, would open at the looser one with a sign-in: so the refusal is the
+member's, and its notice can offer Settings (`NoticeKind::PasswordRefused`).
+Text with a space, a user name with no password, and an address the
+policy refuses for anything else would be refused either way.
+
+```rust
+pub fn password_would_open(input: &str, loads_folders: bool) -> bool {
+    user_address(input, loads_folders, true).is_ok_and(|url| split_sign_in(&url).1.is_some())
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[i], bytes.get(i + 1).copied().and_then(hex), bytes.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn bare_host(host: &str) -> String {
+    host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
+}
+```
+
+`answers` says whether a request for a sign-in is one the typed sign-in
+answers: to the origin it was typed for, the scheme, host and port the
+engine reports for the request (an IPv6 host with or without its
+brackets, any case). A port the engine reports as none or 0 is the
+scheme's default, and the typed one is the URL parser's (`http://host/`
+port 80): WebKitGTK reports a request on the default port as 0 (found at
+review, 2026-12-04), so the two are compared as the ports they mean. A
+port 0 typed (`http://u:p@host:0/`) is no port anything is served on,
+and answers nothing (review, 2026-12-04).
+
+`site` is where the sign-in went, as the address really names it: its
+host (IPv6 in brackets) and its port when that isn't the scheme's
+default. `name_shown` is the user name with every control, hidden or
+line-breaking character (`viewer::is_hidden`, U+2028 and U+2029 among
+the line breaks) written as its code (`\u{202e}`), so a name can't
+reorder, hide or break the words around it. Both are for the notice that
+says the sign-in was sent (`NoticeKind::SignInSent`); the password is
+never shown.
+
+```rust
+fn default_port(scheme: &str) -> Option<u16> {
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" | "ws" => Some(80),
+        "https" | "wss" => Some(443),
+        _ => None,
+    }
+}
+
+impl TypedSignIn {
+    pub fn answers(&self, scheme: &str, host: &str, port: Option<u16>) -> bool {
+        let reported = port.filter(|p| *p != 0).or_else(|| default_port(scheme));
+        self.port != Some(0)
+            && self.scheme.eq_ignore_ascii_case(scheme)
+            && self.host == bare_host(host)
+            && self.port.or_else(|| default_port(scheme)) == reported
+    }
+
+    pub fn site(&self) -> String {
+        let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
+        match self.port.filter(|p| Some(*p) != default_port(&self.scheme)) {
+            Some(port) => format!("{host}:{port}"),
+            None => host,
+        }
+    }
+
+    pub fn name_shown(&self) -> String {
+        self.name
+            .chars()
+            .map(|c| if c.is_control() || crate::viewer::is_hidden(c) || matches!(c, '\u{2028}' | '\u{2029}') { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() })
+            .collect()
+    }
+}
+```
+
+## What the address field suggests
+
+`suggest` is the list under the address field while the user types
+(D216). It filters the history (only the visits the trust settings
+recorded, which is all `History` holds), the favorites and the open
+lanes, on this machine: nothing is fetched. A page matches when the
+query is in its title or its address, ignoring case. Best fit is first:
+an address prefix (the address, or the address after its scheme, starts
+with the query) beats a title word-start (the query starts at the
+beginning of the title or after whitespace) beats a substring. A tie
+goes to the most recent visit, and then a favorite before a page that is
+only history or only open. A page with no visit is the oldest. The same
+address is listed once, in the form a favorite stores it when it has one
+(`favorite_address`), at most `limit` rows. The last row is
+`Search Brave for "<query>"` when the query is a search by D215, and it
+counts toward the limit. Empty text suggests nothing.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Suggestion {
+    Page { url: String, title: String },
+    Search(String),
+}
+
+impl Suggestion {
+    pub fn line(&self) -> String {
+        match self {
+            Suggestion::Search(query) => format!("Search Brave for \"{query}\""),
+            Suggestion::Page { title, url } => {
+                if title.is_empty() {
+                    url.clone()
+                } else {
+                    title.clone()
+                }
+            }
+        }
+    }
+}
+
+struct Found {
+    title: String,
+    at: u64,
+    favorite: bool,
+}
+
+pub fn suggest(input: &str, history: &History, favorites: &Favorites, open_lanes: &Navigator, limit: usize) -> Vec<Suggestion> {
+    let query = input.trim();
+    if query.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let mut found: std::collections::HashMap<String, Found> = std::collections::HashMap::new();
+    for visit in history.visits() {
+        remember(&mut found, &visit.url, visit.title.as_deref().unwrap_or(""), visit.at, false);
+    }
+    for entry in favorites.entries() {
+        for page in entry {
+            remember(&mut found, &page.url, &page.title, 0, true);
+        }
+    }
+    for row in open_lanes.rows() {
+        for page in &row.pages {
+            remember(&mut found, &page.url, &page.title, 0, false);
+        }
+    }
+    let mut ranked: Vec<(u8, Found, String)> = found
+        .into_iter()
+        .filter_map(|(url, item)| match_tier(&url, &item.title, query).map(|tier| (tier, item, url)))
+        .collect();
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.at.cmp(&a.1.at)).then(b.1.favorite.cmp(&a.1.favorite)).then(a.2.cmp(&b.2)));
+    let show_search = matches!(search_or_address(query), Typed::Search(_));
+    let room = if show_search { limit.saturating_sub(1) } else { limit };
+    let mut out: Vec<Suggestion> = ranked
+        .into_iter()
+        .take(room)
+        .map(|(_, item, url)| Suggestion::Page { url, title: item.title })
+        .collect();
+    if show_search {
+        out.push(Suggestion::Search(query.to_string()));
+    }
+    out
+}
+
+fn remember(found: &mut std::collections::HashMap<String, Found>, url: &str, title: &str, at: u64, favorite: bool) {
+    if url.is_empty() {
+        return;
+    }
+    let url = favorite_address(url).unwrap_or_else(|| url.to_string());
+    match found.get_mut(&url) {
+        Some(have) => {
+            if at > have.at {
+                have.at = at;
+                if !title.is_empty() {
+                    have.title = title.to_string();
+                }
+            } else if have.title.is_empty() && !title.is_empty() {
+                have.title = title.to_string();
+            }
+            if favorite {
+                have.favorite = true;
+            }
+        }
+        None => {
+            found.insert(url, Found { title: title.to_string(), at, favorite });
+        }
+    }
+}
+
+fn match_tier(url: &str, title: &str, query: &str) -> Option<u8> {
+    let url = url.to_lowercase();
+    let title = title.to_lowercase();
+    let query = query.to_lowercase();
+    if address_prefix(&url, &query) {
+        Some(0)
+    } else if title_word_start(&title, &query) {
+        Some(1)
+    } else if url.contains(&query) || title.contains(&query) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+fn address_prefix(url: &str, query: &str) -> bool {
+    if url.starts_with(query) {
+        return true;
+    }
+    let Some((scheme, rest)) = url.split_once(':') else { return false };
+    let scheme_ok = !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    scheme_ok && rest.trim_start_matches('/').starts_with(query)
+}
+
+fn title_word_start(title: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return false;
+    }
+    title.match_indices(query).any(|(at, _)| at == 0 || title[..at].chars().next_back().is_some_and(char::is_whitespace))
+}
+```
+
+The best row is also completed in the field (D216), and only when it is
+a page whose address, with its scheme taken off, starts with the typed
+text. The comparison ignores ASCII case, one character at a time. What
+the field adds is the rest of that stored address, in the address's own
+casing, so typing replaces it and the typed letters stay as they were.
+A search row is never completed, nor is a page the typed text does not
+begin, nor an exact match, which has nothing to add. Nothing is fetched
+to decide this.
+
+```rust
+pub fn inline_completion(input: &str, suggestions: &[Suggestion]) -> Option<String> {
+    let Suggestion::Page { url, .. } = suggestions.first()? else { return None };
+    let bare: Vec<char> = without_scheme(url).chars().collect();
+    let typed: Vec<char> = input.chars().collect();
+    if typed.is_empty() || bare.len() <= typed.len() {
+        return None;
+    }
+    let same = typed.iter().zip(bare.iter()).all(|(a, b)| a.eq_ignore_ascii_case(b));
+    same.then(|| bare[typed.len()..].iter().collect())
+}
+
+fn without_scheme(url: &str) -> &str {
+    match url.split_once(':') {
+        Some((scheme, rest)) if !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) => {
+            rest.trim_start_matches('/')
+        }
+        _ => url,
+    }
 }
 ```
 
@@ -3799,8 +4976,13 @@ bar's state are computed with:
 
 - `last_bar`, the last state sent to the bar, so an unchanged state isn't
   sent again;
-- `notice_open`, whether the bar's notice panel is open (D141), which makes
-  the bar's view taller (`bar_height`);
+- `notices`, the notices still open and their order (`Notices`, under
+  "The notices"), which main changes directly; `notices_open`, whether
+  the notice pane is open, closed at every launch; `last_notices`, the
+  last state sent to the notice pane, so an unchanged one isn't sent
+  again; and `launch_unread`, whether At launch couldn't be read at
+  launch and hasn't been set since, the trust-at-launch notice's
+  condition;
 - `downloads`, the downloads list (below), which main changes directly;
   while it is open, the downloads panel shows it (`downloads_panel`).
 - `icons`, each page's icon (D170) as the pane is sent it, by page id: in
@@ -3827,6 +5009,12 @@ bar's state are computed with:
 - `pane_handled`, the number of the last numbered pane message handled,
   for the pane's state;
 - `find`, the find bar (under "The find bar");
+- `suggest`, the list under the address field while the user is typing
+  (D216): the text they typed, the rows `suggest` ranked (at most
+  `SUGGEST_LIMIT`), the inline completion, which row is highlighted and
+  whether the arrows have moved to it. It is absent while the list is
+  closed. The best row starts highlighted, and a Return that has not
+  moved still opens the field's text;
 - `drag`, whether a press or a drag in the pane is going on, as far as
   main has heard, `preview`, the drop it shows, if it shows one (the
   Human's ruling S4; `preview_drop`, below), and `told_end`, whether main
@@ -3838,15 +5026,50 @@ so that the user sees it. Main changes the
 fields only through the methods below: `toggle_pane` opens or closes the
 pane; `set_pane_notice` sets the pane's
 notice, or drops it when given an empty one; `set_pane_handled` sets the
-number of the last numbered pane message handled, for the pane's state; `set_notice_open` sets
-whether the bar's notice panel is open and says whether that changed, and
-`notice_open` says whether it is; and `forget_bar` forgets the last state
-sent, when the bar's page has just loaded and has to be sent its state
-whatever it is. The panel's state is the browser's alone: the bar's page
-asks for it to open or close and shows what it is told. A new bar page
-(loaded again, say after its web process ended) starts with its panel
-closed, so `forget_bar` closes it too, and the bar's view is its own
-height again.
+number of the last numbered pane message handled, for the pane's state;
+`set_notices_open` opens or closes the notice pane and says whether that
+changed, and `notices_open` says whether it is open; `forget_bar` and
+`forget_notices` forget the last state sent to the bar or to the notice
+pane, when its page has just loaded and has to be sent its state whatever
+it is; and `notices_state` is the notice pane's state, `None` when it is
+the one last sent.
+
+What the suggestion list holds while it is open (D216), and the two
+states main sends: the rows to the list's own view, and the completion
+to the address field. A page's row carries its address so the list can
+show it; a search row carries none. `moved` is whether ↑ or ↓ has left
+the best row, which is where the highlight starts.
+
+```rust
+struct Suggesting {
+    query: String,
+    rows: Vec<Suggestion>,
+    suffix: String,
+    highlight: usize,
+    moved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SuggestRowState {
+    pub line: String,
+    pub url: String,
+    pub search: bool,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SuggestListState {
+    pub rows: Vec<SuggestRowState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SuggestFieldState {
+    pub query: String,
+    pub suffix: String,
+    pub open: bool,
+    pub moved: bool,
+}
+```
 
 ```rust
 pub struct Ui {
@@ -3855,7 +5078,10 @@ pub struct Ui {
     pane_notice: String,
     pane_handled: u64,
     last_bar: Option<ChromeState>,
-    notice_open: bool,
+    pub notices: Notices,
+    notices_open: bool,
+    last_notices: Option<NoticesState>,
+    pub launch_unread: bool,
     pub find: FindBar,
     icons: std::collections::HashMap<String, String>,
     errors: std::collections::HashMap<String, ErrorPill>,
@@ -3870,6 +5096,7 @@ pub struct Ui {
     drag: bool,
     preview: Option<PaneMessage>,
     told_end: std::cell::Cell<bool>,
+    suggest: Option<Suggesting>,
 }
 
 impl Ui {
@@ -3883,7 +5110,10 @@ impl Ui {
             pane_notice: notice,
             pane_handled: 0,
             last_bar: None,
-            notice_open: false,
+            notices: Notices::default(),
+            notices_open: false,
+            last_notices: None,
+            launch_unread: false,
             find: FindBar::default(),
             icons: std::collections::HashMap::new(),
             errors: std::collections::HashMap::new(),
@@ -3898,6 +5128,7 @@ impl Ui {
             drag: false,
             preview: None,
             told_end: std::cell::Cell::new(false),
+            suggest: None,
         }
     }
 
@@ -3917,30 +5148,148 @@ impl Ui {
         self.pane_handled = handled;
     }
 
-    pub fn set_notice_open(&mut self, open: bool) -> bool {
-        let changed = self.notice_open != open;
-        self.notice_open = open;
+    pub fn set_notices_open(&mut self, open: bool) -> bool {
+        let changed = self.notices_open != open;
+        self.notices_open = open;
         changed
     }
 
-    pub fn notice_open(&self) -> bool {
-        self.notice_open
+    pub fn notices_open(&self) -> bool {
+        self.notices_open
     }
 
     pub fn forget_bar(&mut self) {
         self.last_bar = None;
-        self.notice_open = false;
+    }
+
+    pub fn forget_notices(&mut self) {
+        self.last_notices = None;
+    }
+
+    pub fn notices_state(&mut self) -> Option<NoticesState> {
+        let state = self.notices.state();
+        if self.last_notices.as_ref() == Some(&state) {
+            return None;
+        }
+        self.last_notices = Some(state.clone());
+        Some(state)
+    }
+
+    pub fn suggest_open(&self) -> bool {
+        self.suggest.as_ref().is_some_and(|s| !s.rows.is_empty())
+    }
+
+    // Replaces the list for a new query (D216). The best row is
+    // highlighted and the arrows have not moved. Says whether the list
+    // opened or closed.
+    pub fn set_suggest(&mut self, query: &str, rows: Vec<Suggestion>, suffix: String) -> bool {
+        let was = self.suggest_open();
+        self.suggest = Some(Suggesting { query: query.to_string(), rows, suffix, highlight: 0, moved: false });
+        was != self.suggest_open()
+    }
+
+    // The list for the text the field sent (D216): main calls this for
+    // each `suggest` from the bar. Empty text closes it: the bar
+    // sends it to close a list, and `parse` reads text past `MAX_URL` as
+    // empty. Other text replaces it with the rows `suggest` finds among
+    // the history, the favorites and the open lanes, and their inline
+    // completion. Says whether the list opened or closed.
+    pub fn type_suggest(&mut self, input: &str, history: &History) -> bool {
+        if input.is_empty() {
+            return self.close_suggest();
+        }
+        let rows = suggest(input, history, &self.favorites, &self.rows, SUGGEST_LIMIT);
+        let suffix = inline_completion(input, &rows).unwrap_or_default();
+        self.set_suggest(input, rows, suffix)
+    }
+
+    // Moves the highlight by one row and marks it moved (D216). The
+    // ends stay put. Says whether a list was open to move.
+    pub fn move_suggest(&mut self, by: i32) -> bool {
+        let Some(list) = self.suggest.as_mut().filter(|s| !s.rows.is_empty()) else { return false };
+        let last = list.rows.len() - 1;
+        list.highlight = (list.highlight as i32 + by).clamp(0, last as i32) as usize;
+        list.moved = true;
+        true
+    }
+
+    // Closes the list (D216). Says whether it was open.
+    pub fn close_suggest(&mut self) -> bool {
+        let was = self.suggest_open();
+        self.suggest = None;
+        was
+    }
+
+    pub fn suggest_field(&self) -> Option<SuggestFieldState> {
+        let list = self.suggest.as_ref()?;
+        Some(SuggestFieldState {
+            query: list.query.clone(),
+            suffix: list.suffix.clone(),
+            open: !list.rows.is_empty(),
+            moved: list.moved,
+        })
+    }
+
+    pub fn suggest_list(&self) -> SuggestListState {
+        let Some(list) = self.suggest.as_ref() else { return SuggestListState { rows: Vec::new() } };
+        let rows = list
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let (url, search) = match row {
+                    Suggestion::Page { url, .. } => (url.clone(), false),
+                    Suggestion::Search(_) => (String::new(), true),
+                };
+                SuggestRowState { line: row.line(), url, search, selected: i == list.highlight }
+            })
+            .collect();
+        SuggestListState { rows }
+    }
+
+    // The row ↑↓ has moved to (D216), if it has moved.
+    pub fn moved_suggestion(&self) -> Option<Suggestion> {
+        let list = self.suggest.as_ref()?;
+        list.moved.then(|| list.rows.get(list.highlight).cloned()).flatten()
+    }
+
+    // The row `suggest-open` opens (D216): the row ↑↓ moved to, when the
+    // list is for `typed`, the text the field holds. `None` is Return on
+    // the typed text: no row moved, the list closed, or it is another
+    // text's.
+    pub fn chosen_suggestion(&self, typed: &str) -> Option<Suggestion> {
+        self.suggest.as_ref().filter(|s| s.query == typed)?;
+        self.moved_suggestion()
+    }
+
+    pub fn suggest_at(&self, index: usize) -> Option<Suggestion> {
+        self.suggest.as_ref()?.rows.get(index).cloned()
+    }
+
+    // The row the field's inline completion stands for (D216), when
+    // `shown` is still the query and the completion held for it and the
+    // arrows have not moved: the best row, a page.
+    pub fn completed_suggestion(&self, shown: &str) -> Option<Suggestion> {
+        let list = self.suggest.as_ref()?;
+        if list.moved || list.suffix.is_empty() || shown.len() != list.query.len() + list.suffix.len() {
+            return None;
+        }
+        if !(shown.starts_with(&list.query) && shown.ends_with(&list.suffix)) {
+            return None;
+        }
+        match list.rows.first()? {
+            row @ Suggestion::Page { .. } => Some(row.clone()),
+            Suggestion::Search(_) => None,
+        }
     }
 }
 ```
 
-`layout` is the arrangement (`arrange`) for a window of this size: the bar,
-taller while the notice panel is open (`bar_height`), the downloads panel
-over the rest while it is open (`downloads_panel`; it wins if the
-notice panel is asked for too, and the notice panel's room is then not
-given, since main closes one when the other opens), the popup's open menu or panel over
-everything (`popup_panel`, for this system; the notice panel's room is
-not given then either), the pane if open, and the selected
+`layout` is the arrangement (`arrange`) for a window of this size:
+the bar, the downloads panel over the rest while it is open
+(`downloads_panel`), the popup's open menu or panel over everything
+(`popup_panel`, for this system), the pane if open, the notice pane over
+the pages' right edge if open (`notices_open`, `notices_panel`), and the selected
 row's page (the one a drag's drop would select, while the pane previews
 it: "What the viewers show during a drag", below), full width, or its pages
 side by side at the row's split (`Navigator::split`), the find bar over
@@ -3971,20 +5320,21 @@ impl Ui {
             1 => Content::Single,
             _ => Content::Split { edges: rows.split() },
         };
-        let open = self.downloads.is_open();
-        let bar = bar_height(window_height, self.notice_open && !open && self.popup.is_none());
-        let downloads = open.then(|| downloads_panel(window_width));
+        let downloads = self.downloads.is_open().then(|| downloads_panel(window_width));
         let popup = self.popup.map(|p| popup_panel(p, window_width, window_height));
-        let a = arrange_under(bar, window_width, window_height, self.pane_open(), content);
+        let suggest = self.suggest_open().then(|| suggest_panel(window_width));
+        let notices = self.notices_open.then(|| notices_panel(window_width, window_height));
+        let a = arrange(window_width, window_height, self.pane_open(), content);
         let focused = rows.focused_page().map(|p| p.id.as_str());
-        let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar(r));
-        Arrangement { downloads, find, popup, ..a }
+        let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar_beside(r, notices));
+        Arrangement { downloads, find, popup, suggest, notices, ..a }
     }
 
     pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
         let mut edges = self.rows.split();
         let Some(&old) = edges.get(divider) else { return false };
-        let edge = edge_at(window_width, self.pane_open(), &edges, divider, x);
+        let area = arrange(window_width, 0, self.pane_open(), Content::None).area;
+        let edge = edge_in(area, &edges, divider, x);
         edges[divider] = edge;
         edge != old && self.rows.set_split(edges)
     }
@@ -4042,7 +5392,10 @@ several, or going out of one into a new row, leaves that row selected,
 so it is shown without the page; a page reordered in its row shows the
 row in its new order; and a row or a section moved, or a lone page's row,
 shows the same row as before, which is still the one selected: a lane
-that isn't shown can't be dragged without being selected first.
+that isn't shown can't be dragged without being selected first. A lane
+added from History or Favorites is drawn on the trial only (D218): the
+viewers show its pages as placeholder cards, and the rows stay on the
+lane that was already selected.
 
 ```rust
 impl Ui {
@@ -4085,7 +5438,20 @@ impl Ui {
     pub fn previewed(&self) -> Option<Navigator> {
         let drop = self.preview.as_ref()?;
         let mut trial = self.rows.trial();
-        trial.apply_drop(drop).then_some(trial)
+        if !trial.apply_drop(drop) {
+            return None;
+        }
+        // D218: the added lane is drawn for the drag, and only here. The
+        // drop itself leaves the row that was selected, so the release
+        // does not load the new pages.
+        if matches!(drop, PaneMessage::AddLane { .. }) {
+            let known: Vec<String> = self.rows.rows().iter().map(|r| r.id.clone()).collect();
+            let added = trial.rows().into_iter().find(|r| !known.iter().any(|k| k == &r.id)).map(|r| r.id.clone());
+            if let Some(id) = added {
+                trial.select(&id);
+            }
+        }
+        Some(trial)
     }
 
     pub fn on_screen(&self) -> (Vec<String>, Option<String>) {
@@ -4104,11 +5470,14 @@ drag is over (main builds what is then shown), never because a drag
 passed over it, so a card is up only during a press or a drag. `card_places` is each such
 place: the page and its rectangle, for the pages `viewless` names, in the
 order shown. A page under an error page has that page in its place, not
-a card. `card` is what its card shows (`Card`): the page's title and the
-line under it, as its pill has them (`pane`, under "The state sent to the
-views"). It has no icon: a page's icon is kept only while its view runs
+a card. `card` is what its card shows (`Card`): the page's title and the line
+under it, both as its pill has them (`pane`, under "The state sent to
+the views"): a web page's host, or "Local file", never its full address
+(the Human, 2026-12-04), and for any other page its kind. It has no icon: a page's icon is kept only while its view runs
 (D170, `set_icon`), and a page with a card has none, so the card draws
-the pill's empty square in its place, and nothing is fetched for it.
+the pill's empty square in its place, and nothing is fetched for it. A
+card for a lane the drag is adding (D218) reads that lane from the
+preview, since those pages are not in the rows until the drop.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -4123,7 +5492,8 @@ pub fn card_places(shown: &[String], places: &[Rect], viewless: impl Fn(&str) ->
 
 impl Ui {
     pub fn card(&self, id: &str) -> Option<Card> {
-        let p = self.rows.page(id)?;
+        let trial = self.previewed();
+        let p = trial.as_ref().and_then(|n| n.page(id)).or_else(|| self.rows.page(id))?;
         Some(Card { title: pill_title(p), detail: pill_detail(p) })
     }
 }
@@ -4259,10 +5629,9 @@ pub fn folder_shown(folder: &std::path::Path, home: Option<&std::path::Path>) ->
 ```
 
 `bar` and `pane` are the state the bar and the pane are sent. `bar` is the
-bar's state, with the trust switch (`trusted`) and a notice, or `None`
-when it is the same as the last one sent and has no notice, so it isn't
-sent again. A notice is always sent, so
-the same notice twice still shows. The address is split for display by
+bar's state, with the trust switch (`trusted`), or `None` when it is the
+same as the last one sent, so it isn't sent again, unless main asks for
+it whatever it is (`forced`). The address is split for display by
 `display`. Two states are for when there is no address to show:
 
 - `empty_page`: the focused page is the launcher (D118), as its kind says
@@ -4347,7 +5716,7 @@ impl Ui {
 
 ```rust
 impl Ui {
-    pub fn bar(&mut self, page: BarPage, trusted: bool, notice: &str) -> Option<ChromeState> {
+    pub fn bar(&mut self, page: BarPage, trusted: bool, forced: bool) -> Option<ChromeState> {
         let ours = !page.refused;
         let terminal = ours && self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
         let nothing_shown = ours && self.rows.selected().is_none();
@@ -4362,7 +5731,7 @@ impl Ui {
             loading: page.loading,
             can_go_back: page.can_go_back,
             can_go_forward: page.can_go_forward,
-            notice: notice.to_string(),
+            bell: self.notices.bell(self.notices_open),
             pane_open: self.pane_open(),
             terminal,
             folder: if terminal { page.folder } else { String::new() },
@@ -4374,7 +5743,7 @@ impl Ui {
             can_reload: page.can_reload,
             menu_button: menu_button_state(SYSTEM),
         };
-        if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
+        if !forced && self.last_bar.as_ref() == Some(&state) {
             return None;
         }
         self.last_bar = Some(state.clone());
@@ -4398,6 +5767,7 @@ impl Ui {
                 active: active.as_deref() == Some(p.id.as_str()),
                 icon,
                 can_add_favorite: self.can_add_page(p),
+                tooltip: unloaded_address(p, running(&p.id)).unwrap_or_default().to_string(),
             }
         };
         let mut rows = Vec::new();
@@ -4442,7 +5812,13 @@ A page's own title and the line under it, which its pill shows unless an
 error page is over it, and its placeholder card always shows (`card`; a
 page with an error page has that page in its place, never a card): a
 launcher's title is "New", and the line is the page's kind or where it
-is from, as `PanePage` says.
+is from, as `PanePage` says: for a web page, the host line `pill_detail`
+names, running or not. Until a web page is running it has not been
+loaded (D201), so its title is whatever was known without a visit: the
+link text, or the history or favorite title (D218), and its pill's
+tooltip is its full address (`unloaded_address`; the Human, 2026-12-04:
+the second line is the site's name, as for any page, and the address
+shows on hover). A page's placeholder card has the same line.
 
 ```rust
 fn pill_title(p: &Page) -> String {
@@ -4450,6 +5826,10 @@ fn pill_title(p: &Page) -> String {
         Kind::Launcher => "New".to_string(),
         Kind::Terminal | Kind::Page => p.title.clone(),
     }
+}
+
+fn unloaded_address(p: &Page, running: bool) -> Option<&str> {
+    (!running && p.kind == Kind::Page && !p.url.is_empty()).then_some(p.url.as_str())
 }
 
 fn pill_detail(p: &Page) -> String {
@@ -4462,6 +5842,17 @@ fn pill_detail(p: &Page) -> String {
             Err(_) => "Empty".to_string(),
         },
     }
+}
+```
+
+`page_name` is how a notice names a page (`NoticeKind::PageNotOpened`):
+its title as its pill has it, or, with none, its pill's line (its host,
+"Local file", or its kind).
+
+```rust
+pub fn page_name(p: &Page) -> String {
+    let title = pill_title(p);
+    if title.is_empty() { pill_detail(p) } else { title }
 }
 ```
 
@@ -4726,6 +6117,19 @@ with no mark waits for the next save.
   (`asked`, below), until that load commits, fails or is stopped. It is
   how a page swapped for a blank one is told (below).
 
+- **A sign-in typed in the address** (`sign_in`, the passwords-in-addresses
+  member looser): the name and password split from the address the user
+  typed (`split_sign_in`), set as the user's navigation starts
+  (`sign_in_typed`; every other user navigation sets none). It answers
+  the first request for a sign-in from the origin it was typed for
+  (`typed_sign_in`), once: that request takes it, answered or not. A
+  request that comes after a failure (the server refused it) is never
+  answered from it, so the sign-in box shows, as for a kept sign-in
+  (`wrapper/mod.md`, "The kept sign-ins"). It also ends at the view's
+  next commit, at the user's stop, and when the page's process ends, so
+  it never outlives the load it was typed for, but for a load that
+  failed, whose sign-in waits for the next commit or user navigation.
+
 ```rust
 #[derive(Default)]
 pub struct ViewNavigator {
@@ -4733,6 +6137,7 @@ pub struct ViewNavigator {
     user: Vec<Option<String>>,
     dropped: Option<String>,
     asked: Option<String>,
+    sign_in: Option<TypedSignIn>,
 }
 ```
 
@@ -4760,6 +6165,7 @@ impl ViewNavigator {
         let marked = !self.user.is_empty();
         self.user.clear();
         self.asked = None;
+        self.sign_in = None;
         marked || first
     }
 
@@ -4771,6 +6177,7 @@ impl ViewNavigator {
     pub fn cancel(&mut self) {
         self.user.clear();
         self.asked = None;
+        self.sign_in = None;
     }
 
     pub fn failed(&mut self, url: &str) {
@@ -4784,10 +6191,22 @@ impl ViewNavigator {
 
     pub fn ended(&mut self) {
         self.asked = None;
+        self.sign_in = None;
     }
 
     pub fn committed(&self) -> Option<&str> {
         self.committed.as_deref()
+    }
+
+    pub fn sign_in_typed(&mut self, sign_in: Option<TypedSignIn>) {
+        self.sign_in = sign_in;
+    }
+
+    pub fn typed_sign_in(&mut self, scheme: &str, host: &str, port: Option<u16>, retry: bool) -> Option<TypedSignIn> {
+        if !self.sign_in.as_ref().is_some_and(|s| s.answers(scheme, host, port)) {
+            return None;
+        }
+        self.sign_in.take().filter(|_| !retry)
     }
 }
 ```
@@ -4964,6 +6383,9 @@ selected and nothing loaded, D54). It holds:
 
 - `version`, first;
 - `pane`, whether the menu pane is open, left out while it is closed;
+- `trusted`, whether the trust switch was on, left out while it is off
+  (D227): absent means untrusted, so a file from before it and a first
+  launch start untrusted;
 - `tab`, which of the pane's tabs it shows (`Tab`, M6 T36), left out
   while it is Open;
 - `[window]`, the window's frame (`x`, `y`, `width`, `height`, in logical
@@ -5023,7 +6445,7 @@ kind = "page"
 ```
 
 So the file changes when the rows, the sections, a page's zoom, the
-pane, its tab or the window's frame do, and only then: after a relaunch the rows
+pane, its tab, the window's frame or the trust switch do, and only then: after a relaunch the rows
 are as they were at quit, none selected and none loaded, and the window
 is where it was (the Human's ruling of 2026-11-24). The selection and
 the focus aren't saved (D54: nothing records where the user was), nor is
@@ -5039,9 +6461,9 @@ split even, and the next save that writes anything writes it without
 them. The version stays 5: no reader takes a file without them for
 anything but what it is, since each was optional.
 
-`pane`, `tab`, `[window]` and `zoom` may each be left out: a file
-without them reads with the pane closed on its Open tab, no frame and
-every page at the default. The tab came after version 5 was first
+`pane`, `tab`, `[window]`, `zoom` and `trusted` may each be left out: a file
+without them reads with the pane closed on its Open tab, no frame,
+every page at the default and the switch off. The tab came after version 5 was first
 written, in the same unreleased milestone, so it stays version 5, as
 the pane and the frame did (M6 T3): a build before it refuses a file
 holding it as a key it doesn't know (D31), and keeps the file aside. A
@@ -5098,7 +6520,7 @@ failure as a bug.
 ```rust
 impl Navigator {
     pub fn to_toml(&self) -> String {
-        let file = File { version: FORMAT_VERSION, pane: self.pane, tab: self.tab, window: self.frame, items: self.items.clone() };
+        let file = File { version: FORMAT_VERSION, pane: self.pane, tab: self.tab, window: self.frame, trusted: self.trusted, items: self.items.clone() };
         toml::to_string(&file).expect("navigator serializes")
     }
 }
@@ -5149,7 +6571,7 @@ zoom on a page that isn't a web page, or one outside the zoom's levels
 missing or unknown, a number of the wrong kind, a size below zero) is no
 frame (`lenient_frame`), and a tab that isn't one is the Open tab
 (`lenient_tab`). The navigator then has the file's pane, its tab and its
-frame, as given, and nothing selected, as a new one (D54): main puts the
+frame and its switch, as given, and nothing selected, as a new one (D54): main puts the
 frame on a screen as it opens the window (`on_screen`), and shows the
 launcher.
 
@@ -5200,6 +6622,7 @@ impl Navigator {
         n.pane = file.pane;
         n.tab = file.tab;
         n.frame = file.window;
+        n.trusted = file.trusted;
         continues(n)
     }
 
@@ -5285,7 +6708,8 @@ struct Version {
 }
 ```
 
-A version-5 file is the version, the pane, its tab, the window's frame, and the
+A version-5 file is the version, the pane, its tab, the window's frame, the
+trust switch, and the
 items, each written as an `[[item]]` table
 (`Item`, with its rows and pages as `Row` and `Page` write them, `File`);
 read, it is the same tables (`FileRead`, `ReadItem`, `ReadSection`,
@@ -5306,6 +6730,8 @@ struct File {
     tab: Tab,
     #[serde(skip_serializing_if = "Option::is_none")]
     window: Option<Frame>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    trusted: bool,
     #[serde(rename = "item")]
     items: Vec<Item>,
 }
@@ -5325,6 +6751,8 @@ struct FileRead {
     tab: Tab,
     #[serde(default, deserialize_with = "lenient_frame")]
     window: Option<Frame>,
+    #[serde(default)]
+    trusted: bool,
     #[serde(default, rename = "item")]
     items: Vec<ReadItem>,
 }
@@ -5833,12 +7261,16 @@ fn write_file(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
 }
 
 fn replace_file(dir: &Path, tmp: &Path, path: &Path, text: &str) -> std::io::Result<()> {
+    write_temp(dir, tmp, text)?;
+    std::fs::rename(tmp, path)
+}
+
+fn write_temp(dir: &Path, tmp: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     std::fs::create_dir_all(dir)?;
     let mut f = std::fs::File::create(tmp)?;
     f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(tmp, path)
+    f.sync_all()
 }
 ```
 
@@ -6325,10 +7757,36 @@ What the user sets in the Settings window (D180, D198), kept in
   but shown and applied only on the Mac.
 - **Trust** (`trust`): what the trust switch switches, each behaviour
   with its own setting (`TrustLinks`, below).
+- **At launch** (`trust-at-launch`, D227): whether the switch starts as
+  it was at quit (`as-quit`, the default) or always untrusted
+  (`always-untrusted`). The switch itself is kept in `navigator.toml`
+  (`trusted`), not here.
 
 The block lists' "Check for updates now", and when they last updated, are
 in the panel too, but are the lists' own state (`main.md`, "Block lists"),
 not settings: nothing of them is kept here.
+
+The switch at the next launch (D227) is as it was at quit, or always
+untrusted. `at_launch` is which, given the switch the navigator kept.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrustAtLaunch {
+    #[default]
+    AsQuit,
+    AlwaysUntrusted,
+}
+
+impl TrustAtLaunch {
+    pub fn at_launch(self, kept: bool) -> bool {
+        match self {
+            TrustAtLaunch::AsQuit => kept,
+            TrustAtLaunch::AlwaysUntrusted => false,
+        }
+    }
+}
+```
 
 ```rust
 #[derive(Debug, Clone, PartialEq)]
@@ -6339,6 +7797,7 @@ pub struct Settings {
     pub appearance: Appearance,
     pub option_as_meta: bool,
     pub trust: TrustLinks,
+    pub trust_at_launch: TrustAtLaunch,
 }
 
 impl Default for Settings {
@@ -6350,6 +7809,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             option_as_meta: false,
             trust: TrustLinks::default(),
+            trust_at_launch: TrustAtLaunch::default(),
         }
     }
 }
@@ -6441,6 +7901,18 @@ main applies it:
   them together.
 - **History** (`History`): safer, no visit is recorded; looser, each is
   appended to `history.toml` (D168; `main.md`, `committed`).
+- **Passwords in addresses** (`AddressPasswords`, the Human,
+  2026-12-04): an address typed with a password before its host
+  (`user:pass@host`, no space). Safer, it is refused, as the request
+  policy refuses it (D20), and a notice offers Settings
+  (`NoticeKind::PasswordRefused`); looser, it opens: the address is
+  loaded without its name and password, which answer the server's first
+  request for a sign-in instead, once (`split_sign_in`, `ViewNavigator`'s
+  `typed_sign_in`), so the password is never in the field, the history,
+  the lanes or a favorite (the Human, 2026-12-04, a1). Text with a space
+  that holds a password is refused either way, and a typed address with a
+  user name but no password (`https://user@host`) is refused either way
+  too (`user_address`).
 
 What isn't a member: the pages loading again at a flip, which follows
 from each web page's view taking its rules once, as it is made (D154);
@@ -6466,9 +7938,10 @@ pub enum Member {
     Blocking,
     SiteData,
     History,
+    AddressPasswords,
 }
 
-pub const MEMBERS: [Member; 3] = [Member::Blocking, Member::SiteData, Member::History];
+pub const MEMBERS: [Member; 4] = [Member::Blocking, Member::SiteData, Member::History, Member::AddressPasswords];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Link {
@@ -6497,7 +7970,9 @@ member takes now, given the switch. Blocking and site data are each
 given to a web page's view once, as it is made, and never changed in a
 living view (D154), so a change to either applies to the pages on screen
 only by their loading again in new views, as at a flip; the history's
-applies from the next visit on (`Member::applies_live`). `views_differ`
+applies from the next visit on, and passwords in addresses' from the
+next address typed (`Member::applies_live`), so a change of either ends
+no page. `views_differ`
 says whether a change of the settings, from `self` to `to`, with the
 switch at `trusted`, changes what a web page's view made now would take:
 main then ends every web page, as a flip does, and only then. With no
@@ -6513,6 +7988,7 @@ pub struct TrustLinks {
     pub blocking: Link,
     pub site_data: Link,
     pub history: Link,
+    pub address_passwords: Link,
 }
 
 impl Member {
@@ -6521,11 +7997,12 @@ impl Member {
             Member::Blocking => "blocking",
             Member::SiteData => "site-data",
             Member::History => "history",
+            Member::AddressPasswords => "address-passwords",
         }
     }
 
     pub fn applies_live(self) -> bool {
-        self == Member::History
+        matches!(self, Member::History | Member::AddressPasswords)
     }
 }
 
@@ -6535,6 +8012,7 @@ impl TrustLinks {
             Member::Blocking => self.blocking,
             Member::SiteData => self.site_data,
             Member::History => self.history,
+            Member::AddressPasswords => self.address_passwords,
         }
     }
 
@@ -6543,6 +8021,7 @@ impl TrustLinks {
             Member::Blocking => self.blocking = link,
             Member::SiteData => self.site_data = link,
             Member::History => self.history = link,
+            Member::AddressPasswords => self.address_passwords = link,
         }
         self
     }
@@ -6566,15 +8045,27 @@ The file is TOML, as `navigator.toml` is, with its format's version first
 (D31's way), then every setting, each as one line a user can read and
 edit by hand: `home` and `downloads` as text (empty for the default),
 `zoom` as a number, `appearance` as `"system"`, `"light"` or `"dark"`,
-`option-as-meta` as `true` or `false`, then a table,
+`option-as-meta` as `true` or `false`, `trust-at-launch` as
+`"as-quit"` or `"always-untrusted"`, then a table,
 `[trust]`, with a line for each member, by its key (`blocking`,
-`site-data`, `history`), whose value is its setting: `"follow-trust"`,
+`site-data`, `history`, `address-passwords`), whose value is its setting: `"follow-trust"`,
 `"always-safer"` or `"always-looser"`. A folder is
 written as its path's text; one whose path isn't valid UTF-8 is never
 chosen (`main.md`, "The settings"), so none is lost here.
 
+The version is 3 (the Human, 2026-12-04, Q1, D230): every key above is
+in every current file, since this browser writes them all, so one
+missing is damage, not a file from before the setting. An older file
+came before a setting: version 1 before the rule, written as its
+settings were added, and version 2 before passwords in addresses
+(`address-passwords`). A key an older file lacks is its default
+(`trust-at-launch` as it was at quit, a member following the switch),
+and the file is written again at once as the current version
+(`SettingsFile::read`). A setting added later comes with the next
+version, read the same way.
+
 ```rust
-pub const SETTINGS_VERSION: u32 = 1;
+pub const SETTINGS_VERSION: u32 = 3;
 
 #[derive(Serialize)]
 struct SettingsText<'a> {
@@ -6585,6 +8076,8 @@ struct SettingsText<'a> {
     appearance: Appearance,
     #[serde(rename = "option-as-meta")]
     option_as_meta: bool,
+    #[serde(rename = "trust-at-launch")]
+    trust_at_launch: TrustAtLaunch,
     trust: std::collections::BTreeMap<&'static str, Link>,
 }
 
@@ -6599,6 +8092,7 @@ impl Settings {
             zoom: self.zoom,
             appearance: self.appearance,
             option_as_meta: self.option_as_meta,
+            trust_at_launch: self.trust_at_launch,
             trust,
         };
         toml::to_string(&text).expect("the settings are strings, a number, a flag and a table of strings")
@@ -6615,7 +8109,9 @@ found, one line each, naming its key:
 
 - A file that isn't TOML, has no version, or has one this browser doesn't
   know (one a later browser wrote) can't be read at all: every setting is
-  its default, and nothing of it is taken.
+  its default, and nothing of it is taken. Versions 1 and 2 are read as
+  the current version is, but for what a missing key means (below), and
+  are marked `older`.
 - Otherwise each key is read on its own, and a value that can't be used
   is its default, with the reason: a Home address the address field would
   refuse (with the field's own reason, `Refused::reason`), a downloads
@@ -6623,17 +8119,20 @@ found, one line each, naming its key:
   Choose… would refuse (`downloads_choice`: not a folder, not writable,
   or an I/O error reaching it, such as a path through a file or one the
   user may not look in), a zoom that isn't one of the levels, an
-  appearance that isn't `system`, `light` or `dark`, or a value of the
-  wrong type. A key missing is its default, unreported (a file from
-  before a setting existed: one from before the appearance follows the
-  system), so a new setting needs no new version. A key the format doesn't have is
-  reported, and changes nothing.
+  appearance that isn't `system`, `light` or `dark`, an At launch value
+  that isn't `as-quit` or `always-untrusted`, or a value of the
+  wrong type. A key missing is its default: unreported in an older
+  file, which may come from before the setting existed; in a current
+  file it is damage, reported as `missing`, as a value that can't be
+  used is (At launch's among them, `launch`). A key the format doesn't
+  have is reported, and changes nothing.
 - `[trust]` is read line by line in the same way (`read_trust`): a
   member's setting that isn't one of the three is "follow-trust", and a
-  key that isn't a member is reported, each as `trust.<key>`. A file
-  from before the members existed has no table, and every member follows
-  the switch; `trust` that isn't a table is reported, and every member
-  follows it too.
+  key that isn't a member is reported, each as `trust.<key>`; a member
+  missing is as a key missing, above. A version-1 file from before the
+  members existed has no table, and every member follows the switch; in
+  a current file no table is reported, as is `trust` that isn't a
+  table, and every member follows it too.
 
 A downloads folder edited by hand is checked as one chosen is (review
 round 1), unless it is not found: only that, the system's own "not
@@ -6649,25 +8148,63 @@ launch or since, each download passes it over for the system's folder
 (`main.md`, `push_settings`). A path not valid UTF-8 can't be in the
 file's text at all.
 
+At launch is read apart from the rest (`read`, giving a `SettingsRead`),
+since the switch at launch depends on it (the Human, 2026-12-01): a file
+that can't be read at all, or an At launch value that can't be used, is
+`launch_unread`, and Mako then starts untrusted, never as at quit, and
+says so with a notice in the notice pane ("The notices"), not in the
+Sidebar: At launch's own problem is `launch`, kept out of `problems`,
+which the Sidebar's notice lists. At launch missing from a current
+file is such a value; missing from an older file, or no file at all
+(a first launch, `SettingsFile::read`), it is the default, unreported.
+`from_toml` gives every problem in one list, At launch's last.
+
 ```rust
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingsRead {
+    pub settings: Settings,
+    pub problems: Vec<String>,
+    pub launch: Option<String>,
+    pub launch_unread: bool,
+    pub older: bool,
+}
+
+const SETTINGS_KEYS: [&str; 7] = ["home", "downloads", "zoom", "appearance", "option-as-meta", "trust-at-launch", "trust"];
+
 impl Settings {
     pub fn from_toml(text: &str, loads_folders: bool) -> (Settings, Vec<String>) {
+        let SettingsRead { settings, mut problems, launch, .. } = Settings::read(text, loads_folders);
+        problems.extend(launch);
+        (settings, problems)
+    }
+
+    pub fn read(text: &str, loads_folders: bool) -> SettingsRead {
         let mut s = Settings::default();
+        let whole =
+            |s: Settings, why: String| SettingsRead { settings: s, problems: vec![why], launch: None, launch_unread: true, older: false };
         let table = match text.parse::<toml::Table>() {
             Ok(table) => table,
-            Err(e) => return (s, vec![format!("the file isn't TOML ({})", e.message())]),
+            Err(e) => return whole(s, format!("the file isn't TOML ({})", e.message())),
         };
-        match table.get("version") {
-            Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => {}
-            Some(toml::Value::Integer(v)) => return (s, vec![format!("format version {v} isn't one this browser knows")]),
-            _ => return (s, vec!["the file has no format version".to_string()]),
-        }
+        let older = match table.get("version") {
+            Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => false,
+            Some(toml::Value::Integer(1 | 2)) => true,
+            Some(toml::Value::Integer(v)) => return whole(s, format!("format version {v} isn't one this browser knows")),
+            _ => return whole(s, "the file has no format version".to_string()),
+        };
         let mut problems = Vec::new();
+        let mut launch = None;
+        for key in SETTINGS_KEYS.into_iter().filter(|k| !older && !table.contains_key(*k)) {
+            match key {
+                "trust-at-launch" => launch = Some(format!("{key} (missing)")),
+                _ => problems.push(format!("{key} (missing)")),
+            }
+        }
         for (key, value) in &table {
             let why = match (key.as_str(), value) {
                 ("version", _) => None,
                 ("trust", toml::Value::Table(t)) => {
-                    s.trust = read_trust(t, &mut problems);
+                    s.trust = read_trust(t, older, &mut problems);
                     None
                 }
                 ("trust", _) => Some("not a table".to_string()),
@@ -6711,6 +8248,13 @@ impl Settings {
                     }
                     Err(_) => Some(format!("{v} isn't system, light or dark")),
                 },
+                ("trust-at-launch", v) => {
+                    match v.clone().try_into::<TrustAtLaunch>() {
+                        Ok(t) => s.trust_at_launch = t,
+                        Err(_) => launch = Some(format!("{key} ({v} isn't as-quit or always-untrusted)")),
+                    }
+                    None
+                }
                 ("home" | "downloads", _) => Some("not text".to_string()),
                 ("option-as-meta", _) => Some("not true or false".to_string()),
                 _ => Some("not a setting this browser has".to_string()),
@@ -6719,17 +8263,22 @@ impl Settings {
                 problems.push(format!("{key} ({why})"));
             }
         }
-        (s, problems)
+        let launch_unread = launch.is_some();
+        SettingsRead { settings: s, problems, launch, launch_unread, older }
     }
 }
 ```
 
 `read_trust` reads the `[trust]` table: each member's setting, and a
-problem for each line it can't use.
+problem for each line it can't use, and, in a current file, for each
+member missing.
 
 ```rust
-fn read_trust(table: &toml::Table, problems: &mut Vec<String>) -> TrustLinks {
+fn read_trust(table: &toml::Table, older: bool, problems: &mut Vec<String>) -> TrustLinks {
     let mut links = TrustLinks::default();
+    for m in MEMBERS.into_iter().filter(|m| !older && !table.contains_key(m.key())) {
+        problems.push(format!("trust.{} (missing)", m.key()));
+    }
     for (key, value) in table {
         let member = MEMBERS.into_iter().find(|m| m.key() == key);
         let link = value.clone().try_into::<Link>();
@@ -6764,11 +8313,11 @@ fn zoom_step(level: f64) -> Option<f64> {
 
 ### Checking what the user sets
 
-`home_setting` is a Home address as the user typed it, checked as the
-address field checks a typed address (`user_address`), so the setting
-takes what the field would open and refuses what it would refuse, with
-its reason: blank is the launcher, and a valid address is kept as the
-field writes it (`example.com` as `https://example.com/`).
+`home_setting` is a Home address as the user typed it, checked as an
+address only (`address_only`, D215): a search is only text typed in the
+address field, so a word saved as Home is refused rather than searched.
+Blank is the launcher, and a valid address is kept as the field writes
+it (`example.com` as `https://example.com/`).
 
 ```rust
 pub fn home_setting(input: &str, loads_folders: bool) -> Result<String, Refused> {
@@ -6776,7 +8325,7 @@ pub fn home_setting(input: &str, loads_folders: bool) -> Result<String, Refused>
     if input.is_empty() {
         return Ok(String::new());
     }
-    user_address(input, loads_folders)
+    address_only(input, loads_folders)
 }
 ```
 
@@ -6854,6 +8403,7 @@ pub struct SettingsFile {
     saved: Option<String>,
     aside: bool,
     failure_reported: bool,
+    launch_unread: bool,
 }
 
 const SETTINGS_FILE: &str = "settings.toml";
@@ -6866,40 +8416,142 @@ handled as the navigator's damaged file is, so nothing the user had is
 lost (D31), but value by value: the settings are what could be read,
 each other at its default, and the pane's notice names what couldn't
 be. The file itself is left as it is, for the user to see or mend by
-hand: nothing is written at launch, and a relaunch reads it the same way.
-Only the first change of a setting sets it aside, renamed
-`settings.toml.damaged-<stamp>` (`set_aside`), before writing the
-settings in its place, so it is never written over. The notice says so.
+hand: nothing is written at launch (but for an older file's update,
+below, which keeps every value as written), and a relaunch reads it the
+same way. Only the first change of a setting sets it aside, kept as
+`settings.toml.damaged-<stamp>` (`keep_aside`), as the settings are
+written in its place, so it is never lost. The notice says so.
+At launch is the exception (`Settings::read`): a file that can't be
+read, or whose At launch can't be, is `launch_unread`, which main asks
+for (`launch_unread`) to start untrusted and give its notice ("The
+notices"); its own problem is not in the Sidebar's notice, which is
+given only when another setting had one. The file is set aside at the
+first change either way. No file at all is a first launch: nothing is
+unread.
+
+An older file (`older`: version 1 or 2) is written again at once as
+the current version (the Human, 2026-12-04, Q1, D230), so the next
+launch reads a current file.
+The rewrite only fills in (`migrate`): each key the file lacked is
+added at its default, and every value it held is kept as written, a bad
+one too (the Human, 2026-12-04), so a bad value is still damage at the
+next launch, reported, and a bad At launch still launches untrusted, as
+in a current file. It is written as any save is (`write_text`): a
+file with problems is set aside first, so the file as the user left it
+is kept, and the Sidebar's notice says where it went. A write that fails
+leaves the file as it was, read the same way next time, and the
+Sidebar's notice says so, as it says a failed save; a later save that
+fails is reported too.
 
 ```rust
 impl SettingsFile {
     pub fn read(dir: &Path, loads_folders: bool) -> (SettingsFile, Settings, Option<String>) {
-        let file = |s: &Settings, aside| SettingsFile { dir: dir.to_path_buf(), saved: Some(s.to_toml()), aside, failure_reported: false };
-        let (settings, problems) = match std::fs::read_to_string(dir.join(SETTINGS_FILE)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), Vec::new()),
-            Err(e) => (Settings::default(), vec![format!("the file couldn't be read ({e})")]),
-            Ok(text) => Settings::from_toml(&text, loads_folders),
+        let (read, text) = match std::fs::read_to_string(dir.join(SETTINGS_FILE)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+                SettingsRead {
+                    settings: Settings::default(),
+                    problems: Vec::new(),
+                    launch: None,
+                    launch_unread: false,
+                    older: false,
+                },
+                None,
+            ),
+            Err(e) => (
+                SettingsRead {
+                    settings: Settings::default(),
+                    problems: vec![format!("the file couldn't be read ({e})")],
+                    launch: None,
+                    launch_unread: true,
+                    older: false,
+                },
+                None,
+            ),
+            Ok(text) => (Settings::read(&text, loads_folders), Some(text)),
+        };
+        let SettingsRead { settings, problems, launch_unread, older, .. } = read;
+        let mut file = SettingsFile {
+            dir: dir.to_path_buf(),
+            saved: Some(settings.to_toml()),
+            aside: launch_unread || !problems.is_empty(),
+            failure_reported: false,
+            launch_unread,
+        };
+        let rewrite = text.filter(|_| older).map(|t| file.write_text(&migrate(&t)));
+        let failed = match &rewrite {
+            Some(Err(e)) => Some(format!("{SETTINGS_FILE} couldn't be updated to this version ({e}); it is read as it was.")),
+            _ => None,
         };
         if problems.is_empty() {
-            return (file(&settings, false), settings, None);
+            return (file, settings, failed);
         }
-        let notice = format!(
-            "Some settings couldn't be read: {}. They are at their defaults. {SETTINGS_FILE} is left as it is \
-             until a setting is changed, and then kept beside it as {SETTINGS_FILE}.damaged-….",
-            problems.join("; ")
-        );
-        (file(&settings, true), settings, Some(notice))
+        let kept = match (&rewrite, &failed) {
+            (Some(Ok(())), _) => format!(
+                "{SETTINGS_FILE} was updated to this version with them as written, and the old file was kept beside the new one as {SETTINGS_FILE}.damaged-…."
+            ),
+            (_, Some(failed)) => format!(
+                "{failed} It is left as it is until a setting is changed, and then kept beside it as {SETTINGS_FILE}.damaged-…."
+            ),
+            _ => format!("{SETTINGS_FILE} is left as it is until a setting is changed, and then kept beside it as {SETTINGS_FILE}.damaged-…."),
+        };
+        let notice = format!("Some settings couldn't be read: {}. They are at their defaults. {kept}", problems.join("; "));
+        (file, settings, Some(notice))
+    }
+
+    pub fn launch_unread(&self) -> bool {
+        self.launch_unread
     }
 }
 ```
 
+`migrate` is an older file's text as the current version: the version first,
+then each setting in the order `to_toml` writes them, a key the file
+lacked at its default and a key it held with its value as written,
+whatever it is; then any key the format doesn't have, kept too; then
+the tables, `[trust]` with each member it lacked at its default. A
+`trust` that isn't a table is kept as it is. The text is TOML already
+(an `older` file parsed), so only its layout and comments change.
+
+```rust
+fn migrate(text: &str) -> String {
+    let Ok(mut table) = text.parse::<toml::Table>() else { return text.to_string() };
+    let defaults: toml::Table = Settings::default().to_toml().parse().expect("our own settings' text is TOML");
+    table.remove("version");
+    if let (Some(toml::Value::Table(trust)), Some(toml::Value::Table(all))) = (table.get_mut("trust"), defaults.get("trust")) {
+        for (member, link) in all {
+            trust.entry(member.clone()).or_insert_with(|| link.clone());
+        }
+    }
+    let others: Vec<String> = table.keys().filter(|k| !SETTINGS_KEYS.contains(&k.as_str())).cloned().collect();
+    let (mut values, mut tables) = (format!("version = {SETTINGS_VERSION}\n"), String::new());
+    for key in SETTINGS_KEYS.into_iter().map(str::to_string).chain(others) {
+        let Some(value) = table.remove(&key).or_else(|| defaults.get(&key).cloned()) else { continue };
+        let line = toml::to_string(&toml::Table::from_iter([(key, value)])).expect("a value read from TOML writes as TOML");
+        if line.starts_with('[') {
+            tables.push('\n');
+            tables.push_str(&line);
+        } else {
+            values.push_str(&line);
+        }
+    }
+    values + &tables
+}
+```
+
 `save` writes the settings when they changed (their text compared with
-`saved`), atomically, as the navigator's file is written (`write_file`: a
-temporary file synced and renamed over the old). A damaged file still
-there is set aside first, once; if that fails the settings aren't
-written, so the damaged file is never lost, and the next save tries
-again. A failure leaves the change in memory, for this run, and is
+`saved`). A failure leaves the change in memory, for this run, and is
 reported once in the pane.
+
+`write_text` writes the file as the navigator's file is written: a
+temporary file in the same folder, synced, then renamed over the old
+one (`write_temp`), so a write that fails leaves the old file whole. A
+damaged file still there is set aside first, once, by a second name
+(`keep_aside`: a hard link, or a copy where the folder can't hold one),
+and only once the temporary file is written; the rename then replaces
+the damaged file. So a failure at any step leaves `settings.toml` there,
+either as it was or as the new settings, never no file: the
+temporary file is removed, and so is the copy set aside if the rename
+fails, and the next save tries again.
 
 ```rust
 impl SettingsFile {
@@ -6908,7 +8560,7 @@ impl SettingsFile {
         if self.saved.as_ref() == Some(&text) {
             return Saved::Unchanged;
         }
-        match self.set_aside().and_then(|()| write_file(&self.dir, SETTINGS_FILE, &text)) {
+        match self.write_text(&text) {
             Ok(()) => {
                 self.saved = Some(text);
                 Saved::Written
@@ -6921,17 +8573,33 @@ impl SettingsFile {
         }
     }
 
-    fn set_aside(&mut self) -> std::io::Result<()> {
-        if !self.aside {
-            return Ok(());
+    fn write_text(&mut self, text: &str) -> std::io::Result<()> {
+        let path = self.dir.join(SETTINGS_FILE);
+        let tmp = self.dir.join(format!("{SETTINGS_FILE}.tmp-{}", std::process::id()));
+        let written = write_temp(&self.dir, &tmp, text).and_then(|()| {
+            let kept = if self.aside { keep_aside(&self.dir, &path)? } else { None };
+            std::fs::rename(&tmp, &path).inspect_err(|_| {
+                if let Some(kept) = &kept {
+                    let _ = std::fs::remove_file(kept);
+                }
+            })
+        });
+        match written {
+            Ok(()) => self.aside = false,
+            Err(_) => {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
-        let kept = self.dir.join(format!("{SETTINGS_FILE}.damaged-{}", Clock::unix_nanos()));
-        match std::fs::rename(self.dir.join(SETTINGS_FILE), kept) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        self.aside = false;
-        Ok(())
+        written
+    }
+}
+
+fn keep_aside(dir: &Path, path: &Path) -> std::io::Result<Option<PathBuf>> {
+    let kept = dir.join(format!("{SETTINGS_FILE}.damaged-{}", Clock::unix_nanos()));
+    match std::fs::hard_link(path, &kept).or_else(|_| std::fs::copy(path, &kept).map(drop)) {
+        Ok(()) => Ok(Some(kept)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
 }
 ```
@@ -6980,7 +8648,8 @@ the downloads folder (the folder comes from the system's chooser, never
 from the page), Check for updates now, and a member of the trust
 switch set (`trust`: a member and its setting, each only one of those
 this browser has, `Member` and `Link`, or the message is dropped as it
-is read). It names nothing else: there is one Settings window, and main
+is read), and At launch set (`trust-at-launch`: `as-quit` or
+`always-untrusted`, or the message is dropped as it is read). It names nothing else: there is one Settings window, and main
 knows it by the view the message came through. Only the Settings
 window's view has a bridge for these messages (`wrapper/mod.md`,
 "Trusted views"); a web page has none, so no page can fix a member at
@@ -6999,6 +8668,7 @@ pub enum SettingsMessage {
     ChooseDownloads {},
     CheckLists {},
     Trust { member: Member, link: Link },
+    TrustAtLaunch { value: TrustAtLaunch },
 }
 
 pub fn parse_settings(raw: &str) -> Option<SettingsMessage> {
@@ -7061,7 +8731,7 @@ with the setting it is about (`home` or `downloads`): why what the user
 set was refused; whether the window is open (`open`), so that it puts
 an unfinished Home address back as it closes, whatever closed it; and
 each member of the trust switch with its setting (`trust`, in `MEMBERS`'
-order, each a pair of keys). Every field is a string, a number, a flag
+order, each a pair of keys), and At launch (`trustAtLaunch`). Every field is a string, a number, a flag
 or a list of them, so it always serializes.
 
 ```rust
@@ -7081,6 +8751,7 @@ pub struct SettingsState {
     pub notice: String,
     pub notice_for: String,
     pub trust: Vec<(Member, Link)>,
+    pub trust_at_launch: TrustAtLaunch,
 }
 ```
 
@@ -8425,7 +10096,11 @@ ones the Open list sends, and they act only on this list: an id it
 doesn't hold changes nothing, and a move of a section is refused while
 the filter is set, as a favorite's move is. Main calls this for a
 message whose list is favorites, and the Open list's methods for one
-whose list is open, whichever tab is shown.
+whose list is open, whichever tab is shown. The pages a History or
+Favorites drop may add (`added_pages`, D218) are the favorite the list
+holds for these addresses, titles included, or the one history visit of
+a single address. Anything else is not an item of either list, and adds
+no lane.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8436,6 +10111,17 @@ pub enum TabAsked {
 }
 
 impl Ui {
+    pub fn added_pages(&self, urls: &[String], visits: &[Visit]) -> Option<Vec<(String, String)>> {
+        if let Some(fav) = self.favorites.find(urls) {
+            return Some(fav.iter().map(|f| (f.url.clone(), f.title.clone())).collect());
+        }
+        if urls.len() == 1 {
+            let visit = visits.iter().filter(|v| v.url == urls[0]).max_by_key(|v| v.at)?;
+            return Some(vec![(visit.url.clone(), visit.title.clone().unwrap_or_default())]);
+        }
+        None
+    }
+
     pub fn tab_asked(&mut self, message: &PaneMessage, visits: &[Visit]) -> TabAsked {
         match message {
             PaneMessage::OpenHistory { url } if visits.iter().any(|v| v.url == *url) => TabAsked::Open(vec![url.clone()]),
@@ -9633,12 +11319,14 @@ new kind of viewer, saved in `navigator.toml`, a format that outlives
 the change, for a list read for a moment and closed with Escape (T9a's
 choice).
 
-`Ui::open_popup` opens one, closing the downloads panel and the notice
-panel (only one panel is open at a time), and says whether anything
-changed; `close_popup` closes it and says which was open; `close_panels`
-closes whichever of the popup and the downloads panel is open, and says
-whether one was. The Settings window is no panel: none of these close
-it.
+`Ui::open_popup` opens one, closing the downloads panel, the suggestion
+list (D216) (only one panel is open at a time; the notice pane is no
+panel: it floats as they do, but stays, closed only by the bell or by
+Escape in it), and
+says whether anything changed; `close_popup` closes it and says which
+was open; `close_panels` closes whichever of the popup, the downloads
+panel and the suggestion list is open, and says whether one was. The
+Settings window is no panel: none of these close it.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9666,9 +11354,9 @@ impl Ui {
     pub fn open_popup(&mut self, popup: Popup) -> bool {
         let changed = self.popup != Some(popup);
         let downloads = self.downloads.close();
-        let notice = self.set_notice_open(false);
+        let suggest = self.close_suggest();
         self.popup = Some(popup);
-        changed || downloads || notice
+        changed || downloads || suggest
     }
 
     pub fn close_popup(&mut self) -> Option<Popup> {
@@ -9677,16 +11365,18 @@ impl Ui {
 
     pub fn close_panels(&mut self) -> bool {
         let downloads = self.downloads.close();
-        self.close_popup().is_some() || downloads
+        let suggest = self.close_suggest();
+        self.close_popup().is_some() || downloads || suggest
     }
 }
 ```
 
 Where each goes (`popup_panel`), for a window of this size, laid out as
 the minimum for a smaller one, as everything else is. The ☰ menu drops
-from its button, the bar's last control, as the downloads
-panel does from its own: `MENU_WIDTH` wide, its right edge
-`DOWNLOADS_INSET` from the window's, its top the bar's bottom, and as
+from its button, the one before the bell, the bar's last (the Human,
+2026-12-04), as the downloads panel does from its own: `MENU_WIDTH`
+wide, its right edge one button (`BUTTON_STEP`) and `DOWNLOADS_INSET`
+from the window's, its top the bar's bottom, and as
 tall as its items (`menu_height`: `MENU_PADDING` above and below, each
 item `MENU_ROW`, a `MENU_SEPARATOR` between two sections; the page's CSS
 gives the same sizes), or as fits below the bar, the inset kept, when it
@@ -9722,7 +11412,7 @@ pub fn popup_panel(popup: Popup, window_width: u32, window_height: u32) -> Rect 
     let top = BAR_HEIGHT + PANEL_GAP;
     match popup {
         Popup::Menu => Rect {
-            x: w - DOWNLOADS_INSET - MENU_WIDTH,
+            x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH,
             y: BAR_HEIGHT,
             width: MENU_WIDTH,
             height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
@@ -9926,6 +11616,28 @@ pub fn find_bar(page: Rect) -> Rect {
     let width = FIND_WIDTH.min(page.width.saturating_sub(2 * FIND_INSET));
     let x = (page.x + page.width).saturating_sub(FIND_INSET + width);
     Rect { x, y: page.y, width, height: FIND_HEIGHT }
+}
+```
+
+The notice pane floats over the right edge of the page area (the
+Human, 2026-12-04), where the find bar of the page under it would be.
+So while the pane is open and would cover the bar (`notices`, the
+pane's place), the bar is placed by the same rule over the part of the
+page left of the pane: `FIND_INSET` in from the pane's left edge, its
+width kept, less where that part is too narrow for it, so the whole bar
+shows beside the pane. A page with no room left of the pane for any of
+the bar (wholly under the pane, or as good as) keeps the bar in its
+own place, which is over the pane: the bar is raised above the pane
+(`main.md`, "Arranging the views"), so it still shows. `find_bar_beside`
+is the bar's place over a page's, with the pane where it is.
+
+```rust
+pub fn find_bar_beside(page: Rect, notices: Option<Rect>) -> Rect {
+    let over = find_bar(page);
+    let covered = |n: &Rect| over.x < n.x + n.width && n.x < over.x + over.width;
+    let Some(n) = notices.filter(covered) else { return over };
+    let beside = find_bar(Rect { width: n.x.saturating_sub(page.x), ..page });
+    if beside.width > 0 { beside } else { over }
 }
 ```
 

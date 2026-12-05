@@ -333,6 +333,34 @@
     if (e.detail === 0) return;
     if (!pressed || !same() || !(e.target === under || e.target.contains(under))) stop(e);
   };
+  // The link under a press or Enter, for a lane that waits until it is
+  // selected (D218): its address and its text, through the guard's handler.
+  // Registered before the press listeners, so a press this guard stops
+  // still names the link.
+  // An SVG <a> has no innerText, and its href is an animated string, not
+  // the address: that is its href attribute, resolved against the page.
+  const linkText = (el) => (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200);
+  const linkHref = (el) => {
+    if (typeof el.href === "string") return el.href;
+    try {
+      return new URL(el.getAttribute("href"), el.baseURI).href;
+    } catch (err) {
+      return null;
+    }
+  };
+  const noteLink = (e) => {
+    if (e.type === "keydown" && e.key !== "Enter") return;
+    const el = e.target instanceof Element ? e.target.closest("a[href], area[href]") : null;
+    if (!el) return;
+    const href = linkHref(el);
+    if (!href) return;
+    try {
+      window.webkit.messageHandlers.makoGuard.postMessage("L\t" + href + "\t" + linkText(el));
+    } catch (err) {
+      // No handler: the lane's title stays empty until the page loads.
+    }
+  };
+  for (const type of ["pointerdown", "auxclick", "keydown"]) listen(type, noteLink);
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu']) listen(type, press);
   for (const type of ['click', 'auxclick', 'dblclick']) listen(type, click);
 

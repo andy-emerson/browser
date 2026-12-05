@@ -78,7 +78,7 @@ the browser's keys (under "The keys").
 pub struct Container {
     fixed: gtk::Fixed,
     outline: Painted<Outline>,
-    clear: Painted<[Option<Rect>; 3]>,
+    clear: Painted<[Option<Rect>; 4]>,
     focused: Focused,
     keys: Rc<Keys>,
 }
@@ -182,8 +182,8 @@ under the pointer and then looks only up its parents (B42, found with the
 dimming that was here before, D148). No other view is dimmed (D176).
 
 Painted over the views, it would be painted over the downloads panel too
-(D172), the find bar (D139) and the popup (D180), the views that lie
-over a page: they are
+(D172), the find bar (D139), the popup (D180) and the notice pane (the
+Human, 2026-12-04), the views that lie over a page: they are
 the browser's own, drawn above the page and its outline (the
 coordinator's ruling, T3). So while they are shown their places are left
 out of the painting (`clear`): a clip of the whole container less those
@@ -205,9 +205,9 @@ or the place left out, or none.
 ```rust
 type Painted<T> = Rc<Cell<Option<T>>>;
 
-fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 3]>) {
+fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 4]>) {
     let outline: Painted<Outline> = Rc::default();
-    let clear: Painted<[Option<Rect>; 3]> = Rc::default();
+    let clear: Painted<[Option<Rect>; 4]> = Rc::default();
     let (shown, kept) = (outline.clone(), clear.clone());
     fixed.connect_draw(move |fixed, cr| {
         draw_stacked(fixed, cr);
@@ -256,7 +256,7 @@ popup's, each or none; each has the `Fixed` drawn again where it changed.
 
 ```rust
 impl Container {
-    pub fn keep_clear(&self, clear: [Option<Rect>; 3]) {
+    pub fn keep_clear(&self, clear: [Option<Rect>; 4]) {
         let clear = clear.iter().any(Option::is_some).then_some(clear);
         if self.clear.get() != clear {
             self.clear.set(clear);
@@ -301,7 +301,8 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32, seen: bool
 ### Over the others
 
 The views tile the window (`ui.md`), all but the ones over the pages:
-the downloads panel (D172), the find bar and the popup. GTK stacks a widget's window made later over
+the downloads panel (D172), the find bar, the popup, the suggestion list
+and the notice pane. GTK stacks a widget's window made later over
 its siblings, and a page's view, a dialog's panel and a divider can be
 made after a panel's view, which is made at launch, so `raise` puts a
 view's window over every sibling's, which puts the view on top both for
@@ -316,6 +317,26 @@ realized when first shown.
 pub fn raise(view: &WebView) {
     if let Some(window) = view.webview().window() {
         window.raise();
+    }
+}
+```
+
+`raise_dialogs` puts every page's dialog panel (under "Dialogs") over its
+siblings in the same way. Main raises the dialogs right after the notice
+pane in each arrangement (`raise_over`, in `main.md`): a panel made after
+the pane is over it already, but the pane's next raise would put it back
+under, and a dialog under the pane couldn't be answered. Every view's
+panel is raised, its page shown or not: a panel off the window covers
+nothing.
+
+```rust
+pub fn raise_dialogs() {
+    let panels: Vec<gtk::Layout> =
+        DIALOGS.with(|d| d.borrow().values().filter_map(|dialogs| dialogs.panel.borrow().clone()).collect());
+    for panel in panels {
+        if let Some(window) = panel.window() {
+            window.raise();
+        }
     }
 }
 ```
@@ -546,6 +567,7 @@ pub fn build_content(
     on_link: impl Fn(i64, &str) + 'static,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
+    sent: impl Fn(String, String) + 'static,
 ) -> wry::Result<WebView> {
     let builder = match opener {
         Some(o) => builder.with_related_view(o.opener.webview.clone()),
@@ -562,8 +584,8 @@ pub fn build_content(
     add_anchoring(&view)?;
     let ended = nav.clone();
     view.webview().connect_web_process_terminated(move |_, _| ended.borrow_mut().ended());
+    watch_dialogs(&view, &container.fixed, keeps_site_data, nav.clone(), Box::new(sent));
     watch_drops(&view, nav);
-    watch_dialogs(&view, &container.fixed, keeps_site_data);
     view.webview().connect_load_failed(move |_webview, event, uri, error| {
         on_failed(super::LoadFailed {
             url: uri.to_string(),
@@ -1025,6 +1047,44 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
 }
 ```
 
+`quiet_tooltips` keeps a press in the pane from showing a tooltip that
+no longer holds. WebKit reads an element's `title` only as the pointer
+moves, and answers each move later, from its web process. GTK hides a
+tooltip on a press, until the pointer moves again. But when the press
+comes right after the pointer arrives, WebKit's answer for the arrival
+comes after the press, and GTK then shows that answer. By then the press
+may have changed what is under the pointer. A click on an unloaded
+lane's pill selects it and starts it running, and a running pill has no
+tooltip (`ui.md`, PanePage's `tooltip`). The press would still bring up
+the old address, which stays until the pointer moves or a key is
+pressed (W2: `fullscreen-focus`'s hidden case, whose click in the pane
+left the address's tooltip up as a second top-level window). So from a
+press until the pointer next moves, the view's `query-tooltip` is
+stopped before WebKit's own handler can answer it, and no tooltip shows.
+The next move is answered from the page as it is by then.
+
+```rust
+pub fn quiet_tooltips(view: &WebView) {
+    let webview = view.webview();
+    let pressed: Rc<Cell<bool>> = Rc::default();
+    let (press, moved, asked) = (pressed.clone(), pressed.clone(), pressed);
+    webview.connect_button_press_event(move |_, _| {
+        press.set(true);
+        glib::Propagation::Proceed
+    });
+    webview.connect_motion_notify_event(move |_, _| {
+        moved.set(false);
+        glib::Propagation::Proceed
+    });
+    webview.connect_query_tooltip(move |w, _, _, _, _| {
+        if asked.get() {
+            w.stop_signal_emission_by_name("query-tooltip");
+        }
+        false
+    });
+}
+```
+
 `watch_menus` follows a view's own menus (WebKit's, for our views):
 whether one is up. Its right-click menu, from WebKit's `context-menu` (as
 it is about to show; returning `false` lets it show) to
@@ -1092,7 +1152,9 @@ content manager (wry gives each view its own) registered in the
 anchoring script's world only
 (`webkit_user_content_manager_register_script_message_handler_in_world`),
 so the page's own world has no `window.webkit` of ours. A message is
-`"<copy> 0"`, `"<copy> 1"`, or `"<copy> 1 <x> <y>"`; the copies whose last
+`"<copy> 0"`, `"<copy> 1"`, or `"<copy> 1 <x> <y>"`. A link the pointer is
+on is `"L"` then a tab, the link's address, a tab and its text (D218):
+that is kept for the lane opened behind, and is not a copy's report. The copies whose last
 message was a 1 are kept, except a 1 for a place at least a pixel from
 where the pointer now is on the screen, which was sent before that copy
 saw the pointer move. Where the pointer is comes from the widget's own
@@ -1132,7 +1194,7 @@ press held back still reaches those.
 ```rust
 const GUARD_HANDLER: &str = "makoGuard";
 
-pub fn guard_presses(view: &WebView) {
+pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static) {
     use javascriptcore::ValueExt;
     use webkit2gtk::{LoadEvent, UserContentManagerExt};
     let webview = view.webview();
@@ -1147,6 +1209,12 @@ pub fn guard_presses(view: &WebView) {
         let Some(text) = result.js_value().map(|value| value.to_str()) else {
             return;
         };
+        if let Some(rest) = text.strip_prefix("L\t") {
+            if let Some((href, title)) = rest.split_once('\t') {
+                note(href, title);
+            }
+            return;
+        }
         let words: Vec<&str> = text.split(' ').collect();
         match words[..] {
             [copy, "1", x, y] => {
@@ -1317,6 +1385,28 @@ reaches the page under a box, by Tab or otherwise: its `Dialogs` keeps what
 `main.rs` asked for and applies it only once the panel has gone
 (`Dialogs::set_focusable`, under "Dialogs"). The container also remembers the
 focused view, weakly, so a dropped view is forgotten.
+
+The suggestion list (D216) never takes the keyboard: the address field
+keeps it. WebKit turns `can-focus` back on when a view is realized, so
+`pin_unfocused` puts it back whenever something sets it, and a click on
+the list does not focus it either. A focused list would be one of the
+browser's own views, and Ctrl+W there is Close row.
+
+```rust
+pub fn pin_unfocused(view: &WebView) {
+    let webview = view.webview();
+    let pin = |w: &webkit2gtk::WebView| {
+        w.set_can_focus(false);
+        w.set_focus_on_click(false);
+    };
+    pin(&webview);
+    webview.connect_notify_local(Some("can-focus"), move |w, _| {
+        if w.can_focus() {
+            pin(w);
+        }
+    });
+}
+```
 
 ```rust
 impl Container {
@@ -1536,10 +1626,17 @@ window (`with_transient_for`), as GNOME's preferences windows are, so
 the window manager keeps it over the browser's window and puts it by
 it, and it goes when the browser does. Its one view is built into the
 window's own vertical box, which wry fills with it
-(`build_gtk` on a `gtk::Box` packs it to fill). None of the container's
-handlers are on it: it holds no outline, no focus lock and no browser
-keys, so every key goes to its page, which passes on those that may
-close it (`ui::closes_settings`).
+(`build_gtk` on a `gtk::Box` packs it to fill). It holds no outline and
+no focus lock. It does take the keys that close it (`on_close_key`,
+Escape and Ctrl+W, `ui::closes_settings`), before the page and before
+WebKit: the page answers a key by a message, and closing then gives the
+browser's window the keyboard back while WebKit may still be handing
+that same key on (`PageClientImpl::doneWithKeyEvent` gives it to
+whatever is focused then). On the browser's window that key is Close
+row (`Route::Now`), so the lane would close. Taken here, the key never
+reaches WebKit, the page, or the browser's window. Every other key
+still goes to the page, which passes on anything else that may close
+the window.
 
 `show` puts the window at `at`, if given, in GTK's own coordinates,
 which are logical pixels, before it is mapped, so it never appears
@@ -1569,6 +1666,29 @@ impl ViewWindow {
 
     pub fn window(&self) -> &Window {
         &self.window
+    }
+
+    // Escape and Ctrl+W close the window (`ui::closes_settings`). The
+    // handler runs on the window, before the focused view, so WebKit
+    // never sees the key and cannot hand it to the browser's window.
+    // `on` is given the key and its modifiers; main sends the same
+    // `SettingsMessage::Key` the page would have.
+    pub fn on_close_key(&self, on: impl Fn(mako::ui::SettingsKey, mako::ui::Mods) + 'static) {
+        self.window.gtk_window().connect_key_press_event(move |_w, event| {
+            let Some(chord) = chord_of(event.keyval(), event.hardware_keycode(), event.state()) else {
+                return glib::Propagation::Proceed;
+            };
+            if !mako::ui::closes_settings(mako::ui::System::Linux, chord) {
+                return glib::Propagation::Proceed;
+            }
+            let key = match chord.key {
+                mako::ui::Key::Escape => mako::ui::SettingsKey::Escape,
+                mako::ui::Key::Char('w') => mako::ui::SettingsKey::W,
+                _ => return glib::Propagation::Proceed,
+            };
+            on(key, chord.mods);
+            glib::Propagation::Stop
+        });
     }
 
     pub fn show(&self, at: Option<tao::dpi::LogicalPosition<i32>>) {
@@ -3669,6 +3789,30 @@ pub fn forget_sign_ins(trusted: bool) {
 }
 ```
 
+`answer_typed` is the name and password typed in the address the view is
+loading, if the request is the first for a sign-in from the origin they
+were typed for (`ViewNavigator::typed_sign_in`): its protocol, host and
+port as WebKit reports them, never a proxy's, and not after a failure
+(`is_retry`). An answer is logged (`typed-sign-in`, with the host), never
+with the name or password.
+
+```rust
+fn answer_typed(request: &webkit2gtk::AuthenticationRequest, nav: &RefCell<mako::ui::ViewNavigator>) -> Option<mako::ui::TypedSignIn> {
+    use webkit2gtk::AuthenticationRequestExt;
+    if request.is_for_proxy() {
+        return None;
+    }
+    let scheme = request.security_origin().and_then(|o| o.protocol()).map(|p| p.to_string()).unwrap_or_default();
+    let host = request.host().map(|h| h.to_string()).unwrap_or_default();
+    let port = u16::try_from(request.port()).ok().filter(|p| *p != 0);
+    let typed = nav.borrow_mut().typed_sign_in(&scheme, &host, port, request.is_retry());
+    if typed.is_some() {
+        crate::testlog::event!("typed-sign-in", { "host": host });
+    }
+    typed
+}
+```
+
 A known limit, as on macOS: two requests for the same key that come
 before the first is answered (two protected images at once) show two
 boxes, one after the other; one that comes after the first box's OK is
@@ -3750,7 +3894,12 @@ the view's `Dialogs` and connects:
 
 - `script-dialog` and `authenticate`, which queue the dialog (`push`) and
   return `true`, so WebKit draws nothing (a sign-in whose password is kept
-  is answered with it at once, no box: `answer_from_kept`, below); a sign-in's request is watched
+  is answered with it at once, no box: `answer_from_kept`, below); a
+  sign-in typed in the address for that origin (`ViewNavigator`'s
+  `typed_sign_in`, from `nav`, the view's navigator) is answered first,
+  with no box, kept as one typed in the box is (`answer_typed`, below),
+  and told at once to main for its notice (`sent`, with the site and the
+  user name, never the password); a sign-in's request is watched
   for WebKit cancelling it (`cancelled`: WebKit cancels the view's
   unanswered request when its load starts, finishes or fails,
   `webkitWebViewCompleteAuthenticationRequest`), which takes its box down
@@ -3765,7 +3914,13 @@ the view's `Dialogs` and connects:
 The handlers hold the `Dialogs` weakly; the entry holds it strongly.
 
 ```rust
-fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, keeps_site_data: bool) {
+fn watch_dialogs(
+    view: &WebView,
+    fixed: &gtk::Fixed,
+    keeps_site_data: bool,
+    nav: Rc<RefCell<mako::ui::ViewNavigator>>,
+    sent: Box<dyn Fn(String, String)>,
+) {
     let webview = view.webview();
     let (width, height) = webview.size_request();
     let dialogs = Rc::new(Dialogs {
@@ -3797,6 +3952,13 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, keeps_site_data: bool) {
         use webkit2gtk::AuthenticationRequestExt;
         let Some(dialogs) = me.upgrade().filter(|_| is_sign_in(request)) else { return false };
         let key = sign_in_key(request, webview, dialogs.keeps_site_data);
+        if let Some(typed) = answer_typed(request, &nav) {
+            key.keep(&typed.name, &typed.password);
+            let credential = webkit2gtk::Credential::new(&typed.name, &typed.password, webkit2gtk::CredentialPersistence::ForSession);
+            authenticate(request, Some(&credential));
+            sent(typed.site(), typed.name_shown());
+            return true;
+        }
         if let Some(credential) = key.answer_from_kept(request) {
             authenticate(request, Some(&credential));
             return true;

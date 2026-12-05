@@ -535,8 +535,8 @@ fn choose_says_whether_the_selection_changed() {
 
 ### New
 
-New makes a launcher (D118) in a new single row after the last top-level row
-(PN19), a loose row, so before the section's rows; it selects that row and focuses its page, and leaves the other
+New makes a launcher (D118, D217) in a new single row at the start of the
+list, index 0 of the items, a loose row, so before the section's rows; it selects that row and focuses its page, and leaves the other
 rows alone. The launcher is a page of the launcher's kind, with no address
 and no title (`is_launcher`). It works on an empty navigator too. This
 fails if New makes a terminal or a web page, puts the row elsewhere, in a
@@ -544,15 +544,15 @@ section, or leaves the old selection or focus.
 
 ```rust
 #[test]
-fn new_makes_a_selected_launcher_row_after_the_last_top_level_row() {
+fn new_makes_a_selected_launcher_row_at_the_start_of_the_list() {
     let mut n = sample();
     assert!(n.select("r2"));
     n.click(1);
     let id = n.new_launcher();
     assert_eq!(n.rows().len(), 5);
-    assert_eq!(&n.items()[..2], &sample_items()[..2]);
-    assert_eq!(&n.items()[3..], &sample_items()[2..]);
-    let last = n.rows()[2];
+    assert_eq!(&n.items()[1..], &sample_items());
+    let last = n.rows()[0];
+    assert_eq!(n.items().iter().position(|i| matches!(i, Item::Section(_))), Some(3), "before the first section");
     assert_eq!(last.pages[0].id, id);
     assert_eq!(last.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None });
     assert!(last.pages[0].is_launcher());
@@ -607,9 +607,8 @@ fn choosing_terminal_makes_only_the_launcher_a_terminal_in_its_row() {
     assert!(n.choose_terminal(&id));
     assert_ne!(n.to_toml(), written, "the choice changes what is written, so main saves it");
     assert_eq!(n.items().len(), before.len());
-    assert_eq!(&n.items()[..2], &before[..2]);
-    assert_eq!(&n.items()[3..], &before[3..]);
-    let last = n.rows()[2];
+    assert_eq!(&n.items()[1..], &before[1..]);
+    let last = n.rows()[0];
     assert_eq!(last.id, row);
     assert_eq!(last.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None });
     assert_eq!(n.selected(), Some(row.as_str()));
@@ -644,9 +643,9 @@ fn a_page_goes_back_to_the_launcher_in_its_place() {
     assert!(n.back_to_launcher(&id));
     assert_ne!(n.to_toml(), written, "the change is written, so main saves it");
     assert_eq!(n.items().len(), before.len());
-    assert_eq!(&n.items()[..2], &before[..2]);
-    assert_eq!(n.rows()[2].id, row);
-    assert_eq!(n.rows()[2].pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None });
+    assert_eq!(&n.items()[1..], &before[1..]);
+    assert_eq!(n.rows()[0].id, row);
+    assert_eq!(n.rows()[0].pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Launcher, zoom: None });
     assert_eq!(focused(&n), Some(id.clone()));
     let after = n.items().to_vec();
     assert!(!n.back_to_launcher(&id), "already a launcher");
@@ -904,8 +903,8 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
 }
 ```
 
-With nothing selected, a typed URL makes a new page row after the last
-top-level row (PN19), a loose row, selected and focused, and leaves the other rows
+With nothing selected, a typed URL makes a new page row at the start of
+the list (D217), index 0 of the items, a loose row, selected and focused, and leaves the other rows
 alone. This fails if `typed` with nothing selected changes an existing row
 or doesn't select the new one.
 
@@ -915,9 +914,8 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
     let mut n = sample();
     let id = n.typed("https://c.example/");
     assert_eq!(n.rows().len(), 5);
-    assert_eq!(&n.items()[..2], &sample_items()[..2]);
-    assert_eq!(&n.items()[3..], &sample_items()[2..]);
-    let last = n.rows()[2];
+    assert_eq!(&n.items()[1..], &sample_items());
+    let last = n.rows()[0];
     assert_eq!(last.pages[0].id, id);
     assert_eq!(last.pages[0].kind, Kind::Page);
     assert_eq!(last.pages[0].url, "https://c.example/");
@@ -935,12 +933,11 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
 ### New loose rows
 
 A new loose row, from New or from a typed URL with nothing selected, goes
-right after the last loose row, before a section that follows it, not at
-the very end of the list (PN19). With no loose rows it goes first. It is
+first in the list, before any section and before the loose rows already
+there (D217). A second one goes first too, so the newest is first. With
+only a section it is still first, before that section. It is
 selected and focused as before. This fails if `push` appends the row
-after the sections, as it did before PN19: the list is then `[r1, Local:
-r2, r3, new]`, and a file converted from an older version's folders gets
-its new rows below them.
+after the sections, or after the last loose row, as it did before D217.
 
 ```rust
 #[test]
@@ -954,19 +951,19 @@ fn a_new_loose_row_goes_after_the_last_loose_row() {
     let mut n = Navigator::from_items(items());
     let id = n.new_launcher();
     let made = n.selected().unwrap().to_string();
-    assert_eq!(row_ids(&n), ["r1", made.as_str(), "r2", "r3"], "New");
+    assert_eq!(row_ids(&n), [made.as_str(), "r1", "r2", "r3"], "New");
     assert_eq!(section_of(&n, &made), None, "New makes a loose row");
     assert_eq!(focused(&n), Some(id));
     let made2 = {
         n.new_launcher();
         n.selected().unwrap().to_string()
     };
-    assert_eq!(row_ids(&n), ["r1", made.as_str(), made2.as_str(), "r2", "r3"], "a second New");
+    assert_eq!(row_ids(&n), [made2.as_str(), made.as_str(), "r1", "r2", "r3"], "a second New");
 
     let mut n = Navigator::from_items(items());
     let id = n.typed("https://c.example/");
     let made = n.selected().unwrap().to_string();
-    assert_eq!(row_ids(&n), ["r1", made.as_str(), "r2", "r3"], "a typed URL");
+    assert_eq!(row_ids(&n), [made.as_str(), "r1", "r2", "r3"], "a typed URL");
     assert_eq!(focused(&n), Some(id));
 
     let mut n = Navigator::from_items(items().split_off(1));
@@ -1260,7 +1257,7 @@ fn rows_in_sections_take_part_like_loose_rows() {
     assert!(n.open_after("e3", opened.clone(), "https://n.example/"));
     let new = n.selected().unwrap().to_string();
     assert_eq!(section_rows(&n, "s1"), ["r2".to_string(), "r3".to_string(), new.clone()]);
-    let behind = n.open_behind("e1", "https://b.example/").unwrap();
+    let behind = n.open_behind("e1", "https://b.example/", "").unwrap();
     let behind_row = n.rows().iter().find(|r| r.pages[0].id == behind).unwrap().id.clone();
     assert_eq!(section_rows(&n, "s1"), ["r2".to_string(), behind_row, "r3".to_string(), new]);
     assert!(n.close("e3"));
@@ -1809,13 +1806,14 @@ written here before their code, against this shape:
   setting): the page `id`, a web page or a terminal, becomes the
   launcher in its place, keeping its id; a launcher stays as it is
   (false).
-- `open_behind(opener, url)` is a middle-click or a Ctrl/⌘-click on a
-  link (D126): a new web page of `url` in a single row after the opener's
+- `open_behind(opener, url, title)` is a middle-click or a Ctrl/⌘-click on a
+  link (D126, D218): a new web page of `url` in a single row after the opener's
   row, and after the rows the opener has already opened, so the order of
   the clicks is kept, beside the opener's row in its section; nothing
   else changes, the
   selection and the focus included, so the row waits, unloaded, until the
-  user selects it. Its page is recorded as opened by the opener
+  user selects it. `title` is the link's text, kept bounded, and empty
+  when the click carried none. Its page is recorded as opened by the opener
   (`openers`), as a page's new page is. It gives the new page's id, page
   id first, or none if the opener is gone.
 
@@ -1972,9 +1970,11 @@ fn only_the_users_last_closed_web_pages_reopen_last_first() {
 A link opened behind goes in a single row right after its opener's row,
 in the opener's section, and a second after the first, so they keep the
 order of the clicks; the selection and the focus don't move, so the new
-rows wait (D126). Its opener is recorded. An unknown opener opens
-nothing. This fails if the row is selected, put elsewhere, put before an
-earlier one from the same opener, or put in another section.
+rows wait, unloaded (D126, D218). The link's text is the page's title
+until it loads, and a blank text stays blank. Its opener is recorded. An
+unknown opener opens nothing. This fails if the row is selected, put
+elsewhere, put before an earlier one from the same opener, put in
+another section, or keeps a title the click did not carry.
 
 ```rust
 #[test]
@@ -1983,8 +1983,8 @@ fn a_link_opened_behind_waits_in_a_row_after_its_opener() {
     assert!(n.select("r2"));
     n.click(1);
     let before = (n.selected().map(str::to_string), focused(&n));
-    let a = n.open_behind("e2", "https://a.example/").expect("opened");
-    let b = n.open_behind("e2", "https://b.example/").expect("opened");
+    let a = n.open_behind("e2", "https://a.example/", "Alpha").expect("opened");
+    let b = n.open_behind("e2", "https://b.example/", "  ").expect("opened");
     let rows = n.rows();
     let at = rows.iter().position(|r| r.id == "r2").unwrap();
     assert_eq!(page_ids(rows[at + 1]), [a.as_str()]);
@@ -1993,9 +1993,116 @@ fn a_link_opened_behind_waits_in_a_row_after_its_opener() {
     assert_eq!(rows[at + 3].id, "r3");
     assert_eq!((n.selected().map(str::to_string), focused(&n)), before, "the selection and focus stay");
     let p = n.page(&a).unwrap();
-    assert_eq!((p.kind, p.url.as_str()), (Kind::Page, "https://a.example/"));
+    assert_eq!((p.kind, p.url.as_str(), p.title.as_str()), (Kind::Page, "https://a.example/", "Alpha"));
+    assert_eq!(n.page(&b).unwrap().title, "", "a blank link text stays blank");
     assert_eq!(n.openers.get(&a).map(String::as_str), Some("e2"));
-    assert_eq!(n.open_behind("nope", "https://c.example/"), None);
+    assert_eq!(n.open_behind("nope", "https://c.example/", "Gone"), None);
+}
+```
+
+A link's text that arrives after its row (`name_behind`) names only the
+untitled, unloaded pages its own view opened behind with that address.
+The same address opened behind by another view, a page already titled,
+and one with a view keep what they have; an empty text changes nothing.
+This fails if a label from one view renames a page another view opened
+(the review of W2 task 5), or one already titled or loaded.
+
+```rust
+#[test]
+fn a_late_link_text_names_only_what_its_own_view_opened_behind() {
+    let mut n = sample();
+    let url = "https://a.example/";
+    let mine = n.open_behind("e2", url, "").expect("opened");
+    let theirs = n.open_behind("e1", url, "").expect("opened");
+    let loaded = n.open_behind("e2", url, "").expect("opened");
+    let titled = n.open_behind("e2", url, "Kept").expect("opened");
+    assert!(!n.name_behind("e2", url, "  ", |_| false), "an empty text changes nothing");
+    assert!(!n.name_behind("e3", url, "Other", |_| false), "a view that opened none of them names none");
+    assert_eq!(n.page(&mine).unwrap().title, "");
+    assert!(n.name_behind("e2", url, "Alpha", |p| p == loaded));
+    assert_eq!(n.page(&mine).unwrap().title, "Alpha");
+    assert_eq!(n.page(&theirs).unwrap().title, "", "another view's page keeps its name");
+    assert_eq!(n.page(&loaded).unwrap().title, "", "a loaded page waits for its own");
+    assert_eq!(n.page(&titled).unwrap().title, "Kept");
+}
+```
+
+A lane dropped in from History or Favorites waits the same way (D218):
+one row at the place given, in that section or loose, not selected, its
+pages in order with the titles they had. A lane of two is the lane
+favorite. An unknown section, no pages, or an empty address adds nothing.
+This fails if the lane is selected, its pages are reordered, or a refused
+drop changes the rows.
+
+```rust
+#[test]
+fn a_dropped_lane_waits_unloaded_where_it_was_put() {
+    let mut n = sample();
+    assert!(n.select("r1"));
+    let before = n.selected().map(str::to_string);
+    let pages = [("https://lane.example/a".into(), "Alpha".into()), ("https://lane.example/b".into(), "Beta".into())];
+    assert!(n.add_unloaded(Some("s1"), 1, &pages));
+    let added = n.rows().iter().find(|r| r.pages.iter().any(|p| p.url == "https://lane.example/a")).unwrap().id.clone();
+    assert_eq!(section_rows(&n, "s1")[1], added, "between the section's rows");
+    let got: Vec<(Kind, String)> = n
+        .rows()
+        .into_iter()
+        .find(|r| r.id == added)
+        .unwrap()
+        .pages
+        .iter()
+        .map(|p| (p.kind, p.title.clone()))
+        .collect();
+    assert_eq!(got, vec![(Kind::Page, "Alpha".into()), (Kind::Page, "Beta".into())]);
+    assert_eq!(n.selected().map(str::to_string), before, "the selection stays");
+    let snap = shape(&n);
+    assert!(!n.add_unloaded(Some("nope"), 0, &[("https://a.example/".into(), "A".into())]));
+    assert!(!n.add_unloaded(None, 0, &[]));
+    assert!(!n.add_unloaded(None, 0, &[("".into(), "A".into())]));
+    assert_eq!(shape(&n), snap, "a refused drop adds nothing");
+
+    let msg = PaneMessage::AddLane {
+        urls: vec!["https://z.example/".into()],
+        titles: vec!["Zed".into()],
+        section: None,
+        at: 0,
+    };
+    assert!(msg.is_drop());
+    assert!(n.apply_drop(&msg));
+    assert_eq!(n.rows()[0].pages[0].url, "https://z.example/");
+    assert_eq!(n.rows()[0].pages[0].title, "Zed");
+    assert_ne!(n.selected(), Some(n.rows()[0].id.as_str()), "the new lane is not selected");
+}
+```
+
+`added_pages` is the favorite the list holds, titles included, or the
+latest history visit of one address (D218). Anything else adds no lane.
+This fails if a lane favorite comes back as one page, an older visit
+wins, or an address neither list holds is accepted.
+
+```rust
+#[test]
+fn added_pages_are_the_favorite_or_the_latest_visit() {
+    let mut ui = Ui::new(sample(), String::new());
+    let pages = [("https://lane.example/a".into(), "Alpha".into()), ("https://lane.example/b".into(), "Beta".into())];
+    assert_eq!(ui.favorites.toggle_lane(&pages), Some(true));
+    let urls = vec!["https://lane.example/a".into(), "https://lane.example/b".into()];
+    assert_eq!(
+        ui.added_pages(&urls, &[]),
+        Some(vec![("https://lane.example/a".into(), "Alpha".into()), ("https://lane.example/b".into(), "Beta".into())])
+    );
+    let visits = vec![
+        Visit { url: "https://old.example/".into(), title: Some("Old".into()), at: 1 },
+        Visit { url: "https://old.example/".into(), title: Some("New".into()), at: 5 },
+        Visit { url: "https://none.example/".into(), title: None, at: 3 },
+    ];
+    assert_eq!(
+        ui.added_pages(&["https://old.example/".into()], &visits),
+        Some(vec![("https://old.example/".into(), "New".into())])
+    );
+    assert_eq!(ui.added_pages(&["https://none.example/".into()], &visits), Some(vec![("https://none.example/".into(), String::new())]));
+    assert_eq!(ui.added_pages(&["https://missing.example/".into()], &visits), None);
+    assert_eq!(ui.added_pages(&["javascript:alert(1)".into()], &[]), None);
 }
 ```
 
@@ -2213,7 +2320,7 @@ fn row_of<'a>(n: &'a Navigator, page: &str) -> Option<&'a Row> {
 Each operation's result is also checked against what the rules say it
 should be, and an operation that returns false must have changed nothing.
 New, a typed URL, moving a page and moving one out are checked further, as
-their tests above pin them: new rows are loose, after the last loose row,
+their tests above pin them: new rows are loose, first in the list,
 a navigated page's title is empty, a moved page lands at its place and the
 selection and focus move as stated, and a page moved out of a row of
 several is in a new row of its own, in the old row's section, the row it
@@ -2410,26 +2517,26 @@ fn step_select_page(n: &mut Navigator, rng: &mut Lcg, rows: &[String], pages: &[
 }
 ```
 
-New: the new launcher is focused, in the last loose row (PN19), which is
-selected.
+New: the new launcher is focused, in the first loose row (D217), which is
+selected and is the first item.
 
 ```rust
 fn step_new(n: &mut Navigator, step: usize) -> (bool, bool) {
     let id = n.new_launcher();
     assert_eq!(focused(n), Some(id), "step {step}");
-    let new = last_loose(n, step);
+    let new = first_loose(n, step);
     assert_eq!(n.selected(), Some(new.id.as_str()), "step {step}");
+    assert!(matches!(&n.items()[0], Item::Row(r) if r.id == new.id), "step {step}: first in the items");
     (true, true)
 }
 ```
 
-`last_loose` is the last loose row, where a new row goes.
+`first_loose` is the first loose row, where a new row goes.
 
 ```rust
-fn last_loose(n: &Navigator, step: usize) -> &Row {
+fn first_loose(n: &Navigator, step: usize) -> &Row {
     n.items()
         .iter()
-        .rev()
         .find_map(|i| match i {
             Item::Row(r) => Some(r),
             Item::Section(_) => None,
@@ -2440,7 +2547,7 @@ fn last_loose(n: &Navigator, step: usize) -> &Row {
 
 A typed URL: with a page focused, that page is navigated, with an empty
 title, and the selection and the number of rows stay; with nothing selected,
-a new row, the last loose row, is selected. Either way the focused page has
+a new row, the first loose row, is selected. Either way the focused page has
 the URL.
 
 ```rust
@@ -2455,7 +2562,7 @@ fn step_typed(n: &mut Navigator, before: &Snapshot, step: usize) -> (bool, bool)
             assert_eq!(n.rows().len(), before.items.iter().map(|i| i.rows().len()).sum::<usize>(), "step {step}");
         }
         None => {
-            let new = last_loose(n, step);
+            let new = first_loose(n, step);
             assert_eq!(new.pages[0].id, page, "step {step}");
             assert_eq!(n.selected(), Some(new.id.as_str()), "step {step}");
         }
@@ -2831,13 +2938,15 @@ fn credentials_in_input_are_kept_for_the_policy_to_refuse() {
 Credentials may hold an `@` themselves, so the host is what follows the
 last `@` in the typed authority. Here the host is an IPv4 address, which is
 an address only when typed as four numbers, so reading it from after the
-first `@` (`home:pw@1.2.3.4`, cut at its colon to `home`) would turn the
-input into a non-address instead of a URL refused for its credentials. This
-fails if `typed_host` looks for the first `@` instead of the last.
+first `@` (`home:pw@1.2.3.4`, cut at its colon to `home`) would judge the
+wrong text. The input is a URL refused for its credentials. This fails if
+`typed_host` looks for the first `@` instead of the last.
 
 ```rust
 #[test]
 fn credentials_holding_an_at_end_at_the_last_at() {
+    let ip = Host::Ipv4(std::net::Ipv4Addr::new(1, 2, 3, 4));
+    assert!(looks_like_host("me@home:pw@1.2.3.4", &ip), "the host is read after the last @");
     let got = normalize_input("me@home:pw@1.2.3.4");
     assert_eq!(host_of(got.as_deref().unwrap_or("")), "1.2.3.4", "{got:?}");
     assert_eq!(
@@ -2950,6 +3059,851 @@ fn a_backslash_before_an_at_is_read_as_a_slash() {
     .filter(|(_, b, s)| b != s)
     .collect();
     assert!(differ.is_empty(), "read differently from the / form (input, got, / form gives): {differ:?}");
+}
+```
+
+### Searching from the address field (D215)
+
+`search_or_address` trims, then follows the rule: a space, or no dot and
+no scheme, is a search; `localhost`, an IP address and a scheme stay
+addresses. `user_address` turns a search into a Brave Search URL with the
+text percent-encoded, and leaves a real address to the checks it already
+had. Empty text is refused as before. This fails if a space is kept as
+an address, a host with a dot is searched, or `+` and `?` are left raw
+in the query.
+
+```rust
+#[test]
+fn text_with_a_space_or_no_dot_and_no_scheme_is_a_search() {
+    let brave = |query: &str| format!("https://search.brave.com/search?q={query}");
+    let searches = [
+        ("foo bar.com", "foo bar.com", "foo%20bar.com"),
+        ("  foo bar.com  ", "foo bar.com", "foo%20bar.com"),
+        ("example", "example", "example"),
+        ("  example  ", "example", "example"),
+        ("what is 2+2?", "what is 2+2?", "what%20is%202%2B2%3F"),
+        ("  what is 2+2?  ", "what is 2+2?", "what%20is%202%2B2%3F"),
+        ("café", "café", "caf%C3%A9"),
+        ("東京", "東京", "%E6%9D%B1%E4%BA%AC"),
+        ("nas:8080", "nas:8080", "nas%3A8080"),
+        ("chapter:12", "chapter:12", "chapter%3A12"),
+        ("john:316", "john:316", "john%3A316"),
+        ("error:404", "error:404", "error%3A404"),
+    ];
+    for (input, trimmed, query) in searches {
+        assert_eq!(search_or_address(input), Typed::Search(trimmed.into()), "{input}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input}");
+    }
+    let addresses = [
+        "example.com",
+        "  example.com  ",
+        "localhost",
+        "localhost:8080",
+        "127.0.0.1",
+        "[::1]:3000",
+        "http://x",
+        "file:///tmp",
+        "about:blank",
+    ];
+    for input in addresses {
+        assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
+        assert_eq!(user_address(input, true, false), address_only(input, true), "{input} stays on the address checks");
+    }
+    assert_eq!(user_address("example.com", false, false).as_deref(), Ok("https://example.com/"));
+    assert_eq!(user_address("  example.com  ", false, false).as_deref(), Ok("https://example.com/"));
+    assert_eq!(user_address("localhost", false, false).as_deref(), Ok("http://localhost/"));
+    assert_eq!(user_address("localhost:8080", false, false).as_deref(), Ok("http://localhost:8080/"));
+    assert_eq!(user_address("127.0.0.1", false, false).as_deref(), Ok("http://127.0.0.1/"));
+    assert_eq!(user_address("[::1]:3000", false, false).as_deref(), Ok("http://[::1]:3000/"));
+    assert_eq!(user_address("about:blank", false, false).as_deref(), Ok("about:blank"));
+    assert_eq!(user_address("http://x", false, false).as_deref(), Ok("http://x/"));
+    assert_eq!(user_address("file:///tmp", true, false).ok().as_deref(), normalize_input("file:///tmp").as_deref());
+    assert_eq!(search_or_address(""), Typed::Address(String::new()));
+    assert_eq!(search_or_address("   "), Typed::Address(String::new()));
+    assert_eq!(user_address("", false, false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address("   ", false, false), Err(Refused::NotAnAddress));
+}
+```
+
+Text with a space and no password is a search, always (the Human, 2026-12-01): a word and
+a colon before a space is the start of a sentence, whatever the word, so
+`TypeError: x is undefined`, `note: buy milk`, `HTTP: the definitive
+guide`, `About: me`, `javascript: tutorial` and `mailto: x` are searches,
+and none is refused. So is `nas:8080 admin`, a name and port with a word
+after it. A real address with a scheme or a port, and no
+space, still opens as one, and `javascript:` typed with no space is still
+refused. This fails if a scheme followed by a space keeps text from being
+searched, or if a typed `javascript:` address with no space is searched.
+
+```rust
+#[test]
+fn text_with_a_space_is_a_search_whatever_it_starts_with() {
+    let brave = |query: &str| format!("https://search.brave.com/search?q={query}");
+    for (input, query) in [
+        ("TypeError: x is undefined", "TypeError%3A%20x%20is%20undefined"),
+        ("note: buy milk", "note%3A%20buy%20milk"),
+        ("re: meeting notes", "re%3A%20meeting%20notes"),
+        ("  Re: meeting notes  ", "Re%3A%20meeting%20notes"),
+        ("HTTP: the definitive guide", "HTTP%3A%20the%20definitive%20guide"),
+        ("About: me", "About%3A%20me"),
+        ("javascript: tutorial", "javascript%3A%20tutorial"),
+        ("mailto: x", "mailto%3A%20x"),
+        ("JavaScript: alert(1)", "JavaScript%3A%20alert%281%29"),
+        ("data:text/plain,two words", "data%3Atext%2Fplain%2Ctwo%20words"),
+        ("HTTP://a b", "HTTP%3A%2F%2Fa%20b"),
+        ("nas:8080 admin", "nas%3A8080%20admin"),
+    ] {
+        assert_eq!(search_or_address(input), Typed::Search(input.trim().into()), "{input}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input}");
+    }
+    for (input, opens) in [
+        ("http://x", "http://x/"),
+        ("about:blank", "about:blank"),
+        ("mailto:a@b.c", "mailto:a@b.c"),
+        ("data:text/plain,hi", "data:text/plain,hi"),
+        ("file:///tmp/a.txt", "file:///tmp/a.txt"),
+        ("localhost:8080", "http://localhost:8080/"),
+        ("example.com:8080/path", "https://example.com:8080/path"),
+    ] {
+        assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
+        assert_eq!(user_address(input, true, false).as_deref(), Ok(opens), "{input}");
+    }
+    for input in ["javascript:alert(1)", "JavaScript:alert(1)", "javascript:"] {
+        assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
+        assert_eq!(user_address(input, false, false), Err(Refused::Policy(crate::viewer::Reason::Script)), "{input}");
+    }
+    assert_eq!(user_address("http://", false, false), Err(Refused::NotAnAddress), "a scheme with no host, no space");
+}
+```
+
+Typed text with an `@` before its host is refused for credentials only
+when it carries a password (the Human, 2026-12-01): `user:pass@host`,
+`user:pass@nas:8080`, `a@b:c@host` and `https://user:pass@x` are
+addresses the policy refuses (D20), and no Brave URL is made from them.
+With a user name alone, or nothing before the `@`, text with no scheme
+is a search: `bob@nas`, `foo@bar`, `someone@example.com`, `@name`. An `@`
+in the path (`youtube.com/@channel`) is no credential. A typed URL with a
+scheme and a user name but no password (`https://bob@example.com`) is
+unchanged: an address, which the policy refuses for its user name. This
+fails if a password is searched, or a user name alone with no scheme is
+refused.
+
+```rust
+#[test]
+fn typed_text_is_refused_for_credentials_only_with_a_password() {
+    let brave = |query: &str| format!("https://search.brave.com/search?q={query}");
+    for input in ["user:pass@host", "user:pass@nas:8080", "  user:pass@host  ", "a@b:c@host", "https://user:pass@x"] {
+        assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
+        assert_eq!(
+            user_address(input, false, false),
+            Err(Refused::Policy(crate::viewer::Reason::Credentials)),
+            "{input} is refused for its credentials"
+        );
+    }
+    for (input, query) in [
+        ("bob@nas", "bob%40nas"),
+        ("foo@bar", "foo%40bar"),
+        ("someone@example.com", "someone%40example.com"),
+        ("@name", "%40name"),
+        ("bob@nas:8080/admin", "bob%40nas%3A8080%2Fadmin"),
+        ("user:@host", "user%3A%40host"),
+    ] {
+        assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input}");
+    }
+    assert_eq!(user_address("youtube.com/@channel", false, false).as_deref(), Ok("https://youtube.com/@channel"));
+    assert_eq!(search_or_address("https://bob@example.com"), Typed::Address("https://bob@example.com".into()));
+    assert_eq!(
+        user_address("https://bob@example.com", false, false),
+        Err(Refused::Policy(crate::viewer::Reason::Credentials)),
+        "a scheme and a user name: as before, refused for the user name"
+    );
+}
+```
+
+A password is never searched, space or not (the Human, 2026-12-01, R5
+over R4): text with `name:password@` before a host in any of its words is
+refused for its credentials, with the policy's reason, and no Brave URL
+is made from it. An empty password, a user name alone, or an `@` in a
+path after the host is no password, so the text is a search as its space
+says. This fails if a password reaches a Brave URL, or text with no
+password is refused.
+
+```rust
+#[test]
+fn a_password_is_refused_with_or_without_a_space() {
+    let brave = |query: &str| format!("https://search.brave.com/search?q={query}");
+    for input in [
+        "https://user:pass@x y",
+        "user:pass@host x",
+        "admin:hunter2@router.local extra",
+        "  user:pass@host x  ",
+        "my login is user:pass@host",
+        "HTTPS://user:pass@x y",
+        "http://user:pass@ x",
+        "a@b:c@host x",
+    ] {
+        assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
+        assert_eq!(
+            user_address(input, false, false),
+            Err(Refused::Policy(crate::viewer::Reason::Credentials)),
+            "{input} is refused for its credentials"
+        );
+    }
+    for (input, query) in [
+        ("user:@host x", "user%3A%40host%20x"),
+        ("bob@nas x", "bob%40nas%20x"),
+        ("example.com/a:b@c d", "example.com%2Fa%3Ab%40c%20d"),
+        ("https://bob@x y", "https%3A%2F%2Fbob%40x%20y"),
+    ] {
+        assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input}");
+    }
+}
+```
+
+A password typed before a host is a member of the trust switch (the
+Human, 2026-12-04): `user_address`'s `passwords` is its form now. Safer,
+the address is refused for its credentials, as above; looser, it is
+given back with its password, for main to split the sign-in from
+(`split_sign_in`), while the policy still refuses it for anything else
+(plain HTTP to a public host). In either form text with a space that
+holds a password is refused, a user name with no password and a scheme
+is refused, and one with no scheme is searched. The setting is tied to
+the rule through `TrustLinks::looser`: following the switch, the
+password opens only while trusted; fixed, it opens always or never,
+whatever the switch. `password_would_open` is true only for what the
+looser form would open with a sign-in. This fails if the looser form
+refuses a password, the safer form opens one, a space or a lone user name
+opens in either, or a fixed setting follows the switch.
+
+```rust
+#[test]
+fn a_password_before_the_host_opens_only_in_the_looser_form() {
+    let refused = Err(Refused::Policy(crate::viewer::Reason::Credentials));
+    for (input, opens) in [
+        ("user:pass@example.com", "https://user:pass@example.com/"),
+        ("http://ub-user:ub-pass@127.0.0.1:8080/auth", "http://ub-user:ub-pass@127.0.0.1:8080/auth"),
+        ("admin:hunter2@router.local", "http://admin:hunter2@router.local/"),
+        ("https://user:p%40ss@x.example/a", "https://user:p%40ss@x.example/a"),
+    ] {
+        assert_eq!(user_address(input, false, false), refused, "{input}, safer");
+        assert_eq!(user_address(input, false, true).as_deref(), Ok(opens), "{input}, looser");
+        assert!(password_would_open(input, false), "{input}");
+    }
+    assert_eq!(
+        user_address("http://user:pass@example.com/", false, true),
+        Err(Refused::Policy(crate::viewer::Reason::PlainHttp)),
+        "looser, the policy still judges the rest"
+    );
+    assert!(!password_would_open("http://user:pass@example.com/", false));
+    for input in ["user:pass@host x", "https://user:pass@x y", "my login is user:pass@host"] {
+        for passwords in [false, true] {
+            assert_eq!(user_address(input, false, passwords), refused, "{input}, looser {passwords}: never searched, never opened");
+        }
+        assert!(!password_would_open(input, false), "{input}");
+    }
+    for passwords in [false, true] {
+        assert_eq!(user_address("https://bob@example.com", false, passwords), refused, "a user name alone, looser {passwords}");
+        assert_eq!(
+            user_address("bob@nas", false, passwords),
+            Ok("https://search.brave.com/search?q=bob%40nas".to_string()),
+            "no colon, no password: a search, looser {passwords}"
+        );
+    }
+    assert!(!password_would_open("https://bob@example.com", false));
+    assert_eq!(address_only("user:pass@example.com", false), refused, "a drop, a favorite, Home: always refused");
+
+    let opens = |links: TrustLinks, trusted: bool| {
+        user_address("user:pass@example.com", false, links.looser(Member::AddressPasswords, trusted)).is_ok()
+    };
+    let d = TrustLinks::default();
+    assert!(!opens(d, false) && opens(d, true), "following the switch");
+    let safer = d.with(Member::AddressPasswords, Link::Safer);
+    assert!(!opens(safer, false) && !opens(safer, true), "fixed safer: never");
+    let looser = d.with(Member::AddressPasswords, Link::Looser);
+    assert!(opens(looser, false) && opens(looser, true), "fixed looser: always");
+}
+```
+
+`split_sign_in` takes the name and password out of an address the field
+opened, so the address loaded, shown and kept holds neither: the name
+and password are decoded from the URL's percent-encoding, with the
+origin they were typed for, which a request for a sign-in must match
+(`answers`: scheme, host and port, a default port as its number, an
+IPv6 host with or without brackets). An address with no password is
+given back as it was, with no sign-in. This fails if the password stays
+in the address, the name or password is still encoded, or another
+origin is answered.
+
+```rust
+#[test]
+fn the_sign_in_is_split_from_the_address() {
+    let (url, sign_in) = split_sign_in("http://ub-user:ub-pass@127.0.0.1:8080/auth?x=1#f");
+    assert_eq!(url, "http://127.0.0.1:8080/auth?x=1#f");
+    let sign_in = sign_in.expect("a sign-in");
+    assert_eq!((sign_in.name.as_str(), sign_in.password.as_str()), ("ub-user", "ub-pass"));
+    assert!(sign_in.answers("http", "127.0.0.1", Some(8080)));
+    assert!(!sign_in.answers("https", "127.0.0.1", Some(8080)), "another scheme");
+    assert!(!sign_in.answers("http", "127.0.0.2", Some(8080)), "another host");
+    assert!(!sign_in.answers("http", "127.0.0.1", Some(8081)), "another port");
+
+    let (url, sign_in) = split_sign_in("https://a%40b:p%40ss%20w@Example.COM/");
+    assert_eq!(url, "https://example.com/");
+    let sign_in = sign_in.unwrap();
+    assert_eq!((sign_in.name.as_str(), sign_in.password.as_str()), ("a@b", "p@ss w"));
+    assert!(sign_in.answers("HTTPS", "EXAMPLE.com", Some(443)), "the default port, any case");
+
+    let (url, sign_in) = split_sign_in("http://u:p@[::1]:3000/");
+    assert_eq!(url, "http://[::1]:3000/");
+    assert!(sign_in.unwrap().answers("http", "::1", Some(3000)), "IPv6 without its brackets");
+
+    for plain in ["https://example.com/", "https://bob@example.com/", "about:blank", "not a url"] {
+        assert_eq!(split_sign_in(plain), (plain.to_string(), None), "{plain}");
+    }
+}
+```
+
+The view's navigator holds the sign-in typed in the address for the
+user's navigation it came with, and gives it to the first request for a
+sign-in from its origin, once (`typed_sign_in`): a request from another
+origin leaves it; a request after a failure takes it without answering,
+so the box shows; the next commit, the user's stop, the page's process
+ending and the next user navigation each end it. This fails if it
+answers twice, answers a retry or another origin, or outlives its load.
+
+```rust
+#[test]
+fn a_typed_sign_in_answers_its_origin_once() {
+    let sign_in = || split_sign_in("http://u:p@127.0.0.1:8080/auth").1;
+    let mut nav = ViewNavigator::default();
+    nav.sign_in_typed(sign_in());
+    assert_eq!(nav.typed_sign_in("http", "other.test", Some(8080), false), None, "another origin");
+    let answer = nav.typed_sign_in("http", "127.0.0.1", Some(8080), false).expect("its origin");
+    assert_eq!((answer.name.as_str(), answer.password.as_str()), ("u", "p"));
+    assert_eq!(nav.typed_sign_in("http", "127.0.0.1", Some(8080), false), None, "once");
+
+    nav.sign_in_typed(sign_in());
+    assert_eq!(nav.typed_sign_in("http", "127.0.0.1", Some(8080), true), None, "a retry: the server refused it");
+    assert_eq!(nav.typed_sign_in("http", "127.0.0.1", Some(8080), false), None, "and it is gone");
+
+    let ends: [fn(&mut ViewNavigator); 4] = [
+        |n| {
+            n.commit("http://127.0.0.1:8080/auth");
+        },
+        ViewNavigator::cancel,
+        ViewNavigator::ended,
+        |n| n.sign_in_typed(None),
+    ];
+    for (i, end) in ends.into_iter().enumerate() {
+        let mut nav = ViewNavigator::default();
+        nav.sign_in_typed(sign_in());
+        end(&mut nav);
+        assert_eq!(nav.typed_sign_in("http", "127.0.0.1", Some(8080), false), None, "ending {i}");
+    }
+}
+```
+
+A sign-in typed for the scheme's default port answers a request there
+however the port is given: the URL parser gives `http://host/` port 80
+and `https://host/` port 443, while WebKitGTK reports a request on the
+default port as 0, which `answer_typed` passes as none (found at review,
+2026-12-04: the box showed for `http://user:pass@127.0.0.1/`). An
+explicit default port typed is the same port. A port 0 typed is no
+port, and answers nothing, whatever the engine reports. This fails if a
+default port given as none or 0 isn't matched to the scheme's own, a
+default is matched to another port, or a typed port 0 is taken for the
+default.
+
+```rust
+#[test]
+fn a_typed_sign_in_answers_its_default_port_however_it_is_given() {
+    for (typed, scheme, port) in [
+        ("http://u:p@127.0.0.1/auth", "http", 80),
+        ("http://u:p@127.0.0.1:80/auth", "http", 80),
+        ("https://u:p@example.com/", "https", 443),
+        ("https://u:p@example.com:443/", "https", 443),
+    ] {
+        let sign_in = split_sign_in(typed).1.unwrap();
+        let host = if scheme == "http" { "127.0.0.1" } else { "example.com" };
+        for reported in [None, Some(0), Some(port)] {
+            assert!(sign_in.answers(scheme, host, reported.filter(|p| *p != 0)), "{typed}: {reported:?}");
+            assert!(sign_in.answers(scheme, host, reported), "{typed}: {reported:?} as given");
+        }
+        assert!(!sign_in.answers(scheme, host, Some(8080)), "{typed}: another port");
+        assert!(!sign_in.answers(if scheme == "http" { "https" } else { "http" }, host, None), "{typed}: another scheme");
+    }
+    let on_8080 = split_sign_in("http://u:p@127.0.0.1:8080/").1.unwrap();
+    assert!(!on_8080.answers("http", "127.0.0.1", None), "a port of its own isn't the default");
+    let on_0 = split_sign_in("http://u:p@127.0.0.1:0/").1.unwrap();
+    for reported in [None, Some(0), Some(80)] {
+        assert!(!on_0.answers("http", "127.0.0.1", reported), "a typed port 0 answers nothing: {reported:?}");
+    }
+}
+```
+
+A typed sign-in's `Debug` shows where it is for and never the name or
+password, so neither can reach a log or a panic message. This fails if
+either is written.
+
+```rust
+#[test]
+fn a_typed_sign_ins_debug_hides_the_name_and_password() {
+    let sign_in = split_sign_in("https://someone:hunter2@example.com/").1.unwrap();
+    let debug = format!("{sign_in:?}");
+    assert!(debug.contains("example.com") && debug.contains("<hidden>"), "{debug}");
+    assert!(!debug.contains("hunter2") && !debug.contains("someone"), "{debug}");
+}
+```
+
+When a typed sign-in is sent, the view tells main at once, and the
+notice (`SignInSent`) says only what is true then: that it was sent,
+not that the site took it. It names the site as the address really names
+it and the user name, never the password: a user name dressed as a site
+reads "Sent your sign-in to evil.example as www.bank.com"; a port of the
+site's own is named, a default one isn't; a control, bidi or
+line-breaking character in the name (U+202E, U+2028, U+2029, a newline)
+is written as its code, so it can't reorder or break the words. It is
+acknowledge-only, with no condition, and the same sending again merges
+into it. This fails if the password is shown, the site named is the one
+the user name claims, a hidden or line-breaking character is shown as
+itself, or the wording claims more than the sending.
+
+```rust
+#[test]
+fn a_sent_typed_sign_in_is_told_with_its_real_site_and_never_its_password() {
+    let notice = |typed: &str| {
+        let sign_in = split_sign_in(typed).1.unwrap();
+        NoticeKind::SignInSent { site: sign_in.site(), name: sign_in.name_shown() }
+    };
+    let kind = notice("https://www.bank.com:secret@evil.example/login");
+    assert_eq!(kind.detail(), "Sent your sign-in to evil.example as www.bank.com");
+    assert!(!kind.title().contains("secret") && !kind.detail().contains("secret"));
+    assert!(!kind.title().contains("Signed in") && !kind.detail().contains("Signed in"), "sent, not accepted");
+    assert!(kind.acknowledge_only() && !kind.has_condition());
+    let mut n = Notices::default();
+    let id = n.add(kind.clone(), "22:40".into()).unwrap();
+    assert_eq!(n.add(kind, "22:41".into()), Some(id), "the same sending again merges");
+    assert_eq!(n.get(id).unwrap().count, 2);
+
+    assert_eq!(notice("http://admin:pw@127.0.0.1:8080/").detail(), "Sent your sign-in to 127.0.0.1:8080 as admin");
+    assert_eq!(notice("http://admin:pw@[::1]/").detail(), "Sent your sign-in to [::1] as admin");
+    assert_eq!(
+        notice("https://moc.knab%E2%80%AE:pw@evil.example/").detail(),
+        "Sent your sign-in to evil.example as moc.knab\\u{202e}"
+    );
+    assert_eq!(
+        notice("https://a%E2%80%A8b%E2%80%A9c%0Ad:pw@evil.example/").detail(),
+        "Sent your sign-in to evil.example as a\\u{2028}b\\u{2029}c\\u{a}d"
+    );
+}
+```
+
+A name with a port and a path is an address only when the name is one
+`normalize_input` accepts, so a malformed name is searched rather than
+classed as an address and refused: `-nas:8080/x`, `nas-:8080/x`. Text
+holding a zero-width, bidi or other hidden character, or a control
+character, never takes that route either, since the URL parser drops some
+of them from the host. This fails if any of these is classed as an
+address.
+
+```rust
+#[test]
+fn a_malformed_or_hidden_name_with_a_port_and_a_path_is_a_search() {
+    let brave = |query: &str| format!("https://search.brave.com/search?q={query}");
+    for (input, query) in [
+        ("-nas:8080/x", "-nas%3A8080%2Fx"),
+        ("nas-:8080/x", "nas-%3A8080%2Fx"),
+        ("nas\u{200B}:8080/x", "nas%E2%80%8B%3A8080%2Fx"),
+        ("nas\u{200D}:8080/x", "nas%E2%80%8D%3A8080%2Fx"),
+        ("nas\u{202E}:8080/x", "nas%E2%80%AE%3A8080%2Fx"),
+        ("nas\u{2066}:8080/x", "nas%E2%81%A6%3A8080%2Fx"),
+        ("nas\u{00AD}:8080/x", "nas%C2%AD%3A8080%2Fx"),
+        ("nas\u{FEFF}:8080/x", "nas%EF%BB%BF%3A8080%2Fx"),
+        ("nas:8080/\u{200B}x", "nas%3A8080%2F%E2%80%8Bx"),
+    ] {
+        assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input:?}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input:?}");
+    }
+    assert_eq!(user_address("nas:8080/x", false, false).as_deref(), Ok("http://nas:8080/x"), "the control: a plain name opens");
+}
+```
+
+A single name typed with a port and a path is an address, and gets
+`http://` as a local name (D78; the Human, 2026-12-01): `nas:8080/admin`
+opens `http://nas:8080/admin`, as does `price:100/month`, which the
+Human accepted. With a port and no path it is a search: `nas:8080`,
+`chapter:12`, `error:404`. `localhost:8080` stays an address, and a name
+typed with its scheme is one too. A word, a colon and a word (`foo:bar`)
+has a scheme's form, so it stays an address, which the policy lets
+through as any typed scheme it doesn't refuse (WebKit then opens it or
+not). This fails if a name with a port and a path is searched, or a name
+with a port alone is opened.
+
+```rust
+#[test]
+fn a_name_with_a_port_and_a_path_is_an_address_and_with_a_port_alone_a_search() {
+    for (input, opens) in [
+        ("nas:8080/admin", "http://nas:8080/admin"),
+        ("nas:8080/noscheme-lan-name", "http://nas:8080/noscheme-lan-name"),
+        ("nas:8080/", "http://nas:8080/"),
+        ("nas:8080\\admin", "http://nas:8080/admin"),
+        ("price:100/month", "http://price:100/month"),
+        ("localhost:8080", "http://localhost:8080/"),
+        ("localhost:8080/x", "http://localhost:8080/x"),
+    ] {
+        assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
+        assert_eq!(user_address(input, false, false).as_deref(), Ok(opens), "{input}");
+    }
+    for input in ["nas:8080", "chapter:12", "error:404", "nas/admin", "nas:8080?x=1"] {
+        assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input}");
+    }
+    assert_eq!(user_address("http://nas:8080", false, false).as_deref(), Ok("http://nas:8080/"), "with its scheme, an address");
+    assert_eq!(search_or_address("nas:8080/admin x"), Typed::Search("nas:8080/admin x".into()), "a space still searches");
+    assert_eq!(search_or_address("foo:bar"), Typed::Address("foo:bar".into()));
+    assert_eq!(user_address("foo:bar", false, false).as_deref(), Ok("foo:bar"));
+}
+```
+
+A drop, a favorite and a history item are addresses only (`address_only`):
+the same text the address field would search is refused, and a real
+address is the one `user_address` would open. This fails if a saved item
+or a drop becomes a search.
+
+```rust
+#[test]
+fn a_drop_a_favorite_and_a_history_item_stay_addresses() {
+    for input in ["foo bar.com", "example", "what is 2+2?", "café", "東京", "", "   "] {
+        assert_eq!(address_only(input, false), Err(Refused::NotAnAddress), "{input}");
+    }
+    assert_eq!(address_only("nas:8080", false).as_deref(), Ok("http://nas:8080/"));
+    assert_ne!(user_address("nas:8080", false, false).as_deref(), address_only("nas:8080", false).as_deref());
+    for input in ["example.com", "  example.com  ", "localhost", "localhost:8080", "127.0.0.1", "[::1]:3000", "about:blank", "http://x"] {
+        assert_eq!(address_only(input, false), user_address(input, false, false), "{input}");
+        assert!(address_only(input, false).is_ok(), "{input}");
+    }
+    assert_eq!(address_only("javascript:alert(1)", false), user_address("javascript:alert(1)", false, false));
+}
+```
+
+### What the address field suggests (D216)
+
+`suggest` ranks history, favorites and open lanes. These helpers build
+the three from the pages a test names: an address, a title and, for a
+visit, its time.
+
+```rust
+fn history_of(visits: &[(&str, &str, u64)]) -> History {
+    History {
+        dir: std::path::PathBuf::new(),
+        recording: true,
+        visits: visits
+            .iter()
+            .map(|(url, title, at)| Visit {
+                url: (*url).to_string(),
+                title: (!title.is_empty()).then(|| (*title).to_string()),
+                at: *at,
+            })
+            .collect(),
+        generation: 0,
+        waiting: std::collections::HashMap::new(),
+        failure_reported: false,
+    }
+}
+
+fn favorites_of(pages: &[(&str, &str)]) -> Favorites {
+    let mut favorites = Favorites::default();
+    for (url, title) in pages {
+        assert!(favorites.add(url, title), "{url}");
+    }
+    favorites
+}
+
+fn lanes_of(pages: &[(&str, &str)]) -> Navigator {
+    let pages = pages
+        .iter()
+        .enumerate()
+        .map(|(i, (url, title))| Page {
+            id: format!("p{i}"),
+            title: (*title).to_string(),
+            url: (*url).to_string(),
+            kind: Kind::Page,
+            zoom: None,
+        })
+        .collect();
+    Navigator::from_rows(vec![row_with("r0", pages)])
+}
+
+fn page_urls(items: &[Suggestion]) -> Vec<&str> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Suggestion::Page { url, .. } => Some(url.as_str()),
+            Suggestion::Search(_) => None,
+        })
+        .collect()
+}
+```
+
+An address prefix beats a title that only starts with the query, even
+when that title was visited later and is a favorite. The match ignores
+case. The query is a search, so Brave is last. This fails if the title
+outranks the address, or the search row leads.
+
+```rust
+#[test]
+fn an_address_prefix_beats_a_title_word_start() {
+    let history = history_of(&[
+        ("https://example.com/", "Notes", 1),
+        ("https://other.example/notes", "Example", 100),
+    ]);
+    let favorites = favorites_of(&[("https://other.example/notes", "Example")]);
+    let got = suggest("example", &history, &favorites, &Navigator::new(), 8);
+    assert_eq!(page_urls(&got), ["https://example.com/", "https://other.example/notes"]);
+    assert_eq!(got.last().map(Suggestion::line).as_deref(), Some("Search Brave for \"example\""));
+    let upper = suggest("EXAMPLE", &history, &favorites, &Navigator::new(), 8);
+    assert_eq!(page_urls(&upper), page_urls(&got));
+}
+```
+
+A title word-start beats a substring of a title or of an address, even
+when the substring was visited later. This fails if a match in the
+middle of a word outranks a word that starts with the query.
+
+```rust
+#[test]
+fn a_title_word_start_beats_a_substring() {
+    let history = history_of(&[
+        ("https://other.example/item", "Handbook", 100),
+        ("https://other.example/booked", "Other", 200),
+        ("https://other.example/shop", "Bookshop", 1),
+    ]);
+    let got = suggest("book", &history, &Favorites::default(), &Navigator::new(), 8);
+    assert_eq!(page_urls(&got), ["https://other.example/shop", "https://other.example/booked", "https://other.example/item"]);
+    assert_eq!(got[0], Suggestion::Page { url: "https://other.example/shop".into(), title: "Bookshop".into() });
+}
+```
+
+The more recent visit wins when the fit is the same, and it wins over a
+favorite that was visited earlier. This fails if a favorite or an older
+visit leads.
+
+```rust
+#[test]
+fn a_more_recent_visit_leads_when_the_fit_ties() {
+    let history = history_of(&[
+        ("https://news.example/old", "Old", 1),
+        ("https://news.example/new", "New", 50),
+    ]);
+    let favorites = favorites_of(&[("https://news.example/old", "Old")]);
+    let got = suggest("news", &history, &favorites, &Navigator::new(), 8);
+    assert_eq!(page_urls(&got), ["https://news.example/new", "https://news.example/old"]);
+}
+```
+
+At the same visit time, a favorite comes before history. This fails if
+the history row leads when the visits are equally recent.
+
+```rust
+#[test]
+fn a_favorite_leads_when_the_visit_is_as_recent() {
+    let history = history_of(&[
+        ("https://news.example/hist", "Hist", 10),
+        ("https://news.example/fav", "Fav", 10),
+    ]);
+    let favorites = favorites_of(&[("https://news.example/fav", "Fav")]);
+    let got = suggest("news", &history, &favorites, &Navigator::new(), 8);
+    assert_eq!(page_urls(&got), ["https://news.example/fav", "https://news.example/hist"]);
+}
+```
+
+The same address is one row, whether it is in the history twice, a
+favorite and an open lane, and a fragment does not make another row. The
+title is the most recent visit's. An open lane that is nowhere else is
+still suggested. This fails if one address is listed twice, or an open
+page is skipped.
+
+```rust
+#[test]
+fn the_same_address_is_listed_once() {
+    let history = history_of(&[("https://example.com/", "Old", 1), ("https://example.com/#mid", "From history", 3)]);
+    let favorites = favorites_of(&[("https://example.com/#z", "Starred")]);
+    let lanes = lanes_of(&[("https://example.com/", "Open tab"), ("https://recipes.example/cook", "Recipes")]);
+    let got = suggest("example", &history, &favorites, &lanes, 8);
+    assert_eq!(page_urls(&got), ["https://example.com/", "https://recipes.example/cook"]);
+    assert_eq!(got[0], Suggestion::Page { url: "https://example.com/".into(), title: "From history".into() });
+    assert_eq!(got.iter().filter(|item| matches!(item, Suggestion::Page { url, .. } if url == "https://example.com/")).count(), 1);
+}
+```
+
+The list stops at `limit`, and the search row is last and counts. A
+complete address has no search row, so the limit is all pages. Empty
+text and a limit of zero suggest nothing. This fails if the search row
+is dropped, leads, or is extra past the limit.
+
+```rust
+#[test]
+fn suggestions_stop_at_the_limit_and_the_search_is_last() {
+    let history = history_of(&[
+        ("https://news.example/a", "A", 4),
+        ("https://news.example/b", "B", 3),
+        ("https://news.example/c", "C", 2),
+        ("https://news.example/d", "D", 1),
+    ]);
+    let none = Favorites::default();
+    let lanes = Navigator::new();
+    let got = suggest("news", &history, &none, &lanes, 3);
+    assert_eq!(got.len(), 3);
+    assert_eq!(page_urls(&got), ["https://news.example/a", "https://news.example/b"]);
+    assert_eq!(got[2].line(), "Search Brave for \"news\"");
+    let whole = suggest("news.example", &history, &none, &lanes, 2);
+    assert_eq!(page_urls(&whole), ["https://news.example/a", "https://news.example/b"]);
+    assert!(whole.iter().all(|item| !matches!(item, Suggestion::Search(_))));
+    assert!(suggest("  ", &history, &none, &lanes, 8).is_empty());
+    assert!(suggest("news", &history, &none, &lanes, 0).is_empty());
+    let only = suggest("zzzz", &history, &none, &lanes, 5);
+    assert_eq!(only.len(), 1);
+    assert_eq!(only[0].line(), "Search Brave for \"zzzz\"");
+}
+```
+
+The inline completion (D216) is the rest of the best page's address,
+without its scheme, when that address starts with the typed text. The
+typed letters keep their case and the remainder keeps the address's.
+A search row adds nothing, and neither does an exact match.
+
+```rust
+#[test]
+fn the_best_page_is_completed_inline() {
+    let page = Suggestion::Page { url: "https://example.com/a".into(), title: "Example".into() };
+    let search = Suggestion::Search("example".into());
+    assert_eq!(inline_completion("example", std::slice::from_ref(&page)).as_deref(), Some(".com/a"));
+    assert_eq!(inline_completion("EXAMPLE", std::slice::from_ref(&page)).as_deref(), Some(".com/a"));
+    assert_eq!(inline_completion("https://example.com", std::slice::from_ref(&page)), None, "the scheme is not what was typed");
+    assert_eq!(inline_completion("example.com/a", std::slice::from_ref(&page)), None, "nothing past an exact match");
+    assert_eq!(inline_completion("other", std::slice::from_ref(&page)), None);
+    assert_eq!(inline_completion("example", std::slice::from_ref(&search)), None, "a search row is never completed");
+    assert_eq!(inline_completion("example", &[search, page]), None, "only the best row");
+    assert_eq!(inline_completion("", &[]), None);
+    let mixed = Suggestion::Page { url: "http://Example.com/Path".into(), title: String::new() };
+    assert_eq!(inline_completion("example", &[mixed]).as_deref(), Some(".com/Path"));
+}
+```
+
+The list sits under the address field (D216), only while it has rows.
+↑↓ moves the highlight and marks it moved, including a single row, and
+the completion stays the best row's. Closing it, or opening another
+panel, takes its place away.
+
+```rust
+#[test]
+fn the_suggestion_list_sits_under_the_field_and_moves() {
+    assert!(suggest_panel(MIN_WIDTH).height <= MIN_HEIGHT - BAR_HEIGHT, "it fits below the bar");
+    let wide = suggest_panel(1200);
+    assert_eq!(wide, Rect { x: FIELD_X, y: BAR_HEIGHT, width: 1200 - FIELD_X - FIELD_RIGHT, height: SUGGEST_HEIGHT });
+    assert_eq!(suggest_panel(10).width, MIN_WIDTH - FIELD_X - FIELD_RIGHT);
+    let alpha = Suggestion::Page { url: "http://localhost:8080/suggest-alpha".into(), title: "Alpha".into() };
+    let beta = Suggestion::Page { url: "http://localhost:8080/suggest-beta".into(), title: "Beta".into() };
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    assert_eq!(ui.layout(1200, 800).suggest, None);
+    assert!(ui.set_suggest("localhost:8080/suggest", vec![alpha.clone(), beta.clone()], "-alpha".into()));
+    assert_eq!(ui.layout(1200, 800).suggest, Some(wide));
+    let field = ui.suggest_field().expect("open");
+    assert_eq!(field.suffix, "-alpha");
+    assert!(!field.moved);
+    assert!(ui.suggest_list().rows[0].selected);
+    assert!(!ui.suggest_list().rows[1].selected);
+    assert!(ui.moved_suggestion().is_none(), "Return has not moved yet");
+    assert!(ui.move_suggest(1));
+    assert_eq!(ui.moved_suggestion(), Some(beta.clone()));
+    assert_eq!(ui.suggest_field().expect("still open").suffix, "-alpha", "the completion stays the best row");
+    assert!(ui.suggest_list().rows[1].selected);
+    assert!(ui.move_suggest(-1));
+    assert_eq!(ui.moved_suggestion(), Some(alpha), "back at the top, still moved");
+    assert!(ui.close_suggest());
+    assert_eq!(ui.layout(1200, 800).suggest, None);
+    assert!(!ui.close_suggest());
+    assert!(ui.set_suggest("two words", vec![Suggestion::Search("two words".into())], String::new()));
+    assert!(ui.move_suggest(1), "the only row still counts as moved");
+    assert!(matches!(ui.moved_suggestion(), Some(Suggestion::Search(_))));
+    assert!(ui.open_popup(Popup::Menu));
+    assert!(!ui.suggest_open(), "another panel closes the list");
+    assert!(ui.set_suggest("two words", vec![Suggestion::Search("two words".into())], String::new()));
+    assert!(ui.close_panels());
+    assert!(!ui.suggest_open());
+    assert_eq!(ui.suggest_at(3), None);
+}
+```
+
+Return after ↑↓ (`suggest-open`) opens the moved row only when the list
+is for the typed text it names (`chosen_suggestion`). The bar sends a
+quick ↓ before Rust has answered its last `suggest`, and Rust takes the
+`suggest` first, so the move lands on the new list and its row opens.
+With no row moved, with the list closed (text past `MAX_URL`), or with a
+list for other text, there is no row, and main makes it Return on the
+typed text, as `navigate`: a stale row is never opened and the text is
+never dropped. This fails if `suggest-open` opens the moved row of any
+list, or opens nothing when there is none.
+
+```rust
+#[test]
+fn return_after_the_arrows_opens_the_moved_row_of_the_typed_texts_list() {
+    let history = history_of(&[("https://example.com/a", "", 1), ("https://example.com/b", "", 2)]);
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    // A quick ↓: `suggest` for the new text, then the move, then Return.
+    ui.type_suggest("exam", &history);
+    ui.type_suggest("examp", &history);
+    assert!(ui.move_suggest(1));
+    let row = ui.chosen_suggestion("examp").expect("the moved row of the new list");
+    assert_eq!(Some(row), ui.suggest_at(1));
+    assert_eq!(ui.chosen_suggestion("exam"), None, "another text's list is not opened");
+    // Typed again with no move: Return on the text.
+    ui.type_suggest("exampl", &history);
+    assert_eq!(ui.chosen_suggestion("exampl"), None, "no row moved");
+    // Closed by text too long to be an address, then ↓ and Return.
+    assert!(ui.move_suggest(1));
+    let over = "a".repeat(MAX_URL + 1);
+    let Some(ChromeMessage::Suggest { input }) = parse(&format!(r#"{{"type":"suggest","input":"{over}"}}"#)) else {
+        panic!("kept")
+    };
+    ui.type_suggest(&input, &history);
+    assert!(!ui.move_suggest(1));
+    assert_eq!(ui.chosen_suggestion(&over), None, "the list closed: Return on the text");
+    assert_eq!(ui.chosen_suggestion(""), None);
+}
+```
+
+Return on the inline completion (D216) opens the completed row's stored
+address, scheme and all, as Safari and Chrome do. The field's text has
+lost the scheme: read again as typed, a `file:` address with no dot is
+a Brave search and an `http:` one becomes `https:`. The row is given
+only while the field's text is the query and the completion held for
+it, the arrows have not moved, and the best row is a page. This fails
+if accepting re-reads the visible text (the review of W2 task 5), or
+opens a row for text the user has typed past.
+
+```rust
+#[test]
+fn accepting_the_inline_completion_opens_the_stored_address() {
+    for (url, typed) in [("file:///tmp/notes", "tmp/no"), ("http://example.org/a", "example.o"), ("http://localhost:8080/x", "local")] {
+        let page = Suggestion::Page { url: url.into(), title: String::new() };
+        let rows = vec![page.clone(), Suggestion::Search(typed.into())];
+        let suffix = inline_completion(typed, &rows).expect("completed");
+        let shown = format!("{typed}{suffix}");
+        let mut ui = Ui::new(Navigator::new(), String::new());
+        ui.set_suggest(typed, rows, suffix.clone());
+        assert_eq!(ui.completed_suggestion(&shown), Some(page.clone()), "{url}");
+        assert_eq!(ui.completed_suggestion(typed), None, "{url}: the completion removed");
+        assert_eq!(ui.completed_suggestion(&format!("{shown}x")), None, "{url}: typed past it");
+        assert!(ui.move_suggest(1));
+        assert_eq!(ui.completed_suggestion(&shown), None, "{url}: the arrows moved; that is suggest-open's");
+    }
+    assert!(user_address("tmp/notes", false, false).unwrap().starts_with("https://search.brave.com/"), "the visible text of a file: row is a search");
+    assert_eq!(user_address("example.org/a", false, false).as_deref(), Ok("https://example.org/a"), "and of an http: row is https:");
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    assert_eq!(ui.completed_suggestion("anything"), None, "no list");
+    ui.set_suggest("two words", vec![Suggestion::Search("two words".into())], String::new());
+    assert_eq!(ui.completed_suggestion("two words"), None, "a search row is never completed");
 }
 ```
 
@@ -3839,6 +4793,150 @@ fn drops_oversized_input() {
 }
 ```
 
+The suggestion list's text (D216) is a string, kept at `MAX_URL` and
+read as an empty one past it, including when the message itself is
+within the message limit, so the list held for shorter text closes
+rather than stays for ↑↓ and Return to open (the review of W2 task 5).
+An empty string is kept, so the list can close. A move is only
+one row up or down. Opening the chosen row names the typed text.
+Accepting the
+inline completion names the field's text. The list's own
+`pick` is not a bar message, and a place past the eight rows is dropped.
+This fails if `suggest` is bounded like `navigate` (which is not), not
+bounded at all, or dropped past the bound, which leaves the old list
+open.
+
+```rust
+#[test]
+fn suggest_text_is_a_bounded_string() {
+    assert_eq!(parse(r#"{"type":"suggest","input":"ex"}"#), Some(ChromeMessage::Suggest { input: "ex".into() }));
+    assert_eq!(parse(r#"{"type":"suggest","input":""}"#), Some(ChromeMessage::Suggest { input: String::new() }));
+    let at = "a".repeat(MAX_URL);
+    let raw = format!(r#"{{"type":"suggest","input":"{at}"}}"#);
+    assert!(raw.len() <= MAX_MESSAGE_BYTES);
+    assert_eq!(parse(&raw), Some(ChromeMessage::Suggest { input: at }));
+    let over = "a".repeat(MAX_URL + 1);
+    let raw = format!(r#"{{"type":"suggest","input":"{over}"}}"#);
+    assert!(raw.len() <= MAX_MESSAGE_BYTES, "the bound is the string's, not the message's");
+    assert_eq!(parse(&raw), Some(ChromeMessage::Suggest { input: String::new() }), "too long closes the list");
+    // The path main takes: the parsed message's text to `type_suggest`.
+    let history = history_of(&[("https://example.com/a", "", 1), ("https://example.com/b", "", 2)]);
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    let Some(ChromeMessage::Suggest { input }) = parse(r#"{"type":"suggest","input":"ex"}"#) else { panic!("kept") };
+    assert!(ui.type_suggest(&input, &history), "control: the short text opens the list");
+    assert!(ui.move_suggest(1), "control: with a row to move to");
+    let Some(ChromeMessage::Suggest { input }) = parse(&raw) else { panic!("kept") };
+    assert!(ui.type_suggest(&input, &history), "the oversized text closes it");
+    assert!(!ui.suggest_open());
+    assert!(!ui.move_suggest(1), "no old row to move to");
+    assert_eq!(ui.moved_suggestion(), None, "nor to open");
+    assert_eq!(ui.chosen_suggestion(&over), None, "Return after ↓ is Return on the typed text");
+    assert!(ui.suggest_field().is_none(), "the bar is told the list is closed");
+    for raw in [
+        r#"{"type":"suggest"}"#,
+        r#"{"type":"suggest","input":1}"#,
+        r#"{"type":"suggest","input":"a","extra":1}"#,
+        r#"{"type":"suggest-move"}"#,
+        r#"{"type":"suggest-move","by":0}"#,
+        r#"{"type":"suggest-move","by":2}"#,
+        r#"{"type":"suggest-move","by":-2}"#,
+        r#"{"type":"suggest-move","by":"1"}"#,
+        r#"{"type":"suggest-open"}"#,
+        r#"{"type":"suggest-open","input":1}"#,
+        r#"{"type":"suggest-open","input":"a","url":"file:///"}"#,
+        r#"{"type":"suggest-accept"}"#,
+        r#"{"type":"suggest-accept","input":1}"#,
+        r#"{"type":"suggest-accept","input":"a","url":"file:///"}"#,
+        "{",
+    ] {
+        assert_eq!(parse(raw), None, "malformed: {raw}");
+    }
+    assert_eq!(parse(r#"{"type":"suggest-move","by":1}"#), Some(ChromeMessage::SuggestMove { by: 1 }));
+    assert_eq!(parse(r#"{"type":"suggest-move","by":-1}"#), Some(ChromeMessage::SuggestMove { by: -1 }));
+    assert_eq!(parse(r#"{"type":"suggest-open","input":"ex"}"#), Some(ChromeMessage::SuggestOpen { input: "ex".into() }));
+    assert_eq!(
+        parse(r#"{"type":"suggest-accept","input":"example.com/a"}"#),
+        Some(ChromeMessage::SuggestAccept { input: "example.com/a".into() })
+    );
+    assert_eq!(parse_suggest(r#"{"type":"ready"}"#), Some(SuggestMessage::Ready {}));
+    assert_eq!(parse_suggest(r#"{"type":"pick","index":0}"#), Some(SuggestMessage::Pick { index: 0 }));
+    assert_eq!(parse_suggest(r#"{"type":"pick","index":7}"#), Some(SuggestMessage::Pick { index: 7 }));
+    assert_eq!(parse_suggest(r#"{"type":"pick","index":8}"#), None);
+    assert_eq!(parse_suggest(r#"{"type":"pick"}"#), None);
+    assert_eq!(parse_suggest(r#"{}"#), None);
+    assert_eq!(parse(r#"{"type":"pick","index":0}"#), None, "a row's press is the list's, not the bar's");
+    assert_eq!(parse_suggest(r#"{"type":"suggest","input":"a"}"#), None, "the list cannot type");
+}
+```
+
+The notice pane's messages (the Human, 2026-12-04) are a closed set of
+its own, checked as the others are: `act` names a notice by its number
+and one of `NoticeAction`'s names, `acknowledge` the number alone,
+`acknowledge-all` and `close` nothing, `sort` only whether newest first. Any other
+name, an id that isn't a whole number, or a field more is refused; the
+bar's messages name no notice at all (its bell, `toggle-notices`, names
+nothing), the old bar's notice messages are refused, and neither the
+bar nor the Sidebar can send the pane's. This fails if a view could name
+an action no kind has, send anything but a number for a notice, or send
+another view's notice messages.
+
+```rust
+#[test]
+fn the_notice_messages_are_names_and_numbers_only() {
+    assert_eq!(
+        parse_notices(r#"{"type":"act","id":3,"action":"trust-now"}"#),
+        Some(NoticesMessage::Act { id: 3, action: NoticeAction::TrustNow })
+    );
+    assert_eq!(
+        parse_notices(r#"{"type":"act","id":1,"action":"settings"}"#),
+        Some(NoticesMessage::Act { id: 1, action: NoticeAction::Settings })
+    );
+    assert_eq!(parse_notices(r#"{"type":"acknowledge","id":2}"#), Some(NoticesMessage::Acknowledge { id: 2 }));
+    assert_eq!(parse_notices(r#"{"type":"acknowledge-all"}"#), Some(NoticesMessage::AcknowledgeAll {}));
+    assert_eq!(parse_notices(r#"{"type":"sort","newest":false}"#), Some(NoticesMessage::Sort { newest: false }));
+    assert_eq!(parse_notices(r#"{"type":"ready"}"#), Some(NoticesMessage::Ready {}));
+    assert_eq!(parse_notices(r#"{"type":"close"}"#), Some(NoticesMessage::Close {}));
+    for raw in [
+        r#"{"type":"act","id":1}"#,
+        r#"{"type":"act","action":"trust-now"}"#,
+        r#"{"type":"act","id":1,"action":"trust"}"#,
+        r#"{"type":"act","id":1,"action":"TrustNow"}"#,
+        r#"{"type":"act","id":1,"action":"toggle-trust"}"#,
+        r#"{"type":"act","id":1,"action":"acknowledge"}"#,
+        r#"{"type":"act","id":"1","action":"settings"}"#,
+        r#"{"type":"act","id":-1,"action":"settings"}"#,
+        r#"{"type":"act","id":1.5,"action":"settings"}"#,
+        r#"{"type":"act","id":1,"action":"settings","text":"x"}"#,
+        r#"{"type":"acknowledge"}"#,
+        r#"{"type":"acknowledge","id":"1"}"#,
+        r#"{"type":"acknowledge","id":1,"action":"settings"}"#,
+        r#"{"type":"acknowledge-all","id":1}"#,
+        r#"{"type":"sort"}"#,
+        r#"{"type":"sort","newest":"yes"}"#,
+        r#"{"type":"sort","newest":true,"by":1}"#,
+        r#"{"type":"close","id":1}"#,
+        r#"{"type":"toggle-notices"}"#,
+        r#"["act",1,"settings"]"#,
+    ] {
+        assert_eq!(parse_notices(raw), None, "malformed: {raw}");
+    }
+    assert_eq!(parse(r#"{"type":"toggle-notices"}"#), Some(ChromeMessage::ToggleNotices {}));
+    for old in [
+        r#"{"type":"toggle-notices","open":true}"#,
+        r#"{"type":"notice-action","id":1,"action":"trust-now"}"#,
+        r#"{"type":"notice-close","id":1}"#,
+        r#"{"type":"notice-step","by":1}"#,
+        r#"{"type":"notice-panel","open":true}"#,
+        r#"{"type":"act","id":1,"action":"trust-now"}"#,
+        r#"{"type":"acknowledge-all"}"#,
+    ] {
+        assert_eq!(parse(old), None, "not the bar's: {old}");
+        assert_eq!(parse_pane(old), None, "not the Sidebar's: {old}");
+    }
+    assert_eq!(parse_notices(r#"{"type":"navigate","input":"example.com"}"#), None, "the bar's alone");
+}
+```
+
 ### The menu pane
 
 The pane's messages are the navigator's operations (D37, D40, D41, D43,
@@ -4459,7 +5557,7 @@ A folder dropped on the launcher is refused only where the engine shows
 no folder (M5 Q26): a `file:` URL of a folder on disk, with
 `loads_folders` false. A file, a folder that isn't there, a web address,
 and any folder where the engine shows folders, are not. Its refusal has
-its own sentence (given behind the notice icon). This fails if the platform's answer is
+its own sentence (given in a notice). This fails if the platform's answer is
 ignored, a file is taken for a folder, or a web address is looked up on
 disk.
 
@@ -4732,18 +5830,20 @@ fn a_page_under_an_error_page_shows_its_pill_until_it_goes() {
 ```
 
 The one decision for every way an address comes from the user (M5 Q26):
-`user_address` is what the launcher's drop, the bar's drop and an
-address typed all go through (`main.md`). Where the engine shows no
+`address_only` is what the launcher's drop, the bar's drop and an
+address typed all go through, the last of those through `user_address`
+(`main.md`). Where the engine shows no
 folder, a folder is refused as one, whether it comes as a folder's
 `file:` URL with or without its closing slash, typed by hand with
 `file://`, or as a package (a folder named like `Some.app`, which Finder
 shows as one file); a file beside it, a web address and a `file:`
 address that isn't there go through, as the same URL a typed address
 would make. Where the engine shows folders, the folder goes through too.
-Text that isn't an address and an address the policy refuses keep their
-own reasons. This fails if one form of a folder's address is judged
-differently from another, if the platform's answer is ignored, or if
-`user_address` drops the address or policy checks.
+Text with a space is a search from the address field (D215) and is still
+refused as an address only (`address_only`). An address the policy
+refuses keeps the policy's reason. This fails if one form of a folder's
+address is judged differently from another, if the platform's answer is
+ignored, or if `user_address` drops the address or policy checks.
 
 ```rust
 #[test]
@@ -4760,18 +5860,22 @@ fn every_way_in_takes_one_folder_decision() {
     let file_url = url::Url::from_file_path(&file).unwrap().to_string();
     let gone_url = url::Url::from_file_path(dir.join("gone")).unwrap().to_string();
     for folder in [&dir_url, &bare_dir_url, &typed_dir, &package_url] {
-        assert_eq!(user_address(folder, false), Err(Refused::Folder), "{folder}");
-        assert_eq!(user_address(folder, true), Ok(normalize_input(folder).unwrap()), "{folder}, shown where folders are");
-        assert_eq!(user_address(&format!("  {folder}  "), false), Err(Refused::Folder), "{folder}, typed with spaces");
+        assert_eq!(user_address(folder, false, false), Err(Refused::Folder), "{folder}");
+        assert_eq!(user_address(folder, true, false), Ok(normalize_input(folder).unwrap()), "{folder}, shown where folders are");
+        assert_eq!(user_address(&format!("  {folder}  "), false, false), Err(Refused::Folder), "{folder}, typed with spaces");
     }
     for taken in [&file_url, &gone_url, "https://example.com/", "example.com"] {
-        assert_eq!(user_address(taken, false), Ok(normalize_input(taken).unwrap()), "{taken}");
+        assert_eq!(user_address(taken, false, false), Ok(normalize_input(taken).unwrap()), "{taken}");
     }
-    assert_eq!(user_address("not an address at all", false), Err(Refused::NotAnAddress));
-    assert_eq!(user_address("", false), Err(Refused::NotAnAddress));
-    assert_eq!(user_address(&format!("{dir_url}{}", "a".repeat(MAX_URL)), false), Err(Refused::NotAnAddress));
-    assert_eq!(user_address("javascript:alert(1)", false), Err(Refused::Policy(crate::viewer::Reason::Script)));
-    assert_eq!(user_address("http://example.com/", false), Err(Refused::Policy(crate::viewer::Reason::PlainHttp)));
+    assert_eq!(address_only("not an address at all", false), Err(Refused::NotAnAddress));
+    assert_eq!(
+        user_address("not an address at all", false, false),
+        Ok("https://search.brave.com/search?q=not%20an%20address%20at%20all".to_string())
+    );
+    assert_eq!(user_address("", false, false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address(&format!("{dir_url}{}", "a".repeat(MAX_URL)), false, false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address("javascript:alert(1)", false, false), Err(Refused::Policy(crate::viewer::Reason::Script)));
+    assert_eq!(user_address("http://example.com/", false, false), Err(Refused::Policy(crate::viewer::Reason::PlainHttp)));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
@@ -5118,7 +6222,7 @@ fn the_outline_the_pane_and_the_bar_follow_the_focus() {
         let marked: Vec<String> =
             ui.pane(|_| false).rows.iter().flat_map(|r| r.pages.clone()).filter(|p| p.active).map(|p| p.id).collect();
         assert_eq!(marked, std::slice::from_ref(&focused.id), "{name}: the pane's mark");
-        let bar = ui.bar(BarPage::default(), false, "n").expect("a notice is always sent");
+        let bar = ui.bar(BarPage::default(), false, true).expect("a forced state is always sent");
         assert_eq!(bar.terminal, focused.kind == Kind::Terminal, "{name}: the bar's kind");
     }
 }
@@ -5333,6 +6437,37 @@ fn cards_go_where_pages_have_no_view() {
 }
 ```
 
+A lane added from Favorites is previewed as that lane (D218): the viewers
+show its pages, which have no views, so their cards show the titles and,
+as the pills' lines do, the hosts, or "Local file" (the Human,
+2026-12-04). The rows themselves stay on the lane that was selected, so
+the release does not load the new one. This fails if the preview shows
+the old lane, selects the new one in the rows, or a card shows a full
+address.
+
+```rust
+#[test]
+fn an_added_lane_is_previewed_as_unloaded_cards() {
+    let mut ui = Ui::new(three(), String::new());
+    assert!(ui.rows.select("t2"));
+    let before = (shape(&ui.rows), ui.rows.selected().map(str::to_string));
+    let drop = PaneMessage::AddLane {
+        urls: vec!["https://a.example/path?q=1".into(), "file:///home/u/b.html".into()],
+        titles: vec!["A".into(), "B".into()],
+        section: None,
+        at: 0,
+    };
+    assert!(ui.preview_drop(Some(drop)));
+    let (shown, focus) = ui.on_screen();
+    assert_eq!(shown.len(), 2, "the new lane's two pages");
+    assert_eq!(focus.as_deref(), Some(shown[0].as_str()));
+    assert_eq!(ui.card(&shown[0]), Some(Card { title: "A".into(), detail: "a.example".into() }));
+    assert_eq!(ui.card(&shown[1]), Some(Card { title: "B".into(), detail: "Local file".into() }));
+    assert_eq!((shape(&ui.rows), ui.rows.selected().map(str::to_string)), before, "the rows stay");
+    assert!(ui.rows.rows().iter().all(|r| r.pages.iter().all(|p| p.url != "https://a.example/path?q=1")));
+}
+```
+
 A card may only say it is ready. This fails if it could send anything else.
 
 ```rust
@@ -5370,15 +6505,15 @@ fn the_shield_says_when_a_member_is_fixed() {
         "Trusted: click to stop trusting the web. Some trust settings are fixed in Settings"
     );
     let mut ui = sample_ui();
-    let first = ui.bar(BarPage::default(), false, "").expect("the first state is sent");
+    let first = ui.bar(BarPage::default(), false, false).expect("the first state is sent");
     assert_eq!(first.shield, shield_label(false, false));
     for member in MEMBERS {
         for link in [Link::Safer, Link::Looser] {
             ui.set_settings(Settings { trust: TrustLinks::default().with(member, link), ..ui.settings.clone() });
-            let fixed = ui.bar(BarPage::default(), true, "").expect("a fix is a new state");
+            let fixed = ui.bar(BarPage::default(), true, false).expect("a fix is a new state");
             assert_eq!((fixed.shield, fixed.trusted), (shield_label(true, true), true), "{member:?} {link:?}");
             ui.set_settings(Settings { trust: TrustLinks::default(), ..ui.settings.clone() });
-            let back = ui.bar(BarPage::default(), true, "").expect("following again is a new state");
+            let back = ui.bar(BarPage::default(), true, false).expect("following again is a new state");
             assert_eq!(back.shield, shield_label(true, false));
         }
     }
@@ -5391,7 +6526,7 @@ fn bar_of(selected: Option<&str>, page: BarPage) -> ChromeState {
     if let Some(r) = selected {
         assert!(ui.rows.select(r));
     }
-    ui.bar(page, false, "").expect("the first state is sent")
+    ui.bar(page, false, false).expect("the first state is sent")
 }
 ```
 
@@ -5423,7 +6558,7 @@ fn the_empty_page_is_the_launcher() {
     let launcher = |page| {
         let mut ui = sample_ui();
         ui.rows.new_launcher();
-        ui.bar(page, false, "").expect("the first state is sent")
+        ui.bar(page, false, false).expect("the first state is sent")
     };
     let views = || {
         [
@@ -5442,7 +6577,7 @@ fn the_empty_page_is_the_launcher() {
         let id = ui.rows.ids().take();
         assert!(ui.rows.open_after("e1", id.clone(), ""));
         assert_eq!(ui.rows.focused_page().map(|p| p.id.clone()), Some(id));
-        let s = ui.bar(page, false, "").expect("the first state is sent");
+        let s = ui.bar(page, false, false).expect("the first state is sent");
         assert!(!s.empty_page && !s.terminal && !s.nothing_shown, "a page opened with no address: {s:?}");
     }
     let s = bar_of(Some("r4"), BarPage { url: "https://p2.example/".into(), ..BarPage::default() });
@@ -5468,11 +6603,11 @@ fn the_error_page_state_holds_the_refused_address() {
         let s = bar_of(selected, refused());
         assert!(s.refused && s.url == "hello" && s.can_go_back && !s.can_go_forward && !s.loading, "{s:?}");
         assert!(!s.empty_page && !s.terminal && !s.nothing_shown, "{selected:?}: {s:?}");
-        assert!(s.notice.is_empty(), "no notice in the field: {s:?}");
+        assert_eq!(s.bell.count, 0, "no notice anywhere: {s:?}");
     }
     let mut ui = sample_ui();
     ui.rows.new_launcher();
-    let s = ui.bar(refused(), false, "").expect("the first state is sent");
+    let s = ui.bar(refused(), false, false).expect("the first state is sent");
     assert!(s.refused && !s.empty_page, "over the launcher: {s:?}");
     assert!(!bar_of(Some("r4"), BarPage::default()).refused);
 }
@@ -5517,16 +6652,16 @@ fn the_bar_can_go_home_from_any_viewer_but_home() {
     assert!(bar_of(Some("r1"), BarPage::default()).can_go_home, "a terminal");
     let mut ui = sample_ui();
     assert!(ui.rows.select_page("r2", "e2"));
-    assert!(ui.bar(BarPage::default(), false, "").unwrap().can_go_home, "a pair's second half");
+    assert!(ui.bar(BarPage::default(), false, false).unwrap().can_go_home, "a pair's second half");
     let refused = BarPage { url: "hello".into(), refused: true, ..BarPage::default() };
     assert!(bar_of(Some("r4"), refused).can_go_home, "an error page over a web page");
     assert!(!bar_of(None, BarPage::default()).can_go_home, "nothing selected");
     let mut ui = sample_ui();
     ui.rows.new_launcher();
-    let s = ui.bar(BarPage::default(), false, "").unwrap();
+    let s = ui.bar(BarPage::default(), false, false).unwrap();
     assert!(s.empty_page && !s.can_go_home, "the launcher is home: {s:?}");
     let refused = BarPage { url: "hello".into(), refused: true, ..BarPage::default() };
-    let s = ui.bar(refused, false, "").unwrap();
+    let s = ui.bar(refused, false, false).unwrap();
     assert!(s.can_go_home, "an error page over the launcher isn't home: {s:?}");
 }
 ```
@@ -5571,7 +6706,7 @@ fn the_bar_and_the_menu_agree_on_home() {
             if launcher {
                 ui.rows.new_launcher();
             }
-            let bar = ui.bar(page(), false, "").expect("the first state is sent").can_go_home;
+            let bar = ui.bar(page(), false, false).expect("the first state is sent").can_go_home;
             let mac = items(&ui, System::Mac)[&Command::Home].enabled;
             let linux = ui.menu_applies(System::Linux, Command::Home);
             assert_eq!((bar, mac, linux), (want, want, want), "{what}, home {home:?}: the bar's Home, the Mac's item, Linux's");
@@ -5602,7 +6737,7 @@ fn the_bar_shows_a_terminals_folder_and_no_other_kinds() {
     }
     let mut ui = sample_ui();
     ui.rows.new_launcher();
-    let s = ui.bar(with(""), false, "").expect("the first state is sent");
+    let s = ui.bar(with(""), false, false).expect("the first state is sent");
     assert!(s.empty_page && s.folder.is_empty(), "the launcher: {s:?}");
     let s = bar_of(Some("r1"), BarPage { refused: true, ..with("hello") });
     assert!(s.refused && !s.terminal && s.folder.is_empty(), "an error page over a terminal: {s:?}");
@@ -5623,7 +6758,7 @@ fn the_bar_tells_the_three_kinds_apart() {
     assert_eq!(kinds(&bar_of(Some("r4"), BarPage { url: "https://p2.example/".into(), ..BarPage::default() })), (false, false));
     let mut ui = sample_ui();
     ui.rows.new_launcher();
-    assert_eq!(kinds(&ui.bar(BarPage::default(), false, "").unwrap()), (false, true), "the launcher");
+    assert_eq!(kinds(&ui.bar(BarPage::default(), false, false).unwrap()), (false, true), "the launcher");
 }
 ```
 
@@ -5645,20 +6780,493 @@ fn a_folder_is_shown_from_home() {
 }
 ```
 
-A state the same as the last one sent isn't sent again, unless it has a
-notice: a notice is always sent. A changed state is sent. This fails if an
-unchanged state is sent, or a new one or a notice isn't.
+A state the same as the last one sent isn't sent again, unless main
+forces it (the bar's page loaded again, or a notice just came). A changed
+state is sent. This fails if an unchanged state is sent, or a new or
+forced one isn't.
 
 ```rust
 #[test]
-fn the_bar_is_sent_a_state_only_when_it_changed_or_has_a_notice() {
+fn the_bar_is_sent_a_state_only_when_it_changed_or_is_forced() {
     let mut ui = sample_ui();
-    assert!(ui.bar(BarPage::default(), false, "").is_some(), "the first");
-    assert!(ui.bar(BarPage::default(), false, "").is_none(), "the same again");
-    assert_eq!(ui.bar(BarPage::default(), false, "n").map(|s| s.notice), Some("n".to_string()));
-    assert!(ui.bar(BarPage::default(), false, "n").is_some(), "the same notice again");
+    assert!(ui.bar(BarPage::default(), false, false).is_some(), "the first");
+    assert!(ui.bar(BarPage::default(), false, false).is_none(), "the same again");
+    assert!(ui.bar(BarPage::default(), false, true).is_some(), "forced");
+    assert!(ui.bar(BarPage::default(), false, true).is_some(), "forced again");
     ui.rows.set_pane(true);
-    assert!(ui.bar(BarPage::default(), false, "").is_some_and(|s| s.pane_open), "changed");
+    assert!(ui.bar(BarPage::default(), false, false).is_some_and(|s| s.pane_open), "changed");
+}
+```
+
+### The notices
+
+The kinds (the Human, 2026-12-04): today's, each with its title (the
+collapsed line), its details, its actions, and whether it is
+acknowledge-only. Trust at launch needs an answer, Trust now or
+Settings, as ruled; every other kind (the bar's old text notices) is
+acknowledge-only. This fails if a kind's words or actions drift from
+what the pane is meant to show, or an answer-needed kind could be
+acknowledged.
+
+```rust
+#[test]
+fn the_notice_kinds_read_as_ruled() {
+    let k = NoticeKind::TrustAtLaunch;
+    assert_eq!((k.title(), k.detail().as_str()), ("Started untrusted", "Your trust-at-launch setting couldn't be read, so Mako started untrusted."));
+    assert_eq!(k.actions(), &[NoticeAction::TrustNow, NoticeAction::Settings]);
+    assert!(!k.acknowledge_only() && k.has_condition());
+    assert_eq!((NoticeAction::TrustNow.label(), NoticeAction::Settings.label()), ("Trust now", "Settings"));
+    let refused = NoticeKind::Refused(Refused::Policy(crate::viewer::Reason::PlainHttp));
+    assert_eq!(refused.title(), "This address was refused");
+    assert_eq!(refused.detail(), "Refused: plain HTTP is only allowed on your local network");
+    let not = NoticeKind::Refused(Refused::NotAnAddress);
+    assert_eq!((not.title(), not.detail()), ("This isn't an address", Refused::NotAnAddress.reason().to_string()));
+    let shell = NoticeKind::ShellEnded("The shell ended with an error (exit status 3).".into());
+    assert_eq!((shell.title(), shell.detail().as_str()), ("A shell ended with an error", "The shell ended with an error (exit status 3)."));
+    let unopened = NoticeKind::PageNotOpened { page: "e1".into(), name: "example.com".into() };
+    assert_eq!(unopened.detail(), "example.com couldn't be opened. Select its lane to try again.");
+    let named = |title: &str, url: &str| page_name(&Page { id: "e1".into(), title: title.into(), url: url.into(), kind: Kind::Page, zoom: None });
+    assert_eq!(named("Example", "https://example.com/a"), "Example", "its title");
+    assert_eq!(named("", "https://example.com/a"), "example.com", "with none, its host");
+    assert_eq!(named("", "file:///home/u/a.html"), "Local file");
+    let unshown = NoticeKind::ErrorPageUnshown { heading: "This link was refused", reason: "why".into() };
+    assert_eq!((unshown.title(), unshown.detail().as_str()), ("This link was refused", "why"));
+    for k in [refused, not, shell, unopened, unshown] {
+        assert!(k.acknowledge_only() && k.actions().is_empty(), "{k:?}");
+    }
+}
+```
+
+A notice stays until it is answered, acknowledged, or its condition no
+longer holds; there is no timer. Trust at launch holds while the switch
+is untrusted and At launch unread: a flip by any means (the conditions
+say trusted) or At launch set (no longer unread) takes it away, and
+nothing else does. A page not opened holds while that page is in the
+navigator without a view, whichever lane is shown (the Human,
+2026-12-04), so another page's view, or another lane's selection,
+doesn't take it away; its page opening or being closed does. An
+acknowledge-only kind without a condition never goes by itself. A kind
+with a condition is one at a time, a page's one per page: adding it
+again while it is open adds nothing. This fails if a notice outlives its
+condition, goes while it still holds, or a state's notice is doubled.
+
+```rust
+#[test]
+fn a_notice_goes_when_its_condition_ends() {
+    let not_opened = |page: &str, name: &str| NoticeKind::PageNotOpened { page: page.into(), name: name.into() };
+    let unread = NoticeConditions { trusted: false, launch_unread: true, unopened: vec!["e1".into(), "e2".into()], passwords_open: false };
+    let mut n = Notices::default();
+    let tal = n.add(NoticeKind::TrustAtLaunch, "10:00".into()).expect("added");
+    let page = n.add(not_opened("e1", "a.test"), "10:01".into()).expect("added");
+    let other = n.add(not_opened("e2", "b.test"), "10:01".into()).expect("another page's is its own");
+    let shell = n.add(NoticeKind::ShellEnded("x".into()), "10:02".into()).expect("added");
+    assert_eq!(n.add(NoticeKind::TrustAtLaunch, "10:03".into()), None, "one at a time");
+    assert_eq!(n.add(not_opened("e1", "A title since"), "10:03".into()), None, "one per page");
+    assert_eq!(n.add(NoticeKind::ShellEnded("x".into()), "10:03".into()), Some(shell), "an event's notice can come twice: merged");
+    let again = n.add(NoticeKind::ShellEnded("y".into()), "10:03".into()).expect("another text is another notice");
+    assert_eq!(n.prune(&unread), Vec::<u64>::new(), "every condition holds");
+    assert_eq!(n.prune(&NoticeConditions { trusted: true, ..unread.clone() }), vec![tal], "a flip to trusted");
+    let tal2 = n.add(NoticeKind::TrustAtLaunch, "10:04".into()).expect("gone, so it can come again");
+    assert_eq!(n.prune(&NoticeConditions { launch_unread: false, ..unread.clone() }), vec![tal2], "At launch set");
+    assert_eq!(n.prune(&NoticeConditions { unopened: vec!["e2".into()], ..unread.clone() }), vec![page], "e1 opened (or closed)");
+    assert_eq!(n.prune(&NoticeConditions { unopened: vec![], ..unread }), vec![other], "e2 too");
+    assert_eq!(n.prune(&NoticeConditions::default()), Vec::<u64>::new(), "an event's notice has no condition");
+    assert_eq!(n.sorted().iter().map(|x| x.id).collect::<Vec<_>>(), vec![again, shell]);
+    assert_eq!(n.get(shell).map(|x| x.count), Some(2));
+}
+```
+
+A password typed in an address and refused at the member's safer form
+gives a notice whose one answer is Settings (`PasswordRefused`, the
+Human, 2026-12-04, b1): not acknowledge-only, one open at a time, and
+gone once the member's looser form is in force (`passwords_open`: a flip
+while it follows the switch, or Always open), or once Settings is taken.
+This fails if it has no Settings action, can be acknowledged away
+unanswered, piles up, or stays once a password would open.
+
+```rust
+#[test]
+fn a_refused_password_offers_settings_until_it_would_open() {
+    let kind = NoticeKind::PasswordRefused;
+    assert_eq!(kind.actions(), &[NoticeAction::Settings]);
+    assert!(!kind.acknowledge_only() && kind.has_condition());
+    let safer = NoticeConditions::default();
+    let looser = NoticeConditions { passwords_open: true, ..NoticeConditions::default() };
+    let mut n = Notices::default();
+    let id = n.add(kind.clone(), "21:00".into()).expect("added");
+    assert_eq!(n.add(kind.clone(), "21:01".into()), None, "one open at a time");
+    assert!(!n.acknowledge(id) && n.acknowledge_all() == 0, "answered, not acknowledged");
+    assert_eq!(n.prune(&safer), Vec::<u64>::new(), "still refused");
+    assert_eq!(n.prune(&looser), vec![id], "a password would open now");
+    let id = n.add(kind, "21:02".into()).unwrap();
+    assert_eq!(n.act(id, NoticeAction::Settings), Some(NoticeAction::Settings));
+    assert_eq!(n.count(), 0, "Settings answers it");
+}
+```
+
+Identical notices merge into one with a count (the Human, 2026-12-04):
+the same kind, text and subject counts the open one up, moves it to the
+newest place and gives it the new time, keeping its id; anything that
+differs (another kind, another text) is a notice of its own. The pane is
+sent the count. Acknowledging a merged notice removes it whatever its
+count, and the next one like it starts again at 1, with a new id. A page
+refused a thousand times makes one notice. A kind with a condition is
+not counted: it tells of a state, which is open once. This fails if
+identical notices pile up, differing ones merge, a merged one keeps its
+old place or time, or a count outlives its notice.
+
+```rust
+#[test]
+fn identical_notices_merge_into_one_with_a_count() {
+    let plain = NoticeKind::Refused(Refused::Policy(crate::viewer::Reason::PlainHttp));
+    let mut n = Notices::default();
+    let a = n.add(plain.clone(), "10:00".into()).unwrap();
+    let b = n.add(NoticeKind::Refused(Refused::NotAnAddress), "10:01".into()).unwrap();
+    let c = n.add(NoticeKind::Refused(Refused::Policy(crate::viewer::Reason::Script)), "10:02".into()).unwrap();
+    assert_eq!(n.add(plain.clone(), "10:03".into()), Some(a), "merged into the open one");
+    let ids = |n: &Notices| n.sorted().iter().map(|x| x.id).collect::<Vec<_>>();
+    assert_eq!(ids(&n), vec![a, c, b], "moved to the newest place");
+    assert_eq!(n.latest().map(|x| x.id), Some(a));
+    let state = n.state();
+    assert_eq!((state.items[0].count, state.items[0].when.as_str()), (2, "10:03"), "counted, its time the last");
+    assert_eq!((state.items[1].count, state.items[2].count), (1, 1));
+    for _ in 0..1000 {
+        n.add(plain.clone(), "10:04".into());
+    }
+    assert_eq!((n.count(), n.get(a).map(|x| x.count)), (3, Some(1002)), "a page can add one notice, not a list");
+    n.set_newest_first(false);
+    assert_eq!(ids(&n), vec![b, c, a], "oldest first, by the last coming");
+    assert!(n.acknowledge(a), "acknowledged whatever its count");
+    assert_eq!(n.get(a), None);
+    let d = n.add(plain, "10:05".into()).unwrap();
+    assert!(d > c && n.get(d).map(|x| x.count) == Some(1), "the next one is new");
+    assert_eq!(n.add(NoticeKind::TrustAtLaunch, "10:06".into()).and_then(|id| n.get(id)).map(|x| x.count), Some(1));
+    assert_eq!(n.add(NoticeKind::TrustAtLaunch, "10:07".into()), None, "a state's notice is not counted");
+    assert_eq!(n.acknowledge_all(), 3);
+    assert_eq!(n.count(), 1);
+}
+```
+
+Answers and acknowledgements act only on a notice still open, and only
+as its kind allows: an answer-needed notice takes only its own actions
+and no ✓, an acknowledge-only one only its ✓. Acknowledge All removes
+every acknowledge-only notice and keeps the ones that need an answer. An
+id is never reused, so a stale message names nothing new. This fails if
+a stale or wrong message acts, or Acknowledge All takes a notice that
+needs an answer.
+
+```rust
+#[test]
+fn acknowledge_all_keeps_the_notices_that_need_an_answer() {
+    let mut n = Notices::default();
+    assert_eq!(n.act(1, NoticeAction::TrustNow), None, "no notice at all");
+    assert!(!n.acknowledge(1));
+    let tal = n.add(NoticeKind::TrustAtLaunch, "09:00".into()).unwrap();
+    let a = n.add(NoticeKind::Refused(Refused::NotAnAddress), "09:01".into()).unwrap();
+    let b = n.add(NoticeKind::ShellEnded("x".into()), "09:02".into()).unwrap();
+    let c = n.add(NoticeKind::Refused(Refused::Folder), "09:03".into()).unwrap();
+    assert_eq!((n.count(), n.acknowledgeable()), (4, 3));
+    assert!(!n.acknowledge(tal), "a notice that needs an answer has no ✓");
+    assert_eq!(n.act(a, NoticeAction::TrustNow), None, "an acknowledge-only notice has no action");
+    assert_eq!(n.act(c + 1, NoticeAction::Settings), None, "never given");
+    assert!(n.acknowledge(b));
+    assert!(!n.acknowledge(b), "already gone");
+    assert_eq!(n.acknowledge_all(), 2, "a and c");
+    assert_eq!((n.count(), n.acknowledgeable()), (1, 0));
+    assert_eq!(n.acknowledge_all(), 0, "none left to acknowledge");
+    assert_eq!(n.sorted()[0].id, tal, "the one that needs an answer stays");
+    assert_eq!(n.act(tal, NoticeAction::Settings), Some(NoticeAction::Settings));
+    assert_eq!(n.act(tal, NoticeAction::Settings), None, "answered: gone");
+    let d = n.add(NoticeKind::TrustAtLaunch, "09:04".into()).unwrap();
+    assert!(d > c, "a new notice has a new id");
+    assert_eq!(n.act(tal, NoticeAction::TrustNow), None, "an old id names nothing new");
+    assert_eq!(n.count(), 1);
+}
+```
+
+The order (the Human, 2026-12-04): newest first by default, oldest
+first when chosen, by the order the notices came (their ids), whatever
+their times say; the pane is sent them in that order, with the order
+itself. This fails if the default is oldest first, the switch doesn't
+reverse the list, or a change of order is misreported.
+
+```rust
+#[test]
+fn notices_sort_newest_first_or_oldest_first() {
+    let mut n = Notices::default();
+    let a = n.add(NoticeKind::Refused(Refused::NotAnAddress), "12:00".into()).unwrap();
+    let b = n.add(NoticeKind::TrustAtLaunch, "11:00".into()).unwrap();
+    let c = n.add(NoticeKind::ShellEnded("x".into()), "12:00".into()).unwrap();
+    let ids = |n: &Notices| n.state().items.iter().map(|i| i.id).collect::<Vec<_>>();
+    assert!(n.newest_first(), "the default");
+    assert_eq!(ids(&n), vec![c, b, a]);
+    assert!(n.set_newest_first(false), "a change");
+    assert!(!n.set_newest_first(false), "the same again: none");
+    assert_eq!((ids(&n), n.state().newest), (vec![a, b, c], false));
+    assert!(n.set_newest_first(true));
+    assert_eq!(ids(&n), vec![c, b, a]);
+    assert_eq!(n.latest().map(|x| x.id), Some(c), "the newest whatever the order");
+}
+```
+
+What the pane and the bar are sent: each notice's id, title, details,
+time, whether it takes a ✓, and its buttons (none for an
+acknowledge-only one); the bell its count, whether the pane is open, and
+the newest notice's words for the live region. The pane's state is sent
+only when it changed, or when its page asks again (`forget_notices`);
+the notice pane is closed at the start and opens and closes by
+`set_notices_open`. This fails if the pages are sent anything else, a
+state is sent twice, or the bell's count is wrong.
+
+```rust
+#[test]
+fn the_notice_pane_and_the_bell_are_sent_the_notices() {
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    assert!(!ui.notices_open(), "closed at the start");
+    let bell = ui.bar(BarPage::default(), false, false).expect("the first state").bell;
+    assert_eq!((bell.count, bell.open, bell.latest), (0, false, None));
+    let id = ui.notices.add(NoticeKind::TrustAtLaunch, "08:30".into()).unwrap();
+    let ack = ui.notices.add(NoticeKind::Refused(Refused::NotAnAddress), "08:31".into()).unwrap();
+    assert!(ui.set_notices_open(true) && !ui.set_notices_open(true));
+    let json = serde_json::to_value(ui.notices_state().expect("the first state")).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "items": [
+                { "id": ack, "title": "This isn't an address", "detail": Refused::NotAnAddress.reason(), "when": "08:31",
+                  "count": 1, "acknowledge": true, "buttons": [] },
+                { "id": id, "title": "Started untrusted",
+                  "detail": "Your trust-at-launch setting couldn't be read, so Mako started untrusted.", "when": "08:30",
+                  "count": 1, "acknowledge": false,
+                  "buttons": [{ "action": "trust-now", "label": "Trust now" }, { "action": "settings", "label": "Settings" }] },
+            ],
+            "newest": true,
+            "acknowledgeable": 1,
+        })
+    );
+    assert_eq!(ui.notices_state(), None, "unchanged: not sent again");
+    ui.forget_notices();
+    assert!(ui.notices_state().is_some(), "a page loaded again asks again");
+    let bell = serde_json::to_value(ui.bar(BarPage::default(), false, false).expect("changed").bell).unwrap();
+    assert_eq!(
+        bell,
+        serde_json::json!({ "count": 2, "open": true,
+                            "latest": { "id": ack, "text": format!("This isn't an address. {}", Refused::NotAnAddress.reason()) } })
+    );
+    assert_eq!(ui.notices.acknowledge_all(), 1);
+    assert_eq!(ui.bar(BarPage::default(), false, false).expect("changed").bell.count, 1);
+    assert!(ui.notices_state().is_some(), "changed: sent");
+}
+```
+
+At launch can't be read (the Human, 2026-12-01): a bad value, or a file
+that can't be read at all, is `launch_unread`, and is not in the
+Sidebar's notice; a file with only that problem gives no Sidebar notice,
+and is still set aside at the first change. No file (a first launch), a
+version-1 file without the key and a good value are all read. In a
+version-2 file the key missing is damage, as a bad value is (the Human,
+2026-12-04, Q1). This fails if a bad or missing value were taken for
+as-quit unreported, or the Sidebar were given the trust-at-launch
+problem.
+
+```rust
+fn current_without(key: &str) -> String {
+    Settings::default().to_toml().lines().filter(|l| !l.starts_with(&format!("{key} ="))).map(|l| format!("{l}\n")).collect()
+}
+
+#[test]
+fn an_unread_trust_at_launch_is_told_apart() {
+    let current = Settings::default().to_toml();
+    for text in ["version = 1\n", "version = 1\ntrust-at-launch = \"as-quit\"\n", "version = 1\ntrust-at-launch = \"always-untrusted\"\n", &current] {
+        let r = Settings::read(text, false);
+        assert!(!r.launch_unread && r.launch.is_none() && r.problems.is_empty(), "{text}: {r:?}");
+    }
+    let r = Settings::read("version = 1\nzoom = 7\ntrust-at-launch = \"always\"\n", false);
+    assert!(r.launch_unread, "{r:?}");
+    assert_eq!(r.problems.len(), 1, "the zoom's only: {r:?}");
+    assert!(r.problems[0].starts_with("zoom ("), "{r:?}");
+    assert!(r.launch.as_deref().is_some_and(|l| l.starts_with("trust-at-launch (")), "{r:?}");
+    let r = Settings::read(&current_without("trust-at-launch"), false);
+    assert!(r.launch_unread && r.problems.is_empty() && r.launch.as_deref() == Some("trust-at-launch (missing)"), "{r:?}");
+    for whole in ["not toml [", "zoom = 1.5\n", "version = 9\n"] {
+        let r = Settings::read(whole, false);
+        assert!(r.launch_unread && r.launch.is_none() && r.problems.len() == 1, "{whole}: {r:?}");
+    }
+
+    let dir = settings_folder("launch-unread");
+    let (file, _, notice) = SettingsFile::read(&dir, false);
+    assert!(!file.launch_unread() && notice.is_none(), "no file: a first launch");
+    std::fs::write(dir.join(SETTINGS_FILE), current.replace("\"as-quit\"", "3")).unwrap();
+    let (mut file, s, notice) = SettingsFile::read(&dir, false);
+    assert!(file.launch_unread(), "a bad value");
+    assert_eq!(notice, None, "the notice pane's notice, not the Sidebar's");
+    assert_eq!(s.trust_at_launch, TrustAtLaunch::AsQuit, "the setting itself at its default");
+    let changed = Settings { zoom: 1.5, ..s };
+    assert!(matches!(file.save(&changed), Saved::Written));
+    let kept = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).any(|e| {
+        e.file_name().to_string_lossy().starts_with("settings.toml.damaged-")
+    });
+    assert!(kept, "the file with the bad value is set aside at the first change");
+    std::fs::write(dir.join(SETTINGS_FILE), current.replace("\"as-quit\"", "\"x\"").replace("zoom = 1.0", "zoom = 7")).unwrap();
+    let (file, _, notice) = SettingsFile::read(&dir, false);
+    let notice = notice.expect("the zoom's notice");
+    assert!(file.launch_unread() && notice.contains("zoom") && !notice.contains("trust-at-launch"), "{notice}");
+    std::fs::write(dir.join(SETTINGS_FILE), "not toml [").unwrap();
+    let (file, _, notice) = SettingsFile::read(&dir, false);
+    assert!(file.launch_unread() && notice.is_some(), "a file not read at all: both");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+The version (the Human, 2026-12-04, Q1, D230): an older file, version 1
+or 2, is read with each key it lacks at its default (At launch as it
+was at quit, a member following the switch, unreported) and is written
+again at once as version 3, the settings it held kept. A version-2 file
+as the browser before passwords in addresses wrote it, every key but
+`address-passwords`, is no damage. A version-3 file lacking a key is
+damaged: that key, a `[trust]` member, or the table, each reported as
+missing and at its default, the file left as it is until the first
+change. This fails if an old file were left old, lost a setting it
+held, or were reported damaged for a key from after it, or a current
+file's missing key passed unreported.
+
+```rust
+#[test]
+fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() {
+    assert_eq!(SETTINGS_VERSION, 3);
+    let dir = settings_folder("older");
+    std::fs::write(dir.join(SETTINGS_FILE), "version = 1\nzoom = 1.5\n[trust]\nhistory = \"always-safer\"\n").unwrap();
+    let (file, s, notice) = SettingsFile::read(&dir, false);
+    assert!(!file.launch_unread() && notice.is_none(), "an old file is no damage");
+    assert_eq!((s.zoom, s.trust.history, s.trust_at_launch), (1.5, Link::Safer, TrustAtLaunch::AsQuit));
+    let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+    assert_eq!(written, s.to_toml(), "written again at once, whole");
+    assert!(written.starts_with("version = 3\n") && written.contains("trust-at-launch = \"as-quit\""), "{written}");
+    let (_, again, notice) = SettingsFile::read(&dir, false);
+    assert!(notice.is_none() && again == s, "the next launch reads a current file");
+    assert_eq!(s.trust.address_passwords, Link::Follows, "a member the old file never had follows the switch");
+    assert!(written.contains("address-passwords = \"follow-trust\"\n"), "and is written in: {written}");
+
+    let v2 = Settings { zoom: 1.5, trust: TrustLinks::default().with(Member::History, Link::Safer), ..Settings::default() }
+        .to_toml()
+        .replace("version = 3\n", "version = 2\n")
+        .replace("address-passwords = \"follow-trust\"\n", "");
+    let dir3 = settings_folder("older-v2");
+    std::fs::write(dir3.join(SETTINGS_FILE), &v2).unwrap();
+    let (file, s2, notice) = SettingsFile::read(&dir3, false);
+    assert!(!file.launch_unread() && notice.is_none(), "a version-2 file without the new member is no damage: {notice:?}");
+    assert_eq!((s2.zoom, s2.trust.history, s2.trust.address_passwords), (1.5, Link::Safer, Link::Follows));
+    let written = std::fs::read_to_string(dir3.join(SETTINGS_FILE)).unwrap();
+    assert_eq!(written, s2.to_toml(), "written again at once as version 3, whole");
+    let _ = std::fs::remove_dir_all(&dir3);
+    let aside = |dir: &Path| std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("damaged")).count();
+    assert_eq!(aside(&dir), 0, "nothing set aside: nothing was damaged");
+
+    std::fs::write(dir.join(SETTINGS_FILE), "version = 1\nzoom = 7\n").unwrap();
+    let (_, s, notice) = SettingsFile::read(&dir, false);
+    let notice = notice.expect("the zoom's notice");
+    assert!(notice.contains("zoom") && notice.contains("was kept beside"), "{notice}");
+    assert_eq!(aside(&dir), 1, "a damaged old file is set aside before it is written again");
+    let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+    assert_eq!(s.zoom, 1.0, "the bad zoom at its default in memory");
+    assert!(written.starts_with("version = 3\n") && written.contains("zoom = 7\n"), "the bad value kept as written: {written}");
+    let (_, _, notice) = SettingsFile::read(&dir, false);
+    assert!(notice.is_some_and(|n| n.contains("zoom (")), "still damage at the next launch");
+
+    // A bad At launch is kept too, so the next launch is untrusted, as in
+    // a version-2 file; only missing keys are filled (the Human, 2026-12-04).
+    let dir2 = settings_folder("older-launch");
+    std::fs::write(dir2.join(SETTINGS_FILE), "version = 1\ntrust-at-launch = \"sometimes\"\nmystery = 3\n").unwrap();
+    let (file, s, _) = SettingsFile::read(&dir2, false);
+    assert!(file.launch_unread() && s.trust_at_launch == TrustAtLaunch::AsQuit, "untrusted this launch");
+    let written = std::fs::read_to_string(dir2.join(SETTINGS_FILE)).unwrap();
+    assert!(written.starts_with("version = 3\n") && written.contains("trust-at-launch = \"sometimes\"") && written.contains("mystery = 3"), "{written}");
+    let (again, _, notice) = SettingsFile::read(&dir2, false);
+    assert!(again.launch_unread(), "and the next launch untrusted too, not as-quit: {written}");
+    assert!(notice.is_some_and(|n| n.contains("mystery")), "the unknown key still reported");
+    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta"] {
+        assert!(written.contains(&format!("\n{key} = ")), "{key} filled in: {written}");
+    }
+    assert!(
+        written.contains("[trust]\naddress-passwords = \"follow-trust\"\nblocking = \"follow-trust\"\nhistory = \"follow-trust\"\nsite-data = \"follow-trust\"\n"),
+        "{written}"
+    );
+    let _ = std::fs::remove_dir_all(&dir2);
+
+    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "trust"] {
+        let text = if key == "trust" {
+            let full = Settings::default().to_toml();
+            full[..full.find("[trust]").unwrap()].to_string()
+        } else {
+            current_without(key)
+        };
+        let r = Settings::read(&text, false);
+        assert_eq!(r.problems, vec![format!("{key} (missing)")], "{key}: {r:?}");
+        assert!(!r.launch_unread && !r.older, "{key}");
+    }
+    let text = Settings::default().to_toml().replace("site-data = \"follow-trust\"\n", "");
+    assert_eq!(Settings::read(&text, false).problems, vec!["trust.site-data (missing)".to_string()]);
+    let text = Settings::default().to_toml().replace("address-passwords = \"follow-trust\"\n", "");
+    assert_eq!(Settings::read(&text, false).problems, vec!["trust.address-passwords (missing)".to_string()]);
+    std::fs::write(dir.join(SETTINGS_FILE), current_without("zoom")).unwrap();
+    let (_, _, notice) = SettingsFile::read(&dir, false);
+    assert!(notice.is_some_and(|n| n.contains("zoom (missing)") && n.contains("left as it is")), "a current file is not rewritten at launch");
+    assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), current_without("zoom"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+A settings write that fails never leaves no file (review of W2,
+2026-12-04): the new text goes to a temporary file first, and a damaged
+file is set aside only once that is written, so a write that fails
+leaves `settings.toml` as it was, and nothing beside it. A version-1
+file whose update fails is said in the Sidebar's notice, with or without
+other damage, and a later failed save is said too. A temporary file's
+place taken by a folder makes every write here fail. This fails if a
+failed write lost the file, a failed update went unsaid, or it silenced
+the next failure.
+
+```rust
+#[test]
+fn a_failed_settings_write_keeps_the_file_and_is_said() {
+    let dir = settings_folder("write-fails");
+    let blocker = dir.join(format!("{SETTINGS_FILE}.tmp-{}", std::process::id()));
+    let names = |dir: &Path| {
+        let mut n: Vec<String> = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        n.sort();
+        n
+    };
+    let damaged = current_without("zoom");
+    std::fs::write(dir.join(SETTINGS_FILE), &damaged).unwrap();
+    let (mut file, s, notice) = SettingsFile::read(&dir, false);
+    assert!(notice.is_some_and(|n| n.contains("zoom (missing)")));
+    std::fs::create_dir(&blocker).unwrap();
+    let Saved::Failed { notice, .. } = file.save(&Settings { zoom: 1.5, ..s.clone() }) else { panic!("the write can't be made") };
+    assert!(notice.is_some_and(|n| n.starts_with("The settings couldn't be saved")));
+    assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), damaged, "the damaged file is still there, whole");
+    assert_eq!(names(&dir), vec![SETTINGS_FILE.to_string(), format!("{SETTINGS_FILE}.tmp-{}", std::process::id())], "nothing set aside");
+    std::fs::remove_dir(&blocker).unwrap();
+    assert!(matches!(file.save(&Settings { zoom: 1.5, ..s }), Saved::Written), "the next save tries again");
+    assert_eq!(names(&dir).len(), 2, "the file and the damaged one kept beside it: {:?}", names(&dir));
+    assert!(names(&dir)[1].starts_with("settings.toml.damaged-"));
+
+    for (old, other_damage) in [("version = 1\nzoom = 1.5\n", false), ("version = 1\nzoom = 7\n", true)] {
+        let dir = settings_folder(if other_damage { "update-fails-damaged" } else { "update-fails" });
+        let blocker = dir.join(format!("{SETTINGS_FILE}.tmp-{}", std::process::id()));
+        std::fs::write(dir.join(SETTINGS_FILE), old).unwrap();
+        std::fs::create_dir(&blocker).unwrap();
+        let (mut file, s, notice) = SettingsFile::read(&dir, false);
+        let notice = notice.expect("the failed update is said");
+        assert!(notice.contains("couldn't be updated to this version"), "{notice}");
+        assert_eq!(notice.contains("zoom ("), other_damage, "{notice}");
+        assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), old, "left as it was");
+        assert_eq!(names(&dir).len(), 2, "nothing set aside: {:?}", names(&dir));
+        let Saved::Failed { notice, .. } = file.save(&Settings { zoom: 1.25, ..s }) else { panic!("still blocked") };
+        assert!(notice.is_some(), "a later failed save is said too");
+        std::fs::remove_dir(&blocker).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 ```
 
@@ -5667,16 +7275,19 @@ fn the_bar_is_sent_a_state_only_when_it_changed_or_has_a_notice() {
 The pane is sent every row, with the selected one marked, each page with
 its detail line and whether it runs, and the notice. A web page with no
 address yet, added to the sample as `r5`, has the detail "Empty"; a local
-file, `r6`, has "Local file", not "Empty", although it has no host either
-(D90); and a launcher, `r7`, is titled "New", whatever title its page
+file, `r6`, has "Local file", running or not, not "Empty", although it
+has no host either (D90); and a launcher, `r7`, is titled "New", whatever title its page
 holds, with the detail "Launcher", the kind of thing it is (Q17). All
 three are loose rows put between the sample's loose rows and its section.
 A row in a section is sent with the section's id, a loose row with none;
 the sections are sent in the list's order, each with its name, whether it
 is collapsed and the index of the row where it starts, an empty one's
-the row after it. This fails if a row is marked wrongly, a detail line or
-a section is wrong, or the state is not the rows and sections in the
-list's order.
+the row after it. A web page that is not running (D218) has its host as
+its detail line, as a running one does, and its full address as its
+`tooltip`; a running page, a page with no address and a launcher have
+none (the Human, 2026-12-04). This fails if a row is marked wrongly, a
+detail line, a tooltip or a section is wrong, or the state is not the
+rows and sections in the list's order.
 
 ```rust
 #[test]
@@ -5692,7 +7303,7 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     assert_eq!(s.notice, "a notice");
     let rows: Vec<(&str, bool)> = s.rows.iter().map(|r| (r.id.as_str(), r.selected)).collect();
     assert_eq!(rows, [("r1", false), ("r4", false), ("r5", false), ("r6", false), ("r7", false), ("r2", true), ("r3", false)]);
-    let pane_page = |id: &str, detail: &str, kind: Kind, running, active| PanePage {
+    let pane_page = |id: &str, detail: &str, tooltip: &str, kind: Kind, running, active| PanePage {
         id: id.into(),
         title: id.into(),
         detail: detail.into(),
@@ -5701,9 +7312,16 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
         active,
         icon: String::new(),
         can_add_favorite: kind == Kind::Page && detail != "Empty",
+        tooltip: tooltip.into(),
     };
-    assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", Kind::Terminal, false, false)]);
-    assert_eq!(s.rows[5].pages, [pane_page("e1", "e1.example", Kind::Page, false, true), pane_page("e2", "e2.example", Kind::Page, true, false)]);
+    assert_eq!(s.rows[0].pages, [pane_page("p1", "Terminal", "", Kind::Terminal, false, false)]);
+    assert_eq!(
+        s.rows[5].pages,
+        [
+            pane_page("e1", "e1.example", "https://e1.example/", Kind::Page, false, true),
+            pane_page("e2", "e2.example", "", Kind::Page, true, false),
+        ]
+    );
     assert_eq!((s.rows[5].section.as_str(), s.rows[6].section.as_str(), s.rows[0].section.as_str()), ("s1", "s1", ""));
     let section = |id: &str, name: &str, collapsed, at| PaneSection { id: id.into(), name: name.into(), collapsed, at };
     assert_eq!(s.sections, [section("s1", "Local", false, 5), section("s9", "Empty", false, 7)]);
@@ -5715,8 +7333,10 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     assert_eq!(s.rows.len(), 7);
     assert_eq!((s.sections[0].name.as_str(), s.sections[0].at), ("First", 0));
     assert_eq!(s.sections[1], section("s1", "Local", true, 5));
-    assert_eq!(s.rows[2].pages, [pane_page("p3", "Empty", Kind::Page, false, false)]);
-    assert_eq!(s.rows[3].pages, [pane_page("p4", "Local file", Kind::Page, false, false)]);
+    assert_eq!(s.rows[2].pages, [pane_page("p3", "Empty", "", Kind::Page, false, false)]);
+    assert_eq!(s.rows[3].pages, [pane_page("p4", "Local file", "file:///home/u/notes/index.html", Kind::Page, false, false)]);
+    let running = &ui.pane(|_| true).rows[3].pages[0];
+    assert_eq!((running.detail.as_str(), running.tooltip.as_str()), ("Local file", ""), "a running local file");
     assert_eq!(
         s.rows[4].pages,
         [PanePage {
@@ -5728,6 +7348,7 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
             active: false,
             icon: String::new(),
             can_add_favorite: false,
+            tooltip: String::new(),
         }]
     );
 }
@@ -6175,7 +7796,7 @@ fn reload(n: &Navigator) -> Navigator {
 
 `held` is what a navigator holds for the file: the items, each row
 evenly split (`unsplit`: a split is kept until a restart, not over it,
-D39), the pane and the frame, so two navigators hold the same when `held`
+D39), the pane, the frame and the trust switch, so two navigators hold the same when `held`
 is the same. The selection and the focus aren't among them (D54).
 
 ```rust
@@ -6190,10 +7811,10 @@ fn unsplit(items: &[Item]) -> Vec<Item> {
     items
 }
 
-type Held = (Vec<Item>, bool, Option<Frame>);
+type Held = (Vec<Item>, bool, Option<Frame>, bool);
 
 fn held(n: &Navigator) -> Held {
-    (unsplit(n.items()), n.pane(), n.frame())
+    (unsplit(n.items()), n.pane(), n.frame(), n.trusted())
 }
 ```
 
@@ -6315,6 +7936,35 @@ fn hand_made_rows_survive_the_file() {
         assert_eq!(again.selected(), None);
         assert_eq!(again.to_toml(), n.to_toml());
     }
+}
+```
+
+The trust switch is kept as `trusted`, left out while it is off, so a
+file that doesn't say, and one with the line taken out, starts
+untrusted. A value that isn't true or false damages the file, as `pane`
+does. This fails if the switch is written while off, lost on the way
+through the file, or a bad value is read as trusted.
+
+```rust
+#[test]
+fn the_trust_switch_is_kept_and_absent_means_untrusted() {
+    let n = Navigator::new();
+    assert!(!n.trusted());
+    assert!(!n.to_toml().contains("trusted"), "{}", n.to_toml());
+    let mut n = n;
+    n.set_trusted(true);
+    let text = n.to_toml();
+    assert!(text.lines().any(|l| l == "trusted = true"), "{text}");
+    let again = reload(&n);
+    assert!(again.trusted());
+    assert_eq!(held(&again), held(&n));
+    n.set_trusted(false);
+    assert!(!n.to_toml().contains("trusted"), "{}", n.to_toml());
+    let stripped: String = text.lines().filter(|l| *l != "trusted = true").collect::<Vec<_>>().join("\n") + "\n";
+    let gone = Navigator::from_toml(&stripped).unwrap_or_else(|d| panic!("{d:?}\n{stripped}"));
+    assert!(!gone.trusted(), "absent means untrusted");
+    let bad = text.replace("trusted = true", "trusted = \"yes\"");
+    assert!(Navigator::from_toml(&bad).is_err(), "{bad}");
 }
 ```
 
@@ -6634,7 +8284,8 @@ fn a_page_with_no_address_stays_a_page_from_version_3_on() {
 ### Nothing else is written
 
 `assert_only_v5` checks that a file's text is version 5, first, and holds
-only the keys version 5 writes for converted rows: `version` and `item`
+only the keys version 5 writes for converted rows: `version`, `item`
+and, when the switch is on, `trusted`
 at the top; `kind`, `id` and `page` in a row item, and `kind`, `id`,
 `name`, `collapsed` and `row` in a section; `id` and `page` in a
 section's row; `page` a list of one to three pages, and `id`,
@@ -6662,7 +8313,7 @@ fn assert_only_v5(text: &str) {
             only(p.as_table().expect("a page is a table"), &["id", "title", "url", "kind"], &["id", "title", "url", "kind"], "a page");
         }
     };
-    only(&file, &["version", "item"], &["version"], "the file");
+    only(&file, &["version", "item", "trusted"], &["version"], "the file");
     assert_eq!(file["version"].as_integer(), Some(5));
     let Some(items) = file.get("item") else { return };
     for i in items.as_array().expect("item is an array") {
@@ -8180,11 +9831,11 @@ fn a_failed_append_is_reported_once() {
 
 These tests check the bar's side of the trust switch (D154): trust is one
 switch for the whole open web (levels 2 and 3), shown by the shield. It is
-main's to hold and to flip (`main.md`, "Trust"), and the browser starts
-untrusted at every launch; nothing here stores it. They are written
+main's to hold and to flip (`main.md`, "Trust"). The switch itself is kept
+in the navigator's file (D227, below), not by the bar. They are written
 before the code (M4, T17), against this shape:
 
-- `Ui::bar(page, trusted, notice)` is the bar's state with the switch as
+- `Ui::bar(page, trusted, forced)` is the bar's state with the switch as
   `trusted`, a plain `bool`: the shield shows it whatever is focused, a web
   page, a terminal, the launcher or the empty view. It is never greyed
   (D154, changing D121's "nothing to trust").
@@ -8224,7 +9875,7 @@ fn the_shield_shows_the_switch_whatever_is_focused() {
             if let Some(r) = selected {
                 assert!(ui.rows.select(r));
             }
-            let state = ui.bar(page, trusted, "").expect("the first state is sent");
+            let state = ui.bar(page, trusted, false).expect("the first state is sent");
             assert_eq!(state.trusted, trusted, "{what}");
             let sent = serde_json::to_value(&state).expect("the state serializes");
             assert_eq!(sent["trusted"], serde_json::Value::Bool(trusted), "{what}: {sent}");
@@ -8240,10 +9891,10 @@ nothing else changed. This fails if a flip alone isn't sent.
 #[test]
 fn a_flip_alone_is_sent_to_the_bar() {
     let mut ui = sample_ui();
-    assert!(ui.bar(BarPage::default(), false, "").is_some());
-    assert!(ui.bar(BarPage::default(), false, "").is_none(), "unchanged");
-    assert!(ui.bar(BarPage::default(), true, "").is_some_and(|s| s.trusted), "flipped");
-    assert!(ui.bar(BarPage::default(), false, "").is_some_and(|s| !s.trusted), "flipped back");
+    assert!(ui.bar(BarPage::default(), false, false).is_some());
+    assert!(ui.bar(BarPage::default(), false, false).is_none(), "unchanged");
+    assert!(ui.bar(BarPage::default(), true, false).is_some_and(|s| s.trusted), "flipped");
+    assert!(ui.bar(BarPage::default(), false, false).is_some_and(|s| !s.trusted), "flipped back");
 }
 ```
 
@@ -8393,10 +10044,11 @@ bar's view keeps its own height, the pane and the pages keep exactly the
 places they have with the panel closed (the page isn't pushed down), and
 the panel is `DOWNLOADS_WIDTH` (about 380 px) wide and `DOWNLOADS_HEIGHT`
 tall, its top at the bar's bottom, its right edge under the Downloads
-button's: one button (`BUTTON_STEP`, a button and the gap after it) in
-from the bar's end, `DOWNLOADS_INSET` (the bar's padding) from the
-window's right edge, on both systems, the last button being ☰ (D180;
-on the Mac too, there Settings: the Human, 2026-11-24). It is placed the same with the pane open,
+button's: two buttons (`BUTTON_STEP`, a button and the gap after it,
+each) in from the bar's end, `DOWNLOADS_INSET` (the bar's padding) from
+the window's right edge, on both systems, the buttons after it being ☰
+(D180; on the Mac Settings: the Human, 2026-11-24) and the bell (the
+Human, 2026-12-04). It is placed the same with the pane open,
 with a row of pages shown, and at the minimum size, where it still fits
 below the bar; a window smaller than that is laid out as the minimum.
 Closed, it has no place at all; closing it (`close`) says whether it was
@@ -8410,7 +10062,7 @@ fn the_downloads_panel_drops_over_the_page() {
     assert_eq!(DOWNLOADS_WIDTH, 380);
     assert_eq!(DOWNLOADS_INSET, 8, "the bar's own padding at its right end (index.html's nav)");
     const { assert!(DOWNLOADS_HEIGHT <= MIN_HEIGHT - BAR_HEIGHT, "it fits below the bar at the minimum height") };
-    let panel = |w: u32| Rect { x: w - DOWNLOADS_INSET - BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT };
+    let panel = |w: u32| Rect { x: w - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT };
     let rows = vec![row("r1", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
     for (w, h, pane, nav) in [
         (1200, 800, false, Navigator::from_rows(Vec::new())),
@@ -8445,67 +10097,64 @@ fn the_downloads_panel_drops_over_the_page() {
 }
 ```
 
-The open notice panel (D141) still shows in the bar's own view, which is
-taller for it by `NOTICE_HEIGHT`, at most half of what is below the bar;
-only one of the two panels is open at a time (main closes the other), and
-the downloads panel wins when both are asked for: the bar then keeps its
-own height. Closed again, the layout is as before. This fails if the
-panel's height isn't given to the bar, or if `set_notice_open`
-misreports a change.
+The notice pane (the Human, 2026-12-04) floats over the right edge of
+the page area: `NOTICES_WIDTH`, the Sidebar's width, at the window's
+right edge, below the bar, as tall as the Sidebar. Opening it moves
+nothing: the bar, the Sidebar, the content area, the pages and the
+dividers are where they are with it closed, with the Sidebar open or not,
+at the minimum width too (where, beside the Sidebar, it covers all of
+the page area). A divider's drag works in the whole area. The bar's last
+button is the bell: the field ends four buttons before the bar's end.
+This fails if the pane pushes or narrows the pages, or is placed
+anywhere but the right edge.
 
 ```rust
 #[test]
-fn the_open_notice_panel_makes_the_bar_taller() {
-    assert_eq!(bar_height(800, false), BAR_HEIGHT);
-    assert_eq!(bar_height(800, true), BAR_HEIGHT + NOTICE_HEIGHT);
-    assert_eq!(bar_height(100, true), BAR_HEIGHT + NOTICE_HEIGHT.min((MIN_HEIGHT - BAR_HEIGHT) / 2));
-    let mut ui = Ui::new(Navigator::from_rows(Vec::new()), String::new());
-    let closed = ui.layout(1200, 800);
-    assert!(ui.set_notice_open(true), "opening is a change");
-    assert!(!ui.set_notice_open(true), "opening again is none");
-    let open = ui.layout(1200, 800);
-    let bar = BAR_HEIGHT + NOTICE_HEIGHT;
-    assert_eq!(open.bar, Rect { x: 0, y: 0, width: 1200, height: bar });
-    assert_eq!(open.area, Rect { x: 0, y: bar, width: 1200, height: 800 - bar });
-    ui.downloads.toggle();
-    let both = ui.layout(1200, 800);
-    assert_eq!((both.bar, both.area), (closed.bar, closed.area), "the downloads panel wins");
-    ui.downloads.toggle();
-    assert!(ui.set_notice_open(false), "closing is a change");
-    assert_eq!(ui.layout(1200, 800), closed);
+fn the_notice_pane_floats_over_the_pages_on_the_right() {
+    assert_eq!(NOTICES_WIDTH, PANE_WIDTH);
+    assert_eq!(FIELD_RIGHT, DOWNLOADS_INSET + 4 * BUTTON_STEP + 4, "the shield, Downloads, ☰ and the bell, and the field's margin (index.html)");
+    let rows = vec![row("r1", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
+    let mut ui = Ui::new(Navigator::from_rows(rows), String::new());
+    ui.rows.select("r1");
+    for (w, h) in [(1200, 800), (MIN_WIDTH, MIN_HEIGHT), (900, 500), (10, 10)] {
+        for pane in [false, true] {
+            if ui.pane_open() != pane {
+                ui.toggle_pane();
+            }
+            ui.set_notices_open(false);
+            let closed = ui.layout(w, h);
+            assert_eq!(closed.notices, None);
+            assert!(ui.set_notices_open(true));
+            let open = ui.layout(w, h);
+            let n = open.notices.expect("open: placed");
+            let (ww, hh) = (w.max(MIN_WIDTH), h.max(MIN_HEIGHT));
+            assert_eq!(n, Rect { x: ww - NOTICES_WIDTH, y: BAR_HEIGHT, width: NOTICES_WIDTH, height: hh - BAR_HEIGHT }, "{w}x{h} {pane}");
+            assert_eq!(n, notices_panel(w, h));
+            assert_eq!(Arrangement { notices: None, ..open }, closed, "{w}x{h} {pane}: nothing else moves");
+        }
+    }
+    assert!(ui.pane_open());
+    let tight = ui.layout(MIN_WIDTH, MIN_HEIGHT);
+    assert_eq!((tight.area.x, tight.area.width), (PANE_WIDTH, MIN_WIDTH - PANE_WIDTH), "the pages keep their width");
+    assert_eq!(tight.notices.map(|r| (r.x, r.width)), Some((tight.area.x, tight.area.width)), "covering all of the area");
+    ui.toggle_pane();
+    assert_eq!(ui.layout(1200, 800).notices, Some(Rect { x: 900, y: BAR_HEIGHT, width: 300, height: 800 - BAR_HEIGHT }));
+    assert!(ui.drag_divider(1200, 0, 2000.0), "a drag in the whole area");
+    let a = ui.layout(1200, 800);
+    assert_eq!(a.pages[1].width, MIN_PAGE_WIDTH);
+    assert_eq!(a.pages[1].x + a.pages[1].width, 1200, "the right page ends at the window's edge, under the pane");
+    assert!(ui.set_notices_open(false) && !ui.set_notices_open(false));
+    assert_eq!(ui.layout(1200, 800).notices, None);
+    assert_eq!(arrange(1200, 800, false, Content::Single).notices, None, "arrange gives it no place");
 }
 ```
 
-A new bar page (its page loaded again, say after its web process ended)
-has its notice panel closed, so forgetting what the bar was sent forgets
-the panel too, and the bar's view is its own height again: the browser
-keeps the panel's state, and the bar's page only shows it. This fails if a
-reloaded bar keeps the panel's room, with nothing drawn in it.
+The error page may only say it is ready. This fails if it takes a field
+it shouldn't.
 
 ```rust
 #[test]
-fn a_new_bar_page_has_its_notice_panel_closed() {
-    let mut ui = Ui::new(Navigator::from_rows(Vec::new()), String::new());
-    ui.set_notice_open(true);
-    assert_eq!(ui.layout(1200, 800).bar.height, BAR_HEIGHT + NOTICE_HEIGHT);
-    ui.forget_bar();
-    assert_eq!(ui.layout(1200, 800).bar.height, BAR_HEIGHT);
-    assert!(ui.set_notice_open(true), "closed: opening it is a change");
-}
-```
-
-The notice icon's message says whether its panel is open, and nothing
-else; the error page may only say it is ready. This fails if either takes
-a field it shouldn't, or a value of the wrong type.
-
-```rust
-#[test]
-fn the_notice_panel_and_the_error_page_messages() {
-    assert_eq!(parse(r#"{"type":"notice-panel","open":true}"#), Some(ChromeMessage::NoticePanel { open: true }));
-    assert_eq!(parse(r#"{"type":"notice-panel","open":false}"#), Some(ChromeMessage::NoticePanel { open: false }));
-    assert_eq!(parse(r#"{"type":"notice-panel"}"#), None);
-    assert_eq!(parse(r#"{"type":"notice-panel","open":"yes"}"#), None);
-    assert_eq!(parse(r#"{"type":"notice-panel","open":true,"text":"x"}"#), None);
+fn the_error_page_messages() {
     assert_eq!(parse_error_page(r#"{"type":"ready"}"#), Some(ErrorPageMessage::Ready {}));
     assert_eq!(parse_error_page(r#"{"type":"ready","x":1}"#), None);
     assert_eq!(parse_error_page(r#"{"type":"back"}"#), None);
@@ -9537,14 +11186,14 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
         }
         let mut ui = sample_ui();
         assert!(ui.rows.select("r1"));
-        ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+        ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false);
         for item in ui.menu_items(system) {
             if !item.command.acts_on(Viewer::Terminal) {
                 assert!(!item.enabled, "{system:?} {:?} greyed on a terminal", item.command);
             }
         }
         ui.rows.new_launcher();
-        ui.bar(BarPage::default(), false, "");
+        ui.bar(BarPage::default(), false, false);
         for item in ui.menu_items(system) {
             if !item.command.acts_on(Viewer::Launcher) {
                 assert!(!item.enabled, "{system:?} {:?} greyed on the launcher", item.command);
@@ -9571,7 +11220,7 @@ fn a_menu_item_runs_only_where_the_menu_shows_it_enabled() {
     assert!(!ui.menu_applies(System::Linux, Reload), "nothing shown: Reload is greyed");
     assert!(ui.menu_applies(System::Linux, NewRow));
     assert!(ui.rows.select("r4"));
-    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
     assert!(ui.menu_applies(System::Linux, Reload), "a web page: Reload applies");
     assert!(!ui.menu_applies(System::Linux, UseSelectionForFind), "not in Linux's menu, so never from it");
     assert!(ui.menu_applies(System::Mac, UseSelectionForFind), "the Mac's Edit menu holds it");
@@ -9590,7 +11239,7 @@ fn a_menu_item_runs_only_where_the_menu_shows_it_enabled() {
 
 The ☰ menu, Clear Browsing Data… and Keyboard Shortcuts show in one view
 of the browser's own (`Popup`), one of them at a time, and never with
-the downloads panel or the notice panel: opening one closes the others
+the downloads panel: opening one closes the other
 (`Ui::open_popup`, which says whether anything changed), and
 `Ui::close_panels` closes whichever is open, the downloads panel
 included, and says whether one was. This fails if two can be open at
@@ -9614,23 +11263,24 @@ fn one_panel_is_open_at_a_time() {
     assert_eq!(ui.close_popup(), None);
     assert!(ui.downloads.toggle());
     assert!(ui.close_panels() && !ui.downloads.is_open(), "the downloads panel is one of the panels");
-    assert!(ui.set_notice_open(true));
+    assert!(ui.set_notices_open(true));
     assert!(ui.open_popup(Popup::Shortcuts));
-    assert!(!ui.notice_open(), "the notice panel closes too");
+    assert!(ui.notices_open(), "the notice pane is no panel: it stays");
     assert_eq!(ui.close_popup(), Some(Popup::Shortcuts));
 }
 ```
 
 Where each goes (`popup_panel`), and the downloads panel with it
-(`downloads_panel`): the ☰ button is the bar's last control on both
-systems (D180; on the Mac too, the Human, 2026-11-24, where it opens the
-settings, not this menu), so Linux's menu drops
-from it as the downloads panel does from its own, `MENU_WIDTH` wide, its right edge `DOWNLOADS_INSET` from the
-window's, its top the bar's bottom, as tall as its items
+(`downloads_panel`): the ☰ button is the one before the bell, the bar's
+last control, on both systems (D180; on the Mac too, the Human,
+2026-11-24, where it opens the settings, not this menu), so Linux's menu
+drops from it as the downloads panel does from its own, `MENU_WIDTH`
+wide, its right edge a button (`BUTTON_STEP`) and `DOWNLOADS_INSET` from
+the window's, its top the bar's bottom, as tall as its items
 (`menu_height`: rows of `MENU_ROW`, a `MENU_SEPARATOR` between sections,
 `MENU_PADDING` above and below), or as fits below the bar, when it
-scrolls; and the downloads panel's right edge is a button
-(`BUTTON_STEP`) in, under its own. The popups' places are the same on
+scrolls; and the downloads panel's right edge is two buttons in, under
+its own. The popups' places are the same on
 both systems. Clear Browsing Data… and
 Keyboard Shortcuts are panels over the page, centred across the window
 and `PANEL_GAP` below the bar, as a Mac sheet drops from a window's top:
@@ -9647,7 +11297,7 @@ fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
     assert_eq!(menu_height(), 2 * MENU_PADDING + 27 * MENU_ROW + 5 * MENU_SEPARATOR, "27 items in 6 sections");
     let menu = |w: u32, h: u32| Rect {
-        x: w - DOWNLOADS_INSET - MENU_WIDTH,
+        x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH,
         y: BAR_HEIGHT,
         width: MENU_WIDTH,
         height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
@@ -9655,7 +11305,7 @@ fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(popup_panel(Popup::Menu, 1200, 800), menu(1200, 800));
     assert_eq!(popup_panel(Popup::Menu, 1200, 800).height, menu_height(), "it fits: no scrolling");
     assert_eq!(popup_panel(Popup::Menu, 10, 10), menu(MIN_WIDTH, MIN_HEIGHT), "the minimum: it scrolls");
-    assert_eq!(downloads_panel(1200).x, 1200 - DOWNLOADS_INSET - BUTTON_STEP - DOWNLOADS_WIDTH);
+    assert_eq!(downloads_panel(1200).x, 1200 - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH);
     let clear = popup_panel(Popup::ClearData, 1200, 800);
     assert_eq!(clear, Rect { x: (1200 - CLEAR_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: CLEAR_WIDTH, height: CLEAR_HEIGHT });
     let keys = popup_panel(Popup::Shortcuts, 1200, 800);
@@ -9812,7 +11462,7 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     assert_eq!(enabled(&ui, System::Mac), always.iter().copied().chain([NextRow, PreviousRow]).collect(), "nothing shown");
 
     assert!(ui.rows.select("r4"));
-    ui.bar(BarPage { url: "https://p2.example/".into(), can_go_back: true, ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), can_go_back: true, ..BarPage::default() }, false, false);
     let on = enabled(&ui, System::Linux);
     let page_only = [Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut];
     assert_eq!(
@@ -9820,18 +11470,18 @@ fn an_item_is_greyed_where_it_does_not_apply() {
         always.iter().copied().chain([CloseRow, Home, Reload, Back, NextRow, PreviousRow, ToggleFavorite]).chain(page_only).collect(),
         "a web page: Actual Size is greyed at actual size"
     );
-    ui.bar(BarPage { url: "https://p2.example/".into(), loading: true, can_go_forward: true, ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), loading: true, can_go_forward: true, ..BarPage::default() }, false, false);
     let on = enabled(&ui, System::Linux);
     assert!(on.contains(&Stop) && on.contains(&Forward) && !on.contains(&Back), "{on:?}");
-    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, can_reload: true, can_go_back: true, ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, can_reload: true, can_go_back: true, ..BarPage::default() }, false, false);
     let on = enabled(&ui, System::Linux);
     assert!(on.contains(&Reload) && on.contains(&Back) && !on.contains(&Stop), "a failed load's error page: {on:?}");
     assert!(!on.contains(&ToggleFavorite), "nothing to star on an error page");
-    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, ..BarPage::default() }, false, false);
     assert!(!enabled(&ui, System::Linux).contains(&Reload), "a refused address's error page");
 
     assert!(ui.rows.select("r1"));
-    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false);
     let linux = enabled(&ui, System::Linux);
     assert_eq!(linux, always.iter().copied().chain([CloseRow, Home, NextRow, PreviousRow]).collect(), "a terminal");
     let mac = enabled(&ui, System::Mac);
@@ -9840,25 +11490,25 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     assert_eq!(second(&ui, System::Mac), HashSet::new(), "a terminal, on the Mac: ⌃Tab is its own");
     assert_eq!(second(&ui, System::Linux), [NextRow, PreviousRow].into(), "a terminal, on Linux: Ctrl+Page Down leaves it");
     assert!(ui.rows.select("r4"));
-    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
     for system in [System::Linux, System::Mac] {
         assert_eq!(second(&ui, system), [NextRow, PreviousRow].into(), "{system:?}: a web page, both keys");
     }
     assert!(ui.rows.select("r1"));
-    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false);
 
     let launcher = ui.rows.new_launcher();
-    ui.bar(BarPage::default(), false, "");
+    ui.bar(BarPage::default(), false, false);
     assert!(!enabled(&ui, System::Linux).contains(&Home), "the launcher is home already");
     assert!(!ui.rows.can_reopen());
     assert!(ui.rows.close(&launcher) && ui.rows.close("p2"));
-    ui.bar(BarPage::default(), false, "");
+    ui.bar(BarPage::default(), false, false);
     assert!(enabled(&ui, System::Linux).contains(&ReopenClosedRow), "a closed web page to reopen");
 
     let mut one = Ui::new(Navigator::from_rows(vec![row("x1", page("x2", Kind::Page), None)]), String::new());
     assert!(enabled(&one, System::Linux).contains(&NextRow), "one row, not selected: Next selects it");
     assert!(one.rows.select("x1"));
-    one.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, "");
+    one.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, false);
     let on = enabled(&one, System::Linux);
     assert!(!on.contains(&NextRow) && !on.contains(&PreviousRow), "one row, selected: nowhere to go");
     assert!(items(&one, System::Mac).values().all(|i| !i.second_key), "a greyed item's second key is greyed too");
@@ -9866,16 +11516,16 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     let items = vec![loose(row("x1", page("x2", Kind::Page), None)), section("s1", "A", vec![row("x3", page("x4", Kind::Page), None)])];
     let mut two = Ui::new(Navigator::from_items(items), String::new());
     assert!(two.rows.set_collapsed("s1", true) && two.rows.select("x1"));
-    two.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, "");
+    two.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, false);
     assert!(!enabled(&two, System::Linux).contains(&NextRow), "the other row in a collapsed section: nowhere to go");
     assert!(two.rows.select("x3"));
-    two.bar(BarPage { url: "https://x4.example/".into(), ..BarPage::default() }, false, "");
+    two.bar(BarPage { url: "https://x4.example/".into(), ..BarPage::default() }, false, false);
     assert!(enabled(&two, System::Linux).contains(&NextRow), "from inside it, the loose row is there to go to");
 
     let items = vec![section("s1", "A", vec![row("x1", page("x2", Kind::Page), None), row("x3", page("x4", Kind::Page), None)])];
     let mut shown = Ui::new(Navigator::from_items(items), String::new());
     assert!(shown.rows.set_collapsed("s1", true) && shown.rows.select("x1"));
-    shown.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, "");
+    shown.bar(BarPage { url: "https://x2.example/".into(), ..BarPage::default() }, false, false);
     let on = enabled(&shown, System::Linux);
     assert!(
         !on.contains(&NextRow) && !on.contains(&PreviousRow),
@@ -10110,15 +11760,15 @@ fn find_zoom_and_print_apply_to_a_web_page_only() {
         assert!(ours.iter().all(|c| !enabled(&ui, system).contains(c)), "nothing shown");
     }
     assert!(ui.rows.select("r1"));
-    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false);
     assert!(ours.iter().all(|c| !enabled(&ui, System::Linux).contains(c)), "a terminal");
     ui.rows.new_launcher();
-    ui.bar(BarPage::default(), false, "");
+    ui.bar(BarPage::default(), false, false);
     assert!(ours.iter().all(|c| !enabled(&ui, System::Mac).contains(c)), "the launcher");
     assert!(ui.rows.select("r4"));
-    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, can_reload: true, ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, can_reload: true, ..BarPage::default() }, false, false);
     assert!(ours.iter().all(|c| !enabled(&ui, System::Linux).contains(c)), "an error page");
-    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
     let on = enabled(&ui, System::Mac);
     assert!(ours.iter().all(|c| on.contains(c) == (*c != ActualSize)), "a web page at actual size: {on:?}");
     while ui.zoom("p2", ZoomIn).is_some() {}
@@ -10203,6 +11853,45 @@ fn the_find_bar_hangs_over_its_page() {
     assert_eq!(ui.find.close(), Some("b1".to_string()));
     assert_eq!(ui.find.close(), None, "closed already");
     assert_eq!(ui.find.view(), None);
+}
+```
+
+The notice pane floats over the right edge of the page area, where the
+find bar of the page under it would be. While it is open and would
+cover the bar, the bar is placed `FIND_INSET` in from the pane's left
+edge, its width kept, or clamped to the room left of the pane; a page
+with no room left of the pane keeps the bar in its own place (raised
+over the pane by main). A bar the pane doesn't cover (the left page of
+a pair) stays where it was. This fails if the bar is left under the
+pane, loses width it has room for, or spills left of its page.
+
+```rust
+#[test]
+fn the_find_bar_moves_out_from_under_the_notice_pane() {
+    let pane = notices_panel(1200, 800);
+    let page = Rect { x: 0, y: BAR_HEIGHT, width: 1200, height: 756 };
+    let beside = find_bar_beside(page, Some(pane));
+    assert_eq!(beside, Rect { x: 900 - 8 - 360, y: BAR_HEIGHT, width: 360, height: 40 }, "left of the pane, as wide");
+    assert!(beside.x + beside.width <= pane.x, "nothing of it under the pane");
+    assert_eq!(find_bar_beside(page, None), find_bar(page), "no pane: in its own place");
+    let left = Rect { x: 0, y: BAR_HEIGHT, width: 600, height: 756 };
+    assert_eq!(find_bar_beside(left, Some(pane)), find_bar(left), "not covered: where it was");
+    let narrow = Rect { x: 0, y: BAR_HEIGHT, width: 600, height: 356 };
+    let small = notices_panel(600, 400);
+    assert_eq!(find_bar_beside(narrow, Some(small)), Rect { x: 8, y: BAR_HEIGHT, width: 284, height: 40 }, "clamped to the room left of the pane");
+    let under = Rect { x: 300, y: BAR_HEIGHT, width: 300, height: 356 };
+    assert_eq!(find_bar_beside(under, Some(small)), find_bar(under), "no room beside it: its own place, over the pane");
+    let sliver = Rect { x: 290, y: BAR_HEIGHT, width: 310, height: 356 };
+    assert_eq!(find_bar_beside(sliver, Some(small)), find_bar(sliver), "too little room beside it: the same");
+
+    let mut ui = Ui::new(Navigator::from_rows(vec![row("r1", page_of("a1"), None)]), String::new());
+    assert!(ui.rows.select("r1"));
+    assert!(ui.find.open("a1", 1));
+    assert_eq!(ui.layout(1200, 800).find, Some(find_bar(page)));
+    ui.set_notices_open(true);
+    let open = ui.layout(1200, 800);
+    assert_eq!((open.find, open.notices), (Some(beside), Some(pane)), "the layout places it beside the open pane");
+    assert!(ui.find.keyboard(), "and it keeps the keyboard");
 }
 ```
 
@@ -10369,9 +12058,11 @@ fn the_settings_default_and_survive_their_file() {
     assert_eq!(d.zoom, DEFAULT_ZOOM);
     assert!(!d.option_as_meta, "off by default (D166)");
     assert_eq!(d.appearance, Appearance::System, "the system's by default (M6 T34)");
-    assert_eq!(SETTINGS_VERSION, 1);
+    assert_eq!(d.trust_at_launch, TrustAtLaunch::AsQuit, "as it was at quit (D227)");
+    assert_eq!(SETTINGS_VERSION, 3);
     let text = d.to_toml();
-    assert!(text.starts_with("version = 1\n"), "{text}");
+    assert!(text.starts_with("version = 3\n"), "{text}");
+    assert!(text.contains("trust-at-launch = \"as-quit\""), "{text}");
     assert_eq!(Settings::from_toml(&text, false), (d.clone(), vec![]));
 
     let somewhere = settings_folder("somewhere else");
@@ -10381,7 +12072,13 @@ fn the_settings_default_and_survive_their_file() {
         zoom: 1.25,
         appearance: Appearance::Dark,
         option_as_meta: true,
-        trust: TrustLinks { blocking: Link::Looser, site_data: Link::Safer, history: Link::Follows },
+        trust: TrustLinks {
+            blocking: Link::Looser,
+            site_data: Link::Safer,
+            history: Link::Follows,
+            address_passwords: Link::Looser,
+        },
+        trust_at_launch: TrustAtLaunch::AlwaysUntrusted,
     };
     let text = set.to_toml();
     for key in ["home", "downloads", "zoom", "appearance", "option-as-meta"] {
@@ -10395,6 +12092,7 @@ fn the_settings_default_and_survive_their_file() {
     assert!(read.option_as_meta);
     assert_eq!(read.appearance, set.appearance);
     assert_eq!(read.trust, set.trust);
+    assert_eq!(read.trust_at_launch, TrustAtLaunch::AlwaysUntrusted);
     let _ = std::fs::remove_dir_all(&somewhere);
 }
 ```
@@ -10457,10 +12155,40 @@ fn the_appearance_is_kept_over_a_relaunch() {
 }
 ```
 
+At launch (D227) is `as-quit` by default and `always-untrusted` when set,
+each written and read back. A file that doesn't say is the default, with
+nothing reported, and the other settings kept. A value that isn't one of
+the two falls back to the default alone, reported by its key. `at_launch`
+is untrusted when the setting says always, and the kept switch otherwise.
+
+```rust
+#[test]
+fn trust_at_launch_is_kept_and_a_bad_value_falls_back_alone() {
+    assert!(TrustAtLaunch::AsQuit.at_launch(true) && !TrustAtLaunch::AsQuit.at_launch(false));
+    assert!(!TrustAtLaunch::AlwaysUntrusted.at_launch(true));
+    let set = Settings { trust_at_launch: TrustAtLaunch::AlwaysUntrusted, ..Settings::default() };
+    let text = set.to_toml();
+    assert!(text.contains("trust-at-launch = \"always-untrusted\""), "{text}");
+    assert!(!text.contains("[trust-at-launch]"), "a top-level key, not a table");
+    assert_eq!(Settings::from_toml(&text, false), (set, vec![]));
+    let old = "version = 1\nzoom = 1.5\n";
+    let (s, problems) = Settings::from_toml(old, false);
+    assert_eq!(problems, Vec::<String>::new(), "a missing key is the default, unreported");
+    assert_eq!((s.trust_at_launch, s.zoom), (TrustAtLaunch::AsQuit, 1.5));
+    for bad in ["\"always\"", "true", "1"] {
+        let text = format!("version = 1\nzoom = 1.5\ntrust-at-launch = {bad}\n");
+        let (s, problems) = Settings::from_toml(&text, false);
+        assert_eq!((s.trust_at_launch, s.zoom), (TrustAtLaunch::AsQuit, 1.5), "{bad}");
+        assert_eq!(problems.len(), 1, "{bad}: {problems:?}");
+        assert!(problems[0].starts_with("trust-at-launch ("), "{problems:?}");
+    }
+}
+```
+
 ### The trust switch's members
 
 Each member of the trust switch (`Member`: blocking, site data,
-history) takes its looser form while trusted and its safer one while
+history, passwords in addresses) takes its looser form while trusted and its safer one while
 untrusted when it follows the switch (the default), and the one form it
 is fixed at otherwise, whatever the switch (`Link`, `TrustLinks::looser`).
 This fails if a fixed member follows the switch, a following one
@@ -10469,8 +12197,11 @@ doesn't, or a member answers for another.
 ```rust
 #[test]
 fn each_member_takes_the_form_its_setting_gives_for_each_side_of_the_switch() {
-    assert_eq!(MEMBERS, [Member::Blocking, Member::SiteData, Member::History]);
-    assert_eq!(TrustLinks::default(), TrustLinks { blocking: Link::Follows, site_data: Link::Follows, history: Link::Follows });
+    assert_eq!(MEMBERS, [Member::Blocking, Member::SiteData, Member::History, Member::AddressPasswords]);
+    assert_eq!(
+        TrustLinks::default(),
+        TrustLinks { blocking: Link::Follows, site_data: Link::Follows, history: Link::Follows, address_passwords: Link::Follows }
+    );
     for member in MEMBERS {
         for (link, untrusted, trusted) in [(Link::Follows, false, true), (Link::Safer, false, false), (Link::Looser, true, true)] {
             let links = TrustLinks::default().with(member, link);
@@ -10484,15 +12215,15 @@ fn each_member_takes_the_form_its_setting_gives_for_each_side_of_the_switch() {
         }
     }
     let keys: Vec<_> = MEMBERS.into_iter().map(Member::key).collect();
-    assert_eq!(keys, ["blocking", "site-data", "history"]);
+    assert_eq!(keys, ["blocking", "site-data", "history", "address-passwords"]);
 }
 ```
 
 Blocking and site data are each given to a web page's view as it is
 made, so main ends every web page when a change of the settings changes
 the form a view made now would take, with the switch as it is
-(`views_differ`), and only then; the history applies live, so a change
-of it alone never does, and nor does blocking's while no lists are
+(`views_differ`), and only then; the history and passwords in addresses
+apply live, so a change of either alone never does, and nor does blocking's while no lists are
 installed (no view has any to take or lose). This fails if a change that alters a living
 view's form leaves the pages, or one that alters nothing ends them.
 
@@ -10503,6 +12234,7 @@ fn only_a_change_a_view_made_now_would_feel_ends_the_pages() {
     for trusted in [false, true] {
         for link in [Link::Follows, Link::Safer, Link::Looser] {
             assert!(!d.views_differ(&d.with(Member::History, link), trusted, true), "the history never ends pages");
+            assert!(!d.views_differ(&d.with(Member::AddressPasswords, link), trusted, true), "nor do passwords in addresses");
         }
         for member in [Member::Blocking, Member::SiteData] {
             assert!(!d.views_differ(&d.with(member, Link::Follows), trusted, true));
@@ -10667,7 +12399,7 @@ file whose format isn't known, or the problem isn't reported.
 #[test]
 fn a_file_of_no_known_version_gives_every_default() {
     for (text, named) in [
-        ("version = 2\nzoom = 1.5\n", "version 2"),
+        ("version = 4\nzoom = 1.5\n", "version 4"),
         ("zoom = 1.5\n", "version"),
         ("version = \"1\"\nzoom = 1.5\n", "version"),
         ("zoom = = 1.5\n", ""),
@@ -10764,8 +12496,10 @@ fn the_settings_file_is_written_only_on_a_change() {
 }
 ```
 
-A damaged file is left for the user as it is: read value by value, with
-a notice naming what couldn't be read, and not written at launch. The
+A damaged file of the current version is left for the user as it is:
+read value by value, with a notice naming what couldn't be read, and not
+written at launch (an older one is written again at once, its damage set
+aside first: below, "The version"). The
 first change sets it aside, as the navigator's file is (D31), named
 `settings.toml.damaged-<stamp>`, holding the text as it was, and then
 writes the settings, the good values read kept. A file of a version this
@@ -10776,7 +12510,8 @@ damaged file is rewritten at launch, or lost when a setting changes.
 #[test]
 fn a_damaged_file_is_left_and_set_aside_at_the_first_change() {
     let dir = settings_folder("damaged");
-    let damaged = "version = 1\nhome = \"example.com\"\nzoom = 1.3\n";
+    let damaged = Settings::default().to_toml().replace("zoom = 1.0", "zoom = 1.3").replace("home = \"\"", "home = \"example.com\"");
+    let damaged = damaged.as_str();
     std::fs::write(dir.join("settings.toml"), damaged).unwrap();
     let (mut file, s, notice) = SettingsFile::read(&dir, false);
     assert_eq!(s.home, "https://example.com/", "the good value kept");
@@ -10802,10 +12537,10 @@ fn a_damaged_file_is_left_and_set_aside_at_the_first_change() {
     assert_eq!(aside, 1, "set aside once");
 
     let later = settings_folder("later");
-    std::fs::write(later.join("settings.toml"), "version = 2\nzoom = 1.5\n").unwrap();
+    std::fs::write(later.join("settings.toml"), "version = 4\nzoom = 1.5\n").unwrap();
     let (mut file, s, notice) = SettingsFile::read(&later, false);
     assert_eq!(s, Settings::default());
-    assert!(notice.is_some_and(|n| n.contains("version 2")));
+    assert!(notice.is_some_and(|n| n.contains("version 4")));
     assert!(matches!(file.save(&Settings { zoom: 2.0, ..s }), Saved::Written));
     let aside: Vec<_> = std::fs::read_dir(&later).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(aside.iter().any(|n| n.starts_with("settings.toml.damaged-")), "{aside:?}");
@@ -10816,14 +12551,15 @@ fn a_damaged_file_is_left_and_set_aside_at_the_first_change() {
 
 ### The Home address
 
-A Home address is checked as the address field checks a typed one
-(`user_address`), and refused with the same reason, which the settings
-page shows as the field's notice would (`Refused::reason`): text that
-isn't an address, and an address the policy refuses. Empty is the
-launcher. A valid one is written as the field writes it. What home is
-follows the setting: the launcher while it is empty, the address
-otherwise. This fails if the setting takes what the field would refuse,
-or refuses what it would take.
+A Home address is checked as an address only (`address_only`, D215), and
+refused with that reason, which the settings page shows as the field's
+notice would (`Refused::reason`): a word, which the address field would
+search, and an address the policy refuses. Empty is the launcher. A
+valid one is written as the field writes it, and agrees with
+`user_address` because it is an address. What home is follows the
+setting: the launcher while it is empty, the address otherwise. This
+fails if the setting takes what an address check would refuse, or
+refuses what it would take, or if a word saved as Home becomes a search.
 
 ```rust
 #[test]
@@ -10831,10 +12567,13 @@ fn a_home_address_is_checked_as_a_typed_address() {
     assert_eq!(home_setting("", false), Ok(String::new()));
     assert_eq!(home_setting("  ", false), Ok(String::new()), "blank is the launcher");
     assert_eq!(home_setting("example.com", false), Ok("https://example.com/".to_string()));
-    assert_eq!(home_setting("http://localhost:8080/home", false), user_address("http://localhost:8080/home", false));
-    for bad in ["hello", "javascript:alert(1)", "file:///etc/"] {
+    assert_eq!(home_setting("http://localhost:8080/home", false), user_address("http://localhost:8080/home", false, false));
+    assert_eq!(home_setting("hello", false), Err(Refused::NotAnAddress));
+    assert_eq!(home_setting("hello", false), address_only("hello", false));
+    assert!(user_address("hello", false, false).unwrap().starts_with("https://search.brave.com/search?q="));
+    for bad in ["javascript:alert(1)", "file:///etc/"] {
         let refused = home_setting(bad, false).expect_err(bad);
-        assert_eq!(Err(refused), user_address(bad, false), "the field's own answer for {bad}");
+        assert_eq!(Err(refused), user_address(bad, false, false), "the field's own answer for {bad}");
     }
     assert_eq!(home_address(""), Home::Launcher);
     assert_eq!(home_address("https://example.com/"), Home::Address("https://example.com/".into()));
@@ -11051,7 +12790,7 @@ of 2026-11-25) is `SETTINGS_WIDTH` wide and as tall as its rows, with
 title bar has it); each group (General, Terminal, Trust, Block lists)
 has a `SETTINGS_HEADING` for its label. The Mac's is a group taller,
 Terminal's, with its heading and Option as Meta's row. The Trust group
-is a row for its note and one for each member. It is no panel of
+is a row for its note, one for At launch and one for each member. It is no panel of
 the main window: the layout gives it no place, and the panels closing
 (`close_panels`) or the popup opening leave the downloads panel's rule
 as it was, one panel at a time. This fails if the window's size isn't
@@ -11063,12 +12802,12 @@ fn the_settings_window_is_as_big_as_its_rows() {
     let rows = |groups: u32, n: u32| SETTINGS_PADDING + groups * SETTINGS_HEADING + n * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING;
     assert_eq!(
         settings_size(System::Linux),
-        (SETTINGS_WIDTH, rows(3, 8)),
-        "General's four, Trust's note and its three, then the lists, under three headings"
+        (SETTINGS_WIDTH, rows(3, 10)),
+        "General's four, Trust's note, At launch and its four, then the lists, under three headings"
     );
-    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(4, 9)), "and Terminal's heading and Option as Meta's row");
-    assert_eq!(settings_size(System::Linux), (400, 508), "the page's CSS has these numbers");
-    assert_eq!(settings_size(System::Mac), (400, 580), "and the Mac's");
+    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(4, 11)), "and Terminal's heading and Option as Meta's row");
+    assert_eq!(settings_size(System::Linux), (400, 596), "the page's CSS has these numbers");
+    assert_eq!(settings_size(System::Mac), (400, 668), "and the Mac's");
 
     let mut ui = sample_ui();
     assert!(ui.downloads.toggle());
@@ -11248,8 +12987,8 @@ fn the_bar_fits_at_the_minimum_width() {
 ```
 
 The bar's last button works as each system expects (`MenuButton`; the
-Human, 2026-11-24): ☰ on Linux, the gear on the Mac (`index.html` shows
-`gear-a.svg` when the button opens Settings). On Linux it is the menu's:
+Human, 2026-11-24): ☰ on Linux, the gear on the Mac (each system's bar
+page is served with its own icon, `wrapper::bar_page`). On Linux it is the menu's:
 named Menu, it takes `toggle-menu` and not `open-settings`, so the
 Settings window opens only from its menu's Settings… (or Ctrl+,). On the
 Mac it is Settings: named so, its tooltip giving the Mac's key for
@@ -11281,7 +13020,7 @@ fn the_menu_button_works_as_each_system_expects() {
     }
 
     let mut ui = sample_ui();
-    let state = ui.bar(BarPage::default(), false, "").expect("a first state");
+    let state = ui.bar(BarPage::default(), false, false).expect("a first state");
     assert_eq!(state.menu_button, menu_button_state(SYSTEM));
     let json = serde_json::to_value(&state).expect("it serializes");
     assert_eq!(json["menuButton"]["opens"], if SYSTEM == System::Mac { "settings" } else { "menu" });
@@ -11325,6 +13064,11 @@ fn the_settings_windows_messages_are_its_own() {
     }
     assert_eq!(parse_settings(r#"{"type":"choose-downloads"}"#), Some(M::ChooseDownloads {}));
     assert_eq!(parse_settings(r#"{"type":"check-lists"}"#), Some(M::CheckLists {}));
+    assert_eq!(
+        parse_settings(r#"{"type":"trust-at-launch","value":"always-untrusted"}"#),
+        Some(M::TrustAtLaunch { value: TrustAtLaunch::AlwaysUntrusted })
+    );
+    assert_eq!(parse_settings(r#"{"type":"trust-at-launch","value":"as-quit"}"#), Some(M::TrustAtLaunch { value: TrustAtLaunch::AsQuit }));
     for (member, key) in [(Member::Blocking, "blocking"), (Member::SiteData, "site-data"), (Member::History, "history")] {
         for (link, word) in [(Link::Follows, "follow-trust"), (Link::Safer, "always-safer"), (Link::Looser, "always-looser")] {
             let raw = format!(r#"{{"type":"trust","member":"{key}","link":"{word}"}}"#);
@@ -11348,6 +13092,9 @@ fn the_settings_windows_messages_are_its_own() {
         r#"{"type":"home"}"#,
         r#"{"type":"choose-downloads","path":"/etc"}"#,
         r#"{"type":"navigate","input":"x"}"#,
+        r#"{"type":"trust-at-launch","value":"always"}"#,
+        r#"{"type":"trust-at-launch","value":true}"#,
+        r#"{"type":"trust-at-launch"}"#,
         r#"{"type":"option-as-meta","on":1}"#,
         r#"{"type":"close"}"#,
         r#"{"type":"key","key":"q","ctrl":true,"shift":false,"alt":false,"meta":false}"#,
@@ -11386,8 +13133,13 @@ fn the_pages_trust_lists_are_the_members() {
         }
     }
     assert_eq!(page.matches("data-member=").count(), MEMBERS.len(), "no list for a member this browser hasn't");
+    let launch = page.find(r#"<select id="trust-at-launch""#).expect("At launch");
+    let list = &page[launch..launch + page[launch..].find("</select>").unwrap()];
+    assert!(list.contains("as-quit") && list.contains("As it was at quit"));
+    assert!(list.contains("always-untrusted") && list.contains("Always untrusted"));
+    assert!(!list.contains("data-member"), "At launch is not a member");
     let state = serde_json::to_value(MEMBERS.map(|m| (m, Link::Safer))).unwrap();
-    assert_eq!(state, serde_json::json!([["blocking", "always-safer"], ["site-data", "always-safer"], ["history", "always-safer"]]));
+    assert_eq!(state, serde_json::json!([["blocking", "always-safer"], ["site-data", "always-safer"], ["history", "always-safer"], ["address-passwords", "always-safer"]]));
 }
 ```
 
@@ -11810,12 +13562,12 @@ where it does nothing, or shows the wrong state.
 fn the_star_applies_to_a_web_page_and_shows_whether_it_is_a_favorite() {
     let shown = |ui: &mut Ui, url: &str| {
         assert!(ui.rows.set_url("p2", url) || ui.rows.page("p2").is_some_and(|p| p.url == url));
-        let s = ui.bar(BarPage { url: url.into(), ..BarPage::default() }, false, "").unwrap();
+        let s = ui.bar(BarPage { url: url.into(), ..BarPage::default() }, false, false).unwrap();
         (s.starrable, s.starred)
     };
     let star = |s: ChromeState| (s.starrable, s.starred);
     let mut ui = sample_ui();
-    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "nothing shown");
+    assert_eq!(star(ui.bar(BarPage::default(), false, false).unwrap()), (false, false), "nothing shown");
     assert!(ui.rows.select("r4"));
     assert_eq!(shown(&mut ui, "https://p2.example/a#x"), (true, false));
     ui.favorites.add("https://p2.example/a", "P2");
@@ -11825,13 +13577,13 @@ fn the_star_applies_to_a_web_page_and_shows_whether_it_is_a_favorite() {
         assert_eq!(shown(&mut ui, url), (false, false), "{url}");
     }
     assert!(ui.rows.set_url("p2", "https://p2.example/a"));
-    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "the bar shows no address");
+    assert_eq!(star(ui.bar(BarPage::default(), false, false).unwrap()), (false, false), "the bar shows no address");
     let refused = BarPage { url: "https://p2.example/a".into(), refused: true, can_reload: true, ..BarPage::default() };
-    assert_eq!(star(ui.bar(refused, false, "").unwrap()), (false, false), "an error page");
+    assert_eq!(star(ui.bar(refused, false, false).unwrap()), (false, false), "an error page");
     assert!(ui.rows.select("r1"));
-    assert_eq!(star(ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "").unwrap()), (false, false), "a terminal");
+    assert_eq!(star(ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false).unwrap()), (false, false), "a terminal");
     ui.rows.new_launcher();
-    assert_eq!(star(ui.bar(BarPage::default(), false, "").unwrap()), (false, false), "the launcher");
+    assert_eq!(star(ui.bar(BarPage::default(), false, false).unwrap()), (false, false), "the launcher");
 }
 ```
 
@@ -11854,25 +13606,25 @@ fn the_toggle_stars_the_focused_page_with_its_own_title() {
     assert!(ui.rows.set_url("p2", "https://p2.example/a#x"));
     assert!(ui.rows.set_title("p2", "Page A"));
     ui.title_seen("p2");
-    ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, false);
     let item = |ui: &Ui| items(ui, System::Mac)[&Command::ToggleFavorite].clone();
     assert!(item(&ui).enabled);
     assert_eq!(item(&ui).title, "Add to Favorites");
     assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), true)));
     assert_eq!(one_page(&ui.favorites), [Favorite { url: "https://p2.example/a".into(), title: "Page A".into() }]);
-    ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/a#x".into(), ..BarPage::default() }, false, false);
     assert_eq!(item(&ui).title, "Remove from Favorites");
     assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), false)));
     assert!(one_page(&ui.favorites).is_empty());
 
     assert!(ui.rows.set_url("p2", "https://p2.example/a#elsewhere"));
-    ui.bar(BarPage { url: "https://p2.example/a#elsewhere".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/a#elsewhere".into(), ..BarPage::default() }, false, false);
     assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/a".to_string(), true)));
     assert_eq!(one_page(&ui.favorites)[0].title, "Page A", "a fragment's change keeps the title");
     assert!(ui.favorites.remove("https://p2.example/a"));
 
     assert!(ui.rows.set_url("p2", "https://p2.example/b"));
-    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, false);
     assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/b".to_string(), true)));
     assert_eq!(
         one_page(&ui.favorites),
@@ -11881,12 +13633,12 @@ fn the_toggle_stars_the_focused_page_with_its_own_title() {
     );
     ui.title_seen("p2");
     assert!(ui.favorites.remove("https://p2.example/b"));
-    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { url: "https://p2.example/b".into(), ..BarPage::default() }, false, false);
     assert_eq!(ui.toggle_favorite(), Some(("https://p2.example/b".to_string(), true)));
     assert_eq!(one_page(&ui.favorites)[0].title, "Page A", "the title reported at b is taken (the same text here)");
 
     assert!(ui.rows.select("r1"));
-    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, "");
+    ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false);
     assert!(!item(&ui).enabled, "greyed on a terminal");
     assert_eq!(ui.toggle_favorite(), None, "and does nothing there");
 }
@@ -12284,6 +14036,8 @@ fn an_item_opens_as_one_new_lane() {
     let urls: Vec<String> = ["https://a.example/", "https://b.example/", "https://c.example/", "https://d.example/"].iter().map(|u| u.to_string()).collect();
     assert!(n.fill(&id, &urls[..3]));
     assert_eq!(n.rows().len(), before + 1, "one new lane");
+    assert!(matches!(&n.items()[0], Item::Row(r) if r.pages[0].id == id), "a favorite lane is first");
+    assert!(n.items().iter().position(|i| matches!(i, Item::Section(_))).unwrap() > 0, "before the first section");
     let row = n.rows().into_iter().find(|r| r.pages[0].id == id).unwrap().clone();
     assert_eq!(n.selected(), Some(row.id.as_str()), "selected, as New's is");
     assert_eq!(row.pages.iter().map(|p| p.url.as_str()).collect::<Vec<_>>(), &urls[..3]);
@@ -12296,6 +14050,9 @@ fn an_item_opens_as_one_new_lane() {
     assert!(!n.fill(&id, &[]), "no address");
     assert!(n.fill(&id, &urls), "four given");
     assert_eq!(n.rows().into_iter().find(|r| r.pages[0].id == id).unwrap().pages.len(), MAX_PAGES, "three taken");
+    let history = n.new_launcher();
+    assert!(n.fill(&history, &urls[..1]), "a history item is one address, opened the same way");
+    assert!(matches!(&n.items()[0], Item::Row(r) if r.pages[0].id == history), "a history item is first");
 }
 ```
 
@@ -12304,8 +14061,8 @@ fn an_item_opens_as_one_new_lane() {
 `place_lane` turns that launcher's row into the lane: the same row id, in
 the same place and the same section, its pages the addresses in order, at
 most three. The launcher's page keeps its id; each further page is a new
-id. An address `user_address` refuses is left out before the row is
-filled, and a fourth kept address is left out too. The row stays selected
+id. An address `address_only` refuses is left out before the row is
+filled (a favorite is never a search, D215), and a fourth kept address is left out too. The row stays selected
 and its first page is focused. This fails if the lane is a new row, the
 pages are out of order, or a refused address is opened.
 
@@ -12320,7 +14077,7 @@ fn a_lane_favorite_replaces_the_launcher_it_was_opened_from() {
     assert!(n.select("r5"));
     let before = row_ids(&n);
     let asked = ["https://a.example/", "not an address", "https://b.example/", "https://c.example/", "https://d.example/"];
-    let urls: Vec<String> = asked.iter().filter_map(|u| user_address(u, true).ok()).collect();
+    let urls: Vec<String> = asked.iter().filter_map(|u| address_only(u, true).ok()).collect();
     assert_eq!(urls.len(), 4, "the address that is not one is left out");
     assert!(urls.iter().all(|u| u.starts_with("https://")));
     assert!(n.place_lane("p5", &urls));
@@ -12673,8 +14430,24 @@ fn the_tabs_messages_are_closed() {
     assert_eq!(ok(r#"{"type":"remove-favorite","urls":["https://a.example/"]}"#), PaneMessage::RemoveFavorite { urls: urls[..1].to_vec() });
     assert_eq!(
         parse_pane_numbered(r#"{"type":"move-favorite","urls":["https://a.example/","https://b.example/"],"at":0,"seq":7}"#),
-        Some((PaneMessage::MoveFavorite { urls, section: None, at: 0 }, Some(7)))
+        Some((PaneMessage::MoveFavorite { urls: urls.clone(), section: None, at: 0 }, Some(7)))
     );
+    assert_eq!(
+        ok(r#"{"type":"add-lane","urls":["https://a.example/"],"titles":["A"],"at":0}"#),
+        PaneMessage::AddLane { urls: urls[..1].to_vec(), titles: vec!["A".into()], section: None, at: 0 }
+    );
+    assert_eq!(
+        parse_pane_numbered(r#"{"type":"add-lane","urls":["https://a.example/","https://b.example/"],"titles":["A","B"],"section":"e9","at":1,"seq":3}"#),
+        Some((
+            PaneMessage::AddLane { urls: urls.clone(), titles: vec!["A".into(), "B".into()], section: Some("e9".into()), at: 1 },
+            Some(3),
+        ))
+    );
+    assert_eq!(
+        ok(r#"{"type":"add-lane","urls":["file:///tmp/a.html"],"titles":["Notes"],"at":2}"#),
+        PaneMessage::AddLane { urls: vec!["file:///tmp/a.html".into()], titles: vec!["Notes".into()], section: None, at: 2 }
+    );
+    assert!(parse_pane(r#"{"type":"preview","drop":{"type":"add-lane","urls":["https://a.example/"],"titles":["A"],"at":0}}"#).is_some());
     let long = "x".repeat(MAX_TITLE_CHARS + 1);
     let long_url = format!("https://a.example/{}", "a".repeat(MAX_URL));
     for raw in [
@@ -12701,6 +14474,10 @@ fn the_tabs_messages_are_closed() {
         r#"{"type":"move-favorite","urls":["https://a.example/"]}"#.to_string(),
         r#"{"type":"move-favorite","urls":["https://a.example/"],"at":-1}"#.to_string(),
         r#"{"type":"preview","drop":{"type":"move-favorite","urls":["https://a.example/"],"at":0}}"#.to_string(),
+        r#"{"type":"add-lane","urls":["https://a.example/"],"titles":["A","B"],"at":0}"#.to_string(),
+        r#"{"type":"add-lane","urls":["javascript:alert(1)"],"titles":[""],"at":0}"#.to_string(),
+        r#"{"type":"add-lane","urls":["https://a.example/"],"at":0}"#.to_string(),
+        r#"{"type":"add-lane","urls":["https://a.example/"],"titles":["A"],"at":0,"extra":1}"#.to_string(),
     ] {
         assert_eq!(parse_pane(&raw), None, "{raw}");
     }

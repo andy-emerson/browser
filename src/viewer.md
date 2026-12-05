@@ -34,7 +34,10 @@ for these (D20). What is left here is what WebKit doesn't refuse:
   before the `@` disguises where a link goes. A server's redirect to one is
   followed: WebKit strips the credentials before it asks the navigation
   hook, so the address it goes to has nothing before its host to disguise
-  it.
+  it. An address typed with a password that the trust switch's
+  passwords-in-addresses member opens never comes here with it: the
+  browser loads it without its name and password, which answer the
+  server's sign-in instead (`ui.md`, "What the trust switch switches").
 - **A typed `javascript:` URL.** A typed address never runs as code. A page's
   own `javascript:` link runs inside that page, as in every browser.
 - **The local-network guard.** A public page's own requests (images,
@@ -98,8 +101,8 @@ pub fn check(target: &str, typed: bool) -> Decision {
 
 Both callers act on the same answer: a refused navigation doesn't go ahead,
 typed or not, and either way the refusal's reason is what the user reads:
-on the error page for an address the user asked for, behind the bar's
-notice icon for a page's own navigation (D141, `main.md`).
+on the error page for an address the user asked for, in a notice for a
+page's own navigation (D141; `main.md`, "The notices").
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -745,6 +748,9 @@ does one added without a test. It covers:
   (`is_noncharacter`): U+FDD0 to U+FDEF, and the last two code points of
   each of the 17 planes, those whose low 16 bits are FFFE or FFFF.
 
+The address field reads the same table (`ui::search_or_address`): typed
+text holding one never takes the route that makes a bare name an address.
+
 Unassigned code points are not caught. Control characters and look-alike
 spaces are not in this list; `prepare_paste` tests them separately, with
 `char::is_control` and `char::is_whitespace`.
@@ -786,7 +792,7 @@ const HIDDEN: [(char, char); 29] = [
     ('\u{F0000}', '\u{10FFFF}'),    // private use planes
 ];
 
-fn is_hidden(c: char) -> bool {
+pub(crate) fn is_hidden(c: char) -> bool {
     is_noncharacter(c) || HIDDEN.iter().any(|&(first, last)| first <= c && c <= last)
 }
 
@@ -1235,7 +1241,7 @@ pub enum Ended {
 ```
 
 When a shell ends, its terminal row ends with it (D53), and `main.md`
-shows `notice` behind the navigation bar's notice icon (D141). A clean exit gives no notice; any
+gives `notice` as a notice in the notice pane (`main.md`, "The notices"). A clean exit gives no notice; any
 other end gives a one-line sentence saying it was an error, and why. Signal
 descriptions and error messages come from outside this code, so any control
 character in the sentence, a line break for instance, is replaced with a

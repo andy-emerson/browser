@@ -3092,6 +3092,226 @@ def scenario_typed_addresses():
           not any(x.startswith("/sub/file-") for x in p), p)
 
 
+class Port80Auth:
+    """A Basic-auth page on 127.0.0.1:80 for one scenario: /auth answers
+    401 without `want` as its Authorization and a page with it, as the
+    test server's /auth does. Each request is in `log` as the test
+    server logs one ({port, path, auth, t}). Started at once; `close`
+    stops it."""
+
+    def __init__(self, want):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.log = []
+        log = self.log
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                auth = self.headers.get("Authorization", "")
+                log.append({"port": 80, "path": self.path, "auth": auth, "t": time.time()})
+                ok = auth == want
+                body = b"<!doctype html><title>auth ok</title>signed in" if ok else b"<!doctype html><title>auth</title>no"
+                self.send_response(200 if ok else 401)
+                if not ok:
+                    self.send_header("WWW-Authenticate", 'Basic realm="ub-test"')
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 80), Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def scenario_typed_password():
+    """A password typed before the host is a member of the trust switch (the
+    Human, 2026-12-04, rulings a1 and b1), shown with the test server's
+    /auth page (HTTP Basic, ub-user:ub-pass). One run, the member following
+    the switch:
+
+    - Untrusted, `http://ub-user:ub-pass@localhost:8080/auth?n=u` is
+      refused: the error page (Credentials), a password-refused notice whose
+      Settings action opens the Settings window and answers it, and the
+      server never asked.
+    - Trusted, the same address with ?n=t opens: the server gets /auth?n=t
+      with the typed name and password as its Authorization, answered from
+      the address (typed-sign-in) with no sign-in box, and the page commits
+      as http://localhost:8080/auth?n=t. No bar state after the typing
+      holds the password.
+      A notice says so as the sign-in is sent, naming the site as it is and
+      the user name ("Sent your sign-in to localhost:8080 as ub-user"),
+      never the password.
+    - Trusted, the same on the scheme's default port (`localhost/auth?n=d`,
+      which WebKitGTK reports as port 0) opens the same way, its notice
+      naming `localhost`. Port 80 is served for this run alone by a
+      Basic-auth server of the scenario's own (`Port80Auth`), since the
+      suite's test server doesn't hold it (RealListHosts does, in its own
+      scenarios).
+    - Trusted, the same with a space after it is refused (the error page),
+      never asked for and never searched.
+    - Trusted, a wrong password (`ub-user:wrong@127.0.0.1:8080`, ?n=r: a
+      host this store hasn't signed in to, so WebKit sends no copy of its
+      own first): the server keeps answering 401, so the sign-in box shows, and exactly one notice says
+      the sign-in was sent (the review of 01edc0d: it was said only at the
+      load's later news, and as "Signed in").
+    - Untrusted again, with the member set to Always open (no page ended),
+      ?n=f opens with the Authorization as above.
+    - Then, on the default port (?n=c, a store that has never signed in
+      there), the page is closed the moment the sign-in is sent: its
+      notice still comes.
+
+    After the run no file in the data folder holds the password, nor the
+    name and password as the header encodes them, while history.toml holds
+    the trusted visit, without them. Fails with the member reverted: the
+    trusted address is refused, as the untrusted one."""
+    import base64
+    reset_server_log()
+    label = "typed password"
+    data = WORK / f"typed-password-{time.time_ns()}"
+    b = "http://localhost:8080/auth"
+    typed = lambda n: f"http://ub-user:ub-pass@localhost:8080/auth?n={n}"
+    want_auth = "Basic " + base64.b64encode(b"ub-user:ub-pass").decode()
+    s = {}
+
+    def asked(path, after):
+        return [e for e in server_log() + port80.log if e["path"] == path and e["t"] >= after]
+
+    port80 = Port80Auth(want_auth)
+
+    def drive(st):
+        if not bar_ready():
+            return
+        nav = handled(st, "bar", {"type": "navigate", "input": typed("u")})
+        if not nav:
+            return
+        s["refused"] = logged(lambda e: e["event"] == "error-page" and "password" in e["detail"]["reason"],
+                              "the untrusted address's error page", after=nav["t"])
+        s["notice"] = logged(is_event("notice-added", kind="password-refused"), "the password notice", after=nav["t"])
+        watch_on(nav["t"], 1.0)  # the subject: /auth?n=u is never asked for
+        s["untrusted asked"] = asked("/auth?n=u", nav["t"])
+        nid = (s["notice"] or {}).get("detail", {}).get("id")
+        t = nid and st.send("notices", {"type": "act", "id": nid, "action": "settings"})
+        s["action"] = t and logged(is_event("notice-action", id=nid, action="settings"), "Settings acted on", after=t)
+        s["window"] = t and logged(is_event("settings-window", open=True), "the Settings window", after=t)
+        s["gone"] = t and bell_at(t, 0, "the notice answered")
+        f = flip(st, True)
+        if not f:
+            return
+        nav = handled(st, "bar", {"type": "navigate", "input": typed("t")})
+        s["t_trusted"] = nav and nav["t"]
+        s["loaded"] = nav and finished(f"{b}?n=t", nav["t"])
+        s["signed"] = nav and logged(is_event("typed-sign-in", host="localhost"), "the typed sign-in answered",
+                                     after=nav["t"])
+        s["trusted asked"] = nav and asked("/auth?n=t", nav["t"])
+        s["told"] = nav and logged(is_event("notice-added", kind="sign-in-sent"), "the sign-in's notice",
+                                   after=nav["t"])
+        nav = handled(st, "bar", {"type": "navigate", "input": "http://ub-user:ub-pass@localhost/auth?n=d"})
+        s["default loaded"] = nav and finished("http://localhost/auth?n=d", nav["t"])
+        s["default asked"] = nav and asked("/auth?n=d", nav["t"])
+        s["default told"] = nav and logged(is_event("notice-added", kind="sign-in-sent"),
+                                           "the default port's sign-in notice", after=nav["t"])
+        s["t_spaced"] = time.time()
+        spaced = typed("s") + " x"
+        nav = handled(st, "bar", {"type": "navigate", "input": spaced})
+        s["spaced"] = nav and logged(lambda e: e["event"] == "error-page" and "password" in e["detail"]["reason"],
+                                     "the spaced text's error page", after=nav["t"])
+        if nav:
+            watch_on(nav["t"], 1.0)  # the subject: it is never asked for
+            s["spaced asked"] = asked("/auth?n=s", nav["t"])
+        s["t_rejected"] = time.time()
+        nav = handled(st, "bar", {"type": "navigate", "input": "http://ub-user:wrong@127.0.0.1:8080/auth?n=r"})
+        s["rejected box"] = nav and logged(lambda e: e["event"] == "dialog-asked" and e["detail"].get("kind") == "sign-in",
+                                           "the box after the wrong password", after=nav["t"])
+        if s["rejected box"]:
+            watch_on(s["rejected box"]["t"], 1.0)  # the subject: no second notice follows
+            s["rejected told"] = [e["detail"] for e in events(CURRENT["log"])
+                                  if e["event"] == "notice-added" and e["detail"]["kind"] == "sign-in-sent"
+                                  and e["t"] >= nav["t"]]
+            s["rejected asked"] = asked("/auth?n=r", nav["t"])
+        f = flip(st, False)
+        m = f and trust_step(st, "address-passwords", "always-looser")
+        s["links"] = m and trust_links(m["t"], "the member's change logged")
+        nav = m and handled(st, "bar", {"type": "navigate", "input": typed("f")})
+        s["fixed"] = nav and finished(f"{b}?n=f", nav["t"])
+        s["fixed asked"] = nav and asked("/auth?n=f", nav["t"])
+        pid = nav and next((e["detail"]["entry"] for e in reversed(events(CURRENT["log"]))
+                            if e["event"] == "page-load" and e["detail"]["url"] == f"{b}?n=f"), None)
+        t = pid and st.send("bar", {"type": "navigate", "input": "http://ub-user:ub-pass@localhost/auth?n=c"})
+        sent = t and logged(is_event("typed-sign-in", host="localhost"), "the sign-in sent before the close", after=t)
+        if sent:
+            st.send("pane", {"type": "close", "page": pid})
+            s["closed"] = logged(lambda e: e["event"] == "pane-message" and "Close" in e["detail"]["message"],
+                                 "the close handled", after=sent["t"])
+            s["closed told"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "sign-in-sent"
+                                      and e["detail"]["detail"] == "Sent your sign-in to localhost as ub-user",
+                                      "the closed page's sign-in notice", after=t)
+        s["t_end"] = time.time()
+
+    try:
+        log = steps_run(None, drive, data_dir=data)
+    finally:
+        port80.close()
+    ev = events(log)
+    check(f"{label}: untrusted, the address is refused with its error page", bool(s.get("refused")), s.get("refused"))
+    check(f"{label}: ... and a notice that is answered, not acknowledged",
+          bool(s.get("notice")) and s["notice"]["detail"].get("acknowledge") is False, s.get("notice"))
+    check(f"{label}: ... and the server never asked", s.get("untrusted asked") == [], s.get("untrusted asked"))
+    check(f"{label}: the notice's Settings opens the Settings window, and answers it",
+          bool(s.get("action")) and bool(s.get("window")) and bool(s.get("gone")),
+          (s.get("action"), s.get("window"), s.get("gone")))
+    auths = [e.get("auth") for e in (s.get("trusted asked") or [])]
+    check(f"{label}: trusted, the address opens, and the server gets the typed name and password",
+          bool(s.get("loaded")) and want_auth in auths, (s.get("loaded"), auths))
+    check(f"{label}: ... answered from the address, with no sign-in box",
+          bool(s.get("signed")) and s.get("t_rejected")
+          and not any(e["event"] == "dialog-asked" and e["t"] < s["t_rejected"] for e in ev), s.get("signed"))
+    commits_t = commits(log, lambda u: "auth?n=t" in u)
+    check(f"{label}: ... and the page commits without them", commits_t == [f"{b}?n=t"], commits_t)
+    shown = [e["detail"]["url"] for e in ev if e["event"] == "address" and s.get("t_spaced")
+             and s["t_trusted"] <= e["t"] < s["t_spaced"]]
+    check(f"{label}: ... and no state of the address field holds the password, from the typing on",
+          bool(shown) and f"{b}?n=t" in shown and not any("ub-pass" in u for u in shown), shown)
+    told = (s.get("told") or {}).get("detail") or {}
+    check(f"{label}: ... and a notice says so, naming the site and the user name, never the password",
+          told.get("detail") == "Sent your sign-in to localhost:8080 as ub-user" and told.get("acknowledge") is True
+          and "ub-pass" not in json.dumps(told), told)
+    auths = [(e.get("port"), e.get("auth")) for e in (s.get("default asked") or [])]
+    check(f"{label}: on the default port (80) it opens the same way, answered from the address",
+          bool(s.get("default loaded")) and (80, want_auth) in auths, (s.get("default loaded"), auths))
+    told = (s.get("default told") or {}).get("detail") or {}
+    check(f"{label}: ... its notice naming the site without a port",
+          told.get("detail") == "Sent your sign-in to localhost as ub-user", told)
+    rejected = s.get("rejected told") or []
+    wrong_auth = "Basic " + base64.b64encode(b"ub-user:wrong").decode()
+    check(f"{label}: a wrong password: the server keeps refusing it, and the sign-in box shows",
+          bool(s.get("rejected box")) and wrong_auth in [e.get("auth") for e in (s.get("rejected asked") or [])],
+          (s.get("rejected box"), s.get("rejected asked")))
+    check(f"{label}: ... and exactly one notice says it was sent, not that it was accepted",
+          [n.get("detail") for n in rejected] == ["Sent your sign-in to 127.0.0.1:8080 as ub-user"], rejected)
+    check(f"{label}: a page closed the moment its sign-in is sent: the notice still comes",
+          bool(s.get("closed")) and bool(s.get("closed told")), (s.get("closed"), s.get("closed told")))
+    check(f"{label}: text with a space holding a password is refused while trusted, never asked for",
+          bool(s.get("spaced")) and s.get("spaced asked") == [], (s.get("spaced"), s.get("spaced asked")))
+    links = s.get("links") or {}
+    check(f"{label}: set to Always open: no page ended",
+          links.get("ends_pages") is False and (links.get("members") or {}).get("address-passwords", {}).get("looser") is True,
+          links)
+    auths = [e.get("auth") for e in (s.get("fixed asked") or [])]
+    check(f"{label}: ... and untrusted, the address opens with the typed name and password",
+          bool(s.get("fixed")) and want_auth in auths, (s.get("fixed"), auths))
+    held = files_holding(data, ["ub-pass", want_auth.split()[1]])
+    visits, _ = history_visits(data)
+    check(f"{label}: no file in the data folder holds the password, while the history holds the visit",
+          held == [] and f"{b}?n=t" in [u for u, _ in visits], (held, visits))
+
+
 def scenario_typed_address_bound():
     """M5 T5, UB-P2: one place bounds and refuses a typed address. What the
     bar sends is turned into the address to load (normalized) and only then
@@ -3481,10 +3701,12 @@ def scenario_ui():
         type_and_wait(wid, "public.test:8443/public-page")
         press("62", "Back", two, "https://public.test:8443/public-page")
         # Not an address: the error page (M5 T9, D141), and the field keeps
-        # "hello"; Back (the second button) leaves it, to typed-two again.
-        type_and_wait(wid, "hello")
+        # the text; Back (the second button) leaves it, to typed-two again.
+        # (Not "hello", which is a search since D215.)
+        type_and_wait(wid, TYPED_NOT_AN_ADDRESS)
         screenshot("ui-4-notice")
-        held = logged(lambda e: e["event"] == "address" and e["detail"]["url"] == "hello", "the field to keep hello")
+        held = logged(lambda e: e["event"] == "address" and e["detail"]["url"] == TYPED_NOT_AN_ADDRESS,
+                      "the field to keep the typed non-address")
         if held and bar_ran(held):
             t = last["t"] = time.time()
             xdo("mousemove", "--window", wid, "62", "22", "click", "1")
@@ -3527,7 +3749,8 @@ def scenario_ui():
           'Navigate { input: "http://localhost:8080/typed-two?edited" }' in sent, sent[-4:])
     check("a non-address shows the error page (M5 T9, D141), and the field keeps it",
           any(e["event"] == "error-page" and e["detail"]["reason"].startswith("Not an address") for e in ev)
-          and any(e["event"] == "address" and e["detail"]["url"] == "hello" and e["detail"].get("refused") for e in ev), [])
+          and any(e["event"] == "address" and e["detail"]["url"] == TYPED_NOT_AN_ADDRESS and e["detail"].get("refused")
+                  for e in ev), [])
     check("Back leaves the error page, to the page under it (M5 T9)",
           any(e["event"] == "error-page-gone" for e in ev), [])
     sizes = [e["detail"] for e in ev if e["event"] == "layout"]
@@ -4165,7 +4388,8 @@ def scenario_terminal():
           r["pid"] is not None and r["alive_before"], (r["pid"], r["alive_before"]))
     check("close: control: the browser was still running when the shell was observed",
           r["browser_running"], r["browser_running"])
-    check("close: control: before the close, the file held e1 and e3 (e5's ended shell removed it)",
+    check("close: control: before the close, the file held e1 and e3, e2 moved to the top (e5's ended shell "
+          "removed it)",
           [p.get("id") for p in nav_pages(parse_nav(r["nav_before"]))] == ["e1", "e3"], r["nav_before"])
     check("a shell ending by itself (e5) leaves the other terminals (e1, e3) running, e1's shell alive",
           r["running_after_e5"] == [["e1", "e3"]] and r["alive_before"], (r["running_after_e5"], r["proc"]))
@@ -4187,7 +4411,8 @@ def proc_state(pid):
 def close_terminal_run():
     """Three terminals in three rows (e1 in e2, e3 in e4, e5 in e6); e5's
     shell then ends by itself (exit typed into it) while e1's and e3's run;
-    row e2 is selected again; e1's shell prints its PID; then e1 is closed by
+    row e2 is selected again and moved to the top (new rows are made at the
+    top, D217, so it was last); e1's shell prints its PID; then e1 is closed by
     the pane's close, leaving e3 running. Returns what was observed."""
     data = WORK / f"close-{time.time_ns()}"
     seen = {"pid": None, "alive_before": False, "proc": [], "gone_after": False, "browser_running": False,
@@ -4197,8 +4422,9 @@ def close_terminal_run():
     def watch(st):
         # Each step once the one before has shown: e1's shell prints its PID
         # (read off its screen), two more terminals, e5's shell ends (exit
-        # typed into it, the focused one), row e2 is selected again, the
-        # file is read, then e1 is closed and its shell's end awaited.
+        # typed into it, the focused one), row e2 is selected again and
+        # moved to the top, the file is read, then e1 is closed and its
+        # shell's end awaited.
         if not new_terminal(st):
             return
         st.send("type", "printf 'SH%s=%s;RDY%s\\n' -PID $$ X\r")
@@ -4215,7 +4441,13 @@ def close_terminal_run():
             return
         t = st.send("pane", {"type": "select", "row": "e2"})
         wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e2", "row e2 selected", after=t)
+        # New rows go at the top (D217), so e2 is last; it is moved to the
+        # top, so that closing e1 has a next row (e4) to select.
         f = data / "navigator.toml"
+        if not handled(st, "pane", {"type": "move", "row": "e2", "to": 0}):
+            return
+        wait_until(lambda: f.exists() and [p.get("id") for p in nav_pages(parse_nav(f.read_text()))] == ["e1", "e3"],
+                   "the file to hold row e2 at the top", files=[data])
         seen["nav_before"] = f.read_text() if f.exists() else ""
         state = proc_state(pid)
         seen["proc"].append(("before", state))
@@ -4343,7 +4575,9 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
         # Read by the dead-text check: no terminal is focused now, so
         # nothing must answer.
         st.send("screen")
-        t = st.send("bar", {"type": "navigate", "input": "hello"})
+        # Text still refused as not an address (D215 makes "hello" a search,
+        # which would make a row and shift the ids this run counts on).
+        t = st.send("bar", {"type": "navigate", "input": TYPED_NOT_AN_ADDRESS})
         wait_for(before, lambda e: e["event"] == "error-page" and e["detail"]["entry"] == "",
                  "the error page in the empty view", after=t)
         # No terminal must be made automatically after the end: the second
@@ -4395,8 +4629,8 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
 
 def scenario_shell_end():
     """D53: a shell that ends by itself closes its terminal as the close
-    button does; an error end gets a one-line bar notice (behind the notice
-    icon since M5 T9, D141), a clean one none;
+    button does; an error end gets a one-line notice (in the notice pane,
+    counted by the bell, the Human, 2026-12-04), a clean one none;
     a terminal whose shell ended is never replaced automatically, so a shell
     that ends at once can't start an endless cycle of new terminals."""
     cases = []  # (label, shell, error?, pidfile)
@@ -4813,8 +5047,8 @@ def scenario_pane_and_navigator():
     check("the rows-pane button closes the pane, and the content takes the space",
           arr and arr[-1]["pane"] is False and arr[-1]["area"][0] == 0 and (arranged_at(arr[-1], 0) or [None])[0] == 0,
           arr[-1:])
-    check("two terminals are saved, one row each",
-          nav_shape(read_nav(data)) == [("e2", ["e1"]), ("e4", ["e3"])]
+    check("two terminals are saved, one row each, the newer first",
+          nav_shape(read_nav(data)) == [("e4", ["e3"]), ("e2", ["e1"])]
           and [p.get("kind") for p in nav_pages(read_nav(data))] == ["terminal", "terminal"], read_nav(data))
 
     # A refused typed address makes no page; closing the only terminal shows
@@ -4949,9 +5183,11 @@ def scenario_navigator_writes():
         watch_on(first_select, 3.5)
         watch_on(clicked["left"], 1.6)
         # Each structural action, then 1 s: the checks read the file's
-        # state 0.9 s after each.
-        for message in [{"type": "move-out", "page": "e3", "to": 1},  # e2 = e1, then e7 = e3 (was an unpair of e2)
-                        {"type": "move", "row": "e6", "to": 0},
+        # state 0.9 s after each. New rows go at the top (D217), so the rows
+        # are e6, e2 here: e3 moves out to place 2, right after e2, and e2
+        # (not the top row any more) moves to the top.
+        for message in [{"type": "move-out", "page": "e3", "to": 2},  # e6, e2 = e1, e7 = e3 (was an unpair of e2)
+                        {"type": "move", "row": "e2", "to": 0},     # e2, e6, e7
                         {"type": "close", "page": "e5"}]:          # e6 goes
             done = handled(st, "pane", message)
             if not done:
@@ -5016,11 +5252,12 @@ def scenario_navigator_writes():
           at_unpair and sorted(at_unpair))
     # The claim, structural part: each action rewrites the file, which then
     # holds the version the browser writes, with the rows as they now are.
+    # New rows at the top (D217): e6 (the last made) is first.
     for label, t, want in [
-        ("moving e3 into e2 at place 1 (the right)", t_pair, [("e2", ["e1", "e3"]), ("e6", ["e5"])]),
+        ("moving e3 into e2 at place 1 (the right)", t_pair, [("e6", ["e5"]), ("e2", ["e1", "e3"])]),
         ("moving e3 out of e2 into a new row right after it", t_unpair,
-         [("e2", ["e1"]), ("e7", ["e3"]), ("e6", ["e5"])]),
-        ("moving e6 to the top", t_move, [("e6", ["e5"]), ("e2", ["e1"]), ("e7", ["e3"])]),
+         [("e6", ["e5"]), ("e2", ["e1"]), ("e7", ["e3"])]),
+        ("moving e2 to the top", t_move, [("e2", ["e1"]), ("e6", ["e5"]), ("e7", ["e3"])]),
         ("closing e5 (its row goes)", t_close, [("e2", ["e1"]), ("e7", ["e3"])]),
     ]:
         n = changes(t, t + 0.9) if ok else None
@@ -5207,7 +5444,7 @@ def css_colour(page, name):
     return "rgb({},{},{})".format(*(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4))) if m else None
 
 
-def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(), page="chrome/index.html"):
+def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(), page="chrome/index.html", colour="--notice-bg"):
     """Runs the browser, triggers a notice (`trigger`, a live step
     (target, message), once the bar is ready and the steps in `setup`, if
     any, have been done: "new" (a terminal, ready), "new2" (a second one,
@@ -5215,14 +5452,15 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
     reads the display's colour at `point` (window coordinates, inside the
     notice's padding): before the notice (the last reading, taken at each
     redraw, before the notice is logged), once it shows (the point shows
-    the notice's background, as its page's stylesheet, `page`, gives it),
+    the notice's background, `colour` as its page's stylesheet, `page`,
+    gives it),
     `hold` s after it with no action, and once
     the point changes again after `action` (a function of the window id), a
     user action in the view. `notice_seen(event)` says which logged event
     is the notice. Returns what was observed."""
     seen = {"before": None, "shown": None, "held": None, "after": None, "t_before": None, "t_notice": None}
     before_logs = set(WORK.glob("events-*.log"))
-    notice_colour = css_colour(page, "--notice-bg")
+    notice_colour = css_colour(page, colour)
 
     def drive(st):
         wid = window_id()
@@ -5284,22 +5522,13 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
     return seen
 
 
-# Inside the notices' padding, clear of their text. M5 T9 (D141): the
-# bar's notice is behind its icon at the field's right end. M5 T2 (D171):
-# the shield and Downloads (34 px each, 4 px apart) are right of the
-# field, which ends 8 px before the shield (the 4 px gap and the field's 4 px right margin), so 88 px inside the window's
-# right (1200 - 8 - 34 - 4 - 34 - 4 - 4 = x 1112): the icon (26 px, 3 px
-# inside the field's end, so x 1083 to 1109) is on the notice's grey
-# while there is one, and its glyph's circle (12 px across, at its
-# middle, x 1096) starts at x 1090, so x 1086 at the bar's middle is on
-# the grey, clear of the glyph. The terminal's notice ends 12 px from the
-# content view's right and bottom.
-# M5 part 2 T9a: the ☰ button (34 px and a 4 px gap) after Downloads. M6
-# T8 (D198) put a Settings button there too, and M6 T20 took it off the
-# bar (the Human, 2026-11-24: the ☰ menu's Settings… is the way to the
-# settings, on both systems). So the icon is at x 1045 to 1071, and the
-# point 3 px inside its left edge.
-BAR_NOTICE_POINT = (1086 - 38, 22)
+# The bar's notice on screen is the bell's badge (the Human, 2026-12-04):
+# the bell is the bar's last button, x 1158 to 1192 (the bar's 8 px
+# padding at its right), its badge 15 px tall 3 px below the button's top
+# and 2 px inside its right edge (x 1175 to 1190 for one digit), so x 1177
+# at the badge's middle height is on its grey, clear of the digit. The
+# terminal's notice ends 12 px from the content view's right and bottom.
+BAR_NOTICE_POINT = (1177, 15)
 # The rows in the open pane, as the pane lays them out: the pane starts
 # below the bar (44 px); above the list are the tabs (M6 T36: #tabs's
 # margin and padding and its buttons' height), then the list's own top
@@ -5347,13 +5576,15 @@ def drawn_after(area, what, since=None):
 
 
 def scenario_notices():
-    """No timers: the bar's notice and the terminal's notice stay until the
-    user's next action in that view, rather than hiding after 4 or 6 s.
-    Observed on the display, at a point inside each notice. M5 T9 (D141):
-    the bar's notice is its notice icon, on the notice's grey while it has
-    one; a refused address, the notice here before, is an error page now
-    (refusal-pages), so the bar's notice is a shell's error end."""
-    def check_run(label, r, hold):
+    """No timers: the bar's notice and the terminal's notice stay rather
+    than hiding after 4 or 6 s. Observed on the display, at a point inside
+    each notice. The bar's notice is the bell's badge (the Human,
+    2026-12-04: a notice stays until it is answered, acknowledged or its
+    condition ends), here for a shell's error end, so it stays through the
+    user's next action in the bar (a click on the field) and in the
+    Sidebar (a click on a row) too. The terminal's notice is the page's
+    own and goes with the user's next action in it."""
+    def check_run(label, r, hold, stays):
         # Positive controls: the notice was logged; the point was read before
         # it and shows something else once it appears (so the point is on
         # the notice, and an unchanged display can't pass).
@@ -5365,21 +5596,24 @@ def scenario_notices():
               and r["shown"] != r["before"], (r["before"], r["shown"]))
         check(f"{label}: the notice is still on screen {hold} s later, with no user action",
               r["shown"] and r["held"] == r["shown"], (r["shown"], r["held"], r.get("t_held")))
-        check(f"{label}: the notice goes with the user's next action in that view",
-              r["after"] and r["after"] != r["shown"], (r["shown"], r["after"]))
+        if stays:
+            check(f"{label}: the notice stays through the user's next action (it goes only when acknowledged)",
+                  r["after"] and r["after"] == r["shown"], (r["shown"], r["after"]))
+        else:
+            check(f"{label}: the notice goes with the user's next action in that view",
+                  r["after"] and r["after"] != r["shown"], (r["shown"], r["after"]))
 
-    # The bar's action is a click on its field (click_field): it hides the
-    # notice as the press arrives, before the field is activated, and
-    # click_field returns once the field is drawn activated, so that drawing
-    # has the notice hidden too. The notice is a terminal's shell ending
-    # with an error (exit 3, typed into it).
+    # The bar's action is a click on its field (click_field), which
+    # returns once the field is drawn activated. The notice is a
+    # terminal's shell ending with an error (exit 3, typed into it).
     shell_error = ("type", "exit 3\r")
 
     def shell_notice(e):
         return e["event"] == "address" and bool(ERROR_NOTICE.search(e["detail"]["notice"]))
 
-    bar = notice_pixel_run("bar", BAR_NOTICE_POINT, shell_error, shell_notice, click_field, hold=6.5, setup=["new"])
-    check_run("bar (a shell's error end, the notice icon)", bar, 6.5)
+    bar = notice_pixel_run("bar", BAR_NOTICE_POINT, shell_error, shell_notice, click_field, hold=6.5, setup=["new"],
+                           colour="--badge-bg")
+    check_run("bar (a shell's error end, the bell's badge)", bar, 6.5, True)
 
     def type_key(wid):
         # To the focused view, the terminal New made. Its page hides the
@@ -5400,57 +5634,26 @@ def scenario_notices():
         lambda e: (e["event"] == "ipc-dropped" and e["detail"]["page"] == "/terminal.html"
                    and e["detail"]["len"] == TERMINAL_NOTICE_LEN),
         type_key, hold=7.0, setup=["new"], page="terminal/terminal.html")
-    check_run("terminal (a paste over 1 MiB)", term, 7.0)
+    check_run("terminal (a paste over 1 MiB)", term, 7.0, False)
 
-    # The bar's notice also goes with a user action in the side pane: a
-    # click on a row there. Two terminals are made and the pane opened by
-    # the script before the notice (the pane as the bar's menu message, so
-    # no click in the bar is made); the second's shell ends with an error,
-    # which closes its row, and the click selects the first row, the first
-    # terminal's row e2. Control: the click reached the pane (its select
-    # message is logged after the notice), and nothing was clicked in the
-    # bar. The click's position assumes today's pane layout
-    # (PANE_FIRST_ENTRY); T10 redraws the pane.
+    # A user action in the side pane: a click on a row there. Two
+    # terminals are made and the pane opened by the script before the
+    # notice (the pane as the bar's message, so no click in the bar is
+    # made); the second's shell ends with an error, which closes its row,
+    # and the click selects the first row, the first terminal's row e2.
+    # Control: the click reached the pane (its select message is logged
+    # after the notice), and nothing was clicked in the bar. The screen is
+    # read once the select is handled, and again 1 s on.
     def click_pane_entry(wid):
-        # The browser tells the bar to hide its notice as it handles any
-        # message of the pane's (`main.md`, "Messages from the pane"), here
-        # the click's select. That select may send the bar no state: the
-        # row clicked (e2, its page e1 focused) is selected already once
-        # the second terminal's row has closed, so the press sends nothing
-        # and the release's select changes nothing (S3: it gives e1 the
-        # keyboard and answers the pane, and no more). So the wait is
-        # anchored on Rust's handling of the select (its pane-message),
-        # when the hiding is sent. The select also rearranges the window,
-        # which redraws it whole (reported as two rectangles, the bar's
-        # 1200 x 44 and the rest), and that frame may hold the bar's old
-        # picture, still showing the notice; the bar's new picture then
-        # follows as a drawing of the bar alone, or it is already in the
-        # whole window's frame. So no drawing's shape or order says which
-        # one hid it (B45): the screen at the notice's point is read once
-        # the select is handled, and again at each drawing reported, until
-        # it no longer shows the notice. When that was seen is kept
-        # (`cleared`): within 1 s of the select's handling, so a notice
-        # hidden later by something else (a timer) fails.
-        notice = [css_colour("chrome/index.html", "--notice-bg")]
         t = time.time()
         xdo("mousemove", "--window", wid, *PANE_FIRST_ENTRY, "click", "1")
         sel = logged(is_pane_msg("Select"), "the pane's select", after=t)
         if sel:
-            cleared["ran"] = sel["t"]
-
-            def gone(v):
-                if v is not None and v != notice:
-                    cleared.setdefault("at", time.time())
-                    return True
-                return False
-            shows(lambda: window_pixels(wid, [BAR_NOTICE_POINT]), gone,
-                  "the bar drawn without its notice after the select")
-
-    cleared = {}
+            watch_on(sel["t"], 1.0)  # the subject: nothing takes the notice away
 
     pane = notice_pixel_run(
         "bar-pane-click", BAR_NOTICE_POINT, shell_error, shell_notice,
-        click_pane_entry, hold=4.0, setup=["new", "new2", "pane"])
+        click_pane_entry, hold=4.0, setup=["new", "new2", "pane"], colour="--badge-bg")
     ev = pane["events"]
     t_notice = pane["t_notice"]
     arr = arranges(ev)
@@ -5462,15 +5665,21 @@ def scenario_notices():
     check("bar notice, pane click: control: the click reached the pane (it selected row e2)",
           any('"e2"' in m for m in selects), selects)
     check("bar notice, pane click: control: nothing reached the bar after the notice", bar_msgs == [], bar_msgs)
-    gap = cleared.get("at") and cleared.get("ran") and cleared["at"] - cleared["ran"]
-    check("bar notice, pane click: the notice was seen gone within 1 s of Rust handling the click's select",
-          isinstance(gap, float) and gap < 1.0, cleared)
-    check_run("bar (a shell's error end), cleared from the pane", pane, 4.0)
+    gone = [e["event"] for e in ev if e["event"] in ("notice-gone", "notice-acknowledged", "notices-acknowledged")]
+    check("bar notice, pane click: the notice stays open (nothing takes it away)", gone == [], gone)
+    check_run("bar (a shell's error end), through a click in the Sidebar", pane, 4.0, True)
 
 
 # M5 T9 (D141): the sentences the error page gives, as ui.md's Refused
 # gives them (the bar's notices' before T9).
 NOT_AN_ADDRESS_SENTENCE = "Not an address. Type a web address, such as example.com"
+# Typed text the address field still refuses as not an address. Since
+# D215 a word such as "hello" (no dot, no scheme) is a Brave search, so a
+# scenario that needs the refusal types this instead. It has a scheme and
+# no space, so it stays an address (ui.md, `stays_address`) whatever the
+# rule for a scheme followed by a space, and the URL parser fails it for
+# its empty host, so `normalize_input` refuses it as not an address.
+TYPED_NOT_AN_ADDRESS = "http://"
 PLAIN_HTTP_REFUSED = "Refused: plain HTTP is only allowed on your local network"
 T9_PAGE = "http://localhost:8080/bright"
 # A point in the content area clear of the error page's text (window
@@ -5526,12 +5735,13 @@ def scenario_refusal_pages():
     A navigator with one row, e2 (e1, /bright):
 
     1. With nothing selected (the empty view, D54, which shows the
-       launcher), "hello" (not an address): the error page fills the
+       launcher), TYPED_NOT_AN_ADDRESS (not an address; "hello" is a
+       search since D215): the error page fills the
        content area, over the launcher; no row is made; Back leaves it,
        to the empty view, its launcher drawn again. The launcher's ground
        is the error page's grey, so the screen is read at the middle of
        its Terminal card's dark face.
-    2. e2 selected, e1 showing /bright, then in turn: "hello", a typed
+    2. e2 selected, e1 showing /bright, then in turn: TYPED_NOT_AN_ADDRESS, a typed
        `javascript:` URL, a public `http://` address, and (round 2) text
        holding a right-to-left override (U+202E), which the field and the
        page show escaped (%E2%80%AE). Each: the error
@@ -5550,7 +5760,8 @@ def scenario_refusal_pages():
     reset_server_log()
     data = WORK / f"t9-refusals-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
-    cases = [("a typed non-address", "hello", "hello", "This isn't an address", NOT_AN_ADDRESS_SENTENCE),
+    cases = [("a typed non-address", TYPED_NOT_AN_ADDRESS, TYPED_NOT_AN_ADDRESS, "This isn't an address",
+              NOT_AN_ADDRESS_SENTENCE),
              ("a typed javascript: URL", "javascript:alert(1)", "javascript:alert(1)", "This address was refused",
               SCRIPT_REFUSED),
              ("a typed public http:// address", "http://public.test/", "http://public.test/",
@@ -5562,7 +5773,7 @@ def scenario_refusal_pages():
               "This isn't an address", NOT_AN_ADDRESS_SENTENCE)]
     # e1's pill over each one's error page (M6 T27): the host, or with
     # none the address as the error page shows it.
-    pill_titles = {"a typed non-address": "hello", "a typed javascript: URL": "javascript:alert(1)",
+    pill_titles = {"a typed non-address": TYPED_NOT_AN_ADDRESS, "a typed javascript: URL": "javascript:alert(1)",
                    "a typed public http:// address": "public.test",
                    "typed text with a right-to-left override": "abc%E2%80%AEdef.moc"}
     seen = {"cases": {}}
@@ -5594,7 +5805,7 @@ def scenario_refusal_pages():
             return shows(lambda: window_pixels(wid, [face]), ok, what) if face else None
 
         seen["launcher"] = at_face(lambda v: v == [screen_bg], "the empty view's launcher drawn (its Terminal card)")
-        r = refusal_run(st, "", "hello", "the empty view")
+        r = refusal_run(st, "", TYPED_NOT_AN_ADDRESS, "the empty view")
         seen["empty"] = {"t": r[0], "shown": r[1], "read": r[2], "held": r[3]}
         seen["empty"]["drawn"] = on_screen(lambda v: v == [error_bg], "the empty view's error page drawn")
         seen["empty"]["covered"] = at_face(lambda v: v is not None and v != [screen_bg],
@@ -5640,7 +5851,7 @@ def scenario_refusal_pages():
     em = seen.get("empty", {})
     sh, gone = em.get("shown"), em.get("gone")
     check(f"{label}, empty view: a typed non-address shows the error page in the empty view (its own place)",
-          bool(sh) and sh["detail"]["heading"] == "This isn't an address" and sh["detail"]["address"] == "hello"
+          bool(sh) and sh["detail"]["heading"] == "This isn't an address" and sh["detail"]["address"] == TYPED_NOT_AN_ADDRESS
           and sh["detail"]["reason"] == NOT_AN_ADDRESS_SENTENCE, sh and sh["detail"])
     arr = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "arrange")
     check(f"{label}, empty view: it is placed in the content area, and no row is selected or made",
@@ -5649,12 +5860,12 @@ def scenario_refusal_pages():
           arr[-1:] and arr[-1]["detail"])
     read = em.get("read")
     check(f"{label}, empty view: the page says what was refused and why (its text)",
-          bool(read) and all(x in read["detail"]["text"] for x in ("This isn't an address", "hello",
+          bool(read) and all(x in read["detail"]["text"] for x in ("This isn't an address", TYPED_NOT_AN_ADDRESS,
                                                                      NOT_AN_ADDRESS_SENTENCE)),
           read and read["detail"])
     held = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "address")
     check(f"{label}, empty view: the field holds the typed text throughout, with no notice",
-          bool(held) and all(field_holds("hello")(e) for e in held), [e["detail"] for e in held])
+          bool(held) and all(field_holds(TYPED_NOT_AN_ADDRESS)(e) for e in held), [e["detail"] for e in held])
     check(f"{label}, empty view: control: before the refusal the empty view's launcher is drawn (its Terminal card's "
           "dark face)", seen.get("launcher") == [screen_bg], (seen.get("face"), seen.get("launcher")))
     check(f"{label}, empty view: on screen, the error page is drawn over the launcher, and gone after Back, the "
@@ -5711,156 +5922,127 @@ def scenario_refusal_pages():
               bool(back) and back[0][:2] == ("bright", "localhost"), back[:1])
     check(f"{label}: control: e1's view was built once, at its row's selection", len(first_open) == 1,
           [e["detail"] for e in first_open])
-    refused = [a for _, _, a, _, _ in cases] + ["hello", "\u202e"]
+    refused = [a for _, _, a, _, _ in cases] + ["\u202e"]
     nav = read_nav(data)
+    saved = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
+    # TYPED_NOT_AN_ADDRESS ("http://") begins every http address, so it is
+    # looked for as a whole TOML string; the others, anywhere in the text.
     check(f"{label}: the file holds e2 (e1, {T9_PAGE}) at the end, and no refused address ever",
           nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)]
-          and not any(a in (data / "navigator.toml").read_text() for a in refused if a != "hello"),
+          and not any((f'"{a}"' if a == TYPED_NOT_AN_ADDRESS else a) in saved for a in refused),
           nav)
     in_field = [e["detail"]["notice"] for e in ev if e["event"] == "address" and e["detail"]["notice"]]
     check(f"{label}: no notice is given for any of them (they are error pages)", in_field == [], in_field)
 
 
-def notice_icon(ev, label):
-    """The notice icon (button#notice), the panel (section#notice-panel),
-    the panel's text (p#notice-text) and the field (closed or open) in the
-    bar-rects answer `label`: {name: item}."""
-    for e in ev:
-        if e["event"] == "bar-rects" and e["detail"]["label"] == label:
-            return {i.get("mako"): i for i in e["detail"]["items"] if isinstance(i, dict)
-                    and i.get("mako") in ("button#notice", "section#notice-panel", "p#notice-text", BAR_FIELD, "input#input")}
-    return {}
-
-
-def icon_at_field_end(items):
-    """Whether the visible notice icon lies inside the address field, at its
-    right end (its right edge within 12 px of the field's, wholly in the
-    field's right quarter). The field is its display, or its input while
-    open, as it is in the empty view, which shows the launcher (D54)."""
-    open_field = items.get("input#input", {})
-    icon = items.get("button#notice", {})
-    field = open_field if open_field.get("visible") is True else items.get(BAR_FIELD, {})
-    i, f = icon.get("rect"), field.get("rect")
-    if not (icon.get("visible") is True and isinstance(i, list) and isinstance(f, list)):
-        return False
-    inside = f[0] - 0.5 <= i[0] and i[0] + i[2] <= f[0] + f[2] + 0.5 and f[1] - 0.5 <= i[1] and i[1] + i[3] <= f[1] + f[3] + 0.5
-    return inside and (f[0] + f[2]) - (i[0] + i[2]) <= 12 and i[0] >= f[0] + 3 * f[2] / 4
-
-
 def scenario_notice_icon():
-    """M5 T9 (D141; Q19's provisional default, design A for every notice
-    that isn't a refused address): a shell that ended with an error is
-    told by the notice icon at the address field's right end, never in the
-    field. The icon is always there (D121's rule): greyed out (disabled)
-    with no notice, not greyed with one. A click on it opens its panel in
-    the bar's own view, made taller for it (the content area starts lower),
-    holding the notice's text; a second click closes it. A click on the
-    field (the user's next action) takes the notice away: the panel
-    closes, the bar's view is its own height again, and the icon is greyed.
-    The field holds no notice throughout (the bar's state: no address, the
-    empty view, `refused` false).
+    """The bell (the Human, 2026-12-04), the bar's last button, in place of
+    the notice icon in the address field (D141's icon, gone: it served
+    notices alone). A shell that ends with an error gives an
+    acknowledge-only notice; the notice pane, closed, stays closed (only a
+    launch's notices open it), and the bell counts it: Notifications, 1
+    open, badge 1. A real click on the bell opens the pane down the right
+    side, over the content (the area keeps the window's width, the Human,
+    2026-12-04), and gives it the keyboard; the notice is there with its ✓. A click on
+    the address field (the user's next action) leaves it: no timer and no
+    action takes a notice away. A second click on the bell closes the
+    pane (the area its old width again), a third opens it, and its ✓
+    removes the notice: the badge goes. The field holds no notice
+    throughout.
 
-    Fails on the code before T9: there is no icon (button#notice is a
-    div#notice, the notice in the field)."""
+    Fails on the code before: there is no bell (the notice is behind
+    button#notice in the field, and goes at the next click)."""
     seen = {}
-
-    def area_top(after, top, what):
-        return logged(lambda e: e["event"] == "arrange" and (e["detail"]["area"] or [0, 0])[1] == top,
-                      what, after=after)
 
     def drive(st):
         wid = window_id()
         if not (wid and bar_ready()):
             return
-        bar_rects(st, "t9 icon before")
+        seen["before"] = bell_bar(st, "bell before")
         if not new_terminal(st):
             return
         t = st.send("type", "exit 3\r")
-        if not logged(is_event("entry-stopped", entry="e1"), "the terminal to close after exit 3", after=t):
+        seen["added"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "shell-ended",
+                               "the shell's notice", after=t)
+        seen["one"] = seen["added"] and bell_at(t, 1, "the bell to count 1")
+        if not seen["one"]:
             return
-        sent = logged(lambda e: e["event"] == "address" and e["detail"]["notice"], "the bar's notice", after=t)
-        if not (sent and bar_ran(sent)):
+        seen["lit"] = bell_bar(st, "bell lit")
+        bell = seen["lit"].get("button#bell") or {}
+        r = bell.get("rect")
+        if not isinstance(r, list):
             return
-        seen["notice"] = sent
-        items = notice_icon(events(CURRENT["log"]), "t9 icon lit") if bar_rects(st, "t9 icon lit") is not None else {}
-        rect = (items.get("button#notice") or {}).get("rect")
-        if not isinstance(rect, list):
-            return
-        screenshot("t9-icon-lit")
-        x, y = str(int(rect[0] + rect[2] / 2)), str(int(rect[1] + rect[3] / 2))
-        for n, (want, top) in enumerate([(True, 44 + 96), (False, 44), (True, 44 + 96)]):
+        x, y = str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2))
+        for n, want in enumerate([True, False, True]):
             t = time.time()
+            seen.setdefault("t_click0", t)
             xdo("mousemove", "--window", wid, x, y, "click", "1")
-            xdo("mousemove", "--window", wid, "600", "500")
-            msg = logged(is_event("chrome-message", message=f"NoticePanel {{ open: {str(want).lower()} }}"),
-                         f"the icon's click {n + 1} to {'open' if want else 'close'} the panel", after=t)
-            seen[f"click{n}"] = msg and area_top(msg["t"], top, f"the content area to start at {top}")
+            xdo("mousemove", "--window", wid, "450", "500")
+            seen[f"click{n}"] = logged(lambda e: e["event"] == "arrange" and bool(e["detail"].get("notices")) is want,
+                                       f"the bell's click {n + 1} to {'open' if want else 'close'} the pane", after=t)
             if not seen[f"click{n}"]:
                 return
-            bar_rects(st, f"t9 panel {n}")
             if n == 0:
-                screenshot("t9-icon-panel")
-        t = seen["field"] = time.time()
-        click_field(wid)
-        msg = logged(is_event("chrome-message", message="NoticePanel { open: false }"),
-                     "the click on the field to close the panel", after=t)
-        seen["closed"] = msg and area_top(msg["t"], 44, "the content area to start at 44 again")
-        xdo("key", "Escape")
-        bar_rects(st, "t9 icon after")
-        # Round 3: a click on the icon and, at once, one on the field: the
-        # field's (an action) takes the notice away, whichever of Rust's
-        # answer to the icon and the field's click comes first; the panel
-        # must end closed, with the bar its own height. A new notice is
-        # made first (a second terminal's exit 3).
-        if new_terminal(st, "e3"):
-            t = st.send("type", "exit 3\r")
-            again = logged(lambda e: e["event"] == "address" and e["detail"]["notice"], "a second notice", after=t)
-            if again and bar_ran(again):
-                t = seen["race"] = time.time()
-                fx, fy = map(str, FIELD_CLICK)
-                xdo("mousemove", "--window", wid, x, y, "click", "1", "mousemove", "--window", wid, fx, fy, "click", "1")
-                watch_on(t, 2.0)
-                seen["race_end"] = time.time()
+                seen["focus"] = logged(is_event("notices-focus"), "the pane to take the keyboard", after=t)
+                seen["open"] = notices_until(st, "bell open", lambda i: len(shown_ids(i)) == 1)
+                seen["bar open"] = bell_bar(st, "bell bar open")
+                screenshot("notice-bell-open")
+                t = seen["field"] = time.time()
+                click_field(wid)
+                xdo("key", "Escape")
+                watch_on(t, 0.5)  # the subject: the click mustn't take the notice away
+                seen["after field"] = notices_items(st, "bell after field")
+        nid = seen["added"]["detail"]["id"]
+        t = click_item(wid, notices_items(st, "bell again").get(f"notice-ack-{nid}"))
+        seen["acked"] = t and logged(is_event("notice-acknowledged", id=nid), "the ✓", after=t)
+        seen["none"] = t and bell_at(t, 0, "the bell to count none")
+        seen["after"] = bell_bar(st, "bell after")
 
     log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
-    label = "T9 notice icon"
-    before, lit = notice_icon(ev, "t9 icon before"), notice_icon(ev, "t9 icon lit")
-    panels = [notice_icon(ev, f"t9 panel {n}") for n in range(3)]
-    after = notice_icon(ev, "t9 icon after")
-    note = seen.get("notice")
-    check(f"{label}: control: the shell's error end gave the bar a notice",
-          bool(note) and bool(ERROR_NOTICE.search(note["detail"]["notice"])), note and note["detail"])
-    for name, items, disabled in [("with no notice", before, True), ("with the notice", lit, False),
-                                  ("after the field's click", after, True)]:
-        icon = items.get("button#notice") or {}
-        check(f"{label}: {name}, the icon is there at the field's right end, {'greyed out' if disabled else 'not greyed'}",
-              icon_at_field_end(items) and icon.get("disabled") is disabled, icon)
-        check(f"{label}: {name}, the panel is closed", (items.get("section#notice-panel") or {}).get("visible") is False,
-              items.get("section#notice-panel"))
-    text = (panels[0].get("p#notice-text") or {}).get("text")
-    check(f"{label}: a click on the icon opens the panel in the bar's view (taller: the content starts at 140), "
-          "holding the notice", bool(seen.get("click0")) and (panels[0].get("section#notice-panel") or {}).get("visible") is True
-          and bool(note) and text == note["detail"]["notice"], (seen.get("click0") and seen["click0"]["detail"]["area"], text))
-    panel = panels[0].get("section#notice-panel") or {}
-    check(f"{label}: the panel is drawn below the bar's buttons, in the bar's own view",
-          isinstance(panel.get("rect"), list) and panel["rect"][1] >= 44, panel)
-    check(f"{label}: a second click closes it (the content starts at 44 again), and a third opens it",
-          bool(seen.get("click1")) and (panels[1].get("section#notice-panel") or {}).get("visible") is False
-          and bool(seen.get("click2")) and (panels[2].get("section#notice-panel") or {}).get("visible") is True,
-          [p.get("section#notice-panel") for p in panels])
-    check(f"{label}: the user's next action (a click on the field) takes the notice away and closes the panel",
-          bool(seen.get("closed")), seen.get("closed") and seen["closed"]["detail"])
-    r0, r1 = seen.get("race"), seen.get("race_end")
-    panel = [e["detail"]["open"] for e in ev if e["event"] == "notice-panel" and r0 and e["t"] >= r0]
-    tops = [(e["detail"]["area"] or [0, 0])[1] for e in ev if e["event"] == "arrange" and r0 and r1 and r0 <= e["t"] < r1]
-    check(f"{label}: round 3: a click on the icon then at once on the field leaves the panel closed and the bar its "
-          "own height (no empty panel)", bool(r0) and (not panel or panel[-1] is False) and (not tops or tops[-1] == 44),
-          (panel, tops))
-    held = [e["detail"] for e in ev if e["event"] == "address" and note and e["t"] >= note["t"]
-            and e["t"] < seen.get("field", float("inf"))]
+    label = "notice bell"
+    added = (seen.get("added") or {}).get("detail") or {}
+    check(f"{label}: a shell's error end gives an acknowledge-only notice",
+          added.get("acknowledge") is True and bool(ERROR_NOTICE.search(added.get("detail") or ""))
+          and added.get("title") == "A shell ended with an error", added)
+    b0, b1 = seen.get("before") or {}, seen.get("lit") or {}
+    check(f"{label}: with none, the bell is named Notifications, 0 open, with no badge; the old icon is gone",
+          (b0.get("button#bell") or {}).get("label") == "Notifications, 0 open"
+          and (b0.get("span#bell-badge") or {}).get("visible") is False and "button#notice" not in b0,
+          (b0.get("button#bell"), b0.get("span#bell-badge")))
+    check(f"{label}: with the notice, Notifications, 1 open, badge 1; the pane stays closed",
+          (b1.get("button#bell") or {}).get("label") == "Notifications, 1 open"
+          and (b1.get("span#bell-badge") or {}).get("text") == "1" and (b1.get("span#bell-badge") or {}).get("visible") is True
+          and (b1.get("button#bell") or {}).get("expanded") == "false" and bool(seen.get("t_click0"))
+          and not any(e["event"] == "notices-pane" and e["t"] < seen["t_click0"] for e in ev),
+          (b1.get("button#bell"), b1.get("span#bell-badge")))
+    a0 = (seen.get("click0") or {}).get("detail") or {}
+    a1 = (seen.get("click1") or {}).get("detail") or {}
+    n, area = a0.get("notices"), a0.get("area")
+    check(f"{label}: a click on the bell opens the pane at the right, over the content, with the keyboard",
+          isinstance(n, list) and isinstance(area, list) and n[0] + n[2] == 1200 and n[2] == 300
+          and area[0] + area[2] == 1200
+          and bool(seen.get("focus")) and (seen.get("bar open", {}).get("button#bell") or {}).get("expanded") == "true",
+          (n, area, a0.get("pages")))
+    o = seen.get("open") or {}
+    nid = added.get("id")
+    check(f"{label}: ... holding the notice, with its ✓", shown_ids(o) == [nid] and visible(o, f"notice-ack-{nid}"), shown_ids(o))
+    af = seen.get("after field") or {}
+    gone = [e["event"] for e in ev if seen.get("field") and e["t"] >= seen["field"] and e["t"] < (seen.get("click1") or {}).get("t", 0)
+            and e["event"] in ("notice-gone", "notice-acknowledged", "notices-acknowledged")]
+    check(f"{label}: a click on the address field leaves the notice (no next-action clearing)",
+          shown_ids(af) == [nid] and gone == [], (shown_ids(af), gone))
+    check(f"{label}: a second click closes the pane (the area its full width still), a third opens it",
+          a1.get("notices") is None and isinstance(a1.get("area"), list) and a1["area"][0] + a1["area"][2] == 1200
+          and bool(seen.get("click2")), a1.get("area"))
+    af = seen.get("after") or {}
+    check(f"{label}: its ✓ removes the notice: Notifications, 0 open, no badge",
+          bool(seen.get("acked")) and bool(seen.get("none")) and (af.get("span#bell-badge") or {}).get("visible") is False
+          and (af.get("button#bell") or {}).get("label") == "Notifications, 0 open", (af.get("button#bell"), af.get("span#bell-badge")))
+    held = [e["detail"] for e in ev if e["event"] == "address" and seen.get("added") and e["t"] >= seen["added"]["t"]]
     check(f"{label}: the field holds no notice and no address throughout (the empty view's state)",
-          bool(held) and all(d["url"] == "" and d.get("refused") is False for d in held), held)
+          bool(held) and all(d["url"] == "" and d.get("refused") is False for d in held), held[-1:])
+
 
 
 def bar_item(ev, label, name):
@@ -5872,123 +6054,90 @@ def bar_item(ev, label, name):
     return {}
 
 
-# The keys of notice-keyboard's round 3, from the icon, each with where the
-# focus must then be: the bar's order is the field, the notice icon at its
-# right end, then the shield right of the field (M5 T2, D171).
-NOTICE_KB_MOVES = [("Tab", "button#shield"), ("shift+Tab", "button#notice"), ("shift+Tab", "div#display"),
-                   ("Tab", "button#notice"), ("super", "button#notice")]
-
-
 def scenario_notice_keyboard():
-    """M5 T9 round 2: the notice icon works from the keyboard, and its notice
-    is announced. The bar has the keyboard (a click on the field, then
-    Escape) before the notice comes (a terminal's shell ends with exit 3).
-    Then Tab, again until the icon has the focus (the bar's own reading of
-    document.activeElement, by bar-rects): moving the focus is no action,
-    so the notice stays and the icon stays enabled; Enter on the icon opens
-    its panel. The notice is in the bar's live region (div#notice-live,
-    role status) as soon as it comes, and the region is emptied when the
-    notice goes.
+    """The bell and the notice pane from the keyboard (the Human,
+    2026-12-04: items and buttons Tab-reachable and named; the focus lands
+    sensibly when an item goes away). Two acknowledge-only notices at launch
+    (MAKO_TEST_EXTRA_NOTICE=2) open the pane by itself, without the
+    keyboard: the launcher's field keeps it. Each notice is read out once
+    by the bar's live region. Tab from the field reaches the bell; Enter
+    closes the pane, Enter again opens it with the keyboard. In the pane,
+    Tab goes Sort, Acknowledge All, then each notice's line and its ✓, in
+    the order shown. Enter on the first ✓ acknowledges it, and the
+    keyboard lands on the line now in its place; Enter on that line
+    expands it; Tab to its ✓ and Enter: none left, and the keyboard lands
+    on Sort (Acknowledge All, greyed out, can't take it)."""
+    seen = {}
 
-    Fails on T9 round 1: the first Tab is a key, which took the notice away
-    and greyed the icon before it could be reached; and the notice wasn't
-    in any live region (the panel's, hidden, held it).
-
-    Round 3: from the icon, Tab (the shield), Shift+Tab twice (the icon,
-    then the field), Tab (the icon) and Super alone, each keeping the
-    notice: the order field, icon, shield both ways (M5 T2, D171: the
-    shield is right of the field, after the icon at its right end). Enter
-    opens the panel; Tab to the shield keeps it; Right there, an action,
-    takes the notice away and closes the panel. Fails on round 2: X11
-    sends Shift+Tab as ISO_Left_Tab, whose key WebKitGTK doesn't give as
-    "Tab", and Super's key isn't "Meta", so both took the notice away."""
-    seen = {"tabs": 0}
+    def focused(items):
+        return next((k for k, v in items.items() if v.get("focused")), None)
 
     def drive(st):
-        wid = window_id()
-        if not (wid and bar_ready()):
+        wid = notice_launch(st, seen, count=2)
+        if not wid:
             return
-        if not new_terminal(st):
-            return
-        click_field(wid)
-        xdo("key", "Escape")
-        t = st.send("type", "exit 3\r")
-        sent = logged(lambda e: e["event"] == "address" and e["detail"]["notice"], "the bar's notice", after=t)
-        if not (sent and bar_ran(sent)):
-            return
-        seen["notice"] = sent["detail"]["notice"]
-        bar_rects(st, "kb lit")
-        for n in range(12):
+        seen["launch"] = notices_items(st, "kb launch")
+        seen["bar"] = bell_bar(st, "kb bar")
+        for n in range(14):
             xdo("key", "Tab")
-            seen["tabs"] = n + 1
-            bar_rects(st, f"kb tab {n}")
-            if bar_item(events(CURRENT["log"]), f"kb tab {n}", "button#notice").get("focused"):
-                seen["at"] = f"kb tab {n}"
+            if bell_bar(st, f"kb tab {n}").get("button#bell", {}).get("focused"):
+                seen["at"] = n + 1
                 break
         if "at" not in seen:
             return
-        # Round 3: the keys that move the focus, both ways, and a lone
-        # modifier keep the notice; each is read after it (bar-rects).
-        for key in [k for k, _ in NOTICE_KB_MOVES]:
-            xdo("key", key)
-            k = len(seen.setdefault("moves", []))
-            bar_rects(st, f"kb move {k}")
-            seen["moves"].append(key)
-        t = seen["enter"] = time.time()
-        xdo("key", "Return")
-        seen["opened"] = logged(is_event("chrome-message", message="NoticePanel { open: true }"),
-                                "Enter on the icon to open its panel", after=t)
-        bar_rects(st, "kb panel")
-        # On to the shield (the notice kept), then Right there, a key that
-        # is an action: the notice goes, and the panel closes.
-        xdo("key", "Tab")
-        bar_rects(st, "kb shield again")
         t = time.time()
-        xdo("key", "Right")
-        logged(is_event("chrome-message", message="NoticePanel { open: false }"), "Right to close the panel", after=t)
-        bar_rects(st, "kb after")
+        xdo("key", "Return")
+        seen["closed"] = logged(is_event("notices-pane", open=False), "Enter on the bell to close the pane", after=t)
+        t = time.time()
+        xdo("key", "Return")
+        seen["opened"] = logged(is_event("notices-pane", open=True, launch=False), "Enter again to open it", after=t)
+        seen["focus"] = logged(is_event("notices-focus"), "the pane to take the keyboard", after=t)
+        seen["order"] = []
+        for n in range(4):
+            xdo("key", "Tab")
+            items = notices_until(st, f"kb pane {n}", lambda i: focused(i) is not None, tries=10)
+            seen["order"].append(focused(items))
+        first, second = seen["ids"]
+        seen["on ack"] = focused(notices_until(st, "kb on ack", lambda i: focused(i) == f"notice-ack-{first}", tries=10))
+        t = time.time()
+        xdo("key", "Return")
+        seen["acked"] = logged(is_event("notice-acknowledged", id=first), "Enter on the ✓", after=t)
+        seen["landed"] = focused(notices_until(st, "kb landed", lambda i: len(shown_ids(i)) == 1 and focused(i) is not None, tries=20))
+        xdo("key", "Return")
+        seen["expanded"] = notices_until(st, "kb expanded", lambda i: visible(i, f"notice-detail-{second}"), tries=20)
+        xdo("key", "Tab")
+        t = time.time()
+        xdo("key", "Return")
+        seen["acked2"] = logged(is_event("notice-acknowledged", id=second), "Enter on the second ✓", after=t)
+        seen["last"] = notices_until(st, "kb last", lambda i: shown_ids(i) == [] and focused(i) is not None, tries=20)
 
-    log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": BASH})
+    log = steps_run(None, drive, data_dir=WORK / f"notice-keyboard-{time.time_ns()}", extra={"MAKO_TEST_EXTRA_NOTICE": "2"})
     ev = events(log)
-    label = "T9 notice keyboard"
-    note = seen.get("notice")
-    check(f"{label}: control: the shell's error end gave the bar a notice", bool(note) and bool(ERROR_NOTICE.search(note)),
-          note)
-    live = bar_item(ev, "kb lit", "div#notice-live")
-    check(f"{label}: the notice is announced: the bar's live region (role status) holds it",
-          bool(note) and live.get("text") == note, live)
-    at = seen.get("at")
-    icon = bar_item(ev, at, "button#notice") if at else {}
-    check(f"{label}: Tab reaches the icon, which still has its notice (enabled) ({seen['tabs']} Tabs)",
-          bool(at) and icon.get("disabled") is False, (seen["tabs"], icon))
-    check(f"{label}: Enter on the icon opens its panel, which holds the notice",
-          bool(seen.get("opened")) and bar_item(ev, "kb panel", "section#notice-panel").get("visible") is True
-          and bar_item(ev, "kb panel", "p#notice-text").get("text") == note,
-          (bar_item(ev, "kb panel", "section#notice-panel"), bar_item(ev, "kb panel", "p#notice-text")))
-    want = NOTICE_KB_MOVES
-    got = []
-    for k, (key, _) in enumerate(want):
-        items = [e for e in ev if e["event"] == "bar-rects" and e["detail"]["label"] == f"kb move {k}"]
-        its = items[0]["detail"]["items"] if items else []
-        # The field is div#display, or input#input while open, as it is
-        # in the empty view, which shows the launcher (D54).
-        focused = next((i.get("mako") for i in its if i.get("focused") and i.get("mako") in
-                        ("div#display", "input#input", "button#shield", "button#notice")), None)
-        focused = "div#display" if focused == "input#input" else focused
-        got.append((key, focused, bar_item(ev, f"kb move {k}", "button#notice").get("disabled")))
-    check(f"{label}: round 3: the focus moves field, icon, shield (Tab from the icon to the shield, Shift+Tab back to "
-          "the icon and the field, Tab forward again), and Super alone keeps it on the icon",
-          [(k, f) for k, f, _ in got] == want, got)
-    check(f"{label}: round 3: Shift+Tab, Tab and Super alone each keep the notice (the icon stays enabled)",
-          len(got) == 5 and all(d is False for _, _, d in got), got)
-    check(f"{label}: round 3: Tab from the open panel's icon to the shield keeps the notice too",
-          bar_item(ev, "kb shield again", "button#notice").get("disabled") is False
-          and bar_item(ev, "kb shield again", "button#shield").get("focused") is True,
-          (bar_item(ev, "kb shield again", "button#notice"), bar_item(ev, "kb shield again", "button#shield")))
-    after_live = bar_item(ev, "kb after", "div#notice-live")
-    check(f"{label}: Right (an action) takes the notice away: the live region is emptied, the icon greyed",
-          after_live.get("text") == "" and bar_item(ev, "kb after", "button#notice").get("disabled") is True,
-          (after_live, bar_item(ev, "kb after", "button#notice")))
+    label = "notice keyboard"
+    ids = seen.get("ids") or [None, None]
+    check(f"{label}: the pane opens at launch without the keyboard (nothing in it focused, no notices-focus)",
+          focused(seen.get("launch") or {}) is None and not any(e["event"] == "notices-focus" and e["t"] < (seen.get("closed") or {}).get("t", 0)
+                                                                for e in ev), focused(seen.get("launch") or {}))
+    live = (seen.get("bar") or {}).get("div#notice-live") or {}
+    check(f"{label}: the newest notice is read out by the bar's live region",
+          live.get("text") == f"This isn't an address. {NOT_AN_ADDRESS_SENTENCE}", live)
+    check(f"{label}: Tab from the field reaches the bell ({seen.get('at')} Tabs), named with its count",
+          bool(seen.get("at")) and (seen.get("bar", {}).get("button#bell") or {}).get("label") == "Notifications, 2 open", seen.get("at"))
+    check(f"{label}: Enter on the bell closes the pane, Enter again opens it with the keyboard",
+          bool(seen.get("closed")) and bool(seen.get("opened")) and bool(seen.get("focus")), [])
+    want = ["button#sort", "button#ack-all", f"notice-line-{ids[0]}", f"notice-ack-{ids[0]}"]
+    check(f"{label}: Tab in the pane: Sort, Acknowledge All, then the first notice's line and its ✓",
+          seen.get("order") == want, (seen.get("order"), want))
+    check(f"{label}: Enter on a ✓ acknowledges it, and the keyboard lands on the line now in its place",
+          seen.get("on ack") == f"notice-ack-{ids[0]}" and bool(seen.get("acked")) and seen.get("landed") == f"notice-line-{ids[1]}",
+          (seen.get("on ack"), seen.get("landed")))
+    x = seen.get("expanded") or {}
+    check(f"{label}: Enter on a line expands it", (x.get(f"notice-line-{ids[1]}") or {}).get("expanded") == "true", x.get(f"notice-line-{ids[1]}"))
+    last = seen.get("last") or {}
+    check(f"{label}: with the last one acknowledged, the keyboard lands on Sort, and the pane says No notifications",
+          bool(seen.get("acked2")) and focused(last) == "button#sort" and visible(last, "div#empty")
+          and (last.get("button#ack-all") or {}).get("disabled") is True,
+          (focused(last), last.get("div#empty")))
 
 
 def deep_file():
@@ -6006,9 +6155,9 @@ def deep_file():
 
 
 def scenario_icon_notices():
-    """M5 T9 round 2: the notices that aren't error pages go behind the
-    notice icon, the field holding the page's own address, never what was
-    refused:
+    """M5 T9 round 2: the notices that aren't error pages go to the notice
+    pane, counted by the bell, the field holding the page's own address,
+    never what was refused:
 
     1. A page's own refused navigation (ViewEvent::Refused): /nav sends its
        page to a public http:// address (D9). The bar's notice is the
@@ -6043,7 +6192,11 @@ def scenario_icon_notices():
     refused = [e["detail"] for e in ev if e["event"] == "navigation" and e["detail"].get("url", "").startswith(target)]
     check(f"{label}: control: the page's own navigation to {target} was refused (Refuse(PlainHttp))",
           any(d.get("decision") == "Refuse(PlainHttp)" and not d.get("user") for d in refused), refused)
-    check(f"{label}: a page's own refused navigation goes behind the notice icon, the field holding the page's own "
+    added = [e["detail"] for e in ev if e["event"] == "notice-added"]
+    check(f"{label}: a page's own refused navigation becomes an acknowledge-only notice (This address was refused)",
+          [(a["kind"], a["title"], a["detail"], a["acknowledge"]) for a in added]
+          == [("refused", "This address was refused", PLAIN_HTTP_REFUSED, True)], added)
+    check(f"{label}: ... the field holding the page's own "
           "address", bool(n) and n["detail"]["notice"] == PLAIN_HTTP_REFUSED and n["detail"]["url"].startswith(
               "https://public.test:8443/nav?") and n["detail"].get("refused") is False, n and n["detail"])
     check(f"{label}: ... with no error page", not any(e["event"] == "error-page" for e in ev), [])
@@ -6105,14 +6258,13 @@ def scenario_icon_notices():
           len(("file://" + quote(str(deep))).encode()) > 8 * 1024, len(quote(str(deep))))
     check(f"{label}: of two files dropped on a launcher, the first opens in its row", bool(seen.get("loaded")), [])
     dn = seen.get("drop_notice")
-    check(f"{label}: ... and the one left out goes behind the notice icon (not an address), with no error page",
+    check(f"{label}: ... and the one left out is a notice (not an address), with no error page",
           bool(dn) and dn["detail"]["notice"] == NOT_AN_ADDRESS_SENTENCE and not any(e["event"] == "error-page" for e in ev),
           dn and dn["detail"])
-    icon = notice_icon(ev, "after-load")
-    shown = (icon.get("button#notice", {}).get("disabled") is False
-             and icon.get("p#notice-text", {}).get("text") == NOT_AN_ADDRESS_SENTENCE)
-    check(f"{label}: ... and the notice still shows once the first file has loaded (F15: the load doesn't clear it)",
-          shown, icon)
+    badge = bar_item(ev, "after-load", "span#bell-badge")
+    gone = [e["event"] for e in ev if e["event"] in ("notice-gone", "notice-acknowledged", "notices-acknowledged")]
+    check(f"{label}: ... and the notice is still open once the first file has loaded (F15: the load doesn't clear it)",
+          badge.get("visible") is True and badge.get("text") == "1" and gone == [], (badge, gone))
     leaked = [e["detail"]["url"][:80] for e in ev if e["event"] == "address" and "%C3%A9%C3%A9" in e["detail"]["url"]]
     check(f"{label}: ... and the field never holds the refused file's URL", leaked == [], leaked)
 
@@ -6677,13 +6829,20 @@ def scenario_test_hooks():
 #            {entry, text} (a test hook: the page's text, read by the
 #            browser's own script once the page is ready)
 #   address  gains `refused`: the field holds a refused address (its url);
-#            `notice` is the notice behind the bar's icon, never in the field
+#            `notice` is the details of a notice just added (the notice
+#            pane's, the Human, 2026-12-04), never in the field; `bell`
+#            {count, open}
 #   arrange  gains `errors`: {entry: [x, y, w, h]} for each error page placed
 #   focus    gains `error` true when the focused page's error page took it
 #   bar-rects items gain `disabled` (a disabled control) and `text` (for an
-#            element marked data-mako-text: the notice panel's p#notice-text);
-#            the notice icon is button#notice, its panel section#notice-panel
-#   chrome-message "NoticePanel { open: true }" / "... false }"
+#            element marked data-mako-text: the bell's span#bell-badge, the
+#            live region div#notice-live); the bell is button#bell
+#   notice-added {id, kind, title, detail, acknowledge}; notice-gone {id};
+#            notice-action {id, action}; notice-acknowledged {id};
+#            notices-acknowledged {count}; notice-refused {id, action};
+#            notices-sort {newest}; notices-pane {open, launch};
+#            notices-focus; notices {ids, newest, acknowledgeable};
+#            notices-message {message}; notices-rects {label, items}
 #
 # The merge of M5 (B61's scenarios):
 #   context-menu {items}  a content view's right-click menu as it will show,
@@ -6979,9 +7138,10 @@ def scenario_pane_select_keys():
 #                       field holds the keyboard, its text selected.
 #   menus {items}       the menus' state as shown (ui::Ui::menu_items):
 #                       each item's command, title and whether enabled.
-#   open-behind {entry, url, page}
-#                       page `entry` had a link opened behind (D126): `page`
-#                       the new page's id, waiting in its row, unloaded.
+#   open-behind {entry, url, page, title}
+#                       page `entry` had a link opened behind (D126, D218):
+#                       `page` the new page's id, waiting in its row, unloaded
+#                       until that lane is selected. `title` is the link's text.
 
 KEYS_P = "http://localhost:8080/keys?name=P&prevent=1"  # takes every key it sees
 KEYS_Q = "http://localhost:8080/keys?name=Q"
@@ -7127,27 +7287,24 @@ def scenario_keys():
         seen["launcher"] = (launcher, launcher_row)
         if not logged(is_event("launcher-ready", entry=launcher), "the launcher ready", after=t):
             return
-        # In the launcher: Next wraps round to the first row, Previous back.
+        # In the launcher, which is first: Next is the next row, Previous back.
         t = press("launcher ctrl+Tab", "ctrl+Tab")
         seen["launcher_next"] = bool(logged(is_command("next-row"), "Next row from the launcher", after=t)
-                                     and shows("e2", "e1", "row e2 shown, wrapping round", t))
+                                     and shows("e2", "e1", "row e2 shown, the next row", t))
         t = press("p ctrl+shift+Tab again", "ctrl+shift+Tab")
-        seen["launcher_previous"] = bool(logged(is_command("previous-row"), "Previous row, wrapping round", after=t)
+        seen["launcher_previous"] = bool(logged(is_command("previous-row"), "Previous row, back to the launcher", after=t)
                                          and shows(launcher_row, launcher, "the launcher's row shown again", t))
         if not seen["launcher_previous"]:
             return
-        # Ctrl+W closes the launcher; Ctrl+Shift+T has nothing to reopen.
+        # Ctrl+W closes the launcher; the next row, e2, is shown. Ctrl+Shift+T has nothing to reopen.
         t = press("launcher ctrl+w", "ctrl+w")
         seen["launcher_close"] = bool(logged(is_command("close-row"), "Close row in the launcher", after=t)
-                                      and shows("e4", "e3", "row e4 shown after the launcher closed", t))
+                                      and shows("e2", "e1", "row e2 shown after the launcher closed", t))
         t = press("ctrl+shift+t, nothing to reopen", "ctrl+shift+t")
         seen["reopen_nothing"] = bool(logged(is_command("reopen-closed-row"), "Reopen with nothing kept", after=t))
         watch_on(t, 1.0)
         seen["reopen_nothing_end"] = time.time()
-        # Ctrl+W in P, which takes every key: its row closes all the same.
-        t = press("r ctrl+shift+Tab to P", "ctrl+shift+Tab")
-        if not shows("e2", "e1", "row e2 shown for the close", t):
-            return
+        # Ctrl+W in P, already shown, which takes every key: its row closes all the same.
         t = press("p ctrl+w", "ctrl+w")
         seen["close"] = bool(logged(is_command("close-row"), "Close row in P", after=t)
                              and logged(is_event("entry-stopped", entry="e1"), "P stopped", after=t)
@@ -7185,14 +7342,15 @@ def scenario_keys():
                                             "the downloads list open", after=t))
         seen["menus_open"] = menu_title(logged(lambda e: e["event"] == "menus" and menu_title(e, "show-downloads") == "Hide Downloads",
                                                "the menus to say Hide Downloads", after=t), "show-downloads")
-        # The notice panel opening closes the downloads panel: the menus
-        # follow (review round 3: they stayed at Hide Downloads).
+        # A press in the bar closes the downloads panel (close-downloads):
+        # the menus follow (review round 3: they stayed at Hide Downloads
+        # when another panel closed it; the notice panel that did is gone,
+        # the Human, 2026-12-04).
         t = time.time()
-        if handled(st, "bar", {"type": "notice-panel", "open": True}):
+        if handled(st, "bar", {"type": "close-downloads"}):
             seen["menus_closed"] = menu_title(logged(
                 lambda e: e["event"] == "menus" and menu_title(e, "show-downloads") == "Show Downloads",
-                "the menus to say Show Downloads once the notice panel closed the downloads", after=t), "show-downloads")
-            handled(st, "bar", {"type": "notice-panel", "open": False})
+                "the menus to say Show Downloads once a press in the bar closed the downloads", after=t), "show-downloads")
         # Alt+Home: R becomes the launcher in its place.
         t = press("r alt+Home", "alt+Home")
         seen["home"] = bool(logged(is_command("home"), "Home", after=t)
@@ -7225,7 +7383,7 @@ def scenario_keys():
     check("keys: Escape while a page loads is Stop: the stopped page never commits", seen.get("stop") and not slow, slow)
     check("keys: Ctrl+Shift+Tab is Previous row", seen.get("previous"), seen)
     check("keys: Ctrl+T in a page that takes every key makes a launcher in a new row (reserved)", seen.get("new"), seen)
-    check("keys: in the launcher, Ctrl+Tab and Ctrl+Shift+Tab move between rows, wrapping round",
+    check("keys: in the launcher, Ctrl+Tab and Ctrl+Shift+Tab move between rows",
           seen.get("launcher_next") and seen.get("launcher_previous"), seen)
     check("keys: Ctrl+W in the launcher closes its row", seen.get("launcher_close"), seen)
     a, b = m.get("ctrl+shift+t, nothing to reopen"), seen.get("reopen_nothing_end")
@@ -7245,8 +7403,8 @@ def scenario_keys():
           and not [c for c in commands if c["detail"]["command"] == "open-address" and a <= c["t"] <= b], seen.get("p_took_l"))
     check("keys: Ctrl+Shift+L opens the rows pane", seen.get("rows"), seen)
     check("keys: Ctrl+J opens the downloads list", seen.get("downloads"), seen)
-    check("keys: the menus' item says Hide Downloads while the panel is open, and Show Downloads once the notice "
-          "panel has closed it", seen.get("menus_open") == "Hide Downloads" and seen.get("menus_closed") == "Show Downloads",
+    check("keys: the menus' item says Hide Downloads while the panel is open, and Show Downloads once a press in the "
+          "bar has closed it", seen.get("menus_open") == "Hide Downloads" and seen.get("menus_closed") == "Show Downloads",
           (seen.get("menus_open"), seen.get("menus_closed")))
     check("keys: Alt+Home makes the active page the launcher in its place", seen.get("home"), seen)
     p_keys = keys("P", start, end)
@@ -7480,8 +7638,8 @@ def scenario_keys_way_out():
       row, back to the terminal; P never reports Page Up or Page Down;
     - in the terminal again (Ctrl+Tab reaches it): Ctrl+Page Up is
       Previous row, wrapping round to P;
-    - in the launcher made by Ctrl+T from P: Ctrl+Page Down is Next row,
-      wrapping round to P, and Ctrl+Page Up from P Previous row, back to
+    - in the launcher made by Ctrl+T from P, which is first: Ctrl+Page Down
+      is Next row, to P, and Ctrl+Page Up from P Previous row, back to
       the launcher.
 
     The terminal logs no input from the press of a way-out key until the
@@ -7552,7 +7710,7 @@ def scenario_keys_way_out():
             return
         row = shown["detail"]["selected"]
         t = way_out("the launcher", "ctrl+Page_Down", "next-row")
-        seen["launcher_next"] = bool(t and shows("e2", "e1", "P shown from the launcher, wrapping round", t))
+        seen["launcher_next"] = bool(t and shows("e2", "e1", "P shown from the launcher, the next row", t))
         if not seen["launcher_next"]:
             return
         t = way_out("P to the launcher", "ctrl+Page_Up", "previous-row")
@@ -7588,14 +7746,14 @@ BEHIND = "http://localhost:8080/behind"
 
 
 def scenario_open_behind():
-    """M5 part 2 T4 (D166, D126): a middle click on a link, then a
+    """M5 part 2 T4 (D166, D126, D218): a middle click on a link, then a
     Ctrl-click on another, by the real pointer, each open the link in a new
-    row in the background: after the page's row, the second after the
-    first, neither selected, and Ctrl+Return on a link that has the
-    keyboard does the same; the active viewer doesn't change (the row
-    shown and its focus stay, the page doesn't navigate); and neither page
-    is loaded (the server never sees it, and it has no view) until its row
-    is selected, when it loads. Control: a plain click on a third link
+    row after the page's row, the second after the first, neither selected,
+    and Ctrl+Return on a link that has the keyboard does the same. The lane
+    does not load until it is selected. While it waits, its pill shows the
+    link's text as the title and the link's address as the detail. The
+    active viewer doesn't change (the row shown and its focus stay, the
+    page doesn't navigate). Control: a plain click on a third link
     navigates the page itself, as before."""
     reset_server_log()
     data = WORK / f"behind-{time.time_ns()}"
@@ -7689,6 +7847,12 @@ def scenario_open_behind():
                and e["path"].startswith("/keys?name=BG")]
     check("open behind: neither page is loaded while its row waits (no view, nothing asked of the server)",
           tm is not None and not opened and not fetched, (opened, fetched))
+    waiting = next((p for r in pane.get("rows") or [] for p in row_pages(r)
+                    if p.get("tooltip") == "http://localhost:8080/keys?name=BG1"), None)
+    check("open behind: the waiting lane's pill shows the link text and the site's name, its address on hover, "
+          "and the page is not running (D218; the Human, 2026-12-04)",
+          waiting is not None and waiting.get("title") == "first" and waiting.get("detail") == "localhost"
+          and waiting.get("running") is False, waiting)
     check("open behind: the first loads once its row is selected", seen.get("selected_loaded")
           and any(e["path"] == "/keys?name=BG1" for e in srv), seen.get("selected_loaded"))
     check("open behind: control: a plain click on a link navigates the page itself", seen.get("plain"), seen.get("plain"))
@@ -7715,6 +7879,360 @@ def scenario_open_behind():
     check("open behind: control: the page dispatched its own Ctrl-click, and its link was asked for",
           synth.get("dispatched") and synth.get("navigated"), synth)
     check("open behind: a Ctrl-click the page makes itself (no user's gesture) opens no row behind", not behind, behind)
+
+
+def scenario_add_unvisited():
+    """D218: dragging a page favorite onto the Open tab adds an unloaded
+    lane there. The stand-in server sees no request for that page until
+    the lane is selected, and the favorite stays in the list. The lane's
+    pill reads the favorite's title over the site's name, and its full
+    address shows on hover, as the pill's tooltip (the Human, 2026-12-04)."""
+    label = "add unvisited"
+    url = "http://localhost:8080/keys?name=UNVISITED"
+    data = WORK / f"add-unvisited-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/keys?name=STAY", "page"), None)])
+    (data / "favorites.toml").write_text(
+        f'version = 3\n\n[[item]]\nkind = "favorite"\nurl = "{url}"\ntitle = "Unvisited"\n')
+    reset_server_log()
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the open page to load")):
+            return
+        click_field(wid)
+        t = time.time()
+        xdo("key", "ctrl+b")
+        seen["fav"] = tab_sent("favorites", t, "the Favorites tab", lambda d: favorites_shown(d) == [[url]])
+        if not seen["fav"]:
+            return
+        raw = shows(lambda: pane_raw(st, f"add fav {time.time_ns()}"),
+                    lambda r: pane_spot(r, f"open-favorite {url}") is not None and pane_spot(r, "button#tab-open") is not None,
+                    "the favorite and the Open tab")
+        a, b = pane_spot(raw, f"open-favorite {url}"), pane_spot(raw, "button#tab-open")
+        origin = window_origin(wid)
+        if not (a and b and origin):
+            return
+        began = time.time()
+        pane_drag_real(origin[0] + a[0], origin[1] + a[1], origin[0] + b[0], origin[1] + b[1])
+        seen["added"] = logged(lambda e: e["event"] == "lane-added" and e["detail"].get("urls") == [url],
+                               "the lane added", after=began)
+        seen["pane"] = logged(lambda e: e["event"] == "pane" and e["detail"].get("tab") == "open"
+                              and any(p.get("title") == "Unvisited" and p.get("tooltip") == url and p.get("running") is False
+                                      for r in (e["detail"].get("rows") or []) for p in row_pages(r) if not r.get("selected")),
+                              "the unloaded lane on Open", after=began)
+        if not seen["pane"]:
+            return
+        rows = seen["pane"]["detail"]["rows"]
+        new = next(r for r in rows if any(p.get("tooltip") == url for p in row_pages(r)))
+        seen["sent"] = [(p.get("title"), p.get("detail"), p.get("tooltip")) for p in row_pages(new)]
+        pid = row_pages(new)[0]["id"]
+        raw = shows(lambda: pane_raw(st, f"unloaded pill {time.time_ns()}"),
+                    lambda r: ((r or {}).get(f"pill {pid}") or {}).get("visible") is True, "the unloaded lane's pill")
+        seen["hover"] = ((raw or {}).get(f"pill {pid}") or {}).get("title")
+        seen["unselected"] = new.get("selected") is not True and any(r.get("selected") and r.get("id") == "e2" for r in rows)
+        seen["quiet"] = not any(e["path"].startswith("/keys?name=UNVISITED") for e in server_log())
+        seen["still"] = url in (data / "favorites.toml").read_text()
+        t = time.time()
+        page = row_pages(new)[0]["id"]
+        if handled(st, "pane", {"type": "select", "row": new["id"]}):
+            seen["loaded"] = bool(logged(loaded(page), "the lane to load once selected", after=t))
+            seen["fetched"] = any(e["path"].startswith("/keys?name=UNVISITED") for e in server_log())
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    check(f"{label}: the Favorites tab lists the favorite", bool(seen.get("fav")))
+    check(f"{label}: dropping it on Open adds an unloaded lane", bool(seen.get("added")) and bool(seen.get("pane")))
+    check(f"{label}: its pill's second line is the site's name, its address its tooltip (the Human, 2026-12-04)",
+          seen.get("sent") == [("Unvisited", "localhost", url)] and seen.get("hover") == url,
+          (seen.get("sent"), seen.get("hover")))
+    check(f"{label}: that lane is not selected, and the page's lane stays selected", bool(seen.get("unselected")))
+    check(f"{label}: the server was not asked for the page while the lane waited", bool(seen.get("quiet")))
+    check(f"{label}: the favorite stays in favorites.toml", bool(seen.get("still")))
+    check(f"{label}: selecting the lane loads the page", bool(seen.get("loaded")) and bool(seen.get("fetched")))
+
+def behind_first(seen):
+    """Waits for /behind in e1 (shown), then middle-clicks its first link
+    by the real pointer (D218): sets seen["behind"] to the open-behind
+    event's detail (its new `page`, title "first"), or leaves it unset."""
+    wid = window_id()
+    if not (wid and bar_ready() and logged(loaded("e1"), "the links page to load")):
+        return None
+    a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1]
+    r = arranged_pages(a)[0]
+    t = time.time()
+    xdo("mousemove", "--window", wid, str(r[0] + 100), str(r[1] + 100), "click", "2")
+    one = logged(lambda e: e["event"] == "open-behind" and e["detail"]["entry"] == "e1", "the middle click opened behind", after=t)
+    seen["behind"] = one and one["detail"]
+    return wid if one else None
+
+
+def drop_favorite_on_open(st, wid, url, seen):
+    """Ctrl+B, then a real drag of the favorite `url` onto the Open tab
+    (as add-unvisited): sets seen["fav_added"] to the lane-added event."""
+    click_field(wid)
+    t = time.time()
+    xdo("key", "ctrl+b")
+    if not tab_sent("favorites", t, "the Favorites tab", lambda d: [url] in favorites_shown(d)):
+        return
+    raw = shows(lambda: pane_raw(st, f"fav drop {time.time_ns()}"),
+                lambda r: pane_spot(r, f"open-favorite {url}") is not None and pane_spot(r, "button#tab-open") is not None,
+                "the favorite and the Open tab")
+    a, b = pane_spot(raw, f"open-favorite {url}"), pane_spot(raw, "button#tab-open")
+    origin = window_origin(wid)
+    if not (a and b and origin):
+        return
+    began = time.time()
+    pane_drag_real(origin[0] + a[0], origin[1] + a[1], origin[0] + b[0], origin[1] + b[1])
+    seen["fav_added"] = logged(lambda e: e["event"] == "lane-added" and e["detail"].get("urls") == [url],
+                               "the favorite's lane added", after=began)
+
+
+def saved_page_of(data, url):
+    """The page table of `url` in the navigator.toml saved in `data`, or None."""
+    return next((p for p in nav_pages(read_nav(data)) if p.get("url") == url), None)
+
+
+def pane_page(detail, url):
+    """A pane state's unloaded page of `url` (its `tooltip`, the address
+    while it is not running) and its row: (row, page), or (None, None)."""
+    for r in (detail or {}).get("rows") or []:
+        for p in row_pages(r):
+            if p.get("tooltip") == url:
+                return r, p
+    return None, None
+
+
+def scenario_unvisited_relaunch():
+    """D218 (W2 task 5): unvisited lanes outlive a relaunch as they were.
+    Run 1 makes two, neither loaded: a middle click on /behind's first link
+    (titled by the link's text, "first") and a favorite dragged onto the
+    Open tab (titled as the favorite, "Kept favorite"); the run quits, and
+    its file holds both with those titles. Run 2 launches on that file:
+    both lanes are listed with their titles, not running, and the server
+    is asked for neither; selecting the link's lane loads it alone, and the
+    favorite's still waits until it is selected in turn."""
+    label = "unvisited relaunch"
+    link = "http://localhost:8080/keys?name=BG1"
+    fav = "http://localhost:8080/keys?name=UVFAV"
+    reset_server_log()
+    data = WORK / f"unvisited-relaunch-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", BEHIND, "page"), None)])
+    (data / "favorites.toml").write_text(
+        f'version = 3\n\n[[item]]\nkind = "favorite"\nurl = "{fav}"\ntitle = "Kept favorite"\n')
+    seen = {}
+
+    def run1(st):
+        wid = behind_first(seen)
+        if wid:
+            drop_favorite_on_open(st, wid, fav, seen)
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], run1), data_dir=data)
+    fetched1 = [e["path"] for e in server_log() if e["path"] in ("/keys?name=BG1", "/keys?name=UVFAV")]
+    check(f"{label}: control: run 1 opened the link behind and dropped the favorite on Open",
+          (seen.get("behind") or {}).get("title") == "first" and bool(seen.get("fav_added")), seen)
+    check(f"{label}: run 1 loaded neither lane", fetched1 == [], fetched1)
+    kept = (saved_page_of(data, link), saved_page_of(data, fav))
+    check(f"{label}: the file holds both lanes with their link and favorite titles",
+          (kept[0] or {}).get("title") == "first" and (kept[1] or {}).get("title") == "Kept favorite", kept)
+
+    reset_server_log()
+    seen2 = {}
+
+    def run2(st):
+        if not (window_id() and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        if not handled(st, "bar", {"type": "toggle-pane"}):
+            return
+        pane = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], link)[1] is not None
+                      and pane_page(e["detail"], fav)[1] is not None, "both lanes listed")
+        if not pane:
+            return
+        seen2["link"] = pane_page(pane["detail"], link)
+        seen2["fav"] = pane_page(pane["detail"], fav)
+        watch_on(time.time(), 1.5)
+        seen2["quiet"] = [e["path"] for e in server_log() if e["path"] in ("/keys?name=BG1", "/keys?name=UVFAV")]
+        row, page = seen2["link"]
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": row["id"]}):
+            seen2["loaded"] = bool(logged(loaded(page["id"]), "the link's lane to load once selected", after=t))
+            watch_on(time.time(), 1.0)
+            seen2["after"] = [e["path"] for e in server_log() if e["path"] in ("/keys?name=BG1", "/keys?name=UVFAV")]
+
+    steps_run(None, run2, data_dir=data)
+    (_, lp), (_, fp) = seen2.get("link") or (None, None), seen2.get("fav") or (None, None)
+    check(f"{label}: relaunched, both lanes are listed with their titles over the site's name, not running",
+          bool(lp) and bool(fp) and lp.get("title") == "first" and fp.get("title") == "Kept favorite"
+          and lp.get("detail") == fp.get("detail") == "localhost"
+          and lp.get("running") is False and fp.get("running") is False, (lp, fp))
+    check(f"{label}: relaunched, the server is asked for neither until one is selected", seen2.get("quiet") == [], seen2.get("quiet"))
+    check(f"{label}: selecting the link's lane loads it, and the favorite's still waits",
+          bool(seen2.get("loaded")) and seen2.get("after") == ["/keys?name=BG1"], seen2.get("after"))
+
+
+def scenario_unvisited_close():
+    """D218 (W2 task 5): closing a lane that was never visited takes it
+    away and loads nothing. A middle click on /behind's first link opens it
+    behind; the pane's close of its page removes its row; no view was made
+    for it, the server never saw its address, the page's lane stays
+    selected, and the file saved at quit doesn't hold it."""
+    label = "unvisited close"
+    link = "http://localhost:8080/keys?name=BG1"
+    reset_server_log()
+    data = WORK / f"unvisited-close-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", BEHIND, "page"), None)])
+    seen = {}
+
+    def drive(st):
+        if not behind_first(seen):
+            return
+        page = seen["behind"]["page"]
+        seen["t"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": page}):
+            return
+        seen["pane"] = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], link)[1] is None,
+                              "the lane gone from the pane", after=seen["t"])
+        watch_on(time.time(), 1.5)
+        seen["end"] = time.time()
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    ev = events(log)
+    page = (seen.get("behind") or {}).get("page")
+    check(f"{label}: control: the link was opened behind", bool(page), seen.get("behind"))
+    rows = ((seen.get("pane") or {}).get("detail") or {}).get("rows") or []
+    check(f"{label}: closing it removes its lane, and the page's lane stays selected",
+          bool(seen.get("pane")) and [[p.get("id") for p in row_pages(r)] for r in rows] == [["e1"]]
+          and [r["id"] for r in rows if r.get("selected")] == ["e2"], rows)
+    made = [e["detail"] for e in ev if e["event"] in ("entry-opened", "entry-stopped") and e["detail"].get("entry") == page]
+    fetched = [e["path"] for e in server_log() if e["path"] == "/keys?name=BG1"]
+    check(f"{label}: nothing was loaded for it, before or after the close (no view, nothing asked of the server)",
+          bool(page) and bool(seen.get("end")) and made == [] and fetched == [], (made, fetched))
+    check(f"{label}: the file saved at quit doesn't hold it", saved_page_of(data, link) is None, read_nav(data))
+
+
+def scenario_add_unvisited_history():
+    """D218 (W2 task 5): dragging a History item onto the Open tab adds an
+    unloaded lane, as a favorite's drag does (add-unvisited). From a
+    history.toml of one visit, Ctrl+H shows it; a real drag of its item onto
+    the Open tab adds a lane of its address, titled as the visit, not
+    selected and not running, the page's lane still selected; the server
+    sees no request for it until the lane is selected, which loads it."""
+    label = "add unvisited from history"
+    url = "http://localhost:8080/keys?name=UVHIST"
+    data = WORK / f"add-unvisited-history-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/keys?name=STAY", "page"), None)])
+    at = int(time.time()) - 60
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+    (data / "history.toml").write_text(f'version = 1\n\n[[visit]]\nurl = "{url}"\ntitle = "From history"\ntime = {stamp}\n')
+    item = f"visit {local_day(at)} {url}"
+    reset_server_log()
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the open page to load")):
+            return
+        click_field(wid)
+        t = time.time()
+        xdo("key", "ctrl+h")
+        seen["hist"] = tab_sent("history", t, "the History tab", lambda d: [u for u, _ in history_shown(d)] == [url])
+        if not seen["hist"]:
+            return
+        raw = shows(lambda: pane_raw(st, f"hist drop {time.time_ns()}"),
+                    lambda r: pane_spot(r, item) is not None and pane_spot(r, "button#tab-open") is not None,
+                    "the history item and the Open tab")
+        a, b = pane_spot(raw, item), pane_spot(raw, "button#tab-open")
+        origin = window_origin(wid)
+        if not (a and b and origin):
+            return
+        began = time.time()
+        pane_drag_real(origin[0] + a[0], origin[1] + a[1], origin[0] + b[0], origin[1] + b[1])
+        seen["added"] = logged(lambda e: e["event"] == "lane-added" and e["detail"].get("urls") == [url],
+                               "the lane added", after=began)
+        seen["pane"] = logged(lambda e: e["event"] == "pane" and e["detail"].get("tab") == "open"
+                              and pane_page(e["detail"], url)[1] is not None, "the lane on Open", after=began)
+        if not seen["pane"]:
+            return
+        seen["row"], seen["page"] = pane_page(seen["pane"]["detail"], url)
+        seen["selected"] = [r["id"] for r in seen["pane"]["detail"]["rows"] if r.get("selected")]
+        watch_on(time.time(), 1.0)
+        seen["quiet"] = [e["path"] for e in server_log() if e["path"] == "/keys?name=UVHIST"]
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": seen["row"]["id"]}):
+            seen["loaded"] = bool(logged(loaded(seen["page"]["id"]), "the lane to load once selected", after=t))
+            seen["fetched"] = any(e["path"] == "/keys?name=UVHIST" for e in server_log())
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    page = seen.get("page") or {}
+    check(f"{label}: the History tab lists the visit", bool(seen.get("hist")))
+    check(f"{label}: dropping its item on Open adds a lane of its address, titled as the visit, not running",
+          bool(seen.get("added")) and page.get("title") == "From history" and page.get("running") is False, page)
+    check(f"{label}: that lane is not selected, and the page's lane stays selected", seen.get("selected") == ["e2"], seen.get("selected"))
+    check(f"{label}: the server was not asked for the page while the lane waited", seen.get("quiet") == [], seen.get("quiet"))
+    check(f"{label}: selecting the lane loads the page", bool(seen.get("loaded")) and bool(seen.get("fetched")))
+
+
+def scenario_open_behind_svg():
+    """D218 (W2 task 5): a middle click on an SVG link opens it behind
+    titled by its text, as an HTML link is. An SVG <a>'s `href` is not its
+    address (an animated string), so the anchoring script reads the
+    attribute; read as `href`, the text was reported for no address and
+    the lane waited untitled. Nothing is loaded for it."""
+    label = "open behind svg"
+    reset_server_log()
+    data = WORK / f"behind-svg-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/behind-svg", "page"), None)])
+    seen = {}
+
+    def drive(st):
+        if not behind_first(seen):
+            return
+        seen["pane"] = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], "http://localhost:8080/keys?name=SVG1")[1] is not None,
+                              "the SVG link's lane listed")
+        watch_on(time.time(), 1.0)
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    behind = seen.get("behind") or {}
+    page = pane_page((seen.get("pane") or {}).get("detail"), "http://localhost:8080/keys?name=SVG1")[1] or {}
+    check(f"{label}: the SVG link opens behind, titled by its text",
+          behind.get("url") == "http://localhost:8080/keys?name=SVG1" and behind.get("title") == "svg link"
+          and page.get("title") == "svg link", (behind, page))
+    fetched = [e["path"] for e in server_log() if e["path"] == "/keys?name=SVG1"]
+    check(f"{label}: nothing is loaded for it", fetched == [] and page.get("running") is False, (fetched, page))
+
+
+def scenario_unvisited_untrusted_title():
+    """D218 with the shield's rule (R1; W2 task 5): while untrusted, an
+    unvisited lane's link text is kept in navigator.toml as any lane's
+    title is. R1 covers what a page's store keeps (cookies, site data,
+    sign-ins, icons) and history; the navigator keeps the user's lanes and
+    their titles whatever the switch. Untrusted from the file (no switch
+    kept), /behind loads in e1 (its own title, "behind") and a middle click
+    opens its first link behind (the link's text, "first"). At quit the
+    file holds both titles: the link text is treated as the loaded page's
+    own title is."""
+    label = "unvisited untrusted title"
+    link = "http://localhost:8080/keys?name=BG1"
+    reset_server_log()
+    data = WORK / f"unvisited-untrusted-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", BEHIND, "page"), None)])
+    seen = {}
+
+    def drive(st):
+        seen["address"] = logged(lambda e: e["event"] == "address" and e["detail"].get("trust") is not None, "the bar's trust")
+        if not behind_first(seen):
+            return
+        seen["titled"] = logged(lambda e: e["event"] == "pane" and any(p.get("id") == "e1" and p.get("title") == "behind"
+                                                                       for r in e["detail"].get("rows") or [] for p in row_pages(r)),
+                                "the loaded page's own title")
+
+    steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
+    check(f"{label}: control: the browser ran untrusted",
+          ((seen.get("address") or {}).get("detail") or {}).get("trust") == "untrusted", seen.get("address"))
+    check(f"{label}: control: the link was opened behind with its text, and the page had its own title",
+          (seen.get("behind") or {}).get("title") == "first" and bool(seen.get("titled")), seen.get("behind"))
+    kept = (saved_page_of(data, BEHIND), saved_page_of(data, link))
+    check(f"{label}: untrusted, the file keeps the loaded page's title and the unvisited lane's link text alike",
+          (kept[0] or {}).get("title") == "behind" and (kept[1] or {}).get("title") == "first", kept)
 
 
 
@@ -9678,7 +10196,7 @@ def scenario_outside_drops():
                 screenshot("drops-launcher-folder")
             # 11. Drops the launcher refuses, each saying why (M5 T9, D141):
             # text that isn't an address (the text, and the over-long URL)
-            # behind the bar's notice icon, the launcher left as it was
+            # as notices in the notice pane, the launcher left as it was
             # (round 2, Q40's provisional default (b): a page's text never
             # reaches the field or our page); the javascript: link, an
             # address the policy refuses, with its error page in the
@@ -9690,7 +10208,7 @@ def scenario_outside_drops():
                     drags("launcher-refused", 300, 600, kinds=(kind,))
                     if kind != "js":
                         wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"] == notice,
-                                 f"the bar's notice icon for the refused {kind} drop", after=t)
+                                 f"the notice for the refused {kind} drop, counted by the bell", after=t)
                     elif wait_for(before, lambda e: e["event"] == "error-page" and e["detail"]["entry"] == got[0]
                                   and e["detail"]["reason"].startswith(notice),
                                   f"the error page for the refused {kind} drop", after=t):
@@ -9859,7 +10377,7 @@ def scenario_outside_drops():
     text_in = [e["detail"] for e in ev if e["event"] in ("address", "error-page")
                and "outside-text" in str(e["detail"].get("url", "")) + str(e["detail"].get("address", ""))]
     check("M5 T9 round 2: text dropped on the address field that isn't an address never reaches the field or an "
-          "error page (it goes behind the notice icon)", b0 is not None and text_in == []
+          "error page (it is a notice)", b0 is not None and text_in == []
           and any(e["event"] == "address" and e["detail"]["notice"] == NOT_AN_ADDRESS and b1 is not None and b0 <= e["t"] < b1 for e in ev),
           text_in)
     nat_bar = [e["detail"] for e in ev if e["event"] == "page-load" and e["detail"]["started"] and b0 is not None
@@ -10034,13 +10552,22 @@ def scenario_outside_drops():
               "file 1, then a new row of its own for file 2, then one for file 3, each alone; seven rows in all",
               len(prow) == 7 and prow[0] == (row, "T4 many 1", None) and prow[1][1:] == ("T4 many 2", None)
               and prow[2][1:] == ("T4 many 3", None) and len({r[0] for r in prow}) == 7, prow)
-        firsts = [saved_page(r, 0) or {} for r in saved_rows[:3] if isinstance(r, dict)]
-        check("T4: three files dropped at once: navigator.toml records the three rows at the top, in order, each a "
+        # The later launchers are each New's, made at the top (D217), so in
+        # the final file they come first, newest first, and the three rows
+        # follow them together, from the launcher's row on.
+        at = next((i for i, r in enumerate(saved_rows) if isinstance(r, dict) and r.get("id") == row), None)
+        three = saved_rows[at:at + 3] if at is not None else []
+        firsts = [saved_page(r, 0) or {} for r in three if isinstance(r, dict)]
+        made_later = [launchers[n][1] for n in reversed(order[1:]) if n in launchers]
+        above = [r.get("id") if isinstance(r, dict) else r for r in saved_rows[:at or 0]]
+        check("T4: three files dropped at once: navigator.toml records above the launcher's row exactly the "
+              "launchers made later, newest first (D217), then the three rows together, in order, each a "
               "single web page of its file's file:// URL, the first the launcher's row and entry",
-              len(firsts) == 3 and [p.get("url") for p in firsts] == many_urls
-              and all(p.get("kind") == "page" for p in firsts) and saved_rows[0].get("id") == row
-              and firsts[0].get("id") == entry and all(saved_page(r, 1) is None for r in saved_rows[:3]),
-              saved_rows[:3])
+              at is not None and above == made_later
+              and len(firsts) == 3 and [p.get("url") for p in firsts] == many_urls
+              and all(p.get("kind") == "page" for p in firsts)
+              and firsts[0].get("id") == entry and all(saved_page(r, 1) is None for r in three),
+              (above, made_later, three or saved_rows))
     for name, url in (("link", "http://localhost:8080/bright"), ("address", "http://localhost:8080/red")):
         if name not in launchers:
             continue
@@ -10070,7 +10597,7 @@ def scenario_outside_drops():
         notices = [e["detail"] for e in ev if e["event"] == "address" and e["t"] >= a
                    and (b is None or e["t"] < b) and e["detail"]["notice"]]
         check("T4, M5 T9 round 2: of the drops the launcher refuses, the text that isn't an address and the over-long "
-              "URL each go behind the bar's notice icon, in order, the field holding no dropped text (the launcher's "
+              "URL each go to the notice pane, in order, the field holding no dropped text (the launcher's "
               "empty field)", [(d["notice"], d["url"]) for d in notices] == [(NOT_AN_ADDRESS, ""), (NOT_AN_ADDRESS, "")],
               notices)
         check("M5 T9: the javascript: link, which the policy refuses, shows the error page in the launcher's place, "
@@ -11075,10 +11602,11 @@ def scenario_pane_ui():
                   after and pane_shape(after) == shape, pane_shape(after) if after else None)
         if name == "new":
             rows = (after or {}).get("rows", [])
-            check("pane ui: after New, a launcher row (not a terminal) is added at the end, selected (D118)",
-                  len(rows) == 3 and (page_at(rows[-1], 0) or {}).get("detail") != "Terminal" and rows[-1].get("selected"),
-                  rows[-1:] if rows else rows)
-            left = (page_at(rows[-1], 0) or {}) if rows else {}
+            check("pane ui: after New, a launcher row (not a terminal) is added first, selected (D118, D217)",
+                  len(rows) == 3 and (page_at(rows[0], 0) or {}).get("detail") != "Terminal" and rows[0].get("selected")
+                  and [r.get("id") for r in rows[1:]] == ["e4", "e2"],
+                  rows)
+            left = (page_at(rows[0], 0) or {}) if rows else {}
             check("pane ui: ... its pill is titled New, with the detail Launcher (Q17, D90's kind word)",
                   (left.get("title"), left.get("detail")) == ("New", "Launcher"), left)
         if name == "select":
@@ -11340,8 +11868,8 @@ def scenario_pane_folders():
        that changes nothing on the screen).
     C. Control: a fresh drag of e6's grip onto e2's upper half sends
        MoveTo { row: "e6", section: None, at: 0 }, and the pane shows e6, e2, e4.
-    D. New (a pane step) adds its row after the last top-level row, before
-       the folder's: e6, e2, the new row, e4, e8 (today: at the very end).
+    D. New (a pane step) adds its row first, before the loose rows and the
+       folder: the new row, e6, e2, e4, e8 (D217).
     E. (T1 round 3) A real drag of e8's grip, the folder's second row, held
        on the top band of e4, the folder's first: the row's placeholder is
        at the top of the folder, below its heading and above e4, not above
@@ -11482,8 +12010,8 @@ def scenario_pane_folders():
     # D.
     after_d = last_pane(ev, T.get("d") or 0)
     o = order(after_d) or []
-    check("pane folders: New adds its row after the last top-level row, before the folder's: e6, e2, new, e4, e8",
-          len(o) == 5 and o[:2] == ["e6", "e2"] and o[3:] == ["e4", "e8"], o)
+    check("pane folders: New adds its row first, before the loose rows and the folder: new, e6, e2, e4, e8",
+          len(o) == 5 and o[1:] == ["e6", "e2", "e4", "e8"], o)
     # E.
     check("pane folders: e8 held on the top band of e4, the folder's first row, previews the row at the folder's top: "
           "below the folder's heading and above e4 (T1 round 3)", folder_top(R.get("e-held"), "Work", "e4"),
@@ -17307,13 +17835,13 @@ def shield_shown(items):
 # didn't place it), New, the address field, the shield, Downloads, and on
 # Linux the ☰ menu (M5 part 2 T9a, D180: at the bar's right end, after
 # Downloads). The shield is a button of
-# the bar outside the field, right of it, first; the notice icon stays
-# inside the field at its right end (D141; D171 doesn't move it). The
+# the bar outside the field, right of it, first; the bell is the bar's
+# last button, after ☰ (the Human, 2026-12-04). The
 # rows-pane button is button#rows; its icon is a sidebar (D180), not ☰.
 # The bar has no Settings button (M6 T20; the Human, 2026-11-24): the ☰
 # menu's Settings… is the way there, and ☰ is last on the Mac's bar too.
 BAR_ORDER = ["button#rows", "button#back", "button#forward", "button#reload", "button#home", "button#new", "field",
-             "shield", "button#downloads", "button#menu"]
+             "shield", "button#downloads", "button#menu", "button#bell"]
 
 
 def bar_field(items):
@@ -17330,8 +17858,8 @@ def bar_field(items):
 
 def bar_order(items):
     """D171 in a bar-rects answer: the bar's visible controls (every visible
-    button, the shield and the address field), but the notice icon and the
-    favorites star, which are inside the field (D141, M6 T16), read left to right by their left edges,
+    button, the shield and the address field), but the favorites star,
+    which is inside the field (M6 T16), read left to right by their left edges,
     are BAR_ORDER, the shield named "shield" whatever its state; each ends
     before the next begins (none overlaps the next), and all are on the
     bar's line (inside its top 44 px). Returns (ok, what was seen: the
@@ -17345,7 +17873,7 @@ def bar_order(items):
             continue
         if name.startswith("shield "):
             seen.append(("shield", r))
-        elif name not in ("button#notice", "button#star") and (name.startswith("button#") or name in BAR_MAKO_BUTTONS):
+        elif name != "button#star" and (name.startswith("button#") or name in BAR_MAKO_BUTTONS):
             seen.append((name, r))
     seen.sort(key=lambda s: s[1][0])
     names = [n for n, _ in seen]
@@ -17367,7 +17895,7 @@ def shield_placed(items):
     (fx, fy, fw, fh), s = field, shields[0]
     outside_right = s[0] >= fx + fw - 0.5
     between = [name for name, (r, v) in items.items()
-               if v is True and isinstance(name, str) and name.startswith("button#") and name != "button#notice"
+               if v is True and isinstance(name, str) and name.startswith("button#") and name != "button#star"
                and isinstance(r, list) and fx + fw - 0.5 <= r[0] < s[0]]
     dl = items.get("button#downloads", (None, None))[0]
     after = isinstance(dl, list) and dl[0] >= s[0] + s[2] - 0.5
@@ -17430,14 +17958,13 @@ def scenario_bar_order():
     """M5 T2 (D171, D180, D121): the bar's layout. In every state the run
     passes through, the bar's visible controls, left to right, are the
     rows-pane button, Back, Forward, Reload, Home (M5 part 2 T7), New, the
-    address field, the shield, Downloads (bar_order), none overlapping the
-    next; the shield is
-    outside the field, right of it, first (shield_placed); and the notice
-    icon is inside the field at its right end, as D141 put it (D171
-    doesn't move it). The states: the empty view at launch; a web page
+    address field, the shield, Downloads, ☰ and the bell (bar_order; the
+    bell the Human's, 2026-12-04, in place of D141's notice icon in the
+    field), none overlapping the next; the shield is
+    outside the field, right of it, first (shield_placed). The states: the empty view at launch; a web page
     loaded; the pane opened by a real click on the rows-pane button (it
     keeps its job); a terminal focused; the launcher (its field open for
-    typing). Buttons don't appear or disappear (D121), so the same nine
+    typing). Buttons don't appear or disappear (D121), so the same ten
     are there in each. The rows-pane button, as the bar's page ships it,
     is named "Sidebar" (T15; not "Menu": D180 gives Linux a ☰ menu of its own) and
     its icon is a sidebar, not ☰ (rows_button_icon).
@@ -17480,17 +18007,12 @@ def scenario_bar_order():
     for state in ("empty", "page", "pane open", "terminal", "launcher"):
         items = seen.get(state)
         ok, what = bar_order(items)
-        check(f"{label}: left to right: rows pane, Back, Forward, Reload, Home, New, the field, the shield, Downloads "
-              f"(D171) ({state})", ok, what)
+        check(f"{label}: left to right: rows pane, Back, Forward, Reload, Home, New, the field, the shield, Downloads, "
+              f"☰, the bell (D171) ({state})", ok, what)
         ok, what = shield_placed(items)
         check(f"{label}: the shield is outside the field, right of it, first (D171) ({state})", ok, what)
-        # The field open for typing (the launcher's, and the empty view's,
-        # which shows the launcher, D54) is input#input, which
-        # icon_at_field_end reads in place of the hidden div#display.
-        icon = {k: {"rect": r, "visible": v} for k, (r, v) in (items or {}).items()
-                if k in ("button#notice", BAR_FIELD, "input#input")}
-        check(f"{label}: the notice icon is inside the field at its right end (D141) ({state})",
-              icon_at_field_end(icon), icon)
+        check(f"{label}: no notice icon in the field: the bell is the bar's last button (the Human, 2026-12-04) "
+              f"({state})", items is not None and "button#notice" not in items, sorted(items or {}))
     check(f"{label}: a real click on the rows-pane button opens the pane (its job is unchanged)",
           bool(seen.get("pane")), seen.get("t_rows"))
     name, sidebar, shapes = rows_button_icon()
@@ -17536,11 +18058,12 @@ MENU_KEYS = {
     "toggle-lane-favorite": "Ctrl+Shift+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
     "settings": "Ctrl+,", "keyboard-shortcuts": "",
 }
-# 300 px wide under the ☰ button, as tall as its 27 items (25 px; M6 T16
+# 300 px wide under the ☰ button, one button (the bell's, the Human,
+# 2026-12-04) in from the bar's end, as tall as its 27 items (25 px; M6 T16
 # added Add to Favorites, T36 Show History, Show Favorites and Add Lane to
 # Favorites, and made the items 25 px so they fit 800 px unscrolled), 5
 # separators (9 px) and 6 px above and below: 732 (ui.md, menu_height).
-MENU_PANEL = [1200 - 8 - 300, 44, 300, 732]
+MENU_PANEL = [1200 - 8 - 38 - 300, 44, 300, 732]
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
 SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
 # Greyed with nothing shown (the empty view): what acts on a viewer.
@@ -17612,8 +18135,9 @@ def menu_greyed(items):
     return {k[5:] for k, i in (items or {}).items() if isinstance(k, str) and k.startswith("item-") and i.get("disabled")}
 
 
-def menu_button_icon():
-    """The ☰ button (button#menu) as the bar's page ships it: its
+def menu_button_icon(html):
+    """The ☰ button (button#menu) in `html`, the bar's page as it is served
+    (the bar-source step: Rust draws the system's icon in): its
     aria-label, and whether its icon is three horizontal lines (D180: the
     one ☰ on Linux, a stroke icon like the others'). Returns (label, ok,
     the shapes)."""
@@ -17642,7 +18166,7 @@ def menu_button_icon():
             self.handle_endtag(tag)
 
     f = Find()
-    f.feed((ROOT / "assets" / "chrome" / "index.html").read_text())
+    f.feed(html or "")
     ds = " ".join(a.get("d", "") for t, a in f.shapes if t == "path")
     lines = re.findall(r"M\s*[\d.]+\s+[\d.]+\s*h\s*1[2-9]", ds)
     only_paths = all(t == "path" for t, _ in f.shapes)
@@ -17683,6 +18207,8 @@ def scenario_menu():
         if not (wid and bar_ready()):
             return
         seen["bar"] = bar_rects(st, "menu bar")
+        t = st.send("bar-source", "")
+        seen["source"] = logged(lambda e: e["event"] == "bar-source", "the bar's page as served", after=t)
         arr, items = open_menu(st, wid, "empty")
         if not arr:
             return
@@ -17810,12 +18336,22 @@ def scenario_menu():
     ok, what = bar_order(bar)
     check(f"{label}: the bar's controls, left to right, end with Downloads then ☰ (D180)", ok, what)
     m, d = bar.get(MENU_BUTTON, (None, None))[0], bar.get("button#downloads", (None, None))[0]
-    check(f"{label}: the ☰ button is the bar's last control, right of Downloads, 8 px from the window's right",
-          isinstance(m, list) and isinstance(d, list) and m[0] >= d[0] + d[2] and abs(m[0] + m[2] - (1200 - 8)) <= 1,
+    check(f"{label}: the ☰ button is right of Downloads, the last control but the bell (the Human, 2026-12-04), "
+          "a button and 8 px from the window's right",
+          isinstance(m, list) and isinstance(d, list) and m[0] >= d[0] + d[2] and abs(m[0] + m[2] - (1200 - 8 - 38)) <= 1,
           (m, d))
-    name, icon, shapes = menu_button_icon()
-    check(f"{label}: it is named \"Menu\", its icon three lines (☰), strokes as the other icons",
+    source = ((seen.get("source") or {}).get("detail") or {}).get("html") or ""
+    name, icon, shapes = menu_button_icon(source)
+    check(f"{label}: it is named \"Menu\", its icon three lines (☰) and nothing else, strokes as the other icons",
           name == "Menu" and icon, (name, shapes))
+    gear = re.search(r'<path d="([^"]+)"', GEAR_ICON.read_text().split("-->")[-1])
+    check(f"{label}: the bar's page as served holds no gear on Linux, in its markup or its scripts, "
+          "and no empty place for an icon (the Human, 2026-12-04)",
+          bool(source) and gear is not None and gear.group(1)[:40] not in source and "menu-gear" not in source
+          and "<!--menu-icon-->" not in source, (len(source), "menu-gear" in source))
+    drawn = bar.get("svg#menu-icon", (None, None))
+    check(f"{label}: as shown, the button holds that one icon, and no gear, hidden or not (the Human, 2026-12-04)",
+          drawn[0] is not None and drawn[1] is True and "svg#menu-gear" not in bar, (drawn, sorted(k for k in bar if "menu" in str(k))))
     arr = seen.get("arr") or {}
     ok, r = laid_out_for(seen.get("empty"), "section#menu", MENU_PANEL)
     check(f"{label}: once on screen the menu is already laid out for its place (no stale or blank frame first)",
@@ -18245,6 +18781,18 @@ def flip(st, trusted):
     return msg and flipped(trusted, msg["t"])
 
 
+def trust_now(st, trusted):
+    """The switch at `trusted`: as it already is, or flipped there.
+    A relaunch keeps the switch (D227), so a run that follows one which
+    ended trusted is already there. Returns the address or trust-changed
+    event, or None."""
+    addr = logged(lambda e: e["event"] == "address", "the bar's trust")
+    want = "trusted" if trusted else "untrusted"
+    if addr and addr["detail"].get("trust") == want:
+        return addr
+    return flip(st, trusted)
+
+
 def reached_after(tag, t):
     """The BLOCK_RESOURCES names whose request for the page tagged `tag`
     reached the test server at or after time `t`."""
@@ -18311,9 +18859,10 @@ def scenario_trust_switch():
     bar's New, M5 T13) the shield shows the switch, and a real click on it flips
     it; the launcher's view is left as it is. The run ends trusted.
 
-    Run 2, a relaunch on the same data folder: it starts untrusted: e1
-    and e3 are blocked when e2 is selected. The trust.toml is untouched in
-    both runs, and no other trust file is written."""
+    Run 2, a relaunch on the same data folder: the switch is as it was at
+    quit (D227), trusted, so e1 and e3 are unblocked when e2 is selected.
+    The trust.toml is untouched in both runs, and no other trust file is
+    written."""
     reset_server_log()
     label = "trust switch"
     name = f"ts-{time.time_ns()}"
@@ -18497,7 +19046,7 @@ def scenario_trust_switch():
           file_stat(data / "trust.toml") == stat0 and (data / "trust.toml").read_text() == old_trust
           and trust_files(data) == ["trust.toml"], trust_files(data))
 
-    # Run 2: a relaunch starts untrusted.
+    # Run 2: a relaunch keeps the switch, which the first run left trusted.
     r = {}
 
     def drive2(st):
@@ -18510,9 +19059,9 @@ def scenario_trust_switch():
             r["w9"] = settled_after("w9", sel["t"])
             r["w3"] = settled_after("w3", sel["t"])
     steps_run(None, drive2, data_dir=data, extra=hooks)
-    check(f"{label}: a relaunch after a run that ended trusted starts untrusted (address trust)",
-          tr(r.get("empty")) == "untrusted", r.get("empty"))
-    check(f"{label}: ... and its pages are blocked", blocked_ok(r.get("w9")) and blocked_ok(r.get("w3")),
+    check(f"{label}: a relaunch after a run that ended trusted starts trusted (address trust)",
+          tr(r.get("empty")) == "trusted", r.get("empty"))
+    check(f"{label}: ... and its pages are unblocked", unblocked_ok(r.get("w9")) and unblocked_ok(r.get("w3")),
           (r.get("w9"), r.get("w3")))
     check(f"{label}: ... the trust.toml is still untouched", file_stat(data / "trust.toml") == stat0
           and trust_files(data) == ["trust.toml"], trust_files(data))
@@ -19768,9 +20317,10 @@ def scenario_download_buttons():
 
 DL_UNDER = "http://localhost:8080/dl-under"
 # Where the panel is in a 1200-wide window (ui.md): its right edge under
-# the Downloads button's, one button (34 px and the 4 px gap) in from the
-# bar's end, where the ☰ menu's is on Linux (M5 part 2 T9a, D180).
-DL_PANEL = [1200 - 8 - 38 - 380, 44, 380, 240]
+# the Downloads button's, two buttons (34 px and the 4 px gap each) in
+# from the bar's end, where the ☰ menu's (M5 part 2 T9a, D180) and the
+# bell's are (the Human, 2026-12-04).
+DL_PANEL = [1200 - 8 - 2 * 38 - 380, 44, 380, 240]
 
 
 def panel_items_live(st, label):
@@ -20382,8 +20932,8 @@ def scenario_new_page():
 
     def second(detail, want):
         rows = rows_of(detail)
-        return len(rows) == 2 and rows[0] == ("e2", False, rows[0][2], None) and rows[1][:2] == ("e4", True) \
-            and rows[1][3] is None and want(rows[1][2])
+        return len(rows) == 2 and rows[0][:2] == ("e4", True) and rows[0][3] is None and want(rows[0][2]) \
+            and rows[1] == ("e2", False, rows[1][2], None)
 
     def terminals(ev, a=None, b=None):
         return [e["detail"] for e in ev if (e["event"] == "terminal-ready" or
@@ -20458,7 +21008,7 @@ def scenario_new_page():
             and e["t"] >= t_new and (t_type is None or e["t"] < t_type)]
     check(f"{label}: the click on New sends New, and only it", msgs == ["New"], msgs)
     after_new = last_pane(ev, t_new, t_type) if t_new is not None else None
-    check(f"{label}: after New, a new row e4 at the end, selected, holds one thing, not a terminal; e2 is left alone",
+    check(f"{label}: after New, a new row e4 first, selected, holds one thing, not a terminal; e2 is left alone",
           second(after_new, lambda x: x != "Terminal"), rows_of(after_new))
     check(f"{label}: New makes no terminal (no terminal view built, no shell started)", terminals(ev) == [],
           terminals(ev))
@@ -20479,7 +21029,7 @@ def scenario_new_page():
     nav = read_nav(data)
     shape = [(r, [(p.get("kind"), p.get("url")) for p in pages]) for r, pages in nav_rows(nav) or []] if nav else None
     check(f"{label}: the file holds the two rows, row e4 the typed page",
-          shape == [("e2", [("page", NP_FIRST)]), ("e4", [("page", NP_TYPED)])], nav)
+          shape == [("e4", [("page", NP_TYPED)]), ("e2", [("page", NP_FIRST)])], nav)
     check(f"{label}: once the typed page has replaced the launcher, no Terminal button shows",
           seen.get("loaded") is not None and not ui_shown(seen["loaded"], LAUNCHER_TERMINAL), seen.get("loaded"))
 
@@ -20519,7 +21069,7 @@ def scenario_new_page():
     t_new, t_press = seen.get("t_new"), seen.get("t_press")
     label = "launcher, Terminal button"
     after_new = last_pane(ev, t_new, t_press) if t_new is not None else None
-    check(f"{label}: after New, a new row e4 at the end, selected, holds one thing, not a terminal",
+    check(f"{label}: after New, a new row e4 first, selected, holds one thing, not a terminal",
           second(after_new, lambda x: x != "Terminal"), rows_of(after_new))
     check(f"{label}: New alone makes no terminal", t_new is not None and terminals(ev, None, t_press) == [],
           terminals(ev, None, t_press))
@@ -20541,7 +21091,7 @@ def scenario_new_page():
     nav = read_nav(data)
     shape = [(r, [p.get("kind") for p in pages]) for r, pages in nav_rows(nav) or []] if nav else None
     check(f"{label}: the file holds the two rows, row e4 the terminal (made by the button)",
-          made == [True] and shape == [("e2", ["page"]), ("e4", ["terminal"])], nav)
+          made == [True] and shape == [("e4", ["terminal"]), ("e2", ["page"])], nav)
     check(f"{label}: once the terminal has replaced the launcher, no Terminal button shows",
           seen.get("after") is not None and not ui_shown(seen["after"], LAUNCHER_TERMINAL), seen.get("after"))
     check(f"{label}: nothing was loaded from the server (the launcher asks for nothing)",
@@ -20613,7 +21163,7 @@ def scenario_bar_drops():
     2c. Two files dragged at once, the first a real file whose file: URL
        is over 8 KiB (deep_file), so its address is refused as a typed one
        is (not an address): the bar takes only the first, which, dropped,
-       goes behind the notice icon as any dropped text that isn't an
+       goes to the notice pane as any dropped text that isn't an
        address does (M5 T9, Q40): no error page, no load in e3, and the
        second file is never opened.
     3. (D20) a javascript: URL from outside, as text and a URI list, is
@@ -20825,7 +21375,7 @@ def scenario_bar_drops():
     # 2c. Two files, the first's address refused.
     dn = seen.get("natives_notice")
     check(f"{label}: M5 Q10: of two files dropped on the address field the bar takes the first, whose address "
-          "(over 8 KiB) is refused as a typed one is (not an address), and, dropped, goes behind the notice icon "
+          "(over 8 KiB) is refused as a typed one is (not an address), and, dropped, is a notice "
           "(M5 T9, Q40)", bool(dn) and dn["detail"]["notice"] == NOT_AN_ADDRESS_SENTENCE
           and dn["detail"].get("url") == dropped_url, dn and dn["detail"])
     errs = [e["detail"] for e in ev if two is not None and js0 is not None and two <= e["t"] < js0
@@ -20941,7 +21491,7 @@ def scenario_new_on_bar():
        answers where its elements are (its row e2 among them), and holds no
        New (no button#new at all, shown or hidden); the bar's New is still
        there. A real click on the bar's New sends the bar's New (and no pane
-       message), opens a launcher (D118) in a new row e4 at the end,
+       message), opens a launcher (D118, D217) in a new row e4 first,
        selected and focused, its page e3 ready, and leaves the keyboard in
        the address field: shown focused, and an address typed with no
        click opens in the launcher's row. New stays on the bar, left of the
@@ -21021,8 +21571,8 @@ def scenario_new_on_bar():
     after = last_pane(ev, t_new, t_type) if t_new is not None else None
     entry = seen.get("entry")
     rows = [(r.get("id"), r.get("selected"), (page_at(r, 0) or {}).get("id")) for r in (after or {}).get("rows", [])]
-    check(f"{label}: it opens a launcher (D118) in a new row e4 at the end, selected, holding the launcher e3",
-          entry == "e3" and rows == [("e2", False, "e1"), ("e4", True, "e3")], (entry, rows))
+    check(f"{label}: it opens a launcher (D118, D217) in a new row e4 first, selected, holding the launcher e3",
+          entry == "e3" and rows == [("e4", True, "e3"), ("e2", False, "e1")], (entry, rows))
     arr = (seen.get("arrange") or {}).get("detail") or {}
     check(f"{label}: ... the launcher's row shown and the launcher focused",
           arr.get("selected") == "e4" and arr.get("shown") == ["e3"] and arr.get("focus") == "e3", arr)
@@ -21192,7 +21742,8 @@ def scenario_home():
        its place (row e2, selected, e1 focused and shown alone); the pane
        shows e1 as New's launcher ("New", "Launcher"); Home is greyed
        there, and the bar's `home` sent again changes nothing. An address
-       refused there ("hello") shows the error page over the launcher's
+       refused there (TYPED_NOT_AN_ADDRESS; "hello" is a search since
+       D215) shows the error page over the launcher's
        slot: Home is enabled on it (it isn't home), and a click clears the
        error page back to the launcher (error-page-gone, the bar told the
        launcher), ending and making nothing. An address typed with no
@@ -21258,10 +21809,10 @@ def scenario_home():
         seen["t_again"] = t = time.time()
         if handled(st, "bar", {"type": "home"}):
             watch_on(t, 1.0)  # the subject: nothing is stopped or made in that span
-        seen["t_refuse"] = t = st.send("bar", {"type": "navigate", "input": "hello"})
+        seen["t_refuse"] = t = st.send("bar", {"type": "navigate", "input": TYPED_NOT_AN_ADDRESS})
         shown = logged(lambda e: e["event"] == "error-page" and e["detail"]["entry"] == "e1",
                        "the error page over the launcher's slot", after=t)
-        held = shown and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == "hello",
+        held = shown and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == TYPED_NOT_AN_ADDRESS,
                                 "the bar told the error page", after=shown["t"])
         if not (held and bar_ran(held)):
             return
@@ -24872,12 +25423,14 @@ def failed_page(st, url, what):
 
 
 def refused_over(st, what):
-    """Types "hello" (not an address) over e1 and waits for its refusal's
-    error page and the bar to have run the state holding it; returns the
-    error-page event, or None."""
-    t = st.send("bar", {"type": "navigate", "input": "hello"})
-    shown = logged(is_error_page("e1", "hello"), f"the refusal's error page ({what})", after=t)
-    held = shown and logged(field_holds("hello"), f"the bar to hold hello ({what})", after=shown["t"])
+    """Types TYPED_NOT_AN_ADDRESS (not an address; "hello" is a search
+    since D215) over e1 and waits for its refusal's error page and the bar
+    to have run the state holding it; returns the error-page event, or
+    None."""
+    t = st.send("bar", {"type": "navigate", "input": TYPED_NOT_AN_ADDRESS})
+    shown = logged(is_error_page("e1", TYPED_NOT_AN_ADDRESS), f"the refusal's error page ({what})", after=t)
+    held = shown and logged(field_holds(TYPED_NOT_AN_ADDRESS), f"the bar to hold the typed text ({what})",
+                            after=shown["t"])
     return shown if held and bar_ran(held) else None
 
 
@@ -24889,19 +25442,20 @@ def scenario_error_page_back():
 
     1. A refused address over a failed new row: nothing selected, an
        address whose connection is refused makes e1 in a new row, and its
-       load fails; then "hello" typed over its error page. The address
+       load fails; then TYPED_NOT_AN_ADDRESS typed over its error page. The address
        was typed over the empty view's launcher (D54, the Human's ruling
        of 2026-11-24), so it goes as 2 does: Back is not greyed, and goes
        back to a launcher, e1 in its row (its launcher view opened, the
        bar in the launcher's state, the file holds e1 as a launcher).
     2. A refused address over a failed page from the launcher: New's
-       launcher e1, the address typed there fails, then "hello" over it.
+       launcher e1, the address typed there fails, then TYPED_NOT_AN_ADDRESS
+       over it.
        Back is not greyed, and goes back to the launcher (e1's launcher view
        opened again, the bar in the launcher's state, the file holds e1 as a
        launcher); e1's pill goes from the error page's straight to the
        launcher's (M6 T27).
     3. A trust flip over a failed page from the launcher: as 2, but the
-       switch flipped instead of "hello": the page's view is rebuilt and
+       switch flipped instead of the typed text: the page's view is rebuilt and
        its load fails again (a new error page). Back is still not greyed,
        and goes back to the launcher.
 
@@ -27760,7 +28314,7 @@ def scenario_history():
     the first run's text with one visit after it.
 
     Run 3, a relaunch with the file damaged (cut inside a table): the
-    browser starts, the file is set aside whole (history-damaged, a
+    browser starts trusted, as run 2 quit (D227), the file is set aside whole (history-damaged, a
     history.toml.damaged-* beside it), the pane says so, and a trusted
     visit starts a new file holding only it."""
     reset_server_log()
@@ -27839,7 +28393,12 @@ def scenario_history():
     def run3(st):
         if not bar_ready():
             return
-        f = flip(st, True)
+        # Run 2 quit trusted, so this launch is trusted already (D227): the
+        # bar's first trust is recorded for the check, and the run goes on
+        # trusted either way, so the checks after it still say something.
+        addr = logged(lambda e: e["event"] == "address", "the bar's trust at launch")
+        r["launch trust"] = addr and addr["detail"].get("trust")
+        f = trust_now(st, True)
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
         if not (sel and finished(f"{b}/hist?n=c", sel["t"])):
             return
@@ -27847,6 +28406,8 @@ def scenario_history():
                             "the visit after the damaged file to be written", after=sel["t"])
 
     log = steps_run(None, run3, data_dir=data)
+    check(f"{label}: run 2 quit trusted, so run 3 launches trusted (D227)", r.get("launch trust") == "trusted",
+          r.get("launch trust"))
     ev = events(log)
     dam = [e["detail"] for e in ev if e["event"] == "history-damaged"]
     kept = sorted(p.name for p in data.glob("history.toml.damaged-*"))
@@ -28371,11 +28932,11 @@ def scenario_favicons():
     def run3(st):
         if not bar_ready():
             return
-        # The relaunch starts at the launcher with nothing loaded (D54 as
-        # the Human ruled it on 2026-11-24): what e1 asks for is asked
-        # after the flip, by the trusted page (checked below).
+        # The relaunch starts at the launcher with nothing loaded (D201):
+        # what e1 asks for is asked after its row is selected, by the
+        # trusted page (checked below). The switch is already trusted.
         q["before_flip"] = list(paths())
-        f = flip(st, True)
+        f = trust_now(st, True)
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
         if not (sel and finished(kept, f["t"])):
             return
@@ -28383,7 +28944,7 @@ def scenario_favicons():
         q["icon"] = icon_shown("e1", f["t"], "e1's kept icon")
 
     steps_run(None, run3, data_dir=data2)
-    check(f"{label}: after a relaunch, nothing of e1 (its page or its icon) is asked for before the flip (D54)",
+    check(f"{label}: after a relaunch, nothing of e1 (its page or its icon) is asked for before its row is selected (D201)",
           "before_flip" in q and not any(p.startswith(("/icon-page", "/icon/")) for p in q["before_flip"]),
           q.get("before_flip"))
     asked = paths_between(q["flip"]) if q.get("flip") else paths()
@@ -28421,7 +28982,7 @@ def scenario_favicons():
     def run5(st):
         if not bar_ready():
             return
-        f = flip(st, True)
+        f = trust_now(st, True)
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
         if not (sel and finished(kept, sel["t"])):
             return
@@ -28454,7 +29015,7 @@ def scenario_favicons():
     def run6(st):
         if not bar_ready():
             return
-        f = flip(st, True)
+        f = trust_now(st, True)
         sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
         if sel and finished(kept, sel["t"]):
             c["icon 6"] = icon_shown("e1", sel["t"], "e1's icon after the second clear")
@@ -28509,9 +29070,9 @@ SETTINGS_HOME = "http://localhost:8080/settings-home"
 GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
 # The Settings window's size on Linux (ui.md, settings_size): 8 px above
 # and below its three groups, each under a 28 px heading (M6 T35):
-# General's four settings' rows, Trust's note and its three members'
-# rows, and the block lists' (Terminal's group is the Mac's only).
-SETTINGS_SIZE = (400, 8 + 3 * 28 + 8 * 44 + 56 + 8)
+# General's four settings' rows, Trust's note, At launch and its three
+# members' rows, and the block lists' (Terminal's group is the Mac's only).
+SETTINGS_SIZE = (400, 8 + 3 * 28 + 10 * 44 + 56 + 8)
 # Its groups (M6 T35): each a role=group labelled by its heading's id.
 SETTINGS_GROUPS = (("general-head", "General"), ("trust-head", "Trust"), ("lists-head", "Block lists"))
 # Which group each of the window's elements sits in on Linux (M6 T35), by
@@ -28524,6 +29085,7 @@ SETTINGS_MEMBERSHIP = {
     "div#option-row": "terminal-head", "div#terminal-head": "terminal-head", "input#option-as-meta": "terminal-head",
     "div#trust-head": "trust-head", "span#trust-note": "trust-head", "select#trust-blocking": "trust-head",
     "select#trust-site-data": "trust-head", "select#trust-history": "trust-head",
+    "select#trust-address-passwords": "trust-head", "select#trust-at-launch": "trust-head",
     "div#lists-head": "lists-head", "button#check-lists": "lists-head", "span#lists-updated": "lists-head",
     "div#general-head": "general-head",
 }
@@ -28712,10 +29274,11 @@ def inside_all(items, names, place):
 
 SETTINGS_CONTROLS = ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance",
                      "span#trust-note", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
-                     "button#check-lists", "span#lists-updated")
+                     "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists",
+                     "span#lists-updated")
 # The trust switch's members (ui.md, MEMBERS), by their keys, and each
 # one's three settings as the file and the page's lists write them.
-TRUST_MEMBERS = ("blocking", "site-data", "history")
+TRUST_MEMBERS = ("blocking", "site-data", "history", "address-passwords")
 TRUST_DEFAULTS = [[m, "follow-trust"] for m in TRUST_MEMBERS]
 
 
@@ -28871,14 +29434,16 @@ def scenario_settings():
         # Tab goes round its controls and stays in it.
         sid = seen["for tabs"] = settings_by_key("for Tab")
         names = ["input#home", "button#choose-downloads", "select#zoom", "select#appearance", "select#trust-blocking",
-                 "select#trust-site-data", "select#trust-history", "button#check-lists"]
+                 "select#trust-site-data", "select#trust-history", "select#trust-address-passwords",
+                 "select#trust-at-launch", "button#check-lists"]
         for key, want in [("Tab", n) for n in names] + [("Tab", names[0]), ("shift+Tab", names[-1])]:
             xdo("key", key)
             got = shows(lambda: focused_in(st, "settings-rects", "tab"), lambda v: v == want,
                         f"{key} to move the keyboard to {want}")
             seen["tabs"].append((key, want, got))
-        # A click in the browser's window leaves it open.
-        t = click_window(wid, 700, 400)
+        # A click in the browser's window, clear of the Settings window
+        # (400 to 800 across), leaves it open.
+        t = click_window(wid, 1000, 400)
         watch_on(t, 0.5)  # the subject: no close on a click in the browser's window
         seen["click kept"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "settings-window" and e["t"] >= t]
         seen["click shown"] = settings_windows()
@@ -29134,7 +29699,7 @@ def scenario_settings():
         check(f"{label}: the group heading {n} is shown, inside the window", ok, r)
     top = lambda n: ((items.get(n) or {}).get("rect") or [None, None])[1]  # noqa: E731
     order = ["div#general-head", "input#home", "select#appearance", "div#trust-head", "span#trust-note",
-             "select#trust-history", "div#lists-head", "button#check-lists"]
+             "select#trust-history", "select#trust-at-launch", "div#lists-head", "button#check-lists"]
     tops = [top(n) for n in order]
     check(f"{label}: ... each above its own rows, the groups in the Human's order",
           all(isinstance(t, (int, float)) for t in tops) and tops == sorted(tops) and len(set(tops)) == len(tops),
@@ -29150,9 +29715,10 @@ def scenario_settings():
           and ("terminal-head", "Terminal") in heads, heads)
     first = seen.get("first") or {}
     check(f"{label}: it starts at the defaults: home the launcher, zoom 1, the system's Downloads folder, Option off, "
-          "every member of the trust switch following it",
+          "every member of the trust switch following it, At launch as it was at quit",
           first.get("home") == "" and first.get("zoom") == 1.0 and first.get("downloads") == str(system_folder)
-          and first.get("option_as_meta") is False and first.get("trust") == TRUST_DEFAULTS, first)
+          and first.get("option_as_meta") is False and first.get("trust") == TRUST_DEFAULTS
+          and first.get("trust_at_launch") == "as-quit", first)
     clear = "rgba(0, 0, 0, 0)"
     check(f"{label}: the ☰ button shows nothing of the window: aria-expanded false, no ground",
           seen.get("button") == ("false", clear), seen.get("button"))
@@ -29270,7 +29836,7 @@ def scenario_settings():
             and (n.startswith("button#") or n.startswith("shield"))]
     field = bar_field(b600)
     print(f"     (reported) the address field at 600 wide, measured: {field and round(field[2])} px "
-          "(ui.md's 234 is computed from the CSS)")
+          "(ui.md's 196 is computed from the CSS)")
     check(f"{label}: ... none cut at the window's right edge, and the field keeps its room (190 px or more)",
           bool(ends) and all(r[0] + r[2] <= 600 + 0.5 for r in ends) and bool(field) and field[2] >= 190,
           (field, max((r[0] + r[2] for r in ends), default=None)))
@@ -29342,7 +29908,11 @@ def scenario_settings():
     # 7. A damaged value, and a navigator file holding the old settings page.
     bad = WORK / f"settings-bad-{time.time_ns()}"
     bad.mkdir()
-    text = f'version = 1\nhome = "{SETTINGS_HOME}"\nzoom = 1.3\n'
+    # A current, version-3 file (the Human, 2026-12-04, Q1, D230), every key there: a
+    # version-1 file is written again at launch, its damage set aside.
+    text = (f'version = 3\nhome = "{SETTINGS_HOME}"\ndownloads = ""\nzoom = 1.3\nappearance = "system"\n'
+            'option-as-meta = false\ntrust-at-launch = "as-quit"\n\n[trust]\nblocking = "follow-trust"\n'
+            'history = "follow-trust"\nsite-data = "follow-trust"\naddress-passwords = "follow-trust"\n')
     (bad / "settings.toml").write_text(text)
     write_rows(bad, [("e2", ("e1", FIND_A, "page"), ("e3", "", "settings")), ("e5", ("e4", "", "settings"), None)])
     damaged = {}
@@ -29596,6 +30166,7 @@ def scenario_settings_lists():
 # would take.
 
 TRUST_VARIANTS = {"blocking": "Blocking", "site-data": "SiteData", "history": "History",
+                  "address-passwords": "AddressPasswords",
                   "follow-trust": "Follows", "always-safer": "Safer", "always-looser": "Looser"}
 
 
@@ -29672,8 +30243,8 @@ def scenario_trust_settings():
     fixed in Settings, without claiming blocking; its icon (aria-pressed)
     is the switch's alone.
 
-    Run 2, a relaunch: it starts untrusted (D154), the members as set, no
-    damage reported, the window's state showing them."""
+    Run 2, a relaunch: the switch is as it was at quit (D227), trusted,
+    the members as set, no damage reported, the window's state showing them."""
     reset_server_log()
     label = "trust settings"
     b = T6_BASE
@@ -29737,7 +30308,8 @@ def scenario_trust_settings():
     check(f"{label}: ... and every member follows the switch, in the window's state", first.get("trust") == TRUST_DEFAULTS,
           first.get("trust"))
     for n, ok, r in inside_all(s.get("items"), ("span#trust-note", "select#trust-blocking", "select#trust-site-data",
-                                                "select#trust-history"), SETTINGS_PLACE):
+                                                "select#trust-history", "select#trust-address-passwords",
+                                                "select#trust-at-launch"), SETTINGS_PLACE):
         check(f"{label}: the Trust group has {n}, shown, inside the window", ok, r)
     note = ((s.get("items") or {}).get("span#trust-note") or {}).get("text") or ""
     check(f"{label}: ... its note says a change to blocking or site data may reload open pages",
@@ -29751,7 +30323,8 @@ def scenario_trust_settings():
     check(f"{label}: ... the history, never recording, is safer whatever the switch",
           hist == {"link": "always-safer", "looser": False}, hist)
     check(f"{label}: saved in settings.toml's [trust] table",
-          s.get("file 1") == {"blocking": "follow-trust", "site-data": "always-safer", "history": "always-safer"},
+          s.get("file 1") == {"blocking": "follow-trust", "site-data": "always-safer", "history": "always-safer",
+                              "address-passwords": "follow-trust"},
           s.get("file 1"))
     bl = s.get("blocking links") or {}
     check(f"{label}: blocking fixed looser while untrusted, with no lists installed: looser now, and no page ends "
@@ -29788,15 +30361,1076 @@ def scenario_trust_settings():
 
     log = steps_run(None, run2, data_dir=data)
     ev = events(log)
-    want = [["blocking", "always-looser"], ["site-data", "always-looser"], ["history", "always-safer"]]
+    want = [["blocking", "always-looser"], ["site-data", "always-looser"], ["history", "always-safer"],
+            ["address-passwords", "follow-trust"]]
     check(f"{label}: after a relaunch the members are as set, with no damage",
           (r.get("state") or {}).get("trust") == want and not any(e["event"] == "settings-damaged" for e in ev),
           (r.get("state") or {}).get("trust"))
-    check(f"{label}: ... the shield saying so from the start, untrusted",
-          r.get("shield") == (SHIELD_UNTRUSTED_FIXED, SHIELD_UNTRUSTED_FIXED, "false"), r.get("shield"))
-    check(f"{label}: ... and the browser starts untrusted (D154)",
-          bool(r.get("address")) and r["address"]["detail"].get("trust") == "untrusted",
+    check(f"{label}: ... the shield saying so from the start, trusted",
+          r.get("shield") == (SHIELD_TRUSTED_FIXED, SHIELD_TRUSTED_FIXED, "true"), r.get("shield"))
+    check(f"{label}: ... and the browser starts trusted, as it was at quit (D227)",
+          bool(r.get("address")) and r["address"]["detail"].get("trust") == "trusted",
           r.get("address") and r["address"]["detail"].get("trust"))
+
+
+def scenario_trust_at_launch():
+    """D227: the trust switch at launch.
+
+    One row e2 (e1, /tal), written and never selected, so nothing loads
+    (D201).
+
+    1. A first launch, the setting at its default and the navigator's key
+       absent: the bar says untrusted, nothing is selected, and /tal is
+       not asked for.
+    2. The switch flipped to trusted, then quit: navigator.toml holds
+       trusted = true.
+    3. A relaunch: the bar says trusted, and still nothing is loaded.
+       At launch is then set to Always untrusted. This run stays trusted.
+       settings.toml holds trust-at-launch at the top, not under [trust].
+    4. A relaunch: the bar says untrusted, and nothing is loaded.
+    """
+    reset_server_log()
+    label = "trust at launch"
+    url = "http://localhost:8080/tal"
+    data = WORK / f"trust-at-launch-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", url, "page"), None)])
+
+    def quiet(st, bag):
+        if not bar_ready():
+            return
+        bag["address"] = logged(lambda e: e["event"] == "address", "the bar's trust")
+        bag["arrange"] = logged(lambda e: e["event"] == "arrange", "the first arrangement")
+        watch_on(time.time(), 0.4)  # a load at launch would have been asked for
+        bag["opened"] = [e["detail"] for e in events(CURRENT["log"])
+                         if e["event"] == "entry-opened" and e["detail"].get("kind") == "page"]
+        bag["paths"] = list(paths())
+
+    def nothing_loaded(bag):
+        arrange = (bag.get("arrange") or {}).get("detail") or {}
+        return (bool(bag.get("address")) and arrange.get("selected") is None and bag.get("opened") == []
+                and not any(p.startswith("/tal") for p in bag.get("paths") or []))
+
+    first = {}
+
+    def run1(st):
+        quiet(st, first)
+
+    steps_run(None, run1, data_dir=data)
+    check(f"{label}: a first launch starts untrusted",
+          (first.get("address") or {}).get("detail", {}).get("trust") == "untrusted", first.get("address"))
+    check(f"{label}: ... and nothing is loaded", nothing_loaded(first), first)
+
+    flipped_to = {}
+
+    def run2(st):
+        if not bar_ready():
+            return
+        flipped_to["flip"] = flip(st, True)
+
+    steps_run(None, run2, data_dir=data)
+    nav = (data / "navigator.toml").read_text() if (data / "navigator.toml").is_file() else ""
+    check(f"{label}: flipped to trusted, quit keeps trusted = true",
+          bool(flipped_to.get("flip")) and "trusted = true" in nav, nav[:400])
+
+    kept = {}
+
+    def run3(st):
+        quiet(st, kept)
+        if not kept.get("address"):
+            return
+        t = st.send("settings", {"type": "trust-at-launch", "value": "always-untrusted"})
+        want = "TrustAtLaunch { value: AlwaysUntrusted }"
+        kept["message"] = logged(lambda e: e["event"] == "settings-message" and e["detail"]["message"] == want,
+                                 "At launch set to always untrusted", after=t)
+        kept["saved"] = logged(lambda e: e["event"] == "settings-saved", "the setting saved", after=t)
+        # The switch did not change, so the bar sends no new address event
+        # (last_bar). A flip logs trust-changed, and the next address says
+        # untrusted. D227: this setting changes only the next launch.
+        watch_on(t, 0.5)
+        kept["flipped"] = [e["detail"] for e in events(CURRENT["log"]) if e["t"] >= t and (
+            e["event"] == "trust-changed"
+            or (e["event"] == "address" and e["detail"].get("trust") != "trusted"))]
+
+    steps_run(None, run3, data_dir=data)
+    check(f"{label}: a relaunch after a trusted quit starts trusted",
+          (kept.get("address") or {}).get("detail", {}).get("trust") == "trusted", kept.get("address"))
+    check(f"{label}: ... and nothing is loaded", nothing_loaded(kept), kept)
+    import tomllib
+    settings = (data / "settings.toml").read_text() if (data / "settings.toml").is_file() else ""
+    try:
+        doc = tomllib.loads(settings)
+    except tomllib.TOMLDecodeError:
+        doc = {}
+    check(f"{label}: At launch set to always untrusted is saved, and this run stays trusted",
+          bool(kept.get("message")) and bool(kept.get("saved")) and kept.get("flipped") == []
+          and doc.get("trust-at-launch") == "always-untrusted"
+          and "trust-at-launch" not in (doc.get("trust") or {}),
+          (kept.get("message"), kept.get("saved"), kept.get("flipped"), settings))
+
+    forced = {}
+
+    def run4(st):
+        quiet(st, forced)
+
+    steps_run(None, run4, data_dir=data)
+    check(f"{label}: with Always untrusted, a relaunch starts untrusted",
+          (forced.get("address") or {}).get("detail", {}).get("trust") == "untrusted", forced.get("address"))
+    check(f"{label}: ... and nothing is loaded", nothing_loaded(forced), forced)
+
+
+# ------------------------------------------------- the notice pane
+
+# The notice pane (the Human, 2026-12-04; ui.md, "The notices"): every
+# notice in a pane of its own floating over the right edge of the page
+# area, the bell at the bar's right end opening and closing it.
+NOTICE_TAL = "Your trust-at-launch setting couldn't be read, so Mako started untrusted."
+TAL_TITLE = "Started untrusted"
+
+
+def write_unread_launch(data, settings):
+    """A data folder whose navigator kept the switch trusted at quit (an
+    empty version-5 file, `trusted = true`) and whose settings.toml is
+    `settings`, text as given."""
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "navigator.toml").write_text("version = 5\ntrusted = true\n")
+    if settings is not None:
+        (data / "settings.toml").write_text(settings)
+
+
+def notices_items(st, label):
+    """The notice pane's elements (a notices-rects step labelled `label`),
+    rects in window coordinates: {name: raw item}, {} with a failed wait.
+    A notice's parts are named by its id: notice-line-<id> (its collapsed
+    line, a button), notice-title-, notice-when-, notice-ack-<id> (its ✓),
+    notice-detail-, notice-text-, notice-act-<id>-<action>."""
+    t = st.send("notices-rects", label)
+    e = logged(lambda e: e["event"] == "notices-rects" and e["detail"]["label"] == label,
+               f"the notice pane's elements ({label})", after=t)
+    if not e:
+        return {}
+    return {i.get("mako"): i for i in e["detail"]["items"] if isinstance(i, dict)}
+
+
+def notices_until(st, label, ok, tries=30):
+    """notices_items, read again until `ok(items)` (a press handled in the
+    page alone, such as expanding a line, logs nothing in Rust); the last
+    reading either way."""
+    items = {}
+    for n in range(tries):
+        items = notices_items(st, f"{label} {n}")
+        if ok(items):
+            break
+        time.sleep(0.1)
+    return items
+
+
+def shown_ids(items):
+    """The notices the pane shows, top to bottom, by their lines' places."""
+    lines = [(v["rect"][1], int(k.rsplit("-", 1)[1])) for k, v in items.items()
+             if isinstance(k, str) and k.startswith("notice-line-") and v.get("visible") is True]
+    return [i for _, i in sorted(lines)]
+
+
+def visible(items, name):
+    return (items.get(name) or {}).get("visible") is True
+
+
+def click_item(wid, item):
+    """A real click on an element whose rect is in window coordinates (the
+    notice pane's), the pointer moved off after; its time, or None if the
+    element isn't visible."""
+    r = (item or {}).get("rect")
+    if not ((item or {}).get("visible") is True and isinstance(r, list)):
+        return None
+    t = time.time()
+    xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "450", "500")
+    return t
+
+
+def bell_bar(st, label):
+    """The bar's elements (bar-rects), {name: raw item}, rects in the bar's
+    view (at the window's top left)."""
+    t = st.send("bar-rects", label)
+    e = logged(lambda e: e["event"] == "bar-rects" and e["detail"]["label"] == label, f"the bar's elements ({label})",
+               after=t)
+    return {bar_item_name(i): i for i in (e["detail"]["items"] if e else []) if isinstance(i, dict)}
+
+
+def bell_at(after, count, what):
+    """Waits for an `address` state at or after `after` whose bell counts
+    `count`, and for the bar's page to have run it; returns it."""
+    sent = logged(lambda e: e["event"] == "address" and (e["detail"].get("bell") or {}).get("count") == count,
+                  what, after=after)
+    return sent if sent and bar_ran(sent) else None
+
+
+def notices_sent(after, pred, what):
+    """The notice pane's state (`notices`) at or after `after` that `pred`
+    holds for; its detail, or None."""
+    e = logged(lambda e: e["event"] == "notices" and pred(e["detail"]), what, after=after)
+    return e and e["detail"]
+
+
+def notices_handled(st, message):
+    """A message as if from the notice pane (the `notices` step), handled."""
+    t = st.send("notices", message)
+    own = step_message(message)
+    return logged(lambda e: e["event"] == "notices-message" and own(e["detail"]["message"]),
+                  f"the notice pane's {message.get('type')} handled", after=t)
+
+
+def notice_launch(st, seen, count=1):
+    """Waits for a launch with `count` notices: the bar ready, its first
+    state, the notice pane opened for them by itself and sent them.
+    Records them in `seen` (`ids`, newest first); returns the window, or
+    None."""
+    wid = window_id()
+    if not (wid and bar_ready()):
+        return None
+    seen["address"] = logged(lambda e: e["event"] == "address", "the bar's first state")
+    seen["pane"] = logged(is_event("notices-pane", open=True, launch=True), "the notice pane to open at launch")
+    seen["ready"] = logged(is_event("notices-message", message="Ready"), "the notice pane's page to be ready")
+    seen["state"] = notices_sent(0, lambda d: len(d["ids"]) == count, f"the notice pane sent {count} notices")
+    seen["bell"] = bell_at(0, count, f"the bell to count {count}")
+    seen["ids"] = (seen["state"] or {}).get("ids") or []
+    return wid if seen["state"] and seen["bell"] and seen["ready"] else None
+
+
+def check_launch_pane(label, seen, ev):
+    """The notice pane opened once at launch by itself, floating over the
+    right edge of the content (the content area still the window's whole
+    width: the Human, 2026-12-04), and took no keyboard."""
+    arr = [a for a in arranges(ev) if a.get("notices")]
+    first = arr[0] if arr else {}
+    n, area = first.get("notices"), first.get("area")
+    check(f"{label}: the notice pane opens by itself at launch, floating over the content's right edge",
+          bool(seen.get("pane")) and isinstance(n, list) and isinstance(area, list) and n[0] + n[2] == 1200
+          and n[1] == 44 and n[2] == 300 and area[0] + area[2] == 1200, (n, area))
+    opened = [e for e in ev if e["event"] == "notices-pane" and e["detail"]["open"]]
+    check(f"{label}: ... once, and without taking the keyboard",
+          len(opened) == 1 and not any(e["event"] == "notices-focus" for e in ev), opened)
+
+
+def scenario_notice_trust_now():
+    """The Human's rulings of 2026-12-01 and 2026-12-04: a trust-at-launch
+    value that can't be read launches untrusted, never as at quit, with a
+    notice in the notice pane, which opens once for it, by itself, without
+    the keyboard. The navigator kept the switch trusted at quit;
+    settings.toml (version 1) says `trust-at-launch = "sometimes"`.
+
+    1. The bar says untrusted; `trust-at-launch-unread` is logged; the
+       Sidebar gets no notice for it.
+    2. The pane shows the one notice collapsed: its icon, "Started
+       untrusted" and its time; no ✓ and no buttons (it needs an answer);
+       Acknowledge All greyed out. The bell: "Notifications, 1 open", badge 1.
+    3. A real click on its line expands it: its details, then Trust now
+       and Settings.
+    4. A real click on Trust now flips the switch to trusted, as the
+       shield does; the notice goes: the pane says No notifications, the
+       bell 0 open with no badge.
+
+    Fails before the rulings: the launch is trusted (as at quit) and the
+    bad value is only in the Sidebar's notice; or the notice is in the
+    bar's own panel, with a ✕."""
+    reset_server_log()
+    label = "notice trust now"
+    data = WORK / f"notice-trust-now-{time.time_ns()}"
+    write_unread_launch(data, 'version = 1\ntrust-at-launch = "sometimes"\n')
+    seen = {}
+
+    def drive(st):
+        wid = notice_launch(st, seen)
+        if not wid:
+            return
+        tal = seen["ids"][0]
+        seen["collapsed"] = notices_items(st, "tn collapsed")
+        seen["bar"] = bell_bar(st, "tn bar")
+        t = click_item(wid, seen["collapsed"].get(f"notice-line-{tal}"))
+        if t is None:
+            return
+        seen["expanded"] = notices_until(st, "tn expanded", lambda i: visible(i, f"notice-act-{tal}-trust-now"))
+        screenshot("notice-trust-now")
+        t = click_item(wid, seen["expanded"].get(f"notice-act-{tal}-trust-now"))
+        if t is None:
+            return
+        seen["t"] = t
+        seen["action"] = logged(is_event("notice-action", action="trust-now"), "Trust now acted on", after=t)
+        seen["flip"] = flipped(True, t, "Trust now to trust")
+        seen["gone"] = bell_at(t, 0, "the bell to count none")
+        seen["after"] = notices_until(st, "tn after", lambda i: visible(i, "div#empty"))
+        seen["bar after"] = bell_bar(st, "tn bar after")
+
+    steps_run(None, drive, data_dir=data)
+    ev = events(CURRENT["log"])
+    addr = (seen.get("address") or {}).get("detail") or {}
+    check(f"{label}: a bad trust-at-launch launches untrusted, though the switch was trusted at quit",
+          addr.get("trust") == "untrusted" and bool(seen.get("unread") or any(e["event"] == "trust-at-launch-unread" for e in ev)),
+          addr)
+    panes = [e["detail"].get("notice") for e in ev if e["event"] == "pane"]
+    check(f"{label}: the Sidebar gets no notice for it", bool(panes) and all(n == "" for n in panes), panes)
+    check_launch_pane(label, seen, ev)
+    tal = (seen.get("ids") or [None])[0]
+    c = seen.get("collapsed") or {}
+    check(f"{label}: the notice is one collapsed line: its title and time, no ✓, no buttons, Acknowledge All greyed out",
+          shown_ids(c) == [tal] and (c.get(f"notice-title-{tal}") or {}).get("text") == TAL_TITLE
+          and re.fullmatch(r"\d\d:\d\d", (c.get(f"notice-when-{tal}") or {}).get("text") or "") is not None
+          and f"notice-ack-{tal}" not in c and not visible(c, f"notice-act-{tal}-trust-now")
+          and not visible(c, f"notice-detail-{tal}") and (c.get("button#ack-all") or {}).get("disabled") is True
+          and (c.get(f"notice-line-{tal}") or {}).get("expanded") == "false",
+          {k: (v.get("visible"), v.get("text")) for k, v in c.items() if k and k.startswith("notice")})
+    b = seen.get("bar") or {}
+    check(f"{label}: the bell is the bar's last button, named Notifications, 1 open, its badge 1",
+          (b.get("button#bell") or {}).get("label") == "Notifications, 1 open"
+          and (b.get("span#bell-badge") or {}).get("text") == "1" and (b.get("span#bell-badge") or {}).get("visible") is True
+          and (b.get("button#bell") or {}).get("expanded") == "true"
+          and max((v.get("rect") or [0])[0] for k, v in b.items() if k and k.startswith("button#")) == (b.get("button#bell") or {}).get("rect", [None])[0],
+          (b.get("button#bell"), b.get("span#bell-badge")))
+    x = seen.get("expanded") or {}
+    a0, a1 = x.get(f"notice-act-{tal}-trust-now") or {}, x.get(f"notice-act-{tal}-settings") or {}
+    check(f"{label}: a click on its line expands it: its details, then Trust now and Settings",
+          (x.get(f"notice-text-{tal}") or {}).get("text") == NOTICE_TAL and a0.get("visible") is True
+          and a1.get("visible") is True and a0.get("text") == "Trust now" and a1.get("text") == "Settings"
+          and a0["rect"][0] < a1["rect"][0] and (x.get(f"notice-line-{tal}") or {}).get("expanded") == "true",
+          {k: (v.get("visible"), v.get("text")) for k, v in x.items() if k and k.startswith("notice")})
+    check(f"{label}: Trust now flips the switch to trusted, as the shield does",
+          bool(seen.get("action")) and bool(seen.get("flip")), (seen.get("action"), seen.get("flip")))
+    a = seen.get("after") or {}
+    ba = seen.get("bar after") or {}
+    check(f"{label}: the notice then goes: the pane says No notifications, the bell 0 open with no badge",
+          bool(seen.get("gone")) and shown_ids(a) == [] and (a.get("div#empty") or {}).get("text") == "No notifications"
+          and (ba.get("button#bell") or {}).get("label") == "Notifications, 0 open"
+          and (ba.get("span#bell-badge") or {}).get("visible") is False,
+          (a.get("div#empty"), ba.get("button#bell"), ba.get("span#bell-badge")))
+
+
+def scenario_notice_settings():
+    """As notice-trust-now, with Settings: a real click on it, once the
+    line is expanded, opens the Settings window, and the notice goes (it
+    was answered); the switch stays untrusted."""
+    reset_server_log()
+    label = "notice settings"
+    data = WORK / f"notice-settings-{time.time_ns()}"
+    write_unread_launch(data, 'version = 1\ntrust-at-launch = 3\n')
+    seen = {}
+
+    def drive(st):
+        wid = notice_launch(st, seen)
+        if not wid:
+            return
+        tal = seen["ids"][0]
+        t = click_item(wid, notices_items(st, "ns collapsed").get(f"notice-line-{tal}"))
+        if t is None:
+            return
+        shown = notices_until(st, "ns expanded", lambda i: visible(i, f"notice-act-{tal}-settings"))
+        t = click_item(wid, shown.get(f"notice-act-{tal}-settings"))
+        if t is None:
+            return
+        seen["t"] = t
+        seen["action"] = logged(is_event("notice-action", action="settings"), "Settings acted on", after=t)
+        seen["window"] = logged(is_event("settings-window", open=True), "the Settings window to open", after=t)
+        seen["gone"] = bell_at(t, 0, "the notice gone")
+        watch_on(t, 0.5)  # the subject: no flip follows
+
+    steps_run(None, drive, data_dir=data)
+    ev = events(CURRENT["log"])
+    addr = (seen.get("address") or {}).get("detail") or {}
+    check(f"{label}: launched untrusted with the notice", addr.get("trust") == "untrusted" and bool(seen.get("state")), addr)
+    check(f"{label}: Settings opens the Settings window, and the notice goes",
+          bool(seen.get("action")) and bool(seen.get("window")) and bool(seen.get("gone")),
+          (seen.get("action"), seen.get("window"), seen.get("gone")))
+    flips = [e for e in ev if e["event"] == "trust-changed"]
+    check(f"{label}: ... and the switch stays untrusted", bool(seen.get("t")) and flips == [], flips)
+
+
+def scenario_notice_relevance():
+    """A notice goes when its condition no longer holds (the Human,
+    2026-12-04), however that came about, with no timer:
+
+    1. The trust-at-launch notice, then a flip by the shield's own message
+       (toggle-trust, not the notice's Trust now): the notice goes
+       (notice-gone), the bell counts none.
+    2. Again, with At launch then set in Settings (Always untrusted): the
+       notice goes, the switch untrusted still.
+
+    Fails if the notice outlives its condition, or goes only by its own
+    buttons."""
+    reset_server_log()
+    label = "notice relevance"
+    runs = {}
+    for name, step in [("shield", ("bar", TOGGLE)), ("settings", ("settings", {"type": "trust-at-launch", "value": "always-untrusted"}))]:
+        data = WORK / f"notice-relevance-{name}-{time.time_ns()}"
+        write_unread_launch(data, 'version = 1\ntrust-at-launch = "sometimes"\n')
+        seen = runs[name] = {}
+
+        def drive(st, seen=seen, step=step):
+            if not notice_launch(st, seen):
+                return
+            watch_on(time.time(), 1.0)  # the subject: no timer takes it
+            seen["held"] = not any(e["event"] in ("notice-gone", "notice-action") for e in events(CURRENT["log"]))
+            t = seen["t"] = time.time()
+            if step[0] == "bar":
+                handled(st, "bar", step[1])
+            else:
+                st.send("settings", step[1])
+                logged(lambda e: e["event"] == "settings-message" and e["detail"]["message"].startswith("TrustAtLaunch"),
+                       "the Settings window's trust-at-launch handled", after=t)
+            seen["gone"] = logged(lambda e: e["event"] == "notice-gone" and e["detail"]["id"] == seen["ids"][0],
+                                  "the notice gone with its condition", after=t)
+            seen["bell"] = bell_at(t, 0, "the bell to count none")
+            seen["state"] = notices_sent(t, lambda d: d["ids"] == [], "the pane sent no notices")
+
+        steps_run(None, drive, data_dir=data)
+        seen["ev"] = events(CURRENT["log"])
+    sh, se = runs["shield"], runs["settings"]
+    check(f"{label}: control: each launch had the notice, still there 1 s on (no timer)",
+          bool(sh.get("held")) and bool(se.get("held")), (sh.get("ids"), se.get("ids")))
+    check(f"{label}: a flip by the shield takes the trust-at-launch notice away",
+          bool(sh.get("gone")) and bool(sh.get("bell")) and sh.get("state") is not None
+          and any(e["event"] == "trust-changed" and e["detail"]["trusted"] for e in sh.get("ev", [])),
+          sh.get("gone"))
+    check(f"{label}: setting At launch in Settings takes it away, the switch untrusted still",
+          bool(se.get("gone")) and bool(se.get("bell"))
+          and not any(e["event"] == "trust-changed" for e in se.get("ev", [])), se.get("gone"))
+    acted = [e["event"] for r in (sh, se) for e in r.get("ev", []) if e["event"] in ("notice-action", "notice-acknowledged")]
+    check(f"{label}: ... neither by the notice's own buttons", acted == [], acted)
+
+
+def scenario_notice_sort():
+    """Two notices (the trust-at-launch one and, after it, the test hooks'
+    acknowledge-only refusal, MAKO_TEST_EXTRA_NOTICE): newest first by
+    default, the refusal on top. The order is one button at the pane's
+    top (the Human, 2026-12-04): Sort, its arrow pointing down and its
+    label "Newest first", named for what it is and what a click does. A
+    real click on it reverses the list and flips it (arrow up, "Oldest
+    first"); a second click puts both back. The refusal's line has a ✓,
+    the trust-at-launch one none. A screenshot of the pane with the
+    trust-at-launch notice expanded is taken (notice-sort.png).
+
+    Fails on the code before: the order was a two-part switch
+    (button#sort-newest, button#sort-oldest), and there is no button#sort."""
+    reset_server_log()
+    label = "notice sort"
+    data = WORK / f"notice-sort-{time.time_ns()}"
+    write_unread_launch(data, 'version = 1\ntrust-at-launch = "sometimes"\n')
+    seen = {}
+
+    def drive(st):
+        wid = notice_launch(st, seen, count=2)
+        if not wid:
+            return
+        seen["newest"] = notices_items(st, "so newest")
+        t = click_item(wid, seen["newest"].get("button#sort"))
+        seen["sorted"] = t and logged(is_event("notices-sort", newest=False), "Sort to oldest first", after=t)
+        seen["oldest state"] = t and notices_sent(t, lambda d: d["newest"] is False, "the pane sent oldest first")
+        seen["oldest"] = notices_until(st, "so oldest", lambda i: shown_ids(i) == sorted(shown_ids(i)) and len(shown_ids(i)) == 2
+                                       and (i.get("span#sort-label") or {}).get("text") == "Oldest first")
+        t = click_item(wid, seen["oldest"].get("button#sort"))
+        seen["back"] = t and notices_sent(t, lambda d: d["newest"] is True, "the pane sent newest first")
+        seen["again"] = notices_until(st, "so again", lambda i: shown_ids(i) == sorted(shown_ids(i), reverse=True)
+                                      and (i.get("span#sort-label") or {}).get("text") == "Newest first")
+        tal = seen["ids"][-1]
+        click_item(wid, seen["again"].get(f"notice-line-{tal}"))
+        notices_until(st, "so expanded", lambda i: visible(i, f"notice-act-{tal}-trust-now"))
+        watch_on(time.time(), 0.5)  # for the eye only: the window drawn after the page's layout
+        screenshot("notice-sort")
+
+    steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
+    ids = seen.get("ids") or []
+    n = seen.get("newest") or {}
+
+    def sort_shows(items, text, down):
+        b = items.get("button#sort") or {}
+        other = "oldest" if down else "newest"
+        return ((items.get("span#sort-label") or {}).get("text") == text and visible(items, "svg#sort-down") is down
+                and visible(items, "svg#sort-up") is (not down) and b.get("label") == f"{text}. Click for {other} first"
+                and b.get("visible") is True and b.get("disabled") is False)
+    check(f"{label}: control: two notices, the refusal after the trust-at-launch one", len(ids) == 2 and ids[0] > ids[1], ids)
+    newer, older = (ids + [None, None])[:2]
+    check(f"{label}: newest first by default: the refusal on top; Sort says Newest first, its arrow down, named for its click",
+          shown_ids(n) == [newer, older] and sort_shows(n, "Newest first", True) and "button#sort-oldest" not in n,
+          (shown_ids(n), n.get("button#sort"), n.get("span#sort-label")))
+    check(f"{label}: the acknowledge-only refusal has a ✓ (Acknowledge: its title); the other none",
+          visible(n, f"notice-ack-{newer}") and (n.get(f"notice-ack-{newer}") or {}).get("label") == "Acknowledge: This isn't an address"
+          and f"notice-ack-{older}" not in n and (n.get(f"notice-title-{newer}") or {}).get("text") == "This isn't an address",
+          (n.get(f"notice-ack-{newer}"), n.get(f"notice-title-{newer}")))
+    o = seen.get("oldest") or {}
+    check(f"{label}: a click on Sort reverses them, and it says Oldest first, its arrow up",
+          bool(seen.get("sorted")) and (seen.get("oldest state") or {}).get("ids") == [older, newer]
+          and shown_ids(o) == [older, newer] and sort_shows(o, "Oldest first", False),
+          (seen.get("oldest state"), shown_ids(o), o.get("button#sort")))
+    a = seen.get("again") or {}
+    check(f"{label}: ... and a second click puts both back", bool(seen.get("back")) and shown_ids(a) == [newer, older]
+          and sort_shows(a, "Newest first", True), (shown_ids(a), a.get("button#sort")))
+
+
+def scenario_notice_acknowledge():
+    """Three notices: the trust-at-launch one (it needs an answer) and two
+    acknowledge-only refusals (MAKO_TEST_EXTRA_NOTICE=2). Acknowledge All,
+    beside Sort at the top, can be pressed while an acknowledge-only one
+    is open. A real click on the newest's ✓ removes it alone; Acknowledge
+    All then removes the other refusal and keeps the trust-at-launch
+    notice, and is greyed out itself (disabled, still shown: the Human,
+    2026-12-04); the bell counts 3, 2, then 1. A real click on it greyed
+    out does nothing."""
+    reset_server_log()
+    label = "notice acknowledge"
+    data = WORK / f"notice-acknowledge-{time.time_ns()}"
+    write_unread_launch(data, 'version = 1\ntrust-at-launch = "sometimes"\n')
+    seen = {}
+
+    def drive(st):
+        wid = notice_launch(st, seen, count=3)
+        if not wid:
+            return
+        newest = seen["ids"][0]
+        seen["three"] = notices_items(st, "ak three")
+        seen["bar3"] = bell_bar(st, "ak bar 3")
+        t = click_item(wid, seen["three"].get(f"notice-ack-{newest}"))
+        seen["one"] = t and logged(is_event("notice-acknowledged", id=newest), "the ✓ to acknowledge", after=t)
+        seen["bell2"] = t and bell_at(t, 2, "the bell to count 2")
+        seen["two"] = notices_until(st, "ak two", lambda i: len(shown_ids(i)) == 2)
+        t = click_item(wid, seen["two"].get("button#ack-all"))
+        seen["all"] = t and logged(is_event("notices-acknowledged", count=1), "Acknowledge All", after=t)
+        seen["bell1"] = t and bell_at(t, 1, "the bell to count 1")
+        seen["left"] = notices_until(st, "ak left", lambda i: len(shown_ids(i)) == 1
+                                     and (i.get("button#ack-all") or {}).get("disabled") is True)
+        seen["bar1"] = bell_bar(st, "ak bar 1")
+        t = seen["greyed click"] = click_item(wid, seen["left"].get("button#ack-all"))
+        watch_on(t or time.time(), 0.5)  # the subject: the greyed-out button sends nothing
+
+    steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_EXTRA_NOTICE": "2"})
+    ids = seen.get("ids") or []
+    th = seen.get("three") or {}
+    check(f"{label}: control: three notices, the trust-at-launch one oldest", len(ids) == 3 and ids[-1] == min(ids), ids)
+    ak = th.get("button#ack-all") or {}
+    st_ = th.get("button#sort") or {}
+    check(f"{label}: Acknowledge All, beside Sort, can be pressed while an acknowledge-only notice is open; the bell counts 3",
+          visible(th, "button#ack-all") and ak.get("disabled") is False and isinstance(ak.get("rect"), list)
+          and isinstance(st_.get("rect"), list) and ak["rect"][1] == st_["rect"][1] and ak["rect"][0] > st_["rect"][0]
+          and (seen.get("bar3", {}).get("span#bell-badge") or {}).get("text") == "3"
+          and (seen.get("bar3", {}).get("button#bell") or {}).get("label") == "Notifications, 3 open",
+          (th.get("button#ack-all"), seen.get("bar3", {}).get("button#bell")))
+    two = seen.get("two") or {}
+    check(f"{label}: the ✓ removes that notice alone; the bell counts 2",
+          bool(seen.get("one")) and bool(seen.get("bell2")) and len(ids) == 3 and shown_ids(two) == ids[1:], shown_ids(two))
+    left = seen.get("left") or {}
+    check(f"{label}: Acknowledge All removes the acknowledge-only one left and keeps the one that needs an answer",
+          bool(seen.get("all")) and bool(ids) and shown_ids(left) == ids[-1:]
+          and (left.get(f"notice-title-{ids[-1]}") or {}).get("text") == TAL_TITLE, shown_ids(left))
+    pressed = [e for e in events(CURRENT["log"]) if seen.get("greyed click") and e["t"] >= seen["greyed click"]
+               and e["event"] == "notices-message"]
+    check(f"{label}: ... and is greyed out itself (shown, disabled), and a click on it sends nothing; the bell counts 1",
+          visible(left, "button#ack-all") and (left.get("button#ack-all") or {}).get("disabled") is True
+          and bool(seen.get("greyed click")) and pressed == [] and bool(seen.get("bell1"))
+          and (seen.get("bar1", {}).get("button#bell") or {}).get("label") == "Notifications, 1 open",
+          (left.get("button#ack-all"), seen.get("bar1", {}).get("button#bell")))
+
+
+def scenario_notice_launch_reads():
+    """What reading At launch gives at launch (the Human, 2026-12-01 and
+    2026-12-04, Q1).
+
+    1. A first launch, no data at all: untrusted, no notice (none logged
+       unread, the bell counts none, the notice pane never opens).
+    2. settings.toml not TOML, the switch kept trusted at quit: untrusted,
+       with the notice, and the Sidebar's notice still says the file
+       couldn't be read (the other settings' problem).
+    3. A version-1 settings.toml without trust-at-launch, kept trusted at
+       quit: trusted (as at quit), no notice, and the file is written again
+       at once as version 3, trust-at-launch = "as-quit".
+    4. A version-3 settings.toml without trust-at-launch, kept trusted at
+       quit: damage, so untrusted with the notice."""
+    reset_server_log()
+    label = "notice launch reads"
+    first = {}
+    data = WORK / f"notice-first-{time.time_ns()}"
+
+    def run1(st):
+        if not bar_ready():
+            return
+        first["address"] = logged(lambda e: e["event"] == "address", "the bar's first state")
+        watch_on(time.time(), 0.5)  # the subject: no notice comes
+
+    steps_run(None, run1, data_dir=data)
+    ev = events(CURRENT["log"])
+    addr = (first.get("address") or {}).get("detail") or {}
+    bells = [(e["detail"].get("bell") or {}).get("count") for e in ev if e["event"] == "address"]
+    noise = [e["event"] for e in ev if e["event"] in ("trust-at-launch-unread", "notices-pane", "notice-added")]
+    check(f"{label}: a first launch with no setting is untrusted and shows no notice",
+          addr.get("trust") == "untrusted" and bool(bells) and all(b == 0 for b in bells) and noise == [],
+          (addr, bells, noise))
+
+    bad = {}
+    data = WORK / f"notice-not-toml-{time.time_ns()}"
+    write_unread_launch(data, "this isn't [ toml\n")
+
+    def run2(st):
+        notice_launch(st, bad)
+
+    steps_run(None, run2, data_dir=data)
+    ev = events(CURRENT["log"])
+    addr = (bad.get("address") or {}).get("detail") or {}
+    panes = [e["detail"].get("notice") for e in ev if e["event"] == "pane"]
+    added = [e["detail"] for e in ev if e["event"] == "notice-added"]
+    check(f"{label}: settings.toml unreadable launches untrusted, though trusted at quit, with the notice",
+          addr.get("trust") == "untrusted" and bool(bad.get("state")) and [a["kind"] for a in added] == ["trust-at-launch"],
+          (addr, added))
+    check(f"{label}: ... and the Sidebar still says the file couldn't be read",
+          any("Some settings couldn't be read" in (n or "") and "trust-at-launch" not in (n or "") for n in panes), panes)
+
+    for version, name in [(1, "older"), (3, "current")]:
+        run = {}
+        data = WORK / f"notice-{name}-{time.time_ns()}"
+        text = 'version = 3\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n\n[trust]\n' \
+               'address-passwords = "follow-trust"\nblocking = "follow-trust"\nhistory = "follow-trust"\n' \
+               'site-data = "follow-trust"\n' if version == 3 else 'version = 1\nzoom = 1.5\n'
+        write_unread_launch(data, text)
+
+        def run3(st, run=run):
+            if not bar_ready():
+                return
+            run["address"] = logged(lambda e: e["event"] == "address", "the bar's first state")
+            watch_on(time.time(), 0.5)  # the subject: whether a notice comes
+
+        steps_run(None, run3, data_dir=data)
+        ev = events(CURRENT["log"])
+        addr = (run.get("address") or {}).get("detail") or {}
+        added = [e["detail"]["kind"] for e in ev if e["event"] == "notice-added"]
+        written = (data / "settings.toml").read_text() if (data / "settings.toml").exists() else ""
+        if version == 1:
+            check(f"{label}: a version-1 file without trust-at-launch launches as at quit (trusted), with no notice",
+                  addr.get("trust") == "trusted" and added == [], (addr.get("trust"), added))
+            check(f"{label}: ... and is written again at once as version 3, its zoom kept, trust-at-launch as-quit",
+                  written.startswith("version = 3\n") and 'trust-at-launch = "as-quit"' in written and "zoom = 1.5" in written,
+                  written)
+        else:
+            check(f"{label}: a version-3 file without trust-at-launch is damaged: untrusted, with the notice",
+                  addr.get("trust") == "untrusted" and added == ["trust-at-launch"], (addr.get("trust"), added))
+            check(f"{label}: ... and is left as it is", written == text, written)
+
+
+REPEAT_TARGET = "http://public.test:8080/nav-target-http"
+REPEAT_PAGE = "https://public.test:8443/nav-repeat?n=12&to=" + REPEAT_TARGET
+
+
+def repeated_refusals(after=0):
+    """Waits for the /nav-repeat page's twelfth refused navigation to be a
+    notice; that notice-added event, or None."""
+    return logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "refused"
+                  and e["detail"]["count"] == 12, "the twelfth refusal's notice", after=after)
+
+
+def scenario_notice_merge():
+    """Identical notices merge into one with a count (the Human,
+    2026-12-04). A page (REPEAT_PAGE) sends itself twelve times to a
+    plain-HTTP public address, which the browser refuses each time,
+    leaving the page where it is: twelve refusals, the same kind, text
+    and page. They make one notice: every notice-added names the same id,
+    counting 1 to 12; the bell counts 1; the pane, opened by a real click
+    on the bell, shows one line with "×12" on it. Its ✓ removes it, count
+    and all: the bell counts none.
+
+    Fails on the code before: twelve notices, twelve lines, the bell at 12."""
+    reset_server_log()
+    label = "notice merge"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        seen["last"] = repeated_refusals()
+        seen["done"] = wait_until(lambda: "/report/nav-repeat-done" in paths(), "the page to have sent all twelve")
+        watch_on(time.time(), 0.5)  # the subject: no notice after the twelfth
+        seen["bell"] = bell_at(0, 1, "the bell to count 1")
+        t = click_item(wid, bell_bar(st, "mg bar").get("button#bell"))
+        seen["opened"] = t and logged(is_event("notices-pane", open=True), "the bell to open the pane", after=t)
+        nid = seen["last"] and seen["last"]["detail"]["id"]
+        seen["items"] = notices_until(st, "mg open", lambda i: visible(i, f"notice-count-{nid}"))
+        t = click_item(wid, seen["items"].get(f"notice-ack-{nid}"))
+        seen["acked"] = t and logged(is_event("notice-acknowledged", id=nid), "its ✓", after=t)
+        seen["none"] = t and bell_at(t, 0, "the bell to count none")
+
+    log = steps_run(REPEAT_PAGE, drive)
+    ev = events(log)
+    added = [e["detail"] for e in ev if e["event"] == "notice-added"]
+    refused = [e["detail"] for e in ev if e["event"] == "navigation" and e["detail"].get("url", "").startswith(REPEAT_TARGET)]
+    check(f"{label}: control: the page's navigation was refused twelve times",
+          sum(1 for d in refused if d.get("decision") == "Refuse(PlainHttp)") >= 12 and bool(seen.get("done")), len(refused))
+    ids = {a["id"] for a in added}
+    check(f"{label}: twelve identical refusals are one notice, counted 1 to 12",
+          len(added) == 12 and len(ids) == 1 and [a["count"] for a in added] == list(range(1, 13))
+          and all(a["kind"] == "refused" and a["detail"] == PLAIN_HTTP_REFUSED for a in added),
+          [(a["id"], a["count"]) for a in added])
+    nid = next(iter(ids), None)
+    states = [e["detail"]["ids"] for e in ev if e["event"] == "notices"]
+    it = seen.get("items") or {}
+    check(f"{label}: the bell counts 1, and the pane shows one line with ×12 on it",
+          bool(seen.get("bell")) and bool(seen.get("opened")) and shown_ids(it) == [nid]
+          and (it.get(f"notice-count-{nid}") or {}).get("text") == "×12" and all(len(x) <= 1 for x in states),
+          (shown_ids(it), it.get(f"notice-count-{nid}"), states[-3:]))
+    check(f"{label}: its ✓ removes it, whatever its count: the bell counts none",
+          bool(seen.get("acked")) and bool(seen.get("none")), [])
+
+
+def scenario_notice_float():
+    """The notice pane floats over the right edge of the page area (the
+    Human, 2026-12-04): it never pushes or narrows a page, with or
+    without the Sidebar, at 1200 and at 600 px wide; it draws above the
+    page and takes the presses on it; a press on the page leaves it open;
+    the bell and Escape close it.
+
+    A red page (/red) and one acknowledge-only notice at launch
+    (MAKO_TEST_EXTRA_NOTICE=1), so the pane opens by itself.
+
+    1. The page's place, as arranged, is the same with the pane open at
+       launch, closed by the bell, and opened again by it: the content
+       area's whole width, under the pane's right 300 px.
+    2. On screen, a point in the pane's empty part is the pane's grey,
+       not the page's red, and a point left of it is red.
+    3. A real click on the notice's line expands it; the page is not
+       pressed (no view-clicked).
+    4. A real click on the page (left of the pane) is the page's
+       (view-clicked) and the pane stays open.
+    5. Escape, with the pane holding the keyboard (opened by the bell),
+       closes it, and the keyboard is on the bell.
+    6. The Sidebar opened: the bell opens the pane over the page as
+       before, the page's place unchanged (the area right of the Sidebar),
+       and both panes are open at once.
+    7. At 600 by 400 with the Sidebar open: the pane covers all of the
+       page area, which keeps its width; closed and open, the page's
+       place is the same.
+
+    Fails on the code before: the pane pushed the content area aside (the
+    area ended where it began), closed, the page widened again, and Escape
+    did nothing."""
+    reset_server_log()
+    label = "notice float"
+    seen = {}
+
+    def last_arrange():
+        a = arranges(events(CURRENT["log"]))
+        return a[-1] if a else {}
+
+    def bell(st, wid, want, what):
+        """A real click on the bell; the arrangement it made (its detail),
+        or None."""
+        b = bell_bar(st, f"fl bell {what}").get("button#bell") or {}
+        t = click_item(wid, b)
+        e = t and logged(lambda e: e["event"] == "arrange" and bool(e["detail"].get("notices")) is want,
+                         f"the bell to {'open' if want else 'close'} the pane ({what})", after=t)
+        if e:
+            seen[f"t {what}"] = e["t"]
+        return e and e["detail"]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the red page to load")):
+            return
+        seen["launch"] = logged(is_event("notices-pane", open=True, launch=True), "the pane to open at launch")
+        watch_on(time.time(), 0.5)  # the page drawn under the pane
+        seen["at launch"] = last_arrange()
+        seen["px"] = shows(lambda: window_pixels(wid, [(1100, 700), (500, 400)]),
+                           lambda v: v == ["rgb(244,244,244)", "rgb(255,0,0)"], "the pane drawn over the red page")
+        screenshot("notice-float-launch")
+        items = notices_items(st, "fl items")
+        nid = next(iter(shown_ids(items)), None)
+        t = seen["t line"] = click_item(wid, items.get(f"notice-line-{nid}"))
+        seen["expanded"] = t and notices_until(st, "fl expanded", lambda i: visible(i, f"notice-detail-{nid}"))
+        watch_on(time.time(), 0.3)  # the subject: no press reaches the page
+        seen["t line end"] = time.time()
+        t = seen["t page"] = time.time()
+        xdo("mousemove", "--window", wid, "400", "400", "click", "1")
+        seen["page click"] = logged(is_event("view-clicked", page="e1"), "the click on the page", after=t)
+        watch_on(time.time(), 0.5)  # the subject: the pane stays
+        seen["after page"] = last_arrange()
+        seen["t before close"] = time.time()
+        seen["closed"] = bell(st, wid, False, "close")
+        seen["opened"] = bell(st, wid, True, "open")
+        seen["focus"] = seen["opened"] and logged(is_event("notices-focus"), "the pane to take the keyboard",
+                                                  after=seen["t open"])
+        t = time.time()
+        xdo("key", "Escape")
+        seen["escaped"] = logged(lambda e: e["event"] == "arrange" and not e["detail"].get("notices"), "Escape to close the pane", after=t)
+        seen["bell focus"] = seen["escaped"] and wait_until(
+            lambda: (bell_bar(st, f"fl esc {time.time()}").get("button#bell") or {}).get("focused"), "the bell to have the keyboard")
+        t = time.time()
+        sidebar = handled(st, "bar", {"type": "toggle-pane"}) and logged(
+            lambda e: e["event"] == "arrange" and e["detail"]["pane"] is True, "the Sidebar to open", after=t)
+        if not sidebar:
+            return
+        seen["sidebar closed"] = sidebar["detail"]
+        seen["sidebar open"] = bell(st, wid, True, "with the Sidebar")
+        t = time.time()
+        xdo("windowsize", wid, "600", "400")
+        seen["narrow"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["area"][0] + e["detail"]["area"][2] == 600
+                                and bool(e["detail"].get("notices")), "arranged at 600 wide, the pane open", after=t)
+        if not seen["narrow"]:
+            return
+        seen["narrow closed"] = bell(st, wid, False, "narrow close")
+        seen["narrow open"] = bell(st, wid, True, "narrow open")
+
+    log = steps_run("http://localhost:8080/red", drive, extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
+    ev = events(log)
+    def d(k):
+        return seen.get(k) or {}
+    launch, closed, opened = d("at launch"), d("closed"), d("opened")
+    n = launch.get("notices")
+    check(f"{label}: control: the pane opened at launch over the red page",
+          bool(seen.get("launch")) and launch.get("shown") == ["e1"] and n == [900, 44, 300, 756], (launch.get("shown"), n))
+    check(f"{label}: the page keeps the whole area under the pane: the same place open at launch, closed, and open again",
+          launch.get("pages") == [[0, 44, 1200, 756]] and closed.get("pages") == launch.get("pages")
+          and opened.get("pages") == launch.get("pages") and closed.get("area") == launch.get("area") == opened.get("area")
+          and opened.get("notices") == n, (launch.get("pages"), closed.get("pages"), opened.get("pages")))
+    px = seen.get("px") or [None, None]
+    check(f"{label}: on screen the pane is drawn over the page: its grey in the pane, the page's red beside it",
+          px[0] == "rgb(244,244,244)" and px[1] == "rgb(255,0,0)", px)
+    t0, t1 = seen.get("t line"), seen.get("t line end")
+    pressed = [e for e in ev if e["event"] == "view-clicked" and t0 and t1 and t0 <= e["t"] <= t1]
+    check(f"{label}: a click on the pane goes to the pane (the line expands), not to the page under it",
+          bool(seen.get("expanded")) and pressed == [], pressed)
+    shut = [e for e in ev if e["event"] == "notices-pane" and not e["detail"]["open"] and seen.get("t page")
+            and e["t"] >= seen["t page"] and e["t"] < seen.get("t before close", 1e18)]
+    check(f"{label}: a click on the page is the page's, and the pane stays open",
+          bool(seen.get("page click")) and shut == [] and bool(d("after page").get("notices")), shut)
+    check(f"{label}: Escape, the pane holding the keyboard, closes it and gives the keyboard to the bell",
+          bool(seen.get("focus")) and bool(seen.get("escaped")) and bool(seen.get("bell focus"))
+          and any(e["event"] == "notices-message" and e["detail"]["message"] == "Close" for e in ev), [])
+    sc, so = d("sidebar closed"), d("sidebar open")
+    check(f"{label}: with the Sidebar open, the bell opens the pane over the page, which keeps its place; both panes open",
+          sc.get("pane") is True and so.get("pane") is True and sc.get("pages") == [[300, 44, 900, 756]]
+          and so.get("pages") == sc.get("pages") and so.get("notices") == [900, 44, 300, 756], (sc.get("pages"), so.get("pages")))
+    nc, no = d("narrow closed"), d("narrow open")
+    check(f"{label}: at 600 by 400 with the Sidebar, the pane covers the whole page area, which keeps its width",
+          bool(seen.get("narrow")) and nc.get("pages") == [[300, 44, 300, 356]] and no.get("pages") == nc.get("pages")
+          and no.get("notices") == [300, 44, 300, 356] and no.get("pane") is True, (nc.get("pages"), no.get("pages"), no.get("notices")))
+
+
+def scenario_notice_suggest():
+    """The suggestion list is over the notice pane: a list the user is
+    typing into wins (the coordinator's brief, W2 T5). The pane opens by
+    itself at launch (MAKO_TEST_EXTRA_NOTICE=1); one favorite (Alpha,
+    /suggest-alpha) is saved. Its prefix typed into the address field
+    opens the list, whose right part (x 900 to 1036) lies over the pane's
+    left part. Once the list and the outline are drawn, a real click on
+    the list's first row where it overlaps the pane opens Alpha, and the
+    pane gets no press.
+
+    Fails on the code before: the outline raised the pane again after the
+    list, so the click went to the pane and nothing opened."""
+    reset_server_log()
+    label = "notice suggest"
+    data = WORK / f"notice-suggest-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "favorites.toml").write_text(
+        'version = 1\n\n[[favorite]]\nurl = "http://localhost:8080/suggest-alpha"\ntitle = "Alpha"\n')
+    prefix = "localhost:8080/suggest"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        seen["launch"] = logged(is_event("notices-pane", open=True, launch=True), "the pane to open at launch")
+        if not logged(lambda e: e["event"] == "suggest-message" and e["detail"]["message"] == "Ready",
+                      "the suggestion list's page to be ready"):
+            return
+        click_field(wid)
+        t = time.time()
+        xdo("type", "--delay", "50", prefix)  # --delay: input pacing, not a wait
+        seen["arranged"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("suggest")
+                                  and e["detail"].get("notices"), "the list arranged with the pane open", after=t)
+        seen["list"] = logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == prefix
+                              and e["detail"].get("open") is True and (e["detail"].get("rows") or 0) >= 1,
+                              "the list of the favorite", after=t)
+        if not (seen["arranged"] and seen["list"]):
+            return
+        watch_on(time.time(), 0.5)  # the list and the outline drawn, every raise done
+        rows = our_items(st, "suggest-rects", "the favorite's row") or []
+        row = seen["row"] = next((i for i in rows if i.get("mako") == "row-0"), None)
+        r = (row or {}).get("rect")
+        if not isinstance(r, list):
+            return
+        x, y = 968, int(r[1] + r[3] / 2)
+        seen["point"] = (x, y)
+        t = seen["t click"] = time.time()
+        xdo("mousemove", "--window", wid, str(x), str(y), "click", "1")
+        seen["opened"] = logged(lambda e: e["event"] == "suggest-open"
+                                and str(e["detail"].get("url", "")).endswith("/suggest-alpha"),
+                                "the click on the row to open Alpha", after=t)
+        watch_on(t, 0.5)  # the subject: the pane gets no press
+
+    log = steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
+    ev = events(log)
+    arr = (seen.get("arranged") or {}).get("detail") or {}
+    sg, n = arr.get("suggest"), arr.get("notices")
+    r = (seen.get("row") or {}).get("rect")
+    pt = seen.get("point")
+    check(f"{label}: control: the pane open at launch, the list open over it, its first row under the point",
+          bool(seen.get("launch")) and isinstance(sg, list) and isinstance(n, list) and sg[0] + sg[2] > n[0]
+          and isinstance(r, list) and bool(pt) and r[0] <= pt[0] < r[0] + r[2] and n[0] <= pt[0] < n[0] + n[2],
+          (sg, n, r, pt))
+    t = seen.get("t click") or 1e18
+    pane = [e for e in ev if e["event"] == "notices-message" and e["t"] >= t and e["detail"]["message"] != "Ready"]
+    check(f"{label}: a click on the list where it lies over the pane is the list's: Alpha opens, the pane gets nothing",
+          bool(seen.get("opened")) and pane == [], (seen.get("opened"), pane))
+
+
+def scenario_notice_find():
+    """The find bar sits beside the notice pane, not under it (the
+    coordinator's brief, W2 T5). The find page (FIND_A) alone in its row;
+    the pane opens by itself at launch (MAKO_TEST_EXTRA_NOTICE=1).
+
+    1. A click on the page, then Ctrl+F: the find bar opens 8 px in from
+       the pane's left edge, its full 360 px wide, and has the keyboard:
+       "apple" typed finds three.
+    2. At 600 by 400, the pane over the page's right half: the bar is
+       clamped to the room left of the pane (8 px in from both), and still
+       has the keyboard: "s" typed makes "apples", which finds none.
+
+    Fails on the code before: the bar was 8 px in from the page's right
+    edge, under the pane."""
+    reset_server_log()
+    label = "notice find"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        sel = wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and logged(loaded("e1"), "the find page to load", after=sel["t"])):
+            return
+        seen["launch"] = logged(is_event("notices-pane", open=True, launch=True), "the pane to open at launch")
+        t = time.time()
+        xdo("mousemove", "--window", wid, "300", "400", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        t = time.time()
+        xdo("key", "ctrl+f")
+        seen["placed"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("find"), "the find bar placed", after=t)
+        seen["focus"] = logged(is_event("find-focus"), "the find bar given the keyboard", after=t)
+        if not (seen["placed"] and seen["focus"] and logged(
+                lambda e: e["event"] == "find-message" and e["detail"]["message"] == "Ready", "the find bar ready")):
+            return
+        t = time.time()
+        xdo("type", "--delay", "60", "apple")  # --delay: input pacing, not a wait
+        seen["found"] = find_says("apple", "3 matches", t)
+        # The pointer inside what stays of the window: left below it, the
+        # window lost the keyboard as it shrank (seen: window-focused
+        # false, the next key lost; no window manager here).
+        xdo("mousemove", "--window", wid, "150", "250")
+        t = time.time()
+        xdo("windowsize", wid, "600", "400")
+        seen["narrow"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["area"][2] == 600
+                                and e["detail"].get("find") and e["detail"].get("notices"),
+                                "arranged at 600 wide, the bar and the pane open", after=t)
+        if not seen["narrow"]:
+            return
+        t = time.time()
+        xdo("type", "--delay", "60", "s")  # --delay: input pacing, not a wait
+        seen["none"] = find_says("apples", "No matches", t)
+
+    log = steps_run(None, drive, data_dir=one_page_row(FIND_A), extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
+    wide = (seen.get("placed") or {}).get("detail") or {}
+    narrow = (seen.get("narrow") or {}).get("detail") or {}
+    check(f"{label}: control: the pane opened at launch over the page's right edge",
+          bool(seen.get("launch")) and wide.get("notices") == [900, 44, 300, 756] and wide.get("pages") == [[0, 44, 1200, 756]],
+          (wide.get("notices"), wide.get("pages")))
+    check(f"{label}: the find bar opens 8 px left of the pane, its full width, and takes the keys",
+          wide.get("find") == [900 - 8 - 360, 44, 360, 40] and bool(seen.get("focus")) and bool(seen.get("found")),
+          (wide.get("find"), bool(seen.get("found"))))
+    check(f"{label}: at 600 wide it is clamped to the room left of the pane, and keeps the keys",
+          narrow.get("notices") == [300, 44, 300, 356] and narrow.get("find") == [8, 44, 284, 40] and bool(seen.get("none")),
+          (narrow.get("notices"), narrow.get("find"), bool(seen.get("none"))))
+
+
+def scenario_notice_dialog():
+    """A page's dialog is over the notice pane, so it can be answered (the
+    coordinator's brief, W2 T5). A page asking a confirm on a click
+    (/dialogs?kind=confirm) alone in its row; the pane opens by itself at
+    launch (MAKO_TEST_EXTRA_NOTICE=1). A click on the page asks; then the
+    window goes to 600 by 400, an arrangement that raises the pane, which
+    now lies over the page's right half and the box's OK button. A real
+    click on OK answers the page true.
+
+    Fails on the code before: the arrangement raised the pane over the
+    dialog's panel, so the click went to the pane and the page got no
+    answer."""
+    reset_server_log()
+    label = "notice dialog"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        sel = wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and logged(loaded("e1"), "the asking page to load", after=sel["t"])):
+            return
+        seen["launch"] = logged(is_event("notices-pane", open=True, launch=True), "the pane to open at launch")
+        t = time.time()
+        xdo("mousemove", "--window", wid, "300", "400", "click", "1")
+        seen["box"] = dialog_box_event(t, "confirm")
+        if not seen["box"]:
+            return
+        t = seen["t resize"] = time.time()
+        xdo("windowsize", wid, "600", "400")
+        seen["narrow"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["area"][2] == 600
+                                and e["detail"].get("notices"), "arranged at 600 wide, the pane open", after=t)
+        if not (seen["narrow"] and dialog_parts(t)):
+            return
+        watch_on(time.time(), 0.5)  # the box laid out again at its new place, every raise done
+        parts = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "dialog-parts" and e["t"] >= t]
+        ok = seen["ok"] = (parts[-1].get("buttons") or [None])[-1] if parts else None
+        if not isinstance(ok, list):
+            return
+        t = seen["t click"] = time.time()
+        xdo("mousemove", "--window", wid, str(ok[0] + ok[2] // 2), str(ok[1] + ok[3] // 2), "click", "1")
+        seen["answer"] = wait_server(lambda p: p.startswith("/report/dialog?kind=confirm&"), "the page's answer", after=t)
+
+    log = steps_run(None, drive, data_dir=one_page_row("https://public.test:8443/dialogs?kind=confirm"),
+                    extra={"MAKO_TEST_EXTRA_NOTICE": "1"})
+    n = ((seen.get("narrow") or {}).get("detail") or {}).get("notices")
+    ok = seen.get("ok")
+    check(f"{label}: control: the box asked, and at 600 wide its OK button lies under the pane's place",
+          bool(seen.get("launch")) and bool(seen.get("box")) and n == [300, 44, 300, 356] and isinstance(ok, list)
+          and ok[0] >= n[0] and ok[1] >= n[1], (n, ok))
+    answer = seen.get("answer") or {}
+    check(f"{label}: a click on OK, there, answers the page (true): the dialog is over the pane",
+          answer.get("path") == "/report/dialog?kind=confirm&r=true", answer.get("path"))
+
+
+def scenario_notice_shots():
+    """For the eye, no check of its own beyond its controls: the notice
+    pane, opened at launch by the trust-at-launch notice, over a page
+    (REPEAT_PAGE) whose twelve refused navigations make one notice with a
+    count (×12), the trust-at-launch one expanded, in the light and the
+    dark scheme (Appearance in settings.toml), screenshots
+    notice-pane-light.png and notice-pane-dark.png, each the window."""
+    for scheme in ["light", "dark"]:
+        data = WORK / f"notice-shots-{scheme}-{time.time_ns()}"
+        write_unread_launch(data, f'version = 1\ntrust-at-launch = "sometimes"\nappearance = "{scheme}"\n')
+        seen = {}
+
+        def drive(st, seen=seen, scheme=scheme):
+            wid = window_id()
+            if not (wid and bar_ready() and repeated_refusals()):
+                return
+            tal = next((e["detail"]["id"] for e in events(CURRENT["log"]) if e["event"] == "notice-added"
+                        and e["detail"]["kind"] == "trust-at-launch"), None)
+            seen["ids"] = [tal]
+            notices_until(st, f"shot {scheme} two", lambda i: len(shown_ids(i)) == 2)
+            click_item(wid, notices_items(st, f"shot {scheme}").get(f"notice-line-{tal}"))
+            seen["items"] = notices_until(st, f"shot {scheme} open", lambda i: visible(i, f"notice-act-{tal}-trust-now"))
+            watch_on(time.time(), 1.0)  # for the eye only: the window drawn
+            subprocess.run(["import", "-window", wid, str(ART / f"notice-pane-{scheme}.png")],
+                           env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}, capture_output=True)
+
+        ART.mkdir(parents=True, exist_ok=True)
+        steps_run(REPEAT_PAGE, drive, data_dir=data)
+        it = seen.get("items") or {}
+        check(f"notice shots: control: the {scheme} pane shown with two notices, one ×12, one expanded",
+              visible(it, f"notice-act-{(seen.get('ids') or [0])[-1]}-trust-now") and len(shown_ids(it)) == 2
+              and any(v.get("text") == "×12" and v.get("visible") for k, v in it.items() if str(k).startswith("notice-count-"))
+              and (ART / f"notice-pane-{scheme}.png").exists(), ART)
 
 
 def scenario_trust_fixed_history():
@@ -30211,7 +31845,7 @@ def scenario_trust_during_drag():
 # ------------------------------------------------------------------ M6 T16: favorites
 #
 # The favorites (M6 T16; ui.md, "The favorites"): the bar's star, at the
-# address field's right just left of the notice icon (button#star,
+# address field's right end, inside it (button#star,
 # aria-pressed "true" while the shown page is a favorite, disabled where
 # the active viewer can't be starred), stars or unstars the shown page;
 # its message is the bar's `toggle-favorite` (chrome-message
@@ -30317,7 +31951,7 @@ def star_state(raw):
 
 def star_button():
     """The star as the bar's page ships it: its aria-label, and whether it
-    is inside the address field's div.field (the notice icon's place, D141)."""
+    is inside the address field's div.field, at its right end."""
     from html.parser import HTMLParser
 
     class Find(HTMLParser):
@@ -30778,7 +32412,7 @@ def scenario_favorites():
        and loaded, its title known: the star is in the address field (the
        page's markup: inside div.field, aria-label "Add to Favorites"),
        visible, enabled, not pressed; the bar's order of controls is still
-       D171's (the star, like the notice icon, is inside the field). A real
+       D171's (the star is inside the field). A real
        click on it sends the bar's toggle-favorite; the browser stars FAV_A
        without its fragment, writes favorites.toml (one favorite, FAV_A,
        titled "hist fava"), and the bar shows it pressed. Ctrl+D with the
@@ -30922,11 +32556,11 @@ def scenario_favorites():
           star_state(seen.get("off")))
     field = (seen.get("off") or {}).get(BAR_FIELD, {}).get("rect")
     star = (seen.get("off") or {}).get(BAR_STAR, {}).get("rect")
-    notice = (seen.get("off") or {}).get("button#notice", {}).get("rect")
-    check(f"{label}: the star is at the field's right, inside it, just left of the notice icon",
-          all(isinstance(x, list) and len(x) == 4 for x in (field, star, notice))
-          and field[0] + field[2] / 2 < star[0] and star[0] + star[2] <= notice[0] + 0.5 and notice[0] + notice[2] <= field[0] + field[2] + 0.5
-          and field[1] <= star[1] and star[1] + star[3] <= field[1] + field[3] + 0.5, (field, star, notice))
+    check(f"{label}: the star is at the field's right end, inside it (no notice icon beside it since the bell, "
+          "the Human, 2026-12-04)",
+          all(isinstance(x, list) and len(x) == 4 for x in (field, star))
+          and field[0] + field[2] / 2 < star[0] and field[0] + field[2] - 12 <= star[0] + star[2] <= field[0] + field[2] + 0.5
+          and field[1] <= star[1] and star[1] + star[3] <= field[1] + field[3] + 0.5, (field, star))
     t = seen.get("t_click")
     msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t is not None
             and t <= e["t"] < (seen.get("t_key") or float("inf"))]
@@ -31753,7 +33387,7 @@ def scenario_sidebar_tabs():
     od = (s.get("opened") or {}).get("detail") or {}
     rows = [(r["id"], [p["id"] for p in row_pages(r)], r["selected"]) for r in od.get("rows", [])]
     check(f"{label}: ... it opens as a new lane, selected, the Open tab shown, the lane that was there kept",
-          rows == [("e2", ["e1"], False), ("e4", ["e3"], True)] and bool(s.get("beta load")), rows)
+          rows == [("e4", ["e3"], True), ("e2", ["e1"], False)] and bool(s.get("beta load")), rows)
     visited = [e["detail"] for e in ev if e["event"] == "history-visit"]
     check(f"{label}: ... and, untrusted, nothing is recorded", visited == [], visited)
     check(f"{label}: Ctrl+B is Show Favorites, its filter given the keyboard",
@@ -31763,7 +33397,7 @@ def scenario_sidebar_tabs():
     ld = (s.get("lane state") or {}).get("detail") or {}
     lrows = [(r["id"], [p["id"] for p in row_pages(r)]) for r in ld.get("rows", [])]
     check(f"{label}: a real click on the lane favorite opens it whole as one new lane, its pages in order",
-          lrows[-1:] == [("e6", ["e5", "e7"])] and len(lrows) == 3 and all(s.get("lane loads") or [False]), lrows)
+          lrows == [("e6", ["e5", "e7"]), ("e4", ["e3"]), ("e2", ["e1"])] and all(s.get("lane loads") or [False]), lrows)
     fo, fn = s.get("file off") or {}, s.get("file on") or {}
     check(f"{label}: Ctrl+Shift+D on that lane takes it off the favorites, and again puts it back, last",
           bool(s.get("lane off")) and fav_urls(fo) == [[u("fav1")], [u("fav3")]]
@@ -31790,7 +33424,7 @@ def scenario_sidebar_tabs():
         kept = str(e)
     check(f"{label}: ... the other days' visits to it kept, the file a history the browser reads",
           isinstance(kept, list) and [x for x, _ in kept] == [u("alpha"), u("beta"), u("alpha"), u("gamma")], kept)
-    first = ((s.get("open rows") or {}).get("row e2") or {}).get("rect")
+    first = ((s.get("open rows") or {}).get("row e6") or {}).get("rect")
     x, y = pane_entry(0)
     check(f"{label}: the Open tab's first row, drawn under the tabs, holds pane_entry(0), the point other scenarios click",
           isinstance(first, list) and first[1] + PANE_AT[1] < y < first[1] + first[3] + PANE_AT[1]
@@ -32055,10 +33689,229 @@ def scenario_history_clear():
     check(f"{label}: history.toml is gone, the filter has the keyboard, and a second press asks nothing",
           hist == "" and bool(s.get("grey")) and bool(s.get("again_ask")) and len(cleared_n) == 1 and again == [], (hist, again))
     bar = s.get("bar") or {}
-    menu, icon, gear = bar.get("button#menu") or {}, bar.get("svg#menu-icon") or {}, bar.get("svg#menu-gear") or {}
-    check(f"{label}: Linux's last button stays ☰, named Menu",
-          menu.get("label") == "Menu" and menu.get("visible") is True and icon.get("visible") is True and gear.get("visible") is not True,
-          (menu.get("label"), icon.get("visible"), gear.get("visible")))
+    menu, icon = bar.get("button#menu") or {}, bar.get("svg#menu-icon") or {}
+    check(f"{label}: Linux's last button stays ☰, named Menu, with no gear in the bar, hidden or not",
+          menu.get("label") == "Menu" and menu.get("visible") is True and icon.get("visible") is True
+          and "svg#menu-gear" not in bar, (menu.get("label"), icon.get("visible"), "svg#menu-gear" in bar))
+
+
+def scenario_address_suggest():
+    """D216: while an address is typed, the list under the field shows the
+    saved pages, best first, and the field completes the best one. Nothing
+    is fetched while typing: the test server hears nothing, and no view
+    navigates anywhere (every content view's navigation, to any host, is
+    logged as `navigation`). Down then Return opens the second row. Escape
+    closes the list. Return on the inline completion of a `file:` favorite
+    opens that file, its stored address, not the visible text (which has
+    lost the scheme). A search row asks for Brave Search. Down then Return
+    on text too long to be an address, typed over an open list, is
+    refused with its notice. Down and Return pressed at once after a
+    favorite's prefix open the row Down moved to."""
+    reset_server_log()
+    data = WORK / f"address-suggest-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    gamma = data / "suggest-gamma.html"
+    gamma.write_text("<!doctype html><title>Gamma</title><p>gamma</p>")
+    gamma_url = gamma.as_uri()
+    (data / "favorites.toml").write_text(
+        'version = 1\n\n[[favorite]]\nurl = "http://localhost:8080/suggest-alpha"\ntitle = "Alpha"\n'
+        '\n[[favorite]]\nurl = "http://localhost:8080/suggest-beta"\ntitle = "Beta"\n'
+        f'\n[[favorite]]\nurl = "{gamma_url}"\ntitle = "Gamma"\n')
+    prefix = "localhost:8080/suggest"
+    # The file favorite's address without its scheme starts with this, and
+    # no other saved page's does.
+    file_typed = str(gamma).lstrip("/")[:len(str(WORK).lstrip("/"))]
+    seen = {"typing": []}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if not logged(lambda e: e["event"] == "suggest-message" and e["detail"]["message"] == "Ready",
+                      "the suggestion list's page to be ready"):
+            return
+        before = list(paths())
+        click_field(wid)
+        t = time.time()
+        xdo("type", "--delay", "50", prefix)  # --delay: input pacing, not a wait
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == prefix
+                      and e["detail"].get("open") is True and (e["detail"].get("rows") or 0) >= 2,
+                      "the list of the two favorites", after=t):
+            return
+        rows = our_items(st, "suggest-rects", "the two favorites") or []
+        field = next((i for i in (our_items(st, "bar-rects", "the completed field") or [])
+                      if i.get("mako") == "input#input"), None)
+        seen["typing"].append((t, time.time()))
+        seen["rows"] = {i.get("mako"): i for i in rows}
+        seen["field"] = field
+        seen["quiet"] = paths() == before
+        t = time.time()
+        xdo("key", "Escape")
+        seen["escaped"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("suggest") is None,
+                                 "the list closed on Escape", after=t)
+        # Return on the inline completion of the file favorite (D216): the
+        # completed row's stored address opens, scheme and all.
+        click_field(wid)
+        t = time.time()
+        xdo("type", "--delay", "50", file_typed)  # --delay: input pacing, not a wait
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == file_typed
+                      and e["detail"].get("open") is True, "the file favorite's list", after=t):
+            return
+        field = next((i for i in (our_items(st, "bar-rects", "the file favorite completed") or [])
+                      if i.get("mako") == "input#input"), None)
+        seen["typing"].append((t, time.time()))
+        seen["file_field"] = field
+        t = time.time()
+        xdo("key", "Return")
+        seen["file_open"] = logged(lambda e: e["event"] == "suggest-open", "the completion opened", after=t)
+        seen["file_load"] = logged(lambda e: e["event"] == "page-load" and e["detail"].get("started") is False
+                                   and "suggest-gamma" in str(e["detail"].get("url")),
+                                   "the file favorite to load", after=t)
+        click_field(wid)
+        t = time.time()
+        xdo("type", "--delay", "50", prefix)  # --delay: input pacing, not a wait
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == prefix
+                      and e["detail"].get("open") is True, "the list again", after=t):
+            return
+        t = time.time()
+        xdo("key", "Down")
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == prefix
+                      and e["detail"].get("moved") is True, "the second row highlighted", after=t):
+            return
+        rows = our_items(st, "suggest-rects", "the second row") or []
+        seen["second"] = next((i for i in rows if i.get("mako") == "row-1"), None)
+        t = time.time()
+        xdo("key", "Return")
+        seen["beta"] = logged(lambda e: e["event"] == "page-load" and not e["detail"].get("started")
+                              and str(e["detail"].get("url", "")).endswith("/suggest-beta"),
+                              "the second favorite to load", after=t)
+        # The row's text is its accessible name (`data-mako-text` is the
+        # button's textContent; it has no aria-label). WebKitGTK asks for
+        # /favicon.ico once the page just opened has loaded (D170), after
+        # the load-finished event, so that request can land while the next
+        # address is typed. It is the page's, not the list's (D216 fetches
+        # nothing).
+        def content_paths():
+            return [p for p in paths() if p.split("?", 1)[0] != "/favicon.ico"]
+
+        before = content_paths()
+        click_field(wid)
+        t = time.time()
+        xdo("type", "--delay", "50", "two words")  # --delay: input pacing, not a wait
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == "two words"
+                      and e["detail"].get("open") is True, "the search row", after=t):
+            return
+        after = content_paths()
+        seen["typing"].append((t, time.time()))
+        seen["search_quiet"] = after == before
+        seen["search_fetched"] = after[len(before):] if after[:len(before)] == before else after
+        rows = our_items(st, "suggest-rects", "the search row") or []
+        seen["search"] = next((i for i in rows if i.get("mako") == "row-0"), None)
+        t = time.time()
+        xdo("key", "Down")
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == "two words"
+                      and e["detail"].get("moved") is True, "the search row chosen", after=t):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["brave"] = logged(
+            lambda e: e["event"] in ("suggest-open", "error-page", "page-load", "address")
+            and "search.brave.com" in json.dumps(e.get("detail")),
+            "Brave Search asked for", after=t)
+        # Text one byte too long to be an address: Rust closes the list
+        # for it, so Down then Return, typed at once after the last
+        # character and before Rust's answer can reach the bar, are Return
+        # on the typed text, which is refused with its notice. No row of
+        # the list Rust closed is asked for (the second review of W2 task
+        # 5). The text has a space, so
+        # at MAX_URL bytes its list holds the search row.
+        click_field(wid)
+        seen["seeded"] = clip.seed(at_bound)
+        t = time.time()
+        xdo("key", "ctrl+a", "ctrl+v")
+        if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == at_bound
+                      and e["detail"].get("open") is True, "the list for text of MAX_URL bytes", after=t):
+            return
+        t = time.time()
+        xdo("key", "--delay", "0", "a", "Down", "Return")  # --delay 0: the keys before Rust's answer
+        seen["over_closed"] = logged(lambda e: e["event"] == "suggest" and e["detail"].get("open") is False
+                                     and e["detail"].get("query") == "", "the list closed for the long text",
+                                     after=t)
+        seen["over_refused"] = logged(lambda e: e["event"] == "error-page", "the long text refused", after=t)
+        seen["over_t"] = t
+        # A prefix of the saved favorites, then Down and Return at once,
+        # in one key sequence with no delay: Down goes to Rust before its
+        # answer for the last character, Rust takes that `suggest` first,
+        # so the move lands on the new list and Return opens the row.
+        click_field(wid)
+        t = time.time()
+        quick = [{":": "colon", "/": "slash"}.get(c, c) for c in "localhost:8080/sugge"]
+        xdo("key", "--delay", "0", *quick, "Down", "Return")  # --delay 0: the keys before Rust's answer
+        seen["quick_t"] = t
+        seen["quick"] = logged(lambda e: e["event"] == "suggest-open", "the quick Down's row opened", after=t)
+
+    MAX_URL = 8 * 1024  # ui::MAX_URL
+    at_bound = "two words " + "a" * (MAX_URL - len("two words "))
+    clip = Clipboard()
+    try:
+        log = steps_run(None, drive, data_dir=data)
+    finally:
+        clip.stop()
+    row0 = (seen.get("rows") or {}).get("row-0") or {}
+    row1 = (seen.get("rows") or {}).get("row-1") or {}
+    field = seen.get("field") or {}
+    sel = field.get("sel")
+    check("address-suggest: the first row is the best favorite",
+          "suggest-alpha" in (row0.get("text") or "") and row0.get("selected") == "true", row0)
+    check("address-suggest: the second row is the other favorite",
+          "suggest-beta" in (row1.get("text") or ""), row1)
+    check("address-suggest: the field completes the best address, and the rest is selected",
+          field.get("value") == prefix + "-alpha" and isinstance(sel, list) and len(sel) == 2
+          and sel[0] == len(prefix) and sel[1] == len(prefix) + len("-alpha"), field)
+    check("address-suggest: typing fetched nothing", seen.get("quiet") is True)
+    ev = events(log)
+    moved = [(e["event"], e["detail"].get("url")) for e in ev
+             if e["event"] in ("navigation", "page-load", "engine-load", "main-load-failed")
+             and any(a <= e["t"] <= b for a, b in seen["typing"])]
+    # The log does hold navigations (the rows opened), so an empty window
+    # is not a log that records none.
+    logs_them = any(e["event"] == "navigation" and "suggest-beta" in str(e["detail"].get("url")) for e in ev)
+    check("address-suggest: while typing, no view navigated to any host",
+          len(seen["typing"]) == 3 and moved == [] and logs_them,
+          {"windows": len(seen["typing"]), "moved": moved, "navigations logged": logs_them})
+    file_field = seen.get("file_field") or {}
+    file_open = (seen.get("file_open") or {}).get("detail") or {}
+    file_load = (seen.get("file_load") or {}).get("detail") or {}
+    check("address-suggest: the file favorite is completed inline without its scheme",
+          file_field.get("value") == gamma_url[len("file:///"):], file_field)
+    check("address-suggest: Return on the completion opens the file favorite's own address",
+          file_open.get("url") == gamma_url and file_open.get("search") is False
+          and file_load.get("url") == gamma_url, {"open": file_open, "load": file_load})
+    check("address-suggest: Escape closes the list", bool(seen.get("escaped")))
+    second = seen.get("second") or {}
+    check("address-suggest: Down highlights the second row", second.get("selected") == "true", second)
+    check("address-suggest: Return opens that row", bool(seen.get("beta")))
+    search = seen.get("search") or {}
+    check("address-suggest: a search row is Search Brave, and typing it fetched nothing",
+          "Search Brave" in (search.get("text") or "") and seen.get("search_quiet") is True,
+          {"text": search.get("text"), "fetched": seen.get("search_fetched"), "row": search})
+    brave = seen.get("brave") or {}
+    detail = json.dumps(brave.get("detail") or {})
+    check("address-suggest: the search row asks for search.brave.com",
+          "search.brave.com" in detail and "two" in detail, brave.get("detail"))
+    check("address-suggest: control: the clipboard held the text of MAX_URL bytes", seen.get("seeded") is True)
+    check("address-suggest: control: one byte more closes the list",
+          bool(seen.get("over_closed")), seen.get("over_closed"))
+    refused = (seen.get("over_refused") or {}).get("detail") or {}
+    opened = [e["detail"] for e in ev if e["event"] == "suggest-open"
+              and seen.get("over_t", float("inf")) <= e["t"] < seen.get("quick_t", float("inf"))]
+    check("address-suggest: Down then Return on the long text is Return on it: refused, with its notice",
+          str(refused.get("reason", "")).startswith("Not an address") and opened == [],
+          {"refused": {k: (v[:60] if isinstance(v, str) else v) for k, v in refused.items()}, "suggest-open": opened})
+    quick = (seen.get("quick") or {}).get("detail") or {}
+    check("address-suggest: Down at once after a favorite's prefix, then Return, opens the row it moved to",
+          quick.get("url") in ("http://localhost:8080/suggest-alpha", "http://localhost:8080/suggest-beta")
+          and quick.get("search") is False, quick)
 
 
 SCENARIOS = {
@@ -32137,6 +33990,7 @@ SCENARIOS = {
     "local-network": scenario_local_network_guard,
     "plain-http": scenario_plain_http,
     "typed": scenario_typed_addresses,
+    "typed-password": scenario_typed_password,
     "pdf": scenario_pdf,
     "address": scenario_address_field,
     "chrome-lock": scenario_chrome_lock,
@@ -32149,6 +34003,12 @@ SCENARIOS = {
     "keys-click-terminal": scenario_keys_click_terminal,
     "keys-way-out": scenario_keys_way_out,
     "open-behind": scenario_open_behind,
+    "add-unvisited": scenario_add_unvisited,
+    "add-unvisited-history": scenario_add_unvisited_history,
+    "unvisited-relaunch": scenario_unvisited_relaunch,
+    "unvisited-close": scenario_unvisited_close,
+    "unvisited-untrusted-title": scenario_unvisited_untrusted_title,
+    "open-behind-svg": scenario_open_behind_svg,
     "find": scenario_find,
     "find-field": scenario_find_field,
     "find-late-key": scenario_find_late_key,
@@ -32195,6 +34055,7 @@ SCENARIOS = {
     "clear-data": scenario_clear_data,
     "new-page": scenario_new_page,
     "bar-drops": scenario_bar_drops,
+    "address-suggest": scenario_address_suggest,
     "new-on-bar": scenario_new_on_bar,
     "home": scenario_home,
     "favorites": scenario_favorites,
@@ -32204,6 +34065,19 @@ SCENARIOS = {
     "settings": scenario_settings,
     "settings-lists": scenario_settings_lists,
     "trust-settings": scenario_trust_settings,
+    "trust-at-launch": scenario_trust_at_launch,
+    "notice-trust-now": scenario_notice_trust_now,
+    "notice-settings": scenario_notice_settings,
+    "notice-relevance": scenario_notice_relevance,
+    "notice-sort": scenario_notice_sort,
+    "notice-acknowledge": scenario_notice_acknowledge,
+    "notice-launch-reads": scenario_notice_launch_reads,
+    "notice-shots": scenario_notice_shots,
+    "notice-merge": scenario_notice_merge,
+    "notice-float": scenario_notice_float,
+    "notice-suggest": scenario_notice_suggest,
+    "notice-find": scenario_notice_find,
+    "notice-dialog": scenario_notice_dialog,
     "appearance": scenario_appearance,
     "trust-fixed-history": scenario_trust_fixed_history,
     "trust-fixed-site-data": scenario_trust_fixed_site_data,

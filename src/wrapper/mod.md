@@ -107,7 +107,7 @@ can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command`,
-`mark_keyboard` and `watch_full_screen`), `place`, `raise`, `Divider`
+`mark_keyboard` and `watch_full_screen`), `place`, `raise`, `raise_dialogs`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
 `Finder` and `print`, `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
@@ -281,7 +281,8 @@ numbered message of its that didn't parse, by its number:
 `ui::refused_pane_seq`), the downloads
 panel's `Downloads` (D172), the Settings window's `Settings` (D198), the popup's `Popup` (the ☰ menu and the
 panels it opens, D180) and the end of its web process `PopupEnded`, the find bar's `Find` (D139), a press in the
-find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, and what a drag from
+find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, the notice pane's
+`Notices` and a press in it `NoticesPressed`, and what a drag from
 outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
 whether it came from one of our views (D147; M5 T12).
@@ -319,6 +320,7 @@ pub enum AppEvent {
     Pane(PaneMessage, Option<u64>),
     PaneRefused(u64),
     Downloads(DownloadsMessage),
+    Suggest(ui::SuggestMessage),
     Settings(SettingsMessage),
     Popup(PopupMessage),
     PopupEnded,
@@ -326,6 +328,8 @@ pub enum AppEvent {
     FindPressed,
     BarPressed,
     PaneClicked,
+    Notices(NoticesMessage),
+    NoticesPressed,
     DividerPressed,
     BarDropped { item: String, from_view: bool },
     View { key: ViewKey, event: ViewEvent },
@@ -383,8 +387,8 @@ What a page's view or shell reports:
 - `PageLoad`: a page's load committed (`started`) or finished. For a
   commit, `user` says whether the navigator took it for the commit of a
   navigation the user started (`ViewNavigator::commit`).
-- `Refused`: a navigation or pop-up was refused; the notice says
-  which.
+- `Refused`: a navigation or pop-up was refused, with the policy's
+  reason (`viewer::Reason`), which main's notice says.
 - `LoadFailed`: the page's load failed before it committed, of a kind the
   engine shows a page for (`ui::failure`, D174), with the address that
   failed and the engine's message.
@@ -411,7 +415,10 @@ What a page's view or shell reports:
 - `OpenBehind`: the user opened a link of the page in the background, by
   a middle click or a Ctrl/⌘-click (D166, D126), with its address, which
   the navigation policy has already allowed; the page itself didn't
-  navigate.
+  navigate. The lane waits unloaded until it is selected (D218).
+- `LinkLabel`: the link's address and its text, as the anchoring script
+  reported them (D218), so a lane opened behind can show that text before
+  the page loads. It may arrive before or after `OpenBehind`.
 - `Found`: the engine's answer to a find or a count in the page, naming
   what it answers (`ui::FindAnswer`, D139; past `ui::MAX_FIND_MATCHES`
   WebKit counts `u32::MAX`, its `kWKMoreThanMaximumMatchCount`).
@@ -419,6 +426,12 @@ What a page's view or shell reports:
   selection for find (`Finder::selected_text`).
 - `Icon`: the page's icon changed (D170, `watch_icon`): the bytes of a
   PNG, or none when the page shows none.
+- `SignInSent`: a name and password typed in an address were just sent,
+  answering the page's request for a sign-in (`ui::ViewNavigator`'s
+  `typed_sign_in`): the site as the address names it and the user name as
+  shown (`ui::TypedSignIn::site`, `name_shown`), never the password. It
+  is sent at that moment, by the platform's sign-in handler, whatever
+  the server then answers and whatever becomes of the load or the view.
 
 ```rust
 #[derive(Debug)]
@@ -430,7 +443,7 @@ pub enum ViewEvent {
     Clicked,
     Dialog,
     PageLoad { started: bool, user: bool, url: String },
-    Refused(&'static str),
+    Refused(viewer::Reason),
     LoadFailed { url: String, kind: ui::Failure, message: String },
     UrlChanged,
     Title(String),
@@ -442,9 +455,11 @@ pub enum ViewEvent {
     PtyExited(Ended),
     Background([u8; 3]),
     OpenBehind(String),
+    LinkLabel { url: String, title: String },
     Found(ui::FindAnswer),
     Selection(String),
     Icon(Option<Vec<u8>>),
+    SignInSent { site: String, name: String },
 }
 ```
 
@@ -521,8 +536,8 @@ use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewB
 
 use crate::testlog;
 use mako::ui::{
-    ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, FindMessage, LauncherMessage, PaneMessage, PopupMessage, SettingsMessage,
-    ViewNavigator,
+    ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, FindMessage, LauncherMessage, NoticesMessage, PaneMessage, PopupMessage,
+    SettingsMessage, ViewNavigator,
 };
 use mako::viewer::{Ended, TerminalMessage};
 use mako::{ui, viewer};
@@ -717,7 +732,9 @@ fn bar_drops(send: impl Fn(AppEvent) + 'static) -> Drops {
 The pane also reports a press on it (`wrapper::on_click`, as a page's
 view does) as `PaneClicked`, which closes the downloads panel, as a press
 anywhere outside it does (D172); its page sends no message for a press
-that changes nothing.
+that changes nothing. A press there also hides the pane's tooltips until
+the pointer moves (`quiet_tooltips`), so a click on an unloaded lane's
+pill, which starts it running, never brings up its address after.
 
 ```rust
 pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
@@ -729,6 +746,7 @@ pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry
     })?;
     // Fails only once the event loop has ended; nothing to do then.
     crate::wrapper::on_click(&view, move || drop(to.send_event(AppEvent::PaneClicked)));
+    crate::wrapper::quiet_tooltips(&view);
     Ok(view)
 }
 ```
@@ -744,6 +762,43 @@ pub fn build_downloads(container: &Container, proxy: EventLoopProxy<AppEvent>) -
     build_trusted_view(container, DOWNLOADS_PAGE, "downloads", proxy, None, None, |raw| {
         ui::parse_downloads(raw).map(AppEvent::Downloads)
     })
+}
+```
+
+The suggestion list (D216) is that same kind of trusted view, placed
+under the address field while the user is typing. It is served
+`/suggest.html`, which is the downloads page's bytes: the page draws
+the list when its path is that, and the downloads list otherwise, so
+one bundled page is both. Its messages are its own
+(`ui::parse_suggest`): a row's press, not the bar's keys. The keys stay
+in the field, and main keeps the view from taking them.
+
+```rust
+pub fn build_suggest(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    build_trusted_view(container, SUGGEST_PAGE, "suggest", proxy, None, None, |raw| {
+        ui::parse_suggest(raw).map(AppEvent::Suggest)
+    })
+}
+```
+
+The notice pane (the Human, 2026-12-04; `ui.md`, "The notices") is every
+notice, in a view of its own that main places down the window's right
+side while it is open, over the pages' right edge, and raises above
+them (`raise`). Its messages are
+its own (`ui::parse_notices`): no other view can answer or acknowledge a
+notice, and it can send nothing else. A press on it is reported
+(`wrapper::on_click`) as `NoticesPressed`, which closes the downloads
+panel, as a press on the Sidebar does.
+
+```rust
+pub fn build_notices(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    let to = proxy.clone();
+    let view = build_trusted_view(container, NOTICES_PAGE, "notices", proxy, None, None, |raw| {
+        ui::parse_notices(raw).map(AppEvent::Notices)
+    })?;
+    // Fails only once the event loop has ended; nothing to do then.
+    crate::wrapper::on_click(&view, move || drop(to.send_event(AppEvent::NoticesPressed)));
+    Ok(view)
 }
 ```
 
@@ -962,8 +1017,10 @@ The pages trusted views load, by their path on that origin:
 const BAR_PAGE: &str = "/index.html";
 const PANE_PAGE: &str = "/pane.html";
 const DOWNLOADS_PAGE: &str = "/downloads.html";
+const SUGGEST_PAGE: &str = "/suggest.html";
 const FIND_PAGE: &str = "/find.html";
 const POPUP_PAGE: &str = "/popup.html";
+const NOTICES_PAGE: &str = "/notices.html";
 const LAUNCHER_PAGE: &str = "/launcher.html";
 const TERMINAL_PAGE: &str = "/terminal.html";
 const ERROR_PAGE: &str = "/error.html";
@@ -994,13 +1051,14 @@ fn serve(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
 ```
 
 `bundled` is the whole list of files the scheme serves, each compiled into
-the browser with `include_bytes!`, so nothing is read from disk at run time.
+the browser with `include_bytes!` (the bar's with its system's icon drawn
+in, `bar_page`, below), so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
 - The bar, the pane, the downloads panel, the Settings window's page
   (`assets/chrome/settings.html`), the popup (D180), the find bar, the
-  launcher, the error page and the placeholder card
+  notice pane (`assets/chrome/notices.html`), the launcher, the error page and the placeholder card
   (`assets/chrome/card.html`) are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
   the error page's `assets/error/error.html`). Their policy,
@@ -1029,11 +1087,14 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         concat!("default-src 'none'; style-src ", origin!(), " 'unsafe-inline'; script-src ", origin!(), " 'unsafe-inline'");
     const HTML: &str = "text/html; charset=utf-8";
     Some(match path {
-        BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
+        BAR_PAGE => (bar_page_source().as_bytes(), HTML, PAGE_CSP),
         PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PANE_CSP),
         DOWNLOADS_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
+        // D216: the same page, drawn as the list under the address field when the path is this.
+        SUGGEST_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
         FIND_PAGE => (include_bytes!("../../assets/chrome/find.html"), HTML, PAGE_CSP),
         POPUP_PAGE => (include_bytes!("../../assets/chrome/popup.html"), HTML, PAGE_CSP),
+        NOTICES_PAGE => (include_bytes!("../../assets/chrome/notices.html"), HTML, PAGE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
         CARD_PAGE => (include_bytes!("../../assets/chrome/card.html"), HTML, PAGE_CSP),
@@ -1046,6 +1107,42 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         "/terminal/xterm.css" => (include_bytes!("../../assets/terminal/vendor/xterm.css"), "text/css", TERMINAL_CSP),
         _ => return None,
     })
+}
+```
+
+The bar's page is the one bundled file that differs by system: its last
+button holds its own system's icon and no other (the Human, 2026-12-04),
+☰'s three lines on Linux (`assets/chrome/icons/menu-lines.svg`), the gear
+on the Mac (`assets/chrome/icons/gear-a.svg`). The page ships an empty
+place for it (`MENU_ICON`, inside `svg#menu-icon`), and `bar_page`
+draws the icon's shapes there (`drawing`: what is inside the file's
+`<svg>` element, after the file's comment), so neither system's page holds the other's icon, and
+nothing in the page swaps it. `bar_page_source` is this build's page,
+made once.
+
+```rust
+const MENU_ICON: &str = "<!--menu-icon-->";
+
+fn bar_page(mac: bool) -> String {
+    let icon = if mac { include_str!("../../assets/chrome/icons/gear-a.svg") } else { include_str!("../../assets/chrome/icons/menu-lines.svg") };
+    let page = std::str::from_utf8(include_bytes!("../../assets/chrome/index.html")).expect("the bar's page is UTF-8");
+    assert_eq!(page.matches(MENU_ICON).count(), 1, "the bar's page has one place for its menu icon");
+    page.replacen(MENU_ICON, drawing(icon), 1)
+}
+
+fn drawing(svg: &str) -> &str {
+    let svg = svg.rfind("-->").map_or(svg, |end| &svg[end + 3..]);
+    let start = svg.find("<svg").and_then(|at| svg[at..].find('>').map(|end| at + end + 1));
+    let end = svg.rfind("</svg>");
+    match (start, end) {
+        (Some(start), Some(end)) if start <= end => svg[start..end].trim(),
+        _ => panic!("an icon file is one <svg> element"),
+    }
+}
+
+pub fn bar_page_source() -> &'static str {
+    static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PAGE.get_or_init(|| bar_page(cfg!(target_os = "macos")))
 }
 ```
 
@@ -1112,8 +1209,9 @@ opens behind is judged by `navigate` as a navigation of the page is,
 since its address comes from the page; if it is allowed, the page doesn't
 navigate, and the address goes to the event loop (`ViewEvent::OpenBehind`),
 where `main.rs` gives it a row of its own that
-waits (`open_behind`); if not, the refusal is told as any refused
-navigation's is. Each link's action is logged for the tests
+waits, unloaded, until it is selected (`open_behind`, D218); if not, the refusal is told as any refused
+navigation's is. The link's text, when the anchoring script has reported
+it (`LinkLabel`, below), is kept until that row is made. Each link's action is logged for the tests
 (`link-action`), with the button and the modifiers as the engine gives
 them (WebKitGTK's GDK button and modifier mask; WebKit's `buttonNumber`
 mask and `modifierFlags` on the Mac), so what each engine reports can be
@@ -1146,6 +1244,49 @@ stops (below, "The guard at the widget"): last, because a press it holds
 back goes to no handler connected after it, and the browser's own (the
 click's report, which moves the focus to the view) should still see it.
 
+The anchoring script reports the link under a press through the click
+guard's handler (D218). On Linux that handler keeps the last one, with
+the key of the view that reported it (`note_link_title`);
+`take_link_title` is what `open_behind` reads when the row is made, for
+the view the link was opened from, if that report arrived first, and
+taking it clears it, so a later link the script did not report gets no
+stale text. A report for another address, or from another view (another
+page, or an earlier view of the same page), is left for its own link. A report that arrives
+later is `LinkLabel`. A Mac build has no such message, so the title
+stays empty until the page loads.
+
+```rust
+struct LinkText {
+    page: String,
+    gen: u64,
+    url: String,
+    title: String,
+}
+
+thread_local! {
+    static LINK_TEXT: std::cell::RefCell<Option<LinkText>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn note_link_title(view: &ViewKey, url: &str, title: &str) {
+    let title = ui::bounded_title(title);
+    let text = LinkText { page: view.page.clone(), gen: view.gen, url: url.to_string(), title };
+    LINK_TEXT.with(|slot| *slot.borrow_mut() = Some(text));
+}
+
+pub fn take_link_title(view: &ViewKey, url: &str) -> String {
+    LINK_TEXT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        match slot.take() {
+            Some(kept) if kept.page == view.page && kept.gen == view.gen && kept.url == url => kept.title,
+            other => {
+                *slot = other;
+                String::new()
+            }
+        }
+    })
+}
+```
+
 ```rust
 #[allow(clippy::too_many_arguments)]
 pub fn build_content_view(
@@ -1175,7 +1316,7 @@ pub fn build_content_view(
     } else {
         crate::wrapper::download_hooks(builder, downloads)
     };
-    let (menu, failed, marks, behind, link) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone());
+    let (menu, failed, marks, behind, link, sent) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone(), to.clone());
     let navigate = {
         let nav = nav.clone();
         move |url| judge(&judged, &nav, url)
@@ -1208,10 +1349,15 @@ pub fn build_content_view(
             }
             shown.is_some()
         },
+        move |site: String, name: String| sent.send(ViewEvent::SignInSent { site, name }),
     )?;
     report_clicks(&view, to);
     report_dialogs(&view, to);
-    crate::wrapper::guard_presses(&view);
+    let titled = to.clone();
+    crate::wrapper::guard_presses(&view, move |url, title| {
+        note_link_title(&titled.key, url, title);
+        titled.send(ViewEvent::LinkLabel { url: url.to_string(), title: title.to_string() });
+    });
     Ok(view)
 }
 ```
@@ -1668,7 +1814,7 @@ fn allowed(to: &ViewSender, url: String) -> bool {
     match decision {
         viewer::Decision::Allow => true,
         viewer::Decision::Refuse(reason) => {
-            to.send(ViewEvent::Refused(reason.notice()));
+            to.send(ViewEvent::Refused(reason));
             false
         }
     }

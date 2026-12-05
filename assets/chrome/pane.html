@@ -160,7 +160,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
 #tabs button[aria-selected="true"] { background: var(--raised); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
 /* A drag of a page or a lane held over the Favorites tab, when that drop
    can add a favorite: the tab is the shown grey, still greys only. */
-#tab-favorites.drop { background: var(--shown); color: var(--text); box-shadow: inset 0 0 0 1px var(--raised-line); }
+#tab-favorites.drop, #tab-open.drop { background: var(--shown); color: var(--text); box-shadow: inset 0 0 0 1px var(--raised-line); }
+/* The Open list drawn over History or Favorites while a drag from there
+   is held over Open (D218). The source list stays up: it holds the pointer. */
+#list.adding { position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; background: var(--bg); }
 #lane-menu { position: fixed; z-index: 4; margin: 0; padding: 4px; min-width: 220px; background: var(--raised);
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); }
 #lane-menu [role="menuitem"] { width: 100%; height: 28px; justify-content: flex-start; padding: 0 8px; border-radius: 4px;
@@ -358,6 +361,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const name = page.title || page.detail;
     el.querySelector(".title").textContent = name;
     el.querySelector(".detail").textContent = page.detail;
+    // An unloaded web page's full address, on hover (ui.md, PanePage's
+    // `tooltip`); none when Rust sends none.
+    if (typeof page.tooltip === "string" && page.tooltip) el.title = page.tooltip;
     const close = el.querySelector(".close");
     close.dataset.mako = "close " + page.id;
     close.setAttribute("aria-label", "Close " + name);
@@ -399,8 +405,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // `drawLines`, the drag below). Open and Favorites each pass their own:
   // which element, which rows and sections, how a row is drawn, the hint
   // in an empty section, the ✕'s words, and whether a drag may start.
-  // Favorites sends no preview and no end-press: a preview may name only
-  // an Open drop, and end-press builds the navigator.
+  // Favorites sends a preview only while the drag is adding a lane on
+  // Open (D218), which is an Open drop. end-press is sent then too, so
+  // Rust drops that preview; a drag that stays in Favorites sends neither.
   const openHost = {
     key: "open",
     el: () => list,
@@ -1090,8 +1097,9 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // its release come here even outside the pane. A section being renamed
   // keeps its field.
   function begin() {
-    const m = model(press);
-    const name = { row: "row", page: "pill", section: "head" }[press.kind];
+    const fromList = active === favHost || active === histHost;
+    const m = active === histHost ? historyModel(press) : model(press);
+    const name = { row: "row", page: "pill", section: "head", visit: "visit" }[press.kind];
     // A favorite's row keeps the name the tests click (`favorite` and its
     // addresses). A lane's row is `row` and its id.
     const want = m && m.own && m.own.favorite ? `favorite ${m.own.urls.join(" ")}` : `${name} ${press.id}`;
@@ -1118,18 +1126,92 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const tall = m.kind === "section" ? drawnLines[m.home.gap + m.block.length - 1].getBoundingClientRect().bottom - b.top : b.height;
     chose = null;
     downOn = null;
-    drag = { model: m, copy, dx: press.x - b.left, dy: press.y - b.top, w: b.width, h: tall, pointer: press.pointer };
+    drag = { model: m, copy, dx: press.x - b.left, dy: press.y - b.top, w: b.width, h: tall, pointer: press.pointer,
+      captureEl: active.el(), fromList, toldPreview: false, savedModel: null, savedActive: null };
     phase = "dragging";
     press = null;
-    if (active.previews) preview(null);
-    active.el().classList.add("dragging");
+    if (m.base && active.previews) preview(null);
     document.body.classList.add("dragging");
-    drawLines(shownLines(m), markOf(m), active);
+    if (m.base) {
+      active.el().classList.add("dragging");
+      drawLines(shownLines(m), markOf(m), active);
+    }
     try {
-      active.el().setPointerCapture(drag.pointer);
+      drag.captureEl.setPointerCapture(drag.pointer);
     } catch (err) {
       // A pointer the engine doesn't know (a test's event): no capture.
     }
+  }
+
+  // A history item isn't a line of `linesOf`. Its drag has a copy and, once
+  // it is over Open, the adding model (`enterAdding`, D218).
+  function historyModel(press) {
+    const days = (drawnState.history && drawnState.history.days) || [];
+    for (const d of days) {
+      for (const v of d.items) {
+        if (`${v.day} ${v.url}` !== press.id) continue;
+        return { kind: "visit", id: press.id, carry: { urls: [v.url], titles: [v.page.title || ""], pages: [v.page] } };
+      }
+    }
+    return null;
+  }
+
+  // The Open tab, or the Open list while it is drawn over the source list.
+  function overOpenArea(x, y) {
+    const tab = document.getElementById("tab-open").getBoundingClientRect();
+    if (x >= tab.left && x < tab.right && y >= tab.top && y < tab.bottom) return true;
+    if (list.classList.contains("adding")) {
+      const b = list.getBoundingClientRect();
+      return x >= b.left && x < b.right && y >= b.top && y < b.bottom;
+    }
+    return false;
+  }
+
+  // A History or Favorites drag held over Open (D218) shows the Open list
+  // in front of the source list, which keeps the pointer, and a new lane
+  // at the place the pointer is over. Leaving Open puts the source drag back.
+  function enterAdding() {
+    const m = drag.model;
+    const pagesSrc = m.carry ? m.carry.pages : m.own.pages;
+    const urls = (m.carry ? m.carry.urls : m.own.urls).slice();
+    const titles = (m.carry ? m.carry.titles : pagesSrc.map((p) => p.title || "")).map((t) => [...t].slice(0, 200).join(""));
+    const pages = pagesSrc.map((p, i) => ({ id: "new-" + i, title: titles[i] || "", detail: p.detail || "", kind: "page" }));
+    drag.savedActive = active;
+    drag.savedModel = m;
+    const add = {
+      kind: "row", id: "new", adding: true, carry: { urls, titles, pages },
+      own: { id: "new", section: "", pages, selected: false },
+      base: linesOf(openHost.rows(), openHost.sections()),
+      home: { gap: -1 }, homeSec: null, pos: { gap: 0 }, page: null, q: m.q || 8,
+    };
+    drag.model = add;
+    active = openHost;
+    list.hidden = false;
+    list.classList.add("adding");
+    list.style.top = `${document.getElementById("tabs").getBoundingClientRect().bottom}px`;
+    list.getBoundingClientRect();
+    if (drag.savedActive === favHost) drawLines(linesOf(favHost.rows(), favHost.sections()), null, favHost);
+    drawLines(shownLines(add), { row: "new" }, openHost);
+  }
+  function leaveAdding() {
+    const saved = drag.savedModel;
+    const host = drag.savedActive;
+    if (!saved) return;
+    list.classList.remove("adding");
+    list.style.top = "";
+    if (shownTab !== "open") list.hidden = true;
+    drag.model = saved;
+    drag.savedModel = null;
+    drag.savedActive = null;
+    active = host;
+    if (host === favHost && saved.base) drawLines(shownLines(saved), markOf(saved), favHost);
+    if (drag.toldPreview) preview(null);
+  }
+  function holdOverOpen(x, y) {
+    const on = overOpenArea(x, y);
+    document.getElementById("tab-open").classList.toggle("drop", on);
+    if (on && !drag.model.adding) enterAdding();
+    else if (!on && drag.model.adding) leaveAdding();
   }
 
   // A move of the drag to (x, y): the placeholder follows the copy's
@@ -1150,7 +1232,13 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // scrolls the list a little (no timer: a pointer held still there
   // doesn't scroll).
   function moved(x, y) {
-    const root = active.el();
+    if (drag.fromList) holdOverOpen(x, y);
+    if (!drag.model.base) {
+      drag.out = outsidePane(x, y);
+      Object.assign(drag.copy.style, { left: `${x - drag.dx}px`, top: `${y - drag.dy}px` });
+      return;
+    }
+    const root = drag.model.adding ? list : (drag.captureEl || active.el());
     const l = root.getBoundingClientRect();
     if (y < l.top + 16) root.scrollTop -= 8;
     else if (y > l.bottom - 16) root.scrollTop += 8;
@@ -1168,17 +1256,23 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   }
 
   // The copy and the pointer's capture go; the release's click is the drag's.
-  function letGo() {
+  function letGo(keepOpen) {
     drag.copy.remove();
-    const root = active.el();
+    const root = drag.captureEl || active.el();
+    const adding = !!(drag.model && drag.model.adding);
     try {
       if (root.hasPointerCapture(drag.pointer)) root.releasePointerCapture(drag.pointer);
     } catch (err) {
       // Nothing captured.
     }
     root.classList.remove("dragging");
+    list.classList.remove("dragging", "adding");
+    list.style.top = "";
     document.body.classList.remove("dragging");
     document.getElementById("tab-favorites").classList.remove("drop");
+    document.getElementById("tab-open").classList.remove("drop");
+    if (keepOpen) showTab("open");
+    else if (adding && shownTab !== "open") list.hidden = true;
     swallowClick = true;
   }
 
@@ -1187,8 +1281,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // was, and the state that waited is drawn.
   function cancel() {
     if (phase !== "dragging") return;
-    const tell = active.endPress;
-    letGo();
+    const tell = active.endPress || drag.toldPreview;
+    letGo(false);
     drag = null;
     phase = "idle";
     if (tell) send({ type: "end-press" });
@@ -1235,6 +1329,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     const json = JSON.stringify(drop);
     if (json === previewed) return;
     previewed = json;
+    if (drag) drag.toldPreview = true;
     send({ type: "preview", drop });
   }
 
@@ -1254,8 +1349,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
   // before sections; into a collapsed section, its place is the section's
   // end.
   function target(m) {
+    if (!m || !m.home) return null;
     const p = m.pos;
     const h = m.home;
+    if (m.adding) return addTarget(m);
     if (p.gap !== undefined && p.gap === h.gap && !p.into) return null;
     if (p.join !== undefined && p.join === h.join && p.at === h.at) return null;
     if (p.join !== undefined) return { msg: { type: "move-page", page: m.id, row: m.base[p.join].row.id, at: p.at } };
@@ -1301,6 +1398,39 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     return { msg, into: sec ? sec.id : "", above, below };
   }
 
+  // Where an added lane (D218) would land: the same places as a row's
+  // `move-to`, named `add-lane`. It never joins a lane that is already open.
+  function addTarget(m) {
+    const p = m.pos;
+    let sec;
+    let at;
+    let above;
+    let below;
+    const rowsOf = (sec) => active.rows().filter((r) => r.section === sec.id).map((r) => r.id);
+    if (p.into) {
+      sec = intoOf(m);
+      const of = rowsOf(sec);
+      at = of.length;
+      above = of[of.length - 1] || null;
+      below = null;
+    } else {
+      sec = sectionAt(m.base, p.gap);
+      const before = members(m.base.slice(0, p.gap), sec);
+      const after = members(m.base.slice(p.gap), sec);
+      at = before.length;
+      above = before[before.length - 1] || null;
+      below = after[0] || null;
+      if (sec && sec.collapsed) {
+        const of = rowsOf(sec);
+        at = above ? of.indexOf(above) + 1 : below ? of.indexOf(below) : of.length;
+      }
+    }
+    const msg = { type: "add-lane", urls: m.carry.urls, titles: m.carry.titles };
+    if (sec) msg.section = sec.id;
+    msg.at = at;
+    return { msg, into: sec ? sec.id : "", above, below };
+  }
+
   // The drop `t` shows, worked out on the drawn rows, as the message that
   // makes it in `state`, Rust's rows now (they may have changed during the
   // drag: a state that came meanwhile, `pending`). Messages name places by
@@ -1323,6 +1453,11 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     return { rows: favRows(f.items), sections: f.sections || [] };
   }
   function inState(t, state) {
+    if (t.msg.type === "add-lane") {
+      if (t.into && !(state.sections || []).some((s) => s.id === t.into)) return null;
+      const open = (state.sections || []).map((s) => ({ ...s, collapsed: false }));
+      return placed(t.msg, t, members(linesOf(state.rows, open), t.into ? { id: t.into } : null));
+    }
     if (t.msg.type === "move-favorite") {
       const mapped = { ...t, msg: { type: "move-to", row: favId(t.msg.urls), at: t.msg.at } };
       if (t.msg.section) mapped.msg.section = t.msg.section;
@@ -1442,7 +1577,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       cancel();
       return;
     }
-    letGo();
+    letGo(msg.type === "add-lane");
     drag = null;
     pending = null;
     phase = "sent";
@@ -1758,6 +1893,20 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     fromOpenButton: true,
     row: (r, mark, inside) => favLine(r, mark, inside),
   };
+  // History items drag onto Open only (D218). The list itself has no drop.
+  const histHost = {
+    key: "history",
+    el: () => boxes.history,
+    rows: () => [],
+    sections: () => [],
+    hint: "",
+    stay: "",
+    previews: false,
+    endPress: false,
+    dragOff: () => false,
+    fromOpenButton: true,
+    row: () => null,
+  };
   let shownTab = "open";
   let askedTab = null;
   let confirming = false;
@@ -1871,6 +2020,7 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       e.stopPropagation();
       send(open);
     });
+    if (kind === "visit") go.addEventListener("pointerdown", (e) => pressed(e, { kind: "visit", id: key }, histHost));
     const x = make("remove");
     x.dataset.mako = `remove-${kind} ${key}`;
     x.setAttribute("aria-label", removeName);
@@ -1982,6 +2132,10 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
     forget();
     cancel();
   });
+  boxes.history.addEventListener("lostpointercapture", () => {
+    forget();
+    cancel();
+  });
 
   // "+ Section": Rust makes the section and then asks for its name to be
   // edited (`window.mako.edit`). On Favorites, Rust clears the filter as
@@ -2072,8 +2226,8 @@ body.dragging, body.dragging * { cursor: grabbing !important; }
       }
       if (phase === "dragging" || held || (phase === "sent" && !(state.handled >= seq))) pending = state;
       else draw(state);
-      // The drop shown, said in the rows Rust has now. A Favorites drag
-      // sends none: a preview may name only an Open drop.
+      // The drop shown, said in the rows Rust has now. A Favorites or
+      // History drag sends one while it is adding a lane on Open (D218).
       if (phase === "dragging" && active.previews) preview(showing(drag));
     },
     // Rust's word that section `id` is new (`main.md`): its name is

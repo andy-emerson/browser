@@ -12,7 +12,8 @@ inside `wrapper`, so `super::*` is the wrapper, private items included.
 They were written for M4's mutation gaps (M5 T7): mutants of these three
 that no test noticed. Each test says which. Others test what the bar
 does with a drop (`bar_drops`) without a window, the chosen downloads
-folder, and the kept sign-ins' rule (below).
+folder, the kept sign-ins' rule, and the link text kept for a link
+opened behind (below).
 
 ```rust
 use super::*;
@@ -245,6 +246,40 @@ fn a_button_of_any_number_is_held() {
 }
 ```
 
+## The bar's menu icon, by system
+
+Each system's bar page holds its own icon and no other (the Human,
+2026-12-04): served on Linux, the last button holds ☰'s three lines
+and nothing of the gear's drawing, in its markup or in a script; on the
+Mac the gear and no lines; the place for it is filled, and this build's
+page (`bar_page_source`, which `bundled` serves) is its own system's.
+This fails if a page carries the other system's icon, even unused, or
+the icon is left to be drawn at run time.
+
+```rust
+#[test]
+fn each_systems_bar_page_holds_its_own_icon_alone() {
+    let gear = drawing(include_str!("../../assets/chrome/icons/gear-a.svg"));
+    let lines = drawing(include_str!("../../assets/chrome/icons/menu-lines.svg"));
+    assert!(gear.contains("<circle") && gear.starts_with("<path d=\"M9.67"), "control: the gear's shapes: {gear}");
+    assert_eq!(lines.matches("<path").count(), 3, "control: three lines: {lines}");
+    let gear_path = &gear[..gear.find("\"/>").unwrap()];
+    let button = |page: &str| {
+        let at = page.find("<svg id=\"menu-icon\"").expect("the button's icon");
+        page[at..at + page[at..].find("</svg>").unwrap()].to_string()
+    };
+    let linux = bar_page(false);
+    assert!(button(&linux).contains(lines), "{}", button(&linux));
+    assert!(!linux.contains(gear_path) && !linux.contains("M9.67 5.61") && !linux.contains(MENU_ICON), "Linux's page has no gear, in markup or script");
+    let mac = bar_page(true);
+    assert!(button(&mac).contains(gear), "{}", button(&mac));
+    assert!(!mac.contains(lines) && !mac.contains(MENU_ICON), "the Mac's page has no ☰");
+    let this = if cfg!(target_os = "macos") { &mac } else { &linux };
+    assert_eq!(bar_page_source(), this.as_str());
+    assert_eq!(bundled(BAR_PAGE).map(|(body, _, _)| body), Some(this.as_bytes()), "what the scheme serves");
+}
+```
+
 ## The bundled pages' policies
 
 The pane shows each page's icon as a `data:` image (D170, M5 part 2 T8),
@@ -453,5 +488,29 @@ fn left_is_what_answer_would_still_give_not_the_clears_filter() {
     kept.all.borrow_mut().push((trusted_key(3), "missed"));
     assert_eq!(kept.answerable(true), 1);
     assert_eq!(kept.answer(&trusted_key(3), |_| false), Some("missed"), "control: answer gives it too");
+}
+```
+
+## The link text kept for a link opened behind
+
+On Linux the anchoring script's report of a link's text is kept until
+the link's row is made (`take_link_title`, D218). Taking it clears it,
+so a second link to the same address that the script didn't report
+gets no stale text; a report for another address, or from another view
+(another page, or an earlier view of the same page), isn't the link's,
+and stays for its own. This fails if the take only reads, gives one
+link's text to another address, or gives one view's text to a lane
+opened behind another view (the review of W2 task 5).
+
+```rust
+#[test]
+fn a_links_text_is_taken_once_and_only_for_its_own_address_and_view() {
+    let view = |page: &str, gen| ViewKey { page: page.into(), gen };
+    note_link_title(&view("e1", 1), "https://a.example/", "Alpha");
+    assert_eq!(take_link_title(&view("e1", 1), "https://b.example/"), "", "another address gets nothing");
+    assert_eq!(take_link_title(&view("e2", 1), "https://a.example/"), "", "another page's view gets nothing");
+    assert_eq!(take_link_title(&view("e1", 2), "https://a.example/"), "", "a later view of the same page gets nothing");
+    assert_eq!(take_link_title(&view("e1", 1), "https://a.example/"), "Alpha", "still kept for its own view and address");
+    assert_eq!(take_link_title(&view("e1", 1), "https://a.example/"), "", "taken once");
 }
 ```

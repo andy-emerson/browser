@@ -175,10 +175,14 @@ registered types, passes over it (as for `Over`, below; unchecked on a
 Mac). No other view is dimmed (D176); the dimming D56 described was never
 built on macOS.
 
-The views main keeps over the others (the find bar, the downloads
-panel, D172, and the popup: `raise`, below) are drawn above the outline
-(the coordinator's ruling, T3), so there is nothing to leave out of its
-drawing (`keep_clear`, which Linux needs, does nothing here).
+The views main keeps over the others (the find bar, the notice pane,
+the downloads panel, D172, and the popup: `raise`, below) are drawn
+above the outline (the coordinator's ruling, T3), so there is nothing to
+leave out of its drawing (`keep_clear`, which Linux needs, does nothing
+here). The notice pane's place over the pages, and a press on it going
+to it rather than to the page beneath, are unchecked on a Mac: written
+to match Linux, where they are checked (`notice-float` in the
+integration tests).
 
 One outline view is made, the first time there is an outline, in the
 window's content view (`content_view`). Each time the outline is set it
@@ -260,7 +264,7 @@ impl Container {
         builder.with_bounds(UNPLACED).build_as_child(&*self.window)
     }
 
-    pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}
+    pub fn keep_clear(&self, _clear: [Option<Rect>; 4]) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
         let Some(mtm) = MainThreadMarker::new() else { return };
@@ -478,10 +482,11 @@ the downloads panel (D172), the find bar and the popup. AppKit draws a view's la
 earlier ones, and wry adds each web view to the window's content view as
 it is built (`build_as_child`), so a page's view built after a panel's,
 which is made at launch, would cover it. Main calls `raise` for the
-find bar, the panels and the popup each time it shows one and each time
-the outline is set while one is shown (`draw_outline`, in `main.md`:
-the outline first, then the find bar, the downloads panel and the
-popup, in that order, each over the one before). `raise` remembers each view it is
+find bar, the notice pane, the panels, the suggestion list and the popup
+each time it arranges the views and each time the outline is set while
+one is shown (`draw_outline`, in `main.md`: the outline first, then the
+views over the pages in `raise_over`'s order, each over the one before,
+the popup last). `raise` remembers each view it is
 given (`RAISED`, held weakly), which the outline then stays below
 (above), and each view given since the arrangement began
 (`THIS_PASS`, emptied by `Container::arranging`, which main calls first
@@ -500,8 +505,9 @@ move a view may take its first responder, which main gives back. The
 drop targets laid over the bar and a launcher (`Over`, under "Dialogs";
 "Taking drops on the launcher and the bar") are left where they are,
 over their own views. Unchecked on a Mac: that a move keeps the view's
-first responder and its page, and that the find bar, the panel and the
-popup stay over the outline and the pages, in that order.
+first responder and its page, and that the notice pane, the find bar,
+the panel, the suggestion list and the popup stay over the outline and
+the pages, in that order.
 
 ```rust
 thread_local! {
@@ -553,6 +559,16 @@ impl Container {
         THIS_PASS.with(|pass| pass.borrow_mut().clear());
     }
 }
+```
+
+`raise_dialogs` does nothing here. A page's dialog panel is a subview of
+the page's own view (under "Dialogs"), so it is above or below the
+notice pane as its page is, and raising it would mean raising the page
+over the pane. So on macOS a dialog of a page under the pane is still
+covered by it where they overlap: unchecked on a Mac, and left open.
+
+```rust
+pub fn raise_dialogs() {}
 ```
 
 ### The divider
@@ -853,6 +869,7 @@ pub fn build_content(
     on_link: impl Fn(i64, &str) + 'static,
     judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
+    sent: impl Fn(String, String) + 'static,
 ) -> wry::Result<WebView> {
     let navigate: Rc<dyn Fn(String) -> bool> = Rc::new(navigate);
     let built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>> = Rc::default();
@@ -882,7 +899,7 @@ pub fn build_content(
     let pressed = Rc::new(mako::ui::PressSeen::default());
     watch_presses(&view, pressed.clone());
     let behind = Behind { navigate, open: Box::new(behind), log: Box::new(on_link), pressed };
-    front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, ended);
+    front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, (ended, Box::new(sent)));
     if opener.is_none() {
         add_anchoring(&view)?;
     }
@@ -1130,6 +1147,15 @@ fn keys_go_to(webview: &WKWebView, event: &NSEvent) -> bool {
 }
 ```
 
+`quiet_tooltips` does nothing on macOS. AppKit hides a view's tooltip on
+a press and shows one again only after the pointer moves. Unchecked on a
+Mac: that a quick click on an unloaded lane's pill leaves no tooltip up
+with its address (on Linux it did, W2).
+
+```rust
+pub fn quiet_tooltips(_view: &WebView) {}
+```
+
 `watch_menus` says whether one of a view's own menus is up, which on
 Linux matters because its grab is reported as the window losing the
 keyboard. On macOS a context menu leaves the window key, so a menu's
@@ -1149,11 +1175,13 @@ pub fn watch_menus(_view: &WebView) -> Rc<Cell<bool>> {
 
 Not built on macOS yet (`wrapper/mod.md`, "The guard at the widget",
 Q37): no handler is registered, so the script's messages go nowhere and
-only its own guard runs, as before. The design, and what to check on a
+only its own guard runs, as before. A link's text (D218) is reported
+through that same handler, so on a Mac the lane opened behind keeps an
+empty title until the page loads. The design, and what to check on a
 Mac, are in the Mac list (M5, "T3 Q37").
 
 ```rust
-pub fn guard_presses(_view: &WebView) {}
+pub fn guard_presses(_view: &WebView, _note: impl Fn(&str, &str) + 'static) {}
 ```
 
 ## Keeping the focus
@@ -1167,6 +1195,8 @@ other pages of its row or to the bar.
 impl Container {
     pub fn set_focusable(&self, _view: &WebView, _on: bool) {}
 }
+
+pub fn pin_unfocused(_view: &WebView) {}
 ```
 
 ## Find, zoom and printing
@@ -1428,6 +1458,11 @@ impl ViewWindow {
     pub fn window(&self) -> &Window {
         &self.window
     }
+
+    // Linux takes the window's close keys before the page (`linux.md`).
+    // On the Mac, ⌘W is the menu bar's Close row, and Escape does not
+    // close Settings (`ui::closes_settings`).
+    pub fn on_close_key(&self, _on: impl Fn(mako::ui::SettingsKey, mako::ui::Mods) + 'static) {}
 
     pub fn show(&self, at: Option<tao::dpi::LogicalPosition<i32>>) {
         if let Some(at) = at {
@@ -1858,7 +1893,7 @@ loaded nothing and the row held no address (T20's B53, its probe still to
 confirm the error, `NSURLErrorDomain` with a directory code), and a
 package (an app, an `.rtfd`), a folder on disk, loads nothing either. So
 a folder or a package dropped on the launcher or the bar, or typed as a
-`file:` address, is refused with the bar's notice instead
+`file:` address, is refused with a notice instead
 (`ui::refuses_folder`, `ui::user_address`; M5 Q26, the Agent's default,
 provisional).
 
@@ -4045,6 +4080,8 @@ wry 0.57.1 always gives a view a navigation delegate; were there none,
 the view would get no front piece, and run on wry's delegates alone.
 
 ```rust
+type SignIns = (Rc<RefCell<mako::ui::ViewNavigator>>, Box<dyn Fn(String, String)>);
+
 fn front_delegates(
     view: &WebView,
     downloads: &Downloads,
@@ -4052,7 +4089,7 @@ fn front_delegates(
     judge: impl Fn(String) -> bool + 'static,
     behind: Behind,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
-    nav: Rc<RefCell<mako::ui::ViewNavigator>>,
+    (nav, sent): SignIns,
 ) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
@@ -4070,6 +4107,7 @@ fn front_delegates(
         behind,
         on_failed: Box::new(on_failed),
         nav,
+        sent,
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -4139,7 +4177,9 @@ menu"), and whether the view keeps its site data (`keeps_site_data`), which neve
 (D154), for the sign-in passwords ("The sign-in box"), and what to do when
 the main frame's load fails (`on_failed`, from `build_content`), and how a link opened in the
 background is judged and opened (`behind`, below), and the view's
-navigator, told when the page's web process ends (`nav`).
+navigator, told when the page's web process ends (`nav`), and what to
+tell when a sign-in typed in an address is sent (`sent`, from
+`build_content`).
 
 ```rust
 struct FrontDelegateIvars {
@@ -4154,6 +4194,7 @@ struct FrontDelegateIvars {
     behind: Behind,
     on_failed: Box<dyn Fn(super::LoadFailed) -> bool>,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
+    sent: Box<dyn Fn(String, String)>,
 }
 ```
 
@@ -4446,6 +4487,11 @@ define_class!(
                 return done.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
             }
             let key = sign_in_key(webview, self.ivars().keeps_site_data, challenge);
+            if let Some((typed, credential)) = answer_typed(challenge, &self.ivars().nav) {
+                key.keep(&credential);
+                done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&credential) as *mut NSURLCredential));
+                return (self.ivars().sent)(typed.site(), typed.name_shown());
+            }
             if let Some(kept) = key.answer_from_kept(challenge) {
                 return done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&kept) as *mut NSURLCredential));
             }
@@ -6469,6 +6515,40 @@ fn same_credential(a: &NSURLCredential, b: &NSURLCredential) -> bool {
         _ => false,
     };
     same(a.user(), b.user()) && same(a.password(), b.password())
+}
+```
+
+`answer_typed` is the name and password typed in the address the view is
+loading, as a credential for the session, if the challenge is the first
+for a sign-in from the origin they were typed for
+(`ViewNavigator::typed_sign_in`): its protection space's protocol, host
+and port, never a proxy's, and not after a failure
+(`previousFailureCount`). It is then kept as one typed in the box is
+(`keep`), the answer is logged (`typed-sign-in`, with the host), never
+with the name or password, and main is told at once for its notice
+(`FrontDelegate`'s `sent`, with the site and the user name). As on
+Linux; unchecked on a Mac.
+
+```rust
+fn answer_typed(
+    challenge: &NSURLAuthenticationChallenge,
+    nav: &RefCell<mako::ui::ViewNavigator>,
+) -> Option<(mako::ui::TypedSignIn, Retained<NSURLCredential>)> {
+    let space = challenge.protectionSpace();
+    if space.isProxy() {
+        return None;
+    }
+    let scheme = space.protocol().map(|p| p.to_string()).unwrap_or_default();
+    let host = space.host().to_string();
+    let port = u16::try_from(space.port()).ok().filter(|p| *p != 0);
+    let typed = nav.borrow_mut().typed_sign_in(&scheme, &host, port, challenge.previousFailureCount() > 0)?;
+    crate::testlog::event!("typed-sign-in", { "host": host });
+    let credential = NSURLCredential::credentialWithUser_password_persistence(
+        &NSString::from_str(&typed.name),
+        &NSString::from_str(&typed.password),
+        NSURLCredentialPersistence::ForSession,
+    );
+    Some((typed, credential))
 }
 ```
 

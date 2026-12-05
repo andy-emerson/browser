@@ -1,0 +1,6 @@
+<!-- The ☰ menu's icon (D180): three lines, the bar's 24-unit viewBox and
+     2-unit strokes, drawn in the bar's text grey (currentColor). This is
+     the Linux bar's last button; the Mac's is gear-a.svg. Rust draws the
+     shapes inside this <svg> element into the bar's page as it serves it
+     (src/wrapper/mod.md, bar_page). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14"/><path d="M5 12h14"/><path d="M5 17h14"/></svg>

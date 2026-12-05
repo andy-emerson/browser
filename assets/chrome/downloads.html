@@ -43,6 +43,13 @@ button:disabled { opacity: 0.35; cursor: default; }
 /* The keyboard's ring is a grey of our own, never the engine's accent (B56). */
 button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .empty { color: var(--muted); padding: 12px 4px; line-height: 1.2; }
+/* The suggestion list (D216), when this page is served as /suggest.html:
+   one row 32 px tall, eight of them the panel's height, greys only. */
+#suggest { height: 100%; overflow-y: auto; }
+#suggest button { display: flex; align-items: center; width: 100%; height: 32px; padding: 0 12px;
+  border-radius: 0; text-align: left; gap: 8px; overflow: hidden; }
+#suggest button[aria-selected="true"] { background: var(--hover); }
+#suggest .addr { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -57,6 +64,47 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 (() => {
   const $ = (id) => document.getElementById(id);
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+
+  // The list under the address field (D216). This page is also that view:
+  // served as /suggest.html it draws the rows and nothing of the downloads
+  // list. A press on a row tells Rust at once; the keys stay in the field.
+  if (location.pathname === "/suggest.html") {
+    document.body.replaceChildren();
+    const list = document.createElement("div");
+    list.id = "suggest";
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", "Suggestions");
+    document.body.append(list);
+    const paint = (state) => {
+      list.replaceChildren();
+      const rows = (state && state.rows) || [];
+      rows.forEach((row, i) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.dataset.mako = "row-" + i;
+        b.setAttribute("data-mako-text", "");
+        b.setAttribute("role", "option");
+        b.setAttribute("aria-selected", row.selected ? "true" : "false");
+        const line = document.createElement("span");
+        line.textContent = row.line || "";
+        b.append(line);
+        if (row.url) {
+          const addr = document.createElement("span");
+          addr.className = "addr";
+          addr.textContent = row.url;
+          b.append(addr);
+        }
+        b.addEventListener("pointerdown", (e) => {
+          e.preventDefault();
+          send({ type: "pick", index: i });
+        });
+        list.append(b);
+      });
+    };
+    window.mako = { show: paint };
+    send({ type: "ready" });
+    return;
+  }
 
   // A size in bytes, for the list.
   const size = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB`
