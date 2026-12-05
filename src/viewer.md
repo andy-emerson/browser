@@ -444,6 +444,15 @@ WebKit, so its tests run without a display.
 pub mod markdown;
 ```
 
+A Markdown page can be edited too (W5, D226): the text, held in Rust,
+and the editor page's messages are `editor` (`editor.md`), a module of
+its own for the same reason.
+
+```rust
+#[path = "editor.rs"]
+pub mod editor;
+```
+
 ### A page's icon
 
 A page's icon is shown in its pill (D170). On Linux WebKitGTK finds it

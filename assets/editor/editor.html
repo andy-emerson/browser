@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Edit</title>
+<style>
+/* The Markdown editor (W5, D226; E1, the Human, 2026-12-04): a plain text
+   area in a page of ours, monospace, with Tab to indent and the engine's
+   own undo. Greys only, no colour (tests/no_colour.rs reads this page),
+   in the Markdown viewer's greys (src/markdown.md, STYLE). The text is
+   Rust's (src/editor.md): this page shows it, and sends each change as an
+   edit. */
+:root { color-scheme: light dark; }
+:root { --bg: #ffffff; --text: #1e1e1e; --muted: #5f5f5f; --line: #dcdcdc; --select: #d2d2d2; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #1b1b1b; --text: #ededed; --muted: #a4a4a4; --line: #363636; --select: #484848; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+textarea { display: block; width: 100%; height: 100%; margin: 0; padding: 24px; border: 0; outline: none; resize: none;
+  background: var(--bg); color: var(--text); caret-color: var(--text); tab-size: 4;
+  font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+textarea:read-only { color: var(--muted); }
+::selection { background: var(--select); color: var(--text); }
+</style>
+</head>
+<body>
+<textarea id="text" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Markdown" readonly></textarea>
+<script>
+"use strict";
+(() => {
+  const area = document.getElementById("text");
+  const send = (message) => window.ipc.postMessage(JSON.stringify(message));
+  // What Rust last had of the text, as far as this page knows: the text it
+  // sent, and every edit sent since. Each edit is the difference between it
+  // and the area's text, made on Rust's copy of this epoch.
+  let last = "";
+  let epoch = 0;
+
+  const high = (s, i) => { const c = s.charCodeAt(i); return c >= 0xd800 && c <= 0xdbff; };
+  const low = (s, i) => { const c = s.charCodeAt(i); return c >= 0xdc00 && c <= 0xdfff; };
+
+  // The change from `last` to `now`: the text both share at the start and
+  // at the end is kept, and what lies between is replaced. Neither end
+  // falls inside a character of two code units (src/editor.md, Split).
+  const edit = (now) => {
+    const most = Math.min(last.length, now.length);
+    let at = 0;
+    while (at < most && last.charCodeAt(at) === now.charCodeAt(at)) at++;
+    if (at > 0 && high(last, at - 1)) at--;
+    let tail = 0;
+    while (tail < most - at && last.charCodeAt(last.length - 1 - tail) === now.charCodeAt(now.length - 1 - tail)) tail++;
+    if (tail > 0 && low(last, last.length - tail)) tail--;
+    return { at, remove: last.length - at - tail, insert: now.slice(at, now.length - tail) };
+  };
+
+  area.addEventListener("input", () => {
+    const now = area.value;
+    if (now === last) return;
+    const { at, remove, insert } = edit(now);
+    send({ type: "edit", epoch, at, remove, insert, length: now.length });
+    last = now;
+  });
+
+  // Tab indents (E1): it types a tab, through the engine's own editing, so
+  // the engine's undo takes it back as any typing.
+  area.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab" || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || area.readOnly) return;
+    e.preventDefault();
+    document.execCommand("insertText", false, "\t");
+  });
+
+  // Rust's text, at its load and whenever Rust refused an edit: it replaces
+  // the area's, and the edits that follow are made on it. The caret stays
+  // where it was, as far as the text still reaches.
+  window.makoEditor = Object.freeze({
+    text(state) {
+      if (!state || typeof state.text !== "string" || typeof state.epoch !== "number") return;
+      const [start, end] = [area.selectionStart, area.selectionEnd];
+      last = state.text;
+      epoch = state.epoch;
+      area.value = state.text;
+      area.setSelectionRange(Math.min(start, last.length), Math.min(end, last.length));
+      area.readOnly = false;
+    },
+  });
+
+  // Nothing dropped on this page is taken (the browser refuses a drag from
+  // outside before the page sees it); this keeps one started in the page
+  // from being dropped on it.
+  for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
+  send({ type: "ready" });
+})();
+</script>
+</body>
+</html>

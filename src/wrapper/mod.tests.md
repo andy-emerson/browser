@@ -300,7 +300,7 @@ fn the_pane_alone_may_show_images_and_only_from_data_addresses() {
     let pane = csp(PANE_PAGE);
     assert!(pane.starts_with("default-src 'none';"), "{pane}");
     assert_eq!(images(&pane), Some(vec!["data:".to_string()]), "{pane}");
-    for page in [BAR_PAGE, LAUNCHER_PAGE, TERMINAL_PAGE, ERROR_PAGE, "/terminal/xterm.js"] {
+    for page in [BAR_PAGE, LAUNCHER_PAGE, TERMINAL_PAGE, ERROR_PAGE, EDITOR_PAGE, "/terminal/xterm.js"] {
         let other = csp(page);
         assert!(other.starts_with("default-src 'none';"), "{page}: {other}");
         assert_eq!(images(&other), None, "{page}: {other}");

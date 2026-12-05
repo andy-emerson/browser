@@ -1072,6 +1072,7 @@ const TERMINAL_PAGE: &str = "/terminal.html";
 const ERROR_PAGE: &str = "/error.html";
 const CARD_PAGE: &str = "/card.html";
 const SETTINGS_PAGE: &str = "/settings.html";
+const EDITOR_PAGE: &str = "/editor.html";
 ```
 
 `serve` answers every request on the `app` scheme. A request is served only
@@ -1104,8 +1105,8 @@ served with:
 
 - The bar, the pane, the downloads panel, the Settings window's page
   (`assets/chrome/settings.html`), the popup (D180), the find bar, the
-  notice pane (`assets/chrome/notices.html`), the launcher, the error page and the placeholder card
-  (`assets/chrome/card.html`) are single,
+  notice pane (`assets/chrome/notices.html`), the launcher, the error page, the placeholder card
+  (`assets/chrome/card.html`) and the Markdown editor (`assets/editor/editor.html`, W5) are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
   the error page's `assets/error/error.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
@@ -1145,6 +1146,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
         CARD_PAGE => (include_bytes!("../../assets/chrome/card.html"), HTML, PAGE_CSP),
         SETTINGS_PAGE => (include_bytes!("../../assets/chrome/settings.html"), HTML, PAGE_CSP),
+        EDITOR_PAGE => (include_bytes!("../../assets/editor/editor.html"), HTML, PAGE_CSP),
         TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
         "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
         "/terminal/addon-fit.js" => {
