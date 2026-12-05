@@ -8352,18 +8352,21 @@ def scenario_find():
     round 1, A, E). Where the page saw the engine's selection is printed,
     not checked: WebKit may put back a caret the page had right after the
     engine selects (seen under --jobs 2). One more letter finds nothing ("No
-    matches"); Backspace finds the three again. With the downloads panel
-    open (Ctrl+J), a press in the find bar closes the panel (H). Escape closes the bar and
-    ends the find (the engine is told: `find-cleared`), and the keyboard
-    is back in the page (a key typed reaches it). Ctrl+F again opens the
+    matches"); Backspace finds the three again. With the right pane open
+    at Downloads (Ctrl+J), which takes the keyboard, a press in the find
+    bar gives the bar the keyboard back and leaves the pane open: it stays
+    open until the bell or Escape in it (the Human's ruling of
+    2026-12-05), here to the end (H). Escape, in the bar, closes the bar,
+    not the pane, and ends the find (the engine is told: `find-cleared`),
+    and the keyboard is back in the page (a key typed reaches it). Ctrl+F again opens the
     bar with the text kept, found again, and Return then moves the engine
     (E). An arrangement while the bar has the
     keyboard (the window resized) leaves its field as typed, not selected
     to be replaced (D). A click in the address field takes the keyboard
     from the find bar, and an arrangement then doesn't hand it back (L).
     A click in the page gives the page the
-    keyboard, the bar staying open (L); a click in B, another viewer,
-    closes it (L). In the launcher, Ctrl+F opens nothing. (The engine's
+    keyboard, the bar staying open (L); a click in B, another viewer, in
+    the part of B left of the pane, closes it (L). In the launcher, Ctrl+F opens nothing. (The engine's
     highlighting of the other matches, a page overlay, isn't drawn under
     this setup's Xvfb, so it isn't checked here.)"""
     reset_server_log()
@@ -8414,23 +8417,25 @@ def scenario_find():
         t = time.time()
         xdo("key", "BackSpace")
         seen["again"] = bool(find_says("apple", "3 matches", t))
-        # H: the downloads panel open, a press in the find bar closes it.
+        # H: the right pane open at Downloads, with the keyboard; a press in
+        # the find bar gives the bar the keyboard back, the pane left open.
         t = time.time()
         xdo("key", "ctrl+j")
-        if not logged(lambda e: e["event"] == "downloads" and e["detail"]["open"], "the downloads panel open", after=t):
+        if not (logged(is_event("notices-pane", open=True, tab="downloads"), "the right pane open at Downloads", after=t)
+                and logged(is_event("notices-focus"), "the right pane given the keyboard", after=t)):
             return
+        seen["pane_t"] = t
         bar = find_bar_now()
         seen["bar"] = bar
         in_bar = (bar[0] + 40, bar[1] + bar[3] // 2) if bar else (300, 64)
-        t = time.time()
         xdo("mousemove", "--window", wid, *map(str, in_bar), "click", "1")
-        seen["panel_closed"] = bool(logged(lambda e: e["event"] == "downloads" and not e["detail"]["open"],
-                                           "the downloads panel closed by the press in the find bar", after=t))
         t = time.time()
         xdo("key", "Escape")
         seen["closed"] = bool(logged(lambda e: e["event"] == "find" and e["detail"]["open"] is False, "the find bar closed", after=t)
                               and logged(is_event("find-cleared", entry="e1"), "the find ended", after=t)
                               and logged(lambda e: e["event"] == "arrange" and e["detail"].get("find") is None, "the bar gone", after=t))
+        gone = next((e for e in reversed(events(CURRENT["log"])) if e["event"] == "arrange" and e["t"] >= t), None)
+        seen["pane_after_escape"] = gone and gone["detail"].get("notices")
         t = time.time()
         xdo("type", "--delay", "60", "k")  # --delay: input pacing, not a wait
         seen["key_in_page"] = find_report("A", "key", "k", "the key typed after Escape to reach the page", t)
@@ -8473,13 +8478,21 @@ def scenario_find():
         seen["click_page"] = find_report("A", "key", "q", "a key typed after the click to reach the page", t)
         seen["still_open"] = find_bar_now() is not None and not [
             e for e in events(CURRENT["log"]) if e["event"] == "find-message" and e["t"] >= t and "Search" in e["detail"]["message"]]
-        # L: a click in B, another viewer, closes the bar.
+        # L: a click in B, another viewer, closes the bar: in B left of the
+        # right pane, still open over B's right part.
+        now = next((e["detail"] for e in reversed(events(CURRENT["log"])) if e["event"] == "arrange"), None)
+        seen["b_and_pane"] = now and (now["pages"][1], now.get("notices"))
+        if not (now and now.get("notices") and len(now["pages"]) == 2):
+            return
+        in_b = ((now["pages"][1][0] + now["notices"][0]) // 2, R_PAIR[1])
         t = time.time()
-        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        xdo("mousemove", "--window", wid, *map(str, in_b), "click", "1")
         seen["other_viewer"] = bool(logged(lambda e: e["event"] == "find" and e["detail"]["open"] is False, "the bar closed for B", after=t)
                                     and logged(is_event("find-cleared", entry="e1"), "A's find ended", after=t)
                                     and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e3"
                                                and e["detail"].get("find") is None, "B focused, no find bar", after=t))
+        seen["pane_closes"] = [e["t"] for e in events(CURRENT["log"])
+                               if e["event"] == "notices-pane" and not e["detail"]["open"] and e["t"] >= seen["pane_t"]]
         # The launcher: Ctrl+F opens nothing.
         t = time.time()
         xdo("key", "ctrl+t")
@@ -8515,7 +8528,11 @@ def scenario_find():
     check("find: a search started at another match finds again, the bar saying 3 matches", seen.get("return2") and seen.get("shorter"), steps)
     check("find: text that isn't on the page says No matches", seen.get("none"), seen)
     check("find: back to text that is, found again", seen.get("again"), seen)
-    check("find: a press in the find bar closes the downloads panel", seen.get("panel_closed"), seen.get("bar"))
+    check("find: with the right pane open (Ctrl+J), a press in the find bar gives the bar the keyboard: Escape then closes the bar",
+          seen.get("closed"), (seen.get("bar"), seen.get("closed")))
+    check("find: and the right pane stays open through the press, Escape in the bar, and the clicks after",
+          seen.get("pane_after_escape") and "pane_closes" in seen and seen["pane_closes"] == [],
+          (seen.get("pane_after_escape"), seen.get("pane_closes")))
     check("find: an arrangement while the bar has the keyboard keeps the field's text (a letter typed is added)",
           seen.get("typed_on"), seen.get("typed_on"))
     check("find: after a click in the address field, an arrangement doesn't give the find bar the keyboard",
@@ -8601,10 +8618,13 @@ def scenario_find_late_key():
     answered the Ctrl, and once the panel closed, the Escape for the find
     bar was lost. Here the page is late by force: every web process is
     stopped (SIGSTOP) while Ctrl+J is pressed in the find bar, and
-    continued once the panel is open; once the bar's page has answered
-    (the `find-probe` step, run after the keys), a press in the bar closes
-    the panel, and Escape then closes the find bar. Then a letter typed
-    reaches the page, as after any Escape."""
+    continued once the right pane (opened at Downloads by Ctrl+J since
+    the Human's ruling of 2026-12-05, its page `notices.html`) is open and
+    has the keyboard; once the bar's page has answered (the `find-probe`
+    step, run after the keys), a press in the bar gives it the keyboard
+    back, the pane left open (it stays open until the bell or Escape in
+    it), and Escape then closes the find bar, the pane still open. Then a
+    letter typed reaches the page, as after any Escape."""
     reset_server_log()
     data = WORK / f"find-late-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", FIND_A, "page"), ("e3", FIND_B, "page"))])
@@ -8627,8 +8647,8 @@ def scenario_find_late_key():
         xdo("type", "--delay", "60", "apple")  # --delay: input pacing, not a wait
         if not find_says("apple", "3 matches", t):
             return
-        t = st.send("watch-keys", {"view": "downloads", "read": False})
-        if not logged(lambda e: e["event"] == "keys-watched" and e["detail"]["view"] == "downloads", "the panel's keys watched", after=t):
+        t = st.send("watch-keys", {"view": "notices", "read": False})
+        if not logged(lambda e: e["event"] == "keys-watched" and e["detail"]["view"] == "notices", "the right pane's keys watched", after=t):
             return
         procs = web_processes(CURRENT["proc"].pid)
         seen["procs"] = len(procs)
@@ -8636,7 +8656,9 @@ def scenario_find_late_key():
             os.kill(p, signal.SIGSTOP)
         t = time.time()
         xdo("key", "ctrl+j")
-        seen["open"] = bool(logged(lambda e: e["event"] == "downloads" and e["detail"]["open"], "the downloads panel open", after=t))
+        seen["open"] = bool(logged(is_event("notices-pane", open=True, tab="downloads"), "the right pane open at Downloads", after=t)
+                            and logged(is_event("notices-focus"), "the right pane given the keyboard", after=t))
+        pane_t = t
         for p in procs:
             os.kill(p, signal.SIGCONT)
         t = st.send("find-probe", "late")
@@ -8644,32 +8666,35 @@ def scenario_find_late_key():
         bar = next((e["detail"]["find"] for e in reversed(events(CURRENT["log"])) if e["event"] == "arrange"), None)
         if not (seen["open"] and seen["answered"] and bar):
             return
-        t = time.time()
         xdo("mousemove", "--window", wid, str(bar[0] + 40), str(bar[1] + bar[3] // 2), "click", "1")
-        seen["panel_closed"] = bool(logged(lambda e: e["event"] == "downloads" and not e["detail"]["open"],
-                                           "the downloads panel closed by the press in the find bar", after=t))
         t = time.time()
         xdo("key", "Escape")
         seen["closed"] = bool(logged(lambda e: e["event"] == "find" and e["detail"]["open"] is False, "the find bar closed", after=t))
+        gone = logged(lambda e: e["event"] == "arrange" and e["detail"].get("find") is None, "the bar gone", after=t)
+        seen["pane_after_escape"] = gone and gone["detail"].get("notices")
         seen["handed_back"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "key-handed-back"]
         t = time.time()
         xdo("type", "--delay", "60", "k")  # --delay: input pacing, not a wait
         seen["key_in_page"] = find_report("A", "key", "k", "the key typed after Escape to reach the page", t)
-        t = st.send("watch-keys", {"view": "downloads", "read": True})
-        read = logged(lambda e: e["event"] == "keys-watched" and e["detail"]["view"] == "downloads"
-                      and e["detail"]["keys"] is not None, "the panel's keys read", after=t)
+        t = st.send("watch-keys", {"view": "notices", "read": True})
+        read = logged(lambda e: e["event"] == "keys-watched" and e["detail"]["view"] == "notices"
+                      and e["detail"]["keys"] is not None, "the right pane's keys read", after=t)
         seen["panel_keys"] = read and read["detail"]["keys"]
+        seen["pane_closes"] = [e["t"] for e in events(CURRENT["log"])
+                               if e["event"] == "notices-pane" and not e["detail"]["open"] and e["t"] >= pane_t]
         seen["end"] = True
 
     steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
-    check("find-late-key: control: the web processes stopped across Ctrl+J, the panel opened, the bar's page answered after",
-          seen.get("end") is True and seen.get("procs") and seen.get("open") and seen.get("answered") and seen.get("panel_closed"), seen)
+    check("find-late-key: control: the web processes stopped across Ctrl+J, the right pane opened with the keyboard, the bar's page answered after",
+          seen.get("end") is True and seen.get("procs") and seen.get("open") and seen.get("answered"), seen)
+    check("find-late-key: control: the right pane stayed open through the press in the bar and Escape (the race's other side kept)",
+          seen.get("pane_after_escape") and seen.get("pane_closes") == [], (seen.get("pane_after_escape"), seen.get("pane_closes")))
     start = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "keys-hand-back"]
     check("find-late-key: on X11 (Xvfb) the hand-back is on, as the display's type says",
           start == [{"display": "GdkX11Display", "on": True}], start)
-    check("find-late-key: the race was had: Ctrl's press came round after the panel took the keyboard, and was handed back",
+    check("find-late-key: the race was had: Ctrl's press came round after the right pane took the keyboard, and was handed back",
           {"key": "Control_L", "release": False} in (seen.get("handed_back") or []), seen.get("handed_back"))
-    check("find-late-key: the panel's page never got the bar's Ctrl", seen.get("panel_keys") == [], seen.get("panel_keys"))
+    check("find-late-key: the right pane's page (notices.html) never got the bar's Ctrl", seen.get("panel_keys") == [], seen.get("panel_keys"))
     check("find-late-key: Escape then closes the find bar", seen.get("closed"), seen)
     check("find-late-key: and a letter typed after reaches the page", seen.get("key_in_page") == "k", seen.get("key_in_page"))
 
