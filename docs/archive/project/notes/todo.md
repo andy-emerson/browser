@@ -1,0 +1,2 @@
+- [x] (1688 passed, 0 failed on b67d7bb) run the 66 pane-click scenarios not yet run since S3 (list: grep run.py for pane messages/clicks/select steps) on m6/merge after t22 finishes
+- [ ] Bug (for HOW): drag-ends cancel fails 1 in 4 under --jobs 2 (preview during drag; Escape ends drag) — predates T36, from S4. Find the cause (D86).
