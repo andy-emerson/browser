@@ -18348,16 +18348,14 @@ def scenario_menu():
             return
         seen["arr"], seen["empty"], seen["empty state"] = arr, items, menus_state_now()
         k = seen["keys"]
-        # Each key's effect is read until it shows (up to five reads): the
-        # page may not have handled a key yet when its read is answered.
+        # Each key's effect is read until it shows (`shows`): the page may
+        # not have handled a key yet when its read is answered.
         for name, key, want in (("down", "Down", "submenu-file"), ("down 2", "Down", "submenu-view"),
                                 ("up", "Up", "submenu-file"), ("end", "End", "item-settings"),
                                 ("home", "Home", "submenu-file")):
             xdo("key", key)
-            for _ in range(5):
-                k[name] = menu_focused(popup_rects(st, f"key {name}"))
-                if k[name] == want:
-                    break
+            k[name] = shows(lambda: menu_focused(popup_rects(st, f"key {name}")), lambda f, want=want: f == want,
+                            f"menu key {name}")
         # Right opens File (its row has the keyboard), Left goes back.
         seen["right"] = menu_key_go(st, "Right", "File", "Right on File")
         k["right"] = menu_focused(seen["right"][1])
