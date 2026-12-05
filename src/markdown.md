@@ -9,8 +9,10 @@ reach"). It uses nothing of GTK and WebKit, so its tests
 wrapper's (`wrapper/mod.md`, "The Markdown viewer").
 
 What it writes can't run or embed anything (D225, Trust): raw HTML in
-the file is dropped, links and images keep only web, mail and relative
-addresses, and maths becomes MathML, which WebKit draws without a script.
+the file is cleaned to a short list of harmless tags and attributes, as
+GitHub cleans it (the Human, 2026-12-04), links and images keep only web,
+mail and relative addresses, and maths becomes MathML, which WebKit draws
+without a script.
 "Safe HTML out" has each rule.
 
 The parser is comrak (the Human, 2026-12-01). Its dialect is D225's,
@@ -54,7 +56,7 @@ option:
 - front matter between `---` lines at the top of the file.
 
 comrak's unsafe rendering, which passes raw HTML through, stays off; raw
-HTML is dropped by the writer ("Safe HTML out"). Mermaid diagrams need
+HTML is cleaned by the writer ("Safe HTML out", "Raw HTML"). Mermaid diagrams need
 JavaScript, so a `mermaid` code block shows as code (D225), with no
 option.
 
@@ -109,8 +111,9 @@ pub fn to_html_and_links(source: &str) -> (String, Vec<(String, String)>) {
     let guarded = guard_fences(source, &options, rounds_for(source.len()));
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, &guarded.text, &guarded.options);
+    let raw = clean_raw_html(root);
     let links = link_texts(root);
-    let state = State { ids: explicit_ids(root), maths: LatexToMathML::default() };
+    let state = State { ids: explicit_ids(root), maths: LatexToMathML::default(), raw };
     let mut html = String::new();
     // Writing into a `String` can't fail, and none of our overrides fails.
     let _ = Html::format_document(root, &guarded.options, &mut html, state);
@@ -121,7 +124,9 @@ pub fn to_html_and_links(source: &str) -> (String, Vec<(String, String)>) {
 `link_texts` is each link the page writes as one, in order: its address
 as written in the `href` (a kept link's own, a wiki link's made one;
 "Safe HTML out") and its text, the text and code inside it with each line
-break a space. A refused link is written as text, so it has none.
+break a space. A refused link is written as text, so it has none. A raw
+`<a>` kept by the cleaning ("Raw HTML") isn't listed, so a lane it opens
+behind is named as a link with no text is.
 
 ```rust
 fn link_texts<'a>(root: &'a AstNode<'a>) -> Vec<(String, String)> {
@@ -372,13 +377,16 @@ fn heading_id<'a>(node: &'a AstNode<'a>, context: &mut Context<State>) -> String
 
 comrak's own writer writes every node but those below: headings
 ("Headings"), and the nodes "Safe HTML out" checks or replaces. Its user
-state is the set of given heading ids and the maths converter.
+state is the set of given heading ids, the maths converter, and what each
+raw HTML node is written as, cleaned (`clean_raw_html`); a raw node
+not there is written as nothing.
 
 ```rust
 #[derive(Default)]
 struct State {
     ids: HashSet<String>,
     maths: LatexToMathML,
+    raw: HashMap<usize, String>,
 }
 
 comrak::create_formatter!(Html<State>, {
@@ -394,7 +402,18 @@ comrak::create_formatter!(Html<State>, {
             context.lf()?;
         }
     },
-    NodeValue::HtmlBlock(_) | NodeValue::HtmlInline(_) => |entering| {
+    NodeValue::HtmlBlock(_) => |context, node, entering| {
+        if let Some(html) = context.user.raw.remove(&node_key(node)).filter(|h| entering && !h.trim().is_empty()) {
+            context.cr()?;
+            context.write_str(&html)?;
+            context.cr()?;
+        }
+        return Ok(if entering { ChildRendering::Skip } else { ChildRendering::HTML });
+    },
+    NodeValue::HtmlInline(_) => |context, node, entering| {
+        if let Some(html) = context.user.raw.remove(&node_key(node)).filter(|_| entering) {
+            context.write_str(&html)?;
+        }
         return Ok(if entering { ChildRendering::Skip } else { ChildRendering::HTML });
     },
     NodeValue::Link(ref link) | NodeValue::Image(ref link) => |context, node, entering| {
@@ -437,17 +456,553 @@ comrak::create_formatter!(Html<State>, {
 
 ## Safe HTML out
 
-Only what Markdown makes reaches the page (D225): a file can't run or
-embed anything. Every element comrak writes is one of a fixed set, its
-text and attribute values escaped by comrak; what is left to check is
-what the file chooses: its raw HTML and its addresses.
+Only what Markdown makes, and raw HTML cleaned to a short list of tags,
+reaches the page (D225, as the Human changed it on 2026-12-04): a file
+can't run or embed anything. Every element comrak writes is one of a
+fixed set, its text and attribute values escaped by comrak; what is left
+to check is what the file chooses: its raw HTML and its addresses.
 
 ### Raw HTML
 
-Raw HTML is dropped, block and inline, with nothing in its place (comrak
-on its own leaves a comment). The text around an inline tag stays, so
-`<b>bold</b>` shows as `bold`. A raw tag in an image's description is
-part of its `alt` text, where comrak writes it escaped, as text.
+Raw HTML is cleaned as GitHub cleans it: a small list of harmless tags
+and attributes is kept, and everything else is removed, here in Rust
+before the page is built (the Human, 2026-12-04). The kept tags, with
+the only attributes each may have:
+
+| Tags | Attributes |
+|---|---|
+| `details` | `open` |
+| `abbr` | `title` |
+| `ol` | `start` (a whole number) |
+| `th`, `td` | `align` (`left`, `center`, `right`), `colspan`, `rowspan` (a number) |
+| `img` | `src`, `alt`, `title`, `width`, `height` (a number) |
+| `a` | `href`, `title` |
+| `summary`, `kbd`, `sub`, `sup`, `br`, `b`, `i`, `strong`, `em`, `ins`, `del`, `s`, `mark`, `code`, `pre`, `blockquote`, `hr`, `p`, `div`, `span`, `h1`–`h6`, `ul`, `li`, `dl`, `dt`, `dd`, `table`, `thead`, `tbody`, `tr` | none |
+
+So no `style`, `class`, `id` or `on…` attribute, and no `script`,
+`style`, `iframe`, `object`, `embed`, `form`, `input`, `button`, `svg`,
+`math`, `meta`, `link` or `base`. A removed tag loses its markup and
+keeps its text, which is written as text; `script`, `style`, `iframe`,
+`object`, `embed`, `template` and `noscript` lose their content too.
+Comments, `<![CDATA[…]]>`, `<?…>` and `<!…>` are removed with their
+content.
+
+An `a`'s `href` and an `img`'s `src` are judged exactly as a Markdown
+link's and image's address are ("Links and images"): its character
+references are read first (`&#106;avascript:` is `javascript:`), and
+then only a web, mail or relative address is kept. An `a` without a
+kept `href` is removed and keeps its text, as a refused Markdown link
+shows its text; an `img` without a kept `src` is removed and shows its
+`alt`, as a refused Markdown image shows its description. What the page
+may then load or open is the viewer's, by the same rules as Markdown's
+images and links ("The viewer's reach").
+
+**What is read, and what is written.** The file's HTML is never written
+to the page. It is read here into tags and text (`pieces`), and the page
+gets only what is written from that reading: a kept tag in its plain
+form, its kept attributes' values in double quotes with `"`, `<` and `>`
+escaped (an address as comrak writes a Markdown link's,
+`escape_href`, from the value as read), and text with `<` and `>`
+escaped. So where this reading of a malformed tag differs from the
+engine's, the engine still sees only tags of the list: a tag that never
+ends (no `>` before the end of the HTML) is removed with the rest of the
+HTML after it, as the engine would; an attribute without quotes ends at
+a space or `>`; names are read in any case; a repeated attribute keeps
+its first value. Character references in text and in `title` and `alt`
+are left as they are, for the engine to read as text.
+
+**Every element is closed where it opens.** A kept tag's end must be in
+the same place as its start: among the children of the same element of
+the page (a paragraph, a list item, the document). So the usual block,
+`<details>`, a blank line, Markdown, a blank line, `</details>`, holds
+the Markdown between, and an inline `<kbd>Ctrl</kbd>` its text; but a
+tag whose end is missing, or is inside another element (a table's cell,
+a quote), is removed with its end, and keeps its text. This is the
+`:::` guard's rule ("The `:::` guard"): an unclosed `<details>` can't
+swallow the rest of the file. Ends are matched to starts as the engine
+nests them: an end closes the nearest open tag of its name, and a tag
+still open inside it was never closed, so is removed (`<b><i>x</b>` keeps
+`<b>`, not `<i>`). Elements that need no end (`br`, `hr`, `img`) are
+written where they are. A `script` (or another of the seven whose
+content goes) is removed from its start to its end in the same element,
+with whatever Markdown lies between; with no end there, only its tag is
+removed. Inside one block of HTML, a `script`'s, `style`'s and the
+like's content is read as the engine reads it, as text up to its end
+tag.
+
+Kept tags still follow the engine's own rules of nesting, so a kept tag
+in an odd place (a `<p>` inside a paragraph, a `<td>` outside a table)
+can move or drop the elements around it as the engine repairs it; that
+changes only the page's layout, since every element it makes is one of
+the page's own or of the list. An image's description is left alone: a
+raw tag there is part of its `alt` text, where comrak writes it escaped,
+as text.
+
+A block of HTML that cleans to nothing but spaces and line breaks is
+written as nothing.
+
+`clean_raw_html` cleans the whole tree before it is written, each
+element's children together, and gives what each raw node is to be
+written as, by the node's address in the arena (`node_key`); the writer
+writes a raw node only from there ("Writing the HTML"), so a raw node it
+missed would be written as nothing. Children removed with a `script`
+are taken out of the tree, so nothing is written or listed for them.
+The walk, the matching and the reading are each linear in the file:
+a missing end tag is looked for once for each name, not once for each
+start, so a hostile file of unclosed tags costs no more than one of
+closed ones.
+
+```rust
+const KEPT: &[&str] = &[
+    "details", "summary", "kbd", "sub", "sup", "br", "b", "i", "strong", "em", "ins", "del", "s", "mark", "abbr",
+    "code", "pre", "blockquote", "hr", "p", "div", "span", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "dl",
+    "dt", "dd", "table", "thead", "tbody", "tr", "th", "td", "img", "a",
+];
+const VOID: &[&str] = &["br", "hr", "img"];
+const CONTENT_GOES: &[&str] = &["script", "style", "iframe", "object", "embed", "template", "noscript"];
+const RAW_TEXT: &[&str] = &[
+    "script", "style", "iframe", "noscript", "noembed", "noframes", "xmp", "textarea", "title", "template",
+];
+
+fn attributes_of(tag: &str) -> &'static [&'static str] {
+    match tag {
+        "details" => &["open"],
+        "abbr" => &["title"],
+        "ol" => &["start"],
+        "th" | "td" => &["align", "colspan", "rowspan"],
+        "img" => &["src", "alt", "title", "width", "height"],
+        "a" => &["href", "title"],
+        _ => &[],
+    }
+}
+
+fn node_key(node: &AstNode<'_>) -> usize {
+    std::ptr::from_ref(node).addr()
+}
+```
+
+`pieces` reads one raw node's HTML into tags and text. A `<` that starts
+no tag, comment or declaration is text.
+
+```rust
+enum Piece {
+    Start(String, Vec<(String, String)>),
+    End(String),
+    Text(String),
+}
+
+fn pieces(html: &str) -> Vec<Piece> {
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let mut unclosed: HashSet<&str> = HashSet::new();
+    let mut at = 0;
+    while let Some(lt) = html[at..].find('<').map(|i| at + i) {
+        text.push_str(&html[at..lt]);
+        let Some((piece, len)) = markup(&html[lt..]) else {
+            text.push('<');
+            at = lt + 1;
+            continue;
+        };
+        at = lt + len;
+        let Some(piece) = piece else { continue };
+        if !text.is_empty() {
+            out.push(Piece::Text(std::mem::take(&mut text)));
+        }
+        let raw_text = match &piece {
+            Piece::Start(name, _) => RAW_TEXT.iter().copied().find(|n| n == name),
+            _ => None,
+        };
+        out.push(piece);
+        if let Some(name) = raw_text.filter(|n| !unclosed.contains(n)) {
+            match end_tag_at(&html[at..], name) {
+                Some(end) => {
+                    if end > 0 {
+                        out.push(Piece::Text(html[at..at + end].to_string()));
+                    }
+                    at += end;
+                }
+                None => {
+                    unclosed.insert(name);
+                }
+            }
+        }
+    }
+    text.push_str(&html[at..]);
+    if !text.is_empty() {
+        out.push(Piece::Text(text));
+    }
+    out
+}
+```
+
+`end_tag_at` is where the first end tag of `name` starts in `html`, in
+any case (`</SCRIPT >`), as the engine ends a `script`'s text.
+
+```rust
+fn end_tag_at(html: &str, name: &str) -> Option<usize> {
+    html.match_indices("</").map(|(i, _)| i).find(|&i| {
+        let after = &html.as_bytes()[i + 2..];
+        after.len() > name.len()
+            && after[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+            && matches!(after[name.len()], b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>')
+    })
+}
+```
+
+`markup` reads what starts at a `<`: the piece, or `None` for something
+removed whole (a comment, a declaration, an end tag with no name), and
+its length; or `None` when the `<` starts nothing and is text. Something
+that never ends takes the rest of the HTML with it.
+
+```rust
+fn markup(html: &str) -> Option<(Option<Piece>, usize)> {
+    let to = |end: &str, from: usize| html[from..].find(end).map_or(html.len(), |i| from + i + end.len());
+    let bytes = html.as_bytes();
+    if let Some(comment) = html.strip_prefix("<!--") {
+        let len = if comment.starts_with('>') {
+            5
+        } else if comment.starts_with("->") {
+            6
+        } else {
+            comment_end(html)
+        };
+        return Some((None, len));
+    }
+    if html.starts_with("<![CDATA[") {
+        return Some((None, to("]]>", 9)));
+    }
+    if html.starts_with("<!") || html.starts_with("<?") {
+        return Some((None, to(">", 2)));
+    }
+    if let Some(end) = html.strip_prefix("</") {
+        return match bytes.get(2) {
+            Some(b) if b.is_ascii_alphabetic() => {
+                let (name, _, len) = tag(end);
+                Some((len.map(|_| Piece::End(name)), len.map_or(html.len(), |l| l + 2)))
+            }
+            Some(b'>') => Some((None, 3)),
+            _ => Some((None, to(">", 2))),
+        };
+    }
+    if bytes.get(1).is_some_and(u8::is_ascii_alphabetic) {
+        let (name, attributes, len) = tag(&html[1..]);
+        return Some((len.map(|_| Piece::Start(name, attributes)), len.map_or(html.len(), |l| l + 1)));
+    }
+    None
+}
+```
+
+A comment ends at the first `-->` or `--!>`, found in one pass, so a
+block of many comments costs one reading of it, however its comments end.
+
+```rust
+fn comment_end(html: &str) -> usize {
+    let body = &html[4..];
+    body.match_indices('>')
+        .map(|(i, _)| i)
+        .find(|&i| body[..i].ends_with("--") || body[..i].ends_with("--!"))
+        .map_or(html.len(), |i| 4 + i + 1)
+}
+```
+
+`tag` reads a tag's name and attributes, after its `<` or `</`, as the
+engine's tokenizer does: the name runs to a space, `/` or `>`; an
+attribute's name to a space, `/`, `>` or `=`; a value is in double or
+single quotes or, without quotes, runs to a space or `>`. Names are
+lower-cased; a repeated attribute keeps its first value, the names seen
+kept in a set, so a tag of many attributes is read in one pass. The
+length is `None` when the tag doesn't end.
+
+```rust
+fn tag(html: &str) -> (String, Vec<(String, String)>, Option<usize>) {
+    let space = |b: u8| matches!(b, b'\t' | b'\n' | b'\x0c' | b'\r' | b' ');
+    let bytes = html.as_bytes();
+    let run = |from: usize, stop: &dyn Fn(u8) -> bool| from + bytes[from..].iter().position(|&b| stop(b)).unwrap_or(bytes.len() - from);
+    let end = run(0, &|b| space(b) || b == b'/' || b == b'>');
+    let name = html[..end].to_ascii_lowercase();
+    let mut attributes: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut i = end;
+    loop {
+        i = run(i, &|b| !space(b) && b != b'/');
+        match bytes.get(i) {
+            None => return (name, attributes, None),
+            Some(b'>') => return (name, attributes, Some(i + 1)),
+            Some(_) => {}
+        }
+        let key_end = run(i + 1, &|b| space(b) || b == b'/' || b == b'>' || b == b'=');
+        let key = html[i..key_end].to_ascii_lowercase();
+        i = run(key_end, &|b| !space(b));
+        let mut value = String::new();
+        if bytes.get(i) == Some(&b'=') {
+            i = run(i + 1, &|b| !space(b));
+            match bytes.get(i) {
+                Some(&q @ (b'"' | b'\'')) => {
+                    let Some(close) = html[i + 1..].find(char::from(q)) else { return (name, attributes, None) };
+                    value = html[i + 1..i + 1 + close].to_string();
+                    i += close + 2;
+                }
+                _ => {
+                    let value_end = run(i, &|b| space(b) || b == b'>');
+                    value = html[i..value_end].to_string();
+                    i = value_end;
+                }
+            }
+        }
+        if seen.insert(key.clone()) {
+            attributes.push((key, value));
+        }
+    }
+}
+```
+
+`clean_raw_html` walks the tree, each element's children at a time, and
+skips an image's, whose raw tags are its `alt` text.
+
+```rust
+fn clean_raw_html<'a>(root: &'a AstNode<'a>) -> HashMap<usize, String> {
+    let mut written = HashMap::new();
+    let mut stack = vec![root];
+    while let Some(parent) = stack.pop() {
+        clean_children(parent, &mut written);
+        stack.extend(parent.children().filter(|c| !matches!(c.data().value, NodeValue::Image(_))));
+    }
+    written
+}
+
+fn clean_children<'a>(parent: &'a AstNode<'a>, written: &mut HashMap<usize, String>) {
+    let mut raw: Vec<&'a AstNode<'a>> = Vec::new();
+    let mut items: Vec<(Option<usize>, Option<Piece>, &'a AstNode<'a>)> = Vec::new();
+    for child in parent.children() {
+        let html = match child.data().value {
+            NodeValue::HtmlBlock(ref block) => Some(pieces(&block.literal)),
+            NodeValue::HtmlInline(ref literal) => Some(pieces(literal)),
+            _ => None,
+        };
+        match html {
+            Some(html) => {
+                items.extend(html.into_iter().map(|p| (Some(raw.len()), Some(p), child)));
+                raw.push(child);
+            }
+            None => items.push((None, None, child)),
+        }
+    }
+    if raw.is_empty() {
+        return;
+    }
+    let shown = match_tags(&items.iter().map(|(_, p, _)| p.as_ref()).collect::<Vec<_>>());
+    let mut out = vec![String::new(); raw.len()];
+    for ((at, _, node), shown) in items.into_iter().zip(shown) {
+        match (at, shown) {
+            (Some(at), Some(html)) => out[at].push_str(&html),
+            (None, None) => node.detach(),
+            _ => {}
+        }
+    }
+    for (node, html) in raw.into_iter().zip(out) {
+        written.insert(node_key(node), html);
+    }
+}
+```
+
+`match_tags` is what each of one element's children is written as: for
+a piece of raw HTML, its HTML, or `None` when it is removed; for a node
+of the tree (`None` in), `Some` to keep it and `None` to take it out
+(inside a `script`'s start and end). Open tags are counted by name, so
+an end with no start is passed over without a search.
+
+```rust
+fn match_tags(items: &[Option<&Piece>]) -> Vec<Option<String>> {
+    let mut out: Vec<Option<String>> = items.iter().map(|p| p.is_none().then(String::new)).collect();
+    let mut open: Vec<(&str, usize)> = Vec::new();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut unclosed: HashSet<&str> = HashSet::new();
+    let mut i = 0;
+    while i < items.len() {
+        match items[i] {
+            None => {}
+            Some(Piece::Text(text)) => out[i] = Some(escape_text(text)),
+            Some(Piece::Start(name, attributes)) => {
+                let name = name.as_str();
+                if CONTENT_GOES.contains(&name) {
+                    let end = if unclosed.contains(name) {
+                        None
+                    } else {
+                        items[i + 1..].iter().position(|p| matches!(p, Some(Piece::End(n)) if n == name))
+                    };
+                    match end {
+                        Some(end) => {
+                            out[i..=i + 1 + end].fill(None);
+                            i += end + 2;
+                            continue;
+                        }
+                        None => {
+                            unclosed.insert(name);
+                        }
+                    }
+                } else if VOID.contains(&name) {
+                    out[i] = start_tag(name, attributes).or_else(|| {
+                        let alt = attributes.iter().find(|(k, _)| k == "alt");
+                        alt.filter(|_| name == "img").map(|(_, v)| escape_text(v))
+                    });
+                } else if KEPT.contains(&name) {
+                    open.push((name, i));
+                    *counts.entry(name).or_default() += 1;
+                }
+            }
+            Some(Piece::End(name)) => {
+                let name = name.as_str();
+                if counts.get(name).copied().unwrap_or(0) > 0 {
+                    while let Some((top, start)) = open.pop() {
+                        if let Some(n) = counts.get_mut(top) {
+                            *n -= 1;
+                        }
+                        if top == name {
+                            if let Some(Piece::Start(_, attributes)) = items[start] {
+                                if let Some(tag) = start_tag(name, attributes) {
+                                    out[start] = Some(tag);
+                                    out[i] = Some(format!("</{name}>"));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+```
+
+`start_tag` writes a kept tag with its kept attributes, or `None` when
+the tag is removed: an `a` or `img` whose address is refused or missing.
+A number is digits only (`start` may have a `-`), a few of them, so it
+can't hold anything but a number.
+
+```rust
+fn start_tag(name: &str, attributes: &[(String, String)]) -> Option<String> {
+    let number = |v: &str, signed: bool| {
+        let digits = if signed { v.strip_prefix('-').unwrap_or(v) } else { v };
+        (!digits.is_empty() && digits.len() <= 6 && digits.bytes().all(|b| b.is_ascii_digit())).then(|| v.to_string())
+    };
+    let mut tag = format!("<{name}");
+    let mut address = false;
+    for (key, value) in attributes.iter().filter(|(k, _)| attributes_of(name).contains(&k.as_str())) {
+        let value = value.trim_matches(|c: char| c.is_ascii_whitespace());
+        let kept = match key.as_str() {
+            "open" => {
+                tag.push_str(" open");
+                None
+            }
+            "start" => number(value, true),
+            "colspan" | "rowspan" | "width" | "height" => number(value, false),
+            "align" => ["left", "center", "right"].iter().find(|a| a.eq_ignore_ascii_case(value)).map(|a| a.to_string()),
+            "title" | "alt" => Some(escape_attribute(value)),
+            _ => {
+                let url = decode_references(value);
+                if !is_web_address(&url) {
+                    return None;
+                }
+                address = true;
+                let mut href = String::new();
+                let _ = comrak::html::escape_href(&mut href, &url, false);
+                Some(href)
+            }
+        };
+        if let Some(kept) = kept {
+            let _ = write!(tag, " {key}=\"{kept}\"");
+        }
+    }
+    if matches!(name, "a" | "img") && !address {
+        return None;
+    }
+    tag.push_str(if VOID.contains(&name) { " />" } else { ">" });
+    Some(tag)
+}
+```
+
+Text and `title` and `alt` are escaped so they can't be markup: `<` and
+`>` everywhere, and `"` in an attribute's value. An `&` is left, so a
+character reference shows as its character.
+
+```rust
+fn escape_text(text: &str) -> String {
+    text.replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn escape_attribute(text: &str) -> String {
+    escape_text(text).replace('"', "&quot;")
+}
+```
+
+`decode_references` reads an address's character references as the
+engine reads them in an attribute, so an address is judged as the
+engine will follow it: a numeric one (`&#106;`, `&#x6A;`, its `;`
+optional), and the named ones that stand for an ASCII character or a
+no-break space, which are the ones that can change how an address is
+read (`&colon;`, `&sol;`, `&Tab;` and the like; `&amp;`, `&lt;`, `&gt;`
+and `&quot;` also without their `;`, unless a letter, digit or `=`
+follows). Any other `&` is kept as it is. The address is then written
+from what was read, `&` escaped, so the engine reads back exactly the
+address that was judged: a name not in this list is a literal `&…;` in
+the address, never a character the judgement didn't see.
+
+```rust
+const REFERENCES: &[(&str, char)] = &[
+    ("amp", '&'), ("AMP", '&'), ("lt", '<'), ("LT", '<'), ("gt", '>'), ("GT", '>'), ("quot", '"'), ("QUOT", '"'),
+    ("apos", '\''), ("Tab", '\t'), ("NewLine", '\n'), ("nbsp", '\u{a0}'), ("excl", '!'), ("num", '#'),
+    ("dollar", '$'), ("percnt", '%'), ("lpar", '('), ("rpar", ')'), ("ast", '*'), ("midast", '*'), ("plus", '+'),
+    ("comma", ','), ("period", '.'), ("sol", '/'), ("colon", ':'), ("semi", ';'), ("equals", '='), ("quest", '?'),
+    ("commat", '@'), ("lsqb", '['), ("lbrack", '['), ("bsol", '\\'), ("rsqb", ']'), ("rbrack", ']'), ("Hat", '^'),
+    ("lowbar", '_'), ("UnderBar", '_'), ("grave", '`'), ("DiacriticalGrave", '`'), ("lcub", '{'), ("lbrace", '{'),
+    ("verbar", '|'), ("vert", '|'), ("VerticalLine", '|'), ("rcub", '}'), ("rbrace", '}'),
+];
+const BARE: &[&str] = &["amp", "AMP", "lt", "LT", "gt", "GT", "quot", "QUOT"];
+
+fn decode_references(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp + 1..];
+        let (c, len) = reference(rest).unwrap_or(('&', 0));
+        out.push(c);
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn reference(after: &str) -> Option<(char, usize)> {
+    if let Some(number) = after.strip_prefix('#') {
+        let (hex, digits) = match number.strip_prefix(['x', 'X']) {
+            Some(digits) => (true, digits),
+            None => (false, number),
+        };
+        let len = digits.bytes().take_while(|b| if hex { b.is_ascii_hexdigit() } else { b.is_ascii_digit() }).count();
+        if len == 0 {
+            return None;
+        }
+        let radix = if hex { 16 } else { 10 };
+        let code = digits[..len].chars().filter_map(|d| d.to_digit(radix)).fold(0u32, |n, d| (n * radix + d).min(0x11_0000));
+        let c = char::from_u32(code).filter(|&c| c != '\0').unwrap_or('\u{fffd}');
+        let semi = usize::from(digits[len..].starts_with(';'));
+        return Some((c, 1 + usize::from(hex) + len + semi));
+    }
+    let name_len = after.bytes().take_while(u8::is_ascii_alphanumeric).count();
+    let name = &after[..name_len];
+    if after[name_len..].starts_with(';') {
+        return REFERENCES.iter().find(|(n, _)| *n == name).map(|&(_, c)| (c, name_len + 1));
+    }
+    BARE.iter()
+        .filter(|n| after.starts_with(**n))
+        .find(|n| !after[n.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '='))
+        .and_then(|n| REFERENCES.iter().find(|(r, _)| r == n))
+        .map(|&(n, c)| (c, n.len()))
+}
+```
 
 ### Links and images
 
@@ -1256,8 +1811,8 @@ The document holds the policy the view is served with (`CSP`, below) in a
 from the handler; no referrer, so an image from the web isn't told the
 file's path (the page's address is its path); both colour schemes,
 following the system; and our one style sheet, `STYLE`, the only styles
-a page has. The file's own HTML was dropped by `to_html`, so it has no
-styles or scripts of its own.
+a page has. The file's own HTML was cleaned by `to_html`, which keeps no
+`style` or `class`, so it has no styles or scripts of its own.
 
 The look is the Sidebar's (`assets/chrome/pane.html`): its greys for the
 text, the muted text, the lines and the selection, on a plain page, in
@@ -1268,8 +1823,11 @@ are underlined in grey, not coloured. GitHub's callouts are told apart
 by a glyph rather than by colour (a note's i and a tip's ✓ in a ring,
 an important one's ! in a box, a warning's ! and a caution's ✕ filled),
 and a task list's boxes are drawn by the sheet, empty or filled, not as
-the engine's controls. The sheet loads nothing: no web font, image or
-other sheet, so a page's look needs nothing from outside the browser.
+the engine's controls. The tags raw HTML may keep ("Raw HTML") are
+drawn in the same greys: a `kbd` as a key, outlined, and a `mark`'s
+highlight the selection's grey, not the engine's yellow. The sheet loads
+nothing: no web font, image or other sheet, so a page's look needs
+nothing from outside the browser.
 
 ```rust
 const STYLE: &str = r#"
@@ -1315,6 +1873,11 @@ code { padding: 0.1em 0.35em; border-radius: 4px; background: var(--tint-strong)
 pre { padding: 12px 16px; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--tint);
   font-size: 0.875em; line-height: 1.5; white-space: pre; overflow-wrap: normal; }
 pre code { padding: 0; border-radius: 0; background: none; font-size: 1em; }
+kbd { padding: 0.1em 0.4em; border: 1px solid var(--rule); border-radius: 4px; box-shadow: inset 0 -1px 0 var(--rule);
+  font-size: 0.8125em; }
+mark { background: var(--select); color: inherit; }
+details { margin: 0 0 1em; }
+summary { cursor: pointer; }
 blockquote { padding: 0 0 0 1em; border-left: 3px solid var(--rule); color: var(--muted); }
 blockquote > :last-child, .markdown-alert > :last-child, li > :last-child, dd > :last-child { margin-bottom: 0; }
 .markdown-alert { padding: 10px 16px 12px; border-left: 3px solid var(--rule); border-radius: 4px 8px 8px 4px;
