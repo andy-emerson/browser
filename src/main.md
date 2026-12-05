@@ -5300,9 +5300,21 @@ editor page the text when another changed it (`edited`). A file's text is
 dropped when no page of the rows shows the file any more (`prune_docs`):
 closing the last page that shows a file with unsaved edits asks first
 ("Closing with unsaved edits"), so edits are lost there only once the
-user has said Discard. They are lost at quit by the Mac's ⌘Q, and by a
-termination signal, which ask nothing (D226). Nothing of the text is
-ever written but by a download.
+user has said Discard. These lose them without asking:
+
+- the Mac's ⌘Q, and a termination signal (D226; "Closing with unsaved
+  edits" says why);
+- not yet asked (the Human's ruling E, 2026-12-05, that they will ask
+  is not built): an address typed over the last page showing the file
+  (`navigate_typed`), a link in its preview to another Markdown file,
+  followed in the page's own place (`open_markdown_here`), and Home on
+  it, which puts the launcher or the home address in its place
+  (`go_home`). Each takes the page off the file, and the text goes with
+  the next `prune_docs`.
+
+Back and Forward act only on a web page's view (`user_load`), so on a
+Markdown page they change nothing, and lose nothing. Nothing of the text
+is ever written but by a download.
 
 **Reload** (E8) renders the page's preview again from the text being
 edited, if any, without reading the file (`reload_markdown`, above),
@@ -5852,8 +5864,11 @@ What asks, and what follows each answer:
   file has unsaved edits, the last page showing it or not: Discard drops
   the one text every page of that file edits.
 - **Closing the window** (`close_window`) asks about each file with
-  unsaved edits in turn, one question each, over the first page in the
-  rows that shows it, as a Mac document app asks about each document as
+  unsaved edits in turn (the files in the order of their first pages in
+  the rows), one question each, over a page that shows the file: the one
+  already held for it, if any, else one whose Markdown view is running,
+  else the first in the rows, whose lane is then selected so its view is
+  built. So it asks as a Mac document app asks about each document as
   it quits (TextEdit's Review Changes): one question per file can say
   which file it means, where one question listing them would need a box
   of its own. Cancel on any of them stops the quit, and the browser stays

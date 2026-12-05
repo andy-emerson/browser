@@ -311,8 +311,13 @@ save the changes made to the document…?"), with Download for Save, as
 saving is downloading here (D226): the file's name in the heading, and
 under it what Discard does. Its answers (`Unsaved`) are Download, the
 default (Return), Discard, and Cancel (Escape); the dialog that asks it
-is a page's dialog box (`wrapper::ask_unsaved`), and a box that goes
-unanswered (its view gone) answers Cancel.
+is a page's dialog box (`wrapper::ask_unsaved`). A box whose view goes
+before it is answered goes with it: on Linux it is never answered (the
+view's dialogs are forgotten as it is destroyed); on the Mac it is
+dropped with its panel and answers Cancel, to a view already gone, which
+main drops as stale. Either way main's hold on the page ends once the
+page's running view is no longer the one that asked (`main.md`, "Closing
+with unsaved edits").
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -4815,9 +4815,11 @@ The box is sized by `fit` and put in the middle of the panel by `centre`.
 From the top: the heading in bold, the page's words wrapped to the box's
 width in a scrolled area (left out if there are none), the fields, and at
 the bottom right OK, with Cancel to its left; a third button (Discard,
-which only the question about unsaved edits has) at the bottom left,
-apart from them, where the Mac's save question puts Don't Save (a
-button box puts a secondary child at the far end). A button box makes
+which only the question about unsaved edits has) apart from them, where
+the Mac's save question puts Don't Save: leftmost, at the bottom left,
+when the buttons are side by side (a button box puts a secondary child
+at the far end), and first, at the top, when a page too narrow for them
+stacks them (`fit`). A button box makes
 its buttons one width, the widest's; three of Download's width don't fit
 side by side in the box, so with a third button each is as wide as its
 own title. Its look is
