@@ -342,7 +342,9 @@ once the loop has ended, when there is no one left to tell.
   page"); `modes`, each Markdown page's mode (Edit, Preview, or a split's
   half, `ui::Modes`), kept over a restart in the navigator's file too, and
   `docs`, each edited file's text, by its address and whether its
-  pages were made from a link ("The Markdown editor"); and `typed_sign_in`, the name and password split from an
+  pages were made from a link ("The Markdown editor"), and
+  `downloads_due`, the Markdown pages whose download waits for their
+  file's text to be read ("Downloading"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
   hands it to that page's load (`load_user`);
 - `backgrounds`, the background the engine last reported for each view
@@ -424,6 +426,7 @@ struct Browser {
     judged: ui::Marks,
     modes: ui::Modes,
     docs: HashMap<DocKey, Doc>,
+    downloads_due: Vec<(String, DocKey)>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -959,6 +962,7 @@ impl Browser {
             judged,
             modes,
             docs: HashMap::new(),
+            downloads_due: Vec::new(),
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -2953,6 +2957,7 @@ impl Browser {
             ViewEvent::Editor(message) => self.handle_editor(id, message),
             ViewEvent::MarkdownRead { url, judged, read } => self.markdown_read((url, judged), read),
             ViewEvent::Rendered(how) => self.rendered(id, how),
+            ViewEvent::Saved { n, saved } => self.markdown_saved(id, n, saved),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
             ViewEvent::Icon(png) => {
@@ -3670,6 +3675,11 @@ impl Browser {
             C::ShowFavorites => self.show_tab(ui::Tab::Favorites),
             C::ToggleLaneFavorite => self.toggle_lane_favorite(),
             C::TogglePreview => self.toggle_preview(),
+            C::DownloadMarkdown => {
+                if let Some(id) = self.focused() {
+                    self.download_markdown(&id);
+                }
+            }
         }
     }
 
@@ -5231,7 +5241,7 @@ kept while the page lives:
   more after it for changes made during it, no timer). Split is greyed
   where the lane holds three pages already (D177). Closing either half,
   or moving it away, leaves the other as itself (`ui::Navigator::unsplit`,
-  in `apply_as`). Download is greyed until it is built (task 3).
+  in `apply_as`). Download acts in every mode ("Downloading", below).
 
 **One text per file** (E4). The text being edited is `docs`', by the
 file's address, and apart for pages made from a link (`judged`): such a
@@ -5358,7 +5368,8 @@ impl Browser {
         if m.editor.is_none() && m.preview.is_none() {
             return false;
         }
-        let bar = editor::Bar::of(mode, self.ui.rows.lane_has_room(id), self.doc_notice(&m.doc_key()));
+        let readable = !matches!(self.docs.get(&m.doc_key()), Some(Doc::Failed(_)));
+        let bar = editor::Bar::of(mode, self.ui.rows.lane_has_room(id), readable, self.doc_notice(&m.doc_key()));
         if let Some(e) = m.editor.as_mut().filter(|e| e.ready && e.bar.as_ref() != Some(&bar)) {
             let _ = e.view.evaluate_script(&editor::ToEditor::Bar(bar.clone()).script());
             e.bar = Some(bar);
@@ -5446,6 +5457,11 @@ impl Browser {
         let crlf = matches!(doc, Doc::Ready { endings: editor::LineEndings::Crlf, .. });
         testlog::event!("markdown-doc", { "url": url, "judged": key.1, "ready": matches!(doc, Doc::Ready { .. }), "crlf": crlf });
         self.docs.insert(key.clone(), doc);
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.downloads_due).into_iter().partition(|(_, k)| *k == key);
+        self.downloads_due = waiting;
+        for (page, _) in due {
+            self.start_download(&page);
+        }
         if let Some(Doc::Ready { buffer, .. }) = self.docs.get(&key) {
             for r in self.running.values_mut() {
                 let Running::Markdown(m) = r else { continue };
@@ -5567,7 +5583,8 @@ greyed button would do (the page greys them, but Rust decides):
   where it led). From a split's
   editor it unsplits: the preview beside it is closed, as its × would
   close it, and the editor is left in Edit (`unsplit`).
-- **Download**: not built yet (task 3), so nothing.
+- **Download**, from any mode: the file's text goes out as a download
+  (`download_markdown`, "Downloading", below).
 
 `split_partner` is a split's other half (`apply_as` keeps the pairs
 whole, so it is the page beside). A page the user names (an address
@@ -5591,6 +5608,7 @@ impl Browser {
                     self.close_page(&preview);
                 }
             }
+            (Ask::Download, _) => self.download_markdown(id),
             (Ask::Split, Mode::Edit | Mode::Preview) => {
                 if let Some(new) = self.ui.rows.split_beside(id) {
                     if let Some(mark) = self.judged.get(id).filter(|(at, _)| *at == url).cloned() {
@@ -5644,6 +5662,67 @@ impl Browser {
             ui::Mode::Edit => self.set_mode(&id, ui::Mode::Preview),
             ui::Mode::Preview => self.set_mode(&id, ui::Mode::Edit),
             ui::Mode::SplitEdit | ui::Mode::SplitPreview => {}
+        }
+    }
+}
+```
+
+### Downloading
+
+A Markdown page's Download (its bar's button, ⌘S or Ctrl+S, the menus'
+Download Markdown; W5 task 3, D226) writes the file's text as a
+download: Mako never writes the file itself, and saving is downloading.
+The text is the one being edited, if the file is (`docs`), or else the
+file's, read first as the editor reads it; a download asked before the
+text is read waits for it (`downloads_due`) and starts when it comes
+(`markdown_read`), or is dropped if it couldn't be read, the bar saying
+why. A text that couldn't be read is read again for the Download, as for
+Edit or Reload: the user asked. The bytes are the text with the file's
+line endings put back (E9, `editor::Buffer::bytes`), and they are written
+on the page's reader under the file's own name in the downloads folder,
+numbered if that name is taken there (`wrapper::save_download`). The
+download is listed with the engine's, numbered from the same count
+(`wrapper::Downloads::number`): started as it is asked, then saved where
+it went, all its bytes, and finished, or failed if it couldn't be
+written (`markdown_saved`).
+
+```rust
+impl Browser {
+    fn download_markdown(&mut self, id: &str) {
+        let Some(Running::Markdown(m)) = self.running.remove(id) else { return };
+        let key = m.doc_key();
+        self.retry_doc(&m.url);
+        let ready = matches!(self.docs.get(&key), Some(Doc::Ready { .. }));
+        if !ready {
+            self.ensure_doc(id, &m);
+            self.downloads_due.push((id.to_string(), key));
+        }
+        self.running.insert(id.to_string(), Running::Markdown(m));
+        testlog::event!("markdown-download-asked", { "entry": id, "ready": ready });
+        if ready {
+            self.start_download(id);
+        }
+    }
+
+    fn start_download(&mut self, id: &str) {
+        let Some(Running::Markdown(m)) = self.running.get(id) else { return };
+        let Some(Doc::Ready { buffer, endings }) = self.docs.get(&m.doc_key()) else { return };
+        let Some(folder) = wrapper::downloads_folder() else { return };
+        let name = m.reach.file().file_name().map_or_else(|| std::ffi::OsString::from("download.md"), std::ffi::OsStr::to_os_string);
+        let n = self.downloads.number();
+        wrapper::save_download(&m.reader, folder, name, buffer.bytes(*endings), &m.to, n);
+        self.download_changed(n, ui::DownloadEvent::Started);
+    }
+
+    fn markdown_saved(&mut self, id: &str, n: u64, saved: Result<(PathBuf, u64), String>) {
+        testlog::event!("markdown-saved", { "entry": id, "n": n, "ok": saved.is_ok() });
+        match saved {
+            Ok((path, bytes)) => {
+                self.download_changed(n, ui::DownloadEvent::Saving(path));
+                self.download_changed(n, ui::DownloadEvent::Progress { received: bytes, total: Some(bytes) });
+                self.download_changed(n, ui::DownloadEvent::State(ui::DownloadState::Finished));
+            }
+            Err(_) => self.download_changed(n, ui::DownloadEvent::State(ui::DownloadState::Failed)),
         }
     }
 }

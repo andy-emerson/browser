@@ -471,6 +471,9 @@ What a page's view or shell reports:
   the editor (`read_for_editing`), with the file's address and whether
   the page was made from a link (its text is kept apart, `main.md`); or
   the sentence for why there are none (too large, unreadable).
+- `Saved`: a Markdown page's text was written as a download
+  (`save_download`), download number `n`: where, and how many bytes, or
+  why it couldn't be.
 - `Rendered`: a Markdown page's view had its page answered, or can't
   have it: served (`served`), served as refused (`moved`), refused
   (`refused`), answered busy (`busy`), or its web process ended
@@ -517,6 +520,7 @@ pub enum ViewEvent {
     Editor(Option<viewer::editor::EditorMessage>),
     MarkdownRead { url: String, judged: bool, read: Result<Vec<u8>, String> },
     Rendered(&'static str),
+    Saved { n: u64, saved: Result<(PathBuf, u64), String> },
     SignInSent { site: String, name: String },
 }
 ```
@@ -1947,6 +1951,46 @@ pub fn read_for_editing(reader: &MarkdownReader, reach: viewer::markdown::Reach,
         testlog::event!("markdown-read", { "entry": to.key.page, "url": url, "ok": read.is_ok() });
         to.send(ViewEvent::MarkdownRead { url, judged, read });
     }));
+}
+```
+
+`save_download` writes a Markdown page's text as a download (W5, task 3,
+D226: saving is downloading): `bytes`, in `folder` (the downloads folder,
+`downloads_folder`, made if it is missing), under `name`, the page's
+file's own name, numbered as a download's is when that name is taken
+there (`numbered`: `notes.md`, then `notes (1).md`). It runs on the
+page's reader, as every file of the page is read there, so a stalled
+disk holds that page alone. The file is made new (`create_new`): a name
+taken between its numbering and its making is numbered again, so
+nothing already in the folder is written over, the page's own file
+among them when the downloads folder is its folder. Mako writes nothing
+else of the page: the original is never opened for writing. It sends the
+path and the bytes written, or why it failed, as `Saved`.
+
+```rust
+pub fn save_download(reader: &MarkdownReader, folder: PathBuf, name: OsString, bytes: Vec<u8>, to: &ViewSender, n: u64) {
+    let to = to.clone();
+    reader.0.run(Box::new(move |read| {
+        let saved = if read { write_new(&folder, &name, &bytes) } else { Err("busy".to_string()) };
+        testlog::event!("markdown-download", { "entry": to.key.page, "n": n, "saved": saved.as_ref().map(|(p, _)| p).ok(), "error": saved.as_ref().err() });
+        to.send(ViewEvent::Saved { n, saved });
+    }));
+}
+
+fn write_new(folder: &Path, name: &OsStr, bytes: &[u8]) -> Result<(PathBuf, u64), String> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    for _ in 0..1000 {
+        let path = numbered(folder, name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                return file.write_all(bytes).and_then(|()| file.sync_all()).map(|()| (path, bytes.len() as u64)).map_err(|e| e.to_string());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("no free name".to_string())
 }
 ```
 

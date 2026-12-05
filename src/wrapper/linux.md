@@ -3420,11 +3420,20 @@ one here, and is shown finished, as WebKit reports it.
 The handlers hold no reference to the download, which holds them, so
 nothing keeps it alive in a cycle: `running` holds it until it ends.
 
+`number` takes the next number for a download of the browser's own, not
+the engine's: a Markdown page's text downloaded (W5, `wrapper/mod.md`,
+`save_download`), listed as any download is.
+
 ```rust
 impl Downloads {
-    fn follow(&self, download: &webkit2gtk::Download) {
+    pub fn number(&self) -> u64 {
         let id = self.next.get();
         self.next.set(id + 1);
+        id
+    }
+
+    fn follow(&self, download: &webkit2gtk::Download) {
+        let id = self.number();
         self.running.borrow_mut().insert(id, download.clone());
         (self.report)(id, DownloadEvent::Started);
         let report = self.report.clone();

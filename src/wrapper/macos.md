@@ -3735,11 +3735,20 @@ impl Downloads {
 response is plain and the front piece itself, its delegate: it gets a
 number, is reported started, and its progress is followed.
 
+`number` takes the next number for a download of the browser's own, not
+the engine's, as on Linux (W5's Markdown downloads, `wrapper/mod.md`,
+`save_download`). Unchecked on a Mac.
+
 ```rust
 impl Downloads {
-    fn follow(&self, download: &WKDownload, plain: bool, delegate: Retained<NSObject>) {
+    pub fn number(&self) -> u64 {
         let id = self.next.get();
         self.next.set(id + 1);
+        id
+    }
+
+    fn follow(&self, download: &WKDownload, plain: bool, delegate: Retained<NSObject>) {
+        let id = self.number();
         let url = wry_name(download).unwrap_or_default();
         let phase = Phase::Running(self.watch_progress(id, download, plain));
         let download = download.retain();
@@ -7661,6 +7670,7 @@ fn accelerator(chord: mako::ui::Chord) -> muda::accelerator::Accelerator {
         Key::Char('r') => Code::KeyR,
         Key::Char('h') => Code::KeyH,
         Key::Char('p') => Code::KeyP,
+        Key::Char('s') => Code::KeyS,
         Key::Char('f') => Code::KeyF,
         Key::Char('g') => Code::KeyG,
         Key::Char('e') => Code::KeyE,

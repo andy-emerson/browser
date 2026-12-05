@@ -35642,8 +35642,8 @@ def scenario_markdown_edit_toggle():
     """W5 task 2: Edit · Preview on an unsplit Markdown page, by button and
     by key (the Human's rulings E3, E6, E7, 2026-12-05).
 
-    1. Typed, a.md opens in Preview: its bar's Preview pressed, Edit and
-       Split enabled, Download greyed, the text area hidden; the bar is our
+    1. Typed, a.md opens in Preview: its bar's Preview pressed, Edit,
+       Split and Download enabled, the text area hidden; the bar is our
        editor's page cut to 40 px above the preview (editor-rects: the bar
        at the page's top).
     2. Edit, clicked with the real pointer: the page is in Edit, the file
@@ -35707,10 +35707,10 @@ def scenario_markdown_edit_toggle():
     visible = lambda items, n: (items.get(n) or {}).get("visible")
     page = ((seen.get("arrange") or {}).get("detail") or {}).get("pages", [None])[0]
     bar = (first.get("div#bar") or {}).get("rect")
-    check(f"{label}: at first the page is in Preview: Preview pressed, Edit and Split enabled, Download greyed, no text area",
+    check(f"{label}: at first the page is in Preview: Preview pressed, Edit, Split and Download enabled, no text area",
           pressed(first, "button#preview") == "true" and pressed(first, "button#edit") == "false"
           and disabled(first, "button#edit") is False and disabled(first, "button#split") is False
-          and disabled(first, "button#download") is True and visible(first, "textarea#text") is False,
+          and disabled(first, "button#download") is False and visible(first, "textarea#text") is False,
           {k: (v.get("pressed"), v.get("disabled"), v.get("visible")) for k, v in first.items()})
     check(f"{label}: the bar is the editor's page, 40 px at the page's top, above the preview",
           isinstance(bar, list) and isinstance(page, list) and [round(bar[0]), round(bar[1]), round(bar[3])] == [page[0], page[1], 40],
@@ -35783,7 +35783,7 @@ def scenario_markdown_split():
        the same file right after it (the split's preview), in the split's
        preview mode, shown side by side.
     2. The editor's bar: Edit and Preview greyed, Split pressed and
-       enabled (it unsplits), Download greyed; the text area holds the file.
+       enabled (it unsplits), Download enabled; the text area holds the file.
     3. Typing in the editor shows in the preview, live: each change is a
        render of the split's preview (render-start, live), from the text
        (markdown-render), the last ending with what was typed; the renders
@@ -35849,8 +35849,8 @@ def scenario_markdown_split():
           all(seen.get("modes") or [None]) and len(pages) == 2 and pages[0][0] < pages[1][0], pages)
     bar = seen.get("bar") or {}
     state = {k: (bar.get(k) or {}).get("disabled") for k in ("button#edit", "button#preview", "button#split", "button#download")}
-    check(f"{label}: the split's editor greys Edit and Preview, keeps Split (pressed) and greys Download",
-          state == {"button#edit": True, "button#preview": True, "button#split": False, "button#download": True}
+    check(f"{label}: the split's editor greys Edit and Preview, keeps Split (pressed) and Download",
+          state == {"button#edit": True, "button#preview": True, "button#split": False, "button#download": False}
           and (bar.get("button#split") or {}).get("pressed") == "true", state)
     check(f"{label}: the split's editor holds the file's text", seen.get("text") == "# Split\n\nText.\n", seen.get("text"))
     renders = ed_renders(ev, preview)
@@ -36554,6 +36554,79 @@ def scenario_markdown_judged_doc():
           seen.get("judged text"))
 
 
+def scenario_markdown_download():
+    """W5 task 3: Download (D226: saving is downloading; E9).
+
+    The downloads folder is $HOME/Downloads, which holds notes.md itself,
+    written with CRLF lines: the original, which must never change.
+
+    1. notes.md typed, in Preview, unedited: Download clicked in its bar.
+       A download goes out as notes (1).md, the name taken by the original
+       (numbered as a download's is), its bytes the original's exactly
+       (the line endings put back); it is listed in the downloads, finished.
+    2. Edit, a line typed at the end, then Ctrl+S: notes (2).md, the edited
+       text with CRLF lines, the typed line's too.
+    3. The original is byte for byte as it was, and the folder holds only
+       the three files.
+    4. The menus' Download Markdown item is enabled on the page."""
+    home = WORK / f"home-dl-{time.time_ns()}"
+    (home / ".config").mkdir(parents=True)
+    (home / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
+    folder = home / "Downloads"
+    folder.mkdir()
+    original = b"# Notes\r\n\r\nOne.\r\n"
+    notes = folder / "notes.md"
+    notes.write_bytes(original)
+    url = "file://" + str(notes)
+    seen = {}
+
+    def saved(n_after, what):
+        return logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, what, after=n_after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "notes.md in Preview") is None:
+            return
+        bar = ed_items(st, "e1", "the bar")
+        seen["download enabled"] = (bar.get("button#download") or {}).get("disabled") is False
+        t = ed_click(st, wid, "e1", "button#download", "Download")
+        seen["first"] = t and saved(t, "the first download written")
+        seen["first listed"] = t and logged(lambda e: e["event"] == "downloads" and any(
+            i.get("name") == "notes (1).md" and i.get("state") == "finished" for i in e["detail"]["items"]),
+            "listed in the downloads, finished", after=t)
+        seen["menus"] = [e for e in events(CURRENT["log"]) if e["event"] == "menus"][-1:]
+        t = ed_click(st, wid, "e1", "button#edit", "Edit")
+        if not (t and ed_mode("e1", "edit", t, "Edit")):
+            return
+        ed_wait_text(st, "e1", "# Notes\n\nOne.\n", "the editor holds the file with line feeds")
+        xdo("key", "ctrl+End")
+        xdo("type", "Two.")
+        xdo("key", "Return")
+        ed_wait_text(st, "e1", "# Notes\n\nOne.\nTwo.\n", "the typed line")
+        t = time.time()
+        xdo("key", "ctrl+s")
+        seen["second"] = saved(t, "Ctrl+S: the second download written")
+        seen["end"] = time.time()
+
+    steps_run(None, drive, extra={"HOME": str(home)})
+    label = "W5 download"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: the bar's Download acts", seen.get("download enabled") is True)
+    first, second = folder / "notes (1).md", folder / "notes (2).md"
+    check(f"{label}: Download writes the file under its own name, numbered as it is taken: notes (1).md, the original's bytes",
+          first.exists() and first.read_bytes() == original, first.exists() and first.read_bytes())
+    check(f"{label}: it is listed in Mako's downloads, finished", bool(seen.get("first listed")))
+    check(f"{label}: Ctrl+S downloads the edited text, CRLF lines put back: notes (2).md",
+          second.exists() and second.read_bytes() == b"# Notes\r\n\r\nOne.\r\nTwo.\r\n", second.exists() and second.read_bytes())
+    check(f"{label}: the original is unchanged, byte for byte, and nothing else is written",
+          notes.read_bytes() == original and sorted(p.name for p in folder.iterdir()) == ["notes (1).md", "notes (2).md", "notes.md"],
+          sorted(p.name for p in folder.iterdir()))
+    menus = {i.get("command"): i.get("enabled") for i in ((seen.get("menus") or [{}])[0].get("detail") or {}).get("items") or []}
+    check(f"{label}: the menus' Download Markdown is enabled on the page", menus.get("download-markdown") is True, menus.get("download-markdown"))
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -36724,6 +36797,7 @@ SCENARIOS = {
     "markdown-split-named": scenario_markdown_split_named,
     "markdown-editor-drag": scenario_markdown_editor_drag,
     "markdown-judged-doc": scenario_markdown_judged_doc,
+    "markdown-download": scenario_markdown_download,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,

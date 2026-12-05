@@ -415,7 +415,7 @@ fn the_text_reaches_the_page_as_it_is() {
     let value: serde_json::Value = serde_json::from_str(call).unwrap();
     assert_eq!(value["text"], text);
     assert_eq!(value["epoch"], 7);
-    let script = ToEditor::Bar(Bar::of(Mode::Edit, true, "it's \"big\"")).script();
+    let script = ToEditor::Bar(Bar::of(Mode::Edit, true, true, "it's \"big\"")).script();
     let call = script.strip_prefix("window.makoEditor && window.makoEditor.bar(").and_then(|s| s.strip_suffix(");")).expect(&script);
     let value: serde_json::Value = serde_json::from_str(call).unwrap();
     assert_eq!(value["notice"], "it's \"big\"");
@@ -424,21 +424,22 @@ fn the_text_reaches_the_page_as_it_is() {
 
 The bar's buttons by mode (E7): unsplit, Edit · Preview act and Split
 does while the lane has room; a split's editor has Edit · Preview greyed
-and Split acting, to unsplit, whatever the room; Download is greyed
-(task 3). Fails if a split's editor can toggle, or Split is offered in a
+and Split acting, to unsplit, whatever the room; Download acts as it is
+told to. Fails if a split's editor can toggle, or Split is offered in a
 full lane.
 
 ```rust
 #[test]
 fn the_bars_buttons_follow_the_mode() {
     let b = |mode, room| {
-        let bar = Bar::of(mode, room, "");
+        let bar = Bar::of(mode, room, true, "");
         (bar.mode, bar.toggle, bar.split, bar.download)
     };
-    assert_eq!(b(Mode::Edit, true), ("edit", true, true, false));
-    assert_eq!(b(Mode::Preview, true), ("preview", true, true, false));
-    assert_eq!(b(Mode::Edit, false), ("edit", true, false, false), "a full lane");
-    assert_eq!(b(Mode::SplitEdit, false), ("split", false, true, false), "a split unsplits, full or not");
+    assert_eq!(b(Mode::Edit, true), ("edit", true, true, true));
+    assert_eq!(b(Mode::Preview, true), ("preview", true, true, true));
+    assert_eq!(b(Mode::Edit, false), ("edit", true, false, true), "a full lane");
+    assert_eq!(b(Mode::SplitEdit, false), ("split", false, true, true), "a split unsplits, full or not");
+    assert!(!Bar::of(Mode::Edit, true, false, "").download, "a text that couldn't be read");
 }
 ```
 
@@ -480,5 +481,30 @@ fn a_burst_during_a_render_makes_exactly_one_more() {
         assert_eq!(r.running(), running, "step {step}");
     }
     assert!(starts > 100, "control: renders were started ({starts})");
+}
+```
+
+## What a download writes
+
+A file's text goes out with its own line endings (E9): a CRLF file read
+and written unedited is its bytes again, and an edit's line feed is a
+`\r\n` there; an LF file is its bytes; a file of mixed endings comes
+out all `\r\n`. Fails if a download writes line feeds alone for a CRLF
+file, or adds carriage returns to an LF one.
+
+```rust
+#[test]
+fn a_download_writes_the_files_own_line_endings() {
+    let crlf = b"# A\r\n\r\nOne.\r\n";
+    let (mut b, endings) = Buffer::from_file(crlf).unwrap();
+    assert_eq!(b.bytes(endings), crlf.to_vec());
+    let end = b.text().encode_utf16().count() as u32;
+    b.edit(end, 0, "Two.\n", end + 5).unwrap();
+    assert_eq!(b.bytes(endings), b"# A\r\n\r\nOne.\r\nTwo.\r\n".to_vec());
+    let lf = b"# A\n\nOne.\n";
+    let (b, endings) = Buffer::from_file(lf).unwrap();
+    assert_eq!(b.bytes(endings), lf.to_vec());
+    let (b, endings) = Buffer::from_file(b"a\r\nb\nc").unwrap();
+    assert_eq!(b.bytes(endings), b"a\r\nb\r\nc".to_vec());
 }
 ```

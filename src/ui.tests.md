@@ -10761,6 +10761,7 @@ fn each_command_has_its_key_on_each_system() {
         (ShowFavorites, k(c('b'), "ctrl")),
         (ToggleLaneFavorite, k(c('d'), "ctrl+shift")),
         (TogglePreview, k(c('p'), "ctrl+shift")),
+        (DownloadMarkdown, k(c('s'), "ctrl")),
     ];
     let mac = [
         (NewRow, k(c('t'), "cmd")),
@@ -10790,6 +10791,7 @@ fn each_command_has_its_key_on_each_system() {
         (ShowFavorites, k(c('b'), "cmd+alt")),
         (ToggleLaneFavorite, k(c('d'), "cmd+shift")),
         (TogglePreview, k(c('p'), "cmd+shift")),
+        (DownloadMarkdown, k(c('s'), "cmd")),
     ];
     assert_eq!(mac.len(), Command::ALL.len() - 2, "the menus' own two items have no key (T9)");
     assert_eq!(linux.len(), Command::ALL.len() - 3, "nor has Use selection for find on Linux");
@@ -11197,7 +11199,7 @@ fn the_menus_are_d180s_on_each_system() {
     assert_eq!(
         flat(System::Mac),
         [
-            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
+            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, DownloadMarkdown, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious, UseSelectionForFind]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
@@ -11208,7 +11210,7 @@ fn the_menus_are_d180s_on_each_system() {
     assert_eq!(
         flat(System::Linux),
         [
-            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
+            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, DownloadMarkdown, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
@@ -11408,7 +11410,7 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
     use Command::*;
     let web = [
         Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize, ToggleFavorite,
-        ToggleLaneFavorite, TogglePreview,
+        ToggleLaneFavorite, TogglePreview, DownloadMarkdown,
     ];
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
@@ -11542,7 +11544,7 @@ view under it moves.
 #[test]
 fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
-    assert_eq!(menu_height(), 2 * MENU_PADDING + 28 * MENU_ROW + 5 * MENU_SEPARATOR, "28 items in 6 sections");
+    assert_eq!(menu_height(), 2 * MENU_PADDING + 29 * MENU_ROW + 5 * MENU_SEPARATOR, "29 items in 6 sections");
     let menu = |w: u32, h: u32| Rect {
         x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH,
         y: BAR_HEIGHT,
@@ -11550,10 +11552,11 @@ fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
         height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
     };
     assert_eq!(popup_panel(Popup::Menu, 1200, 800), menu(1200, 800));
-    // W5's Edit/Preview toggle made 28 items (D180: one item per command
-    // with a key), 9 px more than a window of the first size, 1200 by 800,
-    // has under the bar: the menu scrolls there, and fits from 820.
-    assert_eq!(popup_panel(Popup::Menu, 1200, 820).height, menu_height(), "it fits: no scrolling");
+    // W5's Edit/Preview toggle and Download made 29 items (D180: one item
+    // per command with a key), 34 px more than a window of the first size,
+    // 1200 by 800, has under the bar: the menu scrolls there, and fits
+    // from 845.
+    assert_eq!(popup_panel(Popup::Menu, 1200, 845).height, menu_height(), "it fits: no scrolling");
     assert!(popup_panel(Popup::Menu, 1200, 800).height < menu_height(), "at the first size it scrolls");
     assert_eq!(popup_panel(Popup::Menu, 10, 10), menu(MIN_WIDTH, MIN_HEIGHT), "the minimum: it scrolls");
     assert_eq!(downloads_panel(1200).x, 1200 - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH);

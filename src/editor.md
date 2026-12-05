@@ -66,7 +66,7 @@ message doesn't read.
 Its bar's buttons are messages too, naming nothing: Edit and Preview
 (`show-edit`, `show-preview`), Split (`split`) and Download
 (`download`). Whether a button may act now (Edit and Preview are greyed
-in a split, Download until it is built) is main's to check, by the
+in a split, Download where the text couldn't be read) is main's to check, by the
 page's mode, not the page's to say.
 
 ```rust
@@ -167,6 +167,24 @@ impl Buffer {
         let endings = if read.contains("\r\n") { LineEndings::Crlf } else { LineEndings::Lf };
         let text = if read.contains('\r') { read.replace("\r\n", "\n").replace('\r', "\n") } else { read.into_owned() };
         Some((Buffer::new(text)?, endings))
+    }
+}
+```
+
+`bytes` is the text as a download writes it (task 3): with the file's
+line endings put back, every line feed a carriage return and line feed
+for a file that had them (E9), and as it is otherwise. So a file of
+`\r\n` lines, downloaded unedited, is the same bytes again; what reading
+changed for good stays changed: a bad byte is U+FFFD, a lone `\r` a
+line feed, and a file of mixed endings has `\r\n` throughout.
+
+```rust
+impl Buffer {
+    pub fn bytes(&self, endings: LineEndings) -> Vec<u8> {
+        match endings {
+            LineEndings::Lf => self.text.clone().into_bytes(),
+            LineEndings::Crlf => self.text.replace('\n', "\r\n").into_bytes(),
+        }
     }
 }
 ```
@@ -347,8 +365,8 @@ The page is sent the text (`Text`, above) and its bar's state (`Bar`):
 which mode its page is in (`edit`, `preview`, or `split` for a split's
 editor, E7), and which buttons act. In a split, Edit and Preview are
 greyed and Split unsplits (E7). Split is greyed when the lane holds three
-pages already (E7), unless it would unsplit. Download is greyed until it
-is built (task 3). `notice` is a line the bar shows, or empty: that the
+pages already (E7), unless it would unsplit. Download acts unless the
+file's text couldn't be read (`download`). `notice` is a line the bar shows, or empty: that the
 file is too large to edit, or couldn't be read.
 
 ```rust
@@ -363,13 +381,13 @@ pub struct Bar {
 }
 
 impl Bar {
-    pub fn of(mode: Mode, room: bool, notice: &str) -> Bar {
+    pub fn of(mode: Mode, room: bool, download: bool, notice: &str) -> Bar {
         let (name, toggle, split) = match mode {
             Mode::Edit => ("edit", true, room),
             Mode::Preview | Mode::SplitPreview => ("preview", true, room),
             Mode::SplitEdit => ("split", false, true),
         };
-        Bar { mode: name, toggle, split, download: false, notice: notice.to_string() }
+        Bar { mode: name, toggle, split, download, notice: notice.to_string() }
     }
 }
 

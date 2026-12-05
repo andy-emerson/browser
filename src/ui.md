@@ -10677,15 +10677,17 @@ pub enum Command {
     ShowFavorites,
     ToggleLaneFavorite,
     TogglePreview,
+    DownloadMarkdown,
 }
 
 impl Command {
-    pub const ALL: [Command; 29] = [
+    pub const ALL: [Command; 30] = [
         Command::Settings,
         Command::NewRow,
         Command::ReopenClosedRow,
         Command::OpenAddress,
         Command::CloseRow,
+        Command::DownloadMarkdown,
         Command::Print,
         Command::Find,
         Command::FindNext,
@@ -10743,6 +10745,7 @@ impl Command {
             Command::ShowFavorites => "show-favorites",
             Command::ToggleLaneFavorite => "toggle-lane-favorite",
             Command::TogglePreview => "toggle-preview",
+            Command::DownloadMarkdown => "download-markdown",
         }
     }
 
@@ -10859,7 +10862,10 @@ the star's ⌘D. No other command has Y or B, nor D with Shift. W5's
 Edit/Preview toggle on a Markdown page is ⇧⌘P on the Mac and
 Ctrl+Shift+P on Linux, GitHub's key for its own Edit/Preview toggle
 (the Human, 2026-12-05, by D166: the habits of the active viewer's
-users); no other command has P with Shift (Print is P without it). In a
+users); no other command has P with Shift (Print is P without it).
+W5's Download of a Markdown page's text (task 3) is ⌘S and Ctrl+S, the
+Save key everywhere, since saving is downloading (D226); no other
+command has S. In a
 terminal on Linux Ctrl+H is the shell's erase and stays the
 terminal's, as every key but the way out does. `command` is the command a key is, if any:
 exactly that key and those modifiers, or the command's second key
@@ -10911,6 +10917,7 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::ShowFavorites => (Key::Char('b'), accel(false)),
         Command::ToggleLaneFavorite => (Key::Char('d'), accel(true)),
         Command::TogglePreview => (Key::Char('p'), accel(true)),
+        Command::DownloadMarkdown => (Key::Char('s'), accel(false)),
     };
     Some(Chord { key, mods })
 }
@@ -11261,6 +11268,7 @@ const MAC_MENUS: Menus = &[
             None,
             Some(Command::CloseRow),
             None,
+            Some(Command::DownloadMarkdown),
             Some(Command::Print),
         ],
     ),
@@ -11302,7 +11310,17 @@ const MAC_MENUS: Menus = &[
 ];
 
 pub const BUTTON_MENU: Menus = &[
-    ("File", &[Some(Command::NewRow), Some(Command::ReopenClosedRow), Some(Command::OpenAddress), Some(Command::CloseRow), Some(Command::Print)]),
+    (
+        "File",
+        &[
+            Some(Command::NewRow),
+            Some(Command::ReopenClosedRow),
+            Some(Command::OpenAddress),
+            Some(Command::CloseRow),
+            Some(Command::DownloadMarkdown),
+            Some(Command::Print),
+        ],
+    ),
     ("Edit", &[Some(Command::Find), Some(Command::FindNext), Some(Command::FindPrevious)]),
     (
         "View",
@@ -11384,6 +11402,7 @@ impl Command {
                 | C::ToggleFavorite
                 | C::ToggleLaneFavorite
                 | C::TogglePreview
+                | C::DownloadMarkdown
         );
         match viewer {
             Viewer::Page => true,
@@ -11482,6 +11501,7 @@ impl Ui {
                     Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
                     Command::ToggleLaneFavorite => self.lane_target().is_some(),
                     Command::TogglePreview => bar.is_some_and(|b| matches!(b.markdown_mode, Some(Mode::Edit | Mode::Preview))),
+                    Command::DownloadMarkdown => bar.is_some_and(|b| b.markdown_mode.is_some()),
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
                         view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
@@ -11550,6 +11570,7 @@ fn title(command: Command) -> &'static str {
         Command::ShowFavorites => "Show Favorites",
         Command::ToggleLaneFavorite => "Add Lane to Favorites",
         Command::TogglePreview => "Show Preview",
+        Command::DownloadMarkdown => "Download Markdown",
     }
 }
 ```
