@@ -871,6 +871,7 @@ pub fn build_content(
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
     as_table: impl Fn() + 'static,
     refuse_file: impl Fn(String) + 'static,
+    sent: impl Fn(String, String) + 'static,
 ) -> wry::Result<WebView> {
     let navigate: Rc<dyn Fn(String) -> bool> = Rc::new(navigate);
     let built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>> = Rc::default();
@@ -901,7 +902,7 @@ pub fn build_content(
     watch_presses(&view, pressed.clone());
     remember_file_links(&view, FileLinks { navigate: navigate.clone(), refuse: Box::new(refuse_file) });
     let behind = Behind { navigate, open: Box::new(behind), log: Box::new(on_link), pressed };
-    front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, ended, Box::new(as_table));
+    front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, (ended, Box::new(sent)), Box::new(as_table));
     if opener.is_none() {
         add_anchoring(&view)?;
         hear_file_links(&view)?;
@@ -4357,6 +4358,8 @@ wry 0.57.1 always gives a view a navigation delegate; were there none,
 the view would get no front piece, and run on wry's delegates alone.
 
 ```rust
+type SignIns = (Rc<RefCell<mako::ui::ViewNavigator>>, Box<dyn Fn(String, String)>);
+
 #[allow(clippy::too_many_arguments)]
 fn front_delegates(
     view: &WebView,
@@ -4365,7 +4368,7 @@ fn front_delegates(
     judge: impl Fn(String) -> bool + 'static,
     behind: Behind,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
-    nav: Rc<RefCell<mako::ui::ViewNavigator>>,
+    (nav, sent): SignIns,
     as_table: Box<dyn Fn()>,
 ) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
@@ -4384,6 +4387,7 @@ fn front_delegates(
         behind,
         on_failed: Box::new(on_failed),
         nav,
+        sent,
         as_table,
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
@@ -4454,7 +4458,9 @@ menu"), and whether the view keeps its site data (`keeps_site_data`), which neve
 (D154), for the sign-in passwords ("The sign-in box"), and what to do when
 the main frame's load fails (`on_failed`, from `build_content`), and how a link opened in the
 background is judged and opened (`behind`, below), and the view's
-navigator, told when the page's web process ends (`nav`).
+navigator, told when the page's web process ends (`nav`), and what to
+tell when a sign-in typed in an address is sent (`sent`, from
+`build_content`).
 
 ```rust
 struct FrontDelegateIvars {
@@ -4469,6 +4475,7 @@ struct FrontDelegateIvars {
     behind: Behind,
     on_failed: Box<dyn Fn(super::LoadFailed) -> bool>,
     nav: Rc<RefCell<mako::ui::ViewNavigator>>,
+    sent: Box<dyn Fn(String, String)>,
     as_table: Box<dyn Fn()>,
 }
 ```
@@ -4771,6 +4778,11 @@ define_class!(
                 return done.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
             }
             let key = sign_in_key(webview, self.ivars().keeps_site_data, challenge);
+            if let Some((typed, credential)) = answer_typed(challenge, &self.ivars().nav) {
+                key.keep(&credential);
+                done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&credential) as *mut NSURLCredential));
+                return (self.ivars().sent)(typed.site(), typed.name_shown());
+            }
             if let Some(kept) = key.answer_from_kept(challenge) {
                 return done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&kept) as *mut NSURLCredential));
             }
@@ -6968,6 +6980,40 @@ fn same_credential(a: &NSURLCredential, b: &NSURLCredential) -> bool {
         _ => false,
     };
     same(a.user(), b.user()) && same(a.password(), b.password())
+}
+```
+
+`answer_typed` is the name and password typed in the address the view is
+loading, as a credential for the session, if the challenge is the first
+for a sign-in from the origin they were typed for
+(`ViewNavigator::typed_sign_in`): its protection space's protocol, host
+and port, never a proxy's, and not after a failure
+(`previousFailureCount`). It is then kept as one typed in the box is
+(`keep`), the answer is logged (`typed-sign-in`, with the host), never
+with the name or password, and main is told at once for its notice
+(`FrontDelegate`'s `sent`, with the site and the user name). As on
+Linux; unchecked on a Mac.
+
+```rust
+fn answer_typed(
+    challenge: &NSURLAuthenticationChallenge,
+    nav: &RefCell<mako::ui::ViewNavigator>,
+) -> Option<(mako::ui::TypedSignIn, Retained<NSURLCredential>)> {
+    let space = challenge.protectionSpace();
+    if space.isProxy() {
+        return None;
+    }
+    let scheme = space.protocol().map(|p| p.to_string()).unwrap_or_default();
+    let host = space.host().to_string();
+    let port = u16::try_from(space.port()).ok().filter(|p| *p != 0);
+    let typed = nav.borrow_mut().typed_sign_in(&scheme, &host, port, challenge.previousFailureCount() > 0)?;
+    crate::testlog::event!("typed-sign-in", { "host": host });
+    let credential = NSURLCredential::credentialWithUser_password_persistence(
+        &NSString::from_str(&typed.name),
+        &NSString::from_str(&typed.password),
+        NSURLCredentialPersistence::ForSession,
+    );
+    Some((typed, credential))
 }
 ```
 

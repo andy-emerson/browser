@@ -468,6 +468,12 @@ What a page's view or shell reports:
   file's (`file`, the one it resolved to). Main gives it a lane that
   waits unloaded, as `OpenBehind`'s, and opens it in the Markdown viewer
   once it is selected.
+- `SignInSent`: a name and password typed in an address were just sent,
+  answering the page's request for a sign-in (`ui::ViewNavigator`'s
+  `typed_sign_in`): the site as the address names it and the user name as
+  shown (`ui::TypedSignIn::site`, `name_shown`), never the password. It
+  is sent at that moment, by the platform's sign-in handler, whatever
+  the server then answers and whatever becomes of the load or the view.
 
 ```rust
 #[derive(Debug)]
@@ -502,6 +508,7 @@ pub enum ViewEvent {
     OpenAsTable,
     OpenWeb(String),
     MarkdownBehind { link: String, file: String },
+    SignInSent { site: String, name: String },
 }
 ```
 
@@ -1389,7 +1396,7 @@ pub fn build_content_view(
         crate::wrapper::download_hooks(builder, downloads)
     };
     let (menu, failed, marks, behind, link, table) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone(), to.clone());
-    let file_refused = to.clone();
+    let (file_refused, sent) = (to.clone(), to.clone());
     let navigate = {
         let (nav, reader) = (nav.clone(), Reader::new(markdown_thread));
         move |url| judge(&judged, &nav, &reader, url)
@@ -1427,6 +1434,7 @@ pub fn build_content_view(
             testlog::event!("navigation", { "entry": file_refused.key.page, "url": url, "decision": "Refuse(PageFileLink)" });
             file_refused.send(ViewEvent::Refused(ui::Refused::PageFileLink));
         },
+        move |site: String, name: String| sent.send(ViewEvent::SignInSent { site, name }),
     )?;
     report_clicks(&view, to);
     report_dialogs(&view, to);
@@ -1447,8 +1455,9 @@ since nothing in it may run. What it may load and open is the library's
 (`viewer::markdown`, "The viewer's reach"); this is the view around it.
 Every part of the builder is part of its contract:
 
-- **No scripts.** The page has none: `to_html` drops the file's raw HTML,
-  and the page is ours around it. The engine runs none either:
+- **No scripts.** The page has none: `to_html` keeps only the raw HTML
+  its allowlist names, written anew (`markdown.md`, "Raw HTML"), and the
+  page is ours around it. The engine runs none either:
   JavaScript is turned off in the view before it loads anything
   (`wrapper::no_scripts`, by platform), and every answer carries the
   policy `markdown::CSP`, which names no script source. The view has no

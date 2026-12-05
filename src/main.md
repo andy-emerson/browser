@@ -337,8 +337,11 @@ once the loop has ended, when there is no one left to tell.
   until a title comes or the page is found to have none
   (`title_changed`, under "Events from a page's view"); `judged`, the
   Markdown pages whose address is the file a link resolved to, with that
-  address and the refusal a link of that kind gets, which are checked
-  again as they open ("A Markdown page");
+  address and the kind of link (`ui::Marks`), which are checked again as
+  they open, kept over a restart in the navigator's file ("A Markdown
+  page"); and `typed_sign_in`, the name and password split from an
+  address just typed, with the page it goes to, while `navigate_user`
+  hands it to that page's load (`load_user`);
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
@@ -412,9 +415,10 @@ struct Browser {
     refusals: HashMap<String, ErrorPage>,
     backgrounds: HashMap<String, [u8; 3]>,
     from_launcher: std::collections::HashSet<String>,
+    typed_sign_in: RefCell<Option<(String, ui::TypedSignIn)>>,
     loads: std::collections::HashSet<String>,
     blank_titles: std::collections::HashSet<String>,
-    judged: HashMap<String, (String, ui::Refused)>,
+    judged: ui::Marks,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -687,7 +691,8 @@ struct TerminalView {
 `launch` gets everything the browser needs before it shows anything, in
 this order: the data folder with the old site-data folder deleted, the
 navigator from its file (`ui::NavigatorFile::read`), logging a damaged
-file set aside, the window, opened where the file says (`open_window`),
+file set aside, with `judged` from the marks it holds (`ui::Marks`; "A
+Markdown page"), the window, opened where the file says (`open_window`),
 the container for the views, the content rules, the block lists' rules
 kept from before (`Lists::open`), the history of trusted visits (`ui::History::open`), logging a damaged
 file set aside too, and the settings (`ui::SettingsFile::read`, D180),
@@ -761,7 +766,7 @@ impl Browser {
     fn launch(event_loop: &EventLoop<AppEvent>, proxy: EventLoopProxy<AppEvent>, menus: wrapper::MenuBar) -> Browser {
         let (data, move_notice) = data_dir();
         delete_old_site_data(&data);
-        let (file, rows, aside) = ui::NavigatorFile::read(&data);
+        let (file, rows, judged, aside) = ui::NavigatorFile::read(&data);
         if let Some(a) = &aside {
             testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
         }
@@ -909,9 +914,10 @@ impl Browser {
             refusals: HashMap::new(),
             backgrounds: HashMap::new(),
             from_launcher: Default::default(),
+            typed_sign_in: RefCell::new(None),
             loads: Default::default(),
             blank_titles: Default::default(),
-            judged: HashMap::new(),
+            judged,
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -1270,6 +1276,11 @@ browser ends:
   names, but only if the view that sent it is still that page's running
   view (`is_current`: the page has one, and it has the key's generation).
   Otherwise the event is stale, and it is logged and dropped.
+  The one exception is a sign-in typed in an address that a view has
+  just sent (`ViewEvent::SignInSent`): it is said in a notice
+  (`ui::NoticeKind::SignInSent`; the Human, 2026-12-04 22:36) whether or
+  not its view is still running, since the name and password were sent
+  either way, even if the page closed or loaded again right after.
 
 ```rust
 impl Browser {
@@ -1346,6 +1357,9 @@ impl Browser {
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
             Event::UserEvent(AppEvent::View { key, event }) if self.is_error_view(&key) => {
                 self.error_view_event(&key.page, event);
+            }
+            Event::UserEvent(AppEvent::View { event: ViewEvent::SignInSent { site, name }, .. }) => {
+                self.notify(ui::NoticeKind::SignInSent { site, name });
             }
             Event::UserEvent(AppEvent::View { key, event }) if self.is_current(&key) => {
                 self.handle_view(&key, event);
@@ -1572,7 +1586,12 @@ impl Browser {
     fn conditions(&self) -> ui::NoticeConditions {
         let unopened =
             self.ui.rows.rows().iter().flat_map(|r| &r.pages).map(|p| p.id.clone()).filter(|id| self.viewless(id)).collect();
-        ui::NoticeConditions { trusted: self.maker.trusted.get(), launch_unread: self.ui.launch_unread, unopened }
+        ui::NoticeConditions {
+            trusted: self.maker.trusted.get(),
+            launch_unread: self.ui.launch_unread,
+            unopened,
+            passwords_open: self.maker.looser(ui::Member::AddressPasswords),
+        }
     }
 
     fn viewless(&self, id: &str) -> bool {
@@ -1747,6 +1766,18 @@ from that launcher by a favorite or a drop is (`dropped`): Back from its
 failed first load makes its row a launcher row, as for a launcher row's
 page.
 
+An address typed with a password before its host is a member of the
+trust switch (`ui.md`, "What the trust switch switches"). At its safer
+form it is refused as above, with its error page, and when the looser
+form would open it, a notice offers Settings too
+(`ui::NoticeKind::PasswordRefused`, `ui::password_would_open`). At its
+looser form the sign-in is split from the address
+(`ui::split_sign_in`): only the address without it is loaded, given to
+the navigator and shown, and the name and password go to the page's view
+with its load (`typed_sign_in`, taken by `load_user`), whichever way the
+page gets its view; whatever is left of it once the page has been
+loaded, or not, is dropped.
+
 ```rust
 impl Browser {
     fn navigate_typed(&mut self, input: &str) {
@@ -1760,6 +1791,13 @@ impl Browser {
         let slot = self.focused().unwrap_or_default();
         let url = match self.user_address(input, typed) {
             Ok(url) => url,
+            Err(why @ ui::Refused::Policy(viewer::Reason::Credentials))
+                if typed && ui::password_would_open(input, wrapper::LOADS_FOLDERS) =>
+            {
+                self.notify(ui::NoticeKind::PasswordRefused);
+                self.show_refusal(slot, ui::refusal(input, why));
+                return None;
+            }
             Err(ui::Refused::NotAnAddress) if !typed => {
                 self.notify(ui::NoticeKind::Refused(ui::Refused::NotAnAddress));
                 return None;
@@ -1773,6 +1811,7 @@ impl Browser {
                 return None;
             }
         };
+        let (url, sign_in) = ui::split_sign_in(&url);
         self.clear_refusal(&slot);
         let committed = |id: &String| matches!(self.running.get(id), Some(Running::Page(p)) if p.nav.borrow().committed().is_some());
         let over_empty = self.focused().is_none();
@@ -1782,6 +1821,8 @@ impl Browser {
             Some(page) => page,
             None => self.ui.rows.typed(&url),
         };
+        self.judged.remove(&page);
+        *self.typed_sign_in.borrow_mut() = sign_in.map(|s| (page.clone(), s));
         if over_empty {
             self.from_launcher.insert(page.clone());
         }
@@ -1792,6 +1833,7 @@ impl Browser {
             self.stop(&page);
         }
         self.apply();
+        self.typed_sign_in.borrow_mut().take();
         Some(url)
     }
 }
@@ -2678,8 +2720,10 @@ favorite is never a search. One
 the checks leave out is said as a drop says one (`dropped`): the first
 left out, as a notice when the others opened, or, with
 nothing left, as an address refused in that launcher, and the row is
-unchanged. The launcher's view is dropped and `apply` builds the pages,
-then saves. The Favorites tab still opens a new lane (`open_lane`).
+unchanged. The launcher keeps its id, which a page made from a link may
+have held before Home made it the launcher: the lane is the user's
+choice, so the id leaves `judged` ("A Markdown page"). The launcher's
+view is dropped and `apply` builds the pages, then saves. The Favorites tab still opens a new lane (`open_lane`).
 
 ```rust
 impl Browser {
@@ -2696,6 +2740,7 @@ impl Browser {
         }
         testlog::event!("open-lane", { "items": items, "urls": urls });
         if self.ui.rows.place_lane(id, &urls) {
+            self.judged.remove(id);
             self.stop(id);
             self.apply();
             if let Some((_, why)) = refused {
@@ -2809,7 +2854,8 @@ from is focused: the page went nowhere, so its address stays in the
 field, and the notice says why. A load that failed before it committed, of a kind the
 engine shows a page for, shows our error page in the page's place, saying
 what happened (`load_failed`, D174; "Refused addresses"). An error page's message never comes from a page's own
-view (`error_view_event` takes those), so here it changes nothing. A
+view (`error_view_event` takes those), so here it changes nothing, and
+nor does a sign-in sent, which `handle_event` takes first. A
 page's icon (D170) is logged (`page-icon`, its size in bytes, 0 for none)
 and kept for the pane (`ui::Ui::set_icon`), which is sent its state if
 that changed it. A change of full screen goes
@@ -2828,7 +2874,7 @@ impl Browser {
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
             ViewEvent::Grid(message) => self.handle_grid(id, message),
             ViewEvent::TableReply(reply) => self.table_reply(id, reply),
-            ViewEvent::ErrorPage(_) => {}
+            ViewEvent::ErrorPage(_) | ViewEvent::SignInSent { .. } => {}
             ViewEvent::Dropped { items, from_view } => self.dropped(id, &items, from_view),
             ViewEvent::DragOver(on) => self.launcher_drag(id, on),
             ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
@@ -3253,6 +3299,7 @@ impl Browser {
         }
         let into = if id == EMPTY && !urls.is_empty() { self.ui.rows.new_launcher() } else { id.to_string() };
         if self.ui.rows.dropped(&into, &urls) {
+            self.judged.remove(&into);
             if into != id {
                 self.from_launcher.insert(into);
             }
@@ -3452,7 +3499,9 @@ row, D176):
 
 - **New row** makes a launcher in a new row (D118), as the bar's New.
 - **Reopen closed row** brings back the last web page the user closed
-  (`ui::Navigator::reopen`), which `apply` opens, since it is shown.
+  (`ui::Navigator::reopen`), which `apply` opens, since it is shown. A
+  page made from a link keeps its mark under its new id (`judged`, "A
+  Markdown page").
 - **Open address** gives the bar's address field the keyboard with its
   text selected (`open_address`, below).
 - **Close row** closes the active page, as the pane's close button does:
@@ -3555,7 +3604,11 @@ impl Browser {
                 self.apply();
             }
             C::ReopenClosedRow => {
-                if self.ui.rows.reopen().is_some() {
+                let was = self.ui.rows.next_reopen().map(str::to_string);
+                if let Some(id) = self.ui.rows.reopen() {
+                    if let Some(mark) = was.and_then(|was| self.judged.remove(&was)) {
+                        self.judged.insert(id, mark);
+                    }
                     self.apply();
                 }
             }
@@ -3741,8 +3794,8 @@ a `file:` address no other link may hand the browser. So
 `open_markdown_here` does, and makes the same waiting lane, named by the
 link's text (taken by the link's address); selected, the page opens in
 the Markdown viewer, as any page with a Markdown file's address does ("A
-Markdown page"), checked again as `judged` (noted with the refusal a
-link from that kind of page gets). A link text that arrives later names
+Markdown page"), checked again as `judged` (noted with the kind of page
+the link came from). A link text that arrives later names
 it by the file's address, so it misses a local web page's link whose
 address isn't the file's own (one through a symbolic link, say): that
 lane shows its address until it loads. A Markdown page's always comes
@@ -3753,8 +3806,11 @@ impl Browser {
     fn open_markdown_behind(&mut self, id: &str, file: &str, title: &str) {
         let Ok(url) = self.user_address(file, false) else { return };
         let Some(page) = self.ui.rows.open_behind(id, &url, title) else { return };
-        let why = link_refusal(&url, !matches!(self.running.get(id), Some(Running::Markdown(_))));
-        self.judged.insert(page.clone(), (url.clone(), why));
+        let from = match self.running.get(id) {
+            Some(Running::Markdown(_)) => ui::LinkFrom::Markdown,
+            _ => ui::LinkFrom::Page,
+        };
+        self.judged.insert(page.clone(), (url.clone(), from));
         testlog::event!("open-behind", { "entry": id, "url": url, "page": page, "title": title, "markdown": true });
         self.apply();
     }
@@ -4953,8 +5009,9 @@ sent as `ViewEvent::MarkdownBehind`, whose lane opens here once selected
 
 The last two give the page the address of the file the link resolved to,
 which the page's rule for links let through then, and note it in `judged` with the
-refusal a link of that kind gets (`ui::Refused::MarkdownLink` from a
-Markdown page, `PageMarkdownLink` from a web page). Such a page is
+kind of link (`ui::LinkFrom`), whose refusal it gets (`link_refusal`:
+`ui::Refused::MarkdownLink` from a Markdown page, `PageMarkdownLink`
+from a web page). Such a page is
 opened as `judged` (`markdown::Reach::judged`) for as long as it keeps
 that address: its name must still be the file it was, or the page is
 refused, with that refusal's notice (`markdown::Answer::Moved`). So a
@@ -4962,9 +5019,19 @@ lane that waited while its file was swapped for a symbolic link out of
 the folder shows nothing of where it leads. The check is made as the
 page is read, on the view's reader, as every read of the file is. A
 page the user named (typed, dropped or picked) isn't `judged`: its name
-may lead elsewhere, as a dotfiles manager's links do. `judged` is held
-for the session only: a page restored from the navigator's file after a
-relaunch can't be told from one the user named, so it opens as named.
+may lead elsewhere, as a dotfiles manager's links do. So an address
+typed into a page (`navigate_user`), dropped or picked onto its
+launcher, or a favorite opened there (`dropped`), or a lane favorite
+opened there (`open_lane_here`), takes the page out of `judged`, even one at the
+same address it was noted at: it opens by its name, and the next save
+writes it with no mark. A closed page reopened (Reopen closed row) comes
+back with a new id, and `judged` follows it there: it is the same link's
+page. `judged` outlives a restart (the Human, 2026-12-04: nothing
+changes over a restart): each save writes each page's mark while its
+address is still the one noted (`link`, in `ui.md`'s navigator file),
+and the launch takes `judged` back from the file, so a lane restored
+after a relaunch is checked as it opens, as it was before. A page that
+has gone elsewhere is written with no mark.
 
 What a web page has and a Markdown page doesn't: Back and Forward
 (opening a linked file replaces the page's view, so there is no history
@@ -4979,7 +5046,7 @@ impl Browser {
     fn open_markdown(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let Some(reach) = viewer::markdown::Reach::of(url) else { return false };
         let page = reach.page().to_string();
-        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, why)| why);
+        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| link_refusal(url, from));
         let (reach, moved) = match judged {
             Some(why) => (reach.judged(), why),
             None => (reach, ui::Refused::MarkdownLink(ui::LinkWhy::Moved)),
@@ -5033,19 +5100,20 @@ names the one page it shows). Any other is late: it is logged
 (`markdown-late`) and dropped, so it never replaces the page the user
 went to since.
 
-`link_refusal` is the refusal a link's page is noted in `judged` with,
-and so the notice it gets if its name leads elsewhere when it opens: a
-table file's (`PageTableLink`, from a local web page or a Markdown page), or a
-Markdown file's from a web page (`PageMarkdownLink`) or from a Markdown
-page (`MarkdownLink`), each for why: its name now leads to another file
-(`ui::LinkWhy::Moved`).
+`link_refusal` is the refusal a page noted in `judged` gets if its name
+leads elsewhere when it opens, from its address and the kind of link it
+was noted with: a table file's (`PageTableLink`, from a local web page or
+a Markdown page), or a Markdown file's by the kind of link
+(`ui::LinkFrom::refused`: `PageMarkdownLink` from a web page,
+`MarkdownLink` from a Markdown page), each for why: its name now leads
+to another file (`ui::LinkWhy::Moved`).
 
 ```rust
-fn link_refusal(url: &str, from_page: bool) -> ui::Refused {
-    match (grid::is_table(url), from_page) {
-        (true, _) => ui::Refused::PageTableLink(ui::LinkWhy::Moved),
-        (false, true) => ui::Refused::PageMarkdownLink(ui::LinkWhy::Moved),
-        (false, false) => ui::Refused::MarkdownLink(ui::LinkWhy::Moved),
+fn link_refusal(url: &str, from: ui::LinkFrom) -> ui::Refused {
+    if grid::is_table(url) {
+        ui::Refused::PageTableLink(ui::LinkWhy::Moved)
+    } else {
+        from.refused()
     }
 }
 ```
@@ -5073,7 +5141,8 @@ impl Browser {
             return;
         }
         testlog::event!("markdown-here", { "entry": id, "url": url });
-        self.judged.insert(id.to_string(), (url.clone(), link_refusal(&url, asked.is_some())));
+        let from = if asked.is_some() { ui::LinkFrom::Page } else { ui::LinkFrom::Markdown };
+        self.judged.insert(id.to_string(), (url.clone(), from));
         self.ui.rows.set_url(id, &url);
         self.ui.rows.set_title(id, "");
         self.stop(id);
@@ -5137,13 +5206,13 @@ waited) is noted in `judged`, as a Markdown page made that way is ("A
 Markdown page"), and is opened `judged` by its reader for as long as it
 keeps that address (`grid::Reader::open`, with `markdown::Reach::judged`):
 if its name now leads elsewhere, the reader refuses it (`grid::Reply::Refused`)
-and nothing of the file it leads to is read, and the refusal noted with
-it (`PageTableLink`) is sent to main as the page's (`ViewEvent::Refused`),
+and nothing of the file it leads to is read, and the table link's
+refusal (`PageTableLink`, `link_refusal`) is sent to main as the page's (`ViewEvent::Refused`),
 which shows it in a notice if the page is focused. A judged table whose
 address can't be placed (`Reach::of`) doesn't open, as a Markdown page
-doesn't. A table the user named is opened by its name. `judged` lasts
-for the session: after a relaunch a restored table lane opens by its
-name, as a restored Markdown lane does. The check catches a name that
+doesn't. A table the user named is opened by its name. `judged` outlives
+a restart for a table as for a Markdown page: a restored table lane made
+from a link is checked as it opens. The check catches a name that
 now leads elsewhere (a symbolic link, at any part of the path); a file
 put in its place under the same name (a copy, a hard link) is read, and
 a swap made between the check and the open is answered as a file that
@@ -5161,7 +5230,7 @@ before the count is known, on a file of any size (`test_count_delay`).
 impl Browser {
     fn open_table(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let Some(path) = grid::table_path(url) else { return false };
-        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, why)| why);
+        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| link_refusal(url, from));
         let reach = match judged {
             None => None,
             Some(_) => match viewer::markdown::Reach::of(url) {
@@ -5540,7 +5609,7 @@ the engine's hook logs its refusals.
 impl Browser {
     fn user_address(&self, input: &str, search: bool) -> Result<String, ui::Refused> {
         let checked = if search {
-            ui::user_address(input, wrapper::LOADS_FOLDERS)
+            ui::user_address(input, wrapper::LOADS_FOLDERS, self.maker.looser(ui::Member::AddressPasswords))
         } else {
             ui::address_only(input, wrapper::LOADS_FOLDERS)
         };
@@ -5563,13 +5632,15 @@ is not checked as typed: only the engine's hook judges it, so a
 `javascript:` address written into the file by hand would run in the new,
 empty page, which the hook never sees. The browser itself only ever saves
 addresses the engine committed or the user typed and the policy allowed.
-It loads through `user_navigates`.
+It loads through `user_navigates`, with the sign-in typed in the address
+for this page, if `navigate_user` holds one (`typed_sign_in`).
 
 ```rust
 impl Browser {
     fn load_user(&self, id: &str, url: &str) {
         let Some(Running::Page(page)) = self.running.get(id) else { return };
-        page.user_navigates(Some(url), |view| wrapper::load_url(view, url));
+        let sign_in = self.typed_sign_in.borrow_mut().take_if(|(p, _)| p == id).map(|(_, s)| s);
+        page.user_navigates_signed(Some(url), sign_in, |view| wrapper::load_url(view, url));
     }
 }
 ```
@@ -5595,12 +5666,22 @@ that one (M5 T17, to the Human). A new kind of user navigation goes
 through here too, so it can't miss them. A view just made has no dialogs, so for a
 saved page opened this ends nothing.
 
+`user_navigates_signed` is the same with the sign-in typed in the
+address, which the view answers its origin's first request for a sign-in
+with (`ui::ViewNavigator::sign_in_typed`); every other user navigation
+sets none, so a sign-in never outlasts the next one.
+
 ```rust
 impl PageView {
     fn user_navigates(&self, url: Option<&str>, go: impl FnOnce(&WebView) -> wry::Result<()>) {
+        self.user_navigates_signed(url, None, go);
+    }
+
+    fn user_navigates_signed(&self, url: Option<&str>, sign_in: Option<ui::TypedSignIn>, go: impl FnOnce(&WebView) -> wry::Result<()>) {
         let mut nav = self.nav.borrow_mut();
         nav.user_started(url);
         nav.asked(url, &wrapper::current_url(&self.view));
+        nav.sign_in_typed(sign_in);
         drop(nav);
         wrapper::end_page_dialogs(&self.view);
         let _ = go(&self.view);
@@ -6671,7 +6752,12 @@ address (`window.open()`, `take_born`) is a web page, never the launcher.
 While the focused page, or the empty view, shows the error page (D141),
 the bar is given the refused address instead, with Back possible where
 something was there before, and Reload for a failed load's
-(`refused`, `can_reload`; "Refused addresses"). A focused table gives
+(`refused`, `can_reload`; "Refused addresses"). A focused Markdown page
+("A Markdown page") gives the file's `file:` address, the page's own in
+the rows, not its view's (which is the viewer's `mako-md:` one), so the
+field shows the file and Reload reads it again (`reload_markdown`); it
+has no history and never shows as loading, and the bar is told it is a
+Markdown page (`markdown`), on which find, zoom and printing don't act. A focused table gives
 its file's address, the page's in the navigator, and nothing else: it
 has no load, and nothing to go back or forward to (W6). A focused terminal gives
 the folder its shell started in (`viewer::start_folder`), shown from home
@@ -6680,7 +6766,8 @@ whatever is focused (D154). The state reaches the bar's page as a script
 (`update_bar`, below), numbered for the tests (`bar_number`). The test
 log's `address` event gives the shield as `trust`: `"trusted"` or
 `"untrusted"`, the launcher's state (`empty_page`) as `empty`, and
-whether the field holds a refused address as `refused`, the star's
+whether the field holds a refused address as `refused`, whether the
+focused page is a Markdown page as `markdown`, the star's
 state as `starrable` and `starred` (M6 T16), the notice just come as
 `notice` (its details, or empty), and the bell as `bell`: the count of
 notices open and whether the notice pane is open.
@@ -6713,9 +6800,13 @@ impl Browser {
         });
         let page = page.or_else(|| {
             let id = self.focused()?;
-            let table = matches!(self.running.get(&id), Some(Running::Table(_)));
-            let url = self.ui.rows.page(&id).filter(|_| table)?.url.clone();
-            Some(ui::BarPage { url, ..ui::BarPage::default() })
+            let markdown = match self.running.get(&id) {
+                Some(Running::Markdown(_)) => true,
+                Some(Running::Table(_)) => false,
+                _ => return None,
+            };
+            let url = self.ui.rows.page(&id)?.url.clone();
+            Some(ui::BarPage { url, markdown, ..ui::BarPage::default() })
         });
         let page = page.or_else(|| {
             let terminal = self.ui.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
@@ -6734,6 +6825,7 @@ impl Browser {
                 "url": state.url, "domain": state.display.domain, "notice": notice, "terminal": state.terminal,
                 "folder": state.folder,
                 "loading": state.loading, "empty": state.empty_page, "refused": state.refused, "seq": seq,
+                "markdown": state.markdown,
                 "starrable": state.starrable, "starred": state.starred,
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
                 "shield": state.shield,
@@ -6964,7 +7056,9 @@ the user's actions (`apply`), a zoom (`zoom`) and opening or closing the pane
 on a termination signal. Each save first takes the window's frame
 (`frame`, kept as it was while the window is full screen, maximized or
 minimized), so a window moved or resized is written with the next save,
-at quit at the latest. A change a page makes by itself (its
+at quit at the latest. The file is written with `judged`'s marks, each
+while its page's address is still the one noted there ("A Markdown
+page"). A change a page makes by itself (its
 address, its title) only changes the rows in memory, so it is written with
 the next save. An unchanged navigator is never rewritten. A write that
 fails is reported on standard error and in the test log, and the first
@@ -6976,7 +7070,7 @@ impl Browser {
         if let Some(f) = frame(&self.window) {
             self.ui.rows.set_frame(f);
         }
-        match self.file.save(&self.ui.rows) {
+        match self.file.save(&self.ui.rows, &self.judged) {
             ui::Saved::Unchanged => {}
             ui::Saved::Written => testlog::event!("navigator-saved", {}),
             ui::Saved::Failed { error, notice } => {

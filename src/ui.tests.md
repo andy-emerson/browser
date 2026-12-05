@@ -860,7 +860,7 @@ fn a_page_opened_with_no_address_is_not_the_launcher() {
     assert!(!n.dropped(&id, &["file:///a.html".to_string()]));
     assert_eq!(n.items(), before.as_slice());
     let text = n.to_toml();
-    assert!(text.starts_with("version = 5\n") && text.contains("url = \"\"\nkind = \"page\""), "written as a web page\n{text}");
+    assert!(text.starts_with("version = 6\n") && text.contains("url = \"\"\nkind = \"page\""), "written as a web page\n{text}");
     let again = reload(&n);
     assert_eq!(again.page(&id), Some(&born), "read back as the web page it was");
     assert_eq!(again.to_toml(), text);
@@ -1889,9 +1889,11 @@ fn next_and_previous_row_go_round_the_rows() {
 
 A web page the user closed comes back with its address and title, as a
 new page, into the row it left at its old place while that row is still
-there with room, selected and focused there. This fails if it comes back
-elsewhere, under its old id (which the stack, not the rows, still holds),
-unselected, or without its address.
+there with room, selected and focused there. Before it comes back,
+`next_reopen` names its old id, which main carries its mark from. This
+fails if it comes back elsewhere, under its old id (which the stack, not
+the rows, still holds), unselected, or without its address, or if
+`next_reopen` names another page than the one that comes back.
 
 ```rust
 #[test]
@@ -1899,8 +1901,10 @@ fn a_closed_page_reopens_in_its_row() {
     let mut n = three();
     assert!(n.select("t2"));
     assert!(!n.can_reopen(), "nothing closed yet");
+    assert_eq!(n.next_reopen(), None);
     assert!(n.close("a2"));
     assert!(n.can_reopen());
+    assert_eq!(n.next_reopen(), Some("a2"), "the page that comes back next");
     let id = n.reopen().expect("a2 reopens");
     assert_ne!(id, "a2", "a new id");
     assert_eq!(page_ids(get(&n, "t1")), ["a1", id.as_str(), "a3"], "back at its place in t1");
@@ -1908,7 +1912,16 @@ fn a_closed_page_reopens_in_its_row() {
     let p = n.page(&id).unwrap();
     assert_eq!((p.url.as_str(), p.title.as_str(), p.kind), ("https://a2.example/", "a2", Kind::Page));
     assert!(!n.can_reopen(), "reopened: the stack is empty");
+    assert_eq!(n.next_reopen(), None);
     assert_eq!(n.reopen(), None);
+
+    let mut n = three();
+    assert!(n.close("a3") && n.close("a2"));
+    assert_eq!(n.next_reopen(), Some("a2"), "the last closed first");
+    n.reopen();
+    assert_eq!(n.next_reopen(), Some("a3"));
+    let a3 = n.reopen().unwrap();
+    assert_eq!(n.page(&a3).unwrap().url, "https://a3.example/", "the page it named came back");
 }
 ```
 
@@ -3114,7 +3127,7 @@ fn text_with_a_space_or_no_dot_and_no_scheme_is_a_search() {
     ];
     for (input, trimmed, query) in searches {
         assert_eq!(search_or_address(input), Typed::Search(trimmed.into()), "{input}");
-        assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input}");
     }
     let addresses = [
         "example.com",
@@ -3129,21 +3142,21 @@ fn text_with_a_space_or_no_dot_and_no_scheme_is_a_search() {
     ];
     for input in addresses {
         assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
-        assert_eq!(user_address(input, true), address_only(input, true), "{input} stays on the address checks");
+        assert_eq!(user_address(input, true, false), address_only(input, true), "{input} stays on the address checks");
     }
-    assert_eq!(user_address("example.com", false).as_deref(), Ok("https://example.com/"));
-    assert_eq!(user_address("  example.com  ", false).as_deref(), Ok("https://example.com/"));
-    assert_eq!(user_address("localhost", false).as_deref(), Ok("http://localhost/"));
-    assert_eq!(user_address("localhost:8080", false).as_deref(), Ok("http://localhost:8080/"));
-    assert_eq!(user_address("127.0.0.1", false).as_deref(), Ok("http://127.0.0.1/"));
-    assert_eq!(user_address("[::1]:3000", false).as_deref(), Ok("http://[::1]:3000/"));
-    assert_eq!(user_address("about:blank", false).as_deref(), Ok("about:blank"));
-    assert_eq!(user_address("http://x", false).as_deref(), Ok("http://x/"));
-    assert_eq!(user_address("file:///tmp", true).ok().as_deref(), normalize_input("file:///tmp").as_deref());
+    assert_eq!(user_address("example.com", false, false).as_deref(), Ok("https://example.com/"));
+    assert_eq!(user_address("  example.com  ", false, false).as_deref(), Ok("https://example.com/"));
+    assert_eq!(user_address("localhost", false, false).as_deref(), Ok("http://localhost/"));
+    assert_eq!(user_address("localhost:8080", false, false).as_deref(), Ok("http://localhost:8080/"));
+    assert_eq!(user_address("127.0.0.1", false, false).as_deref(), Ok("http://127.0.0.1/"));
+    assert_eq!(user_address("[::1]:3000", false, false).as_deref(), Ok("http://[::1]:3000/"));
+    assert_eq!(user_address("about:blank", false, false).as_deref(), Ok("about:blank"));
+    assert_eq!(user_address("http://x", false, false).as_deref(), Ok("http://x/"));
+    assert_eq!(user_address("file:///tmp", true, false).ok().as_deref(), normalize_input("file:///tmp").as_deref());
     assert_eq!(search_or_address(""), Typed::Address(String::new()));
     assert_eq!(search_or_address("   "), Typed::Address(String::new()));
-    assert_eq!(user_address("", false), Err(Refused::NotAnAddress));
-    assert_eq!(user_address("   ", false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address("", false, false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address("   ", false, false), Err(Refused::NotAnAddress));
 }
 ```
 
@@ -3176,7 +3189,7 @@ fn text_with_a_space_is_a_search_whatever_it_starts_with() {
         ("nas:8080 admin", "nas%3A8080%20admin"),
     ] {
         assert_eq!(search_or_address(input), Typed::Search(input.trim().into()), "{input}");
-        assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input}");
     }
     for (input, opens) in [
         ("http://x", "http://x/"),
@@ -3188,13 +3201,13 @@ fn text_with_a_space_is_a_search_whatever_it_starts_with() {
         ("example.com:8080/path", "https://example.com:8080/path"),
     ] {
         assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
-        assert_eq!(user_address(input, true).as_deref(), Ok(opens), "{input}");
+        assert_eq!(user_address(input, true, false).as_deref(), Ok(opens), "{input}");
     }
     for input in ["javascript:alert(1)", "JavaScript:alert(1)", "javascript:"] {
         assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
-        assert_eq!(user_address(input, false), Err(Refused::Policy(crate::viewer::Reason::Script)), "{input}");
+        assert_eq!(user_address(input, false, false), Err(Refused::Policy(crate::viewer::Reason::Script)), "{input}");
     }
-    assert_eq!(user_address("http://", false), Err(Refused::NotAnAddress), "a scheme with no host, no space");
+    assert_eq!(user_address("http://", false, false), Err(Refused::NotAnAddress), "a scheme with no host, no space");
 }
 ```
 
@@ -3217,7 +3230,7 @@ fn typed_text_is_refused_for_credentials_only_with_a_password() {
     for input in ["user:pass@host", "user:pass@nas:8080", "  user:pass@host  ", "a@b:c@host", "https://user:pass@x"] {
         assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
         assert_eq!(
-            user_address(input, false),
+            user_address(input, false, false),
             Err(Refused::Policy(crate::viewer::Reason::Credentials)),
             "{input} is refused for its credentials"
         );
@@ -3231,12 +3244,12 @@ fn typed_text_is_refused_for_credentials_only_with_a_password() {
         ("user:@host", "user%3A%40host"),
     ] {
         assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input}");
-        assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input}");
     }
-    assert_eq!(user_address("youtube.com/@channel", false).as_deref(), Ok("https://youtube.com/@channel"));
+    assert_eq!(user_address("youtube.com/@channel", false, false).as_deref(), Ok("https://youtube.com/@channel"));
     assert_eq!(search_or_address("https://bob@example.com"), Typed::Address("https://bob@example.com".into()));
     assert_eq!(
-        user_address("https://bob@example.com", false),
+        user_address("https://bob@example.com", false, false),
         Err(Refused::Policy(crate::viewer::Reason::Credentials)),
         "a scheme and a user name: as before, refused for the user name"
     );
@@ -3267,7 +3280,7 @@ fn a_password_is_refused_with_or_without_a_space() {
     ] {
         assert_eq!(search_or_address(input), Typed::Address(input.trim().into()), "{input}");
         assert_eq!(
-            user_address(input, false),
+            user_address(input, false, false),
             Err(Refused::Policy(crate::viewer::Reason::Credentials)),
             "{input} is refused for its credentials"
         );
@@ -3279,8 +3292,245 @@ fn a_password_is_refused_with_or_without_a_space() {
         ("https://bob@x y", "https%3A%2F%2Fbob%40x%20y"),
     ] {
         assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input}");
-        assert_eq!(user_address(input, false), Ok(brave(query)), "{input}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input}");
     }
+}
+```
+
+A password typed before a host is a member of the trust switch (the
+Human, 2026-12-04): `user_address`'s `passwords` is its form now. Safer,
+the address is refused for its credentials, as above; looser, it is
+given back with its password, for main to split the sign-in from
+(`split_sign_in`), while the policy still refuses it for anything else
+(plain HTTP to a public host). In either form text with a space that
+holds a password is refused, a user name with no password and a scheme
+is refused, and one with no scheme is searched. The setting is tied to
+the rule through `TrustLinks::looser`: following the switch, the
+password opens only while trusted; fixed, it opens always or never,
+whatever the switch. `password_would_open` is true only for what the
+looser form would open with a sign-in. This fails if the looser form
+refuses a password, the safer form opens one, a space or a lone user name
+opens in either, or a fixed setting follows the switch.
+
+```rust
+#[test]
+fn a_password_before_the_host_opens_only_in_the_looser_form() {
+    let refused = Err(Refused::Policy(crate::viewer::Reason::Credentials));
+    for (input, opens) in [
+        ("user:pass@example.com", "https://user:pass@example.com/"),
+        ("http://ub-user:ub-pass@127.0.0.1:8080/auth", "http://ub-user:ub-pass@127.0.0.1:8080/auth"),
+        ("admin:hunter2@router.local", "http://admin:hunter2@router.local/"),
+        ("https://user:p%40ss@x.example/a", "https://user:p%40ss@x.example/a"),
+    ] {
+        assert_eq!(user_address(input, false, false), refused, "{input}, safer");
+        assert_eq!(user_address(input, false, true).as_deref(), Ok(opens), "{input}, looser");
+        assert!(password_would_open(input, false), "{input}");
+    }
+    assert_eq!(
+        user_address("http://user:pass@example.com/", false, true),
+        Err(Refused::Policy(crate::viewer::Reason::PlainHttp)),
+        "looser, the policy still judges the rest"
+    );
+    assert!(!password_would_open("http://user:pass@example.com/", false));
+    for input in ["user:pass@host x", "https://user:pass@x y", "my login is user:pass@host"] {
+        for passwords in [false, true] {
+            assert_eq!(user_address(input, false, passwords), refused, "{input}, looser {passwords}: never searched, never opened");
+        }
+        assert!(!password_would_open(input, false), "{input}");
+    }
+    for passwords in [false, true] {
+        assert_eq!(user_address("https://bob@example.com", false, passwords), refused, "a user name alone, looser {passwords}");
+        assert_eq!(
+            user_address("bob@nas", false, passwords),
+            Ok("https://search.brave.com/search?q=bob%40nas".to_string()),
+            "no colon, no password: a search, looser {passwords}"
+        );
+    }
+    assert!(!password_would_open("https://bob@example.com", false));
+    assert_eq!(address_only("user:pass@example.com", false), refused, "a drop, a favorite, Home: always refused");
+
+    let opens = |links: TrustLinks, trusted: bool| {
+        user_address("user:pass@example.com", false, links.looser(Member::AddressPasswords, trusted)).is_ok()
+    };
+    let d = TrustLinks::default();
+    assert!(!opens(d, false) && opens(d, true), "following the switch");
+    let safer = d.with(Member::AddressPasswords, Link::Safer);
+    assert!(!opens(safer, false) && !opens(safer, true), "fixed safer: never");
+    let looser = d.with(Member::AddressPasswords, Link::Looser);
+    assert!(opens(looser, false) && opens(looser, true), "fixed looser: always");
+}
+```
+
+`split_sign_in` takes the name and password out of an address the field
+opened, so the address loaded, shown and kept holds neither: the name
+and password are decoded from the URL's percent-encoding, with the
+origin they were typed for, which a request for a sign-in must match
+(`answers`: scheme, host and port, a default port as its number, an
+IPv6 host with or without brackets). An address with no password is
+given back as it was, with no sign-in. This fails if the password stays
+in the address, the name or password is still encoded, or another
+origin is answered.
+
+```rust
+#[test]
+fn the_sign_in_is_split_from_the_address() {
+    let (url, sign_in) = split_sign_in("http://ub-user:ub-pass@127.0.0.1:8080/auth?x=1#f");
+    assert_eq!(url, "http://127.0.0.1:8080/auth?x=1#f");
+    let sign_in = sign_in.expect("a sign-in");
+    assert_eq!((sign_in.name.as_str(), sign_in.password.as_str()), ("ub-user", "ub-pass"));
+    assert!(sign_in.answers("http", "127.0.0.1", Some(8080)));
+    assert!(!sign_in.answers("https", "127.0.0.1", Some(8080)), "another scheme");
+    assert!(!sign_in.answers("http", "127.0.0.2", Some(8080)), "another host");
+    assert!(!sign_in.answers("http", "127.0.0.1", Some(8081)), "another port");
+
+    let (url, sign_in) = split_sign_in("https://a%40b:p%40ss%20w@Example.COM/");
+    assert_eq!(url, "https://example.com/");
+    let sign_in = sign_in.unwrap();
+    assert_eq!((sign_in.name.as_str(), sign_in.password.as_str()), ("a@b", "p@ss w"));
+    assert!(sign_in.answers("HTTPS", "EXAMPLE.com", Some(443)), "the default port, any case");
+
+    let (url, sign_in) = split_sign_in("http://u:p@[::1]:3000/");
+    assert_eq!(url, "http://[::1]:3000/");
+    assert!(sign_in.unwrap().answers("http", "::1", Some(3000)), "IPv6 without its brackets");
+
+    for plain in ["https://example.com/", "https://bob@example.com/", "about:blank", "not a url"] {
+        assert_eq!(split_sign_in(plain), (plain.to_string(), None), "{plain}");
+    }
+}
+```
+
+The view's navigator holds the sign-in typed in the address for the
+user's navigation it came with, and gives it to the first request for a
+sign-in from its origin, once (`typed_sign_in`): a request from another
+origin leaves it; a request after a failure takes it without answering,
+so the box shows; the next commit, the user's stop, the page's process
+ending and the next user navigation each end it. This fails if it
+answers twice, answers a retry or another origin, or outlives its load.
+
+```rust
+#[test]
+fn a_typed_sign_in_answers_its_origin_once() {
+    let sign_in = || split_sign_in("http://u:p@127.0.0.1:8080/auth").1;
+    let mut nav = ViewNavigator::default();
+    nav.sign_in_typed(sign_in());
+    assert_eq!(nav.typed_sign_in("http", "other.test", Some(8080), false), None, "another origin");
+    let answer = nav.typed_sign_in("http", "127.0.0.1", Some(8080), false).expect("its origin");
+    assert_eq!((answer.name.as_str(), answer.password.as_str()), ("u", "p"));
+    assert_eq!(nav.typed_sign_in("http", "127.0.0.1", Some(8080), false), None, "once");
+
+    nav.sign_in_typed(sign_in());
+    assert_eq!(nav.typed_sign_in("http", "127.0.0.1", Some(8080), true), None, "a retry: the server refused it");
+    assert_eq!(nav.typed_sign_in("http", "127.0.0.1", Some(8080), false), None, "and it is gone");
+
+    let ends: [fn(&mut ViewNavigator); 4] = [
+        |n| {
+            n.commit("http://127.0.0.1:8080/auth");
+        },
+        ViewNavigator::cancel,
+        ViewNavigator::ended,
+        |n| n.sign_in_typed(None),
+    ];
+    for (i, end) in ends.into_iter().enumerate() {
+        let mut nav = ViewNavigator::default();
+        nav.sign_in_typed(sign_in());
+        end(&mut nav);
+        assert_eq!(nav.typed_sign_in("http", "127.0.0.1", Some(8080), false), None, "ending {i}");
+    }
+}
+```
+
+A sign-in typed for the scheme's default port answers a request there
+however the port is given: the URL parser gives `http://host/` port 80
+and `https://host/` port 443, while WebKitGTK reports a request on the
+default port as 0, which `answer_typed` passes as none (found at review,
+2026-12-04: the box showed for `http://user:pass@127.0.0.1/`). An
+explicit default port typed is the same port. A port 0 typed is no
+port, and answers nothing, whatever the engine reports. This fails if a
+default port given as none or 0 isn't matched to the scheme's own, a
+default is matched to another port, or a typed port 0 is taken for the
+default.
+
+```rust
+#[test]
+fn a_typed_sign_in_answers_its_default_port_however_it_is_given() {
+    for (typed, scheme, port) in [
+        ("http://u:p@127.0.0.1/auth", "http", 80),
+        ("http://u:p@127.0.0.1:80/auth", "http", 80),
+        ("https://u:p@example.com/", "https", 443),
+        ("https://u:p@example.com:443/", "https", 443),
+    ] {
+        let sign_in = split_sign_in(typed).1.unwrap();
+        let host = if scheme == "http" { "127.0.0.1" } else { "example.com" };
+        for reported in [None, Some(0), Some(port)] {
+            assert!(sign_in.answers(scheme, host, reported.filter(|p| *p != 0)), "{typed}: {reported:?}");
+            assert!(sign_in.answers(scheme, host, reported), "{typed}: {reported:?} as given");
+        }
+        assert!(!sign_in.answers(scheme, host, Some(8080)), "{typed}: another port");
+        assert!(!sign_in.answers(if scheme == "http" { "https" } else { "http" }, host, None), "{typed}: another scheme");
+    }
+    let on_8080 = split_sign_in("http://u:p@127.0.0.1:8080/").1.unwrap();
+    assert!(!on_8080.answers("http", "127.0.0.1", None), "a port of its own isn't the default");
+    let on_0 = split_sign_in("http://u:p@127.0.0.1:0/").1.unwrap();
+    for reported in [None, Some(0), Some(80)] {
+        assert!(!on_0.answers("http", "127.0.0.1", reported), "a typed port 0 answers nothing: {reported:?}");
+    }
+}
+```
+
+A typed sign-in's `Debug` shows where it is for and never the name or
+password, so neither can reach a log or a panic message. This fails if
+either is written.
+
+```rust
+#[test]
+fn a_typed_sign_ins_debug_hides_the_name_and_password() {
+    let sign_in = split_sign_in("https://someone:hunter2@example.com/").1.unwrap();
+    let debug = format!("{sign_in:?}");
+    assert!(debug.contains("example.com") && debug.contains("<hidden>"), "{debug}");
+    assert!(!debug.contains("hunter2") && !debug.contains("someone"), "{debug}");
+}
+```
+
+When a typed sign-in is sent, the view tells main at once, and the
+notice (`SignInSent`) says only what is true then: that it was sent,
+not that the site took it. It names the site as the address really names
+it and the user name, never the password: a user name dressed as a site
+reads "Sent your sign-in to evil.example as www.bank.com"; a port of the
+site's own is named, a default one isn't; a control, bidi or
+line-breaking character in the name (U+202E, U+2028, U+2029, a newline)
+is written as its code, so it can't reorder or break the words. It is
+acknowledge-only, with no condition, and the same sending again merges
+into it. This fails if the password is shown, the site named is the one
+the user name claims, a hidden or line-breaking character is shown as
+itself, or the wording claims more than the sending.
+
+```rust
+#[test]
+fn a_sent_typed_sign_in_is_told_with_its_real_site_and_never_its_password() {
+    let notice = |typed: &str| {
+        let sign_in = split_sign_in(typed).1.unwrap();
+        NoticeKind::SignInSent { site: sign_in.site(), name: sign_in.name_shown() }
+    };
+    let kind = notice("https://www.bank.com:secret@evil.example/login");
+    assert_eq!(kind.detail(), "Sent your sign-in to evil.example as www.bank.com");
+    assert!(!kind.title().contains("secret") && !kind.detail().contains("secret"));
+    assert!(!kind.title().contains("Signed in") && !kind.detail().contains("Signed in"), "sent, not accepted");
+    assert!(kind.acknowledge_only() && !kind.has_condition());
+    let mut n = Notices::default();
+    let id = n.add(kind.clone(), "22:40".into()).unwrap();
+    assert_eq!(n.add(kind, "22:41".into()), Some(id), "the same sending again merges");
+    assert_eq!(n.get(id).unwrap().count, 2);
+
+    assert_eq!(notice("http://admin:pw@127.0.0.1:8080/").detail(), "Sent your sign-in to 127.0.0.1:8080 as admin");
+    assert_eq!(notice("http://admin:pw@[::1]/").detail(), "Sent your sign-in to [::1] as admin");
+    assert_eq!(
+        notice("https://moc.knab%E2%80%AE:pw@evil.example/").detail(),
+        "Sent your sign-in to evil.example as moc.knab\\u{202e}"
+    );
+    assert_eq!(
+        notice("https://a%E2%80%A8b%E2%80%A9c%0Ad:pw@evil.example/").detail(),
+        "Sent your sign-in to evil.example as a\\u{2028}b\\u{2029}c\\u{a}d"
+    );
 }
 ```
 
@@ -3308,9 +3558,9 @@ fn a_malformed_or_hidden_name_with_a_port_and_a_path_is_a_search() {
         ("nas:8080/\u{200B}x", "nas%3A8080%2F%E2%80%8Bx"),
     ] {
         assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input:?}");
-        assert_eq!(user_address(input, false), Ok(brave(query)), "{input:?}");
+        assert_eq!(user_address(input, false, false), Ok(brave(query)), "{input:?}");
     }
-    assert_eq!(user_address("nas:8080/x", false).as_deref(), Ok("http://nas:8080/x"), "the control: a plain name opens");
+    assert_eq!(user_address("nas:8080/x", false, false).as_deref(), Ok("http://nas:8080/x"), "the control: a plain name opens");
 }
 ```
 
@@ -3338,15 +3588,15 @@ fn a_name_with_a_port_and_a_path_is_an_address_and_with_a_port_alone_a_search() 
         ("localhost:8080/x", "http://localhost:8080/x"),
     ] {
         assert_eq!(search_or_address(input), Typed::Address(input.into()), "{input}");
-        assert_eq!(user_address(input, false).as_deref(), Ok(opens), "{input}");
+        assert_eq!(user_address(input, false, false).as_deref(), Ok(opens), "{input}");
     }
     for input in ["nas:8080", "chapter:12", "error:404", "nas/admin", "nas:8080?x=1"] {
         assert_eq!(search_or_address(input), Typed::Search(input.into()), "{input}");
     }
-    assert_eq!(user_address("http://nas:8080", false).as_deref(), Ok("http://nas:8080/"), "with its scheme, an address");
+    assert_eq!(user_address("http://nas:8080", false, false).as_deref(), Ok("http://nas:8080/"), "with its scheme, an address");
     assert_eq!(search_or_address("nas:8080/admin x"), Typed::Search("nas:8080/admin x".into()), "a space still searches");
     assert_eq!(search_or_address("foo:bar"), Typed::Address("foo:bar".into()));
-    assert_eq!(user_address("foo:bar", false).as_deref(), Ok("foo:bar"));
+    assert_eq!(user_address("foo:bar", false, false).as_deref(), Ok("foo:bar"));
 }
 ```
 
@@ -3362,12 +3612,12 @@ fn a_drop_a_favorite_and_a_history_item_stay_addresses() {
         assert_eq!(address_only(input, false), Err(Refused::NotAnAddress), "{input}");
     }
     assert_eq!(address_only("nas:8080", false).as_deref(), Ok("http://nas:8080/"));
-    assert_ne!(user_address("nas:8080", false).as_deref(), address_only("nas:8080", false).as_deref());
+    assert_ne!(user_address("nas:8080", false, false).as_deref(), address_only("nas:8080", false).as_deref());
     for input in ["example.com", "  example.com  ", "localhost", "localhost:8080", "127.0.0.1", "[::1]:3000", "about:blank", "http://x"] {
-        assert_eq!(address_only(input, false), user_address(input, false), "{input}");
+        assert_eq!(address_only(input, false), user_address(input, false, false), "{input}");
         assert!(address_only(input, false).is_ok(), "{input}");
     }
-    assert_eq!(address_only("javascript:alert(1)", false), user_address("javascript:alert(1)", false));
+    assert_eq!(address_only("javascript:alert(1)", false), user_address("javascript:alert(1)", false, false));
 }
 ```
 
@@ -3683,8 +3933,8 @@ fn accepting_the_inline_completion_opens_the_stored_address() {
         assert!(ui.move_suggest(1));
         assert_eq!(ui.completed_suggestion(&shown), None, "{url}: the arrows moved; that is suggest-open's");
     }
-    assert!(user_address("tmp/notes", false).unwrap().starts_with("https://search.brave.com/"), "the visible text of a file: row is a search");
-    assert_eq!(user_address("example.org/a", false).as_deref(), Ok("https://example.org/a"), "and of an http: row is https:");
+    assert!(user_address("tmp/notes", false, false).unwrap().starts_with("https://search.brave.com/"), "the visible text of a file: row is a search");
+    assert_eq!(user_address("example.org/a", false, false).as_deref(), Ok("https://example.org/a"), "and of an http: row is https:");
     let mut ui = Ui::new(Navigator::new(), String::new());
     assert_eq!(ui.completed_suggestion("anything"), None, "no list");
     ui.set_suggest("two words", vec![Suggestion::Search("two words".into())], String::new());
@@ -5651,22 +5901,22 @@ fn every_way_in_takes_one_folder_decision() {
     let file_url = url::Url::from_file_path(&file).unwrap().to_string();
     let gone_url = url::Url::from_file_path(dir.join("gone")).unwrap().to_string();
     for folder in [&dir_url, &bare_dir_url, &typed_dir, &package_url] {
-        assert_eq!(user_address(folder, false), Err(Refused::Folder), "{folder}");
-        assert_eq!(user_address(folder, true), Ok(normalize_input(folder).unwrap()), "{folder}, shown where folders are");
-        assert_eq!(user_address(&format!("  {folder}  "), false), Err(Refused::Folder), "{folder}, typed with spaces");
+        assert_eq!(user_address(folder, false, false), Err(Refused::Folder), "{folder}");
+        assert_eq!(user_address(folder, true, false), Ok(normalize_input(folder).unwrap()), "{folder}, shown where folders are");
+        assert_eq!(user_address(&format!("  {folder}  "), false, false), Err(Refused::Folder), "{folder}, typed with spaces");
     }
     for taken in [&file_url, &gone_url, "https://example.com/", "example.com"] {
-        assert_eq!(user_address(taken, false), Ok(normalize_input(taken).unwrap()), "{taken}");
+        assert_eq!(user_address(taken, false, false), Ok(normalize_input(taken).unwrap()), "{taken}");
     }
     assert_eq!(address_only("not an address at all", false), Err(Refused::NotAnAddress));
     assert_eq!(
-        user_address("not an address at all", false),
+        user_address("not an address at all", false, false),
         Ok("https://search.brave.com/search?q=not%20an%20address%20at%20all".to_string())
     );
-    assert_eq!(user_address("", false), Err(Refused::NotAnAddress));
-    assert_eq!(user_address(&format!("{dir_url}{}", "a".repeat(MAX_URL)), false), Err(Refused::NotAnAddress));
-    assert_eq!(user_address("javascript:alert(1)", false), Err(Refused::Policy(crate::viewer::Reason::Script)));
-    assert_eq!(user_address("http://example.com/", false), Err(Refused::Policy(crate::viewer::Reason::PlainHttp)));
+    assert_eq!(user_address("", false, false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address(&format!("{dir_url}{}", "a".repeat(MAX_URL)), false, false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address("javascript:alert(1)", false, false), Err(Refused::Policy(crate::viewer::Reason::Script)));
+    assert_eq!(user_address("http://example.com/", false, false), Err(Refused::Policy(crate::viewer::Reason::PlainHttp)));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
@@ -6662,7 +6912,7 @@ condition, goes while it still holds, or a state's notice is doubled.
 #[test]
 fn a_notice_goes_when_its_condition_ends() {
     let not_opened = |page: &str, name: &str| NoticeKind::PageNotOpened { page: page.into(), name: name.into() };
-    let unread = NoticeConditions { trusted: false, launch_unread: true, unopened: vec!["e1".into(), "e2".into()] };
+    let unread = NoticeConditions { trusted: false, launch_unread: true, unopened: vec!["e1".into(), "e2".into()], passwords_open: false };
     let mut n = Notices::default();
     let tal = n.add(NoticeKind::TrustAtLaunch, "10:00".into()).expect("added");
     let page = n.add(not_opened("e1", "a.test"), "10:01".into()).expect("added");
@@ -6681,6 +6931,34 @@ fn a_notice_goes_when_its_condition_ends() {
     assert_eq!(n.prune(&NoticeConditions::default()), Vec::<u64>::new(), "an event's notice has no condition");
     assert_eq!(n.sorted().iter().map(|x| x.id).collect::<Vec<_>>(), vec![again, shell]);
     assert_eq!(n.get(shell).map(|x| x.count), Some(2));
+}
+```
+
+A password typed in an address and refused at the member's safer form
+gives a notice whose one answer is Settings (`PasswordRefused`, the
+Human, 2026-12-04, b1): not acknowledge-only, one open at a time, and
+gone once the member's looser form is in force (`passwords_open`: a flip
+while it follows the switch, or Always open), or once Settings is taken.
+This fails if it has no Settings action, can be acknowledged away
+unanswered, piles up, or stays once a password would open.
+
+```rust
+#[test]
+fn a_refused_password_offers_settings_until_it_would_open() {
+    let kind = NoticeKind::PasswordRefused;
+    assert_eq!(kind.actions(), &[NoticeAction::Settings]);
+    assert!(!kind.acknowledge_only() && kind.has_condition());
+    let safer = NoticeConditions::default();
+    let looser = NoticeConditions { passwords_open: true, ..NoticeConditions::default() };
+    let mut n = Notices::default();
+    let id = n.add(kind.clone(), "21:00".into()).expect("added");
+    assert_eq!(n.add(kind.clone(), "21:01".into()), None, "one open at a time");
+    assert!(!n.acknowledge(id) && n.acknowledge_all() == 0, "answered, not acknowledged");
+    assert_eq!(n.prune(&safer), Vec::<u64>::new(), "still refused");
+    assert_eq!(n.prune(&looser), vec![id], "a password would open now");
+    let id = n.add(kind, "21:02".into()).unwrap();
+    assert_eq!(n.act(id, NoticeAction::Settings), Some(NoticeAction::Settings));
+    assert_eq!(n.count(), 0, "Settings answers it");
 }
 ```
 
@@ -6969,19 +7247,22 @@ fn an_unread_trust_at_launch_is_told_apart() {
 }
 ```
 
-The version (the Human, 2026-12-04, Q1): a version-1 file is read with
-each key it lacks at its default (At launch as it was at quit,
-unreported) and is written again at once as version 2, the settings it
-held kept; a version-2 file lacking a key is damaged: that key, a
-`[trust]` member, or the table, each reported as missing and at its
-default, the file left as it is until the first change. This fails if
-an old file were left old, lost a setting it held, or a current file's
-missing key passed unreported.
+The version (the Human, 2026-12-04, Q1, D230): an older file, version 1
+or 2, is read with each key it lacks at its default (At launch as it
+was at quit, a member following the switch, unreported) and is written
+again at once as version 3, the settings it held kept. A version-2 file
+as the browser before passwords in addresses wrote it, every key but
+`address-passwords`, is no damage. A version-3 file lacking a key is
+damaged: that key, a `[trust]` member, or the table, each reported as
+missing and at its default, the file left as it is until the first
+change. This fails if an old file were left old, lost a setting it
+held, or were reported damaged for a key from after it, or a current
+file's missing key passed unreported.
 
 ```rust
 #[test]
 fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() {
-    assert_eq!(SETTINGS_VERSION, 2);
+    assert_eq!(SETTINGS_VERSION, 3);
     let dir = settings_folder("older");
     std::fs::write(dir.join(SETTINGS_FILE), "version = 1\nzoom = 1.5\n[trust]\nhistory = \"always-safer\"\n").unwrap();
     let (file, s, notice) = SettingsFile::read(&dir, false);
@@ -6989,9 +7270,24 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     assert_eq!((s.zoom, s.trust.history, s.trust_at_launch), (1.5, Link::Safer, TrustAtLaunch::AsQuit));
     let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
     assert_eq!(written, s.to_toml(), "written again at once, whole");
-    assert!(written.starts_with("version = 2\n") && written.contains("trust-at-launch = \"as-quit\""), "{written}");
+    assert!(written.starts_with("version = 3\n") && written.contains("trust-at-launch = \"as-quit\""), "{written}");
     let (_, again, notice) = SettingsFile::read(&dir, false);
     assert!(notice.is_none() && again == s, "the next launch reads a current file");
+    assert_eq!(s.trust.address_passwords, Link::Follows, "a member the old file never had follows the switch");
+    assert!(written.contains("address-passwords = \"follow-trust\"\n"), "and is written in: {written}");
+
+    let v2 = Settings { zoom: 1.5, trust: TrustLinks::default().with(Member::History, Link::Safer), ..Settings::default() }
+        .to_toml()
+        .replace("version = 3\n", "version = 2\n")
+        .replace("address-passwords = \"follow-trust\"\n", "");
+    let dir3 = settings_folder("older-v2");
+    std::fs::write(dir3.join(SETTINGS_FILE), &v2).unwrap();
+    let (file, s2, notice) = SettingsFile::read(&dir3, false);
+    assert!(!file.launch_unread() && notice.is_none(), "a version-2 file without the new member is no damage: {notice:?}");
+    assert_eq!((s2.zoom, s2.trust.history, s2.trust.address_passwords), (1.5, Link::Safer, Link::Follows));
+    let written = std::fs::read_to_string(dir3.join(SETTINGS_FILE)).unwrap();
+    assert_eq!(written, s2.to_toml(), "written again at once as version 3, whole");
+    let _ = std::fs::remove_dir_all(&dir3);
     let aside = |dir: &Path| std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("damaged")).count();
     assert_eq!(aside(&dir), 0, "nothing set aside: nothing was damaged");
 
@@ -7002,7 +7298,7 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     assert_eq!(aside(&dir), 1, "a damaged old file is set aside before it is written again");
     let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
     assert_eq!(s.zoom, 1.0, "the bad zoom at its default in memory");
-    assert!(written.starts_with("version = 2\n") && written.contains("zoom = 7\n"), "the bad value kept as written: {written}");
+    assert!(written.starts_with("version = 3\n") && written.contains("zoom = 7\n"), "the bad value kept as written: {written}");
     let (_, _, notice) = SettingsFile::read(&dir, false);
     assert!(notice.is_some_and(|n| n.contains("zoom (")), "still damage at the next launch");
 
@@ -7013,14 +7309,17 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     let (file, s, _) = SettingsFile::read(&dir2, false);
     assert!(file.launch_unread() && s.trust_at_launch == TrustAtLaunch::AsQuit, "untrusted this launch");
     let written = std::fs::read_to_string(dir2.join(SETTINGS_FILE)).unwrap();
-    assert!(written.starts_with("version = 2\n") && written.contains("trust-at-launch = \"sometimes\"") && written.contains("mystery = 3"), "{written}");
+    assert!(written.starts_with("version = 3\n") && written.contains("trust-at-launch = \"sometimes\"") && written.contains("mystery = 3"), "{written}");
     let (again, _, notice) = SettingsFile::read(&dir2, false);
     assert!(again.launch_unread(), "and the next launch untrusted too, not as-quit: {written}");
     assert!(notice.is_some_and(|n| n.contains("mystery")), "the unknown key still reported");
     for key in ["home", "downloads", "zoom", "appearance", "option-as-meta"] {
         assert!(written.contains(&format!("\n{key} = ")), "{key} filled in: {written}");
     }
-    assert!(written.contains("[trust]\nblocking = \"follow-trust\"\nhistory = \"follow-trust\"\nsite-data = \"follow-trust\"\n"), "{written}");
+    assert!(
+        written.contains("[trust]\naddress-passwords = \"follow-trust\"\nblocking = \"follow-trust\"\nhistory = \"follow-trust\"\nsite-data = \"follow-trust\"\n"),
+        "{written}"
+    );
     let _ = std::fs::remove_dir_all(&dir2);
 
     for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "trust"] {
@@ -7036,6 +7335,8 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     }
     let text = Settings::default().to_toml().replace("site-data = \"follow-trust\"\n", "");
     assert_eq!(Settings::read(&text, false).problems, vec!["trust.site-data (missing)".to_string()]);
+    let text = Settings::default().to_toml().replace("address-passwords = \"follow-trust\"\n", "");
+    assert_eq!(Settings::read(&text, false).problems, vec!["trust.address-passwords (missing)".to_string()]);
     std::fs::write(dir.join(SETTINGS_FILE), current_without("zoom")).unwrap();
     let (_, _, notice) = SettingsFile::read(&dir, false);
     assert!(notice.is_some_and(|n| n.contains("zoom (missing)") && n.contains("left as it is")), "a current file is not rewritten at launch");
@@ -7592,10 +7893,12 @@ fn the_address_shown_is_the_committed_page_or_its_own_change() {
 
 ## The file
 
-These tests check `navigator.toml` version 5 (M6, the Human's ruling of
-2026-11-24; D177, D44 and UB-P1 before it): what the file holds survives
+These tests check `navigator.toml` version 6 (M6, the Human's ruling of
+2026-11-24; D177, D44 and UB-P1 before it; W4's marks, the Human's ruling
+of 2026-12-04): what the file holds survives
 it, the selection, the focus and the splits with the rows and sections;
-nothing else is written; versions 1 to 4 are converted, their folders
+a link-made page's mark survives it at its address only;
+nothing else is written; versions 1 to 5 are converted, their folders
 becoming sections; what can be put right on reading is, and a damaged
 file is reported; ids made after loading are new; and the file's text
 changes exactly when what it holds does. Last, `NavigatorFile` reads and
@@ -7822,12 +8125,14 @@ fn the_trust_switch_is_kept_and_absent_means_untrusted() {
 }
 ```
 
-`VERSION_5` is a version-5 file as the browser writes it, the example
+`VERSION_6` is a version-6 file as the browser writes it, the example
 `ui.md` gives under "The file": a pair whose web page is zoomed, the pane
-open, the window's frame, and a section holding a row.
+open, the window's frame, and a section holding a pair whose second page
+was made from a Markdown page's link. `version_5` is the same file as
+version 5 wrote it: no mark, and its own version.
 
 ```rust
-const VERSION_5: &str = r#"version = 5
+const VERSION_6: &str = r#"version = 6
 pane = true
 
 [window]
@@ -7867,30 +8172,45 @@ id = "e5"
 title = "Notes"
 url = "http://localhost:5173/"
 kind = "page"
+
+[[item.row.page]]
+id = "e7"
+title = "Plan"
+url = "file:///home/me/notes/plan.md"
+kind = "page"
+link = "markdown"
 "#;
+
+fn version_5() -> String {
+    VERSION_6.replacen("version = 6\n", "version = 5\n", 1).replace("link = \"markdown\"\n", "")
+}
 ```
 
-It is written, to the byte, by the navigator it describes: made with the
-operations, the row selected, its terminal clicked and its split dragged,
-the page zoomed, the pane opened and the frame set. The selection, the
-focus and the split aren't written. Read back, it holds the same rows,
-zoom, pane and frame, with nothing selected, nothing shown and the row
-evenly split (the Human's rulings of 2026-11-24: every launch starts at
-the launcher, D54; a split is kept until a restart, not over it, D39),
-and writes the same text again. This fails if the format drifts from
-what `ui.md` shows, if the zoom, the pane, the frame or a section is lost
-or changed through the file, or if the selection, the focus or the split
-is written or comes back.
+It is written, to the byte, by the navigator it describes with the marks
+main holds (`to_toml_marked`): made with the operations, the row
+selected, its terminal clicked and its split dragged, the page zoomed,
+the pane opened, the frame set, and the plan's page noted as made from a
+Markdown page's link. The selection, the focus and the split aren't
+written. Read back (`read_toml`), it holds the same rows, zoom, pane and
+frame, with nothing selected, nothing shown and the row evenly split
+(the Human's rulings of 2026-11-24: every launch starts at the launcher,
+D54; a split is kept until a restart, not over it, D39), gives back the
+same marks, and writes the same text again. This fails if the format
+drifts from what `ui.md` shows, if the zoom, the mark, the pane, the
+frame or a section is lost or changed through the file, or if the
+selection, the focus or the split is written or comes back.
 
 ```rust
 #[test]
-fn a_version_5_file_holds_the_rows_and_the_window_but_not_where_the_user_was() {
+fn a_version_6_file_holds_the_rows_and_the_window_but_not_where_the_user_was() {
     let docs = Page { id: "e1".into(), title: "Docs".into(), url: "https://docs.example/".into(), kind: Kind::Page, zoom: None };
     let terminal = Page { id: "e3".into(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None };
     let notes = Page { id: "e5".into(), title: "Notes".into(), url: "http://localhost:5173/".into(), kind: Kind::Page, zoom: None };
+    let plan_url = "file:///home/me/notes/plan.md";
+    let plan = Page { id: "e7".into(), title: "Plan".into(), url: plan_url.into(), kind: Kind::Page, zoom: None };
     let mut n = Navigator::from_items(vec![
         loose(row("e2", docs, Some(terminal))),
-        section("e4", "Work", vec![row("e6", notes, None)]),
+        section("e4", "Work", vec![row("e6", notes, Some(plan))]),
     ]);
     assert!(n.select("e2"));
     n.click(1);
@@ -7898,37 +8218,172 @@ fn a_version_5_file_holds_the_rows_and_the_window_but_not_where_the_user_was() {
     assert!(n.set_zoom("e1", Some(1.25)));
     n.set_pane(true);
     n.set_frame(Frame { x: 40, y: 30, width: 1200, height: 800 });
+    let marks = marks(&[("e7", plan_url, LinkFrom::Markdown)]);
     assert_eq!((n.selected(), n.split()), (Some("e2"), vec![0.4]), "control: selected, and split in memory");
-    assert_eq!(n.to_toml(), VERSION_5);
+    assert_eq!(n.to_toml_marked(&marks), VERSION_6);
 
-    let again = Navigator::from_toml(VERSION_5).unwrap_or_else(|d| panic!("{d:?}"));
+    let (again, read) = Navigator::read_toml(VERSION_6).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(again.items(), unsplit(n.items()));
     assert_eq!(again.selected(), None, "nothing selected: the launcher (D54)");
     assert!(again.shown().is_empty() && again.focused_page().is_none(), "nothing shown or focused");
     assert!(again.rows()[0].dividers.is_empty(), "the row evenly split (D39)");
     assert_eq!(again.page("e1").unwrap().zoom, Some(1.25));
+    assert_eq!(read, marks, "the mark, with its page's id and address");
     assert!(again.pane());
     assert_eq!(again.frame(), Some(Frame { x: 40, y: 30, width: 1200, height: 800 }));
-    assert_eq!(again.to_toml(), VERSION_5);
+    assert_eq!(again.to_toml_marked(&read), VERSION_6);
 }
 ```
 
-A version-5 file without `pane`, `[window]` and `zoom` reads with the
-pane closed, no frame and every page at the default, and it writes the same text again, holding none of them.
-This fails if a file without those keys is refused or read with any of
-them set.
+`marks` is main's `judged` for the tests: each page id with the address
+noted and the kind of link.
+
+```rust
+fn marks(noted: &[(&str, &str, LinkFrom)]) -> Marks {
+    noted.iter().map(|&(id, url, from)| (id.to_string(), (url.to_string(), from))).collect()
+}
+```
+
+A version-6 file without `pane`, `[window]`, `zoom` and `link` reads with the
+pane closed, no frame, every page at the default and no marks, and it
+writes the same text again, holding none of them. This fails if a file
+without those keys is refused or read with any of them set.
 
 ```rust
 #[test]
-fn a_version_5_file_without_the_pane_frame_and_zoom_reads() {
-    let text = VERSION_5.replace("pane = true\n\n[window]\nx = 40\ny = 30\nwidth = 1200\nheight = 800\n", "").replace("zoom = 1.25\n", "");
-    assert!(!text.contains("pane") && !text.contains("window") && !text.contains("zoom"), "{text}");
-    let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+fn a_version_6_file_without_the_pane_frame_zoom_and_marks_reads() {
+    let text = VERSION_6
+        .replace("pane = true\n\n[window]\nx = 40\ny = 30\nwidth = 1200\nheight = 800\n", "")
+        .replace("zoom = 1.25\n", "")
+        .replace("link = \"markdown\"\n", "");
+    assert!(!text.contains("pane") && !text.contains("window") && !text.contains("zoom") && !text.contains("link"), "{text}");
+    let (n, read) = Navigator::read_toml(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
     assert_eq!(n.rows().len(), 2);
     assert!(!n.pane());
     assert_eq!(n.frame(), None);
     assert!(n.rows().iter().flat_map(|r| &r.pages).all(|p| p.zoom.is_none()));
+    assert!(read.is_empty());
     assert_eq!(n.to_toml(), text);
+}
+```
+
+Each mark is written as its own value and read back as the kind of
+link it stands for, `markdown` and `page`, on that page alone; a page
+with no mark has no `link` key. A mark is written only while the page's
+address is the one noted: the same page, gone elsewhere, is written with
+none, and with it again at the noted address, as `judged` checks it
+there. A terminal noted is not marked. This fails if a mark is written
+for a page that doesn't carry one, if a mark outlives its address, or if
+a mark reads back as the other kind.
+
+```rust
+#[test]
+fn a_mark_is_written_for_its_page_at_its_address_and_reads_back() {
+    let md = |id: &str, url: &str| Page { id: id.into(), title: String::new(), url: url.into(), kind: Kind::Page, zoom: None };
+    let (a, b, c) = ("file:///n/a.md", "file:///n/b.md", "file:///n/c.md");
+    let shell = Page { id: "e7".into(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None };
+    let mut n = Navigator::from_items(vec![
+        loose(row("e2", md("e1", a), Some(md("e3", b)))),
+        loose(row("e5", md("e4", c), Some(shell))),
+    ]);
+    let noted = marks(&[("e1", a, LinkFrom::Markdown), ("e3", b, LinkFrom::Page), ("e7", "", LinkFrom::Markdown)]);
+    let text = n.to_toml_marked(&noted);
+    assert_eq!(text.matches("link = ").count(), 2, "only the two link-made pages are marked\n{text}");
+    assert!(text.contains(&format!("url = \"{a}\"\nkind = \"page\"\nlink = \"markdown\"\n")), "{text}");
+    assert!(text.contains(&format!("url = \"{b}\"\nkind = \"page\"\nlink = \"page\"\n")), "{text}");
+    let (_, read) = Navigator::read_toml(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    assert_eq!(read, marks(&[("e1", a, LinkFrom::Markdown), ("e3", b, LinkFrom::Page)]));
+
+    assert!(n.set_url("e1", "file:///n/elsewhere.md"));
+    let moved = n.to_toml_marked(&noted);
+    assert_eq!(moved.matches("link = ").count(), 1, "gone elsewhere, the page has no mark\n{moved}");
+    assert!(n.set_url("e1", a));
+    assert_eq!(n.to_toml_marked(&noted), text, "back at the noted address, as `judged` checks it there");
+}
+```
+
+A page whose repeated id is renewed on reading keeps its own mark,
+under its new id, and the page that keeps the id has none. This fails
+if the marks are paired with the pages by id before the renewal, or out
+of order.
+
+```rust
+#[test]
+fn a_renewed_page_keeps_its_own_mark() {
+    let page = |id: &str, url: &str, link: &str| format!("\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"{url}\"\nkind = \"page\"\n{link}");
+    let text = format!(
+        "version = 6\n{}{}{}",
+        item_toml("e1"),
+        page("e9", "file:///n/a.md", ""),
+        page("e9", "file:///n/b.md", "link = \"page\"\n"),
+    );
+    let (n, read) = Navigator::read_toml(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    let renewed = n.rows()[0].pages[1].id.clone();
+    assert_ne!(renewed, "e9", "control: the second e9 was renewed");
+    assert_eq!(read, marks(&[(renewed.as_str(), "file:///n/b.md", LinkFrom::Page)]));
+}
+```
+
+A file of an older version holds no marks: a version-5 file reads with
+none, even one holding a `link` by hand, whatever its value, as does a
+version-4 or a version-1 file, and each is written as version 6 at the
+next save, without one. This fails if an older file is refused for a
+`link`, or a mark is read from it.
+
+```rust
+#[test]
+fn an_older_file_reads_with_no_marks_and_is_saved_as_version_6() {
+    let plain = version_5();
+    let plan = "url = \"file:///home/me/notes/plan.md\"\nkind = \"page\"\n";
+    let marked_5 = |value: &str| plain.replacen(plan, &format!("{plan}link = {value}\n"), 1);
+    let marked_4 = VERSION_4.replacen("kind = \"page\"\n", "kind = \"page\"\nlink = \"page\"\n", 1);
+    let marked_1 = "version = 1\n[[entry]]\nid = \"e1\"\ntitle = \"\"\nurl = \"file:///n/a.md\"\nkind = \"page\"\nlink = \"markdown\"\n";
+    assert_ne!(marked_4, VERSION_4, "control: the mark was put in by hand");
+    for (what, text) in [
+        ("version 5", plain.clone()),
+        ("version 5, marked by hand", marked_5("\"markdown\"")),
+        ("version 5, marked by hand with a bad value", marked_5("7")),
+        ("version 4, marked by hand", marked_4),
+        ("version 1, marked by hand", marked_1.to_string()),
+    ] {
+        assert!(what == "version 5" || text.contains("link = "), "{what}: control: marked\n{text}");
+        let (n, read) = Navigator::read_toml(&text).unwrap_or_else(|d| panic!("{what}: {d:?}\n{text}"));
+        assert!(read.is_empty(), "{what}: no marks");
+        let saved = n.to_toml_marked(&read);
+        assert!(saved.starts_with("version = 6\n") && !saved.contains("link"), "{what}: saved as version 6, unmarked\n{saved}");
+    }
+    let n = Navigator::from_toml(&plain).unwrap();
+    assert_eq!(n.to_toml(), plain.replacen("version = 5\n", "version = 6\n", 1), "version 5's rows, as version 6");
+}
+```
+
+A mark that isn't one of the two values, or isn't text, can't be
+honoured as written, so it is read as the safer choice, a Markdown
+page's link, checked as the page opens, and the rest of the file reads:
+the file is not set aside. A mark on a page that isn't a web page is
+dropped. This fails if a bad mark damages the file, is dropped, or is
+read as a web page's link, or if a terminal's mark damages the file or
+is kept.
+
+```rust
+#[test]
+fn a_bad_mark_is_read_as_checked_and_a_terminals_is_dropped() {
+    let good = "link = \"markdown\"\n";
+    assert!(VERSION_6.contains(good));
+    let plan = "file:///home/me/notes/plan.md";
+    let checked = marks(&[("e7", plan, LinkFrom::Markdown)]);
+    for bad in ["link = \"web\"\n", "link = \"Page\"\n", "link = \"\"\n", "link = 1\n", "link = true\n", "link = [\"page\"]\n", "link = { kind = \"page\" }\n"] {
+        let text = VERSION_6.replace(good, bad);
+        let (n, read) = Navigator::read_toml(&text).unwrap_or_else(|d| panic!("{bad}: {d:?}\n{text}"));
+        assert_eq!(read, checked, "{bad}: checked, as a Markdown page's link");
+        assert_eq!(n.rows().len(), 2, "{bad}: the rest reads");
+        assert_eq!(n.to_toml_marked(&read), VERSION_6, "{bad}: written as the mark it was read as");
+    }
+    let on_terminal = VERSION_6.replace("kind = \"terminal\"\n", "kind = \"terminal\"\nlink = \"page\"\n");
+    assert_ne!(on_terminal, VERSION_6, "control: the terminal was marked by hand");
+    let (n, read) = Navigator::read_toml(&on_terminal).unwrap_or_else(|d| panic!("{d:?}\n{on_terminal}"));
+    assert_eq!(read, checked, "the terminal's mark dropped, the page's kept");
+    assert_eq!(n.to_toml_marked(&read), VERSION_6);
 }
 ```
 
@@ -7941,7 +8396,7 @@ a bad frame makes the file damaged or is kept, or a good one is lost.
 #[test]
 fn a_bad_frame_is_no_frame() {
     let good = "[window]\nx = 40\ny = 30\nwidth = 1200\nheight = 800\n";
-    assert!(VERSION_5.contains(good));
+    assert!(VERSION_6.contains(good));
     for (what, window, kept) in [
         ("good", good.to_string(), true),
         ("a negative width", good.replace("width = 1200", "width = -1200"), false),
@@ -7951,13 +8406,13 @@ fn a_bad_frame_is_no_frame() {
         ("a string", good.replace("x = 40", "x = \"40\""), false),
         ("a negative place", good.replace("x = 40", "x = -1600"), true),
     ] {
-        let text = VERSION_5.replace(good, &window);
+        let text = VERSION_6.replace(good, &window);
         let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{what}: {d:?}\n{text}"));
         assert_eq!(n.frame().is_some(), kept, "{what}");
         assert_eq!(n.rows().len(), 2, "{what}: the rest reads");
         assert!(n.pane(), "{what}: the rest reads");
     }
-    let not_a_table = VERSION_5.replace(good, "").replace("pane = true\n", "pane = true\nwindow = 5\n");
+    let not_a_table = VERSION_6.replace(good, "").replace("pane = true\n", "pane = true\nwindow = 5\n");
     assert_eq!(Navigator::from_toml(&not_a_table).unwrap().frame(), None, "a window that isn't a table");
 }
 ```
@@ -7972,21 +8427,21 @@ focus or a split reaches the file, or a row read can't be chosen.
 ```rust
 #[test]
 fn where_the_user_is_never_changes_the_file() {
-    let mut n = Navigator::from_toml(VERSION_5).unwrap();
+    let (mut n, marks) = Navigator::read_toml(VERSION_6).unwrap();
     assert!(n.select("e6"));
-    assert_eq!(n.to_toml(), VERSION_5, "a selection");
+    assert_eq!(n.to_toml_marked(&marks), VERSION_6, "a selection");
     assert!(n.select("e2"));
     assert_eq!((n.shown(), focused(&n)), (vec!["e1".to_string(), "e3".to_string()], Some("e1".to_string())), "shown as any row is");
     assert_eq!(n.split(), equal_edges(2), "evenly split");
     n.click(1);
-    assert_eq!(n.to_toml(), VERSION_5, "a focus");
+    assert_eq!(n.to_toml_marked(&marks), VERSION_6, "a focus");
     assert!(n.set_split(vec![0.3]));
     assert_eq!(n.split(), [0.3], "control: the split is the row's in memory");
-    assert_eq!(n.to_toml(), VERSION_5, "a split");
+    assert_eq!(n.to_toml_marked(&marks), VERSION_6, "a split");
 }
 ```
 
-The launcher is written with its own kind (UB-P1): a version-5 loose row
+The launcher is written with its own kind (UB-P1): a version-6 loose row
 whose one page is `kind = "launcher"` with an empty `url` and `title`,
 and it reads back as the launcher. This fails if
 the launcher is written as a web page, or with any other key or value, or
@@ -8000,7 +8455,7 @@ fn the_launcher_is_written_with_its_own_kind() {
     let row = n.selected().unwrap().to_string();
     let text = n.to_toml();
     let want = format!(
-        "version = 5\n\n[[item]]\nkind = \"row\"\nid = \"{row}\"\n\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
+        "version = 6\n\n[[item]]\nkind = \"row\"\nid = \"{row}\"\n\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
     );
     assert_eq!(text, want);
     assert!(reload(&n).page(&id).unwrap().is_launcher());
@@ -8011,7 +8466,7 @@ A file written before the launcher had a kind of its own, version 1 or 2,
 held it as a web page with no address: `kind = "page"` with an empty
 `url`. Such a page still reads as the launcher, on either side of a
 version-2 row and in a version-1 file alike, and is written back, in
-version 5, with the launcher's kind; a page with an address, read beside
+version 6, with the launcher's kind; a page with an address, read beside
 it, stays a web page. This fails if an old file's launcher reads back as a
 web page with no address, if a right-hand page is left out, or if the rule
 takes a page that has an address.
@@ -8036,7 +8491,7 @@ fn an_old_files_page_with_no_address_reads_as_the_launcher() {
     assert!(!n.page("e4").unwrap().is_launcher(), "a page with an address");
     assert!(!n.page("e6").unwrap().is_launcher(), "a page with an address, beside an old launcher");
     let text = n.to_toml();
-    assert!(text.starts_with("version = 5\n"), "{text}");
+    assert!(text.starts_with("version = 6\n"), "{text}");
     assert_eq!(text.matches("kind = \"launcher\"").count(), 2, "written back with their own kind\n{text}");
     let again = Navigator::from_toml(&text).unwrap();
     assert!(again.page("e2").unwrap().is_launcher() && again.page("e7").unwrap().is_launcher());
@@ -8114,7 +8569,7 @@ fn a_page_with_no_address_stays_a_page_from_version_3_on() {
     assert!(n.open_after(&opener, right.clone(), ""));
     assert!(n.move_page(&right, &opener_row, 1));
     let text = n.to_toml();
-    assert!(text.starts_with("version = 5\n"), "{text}");
+    assert!(text.starts_with("version = 6\n"), "{text}");
     assert_eq!(text.matches("url = \"\"\nkind = \"page\"").count(), 2, "control: both written as web pages\n{text}");
     let again = reload(&n);
     assert_eq!(again.items(), n.items(), "read back as written");
@@ -8137,8 +8592,8 @@ fn a_page_with_no_address_stays_a_page_from_version_3_on() {
 
 ### Nothing else is written
 
-`assert_only_v5` checks that a file's text is version 5, first, and holds
-only the keys version 5 writes for converted rows: `version`, `item`
+`assert_only_current` checks that a file's text is version 6, first, and holds
+only the keys version 6 writes for converted rows: `version`, `item`
 and, when the switch is on, `trusted`
 at the top; `kind`, `id` and `page` in a row item, and `kind`, `id`,
 `name`, `collapsed` and `row` in a section; `id` and `page` in a
@@ -8148,8 +8603,8 @@ doesn't depend on how the writer lays it out. The conversion tests below
 use it.
 
 ```rust
-fn assert_only_v5(text: &str) {
-    assert!(text.starts_with("version = 5\n"), "{text}");
+fn assert_only_current(text: &str) {
+    assert!(text.starts_with("version = 6\n"), "{text}");
     let file: toml::Table = toml::from_str(text).unwrap();
     let only = |t: &toml::Table, allowed: &[&str], required: &[&str], what: &str| {
         for k in t.keys() {
@@ -8168,7 +8623,7 @@ fn assert_only_v5(text: &str) {
         }
     };
     only(&file, &["version", "item", "trusted"], &["version"], "the file");
-    assert_eq!(file["version"].as_integer(), Some(5));
+    assert_eq!(file["version"].as_integer(), Some(i64::from(FORMAT_VERSION)));
     let Some(items) = file.get("item") else { return };
     for i in items.as_array().expect("item is an array") {
         let i = i.as_table().expect("an item is a table");
@@ -8270,17 +8725,17 @@ fn converted_rows_get_fresh_ids() {
 }
 ```
 
-Saving a converted file, version 1, 2, 3 or 4, writes version 5, which
+Saving a converted file, version 1, 2, 3 or 4, writes version 6, which
 reads back to the same items, ids included, and writes the same text
 again. This fails if a converted navigator is written in any other form.
 
 ```rust
 #[test]
-fn a_converted_file_is_saved_as_version_5() {
+fn a_converted_file_is_saved_as_version_6() {
     for old in [VERSION_1, VERSION_2, VERSION_3, VERSION_4] {
         let n = Navigator::from_toml(old).unwrap();
         let text = n.to_toml();
-        assert_only_v5(&text);
+        assert_only_current(&text);
         let again = Navigator::from_toml(&text).unwrap();
         assert_eq!(again.items(), n.items());
         assert_eq!(again.to_toml(), text);
@@ -8417,13 +8872,13 @@ kind = "terminal"
 It reads as the rows it describes (D177's conversion): each row keeps its
 id, its `left` page first and its `right` page second, kinds as written,
 the folder's row in a section named for it, with the next id, and nothing
-selected. Saved, it is written as version 5, in exactly this text. This
+selected. Saved, it is written as version 6, in exactly this text. This
 fails if a version-3 file is refused, its pages are swapped or lost, or it
 is written back in an old shape.
 
 ```rust
 #[test]
-fn a_version_3_file_is_converted_to_version_5() {
+fn a_version_3_file_is_converted_to_version_6() {
     let n = Navigator::from_toml(VERSION_3).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(n.selected(), None);
     let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind, zoom: None };
@@ -8438,7 +8893,7 @@ fn a_version_3_file_is_converted_to_version_5() {
         format!("\n[[{table}]]\nid = \"{id}\"\ntitle = \"{title}\"\nurl = \"{url}\"\nkind = \"{kind}\"\n")
     };
     let want = format!(
-        "version = 5\n\n[[item]]\nkind = \"row\"\nid = \"e1\"\n{}{}\n[[item]]\nkind = \"section\"\nid = \"e6\"\nname = \"Local\"\ncollapsed = false\n\n[[item.row]]\nid = \"e5\"\n{}",
+        "version = 6\n\n[[item]]\nkind = \"row\"\nid = \"e1\"\n{}{}\n[[item]]\nkind = \"section\"\nid = \"e6\"\nname = \"Local\"\ncollapsed = false\n\n[[item.row]]\nid = \"e5\"\n{}",
         page("item.page", "e2", "Docs", "https://docs.example/", "page"),
         page("item.page", "e3", "", "", "launcher"),
         page("item.row.page", "e4", "Terminal", "", "terminal"),
@@ -8516,7 +8971,7 @@ fn a_hand_written_version_4_file_reads_rows_of_three() {
             loose(row("e5", p("e6", "", "", Kind::Launcher), None)),
         ]
     );
-    assert_only_v5(&n.to_toml());
+    assert_only_current(&n.to_toml());
 }
 ```
 
@@ -8571,8 +9026,8 @@ hold `selected` and `focused` at the top and `dividers` in a row. They
 are ignored, whatever they hold: a row and its page, names of nothing,
 a section's id, a number, a list, text, or a split good, of the wrong
 length, out of order or not a number. Each such file reads with nothing
-selected and every row evenly split, holds the rows `VERSION_5` holds,
-and writes `VERSION_5`, without them. This fails if one of these keys
+selected and every row evenly split, holds the rows `version_5` holds,
+and writes them, as version 6, without them. This fails if one of these keys
 damages the file, is kept, or is written again.
 
 ```rust
@@ -8580,8 +9035,9 @@ damages the file, is kept, or is written again.
 fn an_earlier_version_5_files_selection_focus_and_splits_are_ignored() {
     let row = "[[item]]\nkind = \"row\"\nid = \"e2\"\n";
     let section_row = "[[item.row]]\nid = \"e6\"\n";
-    assert!(VERSION_5.contains(row) && VERSION_5.contains(section_row));
-    let want = Navigator::from_toml(VERSION_5).unwrap();
+    let five = version_5();
+    assert!(five.contains(row) && five.contains(section_row));
+    let want = Navigator::from_toml(&five).unwrap();
     for (selected, focused) in [
         ("\"e2\"", "\"e3\""),
         ("\"e6\"", "\"e9\""),
@@ -8591,7 +9047,7 @@ fn an_earlier_version_5_files_selection_focus_and_splits_are_ignored() {
         ("true", "{ id = \"e3\" }"),
     ] {
         for dividers in ["[0.4]", "[0.2, 0.7]", "[0.7, 0.2]", "[nan]", "[1.5]", "\"0.5\"", "[]"] {
-            let text = VERSION_5
+            let text = five
                 .replacen("version = 5\n", &format!("version = 5\nselected = {selected}\nfocused = {focused}\n"), 1)
                 .replace(row, &format!("{row}dividers = {dividers}\n"))
                 .replace(section_row, &format!("{section_row}dividers = {dividers}\n"));
@@ -8602,7 +9058,7 @@ fn an_earlier_version_5_files_selection_focus_and_splits_are_ignored() {
             assert!(n.rows().iter().all(|r| r.dividers.is_empty()), "{what}: every row evenly split (D39)");
             assert_eq!(n.items(), want.items(), "{what}: the rows as written");
             assert_eq!((n.pane(), n.frame()), (want.pane(), want.frame()), "{what}: the pane and the frame as written");
-            assert_eq!(n.to_toml(), VERSION_5, "{what}: written without them");
+            assert_eq!(n.to_toml(), five.replacen("version = 5\n", "version = 6\n", 1), "{what}: written without them");
         }
     }
 }
@@ -8679,7 +9135,7 @@ fn damaged_files_are_reported() {
         ("not TOML", "not toml at all [".into()),
         ("broken table", v2("[[row]\nid = \"e1\"\n".into())),
         ("empty text", String::new()),
-        ("version 6", v2(String::new()).replace("version = 2", "version = 6")),
+        ("version 7", v2(String::new()).replace("version = 2", "version = 7")),
         ("version 0", "version = 0".into()),
         ("version -1", "version = -1".into()),
         ("version as text", "version = \"2\"".into()),
@@ -8959,7 +9415,7 @@ fn every_file_that_loads_can_save_its_first_new_row() {
         let row = n.selected().unwrap().to_string();
         assert!(valid_id(&page) && valid_id(&row), "new row {row:?} with page {page:?} from\n{text}");
         let saved = n.to_toml();
-        assert!(saved.starts_with("version = 5"), "the navigator saves:\n{saved}");
+        assert!(saved.starts_with("version = 6"), "the navigator saves:\n{saved}");
         // The accepted limit: a row that takes the last valid id leaves a
         // file with no room for another row.
         if row == "e999999999" || page == "e999999999" {
@@ -9108,17 +9564,38 @@ didn't make, or unchanged rows are written.
 #[test]
 fn the_file_is_written_only_when_the_rows_change() {
     let dir = folder("none");
-    let (mut file, rows, aside) = NavigatorFile::read(&dir);
+    let (mut file, rows, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none() && rows.rows().is_empty());
     let n = file_sample();
-    assert!(matches!(file.save(&n), Saved::Written));
+    assert!(matches!(file.save(&n, &Marks::new()), Saved::Written));
     assert_eq!(nav_text(&dir).unwrap(), n.to_toml());
-    assert!(matches!(file.save(&n), Saved::Unchanged));
+    assert!(matches!(file.save(&n, &Marks::new()), Saved::Unchanged));
 
-    let (mut file, rows, aside) = NavigatorFile::read(&dir);
+    let (mut file, rows, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none());
     assert_eq!(rows.rows(), n.rows());
-    assert!(matches!(file.save(&rows), Saved::Unchanged));
+    assert!(matches!(file.save(&rows, &Marks::new()), Saved::Unchanged));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+A file holding a mark gives it back as it is read, and saving the rows
+with those marks writes nothing; saving them once the mark has gone
+(the page named by the user, say) writes the file without it. This
+fails if the read loses the marks, or a save leaves a mark main no
+longer holds.
+
+```rust
+#[test]
+fn the_file_gives_its_marks_and_writes_the_ones_held() {
+    let dir = folder("marks");
+    std::fs::write(dir.join("navigator.toml"), VERSION_6).unwrap();
+    let (mut file, rows, read, aside) = NavigatorFile::read(&dir);
+    assert!(aside.is_none());
+    assert_eq!(read, marks(&[("e7", "file:///home/me/notes/plan.md", LinkFrom::Markdown)]));
+    assert!(matches!(file.save(&rows, &read), Saved::Unchanged), "as the file holds it");
+    assert!(matches!(file.save(&rows, &Marks::new()), Saved::Written));
+    assert!(!nav_text(&dir).unwrap().contains("link"), "the mark gone");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
@@ -9133,12 +9610,12 @@ error other than a missing file is taken as no file.
 fn an_unreadable_file_is_set_aside() {
     let dir = folder("unreadable");
     std::fs::create_dir(dir.join("navigator.toml")).unwrap();
-    let (mut file, rows, aside) = NavigatorFile::read(&dir);
+    let (mut file, rows, _, aside) = NavigatorFile::read(&dir);
     let aside = aside.expect("set aside");
     assert!(rows.rows().is_empty() && aside.saving);
     assert!(aside.kept.is_dir() && !dir.join("navigator.toml").exists());
     assert!(aside.notice.contains(aside.kept.file_name().unwrap().to_str().unwrap()), "{}", aside.notice);
-    assert!(matches!(file.save(&file_sample()), Saved::Written));
+    assert!(matches!(file.save(&file_sample(), &Marks::new()), Saved::Written));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
@@ -9146,9 +9623,9 @@ fn an_unreadable_file_is_set_aside() {
 A damaged file of rows of three (D177) is handled as any damaged file is
 (D31): a version-4 row of four pages is set aside whole, under the
 timestamped name the notice gives, with its text as it was; the navigator
-starts empty, saving goes on, and the first save writes version 5. A
+starts empty, saving goes on, and the first save writes version 6. A
 version-3 file on disk is not damaged: it reads, and is written as version
-5 at the next save that has something to write, and not before. This fails
+6 at the next save that has something to write, and not before. This fails
 if a damaged version-4 file is read in part or lost, or if a version-3
 file is set aside or rewritten before the rows change.
 
@@ -9159,26 +9636,26 @@ fn a_damaged_rows_file_is_set_aside_and_an_old_one_converted() {
     let page = |id: &str| page_toml("[row.page]", id, "page");
     let four = format!("version = 4\n{}{}{}{}{}", row_toml("e1"), page("e2"), page("e3"), page("e4"), page("e5"));
     std::fs::write(dir.join("navigator.toml"), &four).unwrap();
-    let (mut file, rows, aside) = NavigatorFile::read(&dir);
+    let (mut file, rows, _, aside) = NavigatorFile::read(&dir);
     let aside = aside.expect("set aside");
     assert!(rows.rows().is_empty() && aside.saving);
     assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), four, "kept whole");
     assert!(aside.notice.contains(aside.kept.file_name().unwrap().to_str().unwrap()), "{}", aside.notice);
-    assert!(matches!(file.save(&file_sample()), Saved::Written));
-    assert!(nav_text(&dir).unwrap().starts_with("version = 5\n"));
+    assert!(matches!(file.save(&file_sample(), &Marks::new()), Saved::Written));
+    assert!(nav_text(&dir).unwrap().starts_with("version = 6\n"));
     std::fs::remove_dir_all(&dir).unwrap();
 
     let dir = folder("v3");
     std::fs::write(dir.join("navigator.toml"), VERSION_3).unwrap();
-    let (mut file, mut rows, aside) = NavigatorFile::read(&dir);
+    let (mut file, mut rows, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none(), "a version-3 file is not damaged");
     assert_eq!(rows.rows().len(), 2);
     assert_eq!(nav_text(&dir).unwrap(), VERSION_3, "read, not rewritten");
-    assert!(matches!(file.save(&rows), Saved::Unchanged), "nothing to write yet");
+    assert!(matches!(file.save(&rows, &Marks::new()), Saved::Unchanged), "nothing to write yet");
     assert!(rows.move_page("e3", "e1", 0));
-    assert!(matches!(file.save(&rows), Saved::Written));
+    assert!(matches!(file.save(&rows, &Marks::new()), Saved::Written));
     let text = nav_text(&dir).unwrap();
-    assert!(text.starts_with("version = 5\n"), "{text}");
+    assert!(text.starts_with("version = 6\n"), "{text}");
     assert_eq!(Navigator::from_toml(&text).unwrap().items(), rows.items());
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -9196,12 +9673,12 @@ fn a_file_that_cannot_be_moved_aside_turns_saving_off() {
     let base = folder("unmovable");
     let dir = base.join("data");
     std::fs::write(&dir, "").unwrap();
-    let (mut file, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, _, _, aside) = NavigatorFile::read(&dir);
     let aside = aside.expect("set aside");
     assert!(!aside.saving && aside.notice.contains("moved aside"), "{}", aside.notice);
     std::fs::remove_file(&dir).unwrap();
     std::fs::create_dir(&dir).unwrap();
-    assert!(matches!(file.save(&file_sample()), Saved::Unchanged));
+    assert!(matches!(file.save(&file_sample(), &Marks::new()), Saved::Unchanged));
     assert!(nav_text(&dir).is_err(), "nothing written");
     std::fs::remove_dir_all(&base).unwrap();
 }
@@ -9218,14 +9695,14 @@ given every time or never, or a failure is taken as saved.
 fn a_failed_save_is_reported_once_and_tried_again() {
     let base = folder("failing");
     let dir = base.join("data");
-    let (mut file, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, _, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none());
     std::fs::write(&dir, "").unwrap();
     let n = file_sample();
-    assert!(matches!(file.save(&n), Saved::Failed { notice: Some(_), .. }), "the first failure");
-    assert!(matches!(file.save(&n), Saved::Failed { notice: None, .. }), "reported once");
+    assert!(matches!(file.save(&n, &Marks::new()), Saved::Failed { notice: Some(_), .. }), "the first failure");
+    assert!(matches!(file.save(&n, &Marks::new()), Saved::Failed { notice: None, .. }), "reported once");
     std::fs::remove_file(&dir).unwrap();
-    assert!(matches!(file.save(&n), Saved::Written));
+    assert!(matches!(file.save(&n, &Marks::new()), Saved::Written));
     assert_eq!(nav_text(&dir).unwrap(), n.to_toml());
     std::fs::remove_dir_all(&base).unwrap();
 }
@@ -11332,7 +11809,9 @@ fn enabled(ui: &Ui, system: System) -> HashSet<Command> {
 An item is greyed where it doesn't apply to the active viewer (D180),
 judged from the bar's state last sent, which says what the active viewer
 is: Reload for a web page (or a failed load's error page), Back and
-Forward where the page can go, Stop while it loads; none of the four for
+Forward where the page can go, Stop while it loads; a Markdown page as
+a web page at its file's address, but for find, zoom and printing, which
+don't act on it; none of the four for
 a terminal or the launcher, or with nothing shown; Add to Favorites
 where the star applies (M6 T16: a web page that can be starred, not its
 error page); Close row and Home
@@ -11378,6 +11857,15 @@ fn an_item_is_greyed_where_it_does_not_apply() {
     assert!(!on.contains(&ToggleFavorite), "nothing to star on an error page");
     ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, ..BarPage::default() }, false, false);
     assert!(!enabled(&ui, System::Linux).contains(&Reload), "a refused address's error page");
+    let markdown = ui.bar(BarPage { url: "file:///n/a.md".into(), markdown: true, ..BarPage::default() }, false, false).unwrap();
+    assert_eq!((markdown.url.as_str(), markdown.markdown, markdown.starrable), ("file:///n/a.md", true, true), "its file's address");
+    for system in [System::Linux, System::Mac] {
+        assert_eq!(
+            enabled(&ui, system),
+            always.iter().copied().chain([CloseRow, Home, Reload, NextRow, PreviousRow, ToggleFavorite]).collect(),
+            "a Markdown page on {system:?}: Reload, but no find, zoom or printing"
+        );
+    }
 
     assert!(ui.rows.select("r1"));
     ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false);
@@ -11958,9 +12446,9 @@ fn the_settings_default_and_survive_their_file() {
     assert!(!d.option_as_meta, "off by default (D166)");
     assert_eq!(d.appearance, Appearance::System, "the system's by default (M6 T34)");
     assert_eq!(d.trust_at_launch, TrustAtLaunch::AsQuit, "as it was at quit (D227)");
-    assert_eq!(SETTINGS_VERSION, 2);
+    assert_eq!(SETTINGS_VERSION, 3);
     let text = d.to_toml();
-    assert!(text.starts_with("version = 2\n"), "{text}");
+    assert!(text.starts_with("version = 3\n"), "{text}");
     assert!(text.contains("trust-at-launch = \"as-quit\""), "{text}");
     assert_eq!(Settings::from_toml(&text, false), (d.clone(), vec![]));
 
@@ -11971,7 +12459,12 @@ fn the_settings_default_and_survive_their_file() {
         zoom: 1.25,
         appearance: Appearance::Dark,
         option_as_meta: true,
-        trust: TrustLinks { blocking: Link::Looser, site_data: Link::Safer, history: Link::Follows },
+        trust: TrustLinks {
+            blocking: Link::Looser,
+            site_data: Link::Safer,
+            history: Link::Follows,
+            address_passwords: Link::Looser,
+        },
         trust_at_launch: TrustAtLaunch::AlwaysUntrusted,
     };
     let text = set.to_toml();
@@ -12082,7 +12575,7 @@ fn trust_at_launch_is_kept_and_a_bad_value_falls_back_alone() {
 ### The trust switch's members
 
 Each member of the trust switch (`Member`: blocking, site data,
-history) takes its looser form while trusted and its safer one while
+history, passwords in addresses) takes its looser form while trusted and its safer one while
 untrusted when it follows the switch (the default), and the one form it
 is fixed at otherwise, whatever the switch (`Link`, `TrustLinks::looser`).
 This fails if a fixed member follows the switch, a following one
@@ -12091,8 +12584,11 @@ doesn't, or a member answers for another.
 ```rust
 #[test]
 fn each_member_takes_the_form_its_setting_gives_for_each_side_of_the_switch() {
-    assert_eq!(MEMBERS, [Member::Blocking, Member::SiteData, Member::History]);
-    assert_eq!(TrustLinks::default(), TrustLinks { blocking: Link::Follows, site_data: Link::Follows, history: Link::Follows });
+    assert_eq!(MEMBERS, [Member::Blocking, Member::SiteData, Member::History, Member::AddressPasswords]);
+    assert_eq!(
+        TrustLinks::default(),
+        TrustLinks { blocking: Link::Follows, site_data: Link::Follows, history: Link::Follows, address_passwords: Link::Follows }
+    );
     for member in MEMBERS {
         for (link, untrusted, trusted) in [(Link::Follows, false, true), (Link::Safer, false, false), (Link::Looser, true, true)] {
             let links = TrustLinks::default().with(member, link);
@@ -12106,15 +12602,15 @@ fn each_member_takes_the_form_its_setting_gives_for_each_side_of_the_switch() {
         }
     }
     let keys: Vec<_> = MEMBERS.into_iter().map(Member::key).collect();
-    assert_eq!(keys, ["blocking", "site-data", "history"]);
+    assert_eq!(keys, ["blocking", "site-data", "history", "address-passwords"]);
 }
 ```
 
 Blocking and site data are each given to a web page's view as it is
 made, so main ends every web page when a change of the settings changes
 the form a view made now would take, with the switch as it is
-(`views_differ`), and only then; the history applies live, so a change
-of it alone never does, and nor does blocking's while no lists are
+(`views_differ`), and only then; the history and passwords in addresses
+apply live, so a change of either alone never does, and nor does blocking's while no lists are
 installed (no view has any to take or lose). This fails if a change that alters a living
 view's form leaves the pages, or one that alters nothing ends them.
 
@@ -12125,6 +12621,7 @@ fn only_a_change_a_view_made_now_would_feel_ends_the_pages() {
     for trusted in [false, true] {
         for link in [Link::Follows, Link::Safer, Link::Looser] {
             assert!(!d.views_differ(&d.with(Member::History, link), trusted, true), "the history never ends pages");
+            assert!(!d.views_differ(&d.with(Member::AddressPasswords, link), trusted, true), "nor do passwords in addresses");
         }
         for member in [Member::Blocking, Member::SiteData] {
             assert!(!d.views_differ(&d.with(member, Link::Follows), trusted, true));
@@ -12289,7 +12786,7 @@ file whose format isn't known, or the problem isn't reported.
 #[test]
 fn a_file_of_no_known_version_gives_every_default() {
     for (text, named) in [
-        ("version = 3\nzoom = 1.5\n", "version 3"),
+        ("version = 4\nzoom = 1.5\n", "version 4"),
         ("zoom = 1.5\n", "version"),
         ("version = \"1\"\nzoom = 1.5\n", "version"),
         ("zoom = = 1.5\n", ""),
@@ -12427,10 +12924,10 @@ fn a_damaged_file_is_left_and_set_aside_at_the_first_change() {
     assert_eq!(aside, 1, "set aside once");
 
     let later = settings_folder("later");
-    std::fs::write(later.join("settings.toml"), "version = 3\nzoom = 1.5\n").unwrap();
+    std::fs::write(later.join("settings.toml"), "version = 4\nzoom = 1.5\n").unwrap();
     let (mut file, s, notice) = SettingsFile::read(&later, false);
     assert_eq!(s, Settings::default());
-    assert!(notice.is_some_and(|n| n.contains("version 3")));
+    assert!(notice.is_some_and(|n| n.contains("version 4")));
     assert!(matches!(file.save(&Settings { zoom: 2.0, ..s }), Saved::Written));
     let aside: Vec<_> = std::fs::read_dir(&later).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(aside.iter().any(|n| n.starts_with("settings.toml.damaged-")), "{aside:?}");
@@ -12457,13 +12954,13 @@ fn a_home_address_is_checked_as_a_typed_address() {
     assert_eq!(home_setting("", false), Ok(String::new()));
     assert_eq!(home_setting("  ", false), Ok(String::new()), "blank is the launcher");
     assert_eq!(home_setting("example.com", false), Ok("https://example.com/".to_string()));
-    assert_eq!(home_setting("http://localhost:8080/home", false), user_address("http://localhost:8080/home", false));
+    assert_eq!(home_setting("http://localhost:8080/home", false), user_address("http://localhost:8080/home", false, false));
     assert_eq!(home_setting("hello", false), Err(Refused::NotAnAddress));
     assert_eq!(home_setting("hello", false), address_only("hello", false));
-    assert!(user_address("hello", false).unwrap().starts_with("https://search.brave.com/search?q="));
+    assert!(user_address("hello", false, false).unwrap().starts_with("https://search.brave.com/search?q="));
     for bad in ["javascript:alert(1)", "file:///etc/"] {
         let refused = home_setting(bad, false).expect_err(bad);
-        assert_eq!(Err(refused), user_address(bad, false), "the field's own answer for {bad}");
+        assert_eq!(Err(refused), user_address(bad, false, false), "the field's own answer for {bad}");
     }
     assert_eq!(home_address(""), Home::Launcher);
     assert_eq!(home_address("https://example.com/"), Home::Address("https://example.com/".into()));
@@ -12692,12 +13189,12 @@ fn the_settings_window_is_as_big_as_its_rows() {
     let rows = |groups: u32, n: u32| SETTINGS_PADDING + groups * SETTINGS_HEADING + n * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING;
     assert_eq!(
         settings_size(System::Linux),
-        (SETTINGS_WIDTH, rows(3, 9)),
-        "General's four, Trust's note, At launch and its three, then the lists, under three headings"
+        (SETTINGS_WIDTH, rows(3, 10)),
+        "General's four, Trust's note, At launch and its four, then the lists, under three headings"
     );
-    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(4, 10)), "and Terminal's heading and Option as Meta's row");
-    assert_eq!(settings_size(System::Linux), (400, 552), "the page's CSS has these numbers");
-    assert_eq!(settings_size(System::Mac), (400, 624), "and the Mac's");
+    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(4, 11)), "and Terminal's heading and Option as Meta's row");
+    assert_eq!(settings_size(System::Linux), (400, 596), "the page's CSS has these numbers");
+    assert_eq!(settings_size(System::Mac), (400, 668), "and the Mac's");
 
     let mut ui = sample_ui();
     assert!(ui.downloads.toggle());
@@ -13029,7 +13526,7 @@ fn the_pages_trust_lists_are_the_members() {
     assert!(list.contains("always-untrusted") && list.contains("Always untrusted"));
     assert!(!list.contains("data-member"), "At launch is not a member");
     let state = serde_json::to_value(MEMBERS.map(|m| (m, Link::Safer))).unwrap();
-    assert_eq!(state, serde_json::json!([["blocking", "always-safer"], ["site-data", "always-safer"], ["history", "always-safer"]]));
+    assert_eq!(state, serde_json::json!([["blocking", "always-safer"], ["site-data", "always-safer"], ["history", "always-safer"], ["address-passwords", "always-safer"]]));
 }
 ```
 
