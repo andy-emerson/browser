@@ -72,6 +72,12 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   font: 13px/1.4 ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; }
 .screen .cursor { display: inline-block; width: 0.6em; height: 1.15em; margin-left: 0.4em; vertical-align: -0.2em;
   background: var(--screen-text); }
+/* New Markdown's face (W5) is a page, as a favorite's is, holding a
+   document's first lines: a heading's bar and three of text, in greys. */
+.doc { display: flex; flex-direction: column; gap: 5px; padding: 22px 14px 10px; }
+.doc span { display: block; height: 4px; border-radius: 2px; background: var(--line); }
+.doc .h { width: 45%; height: 6px; margin-bottom: 3px; background: var(--quiet); }
+.doc .short { width: 60%; }
 /* The drop card's face (W4) is the launcher's own mark, the empty list's
    dashed outline, around a file and what the card is for. The text wraps
    inside the face, so it is read whole in the narrowest column. */
@@ -130,6 +136,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
           </button>
         </li>
         <li>
+          <button id="new-markdown" class="card" type="button">
+            <span class="face site doc" aria-hidden="true"><span class="h"></span><span></span><span></span><span class="short"></span></span>
+            <span class="name">New Markdown</span>
+            <span class="detail">An empty document</span>
+          </button>
+        </li>
+        <li>
           <button id="open-file" class="card" type="button">
             <span class="face drop">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v6M9 14l3 3 3-3"/></svg>
@@ -158,6 +171,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   // Choosing makes that thing in this row (D118): Rust replaces this view.
   document.getElementById("terminal").addEventListener("click", () => send({ type: "terminal" }));
+  // New Markdown (W5): Rust makes the new document, "Untitled", in Edit.
+  document.getElementById("new-markdown").addEventListener("click", () => send({ type: "new-markdown" }));
   // The drop card (W4): a click asks Rust for the system's file picker; the
   // file comes from the picker, never through this page.
   const openFile = document.getElementById("open-file");

@@ -1627,7 +1627,9 @@ a page that closed itself wasn't closed by the user) is kept in `reopenable`:
 the page, the row it was in, its place there, that row's section (if it
 was in one) and the row's place there or in the list. Terminals and
 launchers aren't kept: a terminal's shell can't come back, and a launcher
-holds nothing. Only the last `REOPEN_DEPTH` are kept, in memory only, as
+holds nothing. Nor is a new document (W5, `markdown::new_document`): its
+text goes with its last page (`main.md`, `prune_docs`), and reopening it
+would show an empty page where the user had written. Only the last `REOPEN_DEPTH` are kept, in memory only, as
 browsers keep a short list of closed tabs; they are never saved.
 
 ```rust
@@ -1696,7 +1698,7 @@ impl Navigator {
         let row = self.row(s);
         let Some(at) = row.place_of(page) else { return };
         let p = &row.pages[at];
-        if p.kind != Kind::Page || p.url.is_empty() {
+        if p.kind != Kind::Page || p.url.is_empty() || crate::viewer::markdown::is_new_document(&p.url) {
             return;
         }
         let kept = ClosedPage { page: p.clone(), row: row.id.clone(), at, section: self.section_id(s), place: s.at };
@@ -2055,13 +2057,17 @@ A link dragged from one of the browser's web pages onto the launcher, or
 onto the address field (M5 T12), may
 not be a `file:`, `data:` or `blob:` address (D147): a page mustn't steer
 the user into opening their own files, or content it made, with a typed
-address's standing. `page_may_hand` says whether a page may hand the launcher or the bar an
+address's standing. Nor may it be a new document's (`mako-new:`, W5),
+which only the browser's New Markdown makes: so a page's link to one
+opened behind (`main.md`, `open_behind`), or dragged (`main.md`,
+`refused_from_page`, which asks of the text as the page gave it, before
+`mako-new:1` could read as a search), opens nothing. `page_may_hand` says whether a page may hand the launcher or the bar an
 address (one `normalize_input` gave, so its scheme is in lower case).
 Drops from outside the browser and typed addresses aren't asked.
 
 ```rust
 pub fn page_may_hand(url: &str) -> bool {
-    !["file:", "data:", "blob:"].iter().any(|s| url.starts_with(s))
+    !["file:", "data:", "blob:", "mako-new:"].iter().any(|s| url.starts_with(s))
 }
 ```
 
@@ -3204,7 +3210,9 @@ lane is named by its pages' addresses in order (`open-lane`,
 which names every favorite by `urls`. Main acts on either only if that
 favorite is in the list. Its drop card (W4) may ask for the system's file
 picker (`open-file`); like `terminal` it names nothing, and the file
-comes from the picker, never from the page.
+comes from the picker, never from the page. Its New Markdown card (W5)
+asks for a new document (`new-markdown`), which names nothing either:
+main makes the document and its address.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -3213,6 +3221,7 @@ pub enum LauncherMessage {
     Ready {},
     Terminal {},
     OpenFile {},
+    NewMarkdown {},
     OpenFavorite { url: String },
     RemoveFavorite { url: String },
     OpenLane { urls: Vec<String> },
@@ -3491,7 +3500,9 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
         LauncherMessage::OpenLane { urls } | LauncherMessage::RemoveLane { urls } => {
             (favorite_urls(urls) && urls.len() >= 2).then_some(message)
         }
-        LauncherMessage::Ready {} | LauncherMessage::Terminal {} | LauncherMessage::OpenFile {} => Some(message),
+        LauncherMessage::Ready {} | LauncherMessage::Terminal {} | LauncherMessage::OpenFile {} | LauncherMessage::NewMarkdown {} => {
+            Some(message)
+        }
     }
 }
 ```
@@ -4269,6 +4280,7 @@ impl crate::viewer::Reason {
             Reason::Unparseable => "Not a valid address",
             Reason::Credentials => "Refused: address contains a username or password",
             Reason::Script => "Refused: a typed address can't run a script",
+            Reason::NewDocument => "Refused: a new document is opened only from New Markdown",
             Reason::PlainHttp => "Refused: plain HTTP is only allowed on your local network",
         }
     }
@@ -4986,7 +4998,9 @@ only history or only open. A page with no visit is the oldest. The same
 address is listed once, in the form a favorite stores it when it has one
 (`favorite_address`), at most `limit` rows. The last row is
 `Search Brave for "<query>"` when the query is a search by D215, and it
-counts toward the limit. Empty text suggests nothing.
+counts toward the limit. Empty text suggests nothing. A page with no
+address, or a new document's (`markdown::is_new_document`, whose address
+opens nothing), is never suggested.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5054,7 +5068,7 @@ pub fn suggest(input: &str, history: &History, favorites: &Favorites, open_lanes
 }
 
 fn remember(found: &mut std::collections::HashMap<String, Found>, url: &str, title: &str, at: u64, favorite: bool) {
-    if url.is_empty() {
+    if url.is_empty() || crate::viewer::markdown::is_new_document(url) {
         return;
     }
     let url = favorite_address(url).unwrap_or_else(|| url.to_string());
@@ -6034,7 +6048,9 @@ loaded (D201), so its title is whatever was known without a visit: the
 link text, or the history or favorite title (D218), and its pill's
 tooltip is its full address (`unloaded_address`; the Human, 2026-12-04:
 the second line is the site's name, as for any page, and the address
-shows on hover). A page's placeholder card has the same line.
+shows on hover). A new document's page (W5, `markdown::new_document`)
+has "Markdown" for its line and no tooltip: its address is the run's
+own, never shown. A page's placeholder card has the same line.
 
 ```rust
 fn pill_title(p: &Page) -> String {
@@ -6045,7 +6061,8 @@ fn pill_title(p: &Page) -> String {
 }
 
 fn unloaded_address(p: &Page, running: bool) -> Option<&str> {
-    (!running && p.kind == Kind::Page && !p.url.is_empty()).then_some(p.url.as_str())
+    let shown = !p.url.is_empty() && !crate::viewer::markdown::is_new_document(&p.url);
+    (!running && p.kind == Kind::Page && shown).then_some(p.url.as_str())
 }
 
 fn pill_detail(p: &Page) -> String {
@@ -6054,6 +6071,7 @@ fn pill_detail(p: &Page) -> String {
         Kind::Launcher => "Launcher".to_string(),
         Kind::Page => match Url::parse(&p.url) {
             Ok(u) if u.scheme() == "file" => "Local file".to_string(),
+            Ok(u) if u.scheme() == crate::viewer::markdown::NEW_DOCUMENT => "Markdown".to_string(),
             Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
             Err(_) => "Empty".to_string(),
         },
@@ -6799,7 +6817,10 @@ that has gone elsewhere is written with none, as `judged` checks it only
 at that address, and a page that isn't a web page never has one, since
 it could never be checked; and each Markdown page with its mode from
 `modes` while its address is the one the mode was set at, Preview
-written as none. `to_toml_marked` is the same with no modes, and
+written as none. A new document's page (W5, `markdown::new_document`)
+is left out, and a row it leaves with no page is too: its address is
+the run's own and opens nothing after it, so it isn't restored (E5: its
+edits are lost at quit), and no file holds such an address. `to_toml_marked` is the same with no modes, and
 `to_toml` with no marks either. The data
 is strings, numbers, booleans and enums, so the `expect` treats a
 failure as a bug.
@@ -6818,14 +6839,14 @@ impl Navigator {
         let items = self
             .items
             .iter()
-            .map(|item| match item {
-                Item::Row(r) => WriteItem::Row(WriteRow::of(r, marks, modes)),
-                Item::Section(s) => WriteItem::Section(WriteSection {
+            .filter_map(|item| match item {
+                Item::Row(r) => WriteRow::of(r, marks, modes).map(WriteItem::Row),
+                Item::Section(s) => Some(WriteItem::Section(WriteSection {
                     id: &s.id,
                     name: &s.name,
                     collapsed: s.collapsed,
-                    rows: s.rows.iter().map(|r| WriteRow::of(r, marks, modes)).collect(),
-                }),
+                    rows: s.rows.iter().filter_map(|r| WriteRow::of(r, marks, modes)).collect(),
+                })),
             })
             .collect();
         let file = File { version: FORMAT_VERSION, pane: self.pane, tab: self.tab, window: self.frame, trusted: self.trusted, items };
@@ -6834,11 +6855,13 @@ impl Navigator {
 }
 
 impl<'a> WriteRow<'a> {
-    fn of(r: &'a Row, marks: &Marks, modes: &Modes) -> WriteRow<'a> {
+    fn of(r: &'a Row, marks: &Marks, modes: &Modes) -> Option<WriteRow<'a>> {
         let link = |p: &Page| marks.get(&p.id).filter(|(at, _)| *at == p.url && p.kind == Kind::Page).map(|&(_, l)| l);
         let mode = |p: &Page| Some(mode_of(modes, p)).filter(|&m| m != Mode::Preview && markdown_page(p));
         let page = |p: &'a Page| WritePage { id: &p.id, title: &p.title, url: &p.url, kind: p.kind, zoom: p.zoom, link: link(p), mode: mode(p) };
-        WriteRow { id: &r.id, pages: r.pages.iter().map(page).collect() }
+        let kept = |p: &&Page| !(p.kind == Kind::Page && crate::viewer::markdown::is_new_document(&p.url));
+        let pages: Vec<WritePage> = r.pages.iter().filter(kept).map(page).collect();
+        (!pages.is_empty()).then_some(WriteRow { id: &r.id, pages })
     }
 }
 ```

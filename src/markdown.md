@@ -1212,6 +1212,40 @@ fn is_md(path: &Path) -> bool {
 }
 ```
 
+### A new document
+
+A new document (W5 task 5: the launcher's New Markdown card) is a
+Markdown page with no file: titled "Untitled", as TextEdit, GNOME Text
+Editor and Typora title one, and downloaded as `Untitled.md`. It is a
+web page in the navigator too, and needs an address, which is its
+identity for the run: one file's pages share one text (E4), and the two
+halves of a new document's split share one in the same way, by the
+address they share. `new_document` is the address of the `n`th, on a
+scheme of our own, `mako-new` (`is_new_document`). Anyone can write such
+an address, so its scheme alone is no proof it is ours: main opens a page
+as a new document only at an address its New Markdown made this run, and
+the request policy refuses `mako-new:` to every navigation, typed,
+dropped or a page's own (`viewer::check`; `main.md`, "A new document").
+The address lives only in memory: the navigator's file never holds one
+(`ui.md`, "The file": a new document's page is left out when the
+navigator is written), the history records only `http`, `https` and
+`file`, a favorite is one of those three too, and the bar shows a new
+document's address as empty (`main.md`, "Telling the bar and the
+pane"). So a new document doesn't outlive the run: its edits are lost at
+quit, as any unsaved edits are (E5), and its page isn't restored.
+
+```rust
+pub const NEW_DOCUMENT: &str = "mako-new";
+
+pub fn new_document(n: u64) -> String {
+    format!("{NEW_DOCUMENT}:{n}")
+}
+
+pub fn is_new_document(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| u.scheme() == NEW_DOCUMENT)
+}
+```
+
 ### Addresses in the view
 
 The view never loads a `file:` address. Its page and everything the page
@@ -1261,6 +1295,15 @@ refused (`moved`) and nothing of the file it leads to is read. A page the
 user named (typed, dropped, picked) is not `judged`: its name may lead
 elsewhere, as a dotfiles manager's links do (`render`).
 
+A new document's reach (`Reach::new_document`) has no file and no
+folder (`new`): it is named `/Untitled.md`, which gives the page its
+address in the view (`mako-md://local/Untitled.md`) and a download its
+name, and nothing of the disk is ever read for it. Its read is the empty
+text (`read`), every file of a folder is refused before anything is
+opened (`local`: an image, a link to another `.md`), and its title is
+"Untitled" (`title`). So an image or a link in a new document reaches
+the web only, as a link to a web address does from any page.
+
 ```rust
 #[derive(Debug, Clone)]
 pub struct Reach {
@@ -1270,6 +1313,7 @@ pub struct Reach {
     folder: OnceLock<PathBuf>,
     page: String,
     judged: bool,
+    new: bool,
 }
 
 impl Reach {
@@ -1277,7 +1321,13 @@ impl Reach {
         let file = Url::parse(url).ok().filter(|u| u.scheme() == "file")?.to_file_path().ok()?;
         let parent = file.parent()?.to_path_buf();
         let page = format!("{ORIGIN}{}", Url::from_file_path(&file).ok()?.path());
-        Some(Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page, judged: false })
+        Some(Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page, judged: false, new: false })
+    }
+
+    pub fn new_document() -> Reach {
+        let (file, parent) = (PathBuf::from("/Untitled.md"), PathBuf::from("/"));
+        let page = format!("{ORIGIN}/Untitled.md");
+        Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page, judged: false, new: true }
     }
 
     pub fn judged(self) -> Reach {
@@ -1379,6 +1429,9 @@ impl Reach {
 
     fn local(&self, address: &str) -> Result<(PathBuf, File, PathBuf), Refusal> {
         let named = self.named(address)?;
+        if self.new {
+            return Err(Refusal::NotFound);
+        }
         let (file, real) = open_in(self.folder(), &named)?;
         Ok((named, file, real))
     }
@@ -1775,6 +1828,9 @@ pub const MAX_BYTES: u64 = 4 << 20;
 
 impl Reach {
     pub fn title(&self) -> String {
+        if self.new {
+            return "Untitled".to_string();
+        }
         self.file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     }
 
@@ -1792,6 +1848,9 @@ impl Reach {
     }
 
     pub fn read(&self) -> Read {
+        if self.new {
+            return Read::Bytes(Vec::new());
+        }
         let opened = self.real().and_then(|real| {
             let (file, at) = open_in(real.parent()?, &self.file).ok()?;
             (at == real).then_some(file)
