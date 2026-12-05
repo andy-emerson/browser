@@ -374,7 +374,8 @@
   // such a link itself), through the guard's handler, in this world only;
   // only in the top-level page, and only for the user's own click (listen: trusted),
   // not stopped by the guard above (registered before this), on a file:
-  // link out of the page's folder with no target naming another window:
+  // link with no host, out of the page's folder, with no target naming
+  // another window:
   // the primary button with no modifier opens it here, the middle button
   // or ⌘ behind. Return on a focused link is reported when the engine's
   // click from the key is trusted.
@@ -393,7 +394,9 @@
     } catch (err) {
       return;
     }
-    if (to.protocol !== 'file:') return;
+    // A file: link with a host (file://server/...) is no local file here:
+    // WebKit handles it as before.
+    if (to.protocol !== 'file:' || to.host !== '') return;
     to.hash = '';
     if (to.href.startsWith(new URL('.', location.href).href)) return;
     e.preventDefault();
