@@ -5122,8 +5122,15 @@ keeps that address (`grid::Reader::open`, with `markdown::Reach::judged`):
 if its name now leads elsewhere, the reader refuses it (`grid::Reply::Refused`)
 and nothing of the file it leads to is read, and the refusal noted with
 it (`PageTableLink`) is sent to main as the page's (`ViewEvent::Refused`),
-which shows it in a notice if the page is focused. A table the user
-named is opened by its name.
+which shows it in a notice if the page is focused. A judged table whose
+address can't be placed (`Reach::of`) doesn't open, as a Markdown page
+doesn't. A table the user named is opened by its name. `judged` lasts
+for the session: after a relaunch a restored table lane opens by its
+name, as a restored Markdown lane does. The check catches a name that
+now leads elsewhere (a symbolic link, at any part of the path); a file
+put in its place under the same name (a copy, a hard link) is read, and
+a swap made between the check and the open is answered as a file that
+couldn't be read, not as a refusal.
 
 Its `entry-opened` event names its kind, `table`, and whether it was
 opened `judged`.
