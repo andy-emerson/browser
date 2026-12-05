@@ -12,7 +12,8 @@ Most decisions are made elsewhere. The navigator (`mako::ui::Navigator`)
 holds the rows, which row is selected and which of its pages has the focus;
 this file turns that into views. A page gets a view when the user first
 selects its row, or makes it with New: a content view for a web page, a
-terminal view with its own shell, or, for a launcher (its own kind of page,
+grid for a web page whose address is a table file's (W6), a terminal view
+with its own shell, or, for a launcher (its own kind of page,
 UB-P1), the launcher New opens (D118), a view of ours from which the user
 chooses what the row becomes. The selected row's pages are placed beside
 the menu pane; every other view is moved out of sight and keeps running
@@ -76,7 +77,7 @@ use wry::{NewWindowFeatures, NewWindowResponse, WebView};
 
 use mako::ui::{ChromeMessage, Kind, LauncherMessage, PaneMessage, Rect, ViewNavigator};
 use mako::viewer::{Ended, Pty, TerminalMessage, ToPage};
-use mako::{ui, viewer};
+use mako::{grid, ui, viewer};
 use wrapper::{AppEvent, ListsEvent, ViewEvent};
 ```
 
@@ -524,12 +525,13 @@ struct Born {
 ### Running views
 
 A page's running view is a web page's, a Markdown page's (W4), a
-launcher's or a terminal's.
+table's (W6), a launcher's or a terminal's.
 
 ```rust
 enum Running {
     Page(PageView),
     Markdown(MarkdownView),
+    Table(TableView),
     Launcher(LauncherView),
     Terminal(TerminalView),
 }
@@ -551,6 +553,7 @@ impl Running {
         match self {
             Running::Page(p) => p.gen,
             Running::Markdown(m) => m.gen,
+            Running::Table(t) => t.gen,
             Running::Launcher(l) => l.gen,
             Running::Terminal(t) => t.gen,
         }
@@ -560,6 +563,7 @@ impl Running {
         match self {
             Running::Page(p) => &p.view,
             Running::Markdown(m) => &m.view,
+            Running::Table(t) => &t.view,
             Running::Launcher(l) => &l.view,
             Running::Terminal(t) => &t.view,
         }
@@ -572,6 +576,7 @@ impl Running {
             }
             Running::Page(p) => wrapper::focus(&p.view),
             Running::Markdown(m) => wrapper::focus(&m.view),
+            Running::Table(t) => wrapper::focus(&t.view),
             Running::Terminal(t) => {
                 wrapper::focus(&t.view);
                 let _ = t.view.evaluate_script(&ToPage::Focus.script());
@@ -638,6 +643,20 @@ struct MarkdownView {
     view: WebView,
     _store: Rc<Store>,
     _reader: wrapper::MarkdownReader,
+}
+```
+
+A table's running view (W6; "A table") holds its generation, the grid's
+web view, the reader that holds the file (`grid::Reader`), and the
+reader's replies held until the grid's page is ready (`pending`, `None`
+once it is), as a terminal's session holds its shell's output.
+
+```rust
+struct TableView {
+    gen: u64,
+    view: WebView,
+    reader: grid::Reader,
+    pending: Option<Vec<grid::Reply>>,
 }
 ```
 
@@ -1733,10 +1752,11 @@ selected a new page in a new row, with the address typed as its address,
 which it keeps if its load fails, as a browser's new tab keeps the address
 that failed (D174, "Refused addresses"). A web page with a view but
 nothing committed (one whose first load failed) loads it there too. A
-Markdown file's address is never loaded in a web page's view, and a
-Markdown page's view loads nothing else: either way the focused page is
-given the address (`typed`) and a new view, the Markdown viewer's or a
-web page's ("A Markdown page"). Any other page is given a new view by
+Markdown file's or a table file's address is never loaded in a web
+page's view, and a Markdown page's or a table's view loads nothing else:
+either way the focused page is given the address (`typed`) and a new
+view, the Markdown viewer's, the grid's or a web page's ("A Markdown
+page", "A table"). Any other page is given a new view by
 `apply`, which loads the address the navigator gave it; so a terminal's view
 is dropped first, which ends its shell (D42), and so is a launcher's, so the
 page typed replaces the launcher in its row (D118). With nothing selected
@@ -1796,7 +1816,8 @@ impl Browser {
         let committed = |id: &String| matches!(self.running.get(id), Some(Running::Page(p)) if p.nav.borrow().committed().is_some());
         let over_empty = self.focused().is_none();
         let markdown = viewer::markdown::is_markdown(&url);
-        let page = match self.focused().filter(committed).filter(|_| !markdown) {
+        let table = grid::is_table(&url);
+        let page = match self.focused().filter(committed).filter(|_| !markdown && !table) {
             Some(page) => page,
             None => self.ui.rows.typed(&url),
         };
@@ -1805,7 +1826,8 @@ impl Browser {
         if over_empty {
             self.from_launcher.insert(page.clone());
         }
-        if !markdown && matches!(self.running.get(&page), Some(Running::Page(_))) {
+        self.ui.not_as_table(&page);
+        if !markdown && !table && matches!(self.running.get(&page), Some(Running::Page(_))) {
             self.load_user(&page, &url);
         } else {
             self.stop(&page);
@@ -2850,6 +2872,8 @@ impl Browser {
         match event {
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
+            ViewEvent::Grid(message) => self.handle_grid(id, message),
+            ViewEvent::TableReply(reply) => self.table_reply(id, reply),
             ViewEvent::ErrorPage(_) | ViewEvent::SignInSent { .. } => {}
             ViewEvent::Dropped { items, from_view } => self.dropped(id, &items, from_view),
             ViewEvent::DragOver(on) => self.launcher_drag(id, on),
@@ -2881,10 +2905,13 @@ impl Browser {
             ViewEvent::OpenBehind(url) => self.open_behind(id, &url, &wrapper::take_link_title(key, &url)),
             ViewEvent::LinkLabel { url, title } => self.name_unvisited(id, &url, &title),
             ViewEvent::OpenMarkdown { file, asked } => self.open_markdown_here(id, &file, asked),
+            ViewEvent::OpenAsTable => self.open_as_table(id),
             ViewEvent::OpenWeb(url) => self.open_web_lane(&url),
             ViewEvent::MarkdownBehind { link, file } => {
                 self.open_markdown_behind(id, &file, &wrapper::take_link_title(key, &link));
             }
+            ViewEvent::FileBehind { link, file } => self.open_file_behind(id, &file, &wrapper::take_link_title(key, &link)),
+            ViewEvent::FileChecked { url, refused } => self.file_checked(id, &url, refused),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
             ViewEvent::Icon(png) => {
@@ -3022,6 +3049,9 @@ impl Browser {
 
     fn finished(&mut self, id: &str) {
         self.record_url(id);
+        if self.ui.rows.page(id).is_some_and(|p| p.title.is_empty() && !ui::untitled_title(&p.url).is_empty()) {
+            self.blank_titles.insert(id.to_string());
+        }
         self.load_ended(id);
         probe_cookies(self, id);
     }
@@ -3060,7 +3090,12 @@ loading; a load's end asks again): a page with no title once its
 load is over, or one that blanked its own (`document.title = ''`). A
 document that has a title leaves the old one until the engine reports
 it. The pill then shows the page's detail line, as a tab shows the
-address of a page with no title. The star's note of where the title was
+address of a page with no title; a local file's page is titled instead
+by the file's name (`ui::untitled_title`), as browsers title a text or
+JSON file's tab (B3). A page whose view's title was already blank (one
+typed into a new view) need get no title report at all, so a local
+file's page that finishes loading with no title in its row is marked
+too (`finished`), and its document asked. The star's note of where the title was
 reported (`ui::Ui::title_seen`) is made when a title is applied, so a
 blank that is waiting never lends the old page's title to the new
 address. A load that fails before it commits brings no title, so a page
@@ -3104,7 +3139,8 @@ impl Browser {
             && !self.loads.contains(id)
             && !wrapper::is_loading(&p.view);
         if untitled && self.blank_titles.remove(id) {
-            if self.ui.rows.set_title(id, "") {
+            let fallback = self.ui.rows.page(id).map(|p| ui::untitled_title(&p.url)).unwrap_or_default();
+            if self.ui.rows.set_title(id, &fallback) {
                 self.push_pane();
             }
             self.ui.title_seen(id);
@@ -3192,7 +3228,11 @@ impl Browser {
             }
             LauncherMessage::OpenFile {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "OpenFile" });
-                self.pick_file(id);
+                self.pick_file(id, "Open File", &[]);
+            }
+            LauncherMessage::OpenTable {} => {
+                testlog::event!("launcher-message", { "entry": id, "message": "OpenTable" });
+                self.pick_file(id, "Open Table", grid::OPENS_BY_ITSELF);
             }
             LauncherMessage::Terminal {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
@@ -3316,11 +3356,18 @@ as a local file page reads its own folder and below (D88). Keyed to the
 view, an answer that comes after that launcher was replaced (the user
 typed an address while the picker was up) is dropped by `is_current`,
 as a late drop would be. A cancel does nothing. Files come in by upload
-(D226): the file opens where a dropped file does, and a Markdown file
-in the Markdown viewer ("A Markdown page"). In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
+(D226): the file opens where a dropped file does, a Markdown file in the
+Markdown viewer ("A Markdown page"), and a CSV, Parquet or Arrow file in
+the grid ("A table"). The Table card (W6), beside it, opens the same picker titled Open Table,
+showing only the files that open in the grid by themselves (CSV, Parquet
+and Arrow IPC: `grid::OPENS_BY_ITSELF`); the file picked comes the same
+way, as a drop, and opens in the grid ("A table"). JSON isn't offered
+there: it opens as text, and in the grid only by Open as Table (the
+Human, 2026-12-04). In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
 as a JSON list, the files the picker answers in turn (an empty one for a
 cancel), as if picked, sent through the event loop as the real picker's
-answer is, and logged as `file-chooser` with the state `hook`; once they
+answer is, and logged as `file-chooser` with the state `hook` and the
+extensions the picker would show (`only`, empty for any); once they
 run out, the real picker shows, as the folder chooser's hook does
 ("The settings").
 
@@ -3332,7 +3379,7 @@ impl Browser {
         let _ = l.view.evaluate_script(&format!("window.mako && window.mako.dragging({on});"));
     }
 
-    fn pick_file(&self, id: &str) {
+    fn pick_file(&self, id: &str, title: &str, only: &[&str]) {
         let Some(Running::Launcher(l)) = self.running.get(id) else { return };
         let to = wrapper::ViewSender::new(id, l.gen, self.proxy.clone());
         let send = move |file: Option<PathBuf>| {
@@ -3342,11 +3389,11 @@ impl Browser {
         };
         #[cfg(feature = "test-hooks")]
         if let Some(answer) = test_file_choice() {
-            testlog::event!("file-chooser", { "state": "hook", "path": answer.as_ref().map(|p| p.display().to_string()) });
+            testlog::event!("file-chooser", { "state": "hook", "path": answer.as_ref().map(|p| p.display().to_string()), "only": only });
             send(answer);
             return;
         }
-        self.container.choose_file("Open File", send);
+        self.container.choose_file(title, only, send);
     }
 }
 ```
@@ -3601,6 +3648,11 @@ impl Browser {
             C::ShowHistory => self.show_tab(ui::Tab::History),
             C::ShowFavorites => self.show_tab(ui::Tab::Favorites),
             C::ToggleLaneFavorite => self.toggle_lane_favorite(),
+            C::OpenAsTable => {
+                if let Some(id) = self.focused() {
+                    self.open_as_table(&id);
+                }
+            }
         }
     }
 
@@ -3714,11 +3766,15 @@ Ctrl/⌘-click, comes from the page's view with its address, which the
 navigation policy has allowed (`wrapper/mod.md`, "Content views"), and
 the link's text when that same view reported it (`take_link_title`, by
 the view's key). Its
-address comes from the page, so it may not be one a page can't hand the
-browser (D147, `ui::page_may_hand`: `file:`, `data:`, `blob:`), nor a
-`javascript:` one: in a row of its own it would be loaded as the user's,
-with no page to stop it, and WebKit keeps a page from opening those
-itself, but not a row the browser makes. Such a link is refused, logged
+address comes from the page, but the middle click or Ctrl/⌘-click is
+the user's own, so it opens behind what a click would open in place
+(`ui::opens_behind_from`; the Human, 2026-12-05 06:47): a local page's
+link to a local file (an HTML page of its folder, say) makes a waiting
+lane, though no page may hand one by a drag (D147). A `data:`, `blob:`
+or `javascript:` one never does, nor a web page's `file:` one: in a row
+of its own it would be loaded as the user's, with no page to stop it,
+and WebKit keeps a page from opening those itself, but not a row the
+browser makes. Such a link is refused, logged
 as a page's refused navigation is (`navigation`, with the page's
 `entry`), and said in a notice if
 its page is the active one. Otherwise the navigator gives it a new row
@@ -3734,7 +3790,7 @@ view opened (`ui::Navigator::name_behind`).
 A local page's or a Markdown page's link to a Markdown file opened
 behind comes instead as the file it resolved to
 (`ViewEvent::MarkdownBehind`), which the page's judge has let through by
-the folder rule (`wrapper/mod.md`, `judge` and `follow_markdown`; D88):
+its rule for links (`wrapper/mod.md`, `judge` and `follow_markdown`; D88):
 a `file:` address no other link may hand the browser. So
 `open_markdown_behind` checks it once more as an address, as
 `open_markdown_here` does, and makes the same waiting lane, named by the
@@ -3746,6 +3802,14 @@ it by the file's address, so it misses a local web page's link whose
 address isn't the file's own (one through a symbolic link, say): that
 lane shows its address until it loads. A Markdown page's always comes
 later, by the file's address (`LinkLabel`).
+
+A local page's link opened behind to a file that is neither Markdown
+nor a table comes the same way, as the file it resolved to, where the
+file must be in the page's folder or below (`ViewEvent::FileBehind`;
+`wrapper::behind_in_folder`, macOS): `open_file_behind` makes its
+waiting lane, as `open_behind` would (`ui::opens_behind_from`), and
+notes it in `judged` as made from such a link (`ui::LinkFrom::File`), so
+it is checked again as it loads (`open_page`).
 
 ```rust
 impl Browser {
@@ -3761,8 +3825,21 @@ impl Browser {
         self.apply();
     }
 
+    fn open_file_behind(&mut self, id: &str, file: &str, title: &str) {
+        let page = self.ui.rows.page(id).map(|p| p.url.clone()).unwrap_or_default();
+        if !ui::opens_behind_from(&page, file) {
+            testlog::event!("navigation", { "entry": id, "url": file, "decision": "Refuse(FromPage)" });
+            return;
+        }
+        let Some(page) = self.ui.rows.open_behind(id, file, title) else { return };
+        self.judged.insert(page.clone(), (file.to_string(), ui::LinkFrom::File));
+        testlog::event!("open-behind", { "entry": id, "url": file, "page": page, "title": title, "file": true });
+        self.apply();
+    }
+
     fn open_behind(&mut self, id: &str, url: &str, title: &str) {
-        if !ui::page_may_hand(url) || url.starts_with("javascript:") {
+        let page = self.ui.rows.page(id).map(|p| p.url.clone()).unwrap_or_default();
+        if !ui::opens_behind_from(&page, url) {
             testlog::event!("navigation", { "entry": id, "url": url, "decision": "Refuse(FromPage)" });
             if self.focused().as_deref() == Some(id) {
                 self.notify(ui::NoticeKind::Refused(ui::Refused::FromPage));
@@ -4698,6 +4775,7 @@ impl Browser {
 
 `open` starts a page's view, with a new generation, as a web page's, a
 Markdown page's (a web page whose address is a `.md` file's, W4), a
+table's (a web page whose address is a table file's, W6; "A table"), a
 launcher's (D118) or a terminal's, as the page's kind and address say, and makes the `wrapper::ViewSender` every event of the view is
 sent through, with the view's key. The empty id, which no page has, is
 the empty view's launcher ("The launcher"). It returns false if the view
@@ -4721,6 +4799,7 @@ impl Browser {
             Some(page) => match page.kind {
                 Kind::Launcher => self.open_launcher(id, gen, &to),
                 Kind::Page if viewer::markdown::is_markdown(&page.url) => self.open_markdown(id, gen, &to, &page.url),
+                Kind::Page if grid::is_table(&page.url) || self.ui.shows_as_table(&page) => self.open_table(id, gen, &to, &page.url),
                 Kind::Page => self.open_page(id, gen, &to, &page.url),
                 Kind::Terminal => self.open_terminal(id, gen, &to),
             },
@@ -4790,6 +4869,27 @@ the site-data member says (D167, `wrapper::build_content_view`): looser
 memory (D46), whose end a test-hooks build logs (`watch_store`, under
 "Test hooks"); a new page's, in its opener's.
 
+A page made from a local page's link opened behind to a file that is
+neither Markdown nor a table, noted in `judged` as such
+(`ui::LinkFrom::File`, while it keeps that address; it outlives a
+restart as every mark does), is checked again before it loads, as a
+Markdown or table lane is as it is read, and so is a web page's lane
+with any other mark at its address (one read from the navigator's file
+as a value this build doesn't know: `ui.md`, `lenient_link`), so no
+marked lane loads unchecked: its address, the file's real
+path when the link was judged in the page's folder, must still be the
+real path of a plain file (`markdown::still_itself`). The check reads
+the disk, so it runs on a thread of its own (`check_file`, one for each
+such page opened, which ends with its answer: a mount that stopped
+answering holds only it), and its answer comes back as
+`ViewEvent::FileChecked`: then the page loads, if it still has that
+address (`file_checked`), or the refusal is said in a notice if the page
+is focused, and nothing loads (`Refused::PageFileLink`: `Moved` if its
+name now leads to another file; `Busy` if the thread couldn't start).
+Only macOS notes such pages (`wrapper::behind_in_folder`); its read
+access is then the file's own folder (`wrapper::load_url`), never one
+above the page it came from. Logged as `file-checked`.
+
 ```rust
 impl Browser {
     fn open_page(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
@@ -4808,11 +4908,41 @@ impl Browser {
         };
         self.set_zoom(id, &running.view);
         self.running.insert(id.to_string(), Running::Page(running));
-        testlog::event!("entry-opened", { "entry": id, "kind": "page" });
-        self.load_user(id, url);
+        let mark = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| from);
+        testlog::event!("entry-opened", { "entry": id, "kind": "page", "judged": mark.is_some() });
+        if let Some(from) = mark {
+            check_file(to, url, from);
+        } else {
+            self.load_user(id, url);
+        }
         true
     }
 
+    fn file_checked(&mut self, id: &str, url: &str, refused: Option<ui::Refused>) {
+        let current = self.ui.rows.page(id).is_some_and(|p| p.url == url);
+        testlog::event!("file-checked", { "entry": id, "url": url, "refused": refused.map(|r| format!("{r:?}")), "current": current });
+        match refused {
+            None if current => self.load_user(id, url),
+            None => {}
+            Some(why) if self.focused().as_deref() == Some(id) => self.notify(ui::NoticeKind::Refused(why)),
+            Some(_) => {}
+        }
+    }
+}
+
+fn check_file(to: &wrapper::ViewSender, url: &str, from: ui::LinkFrom) {
+    let (sender, address) = (to.clone(), url.to_string());
+    let check = move || {
+        let refused = viewer::markdown::still_itself(&address).err().map(|why| match why {
+            viewer::markdown::Refusal::Moved => from.refused(),
+            other => ui::Refused::PageFileLink(ui::link_why(other)),
+        });
+        sender.send(ViewEvent::FileChecked { url: address, refused });
+    };
+    if std::thread::Builder::new().name("mako-file-check".into()).spawn(check).is_err() {
+        let refused = Some(ui::Refused::PageFileLink(ui::LinkWhy::Busy));
+        to.send(ViewEvent::FileChecked { url: url.to_string(), refused });
+    }
 }
 
 impl Maker {
@@ -4951,9 +5081,9 @@ sent as `ViewEvent::MarkdownBehind`, whose lane opens here once selected
 (`open_markdown_behind`, under "The browser's commands").
 
 The last two give the page the address of the file the link resolved to,
-which the folder rule let through then, and note it in `judged` with the
-kind of link (`ui::LinkFrom`), whose refusal it gets
-(`ui::Refused::MarkdownLink` from a Markdown page, `PageMarkdownLink`
+which the page's rule for links let through then, and note it in `judged` with the
+kind of link (`ui::LinkFrom`), whose refusal it gets (`link_refusal`:
+`ui::Refused::MarkdownLink` from a Markdown page, `PageMarkdownLink`
 from a web page). Such a page is
 opened as `judged` (`markdown::Reach::judged`) for as long as it keeps
 that address: its name must still be the file it was, or the page is
@@ -4989,10 +5119,10 @@ impl Browser {
     fn open_markdown(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let Some(reach) = viewer::markdown::Reach::of(url) else { return false };
         let page = reach.page().to_string();
-        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| from.refused());
+        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| link_refusal(url, from));
         let (reach, moved) = match judged {
             Some(why) => (reach.judged(), why),
-            None => (reach, ui::Refused::MarkdownLink),
+            None => (reach, ui::Refused::MarkdownLink(ui::LinkWhy::Moved)),
         };
         let (view, reader) = match wrapper::build_markdown_view(&self.container, to, reach, moved) {
             Ok(v) => v,
@@ -5043,6 +5173,24 @@ names the one page it shows). Any other is late: it is logged
 (`markdown-late`) and dropped, so it never replaces the page the user
 went to since.
 
+`link_refusal` is the refusal a page noted in `judged` gets if its name
+leads elsewhere when it opens, from its address and the kind of link it
+was noted with: a table file's (`PageTableLink`, from a local web page or
+a Markdown page), or a Markdown file's by the kind of link
+(`ui::LinkFrom::refused`: `PageMarkdownLink` from a web page,
+`MarkdownLink` from a Markdown page), each for why: its name now leads
+to another file (`ui::LinkWhy::Moved`).
+
+```rust
+fn link_refusal(url: &str, from: ui::LinkFrom) -> ui::Refused {
+    if grid::is_table(url) {
+        ui::Refused::PageTableLink(ui::LinkWhy::Moved)
+    } else {
+        from.refused()
+    }
+}
+```
+
 `open_web_lane` opens a web address a Markdown page linked to as a new
 lane, first in the list as every new lane is (D225, D217), and selected,
 as a favorite opens one (`open_lane`, which checks it as an address and
@@ -5083,6 +5231,208 @@ impl Browser {
     fn open_web_lane(&mut self, url: &str) {
         testlog::event!("markdown-web", { "url": url });
         self.open_lane(&[url.to_string()]);
+    }
+}
+```
+
+### A table
+
+A web page whose address is a CSV, Parquet or Arrow IPC file's
+(`grid::is_table`: a `file:` address ending in `.csv`, `.parquet`,
+`.arrow` or `.ipc`, and the reader's other names for them) opens in the
+grid (W6, D228), and so does one whose address is a JSON file's that the
+user asked to see as a table this run (`Ui::shows_as_table`, below): one
+of our own views (`wrapper::build_table`), whose page
+(`assets/table/table.html`) is laid out as Excel's, and a reader
+(`grid::Reader`), a thread that holds the file and answers the page. It
+stays a web page in the navigator, with that address, so the file saves
+it as a typed `file:` page always was, and a relaunch opens a CSV,
+Parquet or Arrow file in the grid again, and a JSON file as text: no new
+kind of page is written (`ui.md`'s `Kind` is unchanged).
+
+Every way a table file comes ends here, in `open`, as a Markdown file's
+does: typed, or dropped on the address field (`navigate_user`, which
+gives the page a new view rather than loading the file in a web page's);
+dropped on the launcher, or picked from its drop card or its Table card
+(`dropped`, which puts the address in the launcher's page and lets
+`apply` open it); and a link followed from a local web page, judged by
+the rule for its links as one to a `.md` is (`wrapper::build_content_view`'s
+`judge`), or from a Markdown page, wherever the table is
+(`markdown::Reach::link`; D232 as extended, the Human, 2026-12-04), each
+sent as `ViewEvent::OpenMarkdown` or `MarkdownBehind`, and opened by
+`open_markdown_here` or as a waiting lane. A JSON file comes
+the same ways and opens as text, in a web page's view, until Open as
+Table (`open_as_table`, below; the Human, 2026-12-04). The page's title is the file's name, set here, as nothing
+else gives it one, made inert as the grid's texts are (`grid::inert`): a
+name's control and bidirectional characters show as their stand-ins in
+the pane, and an ordinary name is unchanged.
+
+The file is the page's address's, fixed as the view is built: the
+grid's page never names a file, and its messages are asks for rows and
+cells of the one its reader holds (`grid::GridMessage`), so it can read
+no other. The data stays in Rust: the page is sent the columns, the
+count, the rows it asks for as they come into view, and the value of the
+cell selected (`grid::Reply`).
+
+A table opened from a link (in the page's place, or as a lane that
+waited) is noted in `judged`, as a Markdown page made that way is ("A
+Markdown page"), and is opened `judged` by its reader for as long as it
+keeps that address (`grid::Reader::open`, with `markdown::Reach::judged`):
+if its name now leads elsewhere, the reader refuses it (`grid::Reply::Refused`)
+and nothing of the file it leads to is read, and the table link's
+refusal (`PageTableLink`, `link_refusal`) is sent to main as the page's (`ViewEvent::Refused`),
+which shows it in a notice if the page is focused. A judged table whose
+address can't be placed (`Reach::of`) doesn't open, as a Markdown page
+doesn't. A table the user named is opened by its name. `judged` outlives
+a restart for a table as for a Markdown page: a restored table lane made
+from a link is checked as it opens. The check catches a name that
+now leads elsewhere (a symbolic link, at any part of the path); a file
+put in its place under the same name (a copy, a hard link) is read, and
+a swap made between the check and the open is answered as a file that
+couldn't be read, not as a refusal.
+
+Its `entry-opened` event names its kind, `table`, and whether it was
+opened `judged`.
+
+In a test-hooks build, `MAKO_TEST_COUNT_DELAY_MS` holds a count's reply
+(`counted` or `count-failed`) that long in the reader's thread before it
+is sent, as a long count would, so the tests can act (Ctrl+End, a click)
+before the count is known, on a file of any size (`test_count_delay`).
+
+```rust
+impl Browser {
+    fn open_table(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
+        let Some(path) = grid::table_path(url) else { return false };
+        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| link_refusal(url, from));
+        let reach = match judged {
+            None => None,
+            Some(_) => match viewer::markdown::Reach::of(url) {
+                Some(reach) => Some(reach.judged()),
+                None => return false,
+            },
+        };
+        let view = match wrapper::build_table(&self.container, to) {
+            Ok(v) => v,
+            Err(e) => {
+                open_failed(id, "table view failed", e);
+                return false;
+            }
+        };
+        chrome_nav(&view);
+        if let Some(name) = path.file_name() {
+            self.ui.rows.set_title(id, &grid::inert(&name.to_string_lossy()));
+        }
+        let replies = to.clone();
+        let reader = grid::Reader::open(path, reach, move |reply| {
+            #[cfg(feature = "test-hooks")]
+            test_count_delay(&reply);
+            if let (grid::Reply::Refused { .. }, Some(why)) = (&reply, judged) {
+                replies.send(ViewEvent::Refused(why));
+            }
+            replies.send(ViewEvent::TableReply(reply));
+        });
+        self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()) }));
+        testlog::event!("entry-opened", { "entry": id, "kind": "table", "url": url, "judged": judged.is_some() });
+        true
+    }
+}
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn test_count_delay(reply: &grid::Reply) {
+    if matches!(reply, grid::Reply::Counted { .. } | grid::Reply::CountFailed { .. }) {
+        if let Some(ms) = std::env::var("MAKO_TEST_COUNT_DELAY_MS").ok().and_then(|s| s.parse::<u64>().ok()) {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+}
+```
+
+The grid's messages: once its page says it is ready, it is sent what the
+reader has replied so far, and from then on each reply as it comes
+(`table_reply`); its background is read, for the outline, as a
+launcher's is. Its asks go to its reader. Each is logged for the tests
+(`grid-ready`, `grid-ask`), and so is each reply (`grid-reply`, what it
+answered and how many lines, not the file's text), whose time the tests
+measure a scroll by.
+
+```rust
+impl Browser {
+    fn handle_grid(&mut self, id: &str, message: grid::GridMessage) {
+        let Some(Running::Table(t)) = self.running.get_mut(id) else { return };
+        match message {
+            grid::GridMessage::Ready {} => {
+                testlog::event!("grid-ready", { "entry": id });
+                for reply in t.pending.take().unwrap_or_default() {
+                    let _ = t.view.evaluate_script(&reply.script());
+                }
+                self.read_background(id);
+            }
+            grid::GridMessage::Rows { seq, from, to, left, right } => {
+                testlog::event!("grid-ask", { "entry": id, "seq": seq, "from": from, "to": to, "left": left, "right": right });
+                t.reader.ask(message);
+            }
+            grid::GridMessage::Cell { seq, row, col } => {
+                testlog::event!("grid-ask", { "entry": id, "seq": seq, "row": row, "col": col });
+                t.reader.ask(message);
+            }
+        }
+    }
+
+    fn table_reply(&mut self, id: &str, reply: grid::Reply) {
+        let Some(Running::Table(t)) = self.running.get_mut(id) else { return };
+        match &reply {
+            grid::Reply::Opened { rows, columns, .. } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "opened", "rows": rows, "columns": columns.len() });
+            }
+            grid::Reply::Failed { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "failed", "message": message }),
+            grid::Reply::Refused { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "refused", "message": message }),
+            grid::Reply::Counted { rows } => testlog::event!("grid-reply", { "entry": id, "type": "counted", "rows": rows }),
+            grid::Reply::CountFailed { message } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "count-failed", "message": message });
+            }
+            grid::Reply::Rows { seq, from, lines, .. } => {
+                let errors = lines.iter().filter(|l| l.error.is_some()).count();
+                testlog::event!("grid-reply", { "entry": id, "type": "rows", "seq": seq, "from": from, "lines": lines.len(), "errors": errors });
+            }
+            grid::Reply::Cell { seq, row, col, cut, .. } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "cell", "seq": seq, "row": row, "col": col, "cut": cut });
+            }
+        }
+        match &mut t.pending {
+            Some(pending) => pending.push(reply),
+            None => {
+                let _ = t.view.evaluate_script(&reply.script());
+            }
+        }
+    }
+}
+```
+
+`open_as_table` shows a JSON page in the grid (the Human, 2026-12-04):
+Open as Table, from the View menu (`ui::Command::OpenAsTable`) for the
+focused page, or from the page's own right-click menu
+(`ViewEvent::OpenAsTable`) for that page. A JSON file otherwise opens as
+text, in a web page's view, as WebKit shows it (`grid::is_json`). The
+page keeps its id, its place and its address; `Ui::open_as_table` marks
+it, if it is a web page at a local JSON file's address not marked
+already, and its view is dropped and built again (`apply`), which `open`
+now builds as a table's. It is logged as `open-as-table`. The mark is
+this run's: a relaunch opens the page as text again, as the saved page
+says nothing of it (`ui.md`, "Open as Table"). An address typed or
+dropped on the bar takes the mark off its page (`navigate_user`), so
+the file opens as it would anywhere.
+
+```rust
+impl Browser {
+    fn open_as_table(&mut self, id: &str) {
+        if !self.ui.open_as_table(id) {
+            return;
+        }
+        testlog::event!("open-as-table", { "entry": id });
+        self.stop(id);
+        self.apply();
     }
 }
 ```
@@ -6127,13 +6477,13 @@ fn rect_json(r: Option<Rect>) -> serde_json::Value {
 The outline's grey is chosen from the background of what it outlines
 (`ui::Ui::outline`). `active_background` is that background for the
 active viewer: its error page's, while it shows one; the terminal's own
-dark ground for a terminal; and for a web page or a launcher the colour the
-engine last reported for its view, or, before it has, a web view's own
+dark ground for a terminal; and for a web page, a table's grid or a
+launcher the colour the engine last reported for its view, or, before it has, a web view's own
 white (`ui::VIEW_BACKGROUND`).
 
 The engine is asked (`read_background`) when a page's load commits and
 again when it finishes, since the page's style may come between, and when
-a launcher's or an error page's page says it is ready. The answer comes
+a launcher's, a grid's or an error page's page says it is ready. The answer comes
 back through the event loop as the view's `Background`, with the view's
 key, so an answer from a view since replaced is dropped as any of its
 events is; it is kept (`backgrounds`), and if it changed and is the
@@ -6160,6 +6510,7 @@ impl Browser {
     fn read_background(&self, id: &str) {
         let (view, gen) = match self.running.get(id) {
             Some(Running::Page(p)) => (&p.view, p.gen),
+            Some(Running::Table(t)) => (&t.view, t.gen),
             Some(Running::Launcher(l)) => (&l.view, l.gen),
             _ => return,
         };
@@ -6479,7 +6830,9 @@ something was there before, and Reload for a failed load's
 the rows, not its view's (which is the viewer's `mako-md:` one), so the
 field shows the file and Reload reads it again (`reload_markdown`); it
 has no history and never shows as loading, and the bar is told it is a
-Markdown page (`markdown`), on which find, zoom and printing don't act. A focused terminal gives
+Markdown page (`markdown`), on which find, zoom and printing don't act. A focused table gives
+its file's address, the page's in the navigator, and nothing else: it
+has no load, and nothing to go back or forward to (W6). A focused terminal gives
 the folder its shell started in (`viewer::start_folder`), shown from home
 (`ui::folder_shown`), which the bar shows with "Terminal" (D176). The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
 whatever is focused (D154). The state reaches the bar's page as a script
@@ -6520,9 +6873,13 @@ impl Browser {
         });
         let page = page.or_else(|| {
             let id = self.focused()?;
-            let Some(Running::Markdown(_)) = self.running.get(&id) else { return None };
+            let markdown = match self.running.get(&id) {
+                Some(Running::Markdown(_)) => true,
+                Some(Running::Table(_)) => false,
+                _ => return None,
+            };
             let url = self.ui.rows.page(&id)?.url.clone();
-            Some(ui::BarPage { url, markdown: true, ..ui::BarPage::default() })
+            Some(ui::BarPage { url, markdown, ..ui::BarPage::default() })
         });
         let page = page.or_else(|| {
             let terminal = self.ui.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
@@ -8627,6 +8984,8 @@ message goes through. The targets are:
   that only the active viewer has the keyboard and a live caret (D176).
 - `paste`, `type` and `screen`: act on the focused terminal
   (`drive_terminal`).
+- `grid`: logs what the focused table's grid shows (`log_grid`), with the
+  message as a label.
 - `blocklists-fetch`: both block lists are asked about now, whatever
   their expiry, as a trigger would ask about lists that are due
   (`fetch_lists`), so a test can have a second rule set in one run; like
@@ -8729,6 +9088,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         }
         "ui-rects" => log_ui_rects(browser, message.as_str().unwrap_or("").to_string()),
         "focus-probe" => log_focus_probe(browser, message.as_str().unwrap_or("").to_string()),
+        "grid" => log_grid(browser, message.as_str().unwrap_or("").to_string()),
         "hold-pane" => {
             let hold = message.as_bool().unwrap_or(false);
             browser.pane_held.set(hold);
@@ -9075,7 +9435,7 @@ a page's caret by), and for a terminal whether xterm.js has the keyboard
 (`term`, its `focus` class) and how its block caret is drawn (`block`
 solid, `outline` hollow). As for `ui-rects`, only a view whose page can
 answer is asked: the bar and the pane once ready, a launcher once ready,
-a terminal once its page is ready, and a web page or an error page once
+a terminal or a table's grid once its page is ready, and a web page or an error page once
 it has an address committed; the event is logged once every view asked
 has answered.
 
@@ -9101,6 +9461,7 @@ fn log_focus_probe(browser: &Browser, label: String) {
         let ready = match running {
             Running::Page(p) => !wrapper::current_url(&p.view).is_empty(),
             Running::Markdown(m) => !wrapper::current_url(&m.view).is_empty(),
+            Running::Table(t) => t.pending.is_none(),
             Running::Launcher(l) => l.ready,
             Running::Terminal(t) => t.session.is_ready(),
         };
@@ -9129,6 +9490,69 @@ fn log_focus_probe(browser: &Browser, label: String) {
             }
         });
     }
+}
+```
+
+`grid` logs what the focused table's grid shows (W6), read by a script of
+the browser's own (`GRID`), not the grid page's: the query bar's cell
+name, value and note; the count's status; whether the grid shows its
+error page, and that page's heading, file and message; how many elements
+in the grid's drawing area are none of the page's own (`strays`: each the
+page draws carries `data-mako`, so markup in a cell's text, if it were
+ever read as markup, would show here); and each element the page draws
+that is on screen, by its `data-mako` (`cell`, `error-row`,
+`row-number`, `letter`, `name`), with its row and column, its text, whether it is
+marked cut or selected, and its rectangle as `[x, y, width, height]` in
+the window's coordinates (the view's place added), for the tests to click.
+It logs `grid` with the label, or with `grid` null when the focused page
+isn't a table whose page is ready.
+
+```rust
+#[cfg(feature = "test-hooks")]
+const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
+    const t = (s) => (q(s) ? q(s).textContent : null); const pane = q('#pane'); \
+    const box = pane ? pane.getBoundingClientRect() : null; \
+    const items = [...document.querySelectorAll('#pane [data-mako]')].filter((el) => { \
+        const r = el.getBoundingClientRect(); \
+        return r.width > 0 && r.height > 0 && r.right > box.left && r.left < box.right && r.bottom > box.top && r.top < box.bottom; }) \
+      .map((el) => { const r = el.getBoundingClientRect(); \
+        return { mako: el.dataset.mako, row: el.dataset.row === undefined ? null : Number(el.dataset.row), \
+                 col: el.dataset.col === undefined ? null : Number(el.dataset.col), text: el.textContent, \
+                 cut: el.classList.contains('cut'), selected: el.classList.contains('selected'), \
+                 rect: [r.x, r.y, r.width, r.height] }; }); \
+    return { name: t('#name'), value: t('#value'), note: t('#note'), status: t('#status'), \
+             failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
+             file: t('#failed-file'), message: t('#failed-message'), \
+             strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, items }; })()";
+
+#[cfg(feature = "test-hooks")]
+fn log_grid(browser: &mut Browser, label: String) {
+    let (w, h) = size(&browser.window);
+    let a = browser.ui.layout(w, h);
+    let shown = browser.ui.rows.shown();
+    let found = browser.focused().and_then(|id| {
+        let place = shown.iter().position(|s| *s == id).and_then(|i| a.pages.get(i).copied())?;
+        match browser.running.get(&id) {
+            Some(Running::Table(t)) if t.pending.is_none() => Some((id, &t.view, place)),
+            _ => None,
+        }
+    });
+    let Some((id, view, place)) = found else {
+        testlog::event!("grid", { "label": label, "grid": null });
+        return;
+    };
+    let _ = view.evaluate_script_with_callback(GRID, move |json| {
+        let mut grid: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+        if let Some(items) = grid.get_mut("items").and_then(|i| i.as_array_mut()) {
+            for item in items {
+                if let Some([x, y, ..]) = item.get_mut("rect").and_then(|r| r.as_array_mut()).map(Vec::as_mut_slice) {
+                    *x = serde_json::json!(x.as_f64().unwrap_or(0.0) + place.x as f64);
+                    *y = serde_json::json!(y.as_f64().unwrap_or(0.0) + place.y as f64);
+                }
+            }
+        }
+        testlog::event!("grid", { "label": label, "entry": id, "grid": grid });
+    });
 }
 ```
 

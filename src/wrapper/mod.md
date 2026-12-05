@@ -108,7 +108,7 @@ can't depend on the binary, and so its tests run as unit tests.
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command`,
 `mark_keyboard`, `watch_full_screen` and `choose_file`), `place`, `raise`, `raise_dialogs`, `Divider`
-(with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
+(with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`, `behind_in_folder`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
 `Finder` and `print`, `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
@@ -389,6 +389,9 @@ What a page's view or shell reports:
 
 - `Terminal`: a validated message from a terminal view's page.
 - `Launcher`: a validated message from a launcher view's page (D118).
+- `Grid`: a validated message from a table's grid page (W6; `grid.md`).
+- `TableReply`: a table's reader answered, or opened its file or counted
+  its rows (`grid::Reply`), for its grid page.
 - `ErrorPage`: a validated message from an error page's view (D141).
 - `Dropped`: what a drag from outside dropped on a launcher (`Drops`,
   D143), unchecked, and whether it came from one of our views (D147); or
@@ -446,14 +449,16 @@ What a page's view or shell reports:
   PNG, or none when the page shows none.
 - `OpenMarkdown`: a Markdown file the page linked to, as the `file:`
   address of the file it resolved to, to open in the Markdown viewer in
-  the page's place: followed from a Markdown page (`Reach::link`, which
-  has checked it is in that page's folder), or from a local web page
-  (`judge`, by `markdown::opens_from`: in the page's folder, from a link
-  the user followed in the page itself), which the view didn't make
-  (W4). A web page's carries `asked`, the navigation id of the page that
+  the page's place, or a table file to open in the grid: followed from a
+  Markdown page (`Reach::link`, anywhere), or from a local web page
+  (`judge`, by `markdown::opens_from`: anywhere, from a link the user
+  followed in the page itself), which the view didn't make (W4, W6). A web page's carries `asked`, the navigation id of the page that
   followed the link (`ViewNavigator::navigation`), so main can drop an
   answer that comes after the view committed another page; a Markdown
   page's carries none, its view showing one page for its life.
+- `OpenAsTable`: the user chose Open as Table from the page's right-click
+  menu, which offers it over a page whose address is a local JSON file's
+  (`grid::is_json`), for main to show the page in the grid (W6).
 - `OpenWeb`: a web address a Markdown page linked to, to open as a new
   lane (D225, D217); main checks it as an address.
 - `MarkdownBehind`: a Markdown file a local web page or a Markdown page
@@ -463,6 +468,16 @@ What a page's view or shell reports:
   file's (`file`, the one it resolved to). Main gives it a lane that
   waits unloaded, as `OpenBehind`'s, and opens it in the Markdown viewer
   once it is selected.
+- `FileBehind`: a file that is neither Markdown nor a table, which a
+  local web page linked to and the user opened behind, where the file
+  must be in the page's folder or below (`behind_in_folder`, macOS):
+  judged so (`judge`, by `markdown::behind_file`), with the link's
+  address (`link`, for its text) and the file's (`file`, the one it
+  resolved to). Main gives it a lane that waits unloaded, noted as made
+  from such a link, and checks it again when it loads.
+- `FileChecked`: that check's answer for the page's file (`url`): `None`
+  if its name still leads to itself, or the refusal (main's
+  `open_page`).
 - `SignInSent`: a name and password typed in an address were just sent,
   answering the page's request for a sign-in (`ui::ViewNavigator`'s
   `typed_sign_in`): the site as the address names it and the user name as
@@ -475,6 +490,8 @@ What a page's view or shell reports:
 pub enum ViewEvent {
     Terminal(TerminalMessage),
     Launcher(LauncherMessage),
+    Grid(grid::GridMessage),
+    TableReply(grid::Reply),
     ErrorPage(ErrorPageMessage),
     Dropped { items: Vec<String>, from_view: bool },
     DragOver(bool),
@@ -498,8 +515,11 @@ pub enum ViewEvent {
     Selection(String),
     Icon(Option<Vec<u8>>),
     OpenMarkdown { file: String, asked: Option<u64> },
+    OpenAsTable,
     OpenWeb(String),
     MarkdownBehind { link: String, file: String },
+    FileBehind { link: String, file: String },
+    FileChecked { url: String, refused: Option<ui::Refused> },
     SignInSent { site: String, name: String },
 }
 ```
@@ -512,13 +532,13 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
 - **Trusted views** are the browser's own: the navigation bar, the rows
   pane, the downloads panel (D172), the Settings window's page (D198), the find
   bar (D139), the popup (the ☰ menu, Clear Browsing Data… and Keyboard
-  Shortcuts, D180), the launchers New opens (D118), the terminals and the
-  error pages (D141). They load only
+  Shortcuts, D180), the launchers New opens (D118), the terminals, the
+  tables' grids (W6) and the error pages (D141). They load only
   pages bundled into the browser, served from the browser's own `app`
   scheme with a strict Content-Security-Policy. Each gets a message bridge
   to Rust, and every message it sends is validated (by `ui.md` for every
-  one but a terminal, by `viewer.md` for a terminal) and dropped if
-  it isn't valid. They never navigate away from that page, never show
+  one but a terminal and a grid, by `viewer.md` for a terminal, by
+  `grid.md` for a grid) and dropped if it isn't valid. They never navigate away from that page, never show
   their page a drag from outside (D45; the launcher and the bar take one
   natively, D118, M5 T12), open no windows, have no developer tools, and keep no data on
   disk (D28).
@@ -581,7 +601,7 @@ use mako::ui::{
     SettingsMessage, ViewNavigator,
 };
 use mako::viewer::{Ended, TerminalMessage};
-use mako::{ui, viewer};
+use mako::{grid, ui, viewer};
 ```
 
 ### Trusted views
@@ -1037,6 +1057,27 @@ fn terminal_test_hooks() -> &'static str {
 }
 ```
 
+A table's grid (W6, `grid.md`) shows a CSV, Parquet, JSON or Arrow file
+held by its reader in Rust. Like a terminal there can be several, so its
+messages carry its view key, through `to`, and become `ViewEvent::Grid`;
+its parser is the grid's (`grid::parse_grid`), a closed set of asks for
+rows and cells that names no file, so a grid can ask only of the file its
+own reader holds (`main.md`, "A table"). Clicks on it are reported like a
+content view's, so a click puts the focus on its place in the row (D38).
+It takes no drops, and has no setup script: everything it shows comes in
+the reader's replies, as data (`grid::Reply::script`).
+
+```rust
+pub fn build_table(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
+    let me = to.clone();
+    let view = build_trusted_view(container, TABLE_PAGE, "table", to.proxy.clone(), None, None, move |raw| {
+        grid::parse_grid(raw).map(|message| me.event(ViewEvent::Grid(message)))
+    })?;
+    report_clicks(&view, to);
+    Ok(view)
+}
+```
+
 ### The bundled pages
 
 Bundled pages are served from the origin `app://localhost`: the `app`
@@ -1069,6 +1110,7 @@ const POPUP_PAGE: &str = "/popup.html";
 const NOTICES_PAGE: &str = "/notices.html";
 const LAUNCHER_PAGE: &str = "/launcher.html";
 const TERMINAL_PAGE: &str = "/terminal.html";
+const TABLE_PAGE: &str = "/table.html";
 const ERROR_PAGE: &str = "/error.html";
 const CARD_PAGE: &str = "/card.html";
 const SETTINGS_PAGE: &str = "/settings.html";
@@ -1104,10 +1146,12 @@ served with:
 
 - The bar, the pane, the downloads panel, the Settings window's page
   (`assets/chrome/settings.html`), the popup (D180), the find bar, the
-  notice pane (`assets/chrome/notices.html`), the launcher, the error page and the placeholder card
-  (`assets/chrome/card.html`) are single,
+  notice pane (`assets/chrome/notices.html`), the launcher, the error page,
+  the placeholder card (`assets/chrome/card.html`) and a table's grid are
+  single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
-  the error page's `assets/error/error.html`). Their policy,
+  the error page's `assets/error/error.html`, the grid's
+  `assets/table/table.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
   styles and scripts written inline in the page itself.
 - The pane shows each page's icon (D170), which main sends it in its
@@ -1145,6 +1189,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
         CARD_PAGE => (include_bytes!("../../assets/chrome/card.html"), HTML, PAGE_CSP),
         SETTINGS_PAGE => (include_bytes!("../../assets/chrome/settings.html"), HTML, PAGE_CSP),
+        TABLE_PAGE => (include_bytes!("../../assets/table/table.html"), HTML, PAGE_CSP),
         TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
         "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
         "/terminal/addon-fit.js" => {
@@ -1362,7 +1407,8 @@ pub fn build_content_view(
     } else {
         crate::wrapper::download_hooks(builder, downloads)
     };
-    let (menu, failed, marks, behind, link, sent) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone(), to.clone());
+    let (menu, failed, marks, behind, link, table) = (to.clone(), to.clone(), nav.clone(), to.clone(), to.clone(), to.clone());
+    let (file_refused, sent) = (to.clone(), to.clone());
     let navigate = {
         let (nav, reader) = (nav.clone(), Reader::new(markdown_thread));
         move |url| judge(&judged, &nav, &reader, url)
@@ -1394,6 +1440,11 @@ pub fn build_content_view(
                 failed.send(ViewEvent::LoadFailed { url: f.url, kind, message: f.message });
             }
             shown.is_some()
+        },
+        move || table.send(ViewEvent::OpenAsTable),
+        move |url: String| {
+            testlog::event!("navigation", { "entry": file_refused.key.page, "url": url, "decision": "Refuse(PageFileLink)" });
+            file_refused.send(ViewEvent::Refused(ui::Refused::PageFileLink(ui::LinkWhy::OutsideFolder)));
         },
         move |site: String, name: String| sent.send(ViewEvent::SignInSent { site, name }),
     )?;
@@ -1459,8 +1510,8 @@ Every part of the builder is part of its contract:
   script to start one) or the page's own first load. Each is judged by
   `Reach::link` (on the view's reader, where it must open a file), logged
   (`markdown-link`), and only the page itself (its load, a heading of
-  it) goes ahead in the view. A `.md` file of the
-  folder becomes `ViewEvent::OpenMarkdown`, and a web address
+  it) goes ahead in the view. A `.md` file, or a table file (`Link::Table`,
+  which opens in the grid), wherever it is, becomes `ViewEvent::OpenMarkdown`, and a web address
   `ViewEvent::OpenWeb`, for main to open; anything else is refused, and
   the bar says so (`ViewEvent::Refused`). A link opened behind, by a
   middle click or a Ctrl/⌘-click (D166, D218), is judged the same way,
@@ -1553,7 +1604,7 @@ drops it by its generation as any old view's event.
 
 A link opened behind (`Followed::Behind`, D166, D218) is judged by the
 same rule, and the page stays where it is whatever the answer. A `.md`
-file of the folder is sent as `MarkdownBehind`, which main makes a lane
+file or a table file is sent as `MarkdownBehind`, which main makes a lane
 that waits unloaded (`main.md`, `open_markdown_behind`), and a web
 address as `OpenBehind`, a lane as any web link opened behind makes
 (`open_behind`); each is followed by its `LinkLabel`, the link's text as
@@ -1585,7 +1636,7 @@ fn markdown_link(serving: &viewer::markdown::Serving, to: &ViewSender, url: &str
     let named = |lane: String| ViewEvent::LinkLabel { url: lane, title: serving.link_text(url) };
     match link {
         Link::Here => return !behind,
-        Link::Markdown(file) if behind => {
+        Link::Markdown(file) | Link::Table(file) if behind => {
             to.send(ViewEvent::MarkdownBehind { link: url.to_string(), file: file.clone() });
             to.send(named(file));
         }
@@ -1593,9 +1644,9 @@ fn markdown_link(serving: &viewer::markdown::Serving, to: &ViewSender, url: &str
             to.send(ViewEvent::OpenBehind(address.clone()));
             to.send(named(address));
         }
-        Link::Markdown(file) => to.send(ViewEvent::OpenMarkdown { file, asked: None }),
+        Link::Markdown(file) | Link::Table(file) => to.send(ViewEvent::OpenMarkdown { file, asked: None }),
         Link::Web(address) => to.send(ViewEvent::OpenWeb(address)),
-        Link::Refused(_) => to.send(ViewEvent::Refused(ui::Refused::MarkdownLink)),
+        Link::Refused(why) => to.send(ViewEvent::Refused(ui::Refused::MarkdownLink(ui::link_why(why)))),
     }
     false
 }
@@ -1982,8 +2033,8 @@ page's view, keep it, tell the event loop (`AppEvent::Born`), and answer
 WebKit with the view (`wrapper::created`), or refuse it (`Deny`). The
 request is logged.
 
-A new page for a Markdown file (a local page's `target=_blank` link to a
-`.md`, or its `window.open`) is refused before any view is made: the new
+A new page for a Markdown or a table file (a local page's `target=_blank`
+link to a `.md` or a `.csv`, or its `window.open`) is refused before any view is made: the new
 page's own navigation to the file would be refused (`judge`; it is no
 link followed in that page), and would leave an empty row. It is logged
 as `markdown-refused` (`NewWindow`), and the bar says so, as for a
@@ -1998,9 +2049,9 @@ fn open_new_window(to: &ViewSender, open: NewWindow) -> impl Fn(String, NewWindo
     let to = to.clone();
     move |url, features| {
         testlog::event!("new-window", { "entry": to.key.page, "url": url });
-        if viewer::markdown::is_markdown(&url) {
+        if let Some(file) = ViewerFile::of(&url) {
             testlog::event!("markdown-refused", { "entry": to.key.page, "url": url, "why": "NewWindow" });
-            to.send(ViewEvent::Refused(ui::Refused::PageMarkdownLink));
+            to.send(ViewEvent::Refused(file.refused(ui::LinkWhy::NewWindow)));
             return NewWindowResponse::Deny;
         }
         open(url, &features)
@@ -2268,10 +2319,10 @@ notice: the user dropped it, and nothing in the page changed. Otherwise it
 is judged by the request policy (`allowed`, below). An allowed navigation
 to a Markdown file (`markdown::is_markdown`; a web page can't reach a
 `file:` address, so this is a local page's) never goes ahead in the view.
-It is judged by D88's rule for a local page (`markdown::opens_from`): a
-`.md` in the page's own folder or below (the page showing, as the
-navigator last committed it), from a link the user followed in the page
-itself. Such a file is sent to main (`ViewEvent::OpenMarkdown`, as the
+It is judged by the rule for a local page's links (`markdown::opens_from`;
+D88 as changed, the Human's ruling of 2026-12-05 06:22, (a)): a `.md` anywhere, from a
+link the user followed in the page itself, while the page showing (as
+the navigator last committed it) is a local one. Such a file is sent to main (`ViewEvent::OpenMarkdown`, as the
 file it resolved to), which opens it in the Markdown viewer in the page's
 place (W4), and logged as `markdown-open`. The navigation is refused at
 once in the view whatever the answer; a frame's or a script's (no
@@ -2293,9 +2344,10 @@ was when the link was followed), and main opens the file only if the
 view has committed nothing since (`main.md`, `open_markdown_here`); a
 late answer is dropped, logged as `markdown-late`, and never replaces
 the newer page. Anything else is refused and
-logged as `markdown-refused`, with why: a file outside the folder, and
-any `.md` a frame or the page's script asks for (`Frame`), which would
-otherwise put a file from anywhere on the disk in the page's place. A
+logged as `markdown-refused`, with why: a file that isn't Markdown once
+resolved, or isn't there, and any `.md` a frame or the page's script asks
+for (`Frame`), which would otherwise put a file from anywhere on the disk
+in the page's place. A
 refused link the user followed says so in the bar; a frame's refusal is
 silent, as a frame's load is.
 
@@ -2308,7 +2360,7 @@ it a lane that waits unloaded until it is selected, named by the link's
 text, as any link opened behind (D218; `main.md`, `open_markdown_behind`);
 selected, it opens in the Markdown viewer. Its page can't be sent as
 `OpenBehind`: a page may never hand the browser a `file:` address
-(D147), and this one is handed only because the folder rule allowed it.
+(D147), and this one is handed only because the judge allowed it.
 Refused, it is refused as a followed link is, with its notice. The
 lane is made whenever the answer comes, even if the page has moved on
 since: it replaces nothing, and the user asked for it.
@@ -2319,17 +2371,41 @@ action, and it says so around its call to the judge (`judging`): on
 Linux, a link
 clicked (`LinkClicked`) by the user (`is_user_gesture`); WebKitGTK's
 action doesn't say which frame it is for, so a link the user clicks
-inside a local frame counts as the page's, judged by the page's folder,
-while a frame's own load, which is no click, is refused. On macOS, a
-link activated (`WKNavigationTypeLinkActivated`) whose target frame is
-the main frame (`targetFrame.isMainFrame`); unchecked: not yet built or
-run on macOS. There the rule is weaker than its name: WebKit reports a
-link the page's own script clicks (`a.click()`) as
-`WKNavigationTypeLinkActivated` too, the same as a user's click, so on
-macOS "only from a link the user followed" can't be checked, and a
-local page's script can open a `.md` of its own folder or below in the
-viewer. The folder bound (`opens_from`) holds on
-both systems.
+inside a local frame counts as the page's, while a frame's own load,
+which is no click, is refused. On macOS, a link activated
+(`WKNavigationTypeLinkActivated`) whose target frame is the main frame
+(`targetFrame.isMainFrame`); unchecked: not yet built or run on macOS.
+There the rule is weaker than its name: WebKit reports a link the page's
+own script clicks (`a.click()`) as `WKNavigationTypeLinkActivated` too,
+the same as a user's click, so on macOS "only from a link the user
+followed" can't be checked, and a local page's script can open a `.md`
+of its own folder or below in the viewer. Not one outside it: WebKit
+on macOS reads a local page's folder only (`load_url`) and drops a
+navigation out of it before it asks, so a click out of the folder to a
+Markdown or table file is reported by the anchoring script instead,
+from the user's own click only, and judged here as a followed link; a
+click out of the folder to any other file is refused, with its notice
+(`ui::Refused::PageFileLink`; `macos.md`, "A local page's links out of
+its folder").
+
+A local page's link to any other local file that the user opens behind
+opens what a click would open in its place (the Human, 2026-12-05 06:47;
+`ui::opens_behind_from`, in main). Where a click out of the page's
+folder opens nothing (`behind_in_folder`: macOS, by the ruling of
+2026-12-05 06:22, (a)), the file must be a plain file in the page's
+folder or below by where it really is (`markdown::behind_file`: its path
+decoded and resolved, symbolic links included, against the page's folder
+resolved), not by how the link spells it: `..%2F..%2Fx%2Fevil.html` and a
+linked folder inside the page's folder both lead out, and a link to the
+folder itself (`./`) is no file. That reads the disk, so it is judged on
+the view's reader; the page stays where it is whatever the answer, a
+file inside is sent as the file it resolved to (`FileBehind`), whose
+lane main notes and checks again as it loads, so the read access its
+load grants is that file's own folder, never one above the page's; one
+outside, or no file, is refused with its notice
+(`ui::Refused::PageFileLink`, with why; a reader that couldn't be started
+gives `Busy`). On Linux a click out of the folder opens the file (the
+known bug), so behind opens it too, and this isn't asked.
 
 A refusal ends the blank-swap record of that address
 (`ViewNavigator::refused`, `ui.md`): the hook reports no failure, so
@@ -2365,7 +2441,7 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, reader: &Reader, url: St
         nav.borrow_mut().refused(&url);
         return false;
     }
-    if viewer::markdown::is_markdown(&url) {
+    if let Some(file) = ViewerFile::of(&url) {
         nav.borrow_mut().refused(&url);
         let (page, asked) = {
             let nav = nav.borrow();
@@ -2380,11 +2456,11 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, reader: &Reader, url: St
                 if followed {
                     stall_for_test(&url);
                 }
-                viewer::markdown::opens_from(page.as_deref(), &url, followed)
+                viewer::markdown::opens_from_as(page.as_deref(), &url, followed, file.kind())
             } else {
                 Err(viewer::markdown::Refusal::Busy)
             };
-            page_markdown(&to, &url, judged, asked, how == Followed::Behind);
+            page_markdown(&to, &url, judged, asked, how == Followed::Behind, file);
         };
         if followed {
             reader.run(Box::new(open));
@@ -2393,10 +2469,32 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, reader: &Reader, url: St
         }
         return false;
     }
+    if FOLLOWED.get() == Followed::Behind && crate::wrapper::behind_in_folder() && url.starts_with("file:") {
+        let page = nav.borrow().committed().map(str::to_string);
+        let to = to.clone();
+        reader.run(Box::new(move |read| {
+            let judged = if read {
+                page.as_deref().map_or(Err(viewer::markdown::Refusal::Outside), |p| viewer::markdown::behind_file(p, &url))
+            } else {
+                Err(viewer::markdown::Refusal::Busy)
+            };
+            match judged {
+                Ok(file) => {
+                    testlog::event!("file-behind", { "entry": to.key.page, "url": file, "link": url });
+                    to.send(ViewEvent::FileBehind { link: url, file });
+                }
+                Err(why) => {
+                    testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(PageFileLink)", "why": format!("{why:?}") });
+                    to.send(ViewEvent::Refused(ui::Refused::PageFileLink(ui::link_why(why))));
+                }
+            }
+        }));
+        return false;
+    }
     true
 }
 
-fn page_markdown(to: &ViewSender, url: &str, judged: Result<String, viewer::markdown::Refusal>, asked: u64, behind: bool) {
+fn page_markdown(to: &ViewSender, url: &str, judged: Result<String, viewer::markdown::Refusal>, asked: u64, behind: bool, file: ViewerFile) {
     match judged {
         Ok(file) if behind => {
             testlog::event!("markdown-behind", { "entry": to.key.page, "url": file, "link": url });
@@ -2409,8 +2507,58 @@ fn page_markdown(to: &ViewSender, url: &str, judged: Result<String, viewer::mark
         Err(why) => {
             testlog::event!("markdown-refused", { "entry": to.key.page, "url": url, "why": format!("{why:?}") });
             if why != viewer::markdown::Refusal::Frame {
-                to.send(ViewEvent::Refused(ui::Refused::PageMarkdownLink));
+                to.send(ViewEvent::Refused(file.refused(ui::link_why(why))));
             }
+        }
+    }
+}
+```
+
+A local page's link to a table file (`grid::is_table`: a CSV, Parquet or
+Arrow IPC file) is judged as one to a Markdown file is, by the same rule
+(anywhere, from a link the user followed) and on the same reader, and
+opens in the grid in the page's place, or behind (W6, the Human,
+2026-12-04): it is sent as the same events
+(`OpenMarkdown`, `MarkdownBehind`, which carry a viewer's file, the
+Markdown viewer's or the grid's; main opens each address in the view
+its kind says) and logged under the same names. Without this a local
+page's link to a `.csv` would show the file as text in WebKit, and the
+page would reopen in the grid after a relaunch, since its saved address
+is the file's. A link to a JSON file goes ahead in the web page's view,
+as text, as a typed one does. `ViewerFile` says which kind a link's file
+is, the name it must have (`opens_from_as`), and which refusal the bar
+gives, with why (`ui::link_why`: the file isn't there, is of another
+kind, or the link asked for a new window).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViewerFile {
+    Markdown,
+    Table,
+}
+
+impl ViewerFile {
+    fn of(url: &str) -> Option<ViewerFile> {
+        if viewer::markdown::is_markdown(url) {
+            Some(ViewerFile::Markdown)
+        } else if grid::is_table(url) {
+            Some(ViewerFile::Table)
+        } else {
+            None
+        }
+    }
+
+    fn kind(self) -> fn(&std::path::Path) -> bool {
+        match self {
+            ViewerFile::Markdown => viewer::markdown::is_md,
+            ViewerFile::Table => grid::opens_by_itself,
+        }
+    }
+
+    fn refused(self, why: ui::LinkWhy) -> ui::Refused {
+        match self {
+            ViewerFile::Markdown => ui::Refused::PageMarkdownLink(why),
+            ViewerFile::Table => ui::Refused::PageTableLink(why),
         }
     }
 }
@@ -3071,7 +3219,7 @@ impl ViewSender {
 
 ### Clicks
 
-A click on a content view, a launcher, a terminal or an error page is reported by the platform
+A click on a content view, a launcher, a terminal, a table's grid or an error page is reported by the platform
 (`wrapper::on_click`) and sent to the event loop as `Clicked`, with the
 view's key, so `main.rs` can move the focus to it (D38). A press on the
 pane is reported the same way, as `PaneClicked` (`build_pane`), so that it

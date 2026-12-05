@@ -364,6 +364,71 @@
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu']) listen(type, press);
   for (const type of ['click', 'auxclick', 'dblclick']) listen(type, click);
 
+  // ---- A local page's link out of its folder (the Human's ruling of
+  // 2026-12-05 06:22, (a); src/wrapper/macos.md, "A local page's links
+  // out of its folder"). A link the user clicks on a local page opens a
+  // Markdown or table file wherever it is; any other file only in the
+  // page's folder or below. WebKit on macOS reads a local page's folder
+  // only, and drops a link out of it before the browser is asked, so this
+  // reports such a click to the browser and prevents its default: one to
+  // a viewer's file (viewerFile) the browser judges as a followed link and
+  // opens itself; one to any other file it refuses, with its notice,
+  // rather than leave the click doing nothing. Only on macOS (WebKitGTK follows
+  // such a link itself), through the guard's handler, in this world only;
+  // only in the top-level page, and only for the user's own click (listen: trusted),
+  // not stopped by the guard above (registered before this), on a file:
+  // link with no host, out of the page's folder, with no target naming
+  // another window:
+  // the primary button with no modifier opens it here, the middle button
+  // or ⌘ behind. Return on a focused link is reported when the engine's
+  // click from the key is trusted.
+  // The viewers' files by name, as the browser names them
+  // (viewer::markdown::is_md, grid::OPENS_BY_ITSELF); the browser judges
+  // each again by its own rule.
+  const viewerFile = /\.(md|csv|parquet|pq|arrow|ipc|feather)$/i;
+  const fileLink = (e) => {
+    const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.makoGuard;
+    if (!handler || !navigator.platform.startsWith('Mac') || location.protocol !== 'file:' || e.defaultPrevented) return;
+    const behind = e.button === 1 || (e.button === 0 && e.metaKey);
+    if (!behind && (e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey)) return;
+    const el = e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
+    if (!el) return;
+    const named = (el.getAttribute('target') || '').toLowerCase();
+    if (named !== '' && named !== '_self' && named !== '_top') return;
+    let to;
+    try {
+      to = new URL(linkHref(el));
+    } catch (err) {
+      return;
+    }
+    // A file: link with a host (file://server/...) is no local file here:
+    // WebKit handles it as before.
+    if (to.protocol !== 'file:' || to.host !== '') return;
+    to.hash = '';
+    // Judged by the decoded path, as the browser judges it: a slash hidden
+    // by its encoding (%2F, %5C) makes a path that reads as the folder's
+    // but leads elsewhere, so such a link counts as out of the folder.
+    // A path that doesn't decode (a bare %, %ZZ, bytes that aren't UTF-8)
+    // can't be judged as the browser would read it, so it counts as out of
+    // the folder and as no viewer's file: refused, with the notice.
+    let path = null;
+    try {
+      path = decodeURIComponent(to.pathname);
+    } catch (err) {
+      path = null;
+    }
+    const hidden = path === null || /%2f|%5c/i.test(to.pathname);
+    if (!hidden && to.href.startsWith(new URL('.', location.href).href)) return;
+    e.preventDefault();
+    const how = path !== null && viewerFile.test(path) ? (behind ? 'behind' : 'here') : 'refused';
+    try {
+      handler.postMessage('F\t' + how + '\t' + to.href);
+    } catch (err) {
+      // The handler went: the link stays where WebKit left it.
+    }
+  };
+  if (topLevel) for (const type of ['click', 'auxclick']) listen(type, fileLink);
+
   // A rewrite: document.open() empties the document (a change of its
   // children, which this observer sees once the page's script has run)
   // and takes every listener away. If the engine then runs this script

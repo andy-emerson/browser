@@ -27,7 +27,8 @@ what it means:
    before main acts on them (`parse`, `parse_pane`, `parse_launcher`,
    `parse_downloads`, `parse_popup`, `parse_find`, `parse_settings`,
    `parse_error_page`). A terminal's messages are the viewer's
-   (`viewer.md`), read the same way.
+   (`viewer.md`), and a table's grid's the grid's (`grid.md`), read the
+   same way.
 5. **The state sent back** to the bar and the pane is what they display
    (`ChromeState`, `PaneState`). `Ui` holds the rows with the rest of what
    the user controls (the pane, the pane's notice, the downloads list) and computes the layout and that state from it.
@@ -232,10 +233,20 @@ pub struct Page {
 ```
 
 `LinkFrom` is which kind of page's link a page was made from, which is
-which refusal it gets if its file now leads elsewhere (`refused`;
-`Refused`, under "The error page"): `markdown`, a Markdown page's
-(`Refused::MarkdownLink`), or `page`, a web page's
-(`Refused::PageMarkdownLink`).
+which refusal a Markdown file's page gets if its file now leads
+elsewhere (`refused`, for `LinkWhy::Moved`; `Refused`, under "The error
+page"): `markdown`, a Markdown page's (`Refused::MarkdownLink`), or
+`page`, a web page's (`Refused::PageMarkdownLink`), or `file`, a local
+web page's link opened behind to a file that is neither Markdown nor a
+table, which macOS lets through only from the page's folder or below
+(`Refused::PageFileLink`; `wrapper/mod.md`, `judge`), and whose lane is
+checked again as it loads (main's `open_page`). A table file's page gets
+the table link's refusal from any (main's `link_refusal`). `file` is new
+in version 6's files as this build writes them. This build reads a
+value it doesn't know as a mark checked as the page opens, whatever its
+address (`lenient_link`, `unknown_link`); a build before `file` reads it
+as `markdown`, which it checks only on a Markdown or table address, so
+such a build opens an HTML lane marked `file` unchecked.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,13 +254,15 @@ which refusal it gets if its file now leads elsewhere (`refused`;
 pub enum LinkFrom {
     Markdown,
     Page,
+    File,
 }
 
 impl LinkFrom {
     pub fn refused(self) -> Refused {
         match self {
-            LinkFrom::Markdown => Refused::MarkdownLink,
-            LinkFrom::Page => Refused::PageMarkdownLink,
+            LinkFrom::Markdown => Refused::MarkdownLink(LinkWhy::Moved),
+            LinkFrom::Page => Refused::PageMarkdownLink(LinkWhy::Moved),
+            LinkFrom::File => Refused::PageFileLink(LinkWhy::Moved),
         }
     }
 }
@@ -1963,6 +1976,37 @@ pub fn page_may_hand(url: &str) -> bool {
 }
 ```
 
+A link the user opens behind, by a middle click or a Ctrl/⌘-click, is the
+user's own action (D126, D166), not the page steering, so it opens
+behind what a click would open in the page's place, under the same
+rules (the Human, 2026-12-05 06:47; D147 stays for drags):
+`opens_behind_from` says whether `page`'s link to `url`, already allowed
+by the navigation policy, may make a waiting lane. A `file:` address may
+from a local (`file:`) page, whose click opens it in place; never from a
+web page, whose click WebKit doesn't follow to a `file:` address. A
+`data:`, `blob:` or `javascript:` address never may: in a lane of its
+own it would load with a typed address's standing, away from the page
+that made it. Nor may a `file:` address whose path hides a slash behind
+its encoding (`%2F` or `%5C`, in any case: `hides_a_slash`): decoded, its
+folder is another than the one its spelling names, which is how such a
+link could pass as one of the page's folder (the review of 0348b23).
+
+```rust
+fn hides_a_slash(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    path.contains("%2f") || path.contains("%5c")
+}
+```
+
+```rust
+pub fn opens_behind_from(page: &str, url: &str) -> bool {
+    if url.starts_with("javascript:") || (url.starts_with("file:") && hides_a_slash(url)) {
+        return false;
+    }
+    page_may_hand(url) || (url.starts_with("file:") && page.starts_with("file:"))
+}
+```
+
 The typed authority is the text up to the first `/`, `\`, `?` or `#`: the
 part that can hold credentials and the host. An `@` after one of those is in
 the path, query or fragment, and is part of the address, as in
@@ -3065,8 +3109,9 @@ lane is named by its pages' addresses in order (`open-lane`,
 `remove-lane`, `urls`). The two shapes stay apart from the pane's,
 which names every favorite by `urls`. Main acts on either only if that
 favorite is in the list. Its drop card (W4) may ask for the system's file
-picker (`open-file`); like `terminal` it names nothing, and the file
-comes from the picker, never from the page.
+picker (`open-file`), and its Table card (W6) for the picker showing
+table files only (`open-table`); like `terminal` neither names anything,
+and the file comes from the picker, never from the page.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -3075,6 +3120,7 @@ pub enum LauncherMessage {
     Ready {},
     Terminal {},
     OpenFile {},
+    OpenTable {},
     OpenFavorite { url: String },
     RemoveFavorite { url: String },
     OpenLane { urls: Vec<String> },
@@ -3353,7 +3399,9 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
         LauncherMessage::OpenLane { urls } | LauncherMessage::RemoveLane { urls } => {
             (favorite_urls(urls) && urls.len() >= 2).then_some(message)
         }
-        LauncherMessage::Ready {} | LauncherMessage::Terminal {} | LauncherMessage::OpenFile {} => Some(message),
+        LauncherMessage::Ready {} | LauncherMessage::Terminal {} | LauncherMessage::OpenFile {} | LauncherMessage::OpenTable {} => {
+            Some(message)
+        }
     }
 }
 ```
@@ -4144,15 +4192,36 @@ in a notice instead ("The notices"):
   Every route gives it to a notice, with its sentence (`main.md`,
   `navigate_user` and `dropped`), never to the error page; its heading
   is its sentence, only so the match is whole.
-- `MarkdownLink`: a Markdown page's link to anything but a Markdown file
-  in its own folder or below, or a web page (W4, `wrapper/mod.md`, "The
-  Markdown viewer"), said in a notice;
-- `PageMarkdownLink`: a local web page's link to a Markdown file outside
-  its own folder (W4), said in a notice.
+- `MarkdownLink`: a Markdown page's link to anything but a Markdown or
+  table file, wherever it is, or a web page (W4, W6, `wrapper/mod.md`,
+  "The Markdown viewer"), said in a notice;
+- `PageMarkdownLink`: a local web page's link to a Markdown file that
+  doesn't open (W4), said in a notice;
+- `PageTableLink`: the same for a link to a table file (W6).
+- `PageFileLink`: a local web page's link the user clicked or opened
+  behind to a file that is neither Markdown nor a table, which on macOS
+  opens only from the page's folder or below (the Human's ruling of
+  2026-12-05 06:22, (a): only a viewer's file opens from anywhere;
+  `macos.md`, "A local page's links out of its folder"; `wrapper/mod.md`,
+  `judge`), said in a notice: one out of the folder (`OutsideFolder`),
+  a folder rather than a file (`OtherKind`), and a lane made from such a
+  link whose file's name has led to another file since (`Moved`).
+  WebKitGTK follows such a link itself, so Linux gives it only where a
+  test hook asks for macOS's rule (`wrapper::behind_in_folder`).
 
-The sentences are the ones the bar's notice gave before (`Reason::notice`
-for the policy's), so what the user reads is unchanged; the heading is
-new. A load the engine refused or that failed is shown on the same page
+Each of the four carries why (`LinkWhy`), so the notice says it: a
+link that asks for a new window (a viewer's file opens in the page's
+place only), a file that isn't there or can't be read, one whose name
+leads to a file of another kind, a lane whose file's name has led to
+another file since its link was judged, and a link judged while the
+page's reader couldn't be started (`Busy`). A refusal of no such cause (another scheme, an
+address with a query, a page that isn't local) says only what opens from
+there. `link_why` reads the cause from the viewer's own refusal
+(`viewer::markdown::Refusal`).
+
+The other sentences are the ones the bar's notice gave before
+(`Reason::notice` for the policy's), so what the user reads is
+unchanged; the heading is new. A load the engine refused or that failed is shown on the same page
 (`Failure`, below; O7, D174).
 
 ```rust
@@ -4162,8 +4231,33 @@ pub enum Refused {
     Policy(crate::viewer::Reason),
     FromPage,
     Folder,
-    MarkdownLink,
-    PageMarkdownLink,
+    MarkdownLink(LinkWhy),
+    PageMarkdownLink(LinkWhy),
+    PageTableLink(LinkWhy),
+    PageFileLink(LinkWhy),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkWhy {
+    NewWindow,
+    Missing,
+    OtherKind,
+    Moved,
+    OutsideFolder,
+    Busy,
+    Other,
+}
+
+pub fn link_why(why: crate::viewer::markdown::Refusal) -> LinkWhy {
+    use crate::viewer::markdown::Refusal as R;
+    match why {
+        R::NotFound | R::Unreadable => LinkWhy::Missing,
+        R::NotMarkdown | R::NotImage => LinkWhy::OtherKind,
+        R::Moved => LinkWhy::Moved,
+        R::Outside => LinkWhy::OutsideFolder,
+        R::Busy => LinkWhy::Busy,
+        R::NotOurs | R::Query | R::Scheme | R::Frame | R::TooLarge | R::Budget | R::Unasked => LinkWhy::Other,
+    }
 }
 
 impl Refused {
@@ -4171,7 +4265,13 @@ impl Refused {
         match self {
             Refused::NotAnAddress => "This isn't an address",
             Refused::Policy(_) => "This address was refused",
-            Refused::FromPage | Refused::MarkdownLink | Refused::PageMarkdownLink => "This link was refused",
+            Refused::FromPage
+            | Refused::MarkdownLink(_)
+            | Refused::PageMarkdownLink(_)
+            | Refused::PageTableLink(_)
+            | Refused::PageFileLink(_) => {
+                "This link was refused"
+            }
             Refused::Folder => "This can't be opened here",
         }
     }
@@ -4182,8 +4282,18 @@ impl Refused {
             Refused::Policy(reason) => reason.notice(),
             Refused::FromPage => "Refused: a page's link can't open a file, data or blob address here",
             Refused::Folder => "This can't be opened here",
-            Refused::MarkdownLink => "Only Markdown files in this file's folder, and web pages, open from here",
-            Refused::PageMarkdownLink => "Only Markdown files in this page's folder open from here",
+            Refused::PageFileLink(LinkWhy::OutsideFolder) => "Only Markdown and table files open from outside this page's folder",
+            Refused::MarkdownLink(LinkWhy::NewWindow | LinkWhy::OtherKind | LinkWhy::Other) => {
+                "Only Markdown files, table files and web pages open from here"
+            }
+            Refused::MarkdownLink(why) | Refused::PageMarkdownLink(why) | Refused::PageTableLink(why) | Refused::PageFileLink(why) => match why {
+                LinkWhy::NewWindow => "This file can't open in a new window",
+                LinkWhy::Missing => "This file isn't there, or can't be read",
+                LinkWhy::OtherKind => "This file's name leads to a file of another kind",
+                LinkWhy::Moved => "This file's name now leads to another file",
+                LinkWhy::Busy => "This file can't be read just now",
+                LinkWhy::OutsideFolder | LinkWhy::Other => "This file can't be opened from here",
+            },
         }
     }
 }
@@ -4224,7 +4334,13 @@ pub fn refusal(input: &str, why: Refused) -> Refusal {
     let given = || input.trim().to_string();
     let address = match why {
         Refused::NotAnAddress => given(),
-        Refused::Policy(_) | Refused::FromPage | Refused::Folder | Refused::MarkdownLink | Refused::PageMarkdownLink => {
+        Refused::Policy(_)
+        | Refused::FromPage
+        | Refused::Folder
+        | Refused::MarkdownLink(_)
+        | Refused::PageMarkdownLink(_)
+        | Refused::PageTableLink(_)
+        | Refused::PageFileLink(_) => {
             normalize_input(input).unwrap_or_else(given)
         }
     };
@@ -5150,6 +5266,7 @@ pub struct Ui {
     preview: Option<PaneMessage>,
     told_end: std::cell::Cell<bool>,
     suggest: Option<Suggesting>,
+    as_table: std::collections::HashMap<String, String>,
 }
 
 impl Ui {
@@ -5182,6 +5299,7 @@ impl Ui {
             preview: None,
             told_end: std::cell::Cell::new(false),
             suggest: None,
+            as_table: std::collections::HashMap::new(),
         }
     }
 
@@ -5912,6 +6030,25 @@ pub fn page_name(p: &Page) -> String {
 }
 ```
 
+`untitled_title` is the title a page whose document has none is given
+(`main.md`, `title_read`): a local file's name, as browsers title a
+plain-text or JSON file's tab by it (B3: such a page's pill read "Local
+file"), made inert as the grid shows a file's name (`grid::inert`), so a
+name's control and bidirectional characters show as their stand-ins and
+an ordinary name is unchanged. Any other page gets none, and its pill
+shows its detail line, its host.
+
+```rust
+pub fn untitled_title(url: &str) -> String {
+    let name = Url::parse(url)
+        .ok()
+        .filter(|u| u.scheme() == "file")
+        .and_then(|u| u.to_file_path().ok())
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+    name.map_or_else(String::new, |n| bounded_title(&crate::grid::inert(&n)))
+}
+```
+
 ## The downloads list
 
 The downloads list is this run's downloads, newest first, each as the
@@ -6551,10 +6688,11 @@ is new, and a build before it sets a version-6 file aside as a version
 it doesn't know (D31). A version-5 file is read as version 6 with no
 marks: every page in it was saved before a mark could be, and opens as
 one the user named; a `link` in it, whatever its value, is ignored. In
-a version-6 file, a `link` that isn't `markdown` or `page` (another
-word, a number, a list) can't be honoured as written, so it is read as
-the safer choice: the page is checked as it opens, with a Markdown
-page's link's refusal (`lenient_link`), and the rest of the file reads,
+a version-6 file, a `link` that isn't `markdown`, `page` or `file`
+(another word, a number, a list) can't be honoured as written, so it is read as
+the safer choice: the page is checked as it opens, as a Markdown page's
+link on a Markdown or table address and as a file link on any other
+(`lenient_link`, `unknown_link`), and the rest of the file reads,
 as a bad zoom or tab costs only itself. A mark on a page that isn't a
 web page is dropped, as a zoom there is: it could never be checked.
 
@@ -6803,7 +6941,7 @@ ids are renewed, so a page whose repeated id was renewed keeps its own
 mark under its new id; a page that isn't a web page has none.
 
 ```rust
-fn read_links(items: &[ReadItem]) -> Vec<Option<LinkFrom>> {
+fn read_links(items: &[ReadItem]) -> Vec<Option<ReadLink>> {
     let rows = items.iter().flat_map(|item| match item {
         ReadItem::Row(r) => std::slice::from_ref(r),
         ReadItem::Section(s) => s.rows.as_slice(),
@@ -6811,12 +6949,18 @@ fn read_links(items: &[ReadItem]) -> Vec<Option<LinkFrom>> {
     rows.flat_map(|r| &r.pages).filter(|p| !matches!(p.kind, ReadKind::Settings)).map(|p| p.link).collect()
 }
 
-fn marks_of(n: &Navigator, links: Vec<Option<LinkFrom>>) -> Marks {
+fn marks_of(n: &Navigator, links: Vec<Option<ReadLink>>) -> Marks {
     let pages = n.all().flat_map(|r| &r.pages);
     pages
         .zip(links)
         .filter(|(p, _)| p.kind == Kind::Page)
-        .filter_map(|(p, link)| Some((p.id.clone(), (p.url.clone(), link?))))
+        .filter_map(|(p, link)| {
+            let from = match link? {
+                ReadLink::Known(from) => from,
+                ReadLink::Unknown => unknown_link(&p.url),
+            };
+            Some((p.id.clone(), (p.url.clone(), from)))
+        })
         .collect()
 }
 ```
@@ -7004,7 +7148,7 @@ struct ReadPage {
     #[serde(default)]
     zoom: Option<f64>,
     #[serde(default, deserialize_with = "lenient_link")]
-    link: Option<LinkFrom>,
+    link: Option<ReadLink>,
 }
 
 #[derive(Deserialize)]
@@ -7072,15 +7216,30 @@ fn lenient_tab<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tab, D::Error> 
 
 `lenient_link` reads a page's `link` the same way, as any TOML value,
 but what it can't read is the safer choice, not none: a page with a
-`link` was made from a link, so a value that isn't `markdown` or `page`
-is a Markdown page's link (`LinkFrom::Markdown`), checked as it opens.
-A version-5 or older file's `link`, read here too, is then dropped
-whatever it held (`read_toml`), so it never damages one.
+`link` was made from a link, so a value that isn't `markdown`, `page`
+or `file` is still a mark (`ReadLink::Unknown`), which `marks_of` makes
+the mark that is checked as the page opens, by its address
+(`unknown_link`): a Markdown page's link (`LinkFrom::Markdown`) for a
+Markdown or table file, which their viewers check, and a file link
+(`LinkFrom::File`) for any other address, which main checks as a web
+page's lane loads (`main.md`, `open_page`, which checks any mark at its
+address). A version-5 or older file's `link`, read here too, is then
+dropped whatever it held (`read_toml`), so it never damages one.
 
 ```rust
-fn lenient_link<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<LinkFrom>, D::Error> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadLink {
+    Known(LinkFrom),
+    Unknown,
+}
+
+fn lenient_link<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ReadLink>, D::Error> {
     let value = toml::Value::deserialize(d)?;
-    Ok(Some(LinkFrom::deserialize(value).unwrap_or(LinkFrom::Markdown)))
+    Ok(Some(LinkFrom::deserialize(value).map_or(ReadLink::Unknown, ReadLink::Known)))
+}
+
+fn unknown_link(url: &str) -> LinkFrom {
+    if crate::viewer::markdown::is_markdown(url) || crate::grid::is_table(url) { LinkFrom::Markdown } else { LinkFrom::File }
 }
 ```
 
@@ -10411,6 +10570,50 @@ impl Ui {
 }
 ```
 
+### Open as Table
+
+A JSON file opens as text, in WebKit's own view (`grid.md`, "Which
+addresses"); Open as Table shows the page in the grid instead, from the
+View menu (`Command::OpenAsTable`) or the page's right-click menu
+(`wrapper/mod.md`, `ViewEvent::OpenAsTable`). `open_as_table` marks a
+page for the grid: one that is a web page whose address is a local JSON
+file's, and not marked already, which it says it marked. The mark holds the page's address, and
+holds only while the page's address is that one (`shows_as_table`), so a
+page the user takes elsewhere shows its next JSON file as text again;
+`not_as_table` takes it off, for an address typed or dropped on the bar,
+which opens as it would anywhere.
+
+The mark is this run's alone: nothing of it is saved. The navigator saves
+the page as any web page, at its `file:` address, so a relaunch opens it
+as text again. Keeping it a table across a relaunch would need the saved
+file to say so, which the Human ruled out (2026-12-04 20:15, D232: no
+saved `view` field, no marker in the address).
+
+```rust
+impl Ui {
+    pub fn open_as_table(&mut self, id: &str) -> bool {
+        let Some(page) = self.rows.page(id) else { return false };
+        if page.kind != Kind::Page || !crate::grid::is_json(&page.url) {
+            return false;
+        }
+        if self.as_table.get(id) == Some(&page.url) {
+            return false;
+        }
+        let url = page.url.clone();
+        self.as_table.insert(id.to_string(), url);
+        true
+    }
+
+    pub fn shows_as_table(&self, page: &Page) -> bool {
+        page.kind == Kind::Page && self.as_table.get(&page.id) == Some(&page.url) && crate::grid::is_json(&page.url)
+    }
+
+    pub fn not_as_table(&mut self, id: &str) {
+        self.as_table.remove(id);
+    }
+}
+```
+
 ## The keys
 
 The browser's keys (D166) and, on the Mac, the menu items that carry them
@@ -10469,10 +10672,11 @@ pub enum Command {
     ShowHistory,
     ShowFavorites,
     ToggleLaneFavorite,
+    OpenAsTable,
 }
 
 impl Command {
-    pub const ALL: [Command; 28] = [
+    pub const ALL: [Command; 29] = [
         Command::Settings,
         Command::NewRow,
         Command::ReopenClosedRow,
@@ -10490,6 +10694,7 @@ impl Command {
         Command::ZoomIn,
         Command::ZoomOut,
         Command::ActualSize,
+        Command::OpenAsTable,
         Command::Back,
         Command::Forward,
         Command::Home,
@@ -10533,6 +10738,7 @@ impl Command {
             Command::ShowHistory => "show-history",
             Command::ShowFavorites => "show-favorites",
             Command::ToggleLaneFavorite => "toggle-lane-favorite",
+            Command::OpenAsTable => "open-as-table",
         }
     }
 
@@ -10685,7 +10891,7 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::FindNext => (Key::Char('g'), accel(false)),
         Command::FindPrevious => (Key::Char('g'), accel(true)),
         Command::UseSelectionForFind if mac => (Key::Char('e'), accel(false)),
-        Command::UseSelectionForFind | Command::ClearBrowsingData | Command::KeyboardShortcuts => return None,
+        Command::UseSelectionForFind | Command::ClearBrowsingData | Command::KeyboardShortcuts | Command::OpenAsTable => return None,
         Command::ZoomIn => (Key::Char('='), accel(false)),
         Command::ZoomOut => (Key::Char('-'), accel(false)),
         Command::ActualSize => (Key::Char('0'), accel(false)),
@@ -11062,6 +11268,8 @@ const MAC_MENUS: Menus = &[
             Some(Command::ZoomIn),
             Some(Command::ZoomOut),
             Some(Command::ActualSize),
+            None,
+            Some(Command::OpenAsTable),
         ],
     ),
     (
@@ -11097,6 +11305,7 @@ pub const BUTTON_MENU: Menus = &[
             Some(Command::ZoomIn),
             Some(Command::ZoomOut),
             Some(Command::ActualSize),
+            Some(Command::OpenAsTable),
         ],
     ),
     (
@@ -11165,6 +11374,7 @@ impl Command {
                 | C::ActualSize
                 | C::ToggleFavorite
                 | C::ToggleLaneFavorite
+                | C::OpenAsTable
         );
         match viewer {
             Viewer::Page => true,
@@ -11199,7 +11409,9 @@ and is Remove from Favorites while the shown page is starred
 (`starred`), as the star's own label says. Add Lane to Favorites applies
 where the selected lane can be one (`lane_target`), and is Remove Lane
 from Favorites while it is. Show History and Show Favorites always
-apply.
+apply. Open as Table, last in View on both, applies where the page shown
+is a web page whose address is a local JSON file's and isn't in the grid
+already (`open_as_table`, above); a table's own view has no use for it.
 
 `menu_applies` says whether a command's item is in this system's menus
 (the Mac's app menu's included) and applies now: what main asks before
@@ -11262,6 +11474,9 @@ impl Ui {
                     Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => view,
                     Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
                     Command::ToggleLaneFavorite => self.lane_target().is_some(),
+                    Command::OpenAsTable => {
+                        web && focused.is_some_and(|p| p.kind == Kind::Page && crate::grid::is_json(&p.url) && !self.shows_as_table(p))
+                    }
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
                         view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
@@ -11328,6 +11543,7 @@ fn title(command: Command) -> &'static str {
         Command::ShowHistory => "Show History",
         Command::ShowFavorites => "Show Favorites",
         Command::ToggleLaneFavorite => "Add Lane to Favorites",
+        Command::OpenAsTable => "Open as Table",
     }
 }
 ```
@@ -11611,10 +11827,11 @@ from the window's, its top the bar's bottom, and as
 tall as its items (`menu_height`: `MENU_PADDING` above and below, each
 item `MENU_ROW`, a `MENU_SEPARATOR` between two sections; the page's CSS
 gives the same sizes), or as fits below the bar, the inset kept, when it
-scrolls. An item is 25 px tall, so the menu's 27 items fit a window of
-the first size, 800 px tall, unscrolled (it was 28 px with 24 items;
-M6 T36's three items would have made it scroll there, which every item
-one press away rules out: the Agent's choice, flagged). Clear Browsing Data… and Keyboard Shortcuts are panels centred
+scrolls. An item is 24 px tall, so the menu's 28 items fit a window of
+the first size, 800 px tall, unscrolled (it was 28 px with 24 items, and
+25 px with 27; M6 T36's three items, and W6's Open as Table, would each
+have made it scroll there, which every item one press away rules out:
+the Agent's choice, flagged). Clear Browsing Data… and Keyboard Shortcuts are panels centred
 across the window, `PANEL_GAP` below the bar, as a Mac sheet drops from
 the top of its window: Clear `CLEAR_WIDTH` by `CLEAR_HEIGHT`, which fit
 at the minimum size, and Shortcuts `SHORTCUTS_WIDTH` wide (narrower in a
@@ -11623,7 +11840,7 @@ narrow window, `PANEL_GAP` kept each side) and as tall as fits, up to
 
 ```rust
 pub const MENU_WIDTH: u32 = 300;
-pub const MENU_ROW: u32 = 25;
+pub const MENU_ROW: u32 = 24;
 pub const MENU_SEPARATOR: u32 = 9;
 pub const MENU_PADDING: u32 = 6;
 pub const PANEL_GAP: u32 = 12;

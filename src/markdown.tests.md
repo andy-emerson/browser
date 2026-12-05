@@ -1336,8 +1336,9 @@ fn symbolic_links_are_judged_by_where_they_lead() {
     assert_eq!(reach.image(&tree.at("out.png")).map(|(_, _, k)| k), Err(Refusal::Outside));
     assert_eq!(reach.image(&tree.at("outdir/secret.png")).map(|(_, _, k)| k), Err(Refusal::Outside));
     assert_eq!(reach.image(&tree.at("outdir/notes/pic.png")).map(|(_, _, k)| k), Ok("image/png"), "back inside");
-    assert_eq!(reach.link(&tree.at("out.md")), Link::Refused(Refusal::Outside));
-    assert_eq!(reach.link(&tree.at("outdir/secret.md")), Link::Refused(Refusal::Outside));
+    let secret = Url::from_file_path(tree.0.join("secret.md").canonicalize().unwrap()).unwrap().to_string();
+    assert_eq!(reach.link(&tree.at("out.md")), Link::Markdown(secret.clone()), "a .md anywhere, as the file it leads to");
+    assert_eq!(reach.link(&tree.at("outdir/secret.md")), Link::Markdown(secret));
     assert_eq!(reach.link(&tree.at("txt.md")), Link::Refused(Refusal::NotMarkdown));
 }
 ```
@@ -1364,14 +1365,17 @@ fn a_linked_folder_is_its_real_folder() {
 
 ### Links
 
-The page itself, with a fragment, goes ahead; another `.md` of the folder
-or below opens as the `file:` address of the file it resolves to; a web address opens as a lane;
-everything else is refused: outside the folder (by `../`, encoded or
-not, or an absolute path), not Markdown, not there, or another scheme.
+The page itself, with a fragment, goes ahead; another `.md`, of the
+folder, below it or outside it (by `../` or an absolute path; the Human,
+2026-12-05 06:47), opens as the `file:` address of the file it resolves
+to; a web address opens as a lane; everything else is refused: a `..`
+hidden behind an encoded slash, not Markdown, a file
+outside the folder that is neither Markdown nor a table, not there, or
+another scheme.
 
 ```rust
 #[test]
-fn links_open_markdown_of_the_folder_and_web_pages_only() {
+fn links_open_markdown_from_anywhere_and_web_pages_only() {
     let tree = Tree::new("links-plain", false);
     let reach = tree.reach();
     let file = |p: &str| Url::from_file_path(tree.0.join(p).canonicalize().unwrap()).unwrap().to_string();
@@ -1381,11 +1385,13 @@ fn links_open_markdown_of_the_folder_and_web_pages_only() {
     assert_eq!(reach.link(&tree.at("sub/c.md#x")), Link::Markdown(file("notes/sub/c.md")));
     assert_eq!(reach.link("https://example.com/a?b#c"), Link::Web("https://example.com/a?b#c".to_string()));
     assert_eq!(reach.link("http://example.com"), Link::Web("http://example.com/".to_string()));
+    assert_eq!(reach.link(&tree.at("../secret.md")), Link::Markdown(file("secret.md")), "outside the folder");
+    let absolute = format!("mako-md://local{}", Url::from_file_path(tree.0.join("secret.md")).unwrap().path());
+    assert_eq!(reach.link(&absolute), Link::Markdown(file("secret.md")), "by an absolute path");
+    assert_eq!(reach.link(&tree.at("%2e%2e/secret.md")), Link::Markdown(file("secret.md")), "`%2e%2e` is `..` to the URL parser");
     for (address, why) in [
-        (tree.at("../secret.md"), Refusal::Outside),
-        (tree.at("%2e%2e/secret.md"), Refusal::Outside),
         (tree.at("..%2Fsecret.md"), Refusal::Outside),
-        (format!("mako-md://local{}", Url::from_file_path(tree.0.join("secret.md")).unwrap().path()), Refusal::Outside),
+        (tree.at("../secret.png"), Refusal::Outside),
         (tree.at("notes.txt"), Refusal::NotMarkdown),
         (tree.at("pic.png"), Refusal::NotMarkdown),
         (tree.at("missing.md"), Refusal::NotFound),
@@ -1402,8 +1408,9 @@ fn links_open_markdown_of_the_folder_and_web_pages_only() {
 }
 ```
 
-A page opened from a link has its own folder: from `sub/c.md`, `../a.md`
-is out of reach.
+A page opened from a link has its own folder for its images: from
+`sub/c.md`, `d.png` beside it loads, and `../pic.png` doesn't; a link to
+`../a.md` opens, as a `.md` anywhere does.
 
 ```rust
 #[test]
@@ -1411,8 +1418,43 @@ fn a_linked_page_reaches_its_own_folder() {
     let tree = Tree::new("own-folder", false);
     let Link::Markdown(c) = tree.reach().link(&tree.at("sub/c.md")) else { panic!("c.md opens") };
     let reach = Reach::of(&c).unwrap();
-    assert_eq!(reach.link(&reach.page().replace("c.md", "../a.md")), Link::Refused(Refusal::Outside));
+    let a = Url::from_file_path(tree.0.join("notes/a.md").canonicalize().unwrap()).unwrap().to_string();
+    assert_eq!(reach.link(&reach.page().replace("c.md", "../a.md")), Link::Markdown(a));
     assert_eq!(reach.image(&reach.page().replace("c.md", "d.png")).map(|(_, _, k)| k), Ok("image/png"));
+    assert_eq!(reach.image(&reach.page().replace("c.md", "../pic.png")).map(|(_, _, k)| k), Err(Refusal::Outside));
+}
+```
+
+A link to a table file opens in the grid wherever the file is (D232 as
+extended, the Human, 2026-12-04): of the folder, below it, or outside it
+(by `../`, or by a symbolic link that leads out), as the file it resolves
+to. One named a table that resolves to something else, one that isn't
+there, and a JSON file (which doesn't open in the grid by itself) are
+refused.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn a_markdown_page_opens_a_table_from_anywhere() {
+    let tree = Tree::new("md-table", true);
+    for path in ["notes/t.csv", "notes/sub/t.parquet", "notes/t.json", "out.csv"] {
+        std::fs::write(tree.0.join(path), "a\n1\n").unwrap();
+    }
+    std::os::unix::fs::symlink("../out.csv", tree.0.join("notes/link.csv")).unwrap();
+    std::os::unix::fs::symlink("notes.txt", tree.0.join("notes/txt.csv")).unwrap();
+    let reach = tree.reach();
+    let file = |p: &str| Url::from_file_path(tree.0.join(p).canonicalize().unwrap()).unwrap().to_string();
+    assert_eq!(reach.link(&tree.at("t.csv")), Link::Table(file("notes/t.csv")));
+    assert_eq!(reach.link(&tree.at("sub/t.parquet")), Link::Table(file("notes/sub/t.parquet")));
+    assert_eq!(reach.link(&tree.at("../out.csv")), Link::Table(file("out.csv")), "outside the folder");
+    assert_eq!(reach.link(&tree.at("link.csv")), Link::Table(file("out.csv")), "as the file a link leads to");
+    for (address, why) in [
+        (tree.at("txt.csv"), Refusal::NotMarkdown),
+        (tree.at("missing.csv"), Refusal::NotFound),
+        (tree.at("t.json"), Refusal::NotMarkdown),
+    ] {
+        assert_eq!(reach.link(&address), Link::Refused(why), "{address}");
+    }
 }
 ```
 
@@ -1737,14 +1779,17 @@ fn images_share_the_pages_budget() {
 
 ### From a local web page
 
-A local page opens a `.md` of its own folder or below, from a link
-followed in the page itself; one outside the folder, one a frame or a
-script asks for, one that isn't Markdown, and any from a page that isn't
+A local page opens a `.md` wherever it is, from a link followed in the
+page itself (D88 as changed, 2026-12-04): of its own folder, below it,
+above it, or through a symbolic link that leads out of it, each as the
+file it resolves to. One a frame or a script asks for, one that isn't
+Markdown as named and as resolved, one that isn't a plain file (a link
+to a device), one that isn't there, and any from a page that isn't
 local, are refused.
 
 ```rust
 #[test]
-fn a_local_page_opens_markdown_of_its_folder_only() {
+fn a_local_page_opens_markdown_from_anywhere_by_a_followed_link_only() {
     let tree = Tree::new("from-page", true);
     let file = |p: &str| Url::from_file_path(tree.0.join(p)).unwrap().to_string();
     let real = |p: &str| Url::from_file_path(tree.0.join(p).canonicalize().unwrap()).unwrap().to_string();
@@ -1753,18 +1798,137 @@ fn a_local_page_opens_markdown_of_its_folder_only() {
     assert_eq!(opens_from(Some(&page), &file("notes/b.md"), true), Ok(real("notes/b.md")));
     assert_eq!(opens_from(Some(&page), &file("notes/sub/c.md"), true), Ok(real("notes/sub/c.md")));
     assert_eq!(opens_from(Some(&up), &file("notes/sub/c.md"), true), Ok(real("notes/sub/c.md")));
+    assert_eq!(opens_from(Some(&up), &file("notes/b.md"), true), Ok(real("notes/b.md")), "above the page's folder");
+    assert_eq!(opens_from(Some(&page), &file("secret.md"), true), Ok(real("secret.md")), "outside it");
+    assert_eq!(opens_from(Some(&page), &file("notes/out.md"), true), Ok(real("secret.md")), "as the file a link leads to");
+    std::os::unix::fs::symlink("/dev/zero", tree.0.join("notes/zero.md")).unwrap();
     for (from, to, followed, why) in [
         (Some(page.as_str()), file("notes/b.md"), false, Refusal::Frame),
-        (Some(up.as_str()), file("notes/b.md"), true, Refusal::Outside),
-        (Some(page.as_str()), file("secret.md"), true, Refusal::Outside),
-        (Some(page.as_str()), file("notes/out.md"), true, Refusal::Outside),
+        (Some(page.as_str()), file("secret.md"), false, Refusal::Frame),
         (Some(page.as_str()), file("notes/txt.md"), true, Refusal::NotMarkdown),
+        (Some(page.as_str()), file("notes/zero.md"), true, Refusal::NotFound),
         (Some(page.as_str()), file("notes/missing.md"), true, Refusal::NotFound),
         (Some("https://example.com/"), file("notes/b.md"), true, Refusal::Outside),
         (None, file("notes/b.md"), true, Refusal::Outside),
     ] {
         assert_eq!(opens_from(from, &to, followed), Err(why), "{from:?} -> {to}");
     }
+}
+```
+
+A local page's link to a table file is judged by the same rule, with the
+grid's kind of file (`opens_from_as`, W6): a CSV of its folder, below it
+or outside it opens, as the file it resolved to; a JSON file (which
+opens as text, not by itself in the grid), a `.md`, and a frame's or
+script's ask are refused.
+
+```rust
+#[test]
+fn a_local_page_opens_a_table_from_anywhere_by_a_followed_link_only() {
+    let tree = Tree::new("table-from-page", false);
+    for path in ["notes/t.csv", "notes/sub/t.parquet", "notes/t.json", "out.csv"] {
+        std::fs::write(tree.0.join(path), "a\n1\n").unwrap();
+    }
+    let file = |p: &str| Url::from_file_path(tree.0.join(p)).unwrap().to_string();
+    let real = |p: &str| Url::from_file_path(tree.0.join(p).canonicalize().unwrap()).unwrap().to_string();
+    let page = file("notes/page.html");
+    let table = crate::grid::opens_by_itself;
+    assert_eq!(opens_from_as(Some(&page), &file("notes/t.csv"), true, table), Ok(real("notes/t.csv")));
+    assert_eq!(opens_from_as(Some(&page), &file("notes/sub/t.parquet"), true, table), Ok(real("notes/sub/t.parquet")));
+    assert_eq!(opens_from_as(Some(&page), &file("out.csv"), true, table), Ok(real("out.csv")), "outside the folder");
+    for (to, followed, why) in [
+        (file("notes/t.csv"), false, Refusal::Frame),
+        (file("out.csv"), false, Refusal::Frame),
+        (file("notes/t.json"), true, Refusal::NotMarkdown),
+        (file("notes/b.md"), true, Refusal::NotMarkdown),
+    ] {
+        assert_eq!(opens_from_as(Some(&page), &to, followed, table), Err(why), "{to}");
+    }
+}
+```
+
+A local page's link opened behind to a file that isn't a viewer's is
+judged by where both really are (`behind_file`, which macOS asks): a
+file of the folder or below opens, as the file it resolves to; one whose
+`%2F` spelling decodes to a path out of it doesn't, nor one through a
+linked folder inside it that leads out, nor one that isn't there, nor a
+folder (the page's own, `./` or `.`, whose read access would be the
+folder above), nor any from a page that isn't local. A path that the
+anchoring script can't decode (a bare `%`, `%ZZ`, bytes that aren't
+UTF-8) is read here as the URL parser leaves it: a `%` that starts no
+escape stays as it is, and a byte that isn't UTF-8 is taken as a byte.
+Read so, these name no file in the folder (`NotFound`); a file of that
+very name would be judged as any other.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn a_file_opened_behind_must_really_be_a_file_of_the_folder() {
+    let tree = Tree::new("in-folder", false);
+    std::fs::create_dir_all(tree.0.join("x")).unwrap();
+    std::fs::write(tree.0.join("x/evil.html"), "e").unwrap();
+    std::fs::write(tree.0.join("notes/page.html"), "p").unwrap();
+    std::fs::write(tree.0.join("notes/z.html"), "z").unwrap();
+    std::os::unix::fs::symlink(tree.0.join("x"), tree.0.join("notes/l")).unwrap();
+    let file = |p: &str| Url::from_file_path(tree.0.join(p)).unwrap().to_string();
+    let real = |p: &str| Url::from_file_path(tree.0.join(p).canonicalize().unwrap()).unwrap().to_string();
+    let page = file("notes/page.html");
+    assert_eq!(behind_file(&page, &file("notes/z.html")), Ok(real("notes/z.html")));
+    assert_eq!(behind_file(&page, &file("notes/sub/c.md")), Ok(real("notes/sub/c.md")));
+    assert_eq!(behind_file(&page, &format!("{}/sub/../z.html", file("notes"))), Ok(real("notes/z.html")));
+    let notes = format!("{}/", file("notes"));
+    assert!(notes.ends_with("/notes/"), "{notes}");
+    for (target, why) in [
+        (format!("{notes}..%2Fx%2Fevil.html"), Refusal::Outside),
+        (format!("{notes}sub/..%2F..%2Fx%2Fevil.html"), Refusal::Outside),
+        (file("notes/l/evil.html"), Refusal::Outside),
+        (file("x/evil.html"), Refusal::Outside),
+        (file("notes/missing.html"), Refusal::NotFound),
+        (notes.clone(), Refusal::NotMarkdown),
+        (format!("{notes}."), Refusal::NotMarkdown),
+        (file("notes/sub"), Refusal::NotMarkdown),
+    ] {
+        assert_eq!(behind_file(&page, &target), Err(why), "{target}");
+    }
+    assert_eq!(behind_file("https://example.com/", &file("notes/z.html")), Err(Refusal::Outside));
+    for broken in ["z%ZZ.html", "z%.html", "z%FF.html", "%E2%82.html"] {
+        assert_eq!(behind_file(&page, &format!("{notes}{broken}")), Err(Refusal::NotFound), "a path that doesn't decode: {broken}");
+    }
+}
+```
+
+A lane made from such a link is checked again as it loads
+(`still_itself`): its file, unchanged, passes; swapped after it was
+judged for a symbolic link (to a file out of the folder, or by a folder
+of its path), it is refused as moved; gone, or now a folder, refused too.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn a_file_lane_is_refused_if_its_name_leads_elsewhere_when_it_loads() {
+    let tree = Tree::new("still-itself", false);
+    std::fs::write(tree.0.join("notes/page.html"), "p").unwrap();
+    std::fs::create_dir_all(tree.0.join("notes/d")).unwrap();
+    for name in ["z.html", "y.html", "w.html", "d/v.html"] {
+        std::fs::write(tree.0.join("notes").join(name), "f").unwrap();
+    }
+    std::fs::write(tree.0.join("evil.html"), "e").unwrap();
+    let page = Url::from_file_path(tree.0.join("notes/page.html")).unwrap().to_string();
+    let lane = |name: &str| behind_file(&page, Url::from_file_path(tree.0.join("notes").join(name)).unwrap().as_str()).unwrap();
+    let (z, y, w, v) = (lane("z.html"), lane("y.html"), lane("w.html"), lane("d/v.html"));
+    assert_eq!(still_itself(&z), Ok(()), "unchanged");
+    std::fs::remove_file(tree.0.join("notes/y.html")).unwrap();
+    std::os::unix::fs::symlink(tree.0.join("evil.html"), tree.0.join("notes/y.html")).unwrap();
+    assert_eq!(still_itself(&y), Err(Refusal::Moved), "swapped for a link out of the folder");
+    std::fs::rename(tree.0.join("notes/d"), tree.0.join("notes/d2")).unwrap();
+    std::fs::create_dir_all(tree.0.join("elsewhere")).unwrap();
+    std::fs::write(tree.0.join("elsewhere/v.html"), "e").unwrap();
+    std::os::unix::fs::symlink(tree.0.join("elsewhere"), tree.0.join("notes/d")).unwrap();
+    assert_eq!(still_itself(&v), Err(Refusal::Moved), "a folder of its path swapped for a link");
+    std::fs::remove_file(tree.0.join("notes/w.html")).unwrap();
+    assert_eq!(still_itself(&w), Err(Refusal::NotFound), "gone");
+    std::fs::create_dir_all(tree.0.join("notes/w.html")).unwrap();
+    assert_eq!(still_itself(&w), Err(Refusal::NotMarkdown), "a folder now");
 }
 ```
 

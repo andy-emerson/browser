@@ -1,6 +1,6 @@
 # Manual check
 
-One check for M1 to M5 together, with W4's Markdown viewer and W2's steps after them. It is what a person runs on macOS, and it can be run on Linux too. On Linux the automated suite (`tests/integration/run.py`) covers most of it already; this check is for what a person has to see or do, or what needs a real Mac, a real sleep and wake, or another app.
+One check for M1 to M5 together, with W4's Markdown viewer, W6's table grid, W2's steps, and the later W4 and W6 steps after them. It is what a person runs on macOS, and it can be run on Linux too. On Linux the automated suite (`tests/integration/run.py`) covers most of it already; this check is for what a person has to see or do, or what needs a real Mac, a real sleep and wake, or another app.
 
 Run the steps in order. Each step says which system it is for (**On**: Both, Linux or macOS): skip the rows that aren't for yours. A macOS row sits where it belongs in the order, so a Mac session runs from top to bottom without going back. Each step says what to do, what you should see, and the decision or ruling it checks. Write down every step that doesn't match, with what you saw instead. The latest results are in `HOW.md`.
 
@@ -543,7 +543,7 @@ http.server.ThreadingHTTPServer(("", port), Handler).serve_forever()
 EOF
 ```
 
-For the Markdown viewer's steps (222 to 231, 261 and 262), make a folder of notes beside them (run it again to rewrite them):
+For the Markdown viewer's steps (222 to 231, 261 and 262) and the local links' steps (263 to 265), make a folder of notes beside them (run it again to rewrite them):
 
 ```sh
 mkdir -p ~/mako-test/notes && cd ~/mako-test/notes
@@ -558,6 +558,7 @@ Some *emphasis*, **strong**, `code` and a [link](other.md).
 - [Another note](other.md)
 - [A web page](https://example.com)
 - [A text file of the folder](notes.txt)
+- [A note outside this folder](../outside.md)
 
 ## Images
 
@@ -618,11 +619,53 @@ echo "a code block"
 The end.
 EOF
 printf '# Another note\n\n[Back to the first](read.md)\n' > other.md
+printf '# Outside the folder\n\nA note beside the notes folder, not in it.\n' > ../outside.md
 cat > index.html <<'EOF'
 <!doctype html><meta charset="utf-8"><title>Notes</title>
 <p><a href="read.md">Read me, a Markdown file</a></p>
+<p><a href="page.html">Another page of this folder</a></p>
+<p><a href="../index.html">The test index, outside this folder</a></p>
+EOF
+cat > page.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Another page</title>
+<p>Another page of the notes folder.</p>
 EOF
 head -c 5000000 /dev/zero | tr '\0' 'a' > huge.md
+```
+
+For the table grid's steps (232 to 246), make a folder of tables beside them (run it again to rewrite them):
+
+```sh
+mkdir -p ~/mako-test/tables && cd ~/mako-test/tables
+printf 'id,name,city\n1,Ann,Oslo\n2,Bo,Lima\n3,Cy,Rome\n' > people.csv
+printf '{"id":1,"name":"Ann"}\n{"id":2,"name":"Bo"}\n{"id":3,"name":"Cy"}\n' > people.json
+printf '{\n  "a": 1\n}\n' > pretty.json
+printf 'this is not a parquet file' > bad.parquet
+printf 'a,b\n1,outside\n' > ../outside.csv
+python3 - <<'EOF'
+with open("big.csv", "w") as f:
+    f.write("n,square,word\n")
+    for n in range(1_000_000):
+        f.write(f"{n},{n * n},w{n}\n")
+with open("odd.csv", "w", encoding="utf-8") as f:
+    f.write("what,text\n")
+    f.write("bell,ring\u0007ring\n")
+    f.write("bidi,abc‮def\n")
+    f.write("long," + "x" * 12000 + "\n")
+EOF
+cat > index.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Tables</title>
+<p><a href="people.csv">People, a CSV file</a></p>
+<p><a href="people.json">People, a JSON file</a></p>
+<p><a href="../outside.csv">A CSV outside this folder</a></p>
+EOF
+```
+
+Then, in the `code` folder, write the same people as Parquet and as Arrow with the tests' own writer:
+
+```sh
+cargo run -q --example table_fixture ~/mako-test/tables/people.csv ~/mako-test/tables/people.parquet
+cargo run -q --example table_fixture ~/mako-test/tables/people.csv ~/mako-test/tables/people.arrow
 ```
 
 Copy any PDF into `~/mako-test` as `test.pdf`. Then serve the folder, and leave this terminal open:
@@ -1069,7 +1112,7 @@ macOS keys are given. On Linux read ⌘ as Ctrl, except: Back and Forward are Al
 
 ### The Markdown viewer (W4)
 
-A `.md` file opens as a page of our own, drawn from its Markdown (D47, D225): nothing in it runs, and it reaches only its own folder and the web. Below, `/Users/you` is your home folder's path (Linux: `/home/you`).
+A `.md` file opens as a page of our own, drawn from its Markdown (D47, D225): nothing in it runs, it shows images only from its own folder and the web, and its links open Markdown and table files wherever they are (D231, D232). Below, `/Users/you` is your home folder's path (Linux: `/home/you`).
 
 | # | On | Do | Expect |
 |---|---|---|---|
@@ -1077,12 +1120,34 @@ A `.md` file opens as a page of our own, drawn from its Markdown (D47, D225): no
 | 223 | Both | Click New. From the file manager, drag `notes/read.md` onto the launcher. | It opens in the launcher's lane as a page with the heading "Read me": not its text as written, and not a download. Its pill's title is `read.md`. |
 | 224 | Both | Click New, click the Open File… card, and pick `notes/read.md`. | The system's file picker opens; the file opens in the launcher's lane, as on a drop. |
 | 225 | Both | Over `example.com`, type `file:///Users/you/mako-test/notes/read.md` and press Return. Reload. | It opens in the lane in example.com's place, as in step 223. Reload shows it again, read anew. |
-| 226 | Both | Type `file:///Users/you/mako-test/notes/index.html`, and click its link "Read me, a Markdown file". | The local web page opens, and the link opens `read.md` in its place, as in step 223 (D88: a file of the page's folder). |
-| 227 | Both | On `read.md`, click "Another note" under Links. Then type `read.md`'s address again and click "A web page". Then click "A text file of the folder". | "Another note" opens `other.md` in the lane, in `read.md`'s place; Back doesn't return to `read.md` (a Markdown page keeps no history). "A web page" opens example.com in a new lane at the top of the Open list, and `read.md` stays where it was. The text file opens nothing: the page stays, and a notice in the notice pane says "Only Markdown files in this file's folder, and web pages, open from here". |
+| 226 | Both | Type `file:///Users/you/mako-test/notes/index.html`, and click its link "Read me, a Markdown file". | The local web page opens, and the link opens `read.md` in its place, as in step 223 (D88). |
+| 227 | Both | On `read.md`, click "Another note" under Links. Then type `read.md`'s address again and click "A web page". Then click "A text file of the folder". | "Another note" opens `other.md` in the lane, in `read.md`'s place; Back doesn't return to `read.md` (a Markdown page keeps no history). "A web page" opens example.com in a new lane at the top of the Open list, and `read.md` stays where it was. The text file opens nothing: the page stays, and a notice in the notice pane, "This link was refused", says "Only Markdown files, table files and web pages open from here". |
 | 228 | Both | On `read.md`, look under Images and Raw HTML. | The green square in the folder shows. The one outside the folder (`../pixel.svg`) doesn't: an empty or broken image in its place. Under Raw HTML the `<script>` is dropped: it never runs, and the page never reads "SCRIPT RAN" (step 261 checks the rest of Raw HTML). |
 | 229 | Both | Type the address of `notes/huge.md` (5 MB). | The page reads "This file is too large to show: it is over 4 MB." The browser stays responsive. |
 | 230 | Both | On `read.md`, look in light and in dark mode (macOS: System Settings › Appearance; the page follows the system). Select some text. | The text sits in a centred column about 60 characters wide, in the system's font, code in its monospace. Everything is greys, with no colour, the selection and the links (underlined in grey) too: the accent colour shows nowhere. The callouts are told apart by a glyph, not a colour: NOTE an italic i and TIP a ✓, each in a ring; IMPORTANT a ! in a box; WARNING a ! and CAUTION a ✕, filled. The task boxes are drawn: the first empty, the second filled. In dark mode the page is dark, its greys light on dark. |
 | 231 | macOS | On `read.md`, turn VoiceOver on (⌘F5), press VO-U (Control-Option-U) for the rotor, and go to Headings. Close it, and press VO-⌘H a few times. | The rotor lists the headings "Read me", "Links", "Images", "Raw HTML", "The look" and "A third-level heading", each read with its level (1, 2 or 3). VO-⌘H moves through them in order. Note anything read that isn't on the page. |
+
+### The table grid (W6)
+
+A CSV, Parquet or Arrow file opens as a page of our own, a grid laid out as Excel's: column letters over the file's column names, row numbers down the left, a selected cell, and the query bar where Excel's formula bar is, showing the selected cell's value. A JSON file opens as text, as in any browser; Open as Table shows it in the grid. The rows stay in the browser and are sent to the page as they come into view. Below, `/Users/you` is your home folder's path (Linux: `/home/you`). The Mac's own parts (its menu bar, its right-click menu, its open panel) are written but have never been built or run on a Mac.
+
+| # | On | Do | Expect |
+|---|---|---|---|
+| 232 | Both | Click New. From the file manager, drag `tables/people.csv` onto the launcher. | It opens in the launcher's row as a grid, not as text and not as a download: the letters A, B and C over `id`, `name` and `city`, the row numbers 1 to 3 down the left, the numbers aligned right. The status line at the bottom reads "3 rows · 3 columns · CSV". The pill's title is `people.csv`, and the bar shows the file's `file:` address. |
+| 233 | Both | Click New. Beside Open File…, click the Table card ("Table", "CSV, Parquet or Arrow"). Look at what the picker lists, then pick `tables/people.parquet`. | The launcher's cards are alike in size and greys; the Table card's face is a small ruled sheet. The system's file picker opens, titled Open Table (macOS: the open panel, as a sheet), listing only `people.csv`, `people.parquet`, `people.arrow`, `big.csv`, `odd.csv` and `bad.parquet`, with the folders: not the JSON files or `index.html`. The Parquet file opens in the grid: the same three rows, "3 rows · 3 columns · Parquet". |
+| 234 | Both | Click New, click the Open File… card, and pick `tables/people.arrow`. | It opens in the grid: the same three rows, "3 rows · 3 columns · Arrow". |
+| 235 | Both | Open `example.com`. From the file manager, drag `tables/people.csv` onto the address field. | It opens in the grid in example.com's place, as in step 232. |
+| 236 | Both | Type `file:///Users/you/mako-test/tables/people.parquet` and press Return. | It opens in the grid, as in step 233. |
+| 237 | Both | Type `file:///Users/you/mako-test/tables/index.html`, and click "People, a CSV file". Type the page's address again, and click "A CSV outside this folder". | The first link opens `people.csv` in the grid in the page's place, never as its text. The second opens `outside.csv` in the grid in the page's place too, with no notice: "1 row · 2 columns · CSV" (D88: a table file opens from a local page wherever it is). |
+| 238 | Both | Type the address of `tables/big.csv` (a million rows). As soon as the first rows show, press ⌘↓ (Linux: Ctrl+End). Then scroll up and down quickly with the trackpad or the wheel, and drag the scroll bar to the middle. | The first rows show at once, and the status reads "counting…" until the count is known (within a few seconds), then "1,000,000 rows · 3 columns · CSV". ⌘↓ (Ctrl+End) goes to the last row once it is counted: row number 1,000,000, `n` 999999 and `word` `w999999`. Scrolling stays smooth; rows that come into view fill in within a moment, and none stays blank. The browser stays responsive throughout. |
+| 239 | Both | On `people.csv`, click the cell holding `Bo`. Press → , then ↓, then Home, then ⌘↑ (Linux: Ctrl+Home). | The clicked cell is outlined, and its column letter (B) and row number (2) are marked. The name box at the left of the query bar reads `B2` and the bar `Bo`. Each key moves the selection and the bar follows it: `C2` `Lima`, `C3` `Rome`, `A3` `3`, then `A1` `1`. |
+| 240 | Both | Type the address of `tables/odd.csv`. Click each cell of the `text` column in turn. | Row 1 reads `ring␇ring`: the bell shows as the symbol ␇ and does nothing. Row 2 reads `abc⟨U+202E⟩def`, with `def` in its own order, not reversed: the direction character shows as its name and turns nothing around. The query bar shows each the same way. Row 3's text is cut, ending in `…`, with a small grey mark in the cell's corner; selected, the bar shows the value up to the cut, and says "(cut: the value is longer than the 10,000 characters shown)". |
+| 241 | Both | Type the address of `tables/bad.parquet`. Then type the address of `tables/people.csv`. | The grid's error page: "This file can’t be opened", the file's name, and the reader's own error, in the grid's greys. The browser goes on, and `people.csv` then opens in the grid. |
+| 242 | Both | Type the address of `tables/people.json`. Open the View menu (Linux: the ☰ menu, its View section) and choose Open as Table. Open the menu again. Then type the address of `tables/people.csv` and open the menu once more. Last, type the address of `tables/pretty.json` and choose Open as Table there. | `people.json` opens as text, as WebKit shows a JSON file, not in the grid. Open as Table, last in View, is enabled there; chosen, the page shows in the grid in its place at the same address: "3 rows · 2 columns · JSON". Once it is a table the item is greyed, and it is greyed on `people.csv`'s grid. `pretty.json` (one object over several lines) opens as text, and Open as Table shows the grid's error page, saying it isn't newline-delimited JSON. |
+| 243 | Both | Type the address of `tables/people.json` again. Right-click its text, and choose Open as Table. Then type `file:///Users/you/mako-test/tables/index.html` and click "People, a JSON file". | Typed again, it is text again. The right-click menu ends with Open as Table, after a line; chosen, the page shows in the grid as in step 242 (macOS: unchecked). The link from the local page opens `people.json` as text, in the page's view. |
+| 244 | Both | With `people.json` shown as a table (step 243), quit the browser and start it again. Select its lane. | It opens as text, not as a table: Open as Table lasts until the browser quits, and nothing of it is saved (D232). `people.csv`, `people.parquet` and `people.arrow` lanes open in the grid again. |
+| 245 | Both | Look at `people.csv`, `big.csv` and the launcher's Table card in light and in dark mode (macOS: System Settings › Appearance). | The grid is drawn in the Sidebar's greys: the column letters, names and row numbers on a grey band, thin grey gridlines, the selected cell outlined in grey, and the query bar over the grid. Nothing has colour: the accent colour shows nowhere. In dark mode the grid is dark, its text light. |
+| 246 | macOS | Open the View menu in the menu bar on `people.json` (as text), then on `people.csv`. | Open as Table is View's last item, after a line, with no key; enabled on the JSON page, greyed on the CSV's grid, as on Linux's ☰ menu (step 242). |
 
 ### W2: the address field, new lanes, trust at launch and the notice pane
 
@@ -1111,6 +1176,14 @@ Start untrusted, with the test server running and a few rows open. Watch the ser
 |---|---|---|---|
 | 261 | Both | Open `notes/read.md` and go to Raw HTML. Click "Click to open", and click it again. | "Click to open" is a collapsible section: the click shows "Hidden until opened.", the second hides it. `Ctrl` and `C` are drawn as keys, outlined in grey. The first image is the green square; the second shows its description, "a missing square", or a broken image. Nothing runs: the page never reads "SCRIPT RAN" or "ONERROR RAN" (D225: raw HTML cleaned to GitHub's kind of list, with no script or `on…` attribute). |
 | 262 | Both | On `read.md`, look at the bar and the menus (macOS: the menu bar; Linux: ☰). Then run `echo "A line added." >> ~/mako-test/notes/read.md` and click Reload. Click the star, then click it again. | The address field shows `file:///Users/you/mako-test/notes/read.md`. Reload is enabled; Find, the zoom items and Print are greyed. Reload shows "A line added." at the end: the file is read again. The star fills, keeping the page as a favorite, and empties on the second click. |
+
+### W6: local pages' links and opening behind
+
+| # | On | Do | Expect |
+|---|---|---|---|
+| 263 | Both | Open `notes/read.md` and click "A note outside this folder" under Links. | `outside.md`, beside the notes folder, opens in `read.md`'s place, with the heading "Outside the folder" (D231: a Markdown page's link to a `.md` opens wherever the file is). No notice. |
+| 264 | Both | Type `file:///Users/you/mako-test/notes/index.html`. Middle-click "Another page of this folder" (macOS: ⌘-click). Watch the Sidebar, then select the new lane. | A new lane appears right after the notes page's lane, not shown, its pill reading "Another page of this folder" with "Local file" as its second line; the notes page stays where it is, with no notice. Selected, the lane loads `page.html`, "Another page of the notes folder.", and its pill takes the title "Another page" (D88, D126: opening behind opens what a click would). |
+| 265 | macOS | On `notes/index.html`, click "The test index, outside this folder". Then ⌘-click it. Run `grep '"file-link"' ~/mako-log.jsonl \| tail -2`. | Neither opens anything: the page stays and no lane is made. Each is refused with the notice "This link was refused", "Only Markdown and table files open from outside this page's folder" (D88, ruling (a)); identical notices merge, so the pane may show it once with ×2. The log has two `file-link` lines for `file:///Users/you/mako-test/index.html`, `"how": "refused"`, `"heard": true`. (On Linux the same click opens the test index: the known bug B101, not checked here.) |
 
 ### A known limitation
 

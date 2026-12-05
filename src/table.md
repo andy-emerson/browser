@@ -1,0 +1,1697 @@
+# Table: reading a file for the grid
+
+This module is the table viewer's reading layer (W6, D228 as the Human
+ruled it on 2026-12-01: Apache Arrow's readers, not Polars, and no SQL
+yet). It opens one file and answers what the grid asks of it:
+
+- the columns, names and types, as the file gives them;
+- how many rows there are;
+- rows `a` to `b`, every cell as display text;
+- one cell's value.
+
+It reads four formats: CSV (comma-separated, a header line first),
+Parquet, newline-delimited JSON (one object per line) and the Arrow IPC
+file format (also called Feather 2). Which of them the browser shows here by itself
+is the grid's to say (`grid.md`, "Which addresses": JSON only when the
+user asks). Nothing here holds a whole file in
+memory (see "The memory budget"), and nothing here panics on a file: a
+file is data from anywhere, so a bad, truncated or wrong-format file is an
+`Error` value.
+
+Everything here is plain Rust with no view, so it is tested directly
+(`table.tests.md`, which writes its own fixtures).
+
+```rust
+use arrow_array::builder::StringBuilder;
+use arrow_array::cast::AsArray;
+use arrow_array::types::{TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType};
+use arrow_array::{Array, ArrayRef, RecordBatch};
+use arrow_cast::display::{ArrayFormatter, FormatOptions};
+use arrow_json::reader::{ArrayDecoder, DecoderContext, DecoderFactory, Tape, TapeElement};
+use arrow_schema::{ArrowError, DataType, Field, FieldRef, Schema, SchemaRef, TimeUnit};
+use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
+use parquet::file::metadata::PageIndexPolicy;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+use std::sync::Arc;
+```
+
+## The interface
+
+The whole interface the grid page (W6's third task) builds on:
+
+- `Table::open(path)` picks the format from the file's extension
+  (`Format::from_path`); `Table::open_as(path, format)` names it.
+- `table.format()` and `table.schema()`: the format, and the columns'
+  names and Arrow types.
+- `table.row_count()`: the number of rows. For Parquet and Arrow IPC this
+  is in the file's footer; for CSV and JSON it is counted once, on the
+  first call (see "The index").
+- `table.rows(a, b)`: rows `a` to `b` (`b` excluded), each a list of cells
+  as display text, a null as the empty string. At most `MAX_ROWS` rows
+  come back from one call, and fewer when the rows asked for would take
+  more memory than one read may hold (see "The memory budget"): the rows
+  returned always start at `a` and are consecutive, so the grid asks
+  again from where they stop. Only a range starting at or past the end
+  (`row_count()`) is empty.
+- `table.cell(row, col)`: that cell as a `Cell`, `None` for a null; a row
+  or column past the end is an error.
+
+A value longer than `MAX_CHARS` characters is cut there for display (or
+a little before, so as not to split an accented letter or a joined emoji;
+see `Capped`), and `…` is added. `rows` gives the cut text; `cell` gives
+the same text with `cut` set, so the grid can say the value is longer
+than what it shows.
+
+The reads take `&mut self`, since they extend the index and keep the last
+rows read.
+
+```rust
+pub const MAX_ROWS: usize = 10_000;
+
+pub const MAX_CHARS: usize = 10_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cell {
+    pub text: String,
+    pub cut: bool,
+}
+```
+
+### What the grid must do with the text
+
+Two things are the grid's (W6's third task), not this module's, and the
+page must do them:
+
+- The text is the file's, character for character: control characters
+  (a bell, an escape, a carriage return) and bidirectional overrides
+  (U+202E) pass through unchanged. The page must show them without
+  letting them act, as text in a text node and with each cell isolated
+  for direction (`unicode-bidi: isolate` or `<bdi>`), so that one cell
+  can't reorder its neighbours.
+- `row_count()` on a CSV or JSON file walks the whole file the first time
+  (a few hundred milliseconds for 100 MB; see the timing test), as can a
+  read far down a file not yet walked. Call them off the UI thread.
+
+### Formats and errors
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Csv,
+    Parquet,
+    Ndjson,
+    Ipc,
+}
+```
+
+The extensions, compared without case. `.json` is read as newline-delimited
+JSON, the form a data file in JSON usually takes; a file holding one JSON
+array, or one object spread over several lines, is an error ("not
+newline-delimited JSON", with the line).
+
+```rust
+impl Format {
+    pub fn from_path(path: &Path) -> Option<Format> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        Some(match ext.as_str() {
+            "csv" => Format::Csv,
+            "parquet" | "pq" => Format::Parquet,
+            "ndjson" | "jsonl" | "json" => Format::Ndjson,
+            "arrow" | "ipc" | "feather" => Format::Ipc,
+            _ => return None,
+        })
+    }
+}
+```
+
+An error is a message for the page to show. The readers' own errors
+(Arrow's, Parquet's, the file system's) keep their text.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error(pub String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Error(e.to_string())
+    }
+}
+
+impl From<ArrowError> for Error {
+    fn from(e: ArrowError) -> Self {
+        Error(e.to_string())
+    }
+}
+
+impl From<parquet::errors::ParquetError> for Error {
+    fn from(e: parquet::errors::ParquetError) -> Self {
+        Error(e.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+fn error<T>(message: impl Into<String>) -> Result<T> {
+    Err(Error(message.into()))
+}
+```
+
+## No panics
+
+The readers are meant to return errors on bad input, and the tests feed
+each a bad file. They are large, though, and a panic in one on some input
+nobody tried would take the browser down with it. So every call into them,
+Arrow's display of a value included, goes through `guarded`, which turns a
+panic into an `Error`. The table's own state changes only after a read
+succeeds (see `Table::load` and `Text::reach`), so a table that caught a
+panic is still usable. This needs the default `panic = "unwind"`, which
+`Cargo.toml` keeps.
+
+```rust
+fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|panic| {
+        let what = panic
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        error(format!("the file could not be read (the reader failed: {what})"))
+    })
+}
+```
+
+## The memory budget
+
+One read may hold at most `BUDGET` bytes of decoded rows. Each format
+checks what a read would take before it decodes, from what the file says
+about itself, and reads fewer rows when the rows asked for would take more:
+it starts at the first row asked for and stops before the budget. A single
+row that alone would take more is an error for that read, not an abort;
+the rows around it still read. A read from a row before the end never
+comes back empty: it is at least that row, or the error naming it.
+
+- **CSV and JSON:** a read first walks the bytes of its rows (see "Where
+  records end") and counts their cost: the readers hold a field's text
+  about twice for CSV and three times for JSON (the bytes read, the
+  reader's own copy, Arrow's array), plus about 16 bytes of offsets per
+  field. So one CSV line of more than 32 MB, or one JSON line of more than
+  about 21 MB, is an error for its row.
+- **Parquet:** the footer gives each row group's size per column: the
+  uncompressed size of its pages, and, when the writer recorded it, the
+  size of its text once decoded. A row group's estimate is, per column,
+  the largest of those and 8 bytes a value. The estimate chooses the rows
+  to read; it can be wrong, as text written with a dictionary by a writer
+  that recorded no decoded size decodes to a whole dictionary value a
+  row, and a page's header can claim more than the footer. So the rows
+  are decoded in batches, and kept only while together they fit (see
+  `decode`). Where the footer can't bound a column, a batch is sized from
+  the most one row of it could take (its dictionary, at most its pages'
+  size), so that what decodes at once stays within half the budget, or
+  one row when a row could take more. The limits: one row is decoded
+  before it is known to be too long, so a row of a list column holding
+  many copies of a large dictionary value can still take more than the
+  budget while it decodes; and such columns' rows are read a few at a
+  time, slower than the rest.
+- **Arrow IPC:** a record batch is decoded whole, so the budget is checked
+  per batch: its body's length and, when compressed, the uncompressed
+  length that prefixes each of its buffers. Arrow's decompression stops at
+  that length, so this is an upper bound. A read takes whole batches
+  while they fit; a batch that alone passes the budget is an error for its
+  rows. The dictionaries, which Arrow's reader holds from opening, are
+  checked against the budget at opening.
+
+Opening reads a sample of the rows to find the columns (see "CSV and
+JSON"), capped at `SAMPLE_BYTES` as well as `SAMPLE` rows, so a file whose
+first row is longer than `SAMPLE_BYTES` can't be opened as JSON, nor one
+whose header is longer as CSV.
+
+```rust
+pub const BUDGET: usize = 64 << 20;
+```
+
+## The table
+
+A table is its format, its schema, where its rows come from (an Arrow
+file's reader boxed, as it is much the largest), and the last rows read
+(the window), kept so that the grid's next small move, or a cell
+asked for in what is on screen, needs no read.
+
+```rust
+pub struct Table {
+    format: Format,
+    schema: SchemaRef,
+    source: Source,
+    window: Option<Window>,
+}
+
+enum Source {
+    Text(Text),
+    Parquet(ParquetFile),
+    Ipc(Box<IpcFile>),
+}
+```
+
+A table is opened from its path, its format the path's (`open`, or
+`open_as` with a format), or from a file already open (`open_file`), for
+a caller that has judged which file it is first (`grid.md`, "The
+reader").
+
+```rust
+impl Table {
+    pub fn open(path: &Path) -> Result<Table> {
+        match Format::from_path(path) {
+            Some(format) => Table::open_as(path, format),
+            None => error(format!("{}: not a CSV, Parquet, JSON or Arrow file", path.display())),
+        }
+    }
+
+    pub fn open_as(path: &Path, format: Format) -> Result<Table> {
+        Table::open_file(File::open(path)?, format)
+    }
+
+    pub fn open_file(file: File, format: Format) -> Result<Table> {
+        guarded(|| {
+            let (schema, source) = match format {
+                Format::Csv | Format::Ndjson => {
+                    let (schema, text) = Text::open(file, format == Format::Csv)?;
+                    (schema, Source::Text(text))
+                }
+                Format::Parquet => {
+                    let (schema, parquet) = ParquetFile::open(file)?;
+                    (schema, Source::Parquet(parquet))
+                }
+                Format::Ipc => {
+                    let (schema, ipc) = IpcFile::open(file)?;
+                    (schema, Source::Ipc(Box::new(ipc)))
+                }
+            };
+            if schema.fields().is_empty() {
+                return error("the file has no columns");
+            }
+            Ok(Table { format, schema, source, window: None })
+        })
+    }
+
+    pub fn format(&self) -> Format {
+        self.format
+    }
+
+    pub fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    pub fn row_count(&mut self) -> Result<usize> {
+        match &mut self.source {
+            Source::Text(text) => guarded(|| text.count()),
+            Source::Parquet(p) => Ok(p.total()),
+            Source::Ipc(i) => Ok(i.total()),
+        }
+    }
+}
+```
+
+## The text of a cell
+
+Parquet and Arrow IPC store typed values, and a cell's text is Arrow's
+display of its value (`arrow_cast::display`): dates as `2024-01-31`,
+numbers as Rust writes them, nested values as Arrow writes them. CSV and
+JSON are text already, and a cell there is the file's own text, whatever
+type the column was given (see "CSV and JSON"): a CSV field as written
+(`1.50` stays `1.50`, `TRUE` stays `TRUE`), a JSON string's content, and
+any other JSON value as compact JSON, numbers as written.
+
+A value Arrow can't display shows as `#error`, so that one odd value
+doesn't hide the rows around it. One case is common enough to show
+instead: a timestamp in a named time zone (`America/New_York`). Arrow
+reads named zones only through the `chrono-tz` crate, which would add its
+zone tables to the binary; without it, it reads only fixed offsets
+(`+05:00`). So a timestamp whose zone Arrow can't read shows as the
+instant in UTC with the zone's name after it, in the form RFC 9557 gives:
+`2024-01-31T17:00:00Z[America/New_York]`.
+
+`show` turns one batch's rows into text, a null as the empty string;
+`cell` below uses `shown` for one value that isn't null. Each value is formatted under its own `catch_unwind`, so a panic in
+Arrow's display of one value is `#error` for that cell only.
+
+```rust
+fn show(batch: &RecordBatch, rows: std::ops::Range<usize>, out: &mut Vec<Vec<String>>) {
+    let options = FormatOptions::new();
+    let columns: Vec<_> = batch.columns().iter().map(displayable).collect();
+    let formatters: Vec<_> = columns
+        .iter()
+        .map(|(column, zone)| (column, ArrayFormatter::try_new(column.as_ref(), &options).ok(), zone.as_deref()))
+        .collect();
+    for i in rows {
+        let row = formatters.iter().map(|(column, f, zone)| {
+            if column.is_null(i) {
+                String::new()
+            } else {
+                shown(f.as_ref(), *zone, i).text
+            }
+        });
+        out.push(row.collect());
+    }
+}
+
+fn shown(formatter: Option<&ArrayFormatter>, zone: Option<&str>, i: usize) -> Cell {
+    let unreadable = || Cell { text: "#error".to_string(), cut: false };
+    let Some(formatter) = formatter else { return unreadable() };
+    let mut text = Capped { text: String::new(), room: MAX_CHARS, cut: false };
+    let written = catch_unwind(AssertUnwindSafe(|| formatter.value(i).write(&mut text)));
+    if text.cut {
+        text.text.push('…');
+    } else if !matches!(written, Ok(Ok(()))) {
+        return unreadable();
+    } else if let Some(zone) = zone {
+        text.text.push_str(&format!("Z[{zone}]"));
+    }
+    Cell { text: text.text, cut: text.cut }
+}
+```
+
+A column whose time zone Arrow can't read is given to Arrow as the same
+instants with no zone, which Arrow shows as UTC, and the zone is kept to
+write after them.
+
+```rust
+fn displayable(column: &ArrayRef) -> (ArrayRef, Option<Arc<str>>) {
+    let DataType::Timestamp(unit, Some(zone)) = column.data_type() else {
+        return (column.clone(), None);
+    };
+    if zone.parse::<arrow_array::timezone::Tz>().is_ok() {
+        return (column.clone(), None);
+    }
+    let none = None::<&str>;
+    let utc: ArrayRef = match unit {
+        TimeUnit::Second => Arc::new(column.as_primitive::<TimestampSecondType>().clone().with_timezone_opt(none)),
+        TimeUnit::Millisecond => Arc::new(column.as_primitive::<TimestampMillisecondType>().clone().with_timezone_opt(none)),
+        TimeUnit::Microsecond => Arc::new(column.as_primitive::<TimestampMicrosecondType>().clone().with_timezone_opt(none)),
+        TimeUnit::Nanosecond => Arc::new(column.as_primitive::<TimestampNanosecondType>().clone().with_timezone_opt(none)),
+    };
+    (utc, Some(zone.clone()))
+}
+```
+
+`Capped` takes what Arrow writes until `MAX_CHARS` characters, then refuses
+the rest, so a long value is never copied whole.
+
+A cut that would split a character as the reader sees it (a letter from
+its accent, one emoji of a joined family from the next) moves back to
+before it. Which code points continue the one before is a range check,
+`joins`, with no Unicode tables: the combining-mark blocks, the zero-width
+joiner, variation selectors, skin tones and emoji tags. A mark outside
+those blocks (most scripts' own vowel signs, say) can still be split from
+its letter, and two regional indicators (a flag) can be.
+
+```rust
+struct Capped {
+    text: String,
+    room: usize,
+    cut: bool,
+}
+
+impl std::fmt::Write for Capped {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        if self.cut {
+            return Err(std::fmt::Error);
+        }
+        match s.char_indices().nth(self.room) {
+            None => {
+                self.room -= s.chars().count();
+                self.text.push_str(s);
+                Ok(())
+            }
+            Some((at, next)) => {
+                self.text.push_str(&s[..at]);
+                if joins(next) || self.text.ends_with(ZWJ) {
+                    while let Some(c) = self.text.pop() {
+                        if !joins(c) && !self.text.ends_with(ZWJ) {
+                            break;
+                        }
+                    }
+                }
+                (self.room, self.cut) = (0, true);
+                Err(std::fmt::Error)
+            }
+        }
+    }
+}
+
+const ZWJ: char = '\u{200D}';
+
+fn joins(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200D
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0x1F3FB..=0x1F3FF
+            | 0xE0020..=0xE007F
+            | 0xE0100..=0xE01EF
+    )
+}
+```
+
+`rows` and `cell` both go through the window.
+
+```rust
+impl Table {
+    pub fn rows(&mut self, a: usize, b: usize) -> Result<Vec<Vec<String>>> {
+        let b = b.min(a.saturating_add(MAX_ROWS));
+        if a >= b {
+            return Ok(Vec::new());
+        }
+        let window = self.load(a, b)?;
+        let end = b.min(window.end());
+        guarded(|| {
+            let mut out = Vec::new();
+            let mut first = window.start;
+            for batch in &window.batches {
+                let last = first + batch.num_rows();
+                if a.max(first) < end.min(last) {
+                    show(batch, a.max(first) - first..end.min(last) - first, &mut out);
+                }
+                first = last;
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn cell(&mut self, row: usize, col: usize) -> Result<Option<Cell>> {
+        if col >= self.schema.fields().len() {
+            return error(format!("no column {col}: the table has {}", self.schema.fields().len()));
+        }
+        let window = self.load(row, row.saturating_add(1))?;
+        let Some((batch, i)) = window.at(row) else {
+            return error(format!("no row {row}: the table ends before it"));
+        };
+        let Some(column) = batch.columns().get(col) else {
+            return error(format!("no column {col} in the rows read"));
+        };
+        if column.is_null(i) {
+            return Ok(None);
+        }
+        guarded(|| {
+            let (column, zone) = displayable(column);
+            let formatter = ArrayFormatter::try_new(column.as_ref(), &FormatOptions::new()).ok();
+            Ok(Some(shown(formatter.as_ref(), zone.as_deref(), i)))
+        })
+    }
+}
+```
+
+## The window
+
+A read asks the source for whole blocks of `STRIDE` rows around what was
+asked: from the block holding `a` to the end of the block holding `b - 1`.
+So scrolling inside the same blocks reads nothing, and the text formats can
+start at a block (see "The index"). The source is also given `a`: when the
+blocks would pass the budget, it reads from `a` instead, as many rows as
+fit. What comes back is kept as the window: the row its first batch starts
+at, its batches, and whether it reached the end of the file (so a request
+past the end is answered from it too).
+
+```rust
+pub const STRIDE: usize = 1024;
+
+struct Window {
+    start: usize,
+    batches: Vec<RecordBatch>,
+    at_end: bool,
+}
+
+impl Window {
+    fn end(&self) -> usize {
+        self.start + self.batches.iter().map(RecordBatch::num_rows).sum::<usize>()
+    }
+
+    fn covers(&self, a: usize, b: usize) -> bool {
+        a >= self.start && (b <= self.end() || self.at_end)
+    }
+
+    fn at(&self, row: usize) -> Option<(&RecordBatch, usize)> {
+        let mut first = self.start;
+        for batch in &self.batches {
+            if row < first {
+                return None;
+            }
+            if row < first + batch.num_rows() {
+                return Some((batch, row - first));
+            }
+            first += batch.num_rows();
+        }
+        None
+    }
+}
+
+impl Table {
+    fn load(&mut self, a: usize, b: usize) -> Result<&Window> {
+        if !self.window.as_ref().is_some_and(|w| w.covers(a, b)) {
+            let lo = a / STRIDE * STRIDE;
+            let hi = b.div_ceil(STRIDE).saturating_mul(STRIDE).max(lo.saturating_add(STRIDE));
+            let source = &mut self.source;
+            let window = guarded(|| match source {
+                Source::Text(t) => t.read(lo, hi, a),
+                Source::Parquet(p) => p.read(lo, hi, a),
+                Source::Ipc(i) => i.read(lo, hi, a),
+            })?;
+            self.window = Some(window);
+        }
+        match &self.window {
+            Some(window) => Ok(window),
+            None => error("no rows were read"),
+        }
+    }
+}
+```
+
+The memory a table holds is the index (below), one window of at most
+`BUDGET` bytes of decoded rows, the readers' buffers, and for Arrow IPC the
+file's dictionaries.
+
+## The index
+
+To show rows near the end without reading from the start every time, each
+format has an index of where rows begin, built once per file.
+
+- **Parquet:** the footer lists the row groups and how many rows each has;
+  their running sum says which groups hold rows `a` to `b`, and the reader
+  is given those groups and an offset into the first. The footer's offset
+  index, when the file has one, lets it skip pages too.
+- **Arrow IPC:** the footer lists the record batches but not their lengths,
+  so `IpcFile::open` reads each batch's small header (not its body) once
+  for its length.
+- **CSV and JSON:** there is no footer, so `Text` keeps where every
+  `STRIDE`th row begins, found by walking the file's bytes once, only as
+  far as rows have been asked for. A read seeks to the place before the
+  first row asked for, and the reader parses from there. Counting the rows
+  walks to the end once; after that, any range is one seek and at most a
+  block of rows parsed before it.
+
+The index costs 16 bytes per `STRIDE` rows for CSV and JSON (about 16 KB
+for a million rows), 32 bytes per record batch for Arrow IPC, and
+Parquet's footer as the reader holds it.
+
+## CSV and JSON
+
+`Text` is a CSV or JSON file and its index: `checkpoints[k]` is the `Mark`
+(byte offset and line number) where row `k * STRIDE` begins, `rows` the
+rows counted so far, `frontier` the mark just past the last row counted,
+and `done` whether the walk has reached the end. `text_schema` is the
+file's columns with every one text, which is what the readers decode.
+
+```rust
+struct Text {
+    file: File,
+    csv: bool,
+    text_schema: SchemaRef,
+    checkpoints: Vec<Mark>,
+    rows: usize,
+    frontier: Mark,
+    done: bool,
+}
+```
+
+Opening reads the column types from a sample: the first `SAMPLE` rows, or
+as many whole rows as end within the first `SAMPLE_BYTES`. Arrow's CSV
+inference finds integers, floats, booleans, dates (`2024-01-31`) and
+timestamps, and anything else is text; its JSON inference takes the JSON
+types, so a date there is a string. A column with no value in the sample
+(a CSV with only its header, a JSON key always null) is text.
+
+The types are what `schema()` reports, for the grid to align and, later,
+sort by; they are a guess from the sample, so the rows are read as text,
+never as these types. A value further down that doesn't fit its column's
+type (a word in a column of numbers, a JSON object where the sample had
+strings) shows as it is, and reading never fails on it. A JSON key that
+isn't in the sample is not a column, and its values are not shown.
+
+The sample's bytes that are not UTF-8 are each replaced with `�`, as a
+read replaces them (see `decode`), so such a byte near the start of a file
+doesn't stop it opening.
+
+A CSV file that starts with a NUL in its first 8 KB is binary (a Parquet
+or Arrow file, an image), refused before inference reads it as text. A
+byte order mark is skipped. In a CSV the header is the first record; the
+rows begin after it. A row shorter than the header is padded with nulls
+and a longer one loses its extra fields, in inference and in reading.
+
+```rust
+const SAMPLE: usize = 1000;
+
+const SAMPLE_BYTES: u64 = 4 << 20;
+
+impl Text {
+    fn open(mut file: File, csv: bool) -> Result<(SchemaRef, Text)> {
+        let mut head = Vec::new();
+        (&mut file).take(8192).read_to_end(&mut head)?;
+        if csv && head.contains(&0) {
+            return error("not a CSV file: it holds binary data");
+        }
+        let origin = Mark { offset: if head.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }, line: 1 };
+        let (mut header, mut sample_end, mut rows) = (None, origin.offset, 0);
+        let walked = walk(&file, origin, origin.offset + SAMPLE_BYTES, csv, |record| {
+            sample_end = record.end.offset;
+            if csv && header.is_none() {
+                header = Some(record.end);
+            } else {
+                rows += 1;
+            }
+            rows < SAMPLE
+        })?;
+        if walked == Walked::Limit && (if csv { header.is_none() } else { rows == 0 }) {
+            let what = if csv { "header" } else { "first row" };
+            return error(format!("the {what} is longer than {} MB, too long to find the columns in", SAMPLE_BYTES >> 20));
+        }
+        file.seek(SeekFrom::Start(origin.offset))?;
+        let mut sample = Vec::new();
+        (&file).take(sample_end - origin.offset).read_to_end(&mut sample)?;
+        let sample = String::from_utf8_lossy(&sample);
+        let sample = sample.as_bytes();
+        let schema = if csv {
+            let format = arrow_csv::reader::Format::default().with_header(true).with_truncated_rows(true);
+            format.infer_schema(sample, None)?.0
+        } else {
+            let schema = arrow_json::reader::infer_json_schema(sample, None)?.0;
+            file.seek(SeekFrom::Start(origin.offset))?;
+            in_file_order(schema, &file)?
+        };
+        let as_text = |f: &FieldRef| Field::new(f.name(), DataType::Utf8, true);
+        let schema = Schema::new(
+            schema
+                .fields()
+                .iter()
+                .map(|f| if f.data_type() == &DataType::Null { as_text(f) } else { f.as_ref().clone() })
+                .collect::<Vec<_>>(),
+        );
+        let text_schema = Schema::new(schema.fields().iter().map(as_text).collect::<Vec<_>>());
+        let start = header.unwrap_or(origin);
+        let text = Text {
+            file,
+            csv,
+            text_schema: Arc::new(text_schema),
+            checkpoints: vec![start],
+            rows: 0,
+            frontier: start,
+            done: false,
+        };
+        Ok((Arc::new(schema), text))
+    }
+}
+```
+
+Arrow's JSON inference gives the fields in name order. The grid shows
+them in the file's order: as their keys first appear in the first line,
+then any the first line lacks, in Arrow's order. A key is found as itself
+in quotes followed by a colon, which inside a JSON string can't occur
+unescaped. Only the first megabyte is looked at, as bytes, so a cut
+through a character there is harmless. A key of a nested object comes
+after its parent's, so it can't move a field ahead of where its own key
+stands.
+
+```rust
+fn in_file_order(schema: Schema, file: &File) -> Result<Schema> {
+    let mut lines = BufReader::new(file.take(1 << 20));
+    let mut bytes = Vec::new();
+    while bytes.iter().all(u8::is_ascii_whitespace) {
+        bytes.clear();
+        if lines.read_until(b'\n', &mut bytes)? == 0 {
+            break;
+        }
+    }
+    let first = String::from_utf8_lossy(&bytes);
+    let at = |name: &str| {
+        let quoted = serde_json::to_string(name).unwrap_or_default();
+        first
+            .match_indices(quoted.as_str())
+            .map(|(i, _)| i)
+            .find(|&i| first[i + quoted.len()..].trim_start().starts_with(':'))
+            .unwrap_or(usize::MAX)
+    };
+    let mut fields: Vec<_> = schema.fields().iter().cloned().collect();
+    fields.sort_by_key(|f| at(f.name()));
+    Ok(Schema::new(fields))
+}
+```
+
+`reach(row)` walks on from the frontier until the checkpoint of `row`'s
+block is known, or the file ends. What it finds is kept only when the walk
+succeeds, so a read error part-way leaves the index as it was.
+
+```rust
+impl Text {
+    fn reach(&mut self, row: usize) -> Result<()> {
+        let want = row / STRIDE;
+        if self.done || want < self.checkpoints.len() {
+            return Ok(());
+        }
+        let (mut rows, mut frontier, mut found) = (self.rows, self.frontier, Vec::new());
+        let known = self.checkpoints.len();
+        let walked = walk(&self.file, self.frontier, u64::MAX, self.csv, |record| {
+            rows += 1;
+            frontier = record.end;
+            if rows % STRIDE == 0 {
+                found.push(record.end);
+            }
+            want >= known + found.len()
+        })?;
+        self.checkpoints.extend(found);
+        (self.rows, self.frontier, self.done) = (rows, frontier, walked == Walked::End);
+        Ok(())
+    }
+
+    fn count(&mut self) -> Result<usize> {
+        self.reach(usize::MAX)?;
+        Ok(self.rows)
+    }
+}
+```
+
+A read first walks the index to the end of its blocks, `hi`, so every
+record it will decode has been walked, and for JSON checked to be one
+value on one line. Then `fit` walks the records from the checkpoint of
+`lo`'s block, counting their cost against the budget (see "The memory
+budget"); when they don't all fit, and the ones that fit end before `a`,
+the read starts at `a` instead. The reader is given exactly the bytes of
+the records that fit, and must find exactly that many, or the read is an
+error rather than rows that might be the wrong ones.
+
+```rust
+struct Fit {
+    rows: usize,
+    end: u64,
+    widest: u64,
+    fields: u64,
+    at_end: bool,
+}
+
+impl Text {
+    fn read(&mut self, lo: usize, hi: usize, a: usize) -> Result<Window> {
+        self.reach(hi)?;
+        let past_end = Window { start: self.rows, batches: Vec::new(), at_end: true };
+        let Some(&from) = self.checkpoints.get(lo / STRIDE) else {
+            return Ok(past_end);
+        };
+        let fit = self.fit(from, hi - lo)?;
+        if fit.rows == hi - lo || fit.at_end || a < lo + fit.rows {
+            let batches = self.decode(from, &fit)?;
+            return Ok(Window { start: lo, batches, at_end: fit.at_end });
+        }
+        let at = if a == lo { Some(from) } else { self.nth(from, a - lo)?.map(|record| record.end) };
+        let Some(at) = at else { return Ok(past_end) };
+        let fit = self.fit(at, hi - a)?;
+        if fit.rows == 0 && !fit.at_end {
+            return error(format!("row {a} is too long to show: it would take more than the {} MB one read may hold", BUDGET >> 20));
+        }
+        let batches = self.decode(at, &fit)?;
+        Ok(Window { start: a, batches, at_end: fit.at_end })
+    }
+
+    fn per_byte(&self) -> u64 {
+        if self.csv {
+            2
+        } else {
+            3
+        }
+    }
+
+    fn fit(&self, from: Mark, want: usize) -> Result<Fit> {
+        let per_byte = self.per_byte();
+        let mut fit = Fit { rows: 0, end: from.offset, widest: 0, fields: 0, at_end: false };
+        let mut fields = 0;
+        let walked = walk(&self.file, from, from.offset + BUDGET as u64 / per_byte, self.csv, |record| {
+            fields += record.fields;
+            if per_byte * (record.end.offset - from.offset) + 16 * fields > BUDGET as u64 {
+                return false;
+            }
+            fit.rows += 1;
+            fit.end = record.end.offset;
+            fit.fields = fields;
+            fit.widest = fit.widest.max(record.fields);
+            fit.rows < want
+        })?;
+        fit.at_end = walked == Walked::End;
+        Ok(fit)
+    }
+
+    fn nth(&self, from: Mark, n: usize) -> Result<Option<Record>> {
+        let (mut seen, mut found) = (0, None);
+        walk(&self.file, from, u64::MAX, self.csv, |record| {
+            seen += 1;
+            if seen == n {
+                found = Some(record);
+            }
+            seen < n
+        })?;
+        Ok(found)
+    }
+}
+```
+
+The CSV reader is told the widest record's number of fields, keeps the
+file's columns and drops the rest, and pads short records with nulls
+(Arrow's `truncated_rows`). Arrow names a bad CSV record by its count from
+where the reader started, as "line N"; `relined` puts the file's own line
+number there, where the record begins. The JSON reader decodes every
+column with `AsText` (below).
+
+Both readers refuse bytes that are not UTF-8, and refuse them for the
+whole read, a block of rows. So when a read fails, `decode` reads its
+bytes again, and if they are not UTF-8, replaces each bad sequence with
+`�` (U+FFFD, Rust's `from_utf8_lossy`) and parses that text instead: the
+rows read, and only the bad field shows `�`. Bytes are replaced, never
+dropped, and only bytes from `0x80` up are, never the quotes, commas,
+brackets and line ends the walk counts records by, so the text holds the
+records the index counted and the reader must still find exactly that
+many. The index stays in the file's bytes; the replaced text lives only
+for the read. A `�` takes three bytes where the bad bytes took as few as
+one, so the text's cost is checked against the budget again before it is
+made; when it would pass, the whole read is that error, every row of it
+(`fit` measured the file's bytes, and a block of mostly bad bytes is
+rare enough not to fit again). A read that fails for any
+other reason, or whose bytes are UTF-8, keeps the reader's error.
+
+```rust
+impl Text {
+    fn decode(&self, from: Mark, fit: &Fit) -> Result<Vec<RecordBatch>> {
+        if fit.rows == 0 {
+            return Ok(Vec::new());
+        }
+        let mut file = &self.file;
+        file.seek(SeekFrom::Start(from.offset))?;
+        let failed = match self.parse(BufReader::new(file.take(fit.end - from.offset)), from, fit) {
+            Err(e) => e,
+            read => return read,
+        };
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(from.offset))?;
+        file.take(fit.end - from.offset).read_to_end(&mut bytes)?;
+        if std::str::from_utf8(&bytes).is_ok() {
+            return Err(failed);
+        }
+        let replaced: usize = bytes
+            .utf8_chunks()
+            .map(|c| c.valid().len() + if c.invalid().is_empty() { 0 } else { '\u{FFFD}'.len_utf8() })
+            .sum();
+        if self.per_byte() * replaced as u64 + 16 * fit.fields > BUDGET as u64 {
+            return error(format!(
+                "these rows are too long to show: with their bytes that are not UTF-8 replaced, they would take more than the {} MB one read may hold",
+                BUDGET >> 20
+            ));
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        drop(bytes);
+        self.parse(text.as_bytes(), from, fit)
+    }
+
+    fn parse(&self, bytes: impl BufRead, from: Mark, fit: &Fit) -> Result<Vec<RecordBatch>> {
+        let columns = self.text_schema.fields().len();
+        let batches = if self.csv {
+            let extra = (columns..fit.widest as usize).map(|k| Field::new(format!("extra {k}"), DataType::Utf8, true));
+            let wide: Vec<Field> = self.text_schema.fields().iter().map(|f| f.as_ref().clone()).chain(extra).collect();
+            arrow_csv::ReaderBuilder::new(Arc::new(Schema::new(wide)))
+                .with_format(arrow_csv::reader::Format::default().with_header(false).with_truncated_rows(true))
+                .with_projection((0..columns).collect())
+                .with_batch_size(fit.rows)
+                .build_buffered(bytes)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| self.relined(from, e))?
+        } else {
+            arrow_json::ReaderBuilder::new(self.text_schema.clone())
+                .with_decoder_factory(Arc::new(AsText))
+                .with_batch_size(fit.rows)
+                .build(bytes)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        if batches.iter().map(RecordBatch::num_rows).sum::<usize>() != fit.rows {
+            return error("the rows read don't match the file's index (has the file changed?)");
+        }
+        Ok(batches)
+    }
+
+    fn relined(&self, from: Mark, e: ArrowError) -> Error {
+        let message = e.to_string();
+        let Some(at) = message.find("line ").map(|i| i + "line ".len()) else { return Error(message) };
+        let digits = message[at..].bytes().take_while(u8::is_ascii_digit).count();
+        let line = message[at..at + digits].parse().ok().and_then(|n| self.nth(from, n).ok().flatten());
+        match line {
+            Some(record) => Error(format!("{}{}{}", &message[..at], record.line, &message[at + digits..])),
+            None => Error(message),
+        }
+    }
+}
+```
+
+`AsText` makes Arrow's JSON reader give each value as text: a string's
+content, and anything else as compact JSON, with numbers as the file
+wrote them. The tape lists a nested value's parts in order, so writing it
+out is one loop with a stack of the objects and lists it is inside, and
+no recursion however deep it nests. Arrow's tape gives `I64`, `I32`, `F64`
+and `F32` only for values it was handed as Rust values, never for bytes
+read from a file, so they are an error here.
+
+```rust
+#[derive(Debug)]
+struct AsText;
+
+impl DecoderFactory for AsText {
+    fn make_default_decoder(
+        &self,
+        _ctx: &DecoderContext,
+        field: &FieldRef,
+        _is_nullable: bool,
+    ) -> std::result::Result<Option<Box<dyn ArrayDecoder>>, ArrowError> {
+        Ok(match field.data_type() {
+            DataType::Utf8 => Some(Box::new(AsText)),
+            _ => None,
+        })
+    }
+}
+
+impl ArrayDecoder for AsText {
+    fn decode(&mut self, tape: &Tape<'_>, pos: &[u32]) -> std::result::Result<ArrayRef, ArrowError> {
+        let mut out = StringBuilder::new();
+        let mut json = String::new();
+        for &p in pos {
+            match tape.get(p) {
+                TapeElement::Null => out.append_null(),
+                TapeElement::String(s) => out.append_value(tape.get_string(s)),
+                _ => {
+                    json.clear();
+                    write_json(tape, p, &mut json)?;
+                    out.append_value(&json);
+                }
+            }
+        }
+        Ok(Arc::new(out.finish()))
+    }
+}
+
+fn write_json(tape: &Tape<'_>, p: u32, out: &mut String) -> std::result::Result<(), ArrowError> {
+    let last = match tape.get(p) {
+        TapeElement::StartObject(end) | TapeElement::StartList(end) => end,
+        _ => p,
+    };
+    let mut inside: Vec<(bool, usize)> = Vec::new();
+    for at in p..=last {
+        let element = tape.get(at);
+        if !matches!(element, TapeElement::EndObject(_) | TapeElement::EndList(_)) {
+            if let Some((object, n)) = inside.last_mut() {
+                out.push_str(match (*object, *n) {
+                    (_, 0) => "",
+                    (true, n) if n % 2 == 1 => ":",
+                    _ => ",",
+                });
+                *n += 1;
+            }
+        }
+        match element {
+            TapeElement::StartObject(_) => {
+                out.push('{');
+                inside.push((true, 0));
+            }
+            TapeElement::StartList(_) => {
+                out.push('[');
+                inside.push((false, 0));
+            }
+            TapeElement::EndObject(_) | TapeElement::EndList(_) => {
+                out.push(if inside.pop().is_some_and(|(object, _)| object) { '}' } else { ']' });
+            }
+            TapeElement::String(s) => out.push_str(&serde_json::to_string(tape.get_string(s)).unwrap_or_default()),
+            TapeElement::Number(s) => out.push_str(tape.get_string(s)),
+            TapeElement::True => out.push_str("true"),
+            TapeElement::False => out.push_str("false"),
+            TapeElement::Null => out.push_str("null"),
+            _ => return Err(tape.error(at, "a JSON value read from text")),
+        }
+    }
+    Ok(())
+}
+```
+
+### Where records end
+
+`walk` reads from a mark and calls `each` with every record it finds,
+until `each` returns false (`Stopped`, even for the file's last record:
+`fit` refuses a last record over the budget this way, and must not be
+told the walk reached the end), the file ends (`End`), or it
+reaches the byte offset `limit` (`Limit`, so that a very long record
+doesn't hold up a walk that only wants the start of the file). A record
+is where it ends (the mark just past it), the line its content starts on,
+and how many fields it has. The walk must find the records the readers
+find, or the index would point into the middle of one:
+
+- **CSV**, as Arrow's reader (the `csv` crate) reads it: a record ends at
+  `\n` or `\r` outside quotes (so `\r\n` ends one and starts an empty one);
+  a line with nothing on it is not a record; a quote opens a quoted field
+  only at the start of a field, where `""` is a quote and a newline is part
+  of the field; a quote anywhere else is a plain character; a comma
+  outside quotes ends a field; and the last record needs no line ending.
+  Lines are counted at `\r`, `\n` and `\r\n`.
+- **JSON**, one value per line: a record ends at `\n`, and a line of only
+  spaces, tabs and `\r` is not one. Every other line must hold exactly one
+  object, whole: `Json` follows the brackets and strings on the line, and
+  a line that ends inside an object or a string, holds a second value, or
+  holds anything but an object is the error "not newline-delimited JSON
+  (line N)". Without this check, Arrow's reader, which doesn't care about
+  lines, would read a pretty-printed object as one row where the index
+  counted several, and every row after it would be the wrong one. A
+  record's fields are its commas and colons, a measure of its size.
+  Lines are counted at `\n`.
+
+The loop takes the bytes that change nothing (inside a CSV field or a
+JSON string, or inside a JSON object and not a bracket) on a short path
+first, skipping a run of bytes that are no punctuation at all in one
+step, since they are most of a file and the
+walk is what counting the rows costs. For the same reason the loop is
+compiled once for each format (`walk_as`), so it doesn't ask which one at
+every byte.
+
+Lines are numbered from 1 at the start of the file, and a mark carries the
+line number of the byte it points at, so a walk from a checkpoint numbers
+lines as a walk from the start would. A `\r\n` split by a checkpoint is
+one line end because a walk looks at the byte before where it starts.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mark {
+    offset: u64,
+    line: u64,
+}
+
+struct Record {
+    end: Mark,
+    line: u64,
+    fields: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Walked {
+    Stopped,
+    End,
+    Limit,
+}
+
+fn walk(file: &File, from: Mark, limit: u64, csv: bool, each: impl FnMut(Record) -> bool) -> Result<Walked> {
+    if csv {
+        walk_as::<true>(file, from, limit, each)
+    } else {
+        walk_as::<false>(file, from, limit, each)
+    }
+}
+
+fn walk_as<const CSV: bool>(file: &File, from: Mark, limit: u64, mut each: impl FnMut(Record) -> bool) -> Result<Walked> {
+    let csv = CSV;
+    let mut f = file;
+    let mut before = [0u8];
+    if from.offset > 0 {
+        f.seek(SeekFrom::Start(from.offset - 1))?;
+        f.read_exact(&mut before)?;
+    } else {
+        f.seek(SeekFrom::Start(0))?;
+    }
+    let mut reader = BufReader::with_capacity(1 << 16, f.take(limit.saturating_sub(from.offset).saturating_add(1)));
+    let (mut pos, mut line, mut prev) = (from.offset, from.line, before[0]);
+    let (mut field, mut json) = (Quoting::Start, Json::default());
+    let (mut content, mut first, mut fields) = (false, line, 0);
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            if content {
+                if !csv && !json.complete() {
+                    return not_ndjson(line);
+                }
+                if !each(Record { end: Mark { offset: pos, line }, line: first, fields: fields + 1 }) {
+                    return Ok(Walked::Stopped);
+                }
+            }
+            return Ok(Walked::End);
+        }
+        let n = buf.len();
+        let within = usize::try_from(limit.saturating_sub(pos)).map_or(n, |room| n.min(room));
+        let mut i = 0;
+        while i < within {
+            let byte = buf[i];
+            i += 1;
+            let plain = |b: &u8| !matches!(b, b'"' | b',' | b':' | b'{' | b'}' | b'[' | b']' | b'\\' | b'\n' | b'\r');
+            if csv {
+                match field {
+                    Quoting::Quoted => {
+                        match byte {
+                            b'"' => field = Quoting::QuoteInQuoted,
+                            b'\r' => line += 1,
+                            b'\n' if prev != b'\r' => line += 1,
+                            _ => {}
+                        }
+                        i += buf[i..within].iter().take_while(|b| plain(b)).count();
+                        prev = buf[i - 1];
+                        continue;
+                    }
+                    Quoting::Plain if !matches!(byte, b',' | b'\n' | b'\r') => {
+                        i += buf[i..within].iter().take_while(|b| plain(b)).count();
+                        prev = buf[i - 1];
+                        continue;
+                    }
+                    _ => {}
+                }
+            } else if json.string {
+                match byte {
+                    _ if json.escape => json.escape = false,
+                    b'\\' => json.escape = true,
+                    b'"' => json.string = false,
+                    b'\n' => return not_ndjson(line),
+                    _ => {}
+                }
+                if json.string && !json.escape {
+                    i += buf[i..within].iter().take_while(|b| plain(b)).count();
+                }
+                continue;
+            } else if json.depth > 0 {
+                match byte {
+                    b'"' => {
+                        json.string = true;
+                        continue;
+                    }
+                    b',' | b':' => {
+                        fields += 1;
+                        continue;
+                    }
+                    b'{' | b'}' | b'[' | b']' | b'\n' => {}
+                    _ => {
+                        i += buf[i..within].iter().take_while(|b| plain(b)).count();
+                        continue;
+                    }
+                }
+            }
+            let ends = if csv {
+                let (next, kind) = csv_byte(field, byte);
+                field = next;
+                fields += u64::from(kind == Kind::Comma);
+                kind == Kind::End
+            } else if byte == b'\n' {
+                if !json.complete() {
+                    return not_ndjson(line);
+                }
+                true
+            } else if json.byte(byte) {
+                false
+            } else {
+                return not_ndjson(line);
+            };
+            let here = line;
+            if (byte == b'\n' && !(csv && prev == b'\r')) || (csv && byte == b'\r') {
+                line += 1;
+            }
+            prev = byte;
+            if ends {
+                if content {
+                    let record = Record { end: Mark { offset: pos + i as u64, line }, line: first, fields: fields + 1 };
+                    if !each(record) {
+                        return Ok(Walked::Stopped);
+                    }
+                }
+                (content, fields, json) = (false, 0, Json::default());
+            } else if !content && (csv || !matches!(byte, b' ' | b'\t' | b'\r')) {
+                (content, first) = (true, here);
+            }
+        }
+        if within < n {
+            return Ok(Walked::Limit);
+        }
+        reader.consume(n);
+        pos += n as u64;
+    }
+}
+
+fn not_ndjson<T>(line: u64) -> Result<T> {
+    error(format!("not newline-delimited JSON (line {line})"))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Quoting {
+    Start,
+    Plain,
+    Quoted,
+    QuoteInQuoted,
+}
+
+#[derive(PartialEq)]
+enum Kind {
+    End,
+    Comma,
+    Other,
+}
+
+fn csv_byte(field: Quoting, byte: u8) -> (Quoting, Kind) {
+    match (field, byte) {
+        (Quoting::Quoted, b'"') => (Quoting::QuoteInQuoted, Kind::Other),
+        (Quoting::Quoted, _) => (Quoting::Quoted, Kind::Other),
+        (_, b'\n' | b'\r') => (Quoting::Start, Kind::End),
+        (_, b',') => (Quoting::Start, Kind::Comma),
+        (Quoting::Start | Quoting::QuoteInQuoted, b'"') => (Quoting::Quoted, Kind::Other),
+        _ => (Quoting::Plain, Kind::Other),
+    }
+}
+```
+
+`Json` is the state of one line: how deep in brackets, whether in a string
+(and just after a backslash there), and whether the line's one object has
+ended. The walk follows strings and separators itself and hands `byte`
+the rest: a bracket, or any byte outside the object; it says whether the
+line can still be one object. This checks the structure only; Arrow's reader checks the rest, so a
+line that passes here and is still bad JSON is the reader's error for its
+rows.
+
+```rust
+#[derive(Default)]
+struct Json {
+    depth: u64,
+    string: bool,
+    escape: bool,
+    ended: bool,
+}
+
+impl Json {
+    fn byte(&mut self, byte: u8) -> bool {
+        match byte {
+            b' ' | b'\t' | b'\r' if self.depth == 0 => true,
+            _ if self.depth == 0 && (self.ended || byte != b'{') => false,
+            b'{' | b'[' => {
+                self.depth += 1;
+                true
+            }
+            b'}' | b']' => {
+                self.depth -= 1;
+                self.ended = self.depth == 0;
+                true
+            }
+            _ => true,
+        }
+    }
+
+    fn complete(&self) -> bool {
+        self.depth == 0
+    }
+}
+```
+
+## Parquet
+
+`ParquetFile` holds the file, its footer as Arrow's reader parsed it,
+`starts` (the first row of every row group, then the total), `sizes`
+(each row group's estimated size once decoded) and `worst` (per row group,
+the most one row may take in the columns the estimate can't bound; see
+"The memory budget"). The footer fixes the schema, Arrow's types for
+Parquet's (a date column is a date).
+
+A column's estimate can't be trusted when its text is written with a
+dictionary and the writer recorded no decoded size: each row then decodes
+to a whole dictionary value, however small the pages are. A value is at
+most the dictionary page, which is inside the column's pages, so for such
+a column `worst` counts its uncompressed size once a row, or once a value
+for a column of lists (whose rows can hold any number of values).
+
+```rust
+struct ParquetFile {
+    file: File,
+    meta: ArrowReaderMetadata,
+    starts: Vec<usize>,
+    sizes: Vec<u64>,
+    worst: Vec<u64>,
+}
+
+impl ParquetFile {
+    fn open(file: File) -> Result<(SchemaRef, ParquetFile)> {
+        use parquet::basic::{Encoding, Type};
+        let options = ArrowReaderOptions::new().with_offset_index_policy(PageIndexPolicy::Optional);
+        let meta = ArrowReaderMetadata::load(&file, options)?;
+        let mut starts = vec![0];
+        let (mut sizes, mut worst) = (Vec::new(), Vec::new());
+        let mut total = 0usize;
+        for group in meta.metadata().row_groups() {
+            let rows = usize::try_from(group.num_rows()).or_else(|_| error("a row group has a negative row count"))?;
+            total = total.checked_add(rows).map_or_else(|| error("the row count overflows"), Ok)?;
+            starts.push(total);
+            let (mut size, mut most) = (0u64, 0u64);
+            for column in group.columns() {
+                let values = column.num_values().max(0) as u64;
+                let pages = column.uncompressed_size().max(0) as u64;
+                let decoded = column.unencoded_byte_array_data_bytes().unwrap_or(0).max(0) as u64 + 4 * values;
+                size = size.saturating_add(pages.max(decoded).max(8 * values));
+                let unbounded = column.unencoded_byte_array_data_bytes().is_none()
+                    && matches!(column.column_type(), Type::BYTE_ARRAY | Type::FIXED_LEN_BYTE_ARRAY)
+                    && column.encodings().any(|e| matches!(e, Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY));
+                if unbounded {
+                    let per_row = if column.column_descr().max_rep_level() > 0 { values.max(1) } else { 1 };
+                    most = most.saturating_add(pages.saturating_mul(per_row));
+                }
+            }
+            sizes.push(size);
+            worst.push(most);
+        }
+        let schema = meta.schema().clone();
+        Ok((schema, ParquetFile { file, meta, starts, sizes, worst }))
+    }
+
+    fn total(&self) -> usize {
+        self.starts.last().copied().unwrap_or(0)
+    }
+}
+```
+
+`fit(from, to)` is the row before which the rows from `from` stop fitting
+in the budget (at most `to`), from each group's size spread evenly over
+its rows. The groups holding rows `start` to `end` are those that start
+before `end`, from the last one starting at or before `start`.
+
+A read decodes the rows from `lo` when the estimate says they fit or
+reach `a`. The estimate can be wrong (see "The memory budget"), so
+`decode` stops at the budget wherever it is; when that is before `a`, or
+the estimate says the rows from `lo` stop before `a`, the read starts at
+`a` instead: the reader skips to it (`with_offset`, which the offset
+index, when the file has one, turns into skipped pages) and decodes from
+there. A row that alone passes the budget, by the estimate or decoded, is
+the error for that row.
+
+```rust
+impl ParquetFile {
+    fn group_of(&self, row: usize) -> usize {
+        self.starts[..self.starts.len() - 1].partition_point(|&s| s <= row).saturating_sub(1)
+    }
+
+    fn fit(&self, from: usize, to: usize) -> usize {
+        let to = to.min(self.total());
+        let (mut row, mut bytes) = (from, 0u64);
+        for g in self.group_of(from)..self.sizes.len() {
+            if row >= to {
+                break;
+            }
+            let n = (self.starts[g + 1].min(to) - row) as u64;
+            let per_row = self.sizes[g].div_ceil((self.starts[g + 1] - self.starts[g]).max(1) as u64).max(1);
+            let room = (BUDGET as u64 - bytes) / per_row;
+            if n > room {
+                return row + room as usize;
+            }
+            bytes += n * per_row;
+            row += n as usize;
+        }
+        row
+    }
+
+    fn read(&mut self, lo: usize, hi: usize, a: usize) -> Result<Window> {
+        let total = self.total();
+        let past_end = Window { start: total, batches: Vec::new(), at_end: true };
+        if lo >= total {
+            return Ok(past_end);
+        }
+        let end = self.fit(lo, hi);
+        if end >= hi.min(total) || end > a {
+            let batches = self.decode(lo, end)?;
+            let got = batches.iter().map(RecordBatch::num_rows).sum::<usize>();
+            if lo + got > a || lo + got >= total {
+                return Ok(Window { start: lo, batches, at_end: lo + got >= total });
+            }
+        }
+        if a >= total {
+            return Ok(past_end);
+        }
+        let too_long = || error(format!("row {a} is too long to show: it would take more than the {} MB one read may hold", BUDGET >> 20));
+        let end = self.fit(a, hi);
+        if end == a {
+            return too_long();
+        }
+        let batches = self.decode(a, end)?;
+        let got = batches.iter().map(RecordBatch::num_rows).sum::<usize>();
+        if got == 0 {
+            return too_long();
+        }
+        Ok(Window { start: a, batches, at_end: a + got >= total })
+    }
+}
+```
+
+`decode(start, end)` decodes rows `start` to `end` in batches and keeps
+them while together they fit the budget: a batch that would pass it is
+dropped, and the rows kept stop before it. A batch's size is from the
+rows asked for (at least eight batches, of at most `STRIDE` rows) and, in
+row groups with a column the estimate can't bound, from the budget and
+`worst`: half the budget over the most one row may take, at least one
+row. A batch that is dropped while larger than one row is decoded again
+one row at a time, so the rows that fit are still kept, and a row is
+never dropped for its neighbours. So what is held is at most the budget,
+and what is decoding at once at most half the budget or one row.
+
+```rust
+impl ParquetFile {
+    fn decode(&self, start: usize, end: usize) -> Result<Vec<RecordBatch>> {
+        let groups = |from: usize| (from..self.sizes.len()).take_while(move |&g| self.starts[g] < end);
+        let worst = groups(self.group_of(start)).map(|g| self.worst[g]).max().unwrap_or(0);
+        let by_rows = (end - start).div_ceil(8).clamp(1, STRIDE);
+        let by_worst = (BUDGET as u64 / 2).checked_div(worst).map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        let mut size = by_rows.min(by_worst).max(1);
+        let (mut batches, mut bytes, mut row) = (Vec::new(), 0, start);
+        'read: while row < end {
+            let first = self.group_of(row);
+            let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(self.file.try_clone()?, self.meta.clone())
+                .with_row_groups(groups(first).collect())
+                .with_offset(row - self.starts[first])
+                .with_limit(end - row)
+                .with_batch_size(size)
+                .build()?;
+            for batch in reader {
+                let batch = batch?;
+                let cost = batch.get_array_memory_size();
+                if bytes + cost > BUDGET {
+                    if size > 1 {
+                        size = 1;
+                        continue 'read;
+                    }
+                    break 'read;
+                }
+                bytes += cost;
+                row += batch.num_rows();
+                batches.push(batch);
+            }
+            break;
+        }
+        Ok(batches)
+    }
+}
+```
+
+## Arrow IPC
+
+`IpcFile` holds Arrow's file reader, which seeks to a record batch by its
+number; `starts`, the first row of every batch, then the total; and each
+batch's block (where its message is), to size it before it is read. `file`
+is a second handle on the file, for those sizes.
+
+```rust
+struct IpcFile {
+    reader: arrow_ipc::reader::FileReader<BufReader<File>>,
+    file: File,
+    size: u64,
+    starts: Vec<usize>,
+    blocks: Vec<Block>,
+}
+
+#[derive(Clone, Copy)]
+struct Block {
+    offset: u64,
+    meta: u64,
+    body: u64,
+}
+
+impl IpcFile {
+    fn open(mut file: File) -> Result<(SchemaRef, IpcFile)> {
+        let size = file.metadata()?.len();
+        let (batches, dictionaries) = blocks(&mut file, size)?;
+        let mut held = 0u64;
+        for block in &dictionaries {
+            held = held.saturating_add(decoded_size(&mut file, block, size)?);
+        }
+        if held > BUDGET as u64 {
+            return error(format!(
+                "the Arrow file's dictionaries would take {} MB, more than the {} MB one read may hold",
+                held >> 20,
+                BUDGET >> 20
+            ));
+        }
+        let mut starts = vec![0];
+        let mut total = 0usize;
+        for (rows, _) in &batches {
+            total = total.checked_add(*rows).map_or_else(|| error("the row count overflows"), Ok)?;
+            starts.push(total);
+        }
+        let handle = file.try_clone()?;
+        file.seek(SeekFrom::Start(0))?;
+        let reader = arrow_ipc::reader::FileReader::try_new_buffered(file, None)?;
+        if reader.num_batches() != batches.len() {
+            return error("the Arrow file's footer disagrees with itself");
+        }
+        let blocks = batches.into_iter().map(|(_, block)| block).collect();
+        Ok((reader.schema(), IpcFile { reader, file: handle, size, starts, blocks }))
+    }
+
+    fn total(&self) -> usize {
+        self.starts.last().copied().unwrap_or(0)
+    }
+}
+```
+
+A read takes the batches holding rows `lo` to `hi` if together they fit
+the budget, else as many as fit from the one holding `a`.
+
+```rust
+impl IpcFile {
+    fn read(&mut self, lo: usize, hi: usize, a: usize) -> Result<Window> {
+        let total = self.total();
+        if lo >= total {
+            return Ok(Window { start: total, batches: Vec::new(), at_end: true });
+        }
+        let count = self.starts.len() - 1;
+        let batch_of = |row: usize| self.starts[..count].partition_point(|&s| s <= row).saturating_sub(1);
+        let (first, from_a) = (batch_of(lo), batch_of(a));
+        let mut sizes = Vec::new();
+        for b in (first..count).take_while(|&b| self.starts[b] < hi) {
+            sizes.push((b, decoded_size(&mut self.file, &self.blocks[b], self.size)?));
+        }
+        let all = sizes.iter().fold(0u64, |sum, (_, size)| sum.saturating_add(*size));
+        let chosen: Vec<usize> = if all <= BUDGET as u64 {
+            sizes.iter().map(|(b, _)| *b).collect()
+        } else {
+            let mut held = 0u64;
+            let fits = sizes.iter().filter(|(b, _)| *b >= from_a).take_while(|(_, size)| {
+                held = held.saturating_add(*size);
+                held <= BUDGET as u64
+            });
+            fits.map(|(b, _)| *b).collect()
+        };
+        let Some(&start) = chosen.first() else {
+            let size = sizes.iter().find(|(b, _)| *b == from_a).map_or(0, |(_, size)| *size);
+            return error(format!(
+                "row {a} is in an Arrow record batch that would take {} MB, more than the {} MB one read may hold",
+                size >> 20,
+                BUDGET >> 20
+            ));
+        };
+        let mut batches = Vec::new();
+        for &b in &chosen {
+            self.reader.set_index(b)?;
+            let batch = match self.reader.next() {
+                Some(batch) => batch?,
+                None => return error("the Arrow file ends early"),
+            };
+            if batch.num_rows() != self.starts[b + 1] - self.starts[b] {
+                return error("an Arrow record batch is not the length its header says");
+            }
+            batches.push(batch);
+        }
+        let last = chosen.last().copied().unwrap_or(start);
+        Ok(Window { start: self.starts[start], batches, at_end: last + 1 == count })
+    }
+}
+```
+
+The file format (Arrow's "IPC File Format"): it starts with `ARROW1`, and
+ends with the footer, its length as 4 bytes, and `ARROW1`. The footer, a
+flatbuffer, lists each record batch's and each dictionary's block: the
+offset of its message, the length of the message's metadata, and the
+length of its body, which follows the metadata. That metadata, after an
+optional `0xFFFFFFFF` and a 4-byte length, is a flatbuffer `Message`
+whose header holds the batch's length in rows, its buffers (offset and
+length in the body) and whether they are compressed; a compressed buffer
+starts with its uncompressed length as 8 bytes, `-1` for a buffer stored
+uncompressed. Arrow's flatbuffer readers check what they read, and every
+offset and length here is checked against the file, so a bad file is an
+error.
+
+```rust
+type Blocks = (Vec<(usize, Block)>, Vec<Block>);
+
+fn blocks(file: &mut File, size: u64) -> Result<Blocks> {
+    let mut magic = [0u8; 6];
+    file.seek(SeekFrom::Start(0))?;
+    if size < 16 || file.read_exact(&mut magic).is_err() || &magic != b"ARROW1" {
+        return error("not an Arrow IPC file");
+    }
+    let mut tail = [0u8; 10];
+    file.seek(SeekFrom::Start(size - 10))?;
+    file.read_exact(&mut tail)?;
+    let footer_len = arrow_ipc::reader::read_footer_length(tail)? as u64;
+    let footer_start = (size - 10).checked_sub(footer_len).map_or_else(|| error("the Arrow file's footer is cut off"), Ok)?;
+    let footer_bytes = read_at(file, footer_start, footer_len, size)?;
+    let footer = arrow_ipc::root_as_footer(&footer_bytes).map_err(|e| Error(format!("the Arrow file's footer is damaged: {e}")))?;
+    let block = |b: &arrow_ipc::Block| -> Result<Block> {
+        let field = |n: i64| u64::try_from(n).or_else(|_| error("a negative offset or length in the Arrow footer"));
+        Ok(Block { offset: field(b.offset())?, meta: field(i64::from(b.metaDataLength()))?, body: field(b.bodyLength())? })
+    };
+    let mut batches = Vec::new();
+    for b in footer.recordBatches().into_iter().flatten() {
+        let block = block(b)?;
+        let meta = read_at(file, block.offset, block.meta, size)?;
+        let message = message(&meta)
+            .and_then(|m| m.header_as_record_batch())
+            .map_or_else(|| error("an Arrow record batch's header is damaged"), Ok)?;
+        let rows = usize::try_from(message.length()).or_else(|_| error("a negative length in an Arrow batch"))?;
+        batches.push((rows, block));
+    }
+    let dictionaries = footer.dictionaries().into_iter().flatten().map(block).collect::<Result<_>>()?;
+    Ok((batches, dictionaries))
+}
+
+fn message(meta: &[u8]) -> Option<arrow_ipc::Message<'_>> {
+    let body = match meta.get(..4) {
+        Some([0xFF, 0xFF, 0xFF, 0xFF]) => meta.get(8..),
+        _ => meta.get(4..),
+    };
+    body.and_then(|b| arrow_ipc::root_as_message(b).ok())
+}
+
+fn decoded_size(file: &mut File, block: &Block, size: u64) -> Result<u64> {
+    let body = block.offset.checked_add(block.meta).filter(|&at| at.checked_add(block.body).is_some_and(|end| end <= size));
+    let Some(body) = body else { return error("the Arrow file is cut off") };
+    let meta = read_at(file, block.offset, block.meta, size)?;
+    let message = message(&meta).map_or_else(|| error("an Arrow message's header is damaged"), Ok)?;
+    let batch = message.header_as_record_batch().or_else(|| message.header_as_dictionary_batch().and_then(|d| d.data()));
+    let Some(batch) = batch else { return error("an Arrow message's header is damaged") };
+    let mut total = block.body;
+    if batch.compression().is_some() {
+        for buffer in batch.buffers().into_iter().flatten() {
+            if buffer.length() < 8 {
+                continue;
+            }
+            let at = u64::try_from(buffer.offset()).ok().and_then(|o| o.checked_add(body));
+            let prefix = read_at(file, at.unwrap_or(u64::MAX), 8, size)?;
+            let length = i64::from_le_bytes(prefix.try_into().unwrap_or([0; 8]));
+            total = total.saturating_add(if length < 0 { 0 } else { length as u64 });
+        }
+    }
+    Ok(total)
+}
+
+fn read_at(file: &mut File, offset: u64, len: u64, size: u64) -> Result<Vec<u8>> {
+    if offset.checked_add(len).is_none_or(|end| end > size) {
+        return error("the Arrow file is cut off");
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = vec![0u8; len as usize];
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+```

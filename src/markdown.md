@@ -1207,7 +1207,7 @@ pub fn is_markdown(url: &str) -> bool {
     Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok()).is_some_and(|p| is_md(&p))
 }
 
-fn is_md(path: &Path) -> bool {
+pub fn is_md(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))
 }
 ```
@@ -1254,9 +1254,9 @@ later read must find (`render`).
 A page whose address is already the file a link resolved to (one opened
 behind and waiting, or opened in a page's place: `main.md`, "A Markdown
 page") is reached as `judged`: its address was the file's real path when
-the folder rule let it through, and must still be when the page is
+the rule for links let it through, and must still be when the page is
 read. If the name now leads elsewhere (the file was swapped for a
-symbolic link out of the folder while the lane waited), the page is
+symbolic link to another file while the lane waited), the page is
 refused (`moved`) and nothing of the file it leads to is read. A page the
 user named (typed, dropped, picked) is not `judged`: its name may lead
 elsewhere, as a dotfiles manager's links do (`render`).
@@ -1632,19 +1632,28 @@ the user followed (or the page's own first load):
 
 - **The page itself** (`Here`): its first load, or a link to a heading of
   it (`#id`); the view goes ahead.
-- **Another `.md` file of the folder or below** (`Markdown`), by the same
-  steps as an image, and named `.md` both as written and as resolved: it
-  opens in the viewer, in this page's place, as the `file:` address of
-  the file it resolved to (`real`), so what opens is the file that was
-  judged, not whatever its name leads to by then. That page's reach is
-  then its own folder (D88): from `notes/sub/b.md`, a link back to
-  `../a.md` is refused.
+- **Another `.md` file anywhere** (`Markdown`), in the folder or out of
+  it (the Human, 2026-12-05 06:47: a Markdown page runs no script, so
+  nothing can steer the user's click; this changes D231's "its own folder
+  and below"), named `.md` both as written and as resolved, and a plain
+  file once resolved (`opens_anywhere`): it opens in the viewer, in this
+  page's place, as the `file:` address of the file it resolved to, so
+  what opens is the file that was judged, not whatever its name leads to
+  by then, and it is checked again as it opens (`Reach::judged`). That
+  page's own reach for images is then its own folder (D88).
+- **A table file anywhere** (`Table`): a CSV, Parquet or Arrow IPC file
+  (`grid::opens_by_itself`), named so both as written and as resolved,
+  in the folder or out of it, under the rule for a local page's clicked
+  links (D232 as extended, the Human, 2026-12-04; `opens_anywhere`,
+  below): it opens in the grid in this page's place, as the `file:`
+  address of the file it resolved to, and is checked again as it opens
+  (`main.md`, "A table").
 - **A web address** (`Web`), `http:` or `https:`: it opens as a new lane
   at the top (D225, D217), checked there as a typed address is.
-- **Anything else** (`Refused`): a file outside the folder, a file that
-  isn't Markdown (a `.txt`, a `.html`, an image), a missing file, an
-  address with a query, a `mailto:` or any other scheme. The view stays
-  where it is.
+- **Anything else** (`Refused`): a file that is neither Markdown nor a
+  table (a `.txt`, a `.html`, an
+  image), a missing file, an address with a query, a `mailto:` or any
+  other scheme. The view stays where it is.
 
 The navigation handler runs on the browser's thread and must answer at
 once, so the judgement comes in two parts. `link_now` is everything that
@@ -1661,6 +1670,7 @@ viewer or the bar says it was refused.
 pub enum Link {
     Here,
     Markdown(String),
+    Table(String),
     Web(String),
     Refused(Refusal),
 }
@@ -1688,11 +1698,19 @@ impl Reach {
     }
 
     fn link_file(&self, address: &str) -> Link {
+        if let Some(named) = self.named(address).ok().filter(|n| crate::grid::opens_by_itself(n)) {
+            return match opens_anywhere(&named, crate::grid::opens_by_itself) {
+                Ok(file) => Link::Table(file),
+                Err(why) => Link::Refused(why),
+            };
+        }
+        if let Some(named) = self.named(address).ok().filter(|n| is_md(n)) {
+            return match opens_anywhere(&named, is_md) {
+                Ok(file) => Link::Markdown(file),
+                Err(why) => Link::Refused(why),
+            };
+        }
         match self.local(address) {
-            Ok((named, _, real)) if is_md(&named) && is_md(&real) => match Url::from_file_path(&real) {
-                Ok(file) => Link::Markdown(file.to_string()),
-                Err(()) => Link::Refused(Refusal::Outside),
-            },
             Ok(_) => Link::Refused(Refusal::NotMarkdown),
             Err(why) => Link::Refused(why),
         }
@@ -1703,35 +1721,114 @@ impl Reach {
 ### From a local web page
 
 A local web page (a `file:` page in a web page's view) may open a `.md`
-file in the viewer too, by D88's rule for what a local page reaches: only
-a file in the page's own folder or below (`opens_from`). And only the
-page itself opens one, from a link the user followed (`followed`): never
-a frame, and never the page's own script (`Frame`). Otherwise a frame of
-any local page could put a file from anywhere on the disk in the page's
-place. The wrapper says which navigations were followed links of the
-page (`wrapper/mod.md`, `judge`). On macOS that can't be told from a
-link the page's script clicks, so there a script of the page can open a
-`.md` of its folder or below; the folder bound holds on both systems
-(`wrapper/mod.md`, `judge`).
+file in the viewer too, wherever the file is: a link the user clicks on
+a local page opens a Markdown or table file anywhere, as in familiar
+browsers (D88 as changed, the Human's ruling of 2026-12-05 06:22, (a);
+`opens_from`). Only the page
+itself opens one, from a link the user followed (`followed`): never a
+frame, and never the page's own script (`Frame`). Otherwise a frame or a
+script of any local page could put a file from anywhere on the disk in
+the page's place. The wrapper says which navigations were followed links
+of the page (`wrapper/mod.md`, `judge`). On macOS that can't be told
+from a link the page's script clicks, so there a script of the page can
+open a `.md` or a table of its folder or below; one outside its folder
+WebKit itself drops there before it asks (`wrapper/mod.md`, `judge`).
+The page must be a local one: a web page's link opens no file
+(`Outside`).
 
 The file must be named `.md` as written and as resolved, and be a plain
-file in the folder or below once resolved; it opens as the `file:`
-address of the file it resolved to, as a Markdown page's link does.
+file once resolved (`opens_anywhere`); it opens as the `file:` address
+of the file it resolved to, as a Markdown page's link does, and is
+checked again as it opens (`Reach::judged`). Its own reach is then its
+own folder.
 
 A refusal for `followed` needs no disk, so the wrapper asks it on the
 browser's thread; any other answer opens files and is asked on the view's reader thread
 (`wrapper/mod.md`, `judge`).
 
+A local page's link to a table file (`grid::opens_by_itself`: a CSV,
+Parquet or Arrow IPC file) is judged by the same rule, to open in the
+grid in the page's place (W6): `opens_from_as` is `opens_from` with the
+kind of file asked for, which the name must have as written and as
+resolved (`NotMarkdown` otherwise, the refusal's name kept from W4).
+
+`behind_file` judges a local page's link opened behind to a file that is
+neither Markdown nor a table, where that must be in the page's folder or
+below (`wrapper/mod.md`, `judge`): by where both really are, the page's
+folder resolved (`Reach::folder`), and the link's path decoded and
+resolved, every `..` and symbolic link followed. It gives the `file:`
+address of the file it resolved to, so the lane's load reads that
+file's own folder, never one above the page's. A file out of the folder
+(`Outside`), one that isn't there (`NotFound`), and a folder or
+anything else that isn't a plain file (`NotMarkdown`, of another kind:
+a link to the page's own folder, `./`, whose read access would be the
+folder above), are refused, and so is any link from a page that isn't
+local. It reads the disk, so the wrapper asks it on the view's reader.
+
+`still_itself` is that lane's check as it loads, the same as a Markdown
+or table lane's (`Reach::moved`): its address, the file's real path when
+it was judged, must still be the real path of a plain file, or it is
+refused (`Moved`: its name now leads to another file, a folder of its
+path swapped for a symbolic link, say; `NotFound`; `NotMarkdown`). A
+file put in its place under the same name is read, as for a Markdown
+lane. It reads the disk too, and main asks it off its thread
+(`main.md`, `open_page`).
+
+`opens_anywhere` opens a linked file wherever it is, bounded by the
+folder it resolves to, by the same steps as a file of a page's folder
+(`open_in`): only a plain file, judged by what was opened, which must be
+the file the name resolved to, of the kind asked for as named and as
+resolved. It gives the `file:` address of the resolved file.
+
 ```rust
 pub fn opens_from(page: Option<&str>, target: &str, followed: bool) -> Result<String, Refusal> {
+    opens_from_as(page, target, followed, is_md)
+}
+
+pub fn opens_from_as(page: Option<&str>, target: &str, followed: bool, kind: fn(&Path) -> bool) -> Result<String, Refusal> {
     if !followed {
         return Err(Refusal::Frame);
     }
-    let from = page.and_then(Reach::of).ok_or(Refusal::Outside)?;
+    page.and_then(Reach::of).ok_or(Refusal::Outside)?;
     let named = Url::parse(target).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
     let named = named.ok_or(Refusal::Scheme)?;
-    let (_, real) = open_in(from.folder(), &named)?;
-    if !(is_md(&named) && is_md(&real)) {
+    opens_anywhere(&named, kind)
+}
+
+pub fn behind_file(page: &str, target: &str) -> Result<String, Refusal> {
+    let folder = Reach::of(page).ok_or(Refusal::Outside)?.folder().to_path_buf();
+    let named = Url::parse(target).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
+    let real = named.ok_or(Refusal::Scheme)?.canonicalize().map_err(|_| Refusal::NotFound)?;
+    if !real.starts_with(&folder) {
+        return Err(Refusal::Outside);
+    }
+    if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
+        return Err(Refusal::NotMarkdown);
+    }
+    Url::from_file_path(&real).map(String::from).map_err(|()| Refusal::Outside)
+}
+
+pub fn still_itself(url: &str) -> Result<(), Refusal> {
+    let path = Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
+    let path = path.ok_or(Refusal::Scheme)?;
+    let real = path.canonicalize().map_err(|_| Refusal::NotFound)?;
+    if real != path {
+        return Err(Refusal::Moved);
+    }
+    if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
+        return Err(Refusal::NotMarkdown);
+    }
+    Ok(())
+}
+
+pub fn opens_anywhere(named: &Path, kind: fn(&Path) -> bool) -> Result<String, Refusal> {
+    let resolved = named.canonicalize().map_err(|_| Refusal::NotFound)?;
+    let folder = resolved.parent().ok_or(Refusal::NotFound)?;
+    let (_, real) = open_in(folder, named)?;
+    if real != resolved {
+        return Err(Refusal::NotFound);
+    }
+    if !(kind(named) && kind(&real)) {
         return Err(Refusal::NotMarkdown);
     }
     Url::from_file_path(&real).map(String::from).map_err(|()| Refusal::Outside)
@@ -1775,11 +1872,7 @@ impl Reach {
     }
 
     pub fn render_and_links(&self) -> (String, Vec<(String, String)>) {
-        let opened = self.real().and_then(|real| {
-            let (file, at) = open_in(real.parent()?, &self.file).ok()?;
-            (at == real).then_some(file)
-        });
-        let (body, links) = match opened.map(|file| read_capped(file, MAX_BYTES)) {
+        let (body, links) = match self.opened().map(|file| read_capped(file, MAX_BYTES)) {
             Some(Ok(Some(bytes))) => to_html_and_links(&String::from_utf8_lossy(&bytes)),
             Some(Ok(None)) => ("<p>This file is too large to show: it is over 4 MB.</p>\n".to_string(), Vec::new()),
             _ => ("<p>This file couldn't be read.</p>\n".to_string(), Vec::new()),
@@ -1789,6 +1882,22 @@ impl Reach {
 
     pub fn refused_page(&self) -> String {
         page_html(&self.title(), "<p>This file was refused: its name now leads to another file.</p>\n")
+    }
+}
+```
+
+`opened` is that open: the page's file, opened bounded by the folder of
+the file it resolved to, or nothing if what was opened is not that file
+(`real`). The grid's reader opens a `judged` table file with it too
+(`grid.md`, "The reader"), so a table lane made from a link is held to
+the same rule as a Markdown one.
+
+```rust
+impl Reach {
+    pub fn opened(&self) -> Option<File> {
+        let real = self.real()?;
+        let (file, at) = open_in(real.parent()?, &self.file).ok()?;
+        (at == real).then_some(file)
     }
 }
 ```

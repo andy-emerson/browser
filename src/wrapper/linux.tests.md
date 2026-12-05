@@ -261,3 +261,28 @@ fn keys_are_handed_back_only_on_x11() {
     }
 }
 ```
+
+## The Table card's picker shows its files in any case
+
+The picker's filter for the Table card's extensions
+(`grid::OPENS_BY_ITSELF`) lets a table file through whatever the case
+of its extension, and nothing else: GTK's own match, on a file's
+display name, as the chooser asks it. This fails if a mixed-case name
+(`Data.Csv`) is missed, as it was with only the lower- and upper-case
+patterns.
+
+```rust
+#[test]
+fn the_table_card_s_filter_shows_its_files_in_any_case() {
+    on_gtk_thread(|| {
+        let filter = only_these(mako::grid::OPENS_BY_ITSELF);
+        let shows = |name: &str| filter.filter(&gtk::FileFilterInfo::new(None, None, Some(name), None));
+        for name in ["data.csv", "DATA.CSV", "Data.Csv", "t.PaRqUeT", "t.Pq", "t.Arrow", "t.IPC", "t.feather"] {
+            assert!(shows(name), "{name} is shown");
+        }
+        for name in ["data.json", "data.csv.txt", "csv", "data.md", "data.cs"] {
+            assert!(!shows(name), "{name} is not shown");
+        }
+    });
+}
+```
