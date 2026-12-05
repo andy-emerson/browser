@@ -36603,6 +36603,7 @@ def scenario_markdown_download():
         seen["download enabled"] = (bar.get("button#download") or {}).get("disabled") is False
         t = ed_click(st, wid, "e1", "button#download", "Download")
         seen["first"] = t and saved(t, "the first download written")
+        seen["first way"] = t and logged(lambda e: e["event"] == "markdown-download", "the first download's way", after=t)
         seen["first listed"] = t and logged(lambda e: e["event"] == "downloads" and any(
             i.get("name") == "notes (1).md" and i.get("state") == "finished" for i in e["detail"]["items"]),
             "listed in the downloads, finished", after=t)
@@ -36636,6 +36637,8 @@ def scenario_markdown_download():
     check(f"{label}: Download writes the file under its own name, numbered as it is taken: notes (1).md, the original's bytes",
           content(first) == original, content(first))
     check(f"{label}: it is listed in Mako's downloads, finished", bool(seen.get("first listed")))
+    check(f"{label}: control: unforced, it is moved to its name by the system's rename",
+          ((seen.get("first way") or {}).get("detail") or {}).get("way") == "rename", seen.get("first way"))
     check(f"{label}: Download from Preview reads no text for the file", seen.get("first docs") == [], seen.get("first docs"))
     check(f"{label}: Reload after it renders the file, changed on disk", bool(seen.get("reload")), seen.get("reload"))
     check(f"{label}: a second Download writes the file as it is now: notes (2).md", content(second) == changed, content(second))
@@ -36721,12 +36724,15 @@ def scenario_markdown_download_fail():
                 return
             t = ed_click(st, wid, "e1", "button#download", "Download")
             seen["saved"] = t and logged(lambda e: e["event"] == "markdown-saved", "the download's end", after=t)
+            seen["way"] = t and logged(lambda e: e["event"] == "markdown-download", "the download's way", after=t)
             seen["end"] = time.time()
 
         steps_run(None, by_move, extra={"HOME": str(home), "MAKO_TEST_DOWNLOAD_MOVE": move})
         label = f"W5 download moved by {move}"
         check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
         check(f"{label}: the download is written", ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True, seen.get("saved"))
+        check(f"{label}: it is moved to its name by {move}, as forced", ((seen.get("way") or {}).get("detail") or {}).get("way") == move,
+              seen.get("way"))
         check(f"{label}: numbered past the taken name, whole, the taken file as it was, nothing hidden left",
               sorted((p.name, p.read_text()) for p in folder.iterdir()) == [("a (1).md", "# A\n\nOne.\n"), ("a.md", "someone else's\n")],
               sorted(p.name for p in folder.iterdir()))

@@ -1987,8 +1987,11 @@ pub fn save_download(
     let to = to.clone();
     reader.0.run(Box::new(move |read| {
         let saved = if read { unpanicked(|| download(folder.as_deref(), &name, text, &reach)) } else { Err("busy".to_string()) };
-        testlog::event!("markdown-download", { "entry": to.key.page, "n": n, "saved": saved.as_ref().map(|(p, _)| p).ok(), "error": saved.as_ref().err() });
-        to.send(ViewEvent::Saved { n, saved });
+        testlog::event!("markdown-download", {
+            "entry": to.key.page, "n": n, "saved": saved.as_ref().map(|(p, _, _)| p).ok(), "way": saved.as_ref().map(|(_, _, way)| way).ok(),
+            "error": saved.as_ref().err(),
+        });
+        to.send(ViewEvent::Saved { n, saved: saved.map(|(path, bytes, _)| (path, bytes)) });
     }));
 }
 
@@ -2005,7 +2008,7 @@ looked at (gone, or a link-made page's name leading elsewhere) it is made
 as any new file is (0666, narrowed by the mask).
 
 ```rust
-fn download(folder: Option<&Path>, name: &OsStr, text: DownloadText, reach: &viewer::markdown::Reach) -> Result<(PathBuf, u64), String> {
+fn download(folder: Option<&Path>, name: &OsStr, text: DownloadText, reach: &viewer::markdown::Reach) -> Result<(PathBuf, u64, Move), String> {
     use std::os::unix::fs::PermissionsExt as _;
     #[cfg(feature = "test-hooks")]
     let failure = download_failure_for_test();
@@ -2061,14 +2064,14 @@ middle of the write leaves the hidden file, never a plain one.
 ```rust
 fn write_new(
     folder: &Path, name: &OsStr, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
-) -> Result<(PathBuf, u64), String> {
+) -> Result<(PathBuf, u64, Move), String> {
     write_new_by(folder, name, mode, write, move_new)
 }
 
 fn write_new_by(
     folder: &Path, name: &OsStr, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
-    move_to: impl Fn(&Path, &Path) -> std::io::Result<()>,
-) -> Result<(PathBuf, u64), String> {
+    move_to: impl Fn(&Path, &Path) -> std::io::Result<Move>,
+) -> Result<(PathBuf, u64, Move), String> {
     let text = |e: std::io::Error| e.to_string();
     std::fs::create_dir_all(folder).map_err(text)?;
     let (mut file, mut part) = part_file(folder, mode).map_err(text)?;
@@ -2079,11 +2082,11 @@ fn write_new_by(
     for _ in 0..1000 {
         let path = numbered(folder, name);
         match move_to(&from, &path) {
-            Ok(()) => {
+            Ok(way) => {
                 if std::fs::symlink_metadata(&from).is_err() {
                     part.0 = None;
                 }
-                return Ok((path, bytes));
+                return Ok((path, bytes, way));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.to_string()),
@@ -2142,14 +2145,15 @@ In a test-hooks build `MAKO_TEST_DOWNLOAD_MOVE` set to `link` or
 before it (`markdown-download-fail`'s scenario).
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 enum Move {
     Rename,
     Link,
     Reserve,
 }
 
-fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+fn move_new(from: &Path, to: &Path) -> std::io::Result<Move> {
     move_from(from, to, first_move())
 }
 
@@ -2163,20 +2167,21 @@ fn first_move() -> Move {
     Move::Rename
 }
 
-fn move_from(from: &Path, to: &Path, first: Move) -> std::io::Result<()> {
+fn move_from(from: &Path, to: &Path, first: Move) -> std::io::Result<Move> {
     let answers = |e: &std::io::Error, codes: &[i32]| e.raw_os_error().is_some_and(|code| codes.contains(&code));
-    for way in [Move::Rename, Move::Link, Move::Reserve].into_iter().filter(|way| *way >= first) {
-        let (done, unable) = match way {
-            Move::Rename => (rename_no_replace(from, to), [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]),
-            Move::Link => (link_new(from, to), [libc::EPERM, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]),
-            Move::Reserve => return reserve_new(from, to),
-        };
-        match done {
-            Err(e) if answers(&e, &unable) => {}
-            done => return done,
+    if first <= Move::Rename {
+        match rename_no_replace(from, to) {
+            Err(e) if answers(&e, &[libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]) => {}
+            done => return done.map(|()| Move::Rename),
         }
     }
-    reserve_new(from, to)
+    if first <= Move::Link {
+        match link_new(from, to) {
+            Err(e) if answers(&e, &[libc::EPERM, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]) => {}
+            done => return done.map(|()| Move::Link),
+        }
+    }
+    reserve_new(from, to).map(|()| Move::Reserve)
 }
 
 fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {

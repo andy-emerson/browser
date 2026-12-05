@@ -679,7 +679,7 @@ fn a_failed_write_leaves_no_file() {
         use std::io::Write as _;
         file.write_all(b"# Whole\n")
     });
-    assert_eq!(written, Ok((folder.0.join("notes.md"), 8)));
+    assert_eq!(written, Ok((folder.0.join("notes.md"), 8, Move::Rename)));
     assert_eq!(listing(&folder.0), ["notes.md"]);
     assert_eq!(std::fs::read(folder.0.join("notes.md")).unwrap(), b"# Whole\n");
 }
@@ -720,10 +720,13 @@ fn the_move_to_the_name_never_writes_over_a_file() {
         assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{first:?}");
         assert_eq!(std::fs::read(folder.0.join("taken.md")).unwrap(), b"mine\n", "{first:?}");
         assert_eq!(listing(&folder.0), ["part", "taken.md"], "{first:?}");
-        move_from(&folder.0.join("part"), &folder.0.join("free.md"), first).unwrap();
+        assert_eq!(move_from(&folder.0.join("part"), &folder.0.join("free.md"), first).unwrap(), first);
         assert_eq!(listing(&folder.0), ["free.md", "taken.md"], "{first:?}: under the free name, the old name gone");
         assert_eq!(std::fs::read(folder.0.join("free.md")).unwrap(), b"moved\n", "{first:?}");
     }
+    let folder = Folder::with("reserve-fails", &[]);
+    assert!(reserve_new(&folder.0.join("gone"), &folder.0.join("notes.md")).is_err());
+    assert_eq!(listing(&folder.0), Vec::<String>::new(), "a failed rename removes its placeholder");
 }
 ```
 
@@ -743,12 +746,12 @@ fn a_download_by_any_move_leaves_no_hidden_file() {
     };
     let folder = Folder::with("by-reserve", &["notes.md"]);
     let written = write_new_by(&folder.0, OsStr::new("notes.md"), 0o644, write, |f, t| move_from(f, t, Move::Reserve));
-    assert_eq!(written, Ok((folder.0.join("notes (1).md"), 8)));
+    assert_eq!(written, Ok((folder.0.join("notes (1).md"), 8, Move::Reserve)));
     assert_eq!(listing(&folder.0), ["notes (1).md", "notes.md"]);
     assert_eq!(std::fs::read(folder.0.join("notes (1).md")).unwrap(), b"# Whole\n");
     let folder = Folder::with("link-kept", &[]);
-    let written = write_new_by(&folder.0, OsStr::new("notes.md"), 0o644, write, |f, t| std::fs::hard_link(f, t));
-    assert_eq!(written, Ok((folder.0.join("notes.md"), 8)));
+    let written = write_new_by(&folder.0, OsStr::new("notes.md"), 0o644, write, |f, t| std::fs::hard_link(f, t).map(|()| Move::Link));
+    assert_eq!(written, Ok((folder.0.join("notes.md"), 8, Move::Link)));
     assert_eq!(listing(&folder.0), ["notes.md"], "the hidden file is removed");
     assert_eq!(std::fs::read(folder.0.join("notes.md")).unwrap(), b"# Whole\n");
 }
@@ -769,7 +772,7 @@ fn a_broken_link_under_the_name_is_numbered_past() {
         use std::io::Write as _;
         file.write_all(b"x")
     });
-    assert_eq!(written, Ok((folder.0.join("notes (1).md"), 1)));
+    assert_eq!(written, Ok((folder.0.join("notes (1).md"), 1, Move::Rename)));
 }
 ```
 
@@ -790,14 +793,14 @@ fn a_files_download_reads_it_afresh_with_its_permissions() {
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let reach = reach_of(&file);
     let out = Folder::with("downloads", &[]);
-    let (first, n) = download(Some(&out.0), OsStr::new("notes.md"), DownloadText::File, &reach).unwrap();
+    let (first, n, _) = download(Some(&out.0), OsStr::new("notes.md"), DownloadText::File, &reach).unwrap();
     assert_eq!((std::fs::read(&first).unwrap(), n), (b"# One\r\n".to_vec(), 7));
     assert_eq!(std::fs::metadata(&first).unwrap().permissions().mode() & 0o777, 0o600, "a private note stays private");
     std::fs::write(&file, b"# Two\r\n").unwrap();
-    let (second, _) = download(Some(&out.0), OsStr::new("notes.md"), DownloadText::File, &reach).unwrap();
+    let (second, _, _) = download(Some(&out.0), OsStr::new("notes.md"), DownloadText::File, &reach).unwrap();
     assert_eq!(second, out.0.join("notes (1).md"));
     assert_eq!(std::fs::read(&second).unwrap(), b"# Two\r\n", "the file as it is now");
-    let (edited, _) = download(Some(&out.0), OsStr::new("notes.md"), DownloadText::Edited(b"# Three\n".to_vec()), &reach).unwrap();
+    let (edited, _, _) = download(Some(&out.0), OsStr::new("notes.md"), DownloadText::Edited(b"# Three\n".to_vec()), &reach).unwrap();
     assert_eq!(std::fs::read(&edited).unwrap(), b"# Three\n");
     assert_eq!(std::fs::metadata(&edited).unwrap().permissions().mode() & 0o777, 0o600);
     assert!(download(None, OsStr::new("notes.md"), DownloadText::File, &reach).is_err(), "no downloads folder");
