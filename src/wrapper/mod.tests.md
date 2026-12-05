@@ -701,13 +701,17 @@ fn a_panicking_write_leaves_no_file_and_its_download_ends() {
 }
 ```
 
-The move to the final name writes over nothing, by each of its three
-ways (`Move`), each tried first as on a file system without the ones
-before it: a name taken is refused as `AlreadyExists`, and the file there
-and the one moved are both as they were, no placeholder left; a free name
-is taken, and the old name is gone. Fails if a way is a plain rename,
-which replaces, or the placeholder way writes over a taken name or
-leaves its placeholder.
+The move to the final name writes over no file already there, by each
+of its three ways (`Move`), each tried first as on a file system without
+the ones before it: a name taken is refused as `AlreadyExists`, and the
+file there and the one to move are both as they were, the folder holding
+nothing more; a free name is taken, the old name is gone, and the move
+says which way it took. And a placeholder made for a rename that then
+fails (its source gone) is removed. Fails if a way is a plain rename,
+which replaces, if the placeholder way writes over a taken name, or if
+a failed rename leaves its placeholder. It doesn't reach the moment
+between the placeholder and its rename, when another program could
+write the name.
 
 ```rust
 #[test]
@@ -734,8 +738,9 @@ A whole download by the placeholder way, the name taken, is numbered
 and written whole, with nothing hidden left. And a move that leaves the
 hidden file under its old name too (a link whose removal of the old name
 failed, played by a move that only links) leaves no hidden file:
-`write_new` removes it. Fails if `write_new` lets the hidden file go on
-the move's word alone (the review of 9096025).
+`write_new` removes it, where the second try at removing it succeeds,
+as here. Fails if `write_new` lets the hidden file go on the move's word
+alone (the review of 9096025).
 
 ```rust
 #[test]

@@ -2051,15 +2051,18 @@ full disk, a quota, a failed sync) leaves no file behind, never a
 truncated one under a plain name. The bytes are written (`write`) to a
 hidden file of its own in the same folder (`part_file`, made new, with
 the copy's `mode`) and synced, and only then given their name, numbered,
-by a move that never writes over a file (`move_new`): a name taken
-between its numbering and the move is numbered again, so nothing already
-in the folder is written over, the page's own file among them when the
-downloads folder is its folder. On any error the hidden file is deleted
-(`Part`, on its drop, a panic's too). After a move it is still deleted
-if it is still there (a move by link whose removal of the old name
-failed): it is only let go once its name is gone. A browser ended in the
-middle of the write leaves the hidden file, never a plain one.
-`write_new_by` is the same with the move given, for the tests.
+by a move that doesn't write over a file already there (`move_new`,
+with its limits below): a name taken between its numbering and the move
+is numbered again, so nothing already in the folder is written over, the
+page's own file among them when the downloads folder is its folder. On
+any error the hidden file is deleted (`Part`, on its drop, a panic's
+too). After a move it is still deleted if it is still there (a move by
+link whose removal of the old name failed): that removal is tried once
+more on the way out, and if it fails again the hidden file stays, as
+`Part` can't say so. A browser ended in the middle of the write leaves
+the hidden file, never a plain one. It returns the copy's path, its
+bytes, and the way it was moved (`Move`), which `save_download` logs as
+`way`. `write_new_by` is the same with the move given, for the tests.
 
 ```rust
 fn write_new(
@@ -2121,9 +2124,9 @@ fn part_file(folder: &Path, mode: u32) -> std::io::Result<(std::fs::File, Part)>
 ```
 
 `move_new` gives a file a new name in its folder, and fails as
-`AlreadyExists` if that name is taken, writing over nothing that isn't
-its own. It tries three ways in turn (`Move`), each where the one before
-can't be done on the folder's file system:
+`AlreadyExists` if that name is taken. It tries three ways in turn
+(`Move`), each where the one before can't be done on the folder's file
+system, and says which it took:
 
 1. `Rename`: one call to the system, `renameat2` with `RENAME_NOREPLACE`
    on Linux and `renamex_np` with `RENAME_EXCL` on macOS (unchecked on a
@@ -2131,14 +2134,19 @@ can't be done on the folder's file system:
    (`EINVAL`, `ENOSYS`, `ENOTSUP`, `EOPNOTSUPP`).
 2. `Link`: the file linked under the new name, which fails as
    `AlreadyExists` where the name is taken, and its old name removed
-   (`link_new`; a removal that fails is `write_new`'s to make again, as
-   the hidden file is still its own). A file system with no hard links (vboxsf, some 9p,
-   FAT and exFAT, some SMB shares on macOS) answers `EPERM`, `ENOTSUP`,
-   `EOPNOTSUPP` or `ENOSYS`.
+   (`link_new`, which doesn't report a removal that fails; `write_new`
+   tries it once more). A file system with no hard links (vboxsf, some
+   9p, FAT and exFAT, some SMB shares on macOS) answers `EPERM`,
+   `ENOTSUP`, `EOPNOTSUPP` or `ENOSYS`.
 3. `Reserve`: the name taken first by an empty file of its own, made new
    (`AlreadyExists` where the name is taken), then the file renamed over
-   that placeholder, which replaces only the placeholder; if the rename
-   fails, the placeholder is removed (`reserve_new`).
+   that placeholder (`reserve_new`). The rename replaces whatever is
+   under the name by then: the placeholder, unless another program wrote
+   that name in the moment between. If the rename fails, the name is
+   removed, the placeholder or, in that same moment, the other program's
+   file. A browser ended between the two leaves the empty placeholder
+   under the real name. Only this way has these gaps; the first two
+   have none.
 
 In a test-hooks build `MAKO_TEST_DOWNLOAD_MOVE` set to `link` or
 `reserve` starts at that way, as on a file system without the ones
