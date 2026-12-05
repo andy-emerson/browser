@@ -5789,7 +5789,7 @@ impl Browser {
         let key = m.doc_key();
         let text = match self.docs.get(&key) {
             Some(Doc::Ready { buffer, endings }) => {
-                self.closing.writing.insert(n, Writing { key, revision: buffer.revision(), then: None });
+                self.closing.writing.insert(n, Writing { key, revision: buffer.revision(), follows: None });
                 wrapper::DownloadText::Edited(buffer.bytes(*endings))
             }
             Some(Doc::Failed(_)) => {
@@ -5915,8 +5915,8 @@ impl Then {
 
 struct Writing {
     key: DocKey,
-    revision: u64,
-    then: Option<(String, Then)>,
+    revision: editor::Revision,
+    follows: Option<String>,
 }
 
 #[derive(Default)]
@@ -5950,14 +5950,21 @@ impl Browser {
         !self.ui.rows.rows().iter().flat_map(|r| &r.pages).any(|p| p.id != id && self.page_doc_key(&p.id, &p.url) == *key)
     }
 
-    fn unsaved_busy(&mut self, id: &str) -> bool {
+    fn unsaved_held(&mut self, id: &str) -> bool {
         let Some(&(_, gen)) = self.closing.held.get(id) else { return false };
         if self.running.get(id).is_some_and(|r| r.gen() == gen) {
-            testlog::event!("unsaved-held", { "entry": id });
             return true;
         }
         self.closing.held.remove(id);
         false
+    }
+
+    fn unsaved_busy(&mut self, id: &str) -> bool {
+        let held = self.unsaved_held(id);
+        if held {
+            testlog::event!("unsaved-held", { "entry": id });
+        }
+        held
     }
 }
 ```
@@ -6000,7 +6007,13 @@ impl Browser {
         if !self.closing.quitting {
             return;
         }
-        let next = self.ui.rows.rows().iter().flat_map(|r| &r.pages).map(|p| p.id.clone()).find(|id| self.unsaved_doc(id).is_some());
+        let pages: Vec<String> = self.ui.rows.rows().iter().flat_map(|r| &r.pages).map(|p| p.id.clone()).collect();
+        let next = pages.iter().find_map(|id| self.unsaved_doc(id)).map(|key| {
+            let showing: Vec<&String> = pages.iter().filter(|id| self.unsaved_doc(id).as_ref() == Some(&key)).collect();
+            let held = showing.iter().find(|id| self.closing.held.contains_key(id.as_str()));
+            let running = showing.iter().find(|id| matches!(self.running.get(id.as_str()), Some(Running::Markdown(_))));
+            held.or(running).or(showing.first()).map_or_else(String::new, |id| id.to_string())
+        });
         match next {
             Some(id) => self.ask_unsaved(&id, Then::Quit),
             None => {
@@ -6020,7 +6033,7 @@ whose view can't be built, or can't ask, is not closed, and a quit stops.
 ```rust
 impl Browser {
     fn ask_unsaved(&mut self, id: &str, then: Then) {
-        if self.unsaved_busy(id) {
+        if self.unsaved_held(id) {
             if let Some(held) = self.closing.held.get_mut(id) {
                 held.0 = then;
             }
@@ -6071,7 +6084,7 @@ impl Browser {
             }
             editor::Unsaved::Download => match self.download_markdown(id).and_then(|n| self.closing.writing.get_mut(&n)) {
                 Some(writing) => {
-                    writing.then = Some((id.to_string(), then));
+                    writing.follows = Some(id.to_string());
                     self.closing.held.insert(id.to_string(), (then, gen));
                 }
                 None => self.unsaved_stopped(id, then),
@@ -6087,8 +6100,8 @@ impl Browser {
             }
             _ => false,
         };
-        testlog::event!("unsaved-wrote", { "ok": ok, "saved": saved, "follows": writing.then.as_ref().map(|(id, _)| id.clone()) });
-        let Some((id, _)) = writing.then else { return };
+        testlog::event!("unsaved-wrote", { "ok": ok, "saved": saved, "follows": writing.follows });
+        let Some(id) = writing.follows else { return };
         let Some((then, _)) = self.closing.held.remove(&id) else { return };
         match ok {
             true => self.unsaved_then(&id, then),

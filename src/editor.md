@@ -101,14 +101,15 @@ pub fn parse_editor(raw: &str) -> Option<EditorMessage> {
 
 `Buffer` is a file's text and its length in UTF-16 code units (`units`,
 kept as edits come, so no edit counts the whole text), and what it knows
-of its edits being downloaded (`revision` and `saved`, "Unsaved edits",
-below).
+of its edits being downloaded (`identity`, `revision` and `saved`,
+"Unsaved edits", below).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Buffer {
     text: String,
     units: usize,
+    identity: u64,
     revision: u64,
     saved: u64,
 }
@@ -130,7 +131,7 @@ impl Buffer {
         if text.len() > MAX_BYTES {
             return None;
         }
-        Some(Buffer { units: utf16_len(&text), text, revision: 0, saved: 0 })
+        Some(Buffer { units: utf16_len(&text), text, identity: next_identity(), revision: 0, saved: 0 })
     }
 
     pub fn text(&self) -> &str {
@@ -260,8 +261,13 @@ the last page showing such a text, before quitting, and before a Reload
 
 Each applied edit is a new `revision` (a refused one changes nothing, so
 it isn't). A download writes the text as it is at one revision: main
-notes that revision as the download starts, and tells the buffer when it
-has succeeded (`downloaded`). The edits are saved up to the newest
+notes that revision as the download starts (`Revision`, which names the
+text too), and tells the buffer when it has succeeded (`downloaded`).
+A text replaced by another (its edits discarded, or its last page closed
+and the file opened again) is a new `Buffer`, whose revisions count from
+0 again; so each buffer has an identity of its own (`identity`, never
+reused in a run), and a download of another buffer's text, ending late,
+marks nothing of this one's saved, however its revisions compare. The edits are saved up to the newest
 revision a successful download wrote (`saved`), so a download that
 succeeds after a later one doesn't make the later one's edits unsaved
 again, and an edit made while a download runs is still unsaved when it
@@ -270,13 +276,26 @@ edits: the text is the file's again, but nothing compares them, so it is
 unsaved, as a text editor's document is after typing and deleting.
 
 ```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Revision {
+    identity: u64,
+    revision: u64,
+}
+
+fn next_identity() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Buffer {
-    pub fn revision(&self) -> u64 {
-        self.revision
+    pub fn revision(&self) -> Revision {
+        Revision { identity: self.identity, revision: self.revision }
     }
 
-    pub fn downloaded(&mut self, revision: u64) {
-        self.saved = self.saved.max(revision.min(self.revision));
+    pub fn downloaded(&mut self, written: Revision) {
+        if written.identity == self.identity {
+            self.saved = self.saved.max(written.revision);
+        }
     }
 
     pub fn unsaved(&self) -> bool {

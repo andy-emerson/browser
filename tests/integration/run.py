@@ -37079,15 +37079,20 @@ def unsaved_asked(entry, then, after, what):
 
 
 def unsaved_discard(wid, parts):
-    """Clicks the box's leftmost button, Discard, where the box's last
-    layout put it: the box is laid out again as it is fitted to the page
-    (its height found once its words are), so its first layout's buttons
-    may have moved. Returns the time before."""
+    """Clicks the box's Discard button, found by its label (leftmost when
+    the buttons are side by side, first when a narrow page stacks them),
+    where the box's last layout put it: the box is laid out again as it is
+    fitted to the page (its height found once its words are), so its first
+    layout's buttons may have moved. Returns the time before."""
     time.sleep(0.3)
     last = [e for e in events(CURRENT["log"]) if e["event"] == "dialog-parts" and e["t"] >= parts["t"]][-1:] or [parts]
-    buttons = sorted(last[0]["detail"]["buttons"], key=lambda r: r[0])
+    detail = last[0]["detail"]
+    at = (detail.get("labels") or []).index("Discard") if "Discard" in (detail.get("labels") or []) else None
+    if at is None:
+        check("control: the box has a button labelled Discard", False, detail)
+        return time.time()
     t = time.time()
-    click_rect(wid, buttons[0])
+    click_rect(wid, detail["buttons"][at])
     return t
 
 
@@ -37113,7 +37118,7 @@ def scenario_markdown_unsaved_close():
        page stays, and nothing is downloaded.
     3. e1's × in the Sidebar: asked again (the page stayed, its edits
        unsaved). Discard, clicked with the real pointer (the box's
-       leftmost button): the text is dropped, the page and its lane close,
+       Discard button): the text is dropped, the page and its lane close,
        nothing is downloaded, and a.md on disk is as it was."""
     home, downloads = unsaved_home("close")
     folder = WORK / f"unsaved-close-files-{time.time_ns()}"

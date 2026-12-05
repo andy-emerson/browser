@@ -249,9 +249,34 @@ fn a_download_saves_the_revision_it_wrote_and_no_later_one() {
     assert!(!b.unsaved());
     b.downloaded(first);
     assert!(!b.unsaved(), "an older download ending later takes nothing back");
-    b.downloaded(u64::MAX);
     b.edit(2, 0, "c", 3).unwrap();
-    assert!(b.unsaved(), "no revision past the text's own is saved ahead of its edits");
+    assert!(b.unsaved());
+}
+```
+
+A download of a text that has since been replaced (Discard, or the file
+closed and opened again: a new buffer, its revisions from 0 again) marks
+nothing of the new text saved when it ends, even with the old revision
+at or past the new one's. Two buffers of the same text are two texts.
+Fails if a download is matched by its revision alone.
+
+```rust
+#[test]
+fn a_download_of_a_replaced_text_saves_nothing_of_the_new_one() {
+    let mut old = Buffer::new(String::new()).unwrap();
+    for (i, c) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        old.edit(i as u32, 0, c, i as u32 + 1).unwrap();
+    }
+    let pending = old.revision();
+    let mut new = Buffer::new(String::new()).unwrap();
+    assert_ne!(new.revision(), Buffer::new(String::new()).unwrap().revision(), "each buffer its own identity");
+    for (i, c) in ["x", "y", "z"].into_iter().enumerate() {
+        new.edit(i as u32, 0, c, i as u32 + 1).unwrap();
+    }
+    new.downloaded(pending);
+    assert!(new.unsaved(), "the old text's download, ending late, saves nothing of the new one");
+    new.downloaded(new.revision());
+    assert!(!new.unsaved(), "control: its own download saves it");
 }
 ```
 

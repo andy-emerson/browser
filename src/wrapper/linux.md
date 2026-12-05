@@ -4897,8 +4897,11 @@ fn log_parts(heading: &gtk::Label, fields: &[gtk::Entry], buttons: &gtk::ButtonB
         Some([x, y, a.width(), a.height()])
     };
     let fields: Vec<[i32; 4]> = fields.iter().filter_map(|f| rect(f.upcast_ref())).collect();
-    let buttons: Vec<[i32; 4]> = buttons.children().iter().filter_map(rect).collect();
-    crate::testlog::event!("dialog-parts", { "heading": rect(heading.upcast_ref()), "fields": fields, "buttons": buttons });
+    let children = buttons.children();
+    let labels: Vec<String> =
+        children.iter().map(|b| b.downcast_ref::<gtk::Button>().and_then(|b| b.label()).map_or_else(String::new, |l| l.to_string())).collect();
+    let buttons: Vec<[i32; 4]> = children.iter().filter_map(rect).collect();
+    crate::testlog::event!("dialog-parts", { "heading": rect(heading.upcast_ref()), "fields": fields, "buttons": buttons, "labels": labels });
 }
 ```
 
