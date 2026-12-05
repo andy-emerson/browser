@@ -2519,24 +2519,29 @@ pub fn notices_panel(window_width: u32, window_height: u32) -> Rect {
 The Settings window (D198 as the Human amended it, 2026-11-25: a window
 of its own, as Safari's, in place of a panel under the bar) is one view
 filling a window (`assets/chrome/settings.html`), which is sized here
-(`settings_size`): `SETTINGS_WIDTH` wide, and as tall as its groups
-(the Human, 2026-11-25), `SETTINGS_PADDING` above and below, each group
-a `SETTINGS_HEADING` for its small label and its rows: General, a
-`SETTINGS_ROW` for each of Home address, Downloads folder, Default zoom
-and Appearance; on the Mac only, Terminal, one for Option as Meta;
-Trust, one for its note, one for At launch and one for each member of the trust switch
-(`MEMBERS`); then Block lists, `SETTINGS_LISTS_ROW` for their check,
-whose time goes under its button. The page's CSS gives the same sizes.
-So the settings fit without scrolling. The window is this size on
-every screen: the Mac's, the taller, is 668 high, its title bar
-besides, and a screen with less room than that cuts its bottom off,
+(`settings_size`). Its settings are in two tabs (the Human, 2026-12-05):
+a row of tabs at its top, `SETTINGS_TABS` tall, General and Trust, and
+under it the shown tab's panel, `SETTINGS_PADDING` above and below its
+groups, each group a `SETTINGS_HEADING` for its small label and its
+rows. General's panel holds General, a `SETTINGS_ROW` for each of Home
+address, Downloads folder, Default zoom and Appearance, and on the Mac
+only, Terminal, one for Option as Meta. Trust's holds Trust, one for its
+note, one for At launch and one for each member of the trust switch
+(`MEMBERS`), then Block lists, `SETTINGS_LISTS_ROW` for their check,
+whose time goes under its button. The window is `SETTINGS_WIDTH` wide
+and as tall as the tab row and the taller panel (Trust's, on both
+systems: 430 high, the Mac's title bar besides), so either panel fits
+without scrolling and choosing a tab never changes the window's size,
+as a GNOME preferences window keeps its size from page to page. The
+page's CSS gives the same sizes. The window is this size on every
+screen, and a screen with less room than that cuts its bottom off,
 since only its place is put on a screen (`settings_frame`), not its
 size. The window isn't
 resizable, as Safari's Settings isn't: its size is its content's, and a
 bigger window would only show empty ground. It has no heading inside:
 its title bar says Settings, as Safari's does. A notice (a Home address
 refused, a folder that can't take downloads) makes its row taller, and
-the page then scrolls inside.
+the panel then scrolls inside.
 
 ```rust
 pub const SETTINGS_WIDTH: u32 = 400;
@@ -2544,15 +2549,16 @@ pub const SETTINGS_ROW: u32 = 44;
 pub const SETTINGS_LISTS_ROW: u32 = 56;
 pub const SETTINGS_PADDING: u32 = 8;
 pub const SETTINGS_HEADING: u32 = 28;
+pub const SETTINGS_TABS: u32 = 38;
 
 pub fn settings_size(system: System) -> (u32, u32) {
-    let mac = system == System::Mac;
-    let general = 4;
-    let terminal = u32::from(mac);
-    let trust = 2 + MEMBERS.len() as u32;
-    let groups = 3 + terminal;
-    let rows = general + terminal + trust;
-    (SETTINGS_WIDTH, SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING)
+    let terminal = u32::from(system == System::Mac);
+    let panel = |groups: u32, rows: u32, lists: u32| {
+        SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + lists * SETTINGS_LISTS_ROW + SETTINGS_PADDING
+    };
+    let general = panel(1 + terminal, 4 + terminal, 0);
+    let trust = panel(2, 2 + MEMBERS.len() as u32, 1);
+    (SETTINGS_WIDTH, SETTINGS_TABS + general.max(trust))
 }
 ```
 

@@ -12288,8 +12288,9 @@ their code (M5 part 2, T9 part b), against this shape:
   launch, and `Ui::set_settings` a change, after which a new default zoom
   applies to new pages only: a page that exists keeps the level it is at.
 - `settings_size` is the Settings window's size (D198, a window since
-  the Human's ruling of 2026-11-25), and `closes_settings` which keys
-  close it, on each system.
+  the Human's ruling of 2026-11-25; its tabs, 2026-12-05), its page's
+  tabs hold their groups, and `closes_settings` which keys close it, on
+  each system.
 - `parse_settings` reads the Settings window's messages
   (`SettingsMessage`).
 
@@ -13050,29 +13051,40 @@ fn a_new_default_zoom_applies_to_new_pages_only() {
 ### The Settings window
 
 The Settings window (D198, a window of its own since the Human's ruling
-of 2026-11-25) is `SETTINGS_WIDTH` wide and as tall as its rows, with
-`SETTINGS_PADDING` above and below and no heading of its own (its
-title bar has it); each group (General, Terminal, Trust, Block lists)
-has a `SETTINGS_HEADING` for its label. The Mac's is a group taller,
-Terminal's, with its heading and Option as Meta's row. The Trust group
-is a row for its note, one for At launch and one for each member. It is no panel of
+of 2026-11-25) is `SETTINGS_WIDTH` wide, with no heading of its own
+(its title bar has it), and as tall as its row of tabs
+(`SETTINGS_TABS`) and the taller of its two panels (the Human,
+2026-12-05), so choosing a tab never resizes it. A panel is
+`SETTINGS_PADDING` above and below its groups, each group a
+`SETTINGS_HEADING` for its label and its rows. General's panel is
+General's four rows, and on the Mac Terminal's heading and Option as
+Meta's row too; Trust's is the Trust group, a row for its note, one for
+At launch and one for each member, and Block lists' heading and row.
+Trust's is the taller on both systems, the Mac's Terminal group
+included, so the window is one size on both. It is no panel of
 the main window: the layout gives it no place, and the panels closing
 (`close_panels`) or the popup opening leave the downloads panel's rule
-as it was, one panel at a time. This fails if the window's size isn't
-its rows', or a panel's place is given to it.
+as it was, one panel at a time. This fails if the window is shorter
+than either panel or taller than the taller, if its size isn't the
+page's CSS numbers, or a panel's place is given to it.
 
 ```rust
 #[test]
-fn the_settings_window_is_as_big_as_its_rows() {
-    let rows = |groups: u32, n: u32| SETTINGS_PADDING + groups * SETTINGS_HEADING + n * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING;
-    assert_eq!(
-        settings_size(System::Linux),
-        (SETTINGS_WIDTH, rows(3, 10)),
-        "General's four, Trust's note, At launch and its four, then the lists, under three headings"
-    );
-    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(4, 11)), "and Terminal's heading and Option as Meta's row");
-    assert_eq!(settings_size(System::Linux), (400, 596), "the page's CSS has these numbers");
-    assert_eq!(settings_size(System::Mac), (400, 668), "and the Mac's");
+fn the_settings_window_is_as_big_as_its_taller_tab() {
+    let panel = |groups: u32, rows: u32| SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + SETTINGS_PADDING;
+    let general = |mac: u32| panel(1 + mac, 4 + mac);
+    let trust = panel(2, 2 + MEMBERS.len() as u32) + SETTINGS_LISTS_ROW;
+    assert_eq!(trust, panel(2, 6) + SETTINGS_LISTS_ROW, "Trust's note, At launch and its four members, then the lists");
+    assert!(trust > general(1) && general(1) > general(0), "Trust's panel is the taller, the Mac's Terminal group included");
+    for system in [System::Linux, System::Mac] {
+        let (width, height) = settings_size(system);
+        assert_eq!(width, SETTINGS_WIDTH);
+        assert_eq!(height, SETTINGS_TABS + trust, "{system:?}: the tabs and the taller panel");
+        assert!(height >= SETTINGS_TABS + general(u32::from(system == System::Mac)), "{system:?}: General fits too");
+    }
+    assert_eq!(settings_size(System::Linux), (400, 430), "the page's CSS has these numbers");
+    assert_eq!(settings_size(System::Mac), settings_size(System::Linux), "one size on both systems");
+    assert_eq!(SETTINGS_TABS, 8 + 2 + 26 + 2, "the CSS's tab row: 8 above, a 26-high tab in 2 around it");
 
     let mut ui = sample_ui();
     assert!(ui.downloads.toggle());
@@ -13405,6 +13417,54 @@ fn the_pages_trust_lists_are_the_members() {
     assert!(!list.contains("data-member"), "At launch is not a member");
     let state = serde_json::to_value(MEMBERS.map(|m| (m, Link::Safer))).unwrap();
     assert_eq!(state, serde_json::json!([["blocking", "always-safer"], ["site-data", "always-safer"], ["history", "always-safer"], ["address-passwords", "always-safer"]]));
+}
+```
+
+The page's tabs (the Human, 2026-12-05) are a tablist of two, General
+then Trust, each a tab naming its panel (`aria-controls`) and named by
+it (`aria-labelledby`), General shown first and the only one in the Tab
+order; General's panel holds the General and Terminal groups, Trust's
+the Trust and Block lists groups, and every control is in one of the
+two. This fails if a group is in the wrong tab, a control is outside
+both panels, or the tabs and panels don't name each other.
+
+```rust
+#[test]
+fn the_settings_pages_tabs_hold_their_groups() {
+    let page = include_str!("../assets/chrome/settings.html");
+    let body = &page[page.find("<body>").unwrap()..];
+    let tabs = &body[body.find(r#"role="tablist""#).unwrap()..body.find("<main>").unwrap()];
+    assert_eq!(
+        tabs.matches(r#"role="tab""#).count(),
+        2,
+        "General and Trust, no more (Parts and Develop come later)"
+    );
+    for (tab, selected, index) in [("general", "true", "0"), ("trust", "false", "-1")] {
+        let want = format!(
+            r#"id="tab-{tab}" type="button" role="tab" aria-selected="{selected}" aria-controls="panel-{tab}" tabindex="{index}""#
+        );
+        assert!(tabs.contains(&want), "{want}");
+        assert!(body.contains(&format!(r#"<div id="panel-{tab}" role="tabpanel" aria-labelledby="tab-{tab}""#)), "{tab}'s panel");
+    }
+    assert!(tabs.find(">General<").unwrap() < tabs.find(">Trust<").unwrap(), "General first");
+    let general = body.find(r#"id="panel-general""#).unwrap();
+    let trust = body.find(r#"id="panel-trust""#).unwrap();
+    let end = body.find("</main>").unwrap();
+    assert!(body[trust..].starts_with(r#"id="panel-trust" role="tabpanel" aria-labelledby="tab-trust" hidden>"#), "Trust's hidden at first");
+    let at = |id: &str| body.find(&format!(r#"id="{id}""#)).unwrap_or_else(|| panic!("{id}"));
+    for id in ["general-head", "home", "choose-downloads", "zoom", "appearance", "terminal-head", "option-as-meta"] {
+        assert!((general..trust).contains(&at(id)), "{id} is in General's panel");
+    }
+    for id in ["trust-head", "trust-note", "trust-blocking", "trust-at-launch", "lists-head", "check-lists", "lists-updated"] {
+        assert!((trust..end).contains(&at(id)), "{id} is in Trust's panel");
+    }
+    let tablist = body.find(r#"role="tablist""#).unwrap()..body.find("<main>").unwrap();
+    for control in ["<input", "<select", "<button"] {
+        for (i, _) in body.match_indices(control) {
+            let a_tab = control == "<button" && tablist.contains(&i);
+            assert!(a_tab || (general..end).contains(&i), "a {control} outside the tabs and panels");
+        }
+    }
 }
 ```
 

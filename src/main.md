@@ -4127,7 +4127,10 @@ and gives it the keyboard, as Safari's Settings… does.
 The window is as the platforms and Safari have theirs, kept simple:
 
 - **Its title** is Settings, with no heading inside, and **its size** is
-  its groups', their headings and rows (`ui::settings_size`); it can't be resized, zoomed or
+  its row of tabs (General, Trust) and the taller of their panels
+  (`ui::settings_size`), so choosing a tab never resizes it; which tab
+  is shown is its page's alone, kept while it is open, and it opens at
+  General. It can't be resized, zoomed or
   minimized. Safari's Settings can't be resized or zoomed; minimizing is
   left out too, so it can't be lost to the Dock while Settings… only
   brings it to the front (`show` still brings a minimized one back).
