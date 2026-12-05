@@ -585,7 +585,6 @@ fn node_key(node: &AstNode<'_>) -> usize {
 no tag, comment or declaration is text.
 
 ```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
 enum Piece {
     Start(String, Vec<(String, String)>),
     End(String),
@@ -665,7 +664,7 @@ fn markup(html: &str) -> Option<(Option<Piece>, usize)> {
         } else if comment.starts_with("->") {
             6
         } else {
-            to("-->", 4).min(to("--!>", 4))
+            comment_end(html)
         };
         return Some((None, len));
     }
@@ -693,12 +692,26 @@ fn markup(html: &str) -> Option<(Option<Piece>, usize)> {
 }
 ```
 
+A comment ends at the first `-->` or `--!>`, found in one pass, so a
+block of many comments costs one reading of it, however its comments end.
+
+```rust
+fn comment_end(html: &str) -> usize {
+    let body = &html[4..];
+    body.match_indices('>')
+        .map(|(i, _)| i)
+        .find(|&i| body[..i].ends_with("--") || body[..i].ends_with("--!"))
+        .map_or(html.len(), |i| 4 + i + 1)
+}
+```
+
 `tag` reads a tag's name and attributes, after its `<` or `</`, as the
 engine's tokenizer does: the name runs to a space, `/` or `>`; an
 attribute's name to a space, `/`, `>` or `=`; a value is in double or
 single quotes or, without quotes, runs to a space or `>`. Names are
-lower-cased; a repeated attribute keeps its first value. The length is
-`None` when the tag doesn't end.
+lower-cased; a repeated attribute keeps its first value, the names seen
+kept in a set, so a tag of many attributes is read in one pass. The
+length is `None` when the tag doesn't end.
 
 ```rust
 fn tag(html: &str) -> (String, Vec<(String, String)>, Option<usize>) {
@@ -708,6 +721,7 @@ fn tag(html: &str) -> (String, Vec<(String, String)>, Option<usize>) {
     let end = run(0, &|b| space(b) || b == b'/' || b == b'>');
     let name = html[..end].to_ascii_lowercase();
     let mut attributes: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut i = end;
     loop {
         i = run(i, &|b| !space(b) && b != b'/');
@@ -735,7 +749,7 @@ fn tag(html: &str) -> (String, Vec<(String, String)>, Option<usize>) {
                 }
             }
         }
-        if !attributes.iter().any(|(k, _)| *k == key) {
+        if seen.insert(key.clone()) {
             attributes.push((key, value));
         }
     }

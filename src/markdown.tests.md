@@ -567,9 +567,9 @@ and MathML Core element lists, not from the module's code:
 - every attribute is one of a fixed set (`ATTRIBUTES`), so no `on…`
   handler, `srcdoc`, `action`, `xlink:href` or `srcset`;
 - `href` is only on `a` and `src` only on `img`, and each is a web, mail,
-  relative or fragment address (`inert_address`); an `input` is a
-  disabled checkbox; a `style` (math-core's colour, width or small
-  capitals) names no `url(`.
+  relative or fragment address (`inert_address`; a `:` first starts no
+  scheme, so `:x` is relative); an `input` is a disabled checkbox; a
+  `style` (math-core's colour, width or small capitals) names no `url(`.
 
 ```rust
 const ELEMENTS: &[&str] = &[
@@ -599,7 +599,8 @@ fn inert_address(value: &str) -> bool {
         return true;
     }
     let before_path = v.split(['/', '?', '#']).next().unwrap_or("");
-    !before_path.contains(':') && !v.starts_with("//") && !v.starts_with("\\\\") && !v.starts_with("/\\")
+    let scheme = before_path.find(':').is_some_and(|at| at > 0);
+    !scheme && !v.starts_with("//") && !v.starts_with("\\\\") && !v.starts_with("/\\")
         && !v.starts_with("\\/") && !v.chars().any(|c| c.is_control())
 }
 
@@ -757,9 +758,21 @@ fn each_kept_attribute_is_written() {
         ("<a href=\"my notes.md\">x</a>", "<a href=\"my%20notes.md\">x</a>"),
         ("<a name=top>x</a>", "x"),
         ("<span title=t>x</span><div align=center>y</div>", "<span>x</span><div>y</div>"),
+        ("<img src=pic.png width=\" 10 \" height=\"\t20\n\">", "<img src=\"pic.png\" width=\"10\" height=\"20\" />"),
     ] {
         assert_eq!(to_html(&format!("p {input} q\n")), format!("<p>p {written} q</p>\n"), "{input}");
     }
+}
+```
+
+An image's description is not cleaned: a raw tag there is its `alt`
+text, written escaped by comrak, and a `script`'s content in it stays.
+
+```rust
+#[test]
+fn an_images_description_keeps_its_raw_tags_as_text() {
+    let html = to_html("![a <script>z</script> b](p.png)\n");
+    assert_eq!(html, "<p><img src=\"p.png\" alt=\"a &lt;script&gt;z&lt;/script&gt; b\" /></p>\n");
 }
 ```
 
@@ -919,36 +932,37 @@ fn an_address_is_read_with_its_references() {
 ```
 
 `pieces` reads tags as the engine's tokenizer does in the cases that
-matter: quotes, attributes with no value or no quotes, slashes, and a
-tag that never ends taking the rest.
+matter: quotes, attributes with no value or no quotes, slashes, every
+way a comment ends, and a tag that never ends taking the rest. `read`
+shows each piece as a string: a start tag with its attributes as
+`key=[value]`, an end tag, or text in quotes.
 
 ```rust
+fn read(html: &str) -> Vec<String> {
+    pieces(html)
+        .into_iter()
+        .map(|piece| match piece {
+            Piece::Start(name, attributes) => {
+                let attributes: String = attributes.iter().map(|(k, v)| format!(" {k}=[{v}]")).collect();
+                format!("<{name}{attributes}>")
+            }
+            Piece::End(name) => format!("</{name}>"),
+            Piece::Text(text) => format!("{text:?}"),
+        })
+        .collect()
+}
+
 #[test]
 fn pieces_read_tags_as_the_engine_does() {
-    let start = |name: &str, attributes: &[(&str, &str)]| {
-        Piece::Start(name.to_string(), attributes.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
-    };
     assert_eq!(
-        pieces("<A HREF=x Title='a>b' open/data-x = \"1\" href=y>t</A>"),
-        [
-            start("a", &[("href", "x"), ("title", "a>b"), ("open", ""), ("data-x", "1")]),
-            Piece::Text("t".to_string()),
-            Piece::End("a".to_string()),
-        ]
+        read("<A HREF=x Title='a>b' open/data-x = \"1\" href=y>t</A>"),
+        ["<a href=[x] title=[a>b] open=[] data-x=[1]>", "\"t\"", "</a>"]
     );
-    assert_eq!(pieces("<img/src=x/>"), [start("img", &[("src", "x/")])]);
-    assert_eq!(pieces("a < b <3 <b"), [Piece::Text("a < b <3 ".to_string())]);
-    assert_eq!(pieces("<b title=\"x>"), []);
-    assert_eq!(pieces("x<!-->y<!--->z<!-- a --!>w</>v</ x>u"), [Piece::Text("xyzwvu".to_string())]);
-    assert_eq!(
-        pieces("<script>a</b>\"</script x></script>"),
-        [
-            start("script", &[]),
-            Piece::Text("a</b>\"".to_string()),
-            Piece::End("script".to_string()),
-            Piece::End("script".to_string()),
-        ]
-    );
+    assert_eq!(read("<img/src=x/>"), ["<img src=[x/]>"]);
+    assert_eq!(read("a < b <3 <b"), ["\"a < b <3 \""]);
+    assert!(read("<b title=\"x>").is_empty());
+    assert_eq!(read("x<!-->y<!--->z<!-- a --!>w<!-- b --->v</>u</ x>t<!-- never"), ["\"xyzwvut\""]);
+    assert_eq!(read("<script>a</b>\"</script x></script>"), ["<script>", "\"a</b>\\\"\"", "</script>", "</script>"]);
 }
 ```
 
@@ -981,6 +995,38 @@ fn a_megabyte_of_unclosed_tags_is_cleaned_quickly() {
         println!("{name}: {whole:?} ({parse:?} of it one parse)");
         assert!(whole < std::time::Duration::from_secs(5), "{name}");
     }
+}
+```
+
+Two more shapes, inside one block of HTML: many comments, where one way
+of ending a comment (`--!>`) never comes, and one tag of many
+attributes. Each must be read in one pass. When the first was read by
+searching for each ending in turn, and the second by comparing each
+attribute with those before it, a megabyte of comments took 107 s and
+of attributes 27 s; read in one pass, 0.08 s and 0.44 s (one-off runs
+in release, 2026-12-04). Timed by hand in release, as above.
+
+```rust
+fn read_in_time(name: &str, text: &str) {
+    let started = std::time::Instant::now();
+    let html = to_html(text);
+    let whole = started.elapsed();
+    assert_inert(&html);
+    println!("{name}: {whole:?}");
+    assert!(whole < std::time::Duration::from_secs(5), "{name}: {whole:?}");
+}
+
+#[test]
+#[ignore = "timing; run by hand in release"]
+fn a_megabyte_of_comments_is_read_quickly() {
+    read_in_time("comments", &format!("<div>\n{}\n</div>\n", "<!---->".repeat((1 << 20) / 7)));
+}
+
+#[test]
+#[ignore = "timing; run by hand in release"]
+fn a_tag_of_a_megabyte_of_attributes_is_read_quickly() {
+    let names: String = (0..(1 << 20) / 8).map(|n| format!(" a{n}")).collect();
+    read_in_time("attributes", &format!("<div>\n<b{names}>x</b>\n</div>\n"));
 }
 ```
 
