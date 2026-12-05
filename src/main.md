@@ -5137,6 +5137,14 @@ before the count is known, on a file of any size (`test_count_delay`).
 impl Browser {
     fn open_table(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let Some(path) = grid::table_path(url) else { return false };
+        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, why)| why);
+        let reach = match judged {
+            None => None,
+            Some(_) => match viewer::markdown::Reach::of(url) {
+                Some(reach) => Some(reach.judged()),
+                None => return false,
+            },
+        };
         let view = match wrapper::build_table(&self.container, to) {
             Ok(v) => v,
             Err(e) => {
@@ -5148,8 +5156,6 @@ impl Browser {
         if let Some(name) = path.file_name() {
             self.ui.rows.set_title(id, &grid::inert(&name.to_string_lossy()));
         }
-        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, why)| why);
-        let reach = judged.and_then(|_| viewer::markdown::Reach::of(url)).map(viewer::markdown::Reach::judged);
         let replies = to.clone();
         let reader = grid::Reader::open(path, reach, move |reply| {
             #[cfg(feature = "test-hooks")]
