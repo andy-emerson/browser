@@ -1955,42 +1955,205 @@ pub fn read_for_editing(reader: &MarkdownReader, reach: viewer::markdown::Reach,
 ```
 
 `save_download` writes a Markdown page's text as a download (W5, task 3,
-D226: saving is downloading): `bytes`, in `folder` (the downloads folder,
+D226: saving is downloading), in `folder` (the downloads folder,
 `downloads_folder`, made if it is missing), under `name`, the page's
 file's own name, numbered as a download's is when that name is taken
-there (`numbered`: `notes.md`, then `notes (1).md`). It runs on the
-page's reader, as every file of the page is read there, so a stalled
-disk holds that page alone. The file is made new (`create_new`): a name
-taken between its numbering and its making is numbered again, so
-nothing already in the folder is written over, the page's own file
-among them when the downloads folder is its folder. Mako writes nothing
-else of the page: the original is never opened for writing. It sends the
-path and the bytes written, or why it failed, as `Saved`.
+there (`numbered`: `notes.md`, then `notes (1).md`). The text is the one
+being edited (`DownloadText::Edited`, its bytes), or else the file's,
+read here for this download alone (`DownloadText::File`): read as the
+editor reads it, by the viewer's own steps (`Reach::read`; a page made
+from a link whose name now leads elsewhere is not read), and written with
+its line endings put back (`editor::Buffer::from_file`, then `bytes`,
+E9), so a file downloaded unedited is its bytes again. Nothing of that
+read is kept: the page's later renders and Reloads read the file as
+before. It runs on the page's reader, as every file of the page is read
+there, so a stalled disk holds that page alone. It sends the path and the
+bytes written, or why it failed, as `Saved`, whatever happened: with no
+downloads folder (no home folder), with a read or a write that failed, and
+with a job that panicked (`unpanicked`), so a download listed as started
+always ends. Mako writes nothing else of the page: the original is never
+opened for writing.
 
 ```rust
-pub fn save_download(reader: &MarkdownReader, folder: PathBuf, name: OsString, bytes: Vec<u8>, to: &ViewSender, n: u64) {
+pub enum DownloadText {
+    Edited(Vec<u8>),
+    File,
+}
+
+pub fn save_download(
+    reader: &MarkdownReader, folder: Option<PathBuf>, name: OsString, text: DownloadText, reach: viewer::markdown::Reach, to: &ViewSender,
+    n: u64,
+) {
     let to = to.clone();
     reader.0.run(Box::new(move |read| {
-        let saved = if read { write_new(&folder, &name, &bytes) } else { Err("busy".to_string()) };
+        let saved = if read { unpanicked(|| download(folder.as_deref(), &name, text, &reach)) } else { Err("busy".to_string()) };
         testlog::event!("markdown-download", { "entry": to.key.page, "n": n, "saved": saved.as_ref().map(|(p, _)| p).ok(), "error": saved.as_ref().err() });
         to.send(ViewEvent::Saved { n, saved });
     }));
 }
 
-fn write_new(folder: &Path, name: &OsStr, bytes: &[u8]) -> Result<(PathBuf, u64), String> {
-    use std::io::Write as _;
-    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+fn unpanicked<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("The download stopped.".to_string()))
+}
+```
+
+`download` is one download's work. The copy is given the original's
+permission bits, as far as the user's file mode mask allows (a new
+file's `mode`, which the mask then narrows), so a private note (0600)
+stays private in the downloads folder; where the original can't be
+looked at (gone, or a link-made page's name leading elsewhere) it is made
+as any new file is (0666, narrowed by the mask).
+
+```rust
+fn download(folder: Option<&Path>, name: &OsStr, text: DownloadText, reach: &viewer::markdown::Reach) -> Result<(PathBuf, u64), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    #[cfg(feature = "test-hooks")]
+    let failure = download_failure_for_test();
+    #[cfg(feature = "test-hooks")]
+    if failure.as_deref() == Some("panic") {
+        panic!("MAKO_TEST_DOWNLOAD_FAIL");
+    }
+    let folder = folder.ok_or_else(|| "There is no downloads folder.".to_string())?;
+    let bytes = match text {
+        DownloadText::Edited(bytes) => bytes,
+        DownloadText::File => file_text(reach)?,
+    };
+    let original = (!reach.moved()).then(|| std::fs::metadata(reach.file()).ok()).flatten();
+    let mode = original.map_or(0o666, |m| m.permissions().mode() & 0o777);
+    write_new(folder, name, mode, |file| {
+        use std::io::Write as _;
+        #[cfg(feature = "test-hooks")]
+        if failure.as_deref() == Some("write") {
+            file.write_all(&bytes[..bytes.len() / 2])?;
+            return Err(std::io::Error::other("MAKO_TEST_DOWNLOAD_FAIL"));
+        }
+        file.write_all(&bytes)
+    })
+}
+
+fn file_text(reach: &viewer::markdown::Reach) -> Result<Vec<u8>, String> {
+    use viewer::markdown::Read;
+    match if reach.moved() { Read::Unreadable } else { reach.read() } {
+        Read::Bytes(bytes) => viewer::editor::Buffer::from_file(&bytes)
+            .map(|(buffer, endings)| buffer.bytes(endings))
+            .ok_or_else(|| "This file is too large to download: it is over 4 MB.".to_string()),
+        Read::TooLarge => Err("This file is too large to download: it is over 4 MB.".to_string()),
+        Read::Unreadable => Err("This file couldn't be read.".to_string()),
+    }
+}
+```
+
+`write_new` makes the download all or nothing: a write that fails (a
+full disk, a quota, a failed sync) leaves no file behind, never a
+truncated one under a plain name. The bytes are written (`write`) to a
+hidden file of its own in the same folder (`part_file`, made new, with
+the copy's `mode`) and synced, and only then given their name, numbered,
+by a move that never writes over a file (`move_new`): a name taken
+between its numbering and the move is numbered again, so nothing already
+in the folder is written over, the page's own file among them when the
+downloads folder is its folder. On any error the hidden file is deleted
+(`Part`, on its drop, a panic's too). A browser ended in the middle of
+the write leaves the hidden file, never a plain one.
+
+```rust
+fn write_new(
+    folder: &Path, name: &OsStr, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<(PathBuf, u64), String> {
+    let text = |e: std::io::Error| e.to_string();
+    std::fs::create_dir_all(folder).map_err(text)?;
+    let (mut file, mut part) = part_file(folder, mode).map_err(text)?;
+    write(&mut file).and_then(|()| file.sync_all()).map_err(text)?;
+    let bytes = file.metadata().map_err(text)?.len();
+    drop(file);
+    let from = part.0.clone().unwrap_or_default();
     for _ in 0..1000 {
         let path = numbered(folder, name);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                return file.write_all(bytes).and_then(|()| file.sync_all()).map(|()| (path, bytes.len() as u64)).map_err(|e| e.to_string());
+        match move_new(&from, &path) {
+            Ok(()) => {
+                part.0 = None;
+                return Ok((path, bytes));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.to_string()),
         }
     }
     Err("no free name".to_string())
+}
+
+struct Part(Option<PathBuf>);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn part_file(folder: &Path, mode: u32) -> std::io::Result<(std::fs::File, Part)> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    loop {
+        let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = folder.join(format!(".mako-download-{}-{k}", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&path) {
+            Ok(file) => return Ok((file, Part(Some(path)))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+```
+
+`move_new` gives a file a new name in its folder, and fails as
+`AlreadyExists` if that name is taken, writing over nothing: one call to
+the system, `renameat2` with `RENAME_NOREPLACE` on Linux and `renamex_np`
+with `RENAME_EXCL` on macOS (unchecked on a Mac). Where the file system
+can't do that (an older one answers that it doesn't know the flag), it
+is linked under the new name instead, which fails just as an existing
+name does, and the old name removed (`link_new`).
+
+```rust
+fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput));
+        let (f, t) = (c(from)?, c(to)?);
+        // SAFETY: both are NUL-terminated paths that live through the call.
+        #[cfg(target_os = "linux")]
+        let r = unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
+        // SAFETY: as above.
+        #[cfg(target_os = "macos")]
+        let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+        if r == 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        let unknown = [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP];
+        if !e.raw_os_error().is_some_and(|code| unknown.contains(&code)) {
+            return Err(e);
+        }
+    }
+    link_new(from, to)
+}
+
+fn link_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    let _ = std::fs::remove_file(from);
+    Ok(())
+}
+```
+
+`MAKO_TEST_DOWNLOAD_FAIL`, in a test-hooks build, makes every Markdown
+download fail on its reader: set to `write`, its write stops halfway
+with an error, as a full disk would; set to `panic`, the job panics
+(`markdown-download-fail`'s scenario).
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn download_failure_for_test() -> Option<String> {
+    std::env::var("MAKO_TEST_DOWNLOAD_FAIL").ok()
 }
 ```
 
@@ -2349,7 +2512,10 @@ fn home_downloads() -> Option<PathBuf> {
 `numbered` is wry's own numbering, for the folder wry didn't look in: the
 name as it is if no file has it, and otherwise "name (1).ext", "name
 (2).ext" and so on, the number put before the first dot, as wry puts it.
-Each name it tries is fitted to the longest a file name may be
+A name is taken by anything there under it, a link included, even one
+that leads nowhere (`symlink_metadata`, which doesn't follow it): a broken
+link named as the file is passed over, not taken for a free name that
+can't then be made. Each name it tries is fitted to the longest a file name may be
 (`fitted`, D136).
 
 ```rust
@@ -2358,7 +2524,7 @@ fn numbered(folder: &Path, name: &OsStr) -> PathBuf {
     let (base, ext) = name.split_once('.').map_or((&*name, String::new()), |(b, e)| (b, format!(".{e}")));
     let mut path = folder.join(fitted(&name, "", &format!("{base}{ext}")));
     let mut n = 1;
-    while path.exists() {
+    while std::fs::symlink_metadata(&path).is_ok() {
         let suffix = format!(" ({n})");
         path = folder.join(fitted(&name, &suffix, &format!("{base}{suffix}{ext}")));
         n += 1;

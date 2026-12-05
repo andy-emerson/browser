@@ -415,7 +415,7 @@ fn the_text_reaches_the_page_as_it_is() {
     let value: serde_json::Value = serde_json::from_str(call).unwrap();
     assert_eq!(value["text"], text);
     assert_eq!(value["epoch"], 7);
-    let script = ToEditor::Bar(Bar::of(Mode::Edit, true, true, "it's \"big\"")).script();
+    let script = ToEditor::Bar(Bar::of(Mode::Edit, true, "it's \"big\"")).script();
     let call = script.strip_prefix("window.makoEditor && window.makoEditor.bar(").and_then(|s| s.strip_suffix(");")).expect(&script);
     let value: serde_json::Value = serde_json::from_str(call).unwrap();
     assert_eq!(value["notice"], "it's \"big\"");
@@ -424,22 +424,24 @@ fn the_text_reaches_the_page_as_it_is() {
 
 The bar's buttons by mode (E7): unsplit, Edit · Preview act and Split
 does while the lane has room; a split's editor has Edit · Preview greyed
-and Split acting, to unsplit, whatever the room; Download acts as it is
-told to. Fails if a split's editor can toggle, or Split is offered in a
-full lane.
+and Split acting, to unsplit, whatever the room; Download acts in every
+mode, a notice (a text that couldn't be read) or none, since pressing it
+reads the file again. Fails if a split's editor can toggle, Split is
+offered in a full lane, or Download is greyed anywhere.
 
 ```rust
 #[test]
 fn the_bars_buttons_follow_the_mode() {
-    let b = |mode, room| {
-        let bar = Bar::of(mode, room, true, "");
+    let b = |mode, room, notice| {
+        let bar = Bar::of(mode, room, notice);
         (bar.mode, bar.toggle, bar.split, bar.download)
     };
-    assert_eq!(b(Mode::Edit, true), ("edit", true, true, true));
-    assert_eq!(b(Mode::Preview, true), ("preview", true, true, true));
-    assert_eq!(b(Mode::Edit, false), ("edit", true, false, true), "a full lane");
-    assert_eq!(b(Mode::SplitEdit, false), ("split", false, true, true), "a split unsplits, full or not");
-    assert!(!Bar::of(Mode::Edit, true, false, "").download, "a text that couldn't be read");
+    assert_eq!(b(Mode::Edit, true, ""), ("edit", true, true, true));
+    assert_eq!(b(Mode::Preview, true, ""), ("preview", true, true, true));
+    assert_eq!(b(Mode::Edit, false, ""), ("edit", true, false, true), "a full lane");
+    assert_eq!(b(Mode::SplitEdit, false, ""), ("split", false, true, true), "a split unsplits, full or not");
+    assert_eq!(b(Mode::SplitPreview, true, ""), ("preview", true, true, true));
+    assert_eq!(b(Mode::Edit, true, "This file couldn't be read."), ("edit", true, true, true), "a text that couldn't be read");
 }
 ```
 

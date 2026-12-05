@@ -5368,8 +5368,7 @@ impl Browser {
         if m.editor.is_none() && m.preview.is_none() {
             return false;
         }
-        let readable = !matches!(self.docs.get(&m.doc_key()), Some(Doc::Failed(_)));
-        let bar = editor::Bar::of(mode, self.ui.rows.lane_has_room(id), readable, self.doc_notice(&m.doc_key()));
+        let bar = editor::Bar::of(mode, self.ui.rows.lane_has_room(id), self.doc_notice(&m.doc_key()));
         if let Some(e) = m.editor.as_mut().filter(|e| e.ready && e.bar.as_ref() != Some(&bar)) {
             let _ = e.view.evaluate_script(&editor::ToEditor::Bar(bar.clone()).script());
             e.bar = Some(bar);
@@ -5672,45 +5671,60 @@ impl Browser {
 A Markdown page's Download (its bar's button, ⌘S or Ctrl+S, the menus'
 Download Markdown; W5 task 3, D226) writes the file's text as a
 download: Mako never writes the file itself, and saving is downloading.
-The text is the one being edited, if the file is (`docs`), or else the
-file's, read first as the editor reads it; a download asked before the
-text is read waits for it (`downloads_due`) and starts when it comes
-(`markdown_read`), or is dropped if it couldn't be read, the bar saying
-why. A text that couldn't be read is read again for the Download, as for
-Edit or Reload: the user asked. The bytes are the text with the file's
-line endings put back (E9, `editor::Buffer::bytes`), and they are written
-on the page's reader under the file's own name in the downloads folder,
-numbered if that name is taken there (`wrapper::save_download`). The
-download is listed with the engine's, numbered from the same count
-(`wrapper::Downloads::number`): started as it is asked, then saved where
-it went, all its bytes, and finished, or failed if it couldn't be
-written (`markdown_saved`).
+All three act on every Markdown page, in every mode, the same way: where
+the file's text couldn't be read, each reads it again, as Edit and Reload
+do (`retry_doc`; the user asked), and downloads.
+
+The text is the one being edited, if the file is (`docs`, ready), and
+otherwise the file's, read on the page's reader for that download alone
+(`wrapper::DownloadText::File`): a download never makes a text for the
+file, so a page in Preview goes on rendering the file as it is now, and a
+later Download reads it again. A download asked while the file's text is
+being read for the editor waits for it (`downloads_due`) and starts when
+it comes (`markdown_read`), from the text, or as a failed download if the
+read failed (the editor's bar says why). The bytes are the text with the
+file's line endings put back (E9, `editor::Buffer::bytes`), written on
+the page's reader under the file's own name in the downloads folder,
+numbered if that name is taken there, all or nothing
+(`wrapper::save_download`). The download is listed with the engine's,
+numbered from the same count (`wrapper::Downloads::number`): started as
+it is asked, then saved where it went, all its bytes, and finished; or
+failed, if the file couldn't be read, there is no downloads folder (no
+home folder), or the copy couldn't be written (`markdown_saved`).
 
 ```rust
 impl Browser {
     fn download_markdown(&mut self, id: &str) {
-        let Some(Running::Markdown(m)) = self.running.remove(id) else { return };
-        let key = m.doc_key();
-        self.retry_doc(&m.url);
-        let ready = matches!(self.docs.get(&key), Some(Doc::Ready { .. }));
-        if !ready {
-            self.ensure_doc(id, &m);
-            self.downloads_due.push((id.to_string(), key));
-        }
-        self.running.insert(id.to_string(), Running::Markdown(m));
-        testlog::event!("markdown-download-asked", { "entry": id, "ready": ready });
-        if ready {
-            self.start_download(id);
+        let Some(Running::Markdown(m)) = self.running.get(id) else { return };
+        let (key, url) = (m.doc_key(), m.url.clone());
+        self.retry_doc(&url);
+        self.sync_all_markdown();
+        let from = match self.docs.get(&key) {
+            Some(Doc::Ready { .. }) => "text",
+            Some(Doc::Reading { page, gen }) if self.running.get(page).is_some_and(|r| r.gen() == *gen) => "waiting",
+            _ => "file",
+        };
+        testlog::event!("markdown-download-asked", { "entry": id, "from": from });
+        match from {
+            "waiting" => self.downloads_due.push((id.to_string(), key)),
+            _ => self.start_download(id),
         }
     }
 
     fn start_download(&mut self, id: &str) {
         let Some(Running::Markdown(m)) = self.running.get(id) else { return };
-        let Some(Doc::Ready { buffer, endings }) = self.docs.get(&m.doc_key()) else { return };
-        let Some(folder) = wrapper::downloads_folder() else { return };
-        let name = m.reach.file().file_name().map_or_else(|| std::ffi::OsString::from("download.md"), std::ffi::OsStr::to_os_string);
         let n = self.downloads.number();
-        wrapper::save_download(&m.reader, folder, name, buffer.bytes(*endings), &m.to, n);
+        let text = match self.docs.get(&m.doc_key()) {
+            Some(Doc::Ready { buffer, endings }) => wrapper::DownloadText::Edited(buffer.bytes(*endings)),
+            Some(Doc::Failed(_)) => {
+                self.download_changed(n, ui::DownloadEvent::Started);
+                self.markdown_saved(id, n, Err("unread".to_string()));
+                return;
+            }
+            Some(Doc::Reading { .. }) | None => wrapper::DownloadText::File,
+        };
+        let name = m.reach.file().file_name().map_or_else(|| std::ffi::OsString::from("download.md"), std::ffi::OsStr::to_os_string);
+        wrapper::save_download(&m.reader, wrapper::downloads_folder(), name, text, m.reach.clone(), &m.to, n);
         self.download_changed(n, ui::DownloadEvent::Started);
     }
 

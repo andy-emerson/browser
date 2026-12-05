@@ -66,8 +66,8 @@ message doesn't read.
 Its bar's buttons are messages too, naming nothing: Edit and Preview
 (`show-edit`, `show-preview`), Split (`split`) and Download
 (`download`). Whether a button may act now (Edit and Preview are greyed
-in a split, Download where the text couldn't be read) is main's to check, by the
-page's mode, not the page's to say.
+in a split; Download always acts) is main's to check, by the page's
+mode, not the page's to say.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -365,9 +365,12 @@ The page is sent the text (`Text`, above) and its bar's state (`Bar`):
 which mode its page is in (`edit`, `preview`, or `split` for a split's
 editor, E7), and which buttons act. In a split, Edit and Preview are
 greyed and Split unsplits (E7). Split is greyed when the lane holds three
-pages already (E7), unless it would unsplit. Download acts unless the
-file's text couldn't be read (`download`). `notice` is a line the bar shows, or empty: that the
-file is too large to edit, or couldn't be read.
+pages already (E7), unless it would unsplit. Download acts in every mode,
+a file whose text couldn't be read included, since pressing it reads the
+file again, as ⌘S / Ctrl+S and the menus' item do (`main.md`,
+"Downloading"); it is greyed only until the page is first sent its bar.
+`notice` is a line the bar shows, or empty: that the file is too large to
+edit, or couldn't be read.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -381,13 +384,13 @@ pub struct Bar {
 }
 
 impl Bar {
-    pub fn of(mode: Mode, room: bool, download: bool, notice: &str) -> Bar {
+    pub fn of(mode: Mode, room: bool, notice: &str) -> Bar {
         let (name, toggle, split) = match mode {
             Mode::Edit => ("edit", true, room),
             Mode::Preview | Mode::SplitPreview => ("preview", true, room),
             Mode::SplitEdit => ("split", false, true),
         };
-        Bar { mode: name, toggle, split, download, notice: notice.to_string() }
+        Bar { mode: name, toggle, split, download: true, notice: notice.to_string() }
     }
 }
 

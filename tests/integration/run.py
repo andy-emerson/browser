@@ -36555,28 +36555,38 @@ def scenario_markdown_judged_doc():
 
 
 def scenario_markdown_download():
-    """W5 task 3: Download (D226: saving is downloading; E9).
+    """W5 task 3: Download (D226: saving is downloading; E9), and the
+    review of 9368b3c (M2: a download makes no text for the file; L2: the
+    copy keeps the original's permission bits).
 
     The downloads folder is $HOME/Downloads, which holds notes.md itself,
-    written with CRLF lines: the original, which must never change.
+    written with CRLF lines and private (0600): the original, which Mako
+    must never write.
 
     1. notes.md typed, in Preview, unedited: Download clicked in its bar.
        A download goes out as notes (1).md, the name taken by the original
        (numbered as a download's is), its bytes the original's exactly
        (the line endings put back); it is listed in the downloads, finished.
-    2. Edit, a line typed at the end, then Ctrl+S: notes (2).md, the edited
+       The download reads no text for the file (no markdown-doc).
+    2. The file is changed on disk, by another program. Reload (Ctrl+R):
+       the preview renders the file, not a text the download kept; Download
+       again: notes (2).md holds the changed bytes.
+    3. Edit, a line typed at the end, then Ctrl+S: notes (3).md, the edited
        text with CRLF lines, the typed line's too.
-    3. The original is byte for byte as it was, and the folder holds only
-       the three files.
-    4. The menus' Download Markdown item is enabled on the page."""
+    4. The original is as the test left it, byte for byte, each copy is
+       0600 as it is, and the folder holds only those four files (nothing
+       hidden left).
+    5. The menus' Download Markdown item is enabled on the page."""
     home = WORK / f"home-dl-{time.time_ns()}"
     (home / ".config").mkdir(parents=True)
     (home / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
     folder = home / "Downloads"
     folder.mkdir()
     original = b"# Notes\r\n\r\nOne.\r\n"
+    changed = b"# Notes\r\n\r\nOne.\r\nChanged.\r\n"
     notes = folder / "notes.md"
     notes.write_bytes(original)
+    notes.chmod(0o600)
     url = "file://" + str(notes)
     seen = {}
 
@@ -36596,35 +36606,139 @@ def scenario_markdown_download():
         seen["first listed"] = t and logged(lambda e: e["event"] == "downloads" and any(
             i.get("name") == "notes (1).md" and i.get("state") == "finished" for i in e["detail"]["items"]),
             "listed in the downloads, finished", after=t)
+        seen["first docs"] = [e for e in events(CURRENT["log"]) if e["event"] == "markdown-doc" and e["t"] >= (t or 0)]
         seen["menus"] = [e for e in events(CURRENT["log"]) if e["event"] == "menus"][-1:]
+        notes.write_bytes(changed)
+        t = time.time()
+        xdo("key", "ctrl+r")
+        seen["reload"] = ed_render("e1", t, "Reload renders the file as it is now", source="file")
+        t = ed_click(st, wid, "e1", "button#download", "Download again")
+        seen["again"] = t and saved(t, "the second download written")
         t = ed_click(st, wid, "e1", "button#edit", "Edit")
         if not (t and ed_mode("e1", "edit", t, "Edit")):
             return
-        ed_wait_text(st, "e1", "# Notes\n\nOne.\n", "the editor holds the file with line feeds")
+        ed_wait_text(st, "e1", "# Notes\n\nOne.\nChanged.\n", "the editor holds the file with line feeds")
         xdo("key", "ctrl+End")
         xdo("type", "Two.")
         xdo("key", "Return")
-        ed_wait_text(st, "e1", "# Notes\n\nOne.\nTwo.\n", "the typed line")
+        ed_wait_text(st, "e1", "# Notes\n\nOne.\nChanged.\nTwo.\n", "the typed line")
         t = time.time()
         xdo("key", "ctrl+s")
-        seen["second"] = saved(t, "Ctrl+S: the second download written")
+        seen["third"] = saved(t, "Ctrl+S: the third download written")
         seen["end"] = time.time()
 
     steps_run(None, drive, extra={"HOME": str(home)})
     label = "W5 download"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
     check(f"{label}: the bar's Download acts", seen.get("download enabled") is True)
-    first, second = folder / "notes (1).md", folder / "notes (2).md"
+    first, second, third = (folder / f"notes ({k}).md" for k in (1, 2, 3))
+    content = lambda p: p.exists() and p.read_bytes()
     check(f"{label}: Download writes the file under its own name, numbered as it is taken: notes (1).md, the original's bytes",
-          first.exists() and first.read_bytes() == original, first.exists() and first.read_bytes())
+          content(first) == original, content(first))
     check(f"{label}: it is listed in Mako's downloads, finished", bool(seen.get("first listed")))
-    check(f"{label}: Ctrl+S downloads the edited text, CRLF lines put back: notes (2).md",
-          second.exists() and second.read_bytes() == b"# Notes\r\n\r\nOne.\r\nTwo.\r\n", second.exists() and second.read_bytes())
-    check(f"{label}: the original is unchanged, byte for byte, and nothing else is written",
-          notes.read_bytes() == original and sorted(p.name for p in folder.iterdir()) == ["notes (1).md", "notes (2).md", "notes.md"],
+    check(f"{label}: Download from Preview reads no text for the file", seen.get("first docs") == [], seen.get("first docs"))
+    check(f"{label}: Reload after it renders the file, changed on disk", bool(seen.get("reload")), seen.get("reload"))
+    check(f"{label}: a second Download writes the file as it is now: notes (2).md", content(second) == changed, content(second))
+    check(f"{label}: Ctrl+S downloads the edited text, CRLF lines put back: notes (3).md",
+          content(third) == b"# Notes\r\n\r\nOne.\r\nChanged.\r\nTwo.\r\n", content(third))
+    modes = {p.name: oct(p.stat().st_mode & 0o777) for p in (first, second, third) if p.exists()}
+    check(f"{label}: each copy keeps the private original's permissions, 0600", set(modes.values()) == {"0o600"} and len(modes) == 3, modes)
+    check(f"{label}: the original is as the test left it, and nothing else is written",
+          notes.read_bytes() == changed and sorted(p.name for p in folder.iterdir()) == ["notes (1).md", "notes (2).md", "notes (3).md", "notes.md"],
           sorted(p.name for p in folder.iterdir()))
     menus = {i.get("command"): i.get("enabled") for i in ((seen.get("menus") or [{}])[0].get("detail") or {}).get("items") or []}
     check(f"{label}: the menus' Download Markdown is enabled on the page", menus.get("download-markdown") is True, menus.get("download-markdown"))
+
+
+def scenario_markdown_download_fail():
+    """The review of 9368b3c: a Markdown download that can't be written
+    ends, failed, and leaves nothing; one whose text couldn't be read is
+    read again by each way of asking.
+
+    1. (MAKO_TEST_DOWNLOAD_FAIL=write: the write stops halfway with an
+       error, as a full disk would.) Download from Preview: listed failed;
+       the folder holds only the original, nothing truncated, nothing
+       hidden (M1).
+    2. (=panic: the download's job panics on the reader.) Download: listed
+       failed, not left running (L5).
+    3. A file over 4 MiB, in Edit: its read fails, the bar says so, and
+       Download still acts (L3). Clicked: the read is retried, fails again,
+       and the download is listed failed. The file is cut small; Ctrl+S
+       retries the read, which succeeds, and the small file is downloaded
+       (the file is a.md, `md_file`'s name)."""
+    def setup(tag, text):
+        home = WORK / f"home-dlf-{tag}-{time.time_ns()}"
+        (home / ".config").mkdir(parents=True)
+        (home / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
+        folder = home / "Downloads"
+        folder.mkdir()
+        f = md_file(f"dlf-{tag}", text)
+        return home, folder, f
+
+    def failed(after, what):
+        return logged(lambda e: e["event"] == "downloads" and any(i.get("state") == "failed" for i in e["detail"]["items"]),
+                      what, after=after)
+
+    for hook in ("write", "panic"):
+        home, folder, f = setup(hook, "# A\n\nOne.\n")
+        seen = {}
+
+        def drive(st):
+            wid = window_id()
+            if not (wid and bar_ready()):
+                return
+            if ed_open(st, "file://" + str(f), "e1", "a.md in Preview") is None:
+                return
+            t = ed_click(st, wid, "e1", "button#download", "Download")
+            seen["saved"] = t and logged(lambda e: e["event"] == "markdown-saved", "the download's end", after=t)
+            seen["failed"] = t and failed(t, "listed failed")
+            time.sleep(0.5)
+            seen["end"] = time.time()
+
+        steps_run(None, drive, extra={"HOME": str(home), "MAKO_TEST_DOWNLOAD_FAIL": hook})
+        label = f"W5 download fails ({hook})"
+        check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+        check(f"{label}: the download ends, failed", ((seen.get("saved") or {}).get("detail") or {}).get("ok") is False and bool(seen.get("failed")),
+              seen.get("saved"))
+        check(f"{label}: nothing is left in the downloads folder", list(folder.iterdir()) == [], [p.name for p in folder.iterdir()])
+        check(f"{label}: the original is as it was", f.read_text() == "# A\n\nOne.\n")
+
+    home, folder, big = setup("retry", "# Big\n\n" + "x" * (4 << 20) + "\n")
+    url = "file://" + str(big)
+    seen = {}
+
+    def unread(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "the big file in Preview") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#edit", "Edit")
+        seen["unread"] = t and logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["ready"] is False, "the read fails", after=t)
+        time.sleep(0.5)
+        bar = ed_items(st, "e1", "the bar, unread")
+        seen["notice"] = (bar.get("span#notice") or {}).get("text")
+        seen["enabled"] = (bar.get("button#download") or {}).get("disabled") is False
+        t = ed_click(st, wid, "e1", "button#download", "Download, unread")
+        seen["button retry"] = t and logged(is_event("markdown-doc-retry", url=url), "the button retries the read", after=t)
+        seen["button failed"] = t and failed(t, "the download listed failed")
+        big.write_text("# Small\n")
+        t = time.time()
+        xdo("key", "ctrl+s")
+        seen["key retry"] = logged(is_event("markdown-doc-retry", url=url), "Ctrl+S retries the read", after=t)
+        seen["key saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "and downloads", after=t)
+        seen["end"] = time.time()
+
+    steps_run(None, unread, extra={"HOME": str(home)})
+    label = "W5 download of an unread file"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: the read fails and the bar says why", bool(seen.get("unread")) and "too large" in str(seen.get("notice")),
+          seen.get("notice"))
+    check(f"{label}: the bar's Download still acts", seen.get("enabled") is True)
+    check(f"{label}: clicked, it reads the file again, and the download fails", bool(seen.get("button retry")) and bool(seen.get("button failed")))
+    check(f"{label}: Ctrl+S reads it again and downloads it", bool(seen.get("key retry")) and bool(seen.get("key saved")))
+    check(f"{label}: the copy is the small file", [(p.name, p.read_text()) for p in folder.iterdir()] == [("a.md", "# Small\n")],
+          [p.name for p in folder.iterdir()])
 
 
 SCENARIOS = {
@@ -36798,6 +36912,7 @@ SCENARIOS = {
     "markdown-editor-drag": scenario_markdown_editor_drag,
     "markdown-judged-doc": scenario_markdown_judged_doc,
     "markdown-download": scenario_markdown_download,
+    "markdown-download-fail": scenario_markdown_download_fail,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,
