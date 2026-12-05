@@ -1254,9 +1254,9 @@ later read must find (`render`).
 A page whose address is already the file a link resolved to (one opened
 behind and waiting, or opened in a page's place: `main.md`, "A Markdown
 page") is reached as `judged`: its address was the file's real path when
-the folder rule let it through, and must still be when the page is
+the rule for links let it through, and must still be when the page is
 read. If the name now leads elsewhere (the file was swapped for a
-symbolic link out of the folder while the lane waited), the page is
+symbolic link to another file while the lane waited), the page is
 refused (`moved`) and nothing of the file it leads to is read. A page the
 user named (typed, dropped, picked) is not `judged`: its name may lead
 elsewhere, as a dotfiles manager's links do (`render`).
@@ -1722,8 +1722,9 @@ impl Reach {
 
 A local web page (a `file:` page in a web page's view) may open a `.md`
 file in the viewer too, wherever the file is: a link the user clicks on
-a local page opens any local file, as in familiar browsers (D88 as
-changed, the Human, 2026-12-04 22:41; `opens_from`). Only the page
+a local page opens a Markdown or table file anywhere, as in familiar
+browsers (D88 as changed, the Human's ruling of 2026-12-05 06:22, (a);
+`opens_from`). Only the page
 itself opens one, from a link the user followed (`followed`): never a
 frame, and never the page's own script (`Frame`). Otherwise a frame or a
 script of any local page could put a file from anywhere on the disk in

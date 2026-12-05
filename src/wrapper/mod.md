@@ -2320,7 +2320,7 @@ is judged by the request policy (`allowed`, below). An allowed navigation
 to a Markdown file (`markdown::is_markdown`; a web page can't reach a
 `file:` address, so this is a local page's) never goes ahead in the view.
 It is judged by the rule for a local page's links (`markdown::opens_from`;
-D88 as changed, the Human, 2026-12-04 22:41): a `.md` anywhere, from a
+D88 as changed, the Human's ruling of 2026-12-05 06:22, (a)): a `.md` anywhere, from a
 link the user followed in the page itself, while the page showing (as
 the navigator last committed it) is a local one. Such a file is sent to main (`ViewEvent::OpenMarkdown`, as the
 file it resolved to), which opens it in the Markdown viewer in the page's

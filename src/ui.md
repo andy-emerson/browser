@@ -10562,8 +10562,9 @@ which opens as it would anywhere.
 
 The mark is this run's alone: nothing of it is saved. The navigator saves
 the page as any web page, at its `file:` address, so a relaunch opens it
-as text again. Keeping it a table across a relaunch needs the saved file
-to say so, which is a decision not yet taken (the Human, 2026-12-04).
+as text again. Keeping it a table across a relaunch would need the saved
+file to say so, which the Human ruled out (2026-12-04 20:15, D232: no
+saved `view` field, no marker in the address).
 
 ```rust
 impl Ui {

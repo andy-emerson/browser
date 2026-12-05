@@ -391,10 +391,10 @@ opened, with the system's error.
 A table whose address is the file a page's link resolved to (one opened
 in the page's place, or behind and waiting: `main.md`, "A table") is
 opened `judged`, as such a Markdown page is (`markdown.md`, "What the
-page may load"): its address was the file's real path when the folder
-rule let the link through, and must still be when the reader opens it.
+page may load"): its address was the file's real path when the rule for
+links let the link through, and must still be when the reader opens it.
 If the name now leads elsewhere (the file was swapped for a symbolic
-link out of the folder while the lane waited), the file is refused
+link to another file while the lane waited), the file is refused
 (`Reply::Refused`, `MOVED`) and nothing of the file it leads to is read;
 otherwise the reader reads the file it judged (`Reach::opened`). The
 check is made on the reader's thread, as every open of the file is. A
