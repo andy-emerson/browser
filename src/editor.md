@@ -291,7 +291,8 @@ was read: `None` for one that didn't read.
   every check while the two differ (an edit that changes no length, a
   paste over a selection as long as itself). So anything from the page
   is applied, stale, or answered with Rust's text;
-- a button: `Asked`, for main.
+- a button: `Asked`, for main. `ask` is which a message is, if it is
+  one: main asks it of a message that comes before there is a text.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,17 +314,28 @@ pub enum Ask {
 impl PageText {
     pub fn answer(&mut self, buffer: &mut Buffer, message: Option<EditorMessage>) -> Answer {
         let Some(message) = message else { return Answer::Send(self.text(buffer)) };
+        if let Some(ask) = message.ask() {
+            return Answer::Asked(ask);
+        }
         match message {
-            EditorMessage::Ready {} => Answer::Send(self.text(buffer)),
             EditorMessage::Edit { epoch, .. } if epoch != self.epoch || self.epoch == 0 => Answer::Nothing,
             EditorMessage::Edit { at, remove, insert, length, .. } => match buffer.edit(at, remove, &insert, length) {
                 Ok(()) => Answer::Changed,
                 Err(_) => Answer::Send(self.text(buffer)),
             },
-            EditorMessage::ShowEdit {} => Answer::Asked(Ask::Edit),
-            EditorMessage::ShowPreview {} => Answer::Asked(Ask::Preview),
-            EditorMessage::Split {} => Answer::Asked(Ask::Split),
-            EditorMessage::Download {} => Answer::Asked(Ask::Download),
+            _ => Answer::Send(self.text(buffer)),
+        }
+    }
+}
+
+impl EditorMessage {
+    pub fn ask(&self) -> Option<Ask> {
+        match self {
+            EditorMessage::ShowEdit {} => Some(Ask::Edit),
+            EditorMessage::ShowPreview {} => Some(Ask::Preview),
+            EditorMessage::Split {} => Some(Ask::Split),
+            EditorMessage::Download {} => Some(Ask::Download),
+            EditorMessage::Ready {} | EditorMessage::Edit { .. } => None,
         }
     }
 }

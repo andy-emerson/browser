@@ -50,7 +50,7 @@ body[data-mode="preview"] textarea { display: none; }
     <button id="preview" type="button" aria-pressed="true" disabled>Preview</button>
   </div>
   <button id="split" type="button" aria-pressed="false" disabled>Split</button>
-  <span id="notice"></span>
+  <span id="notice" data-mako-text></span>
   <button id="download" type="button" disabled>Download</button>
 </div>
 <textarea id="text" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Markdown" readonly></textarea>
@@ -109,8 +109,23 @@ body[data-mode="preview"] textarea { display: none; }
   // While Rust's answer to a refused edit is on its way, what is typed is
   // made on a text Rust doesn't have: Rust drops it as stale, and the text
   // it sends replaces it here (src/editor.md, "What is lost by design").
-  // Text dragged within the area moves there as any editor's does (the
-  // browser takes no drop from outside the view, wrapper/mod.md).
+  // Text dragged within the area moves there as any editor's does. A drag
+  // from anywhere else is refused here, whatever it carries: on Linux the
+  // browser refuses it before the page sees it (wrapper/mod.md), and on
+  // macOS, where it doesn't for this view, this is what refuses it. A drag
+  // is the page's own when it started in the page (dragstart) and hasn't
+  // ended (dragend).
+  let ownDrag = false;
+  document.addEventListener("dragstart", () => { ownDrag = true; }, true);
+  document.addEventListener("dragend", () => { ownDrag = false; }, true);
+  for (const ev of ["dragenter", "dragover", "drop"]) {
+    document.addEventListener(ev, (e) => {
+      if (ownDrag) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+    }, true);
+  }
 
   // Tab indents (E1): it types a tab, through the engine's own editing, so
   // the engine's undo takes it back as any typing.

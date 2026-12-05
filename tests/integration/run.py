@@ -35983,6 +35983,27 @@ def scenario_markdown_render_burst():
                    after=seen["follow"]["t"] if seen.get("follow") else time.time())
         if e:
             watch_on(e["t"], 3.0)  # the subject: no render follows the last one
+        seen["t quiet end"] = time.time()
+        # Reload in the split's preview follows the same rule: two Ctrl+R,
+        # the second while the first's render is held, are one render and
+        # one held, never two at once.
+        arr = [x for x in events(CURRENT["log"]) if x["event"] == "arrange" and x["detail"]["shown"] == ["e1", preview]]
+        r = arr and arr[-1]["detail"]["pages"][1]
+        if r:
+            t = time.time()
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+            logged(lambda x: x["event"] == "view-clicked" and x["detail"]["page"] == preview, "the preview clicked", after=t)
+            seen["t reload"] = time.time()
+            xdo("key", "ctrl+r")
+            seen["reload start"] = logged(lambda x: x["event"] == "render-start" and x["detail"]["entry"] == preview,
+                                          "the first Reload's render", after=seen["t reload"])
+            xdo("key", "ctrl+r")
+            seen["reload held"] = logged(lambda x: x["event"] == "render-held" and x["detail"]["entry"] == preview,
+                                         "the second Reload held", after=seen["t reload"])
+            done = logged(lambda x: x["event"] == "render-start" and x["detail"]["entry"] == preview,
+                          "the one more after the Reloads", after=(seen.get("reload held") or {}).get("t", time.time()))
+            if done:
+                logged(lambda x: x["event"] == "render-end" and x["detail"]["entry"] == preview, "its end", after=done["t"])
         seen["end"] = time.time()
 
     log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_STALL": "burst:2"})
@@ -35990,7 +36011,7 @@ def scenario_markdown_render_burst():
     label = "W5 render burst"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
     preview = seen.get("preview")
-    renders = [r for r in ed_renders(ev, preview) if r[1] >= (seen.get("t one") or 0)]
+    renders = [r for r in ed_renders(ev, preview) if (seen.get("t one") or 0) <= r[1] <= (seen.get("t quiet end") or 0)]
     names = [n for n, _ in renders]
     burst_end = seen.get("t burst end") or 0
     held = [n for n, t in renders if n == "render-held"]
@@ -36003,6 +36024,8 @@ def scenario_markdown_render_burst():
           names[:1] == ["render-start"] and len(starts) == 2 and names[-1] == "render-end"
           and names[first_end + 1:] == ["render-start", "render-end"] if first_end is not None else False, names)
     check(f"{label}: the one more renders the text as it is when it starts (all six keys)", bool(seen.get("follow")))
+    check(f"{label}: Reload in the split's preview follows the rule: a second Reload during a render is held",
+          bool(seen.get("reload start")) and bool(seen.get("reload held")) and never_overlap(ed_renders(ev, preview)))
 
 
 def scenario_markdown_scroll_kept():
@@ -36109,6 +36132,169 @@ def scenario_markdown_crlf():
     check(f"{label}: each key is an edit Rust applies, and no text is sent back (no refusal)",
           answers == ["changed"] * 6, answers)
     check(f"{label}: the area and Rust agree: the preview renders the typed text", bool(seen.get("render")))
+
+
+def scenario_markdown_render_busy():
+    """W5 task 2, the review of 5e7d9a9: a render that ends without the page
+    served (here, answered busy) still ends, so the next change renders.
+
+    The first two documents asked of busy.md are answered busy
+    (MAKO_TEST_MARKDOWN_BUSY): the page's own first load, then the split's
+    preview's first render. That render ends (render-end, busy); a key
+    typed after it starts a render at once (render-start, not held) and the
+    preview is served the typed text. Before the fix the busy render never
+    ended, and every later change was held for the page's life."""
+    f = md_file("busy", "# Busy\n", name="busy.md")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "busy.md in Preview") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#split", "Split")
+        split = t and logged(lambda e: e["event"] == "markdown-split", "split", after=t)
+        if not split:
+            return
+        preview = seen["preview"] = split["detail"]["preview"]
+        seen["busy end"] = logged(lambda e: e["event"] == "render-end" and e["detail"]["entry"] == preview
+                                  and e["detail"]["how"] == "busy", "the busy render ended", after=t)
+        ed_wait_text(st, "e1", "# Busy\n", "the editor holds the file")
+        t = seen["t type"] = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "X")
+        seen["served"] = ed_render(preview, t, "the next change rendered", tail="X")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_BUSY": "busy:2"})
+    ev = events(log)
+    label = "W5 render busy"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: a render answered busy ends", bool(seen.get("busy end")))
+    held = [e for e in ev if e["event"] == "render-held" and e["t"] >= (seen.get("t type") or 0)]
+    check(f"{label}: the next change renders at once, and the preview is served it",
+          bool(seen.get("served")) and held == [], held)
+
+
+def scenario_markdown_split_judged():
+    """W5 task 2, the review of 5e7d9a9: Split's preview of a page made from
+    a link is checked as the page is.
+
+    notes/b.md is a page made from a Markdown page's link (navigator.toml
+    version 7, `link = "markdown"`), and its file has since been swapped
+    for a symbolic link to ../secret.md, out of its folder. Selected, the
+    page is refused (its render ends `moved`). Split: the new preview half
+    is refused too (render-end, moved), never served secret.md; the file
+    saved after holds the mark on both halves. Relaunched and selected, the
+    preview half is refused again."""
+    root = markdown_tree("split-judged")
+    notes = root / "notes"
+    (notes / "b.md").unlink()
+    (notes / "b.md").symlink_to("../secret.md")
+    url = "file://" + str(notes / "b.md")
+    data = WORK / f"md-judged-data-{time.time_ns()}"
+    data.mkdir(parents=True)
+    (data / "navigator.toml").write_text(
+        f'version = 7\n\n[[item]]\nkind = "row"\nid = "e1"\n\n[[item.page]]\nid = "e2"\ntitle = "b.md"\n'
+        f'url = {json.dumps(url)}\nkind = "page"\nlink = "markdown"\n')
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e1"}):
+            return
+        if not logged(is_event("editor-ready", entry="e2"), "the page's bar ready", after=t):
+            return
+        seen["page"] = logged(lambda e: e["event"] == "markdown-request" and e["detail"]["refused"] == "Moved",
+                              "the page refused as moved", after=t)
+        t = ed_click(st, wid, "e2", "button#split", "Split")
+        split = t and logged(lambda e: e["event"] == "markdown-split", "split", after=t)
+        if not split:
+            return
+        preview = seen["preview"] = split["detail"]["preview"]
+        seen["preview end"] = logged(lambda e: e["event"] == "render-end" and e["detail"]["entry"] == preview,
+                                     "the preview's first render", after=t)
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    label = "W5 split of a link-made page"
+    preview = seen.get("preview")
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: the page itself is refused as moved", bool(seen.get("page")))
+    how = ((seen.get("preview end") or {}).get("detail") or {}).get("how")
+    served = [e for e in ev if e["event"] == "markdown-render" and e["detail"].get("entry") == preview]
+    check(f"{label}: the split's preview is refused as moved, never served where the name leads",
+          how == "moved" and served == [], (how, served))
+    pages = [(p.get("id"), p.get("link"), p.get("mode")) for _, ps in nav_rows(read_nav(data)) or [] for p in ps]
+    check(f"{label}: both halves are saved with the page's mark", pages == [("e2", "markdown", "split-edit"),
+                                                                       (preview, "markdown", "split-preview")], pages)
+    again = {}
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e1"}):
+            return
+        again["end"] = logged(lambda e: e["event"] == "render-end" and e["detail"]["entry"] == preview,
+                              "the preview's render, relaunched", after=t)
+
+    log = steps_run(None, relaunch, data_dir=data)
+    served = [e for e in events(log) if e["event"] == "markdown-render" and e["detail"].get("entry") == preview]
+    how = ((again.get("end") or {}).get("detail") or {}).get("how")
+    check(f"{label}: relaunched, the preview half is refused as moved again", how == "moved" and served == [], (how, served))
+
+
+def scenario_markdown_failed_retry():
+    """W5 task 2, the review of 5e7d9a9: a file that couldn't be read for
+    editing is read again when the user asks, and only then.
+
+    big.md is over 4 MiB. Edit: its read fails (markdown-doc, not ready),
+    and the bar says why. The file is then cut to a small one; nothing reads
+    it again by itself (no markdown-doc for 2 s). Reload (Ctrl+R): the read
+    is retried (markdown-doc-retry) and succeeds, and the text area holds
+    the small file."""
+    f = md_file("retry", "# Big\n\n" + "x" * (4 << 20) + "\n", name="big.md")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "big.md in Preview") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#edit", "Edit")
+        seen["failed"] = t and logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["ready"] is False,
+                                      "the read fails: too large", after=t)
+        seen["notice"] = (ed_items(st, "e1", "the bar's notice").get("span#notice") or {})
+        f.write_text("# Small\n")
+        t = time.time()
+        watch_on(t, 2.0)  # the subject: no read is retried by itself
+        seen["quiet"] = [e for e in events(CURRENT["log"]) if e["event"] == "markdown-doc" and e["t"] >= t]
+        t = time.time()
+        xdo("key", "ctrl+r")
+        seen["retry"] = logged(is_event("markdown-doc-retry", url=url), "Reload retries the read", after=t)
+        seen["ready"] = logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["ready"] is True,
+                               "the read succeeds", after=t)
+        seen["text"] = ed_wait_text(st, "e1", "# Small\n", "the area holds the small file")
+        seen["end"] = time.time()
+
+    steps_run(None, drive)
+    label = "W5 failed read"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: a file too large to edit fails to read, and the bar says so",
+          bool(seen.get("failed")) and "too large" in str((seen.get("notice") or {}).get("text")),
+          seen.get("notice"))
+    check(f"{label}: nothing reads it again by itself", seen.get("quiet") == [], seen.get("quiet"))
+    check(f"{label}: Reload reads it again, and the text area holds it",
+          bool(seen.get("retry")) and bool(seen.get("ready")) and seen.get("text") == "# Small\n")
 
 
 SCENARIOS = {
@@ -36274,6 +36460,9 @@ SCENARIOS = {
     "markdown-render-burst": scenario_markdown_render_burst,
     "markdown-scroll-kept": scenario_markdown_scroll_kept,
     "markdown-crlf": scenario_markdown_crlf,
+    "markdown-render-busy": scenario_markdown_render_busy,
+    "markdown-split-judged": scenario_markdown_split_judged,
+    "markdown-failed-retry": scenario_markdown_failed_retry,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,

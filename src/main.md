@@ -2947,7 +2947,7 @@ impl Browser {
             }
             ViewEvent::Editor(message) => self.handle_editor(id, message),
             ViewEvent::MarkdownRead { url, read } => self.markdown_read(&url, read),
-            ViewEvent::Rendered => self.rendered(id),
+            ViewEvent::Rendered(how) => self.rendered(id, how),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
             ViewEvent::Icon(png) => {
@@ -5177,13 +5177,17 @@ impl Browser {
 
     fn reload_markdown(&mut self) -> bool {
         let Some(id) = self.focused() else { return false };
-        let text = match self.running.get(&id) {
-            Some(Running::Markdown(m)) => self.doc_text(&m.url),
+        let url = match self.running.get(&id) {
+            Some(Running::Markdown(m)) => m.url.clone(),
             _ => return false,
         };
+        self.retry_doc(&url);
+        self.sync_markdown(&id);
+        let text = self.doc_text(&url);
         if let Some(Running::Markdown(m)) = self.running.get_mut(&id) {
+            let live = m.mode == ui::Mode::SplitPreview;
             if let Some(p) = &mut m.preview {
-                render(&id, p, text, false);
+                render(&id, p, text, live);
             }
         }
         true
@@ -5234,7 +5238,10 @@ and at quit (D226). Nothing of it is ever written.
 
 **Reload** (E8) renders the page's preview again from the text being
 edited, if any, without reading the file (`reload_markdown`, above); in
-a split it is a render as any other, by E2's rule.
+a split's preview it is a render as any other, by E2's rule (with one
+running, one more is due, rather than a second reload under way, whose
+request the page's one serving would refuse). Where the file's text
+couldn't be read, Reload reads it again.
 
 The test log names each step: `markdown-mode` (a page's mode, and the
 mode it had), `editor-ready` (an editor's page loaded), `markdown-doc` (a file's text read, or why not),
@@ -5345,9 +5352,11 @@ impl Browser {
 file's, with none), and the view asked to load its page again, which its
 handler then renders (`markdown::Serving`). A split's (`live`) follows E2
 (`Renders::changed`): with one running, it only notes that one more is
-due. `rendered` is the end of one, when the view was served its page
-(`ViewEvent::Rendered`): if one more is due, it starts now, from the text
-as it is now. The engine's reload keeps the page's scroll position, so a
+due. `rendered` is the end of one, whichever way it ended
+(`ViewEvent::Rendered`: the page served, served as refused, refused,
+answered busy, or the view's web process gone): if one more is due, it
+starts now, from the text as it is now. So a render that came to nothing
+doesn't keep the next one waiting for the page's life. The engine's reload keeps the page's scroll position, so a
 preview stays where the user had scrolled it as it redraws (E2; the
 preview runs no script that could keep it).
 
@@ -5363,12 +5372,12 @@ fn render(id: &str, p: &mut Preview, text: Option<std::sync::Arc<str>>, live: bo
 }
 
 impl Browser {
-    fn rendered(&mut self, id: &str) {
+    fn rendered(&mut self, id: &str, how: &str) {
         let Some(Running::Markdown(m)) = self.running.get(id) else { return };
         let text = self.doc_text(&m.url);
         let Some(Running::Markdown(m)) = self.running.get_mut(id) else { return };
         let Some(p) = m.preview.as_mut().filter(|p| p.renders.running()) else { return };
-        testlog::event!("render-end", { "entry": id });
+        testlog::event!("render-end", { "entry": id, "how": how });
         if p.renders.ended() {
             testlog::event!("render-start", { "entry": id, "live": true, "first": false });
             p.serving.set_text(text);
@@ -5383,7 +5392,10 @@ read, being read, or couldn't be: a read whose page has stopped since
 (its answer would come to a view that is gone, and be dropped) is started
 again. `markdown_read` takes the answer: the text, as the editor holds it
 (`Buffer::from_file`), or why there is none; each ready editor page of
-that file is sent it, and its bar the notice, if any.
+that file is sent it, and its bar the notice, if any. A read that
+failed stays failed for the file, with its notice, until the user asks
+again: Edit, or Reload, starts the read once more (`retry_doc`, from
+`set_mode` and `reload_markdown`), never on its own.
 
 ```rust
 impl Browser {
@@ -5423,6 +5435,13 @@ impl Browser {
         self.sync_all_markdown();
     }
 
+    fn retry_doc(&mut self, url: &str) {
+        if matches!(self.docs.get(url), Some(Doc::Failed(_))) {
+            testlog::event!("markdown-doc-retry", { "url": url });
+            self.docs.remove(url);
+        }
+    }
+
     fn prune_docs(&mut self) {
         let rows = self.ui.rows.rows();
         self.docs.retain(|url, _| rows.iter().flat_map(|r| &r.pages).any(|p| p.url == *url));
@@ -5457,7 +5476,7 @@ impl Browser {
                 });
                 answer
             }
-            _ => match message.as_ref().and_then(asked) {
+            _ => match message.as_ref().and_then(EditorMessage::ask) {
                 Some(ask) => editor::Answer::Asked(ask),
                 None => editor::Answer::Nothing,
             },
@@ -5496,16 +5515,6 @@ impl Browser {
     }
 }
 
-fn asked(message: &EditorMessage) -> Option<Ask> {
-    match message {
-        EditorMessage::ShowEdit {} => Some(Ask::Edit),
-        EditorMessage::ShowPreview {} => Some(Ask::Preview),
-        EditorMessage::Split {} => Some(Ask::Split),
-        EditorMessage::Download {} => Some(Ask::Download),
-        EditorMessage::Ready {} | EditorMessage::Edit { .. } => None,
-    }
-}
-
 fn answer_name(answer: &editor::Answer) -> &'static str {
     match answer {
         editor::Answer::Nothing => "nothing",
@@ -5525,7 +5534,12 @@ greyed button would do (the page greys them, but Rust decides):
   focused page.
 - **Split** from either: the page becomes a split's editor, and a new
   page of the same file, right after it in its lane, the split's preview
-  (`ui::Navigator::split_beside`), if the lane has room. From a split's
+  (`ui::Navigator::split_beside`), if the lane has room. The preview is
+  the editor's page's file at its address, so it takes the page's mark
+  (`judged`) too, if it was made from a link: it is checked as it opens,
+  refused if the name now leads elsewhere, and saved with its `link`
+  (the review of 5e7d9a9: unmarked, a swapped file's preview rendered
+  where it led). From a split's
   editor it unsplits: the preview beside it is closed, as its × would
   close it, and the editor is left in Edit (`unsplit`).
 - **Download**: not built yet (task 3), so nothing.
@@ -5551,6 +5565,9 @@ impl Browser {
             }
             (Ask::Split, Mode::Edit | Mode::Preview) => {
                 if let Some(new) = self.ui.rows.split_beside(id) {
+                    if let Some(mark) = self.judged.get(id).filter(|(at, _)| *at == url).cloned() {
+                        self.judged.insert(new.clone(), mark);
+                    }
                     self.modes.insert(id.to_string(), (url.clone(), Mode::SplitEdit));
                     self.modes.insert(new.clone(), (url, Mode::SplitPreview));
                     testlog::event!("markdown-split", { "editor": id, "preview": new });
@@ -5563,6 +5580,9 @@ impl Browser {
 
     fn set_mode(&mut self, id: &str, mode: ui::Mode) {
         let Some(url) = self.ui.rows.page(id).map(|p| p.url.clone()) else { return };
+        if mode == ui::Mode::Edit {
+            self.retry_doc(&url);
+        }
         if mode == ui::Mode::Preview {
             self.modes.remove(id);
         } else {

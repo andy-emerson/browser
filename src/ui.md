@@ -299,13 +299,12 @@ beside it into `preview`, and forgets the modes of pages that are gone or
 at another address. Closing a half is one way to break a pair; moving one
 half to another lane, or a page between them, breaks it the same way, by
 the same rule (the Agent's reading of the ruling: the rule names closing,
-and a split's halves are only a split side by side). It gives the pages
-whose mode changed, for main to show them in their new mode.
+and a split's halves are only a split side by side). Main then brings
+every Markdown page's views to its mode (`main.md`, `sync_all_markdown`).
 
 ```rust
 impl Navigator {
-    pub fn unsplit(&self, modes: &mut Modes) -> Vec<String> {
-        let mut changed = Vec::new();
+    pub fn unsplit(&self, modes: &mut Modes) {
         let mut kept = Modes::new();
         for row in self.all() {
             for (at, page) in row.pages.iter().enumerate() {
@@ -318,16 +317,12 @@ impl Navigator {
                     Mode::SplitPreview if !beside(at.checked_sub(1), Mode::SplitEdit) => Mode::Preview,
                     other => other,
                 };
-                if now != mode {
-                    changed.push(page.id.clone());
-                }
                 if now != Mode::Preview {
                     kept.insert(page.id.clone(), (page.url.clone(), now));
                 }
             }
         }
         *modes = kept;
-        changed
     }
 }
 ```

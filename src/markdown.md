@@ -1808,7 +1808,6 @@ pub enum Read {
 }
 
 impl Reach {
-
     pub fn render_text_and_links(&self, text: &str) -> (String, Vec<(String, String)>) {
         let (body, links) = to_html_and_links(text);
         (page_html(&self.title(), &body), links)

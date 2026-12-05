@@ -470,8 +470,12 @@ What a page's view or shell reports:
 - `MarkdownRead`: a Markdown file's bytes, read on its page's reader for
   the editor (`read_for_editing`), with the file's address; or the
   sentence for why there are none (too large, unreadable).
-- `Rendered`: a Markdown page's view was served its page (`serve_markdown`),
-  which ends a render of a split's preview (E2, `editor::Renders`).
+- `Rendered`: a Markdown page's view had its page answered, or can't
+  have it: served (`served`), served as refused (`moved`), refused
+  (`refused`), answered busy (`busy`), or its web process ended
+  (`process`). Each ends a render of a split's preview (E2,
+  `editor::Renders`), so no way a render ends leaves the next one waiting
+  for ever.
 - `SignInSent`: a name and password typed in an address were just sent,
   answering the page's request for a sign-in (`ui::ViewNavigator`'s
   `typed_sign_in`): the site as the address names it and the user name as
@@ -511,7 +515,7 @@ pub enum ViewEvent {
     MarkdownBehind { link: String, file: String },
     Editor(Option<viewer::editor::EditorMessage>),
     MarkdownRead { url: String, read: Result<Vec<u8>, String> },
-    Rendered,
+    Rendered(&'static str),
     SignInSent { site: String, name: String },
 }
 ```
@@ -621,8 +625,13 @@ the trusted view's contract (D7):
   which blocks the system's handling of anything dropped from inside, too.
   On the pane it returns `false`, so drags that start in the pane reach its
   page (D45; spike T1), and so it does on the Markdown editor, so text
-  dragged within its text area moves there (the Human, 2026-12-05); a
-  drag from outside is still refused before the page sees it. A view given `takes` (the launcher and the bar)
+  dragged within its text area moves there (the Human, 2026-12-05). A
+  drag from outside the editor is refused before the page sees it on
+  Linux (`guard_drags`); on macOS, where `guard_drags` does nothing for a
+  view without `takes`, the editor's page refuses it itself: it takes a
+  drop only from a drag that started in the page (its `dragstart`), so
+  text or a file from outside never lands in the text area (unchecked on
+  a Mac). A view given `takes` (the launcher and the bar)
   has no such handler on Linux, and on macOS has wry's handler, which
   returns `true` (`wrapper::take_drops`); it
   takes a drop from outside natively instead (on macOS a drop target of
@@ -1547,7 +1556,16 @@ pub fn build_markdown_view(
         .with_asynchronous_custom_protocol(viewer::markdown::SCHEME.into(), move |_id, request, responder| {
             let (serving, told) = (served.clone(), told.clone());
             reads.run(Box::new(move |read| {
-                let response = if read { serve_markdown(&serving, &request, &told, moved) } else { markdown_busy(&request) };
+                #[cfg(feature = "test-hooks")]
+                let read = read && !busy_for_test(&request);
+                let response = if read {
+                    serve_markdown(&serving, &request, &told, moved)
+                } else {
+                    if is_document(&request) {
+                        told.send(ViewEvent::Rendered("busy"));
+                    }
+                    markdown_busy(&request)
+                };
                 crate::wrapper::respond_from_thread(responder, response);
             }));
         })
@@ -1563,6 +1581,8 @@ pub fn build_markdown_view(
         },
     )?;
     crate::wrapper::no_scripts(&view);
+    let ended = to.clone();
+    crate::wrapper::on_process_ended(&view, move || ended.send(ViewEvent::Rendered("process")));
     container.mark_keyboard(&view, ui::Holder::Page);
     crate::wrapper::guard_drags(
         &view,
@@ -1648,7 +1668,14 @@ fn markdown_link(serving: &viewer::markdown::Serving, to: &ViewSender, url: &str
 page, rendered, or image of the folder, or a 404 with the refusal's
 reason. A page served is logged as rendered (`markdown-render`, from the
 file or the editor's text) and told to main (`ViewEvent::Rendered`), which
-ends a render of a split's preview (W5, E2). A page refused as `Moved` is served as our page saying so, and
+ends a render of a split's preview (W5, E2); so is a page served as
+refused (`Moved`), and a document the view asked for and was refused (a
+reload's request answered `Unasked`, say), since that render ended too.
+Busy answers and the view's web process ending tell main the same
+(`build_markdown_view`). A document is told from an image by what the
+engine says it accepts (`is_document`: a request accepting `text/html`
+first, as a navigation's does, where an image's accepts images): an
+`img` naming the page itself, refused as `Unasked`, ends no render. A page refused as `Moved` is served as our page saying so, and
 `moved`, its notice, is sent to main (`ViewEvent::Refused`), which shows
 it if the page is focused. Every answer carries `markdown::CSP`, and each is logged
 (`markdown-request`) with the address, its status and, for a refusal,
@@ -1671,15 +1698,21 @@ fn serve_markdown(
             testlog::event!("markdown-render", {
                 "entry": to.key.page, "url": address, "from": if text.is_some() { "text" } else { "file" }, "tail": rendered_tail(text.as_deref()),
             });
-            to.send(ViewEvent::Rendered);
+            to.send(ViewEvent::Rendered("served"));
             (200, "text/html; charset=utf-8", html.into_bytes(), None)
         }
         Answer::Moved(html) => {
             to.send(ViewEvent::Refused(moved));
+            to.send(ViewEvent::Rendered("moved"));
             (200, "text/html; charset=utf-8", html.into_bytes(), Some("Moved".to_string()))
         }
         Answer::Image(bytes, kind) => (200, kind, bytes, None),
-        Answer::Refused(why) => (404, "text/plain", b"not found".to_vec(), Some(format!("{why:?}"))),
+        Answer::Refused(why) => {
+            if is_document(request) {
+                to.send(ViewEvent::Rendered("refused"));
+            }
+            (404, "text/plain", b"not found".to_vec(), Some(format!("{why:?}")))
+        }
     };
     #[cfg(feature = "test-hooks")]
     let (body, bare) = with_test_script(body, status == 200 && kind.starts_with("text/html"));
@@ -1691,16 +1724,19 @@ fn serve_markdown(
 }
 ```
 
-`rendered_tail` is, in a test-hooks build, the last 64 characters of an
-editor's text a page was rendered from, for the tests to see an edit
-reach the preview (`markdown-render`); a plain build logs nothing.
+`rendered_tail` is the last 64 characters of an editor's text a page was
+rendered from, for the tests to see an edit reach the preview
+(`markdown-render`); it is made only where the test log is on
+(`testlog::event!` reads its fields only then), which a plain build's
+never is.
 
 ```rust
 fn rendered_tail(text: Option<&str>) -> String {
-    #[cfg(feature = "test-hooks")]
-    return text.map(|t| t.chars().rev().take(64).collect::<Vec<_>>().into_iter().rev().collect()).unwrap_or_default();
-    #[cfg(not(feature = "test-hooks"))]
-    return text.map(|_| String::new()).unwrap_or_default();
+    text.map(|t| t.chars().rev().take(64).collect::<Vec<_>>().into_iter().rev().collect()).unwrap_or_default()
+}
+
+fn is_document(request: &Request<Vec<u8>>) -> bool {
+    request.headers().get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_some_and(|a| a.starts_with("text/html"))
 }
 ```
 
@@ -1903,6 +1939,28 @@ pub fn read_for_editing(reader: &MarkdownReader, reach: viewer::markdown::Reach,
         testlog::event!("markdown-read", { "entry": to.key.page, "url": url, "ok": read.is_ok() });
         to.send(ViewEvent::MarkdownRead { url, read });
     }));
+}
+```
+
+`MAKO_TEST_MARKDOWN_BUSY`, in a test-hooks build, set to `<prefix>:<n>`,
+answers the first `n` documents asked whose last path part starts with
+`<prefix>` as busy, as a reader that couldn't take them would
+(`markdown-render-busy`'s scenario: a render that ends busy leaves the
+next one free to start).
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn busy_for_test(request: &Request<Vec<u8>>) -> bool {
+    static ANSWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some((prefix, n)) = std::env::var("MAKO_TEST_MARKDOWN_BUSY").ok().and_then(|v| {
+        let (prefix, n) = v.split_once(':')?;
+        Some((prefix.to_string(), n.parse::<u64>().ok()?))
+    }) else {
+        return false;
+    };
+    let address = request.uri().to_string();
+    let ours = is_document(request) && address.rsplit('/').next().is_some_and(|last| last.starts_with(&prefix));
+    ours && ANSWERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < n
 }
 ```
 

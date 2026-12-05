@@ -14899,34 +14899,36 @@ fn a_split_half_alone_is_itself() {
     let whole = Navigator::from_items(vec![loose(row_with("e1", vec![md("e2", a), md("e3", a)]))]);
     let split = modes(&[("e2", a, Mode::SplitEdit), ("e3", a, Mode::SplitPreview)]);
     let mut kept = split.clone();
-    assert!(whole.unsplit(&mut kept).is_empty());
+    whole.unsplit(&mut kept);
     assert_eq!(kept, split, "a whole split is kept");
 
     let editor_alone = Navigator::from_items(vec![loose(row_with("e1", vec![md("e2", a)]))]);
     let mut m = split.clone();
-    assert_eq!(editor_alone.unsplit(&mut m), vec!["e2".to_string()]);
+    editor_alone.unsplit(&mut m);
     assert_eq!(m, modes(&[("e2", a, Mode::Edit)]), "the preview closed: the editor, in Edit");
 
     let preview_alone = Navigator::from_items(vec![loose(row_with("e1", vec![md("e3", a)]))]);
     let mut m = split.clone();
-    assert_eq!(preview_alone.unsplit(&mut m), vec!["e3".to_string()]);
+    preview_alone.unsplit(&mut m);
     assert!(m.is_empty(), "the editor closed: the preview, in Preview");
 
     let apart = Navigator::from_items(vec![loose(row_with("e1", vec![md("e2", a)])), loose(row_with("e4", vec![md("e3", a)]))]);
     let mut m = split.clone();
-    assert_eq!(apart.unsplit(&mut m).len(), 2);
+    apart.unsplit(&mut m);
     assert_eq!(m, modes(&[("e2", a, Mode::Edit)]), "moved apart: each alone");
 
     let swapped = Navigator::from_items(vec![loose(row_with("e1", vec![md("e3", a), md("e2", a)]))]);
     let mut m = split.clone();
-    assert_eq!(swapped.unsplit(&mut m).len(), 2, "the preview first is no split");
+    swapped.unsplit(&mut m);
+    assert_eq!(m, modes(&[("e2", a, Mode::Edit)]), "the preview first is no split");
 
     let between = Navigator::from_items(vec![loose(row_with("e1", vec![md("e2", a), md("e5", "file:///n/b.md"), md("e3", a)]))]);
     let mut m = split.clone();
-    assert_eq!(between.unsplit(&mut m).len(), 2, "a page between them breaks the pair");
+    between.unsplit(&mut m);
+    assert_eq!(m, modes(&[("e2", a, Mode::Edit)]), "a page between them breaks the pair");
 
     let mut gone = modes(&[("e2", "file:///n/b.md", Mode::Edit)]);
-    assert!(whole.unsplit(&mut gone).is_empty());
+    whole.unsplit(&mut gone);
     assert!(gone.is_empty(), "a mode at another address is forgotten");
 }
 ```
