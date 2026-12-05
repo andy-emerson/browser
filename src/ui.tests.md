@@ -4882,7 +4882,7 @@ fn suggest_text_is_a_bounded_string() {
 }
 ```
 
-The notice pane's messages (the Human, 2026-12-04) are a closed set of
+The right pane's notices' messages (the Human, 2026-12-04) are a closed set of
 its own, checked as the others are: `act` names a notice by its number
 and one of `NoticeAction`'s names, `acknowledge` the number alone,
 `acknowledge-all` and `close` nothing, `sort` only whether newest first. Any other
@@ -12172,7 +12172,7 @@ fn ctrl_plus_zooms_in_on_linux() {
 ### The find bar
 
 The find bar is a small strip over the top right of the page it finds
-in, hanging from the bar as the downloads panel does, `FIND_WIDTH` wide
+in, hanging from the bar as the ☰ menu does, `FIND_WIDTH` wide
 (less on a page too narrow for it, keeping `FIND_INSET` each side) and
 `FIND_HEIGHT` tall. It is open for one page, the active viewer: it is
 placed only while that page is focused and shown, and `follow_find`
@@ -12225,7 +12225,7 @@ fn the_find_bar_hangs_over_its_page() {
 }
 ```
 
-The notice pane floats over the right edge of the page area, where the
+The right pane floats over the right edge of the page area, where the
 find bar of the page under it would be. While it is open and would
 cover the bar, the bar is placed `FIND_INSET` in from the pane's left
 edge, its width kept, or clamped to the room left of the pane; a page
@@ -13167,8 +13167,8 @@ At launch and one for each member, and Block lists' heading and row.
 Trust's is the taller on both systems, the Mac's Terminal group
 included, so the window is one size on both. It is no panel of
 the main window: the layout gives it no place, and the panels closing
-(`close_panels`) or the popup opening leave the downloads panel's rule
-as it was, one panel at a time. This fails if the window is shorter
+(`close_panels`) or the popup opening leave the panels' rule as it
+was, one panel at a time. This fails if the window is shorter
 than either panel or taller than the taller, if its size isn't the
 page's CSS numbers, or a panel's place is given to it.
 

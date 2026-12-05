@@ -16,8 +16,8 @@ the same way everywhere lives behind this boundary, in one module per
 platform (D49). Each platform's document takes these in this order:
 
 - the **container** the views are placed in, how a view is moved and
-  sized inside it, how the downloads panel is put over the others
-  (`raise`, D172), the active viewer's outline (D176), and the dividers
+  sized inside it, how the views over the pages are put over the others
+  (`raise`), the active viewer's outline (D176), and the dividers
   between a row's pages;
 - **building a content view**, with the engine's report of the main
   frame's failed load (`LoadFailed`), a new page's view built for the page
@@ -529,7 +529,7 @@ Every web view in the window is built here, and this is where web content
 is kept apart from the browser's trusted code (D7). Views come in two kinds:
 
 - **Trusted views** are the browser's own: the navigation bar, the rows
-  pane, the downloads panel (D172), the Settings window's page (D198), the find
+  pane, the right pane (notices and downloads), the Settings window's page (D198), the find
   bar (D139), the popup (the ☰ menu, Clear Browsing Data… and Keyboard
   Shortcuts, D180), the launchers New opens (D118), the terminals and the
   error pages (D141). They load only
@@ -898,7 +898,7 @@ main places over the top right of the page it finds in while it is open
 (`ui::find_bar`). Its messages are its own (`ui::parse_find`). A press
 on it is reported (`wrapper::on_click`) as `FindPressed`: the bar then
 has the keyboard again, which an arrangement leaves with it, and the
-downloads panel closes, as for a press in a page.
+popup closes, as for a press in a page.
 
 ```rust
 pub fn build_find(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
@@ -1137,9 +1137,9 @@ in, `bar_page`, below), so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
-- The bar, the pane, the downloads panel, the Settings window's page
-  (`assets/chrome/settings.html`), the popup (D180), the find bar, the
-  notice pane (`assets/chrome/notices.html`), the launcher, the error page, the placeholder card
+- The bar, the pane, the suggestion list (`assets/chrome/suggest.html`),
+  the Settings window's page (`assets/chrome/settings.html`), the popup
+  (D180), the find bar, the right pane (`assets/chrome/notices.html`), the launcher, the error page, the placeholder card
   (`assets/chrome/card.html`) and the Markdown editor (`assets/editor/editor.html`, W5) are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
   the error page's `assets/error/error.html`). Their policy,
@@ -3501,7 +3501,7 @@ A click on a content view, a launcher, a terminal or an error page is reported b
 (`wrapper::on_click`) and sent to the event loop as `Clicked`, with the
 view's key, so `main.rs` can move the focus to it (D38). A press on the
 pane is reported the same way, as `PaneClicked` (`build_pane`), so that it
-closes the downloads panel (D172).
+closes the popup.
 
 ```rust
 fn report_clicks(view: &WebView, to: &ViewSender) {
@@ -3512,8 +3512,7 @@ fn report_clicks(view: &WebView, to: &ViewSender) {
 
 A content view's dialogs are drawn by the platform (`wrapper::on_dialog`
 says when one is asked), and each is sent to the event loop as `Dialog`,
-so a page needing the user's attention closes the downloads panel
-(D172).
+so a page needing the user's attention closes the popup.
 
 ```rust
 fn report_dialogs(view: &WebView, to: &ViewSender) {

@@ -125,7 +125,7 @@ are made at launch), is drawn over the panel wherever WebKit's drawing of
 the page reaches, while the pointer goes to the panel. How far that is
 depends on the sizes, for reasons in WebKit's drawing not looked into:
 at 600 by 400 it hides a panel's lower rows, at 1200 by 800 none of
-them (the downloads panel's on-screen check, `downloads-panel` in the
+them (the right pane's on-screen check, `downloads-panel` in the
 integration tests).
 
 So the container draws its children itself, as `GtkContainer` does: in
@@ -181,9 +181,9 @@ drops meant for the view: GTK finds a drop's widget as the topmost widget
 under the pointer and then looks only up its parents (B42, found with the
 dimming that was here before, D148). No other view is dimmed (D176).
 
-Painted over the views, it would be painted over the downloads panel too
-(D172), the find bar (D139), the popup (D180) and the notice pane (the
-Human, 2026-12-04), the views that lie over a page: they are
+Painted over the views, it would be painted over the find bar (D139),
+the popup (D180) and the right pane (the Human, 2026-12-04 and
+2026-12-05), the views that lie over a page: they are
 the browser's own, drawn above the page and its outline (the
 coordinator's ruling, T3). So while they are shown their places are left
 out of the painting (`clear`): a clip of the whole container less those
@@ -301,8 +301,8 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32, seen: bool
 ### Over the others
 
 The views tile the window (`ui.md`), all but the ones over the pages:
-the downloads panel (D172), the find bar, the popup, the suggestion list
-and the notice pane. GTK stacks a widget's window made later over
+the find bar, the popup, the suggestion list and the right pane. GTK
+stacks a widget's window made later over
 its siblings, and a page's view, a dialog's panel and a divider can be
 made after a panel's view, which is made at launch, so `raise` puts a
 view's window over every sibling's, which puts the view on top both for
@@ -376,8 +376,7 @@ state says, so a pointer passing over it, or a drag with another button,
 does nothing.
 
 `on_press` is called for a press of any button on the strip, which moves
-nothing (a press alone isn't a drag); main closes the downloads panel on
-it (D172).
+nothing (a press alone isn't a drag); main closes the popup on it.
 
 The x is taken from the pointer's position on the screen, less the
 container's, rather than from the event's position in the strip, because
@@ -1119,7 +1118,7 @@ it is about to show; returning `false` lets it show) to
 `show-option-menu` (returning `false`
 lets WebKit show its own) to that menu's `close`. Each menu takes GTK's grab, and the window is then reported as having
 lost the keyboard (tao's `Focused(false)`; seen in T3's review, round 3,
-on a right-click in the downloads panel, and in M6 T8 on a `<select>`'s
+on a right-click in D172's downloads panel, and in M6 T8 on a `<select>`'s
 list in a view over the page), so main asks this before it
 takes a focus loss for the user leaving the window. The dismissal is
 logged (`menu-dismissed`) with whether the window is active then
@@ -2012,7 +2011,8 @@ another view gets that key, and the first view's flag stays set: the
 next key the user gives that view is let go by, and never reaches its
 page. Seen in the `find` scenario under CPU load: Ctrl+J in the find bar,
 whose Ctrl the bar's page answered only after J had opened the
-downloads panel and given it the keyboard; once the panel closed, the
+downloads panel (now the right pane) and given it the keyboard; once it
+closed, the
 Escape that should close the find bar was lost (M6 T31). The other view
 got a key that wasn't its own, too: a page's late Return could reach a
 terminal the user had clicked meanwhile, and run its line.

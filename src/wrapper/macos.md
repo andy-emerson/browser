@@ -175,11 +175,11 @@ registered types, passes over it (as for `Over`, below; unchecked on a
 Mac). No other view is dimmed (D176); the dimming D56 described was never
 built on macOS.
 
-The views main keeps over the others (the find bar, the notice pane,
-the downloads panel, D172, and the popup: `raise`, below) are drawn
+The views main keeps over the others (the find bar, the right pane and
+the popup: `raise`, below) are drawn
 above the outline (the coordinator's ruling, T3), so there is nothing to
 leave out of its drawing (`keep_clear`, which Linux needs, does nothing
-here). The notice pane's place over the pages, and a press on it going
+here). The right pane's place over the pages, and a press on it going
 to it rather than to the page beneath, are unchecked on a Mac: written
 to match Linux, where they are checked (`notice-float` in the
 integration tests).
@@ -478,11 +478,11 @@ pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32, _seen
 ### Over the others
 
 The views tile the window (`ui.md`), all but the ones over the pages:
-the downloads panel (D172), the find bar and the popup. AppKit draws a view's later subviews over its
+the right pane, the find bar, the suggestion list and the popup. AppKit draws a view's later subviews over its
 earlier ones, and wry adds each web view to the window's content view as
 it is built (`build_as_child`), so a page's view built after a panel's,
 which is made at launch, would cover it. Main calls `raise` for the
-find bar, the notice pane, the panels, the suggestion list and the popup
+find bar, the right pane, the suggestion list and the popup
 each time it arranges the views and each time the outline is set while
 one is shown (`draw_outline`, in `main.md`: the outline first, then the
 views over the pages in `raise_over`'s order, each over the one before,
@@ -505,8 +505,8 @@ move a view may take its first responder, which main gives back. The
 drop targets laid over the bar and a launcher (`Over`, under "Dialogs";
 "Taking drops on the launcher and the bar") are left where they are,
 over their own views. Unchecked on a Mac: that a move keeps the view's
-first responder and its page, and that the notice pane, the find bar,
-the panel, the suggestion list and the popup stay over the outline and
+first responder and its page, and that the right pane, the find bar,
+the suggestion list and the popup stay over the outline and
 the pages, in that order.
 
 ```rust
@@ -563,7 +563,7 @@ impl Container {
 
 `raise_dialogs` does nothing here. A page's dialog panel is a subview of
 the page's own view (under "Dialogs"), so it is above or below the
-notice pane as its page is, and raising it would mean raising the page
+right pane as its page is, and raising it would mean raising the page
 over the pane. So on macOS a dialog of a page under the pane is still
 covered by it where they overlap: unchecked on a Mac, and left open.
 
@@ -610,7 +610,7 @@ button's alone (the others have `rightMouseDragged:` and
 the release move nothing, as on Linux, where only motion moves the
 divider: a press alone would move the divider up to half its width, to
 centre it on the pointer (`ui::Ui::drag_divider`). A press of any button
-calls `on_press`, as on Linux, which closes the downloads panel (D172):
+calls `on_press`, as on Linux, which closes the popup:
 the left's (`mouseDown:`), the right's (`rightMouseDown:`) and the
 others' (`otherMouseDown:`), which call nothing else, so they never
 drag. Every press and its release (`mouseUp:`, `rightMouseUp:`,
@@ -961,7 +961,7 @@ AppKit's own hit-test of the window's content view at the press
 (`hitTest:`, given the point in the content view's superview's
 coordinates) finds this view or a view inside it (a dialog's panel). A
 press inside the view's bounds that lands on a view over it (the
-downloads panel, D172, or a divider) is that view's, not the page's; the
+right pane, the popup or a divider) is that view's, not the page's; the
 drop targets over a launcher and the bar answer no hit (`Over`), so a
 press there still finds the view under them. The event goes on
 unchanged. The monitor holds the view weakly, so a view
@@ -974,7 +974,7 @@ with the code before the hit-test: clicks in a page were reported
 pair moved the focus to it (step 116). Unchecked on a Mac under the
 hit-test (the review of T3, round 2): that clicks in a page are still
 reported, that step 116's focus move still happens, that a press on the
-downloads panel over a page is not reported as the page's (manual
+right pane over a page is not reported as the page's (manual
 check, step 90), and the monitor's removal after its view goes.
 
 ```rust
@@ -1163,7 +1163,10 @@ being up is never asked about here: it answers "none", always (the
 window losing key status while a menu is up is an ordinary focus loss
 there).
 Unchecked on a Mac (T3's review, round 3): that a right-click in the
-downloads panel leaves it open.
+right pane leaves the popup open. Unchecked on a Mac too (it can't be
+compiled here): the right pane's tabs, the bell's progress and the
+bar without its Downloads button (the Human, 2026-12-05), written to
+match Linux, where the `right-pane` scenario checks them.
 
 ```rust
 pub fn watch_menus(_view: &WebView) -> Rc<Cell<bool>> {

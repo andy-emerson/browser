@@ -1262,7 +1262,7 @@ pub enum Ended {
 ```
 
 When a shell ends, its terminal row ends with it (D53), and `main.md`
-gives `notice` as a notice in the notice pane (`main.md`, "The notices"). A clean exit gives no notice; any
+gives `notice` as a notice in the right pane (`main.md`, "The notices"). A clean exit gives no notice; any
 other end gives a one-line sentence saying it was an error, and why. Signal
 descriptions and error messages come from outside this code, so any control
 character in the sentence, a line break for instance, is replaced with a
