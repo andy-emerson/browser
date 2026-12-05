@@ -336,9 +336,9 @@ once the loop has ended, when there is no one left to tell.
   until a title comes or the page is found to have none
   (`title_changed`, under "Events from a page's view"); `judged`, the
   Markdown pages whose address is the file a link resolved to, with that
-  address and the refusal a link of that kind gets, which are checked
-  again as they open, kept over a restart in the navigator's file ("A
-  Markdown page");
+  address and the kind of link (`ui::Marks`), which are checked again as
+  they open, kept over a restart in the navigator's file ("A Markdown
+  page");
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
@@ -414,7 +414,7 @@ struct Browser {
     from_launcher: std::collections::HashSet<String>,
     loads: std::collections::HashSet<String>,
     blank_titles: std::collections::HashSet<String>,
-    judged: HashMap<String, (String, ui::Refused)>,
+    judged: ui::Marks,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -669,8 +669,8 @@ struct TerminalView {
 `launch` gets everything the browser needs before it shows anything, in
 this order: the data folder with the old site-data folder deleted, the
 navigator from its file (`ui::NavigatorFile::read`), logging a damaged
-file set aside, with `judged` taken from its pages' marks (`ui::Navigator::links`;
-"A Markdown page"), the window, opened where the file says (`open_window`),
+file set aside, with `judged` from the marks it holds (`ui::Marks`; "A
+Markdown page"), the window, opened where the file says (`open_window`),
 the container for the views, the content rules, the block lists' rules
 kept from before (`Lists::open`), the history of trusted visits (`ui::History::open`), logging a damaged
 file set aside too, and the settings (`ui::SettingsFile::read`, D180),
@@ -744,12 +744,10 @@ impl Browser {
     fn launch(event_loop: &EventLoop<AppEvent>, proxy: EventLoopProxy<AppEvent>, menus: wrapper::MenuBar) -> Browser {
         let (data, move_notice) = data_dir();
         delete_old_site_data(&data);
-        let (file, rows, aside) = ui::NavigatorFile::read(&data);
+        let (file, rows, judged, aside) = ui::NavigatorFile::read(&data);
         if let Some(a) = &aside {
             testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
         }
-        let judged: HashMap<String, (String, ui::Refused)> =
-            rows.links().map(|(id, url, link)| (id.to_string(), (url.to_string(), link.refused()))).collect();
         let window = open_window(event_loop, rows.frame());
         let container = wrapper::Container::new(&window);
         let commands = proxy.clone();
@@ -1765,6 +1763,7 @@ impl Browser {
             Some(page) => page,
             None => self.ui.rows.typed(&url),
         };
+        self.judged.remove(&page);
         if over_empty {
             self.from_launcher.insert(page.clone());
         }
@@ -3219,6 +3218,7 @@ impl Browser {
         }
         let into = if id == EMPTY && !urls.is_empty() { self.ui.rows.new_launcher() } else { id.to_string() };
         if self.ui.rows.dropped(&into, &urls) {
+            self.judged.remove(&into);
             if into != id {
                 self.from_launcher.insert(into);
             }
@@ -3411,7 +3411,9 @@ row, D176):
 
 - **New row** makes a launcher in a new row (D118), as the bar's New.
 - **Reopen closed row** brings back the last web page the user closed
-  (`ui::Navigator::reopen`), which `apply` opens, since it is shown.
+  (`ui::Navigator::reopen`), which `apply` opens, since it is shown. A
+  page made from a link keeps its mark under its new id (`judged`, "A
+  Markdown page").
 - **Open address** gives the bar's address field the keyboard with its
   text selected (`open_address`, below).
 - **Close row** closes the active page, as the pane's close button does:
@@ -3514,7 +3516,11 @@ impl Browser {
                 self.apply();
             }
             C::ReopenClosedRow => {
-                if self.ui.rows.reopen().is_some() {
+                let was = self.ui.rows.next_reopen().map(str::to_string);
+                if let Some(id) = self.ui.rows.reopen() {
+                    if let Some(mark) = was.and_then(|was| self.judged.remove(&was)) {
+                        self.judged.insert(id, mark);
+                    }
                     self.apply();
                 }
             }
@@ -3691,8 +3697,8 @@ a `file:` address no other link may hand the browser. So
 `open_markdown_here` does, and makes the same waiting lane, named by the
 link's text (taken by the link's address); selected, the page opens in
 the Markdown viewer, as any page with a Markdown file's address does ("A
-Markdown page"), checked again as `judged` (noted with the refusal a
-link from that kind of page gets). A link text that arrives later names
+Markdown page"), checked again as `judged` (noted with the kind of page
+the link came from). A link text that arrives later names
 it by the file's address, so it misses a local web page's link whose
 address isn't the file's own (one through a symbolic link, say): that
 lane shows its address until it loads. A Markdown page's always comes
@@ -3703,11 +3709,11 @@ impl Browser {
     fn open_markdown_behind(&mut self, id: &str, file: &str, title: &str) {
         let Ok(url) = self.user_address(file, false) else { return };
         let Some(page) = self.ui.rows.open_behind(id, &url, title) else { return };
-        let why = match self.running.get(id) {
-            Some(Running::Markdown(_)) => ui::Refused::MarkdownLink,
-            _ => ui::Refused::PageMarkdownLink,
+        let from = match self.running.get(id) {
+            Some(Running::Markdown(_)) => ui::LinkFrom::Markdown,
+            _ => ui::LinkFrom::Page,
         };
-        self.judged.insert(page.clone(), (url.clone(), why));
+        self.judged.insert(page.clone(), (url.clone(), from));
         testlog::event!("open-behind", { "entry": id, "url": url, "page": page, "title": title, "markdown": true });
         self.apply();
     }
@@ -4903,8 +4909,9 @@ sent as `ViewEvent::MarkdownBehind`, whose lane opens here once selected
 
 The last two give the page the address of the file the link resolved to,
 which the folder rule let through then, and note it in `judged` with the
-refusal a link of that kind gets (`ui::Refused::MarkdownLink` from a
-Markdown page, `PageMarkdownLink` from a web page). Such a page is
+kind of link (`ui::LinkFrom`), whose refusal it gets
+(`ui::Refused::MarkdownLink` from a Markdown page, `PageMarkdownLink`
+from a web page). Such a page is
 opened as `judged` (`markdown::Reach::judged`) for as long as it keeps
 that address: its name must still be the file it was, or the page is
 refused, with that refusal's notice (`markdown::Answer::Moved`). So a
@@ -4912,13 +4919,18 @@ lane that waited while its file was swapped for a symbolic link out of
 the folder shows nothing of where it leads. The check is made as the
 page is read, on the view's reader, as every read of the file is. A
 page the user named (typed, dropped or picked) isn't `judged`: its name
-may lead elsewhere, as a dotfiles manager's links do. `judged` outlives
-a restart (the Human, 2026-12-04: nothing changes over a restart): each
-save marks the page with its kind of link while its address is still the
-one noted (`link`, in `ui.md`'s navigator file), and the launch takes
-`judged` back from the marks, so a lane restored after a relaunch is
-checked as it opens, as it was before. A page that has gone elsewhere
-loses its mark at the next save.
+may lead elsewhere, as a dotfiles manager's links do. So an address
+typed into a page (`navigate_user`) or dropped or picked onto its
+launcher (`dropped`) takes the page out of `judged`, even one at the
+same address it was noted at: it opens by its name, and the next save
+writes it with no mark. A closed page reopened (Reopen closed row) comes
+back with a new id, and `judged` follows it there: it is the same link's
+page. `judged` outlives a restart (the Human, 2026-12-04: nothing
+changes over a restart): each save writes each page's mark while its
+address is still the one noted (`link`, in `ui.md`'s navigator file),
+and the launch takes `judged` back from the file, so a lane restored
+after a relaunch is checked as it opens, as it was before. A page that
+has gone elsewhere is written with no mark.
 
 What a web page has and a Markdown page doesn't: Back and Forward
 (opening a linked file replaces the page's view, so there is no history
@@ -4933,7 +4945,7 @@ impl Browser {
     fn open_markdown(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let Some(reach) = viewer::markdown::Reach::of(url) else { return false };
         let page = reach.page().to_string();
-        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, why)| why);
+        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| from.refused());
         let (reach, moved) = match judged {
             Some(why) => (reach.judged(), why),
             None => (reach, ui::Refused::MarkdownLink),
@@ -5010,8 +5022,8 @@ impl Browser {
             return;
         }
         testlog::event!("markdown-here", { "entry": id, "url": url });
-        let why = if asked.is_some() { ui::Refused::PageMarkdownLink } else { ui::Refused::MarkdownLink };
-        self.judged.insert(id.to_string(), (url.clone(), why));
+        let from = if asked.is_some() { ui::LinkFrom::Page } else { ui::LinkFrom::Markdown };
+        self.judged.insert(id.to_string(), (url.clone(), from));
         self.ui.rows.set_url(id, &url);
         self.ui.rows.set_title(id, "");
         self.stop(id);
@@ -6691,9 +6703,9 @@ the user's actions (`apply`), a zoom (`zoom`) and opening or closing the pane
 on a termination signal. Each save first takes the window's frame
 (`frame`, kept as it was while the window is full screen, maximized or
 minimized), so a window moved or resized is written with the next save,
-at quit at the latest; and gives each page its mark from `judged`
-(`ui::Navigator::set_links`), while the page's address is still the one
-noted there ("A Markdown page"). A change a page makes by itself (its
+at quit at the latest. The file is written with `judged`'s marks, each
+while its page's address is still the one noted there ("A Markdown
+page"). A change a page makes by itself (its
 address, its title) only changes the rows in memory, so it is written with
 the next save. An unchanged navigator is never rewritten. A write that
 fails is reported on standard error and in the test log, and the first
@@ -6705,8 +6717,7 @@ impl Browser {
         if let Some(f) = frame(&self.window) {
             self.ui.rows.set_frame(f);
         }
-        self.ui.rows.set_links(&self.judged);
-        match self.file.save(&self.ui.rows) {
+        match self.file.save(&self.ui.rows, &self.judged) {
             ui::Saved::Unchanged => {}
             ui::Saved::Written => testlog::event!("navigator-saved", {}),
             ui::Saved::Failed { error, notice } => {

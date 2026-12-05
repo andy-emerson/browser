@@ -3326,7 +3326,7 @@ ITEM_VERSIONS = (5, NAV_VERSION)
 
 
 def nav_row_tables(nav):
-    """A parsed file's row tables, in the list's order: version 5's loose
+    """A parsed file's row tables, in the list's order: version 5's or 6's loose
     rows and sections' rows, or an older file's [[row]] tables."""
     if not isinstance(nav, dict):
         return []
@@ -3340,8 +3340,8 @@ def nav_row_tables(nav):
 
 
 def nav_rows(nav):
-    """A parsed version-2 to -5 file's rows as (row id, [page, ...]),
-    first on the left; each page a dict with id, title, url and kind. None
+    """A parsed version-2 to -6 file's rows as (row id, [page, ...]),
+    first on the left; each page a dict with id, title, url and kind (and its zoom and link mark where it has them). None
     if `nav` is none of them."""
     if not nav or nav.get("version") not in (2, 3, 4) + ITEM_VERSIONS:
         return None
@@ -3359,12 +3359,12 @@ def saved_page(r, i):
 
 
 def nav_pages(nav):
-    """Every page in a parsed version-2 to -5 file, in row order, first on the left."""
+    """Every page in a parsed version-2 to -6 file, in row order, first on the left."""
     return [p for _, pages in (nav_rows(nav) or []) for p in pages]
 
 
 def nav_shape(nav):
-    """A version-2 to -5 file's rows as [(row id, [page id, ...])], or None."""
+    """A version-2 to -6 file's rows as [(row id, [page id, ...])], or None."""
     rows = nav_rows(nav)
     return None if rows is None else [(r, [p.get("id") for p in pages]) for r, pages in rows]
 
@@ -4904,8 +4904,8 @@ def latest_log(before):
 
 
 def scenario_navigator_writes():
-    """navigator.toml (version 5: the rows and sections, the pane and the
-    window, M6) is written when its text changes, and only then: after
+    """navigator.toml (version 6: the rows and sections, the pane and the
+    window, M6, and W4's link marks) is written when its text changes, and only then: after
     each structural action (a page moved into a row, a page moved out of
     it into a new row, a row moved, a page closed; the first two were
     pairing and unpairing before D179) the file holds the rows as they now
@@ -33996,7 +33996,8 @@ def scenario_markdown_viewer_behind():
 def scenario_markdown_behind_relaunch():
     """A lane made from a page's link stays checked over a restart (the
     Human, 2026-12-04: nothing changes over a restart; navigator.toml
-    version 6's `link` mark).
+    version 6's `link` mark), and over a close and Reopen closed row; an
+    address the user types into it opens it by its name.
 
     Run 1: notes/relaunch.html, typed into the first row, has two links,
     each over half the page: b.md ("Notes B") above, c.md ("Notes C")
@@ -34005,14 +34006,29 @@ def scenario_markdown_behind_relaunch():
     file holds both lanes marked `link = "page"` (a web page's link), and
     the page they came from unmarked.
 
-    Between the runs b.md is swapped for a symbolic link to ../secret.md.
+    Between runs 1 and 2, b.md is swapped for a symbolic link to
+    ../secret.md.
 
-    Run 2, on that file: c.md's lane, selected, opens in the viewer
-    judged, its page served (control). b.md's lane, selected, opens
-    judged and its page is refused as Moved, with the notice a web page's
-    Markdown link gets ("Only Markdown files in this page's folder open
-    from here", Refused::PageMarkdownLink); nothing of secret.md is
-    served."""
+    Run 2, on that file:
+    1. c.md's lane, selected, opens in the viewer judged, its page served
+       (control).
+    2. b.md's lane, selected, opens judged and its page is refused as
+       Moved, with the notice a web page's Markdown link gets ("Only
+       Markdown files in this page's folder open from here",
+       Refused::PageMarkdownLink); nothing of secret.md is served.
+    3. b.md's address typed into its lane is a page the user named: it
+       opens unjudged, by its name, and is served.
+    4. c.md's lane is closed (b.md's stays selected), c.md is swapped for
+       a symbolic link to ../secret.md, and Ctrl+Shift+T reopens the lane
+       under a new id: it opens judged and is refused as Moved.
+    The run quits: the file holds the reopened lane marked under its new
+    id, and b.md's lane unmarked.
+
+    Run 3, on that file: the reopened lane, selected, opens judged and is
+    refused as Moved. Home makes it the launcher in its place, keeping its
+    id, and c.md picked from the launcher's drop card (the file-choice
+    hook) is a page the user named: it opens unjudged and is served, and
+    the file at quit holds the lane unmarked."""
     label = "markdown behind relaunch"
     reset_server_log()
     root = markdown_tree("behind-relaunch")
@@ -34051,7 +34067,6 @@ def scenario_markdown_behind_relaunch():
                                             f"{name}.md opened behind", after=t)
             if not seen[f"{name} behind"]:
                 return
-        seen["saved"] = logged(lambda e: e["event"] == "navigator-saved", "the lanes saved", after=t)
         seen["end"] = time.time()
 
     log1 = steps_run(None, run1, data_dir=data)
@@ -34068,41 +34083,233 @@ def scenario_markdown_behind_relaunch():
     (notes / "b.md").symlink_to("../secret.md")
     seen2 = {}
 
-    def run2(st):
+    def opens(seen, name, page, url, after):
+        seen[f"{name} opened"] = logged(is_event("entry-opened", entry=page, kind="markdown", url=url),
+                                        f"{name}: the lane opens in the viewer", after=after)
+        seen[f"{name} served"] = logged(lambda e: e["event"] == "markdown-request"
+                                        and e["detail"]["url"] == at + url.rsplit("/", 1)[1],
+                                        f"{name}: its page answered", after=after)
+
+    def relaunched(st):
         if not (window_id() and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
-            return
+            return None
         if not handled(st, "bar", {"type": "toggle-pane"}):
+            return None
+        return logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], c_url)[1] is not None, "the lanes listed")
+
+    def run2(st):
+        pane = relaunched(st)
+        b_row, b_page = pane_page(pane and pane["detail"], b_url)
+        c_row, c_page = pane_page(pane and pane["detail"], c_url)
+        if not (b_row and c_row):
             return
-        pane = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], b_url)[1] is not None
-                      and pane_page(e["detail"], c_url)[1] is not None, "both lanes listed")
-        if not pane:
+        # 1. c.md's lane, unchanged.
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": c_row["id"]}):
             return
-        for name, url in (("c", c_url), ("b", b_url)):
-            row, page = pane_page(pane["detail"], url)
-            t = seen2[f"t select {name}"] = time.time()
-            if not handled(st, "pane", {"type": "select", "row": row["id"]}):
-                return
-            seen2[f"{name} opened"] = logged(is_event("entry-opened", entry=page["id"], kind="markdown", url=url),
-                                             f"{name}.md's lane opens in the viewer", after=t)
-            seen2[f"{name} served"] = logged(lambda e: e["event"] == "markdown-request"
-                                             and e["detail"]["url"] == at + f"{name}.md", f"{name}.md's page answered",
-                                             after=t)
+        opens(seen2, "c", c_page["id"], c_url, t)
+        # 3. b.md's lane, swapped before the relaunch.
+        t = seen2["t select b"] = time.time()
+        if not handled(st, "pane", {"type": "select", "row": b_row["id"]}):
+            return
+        opens(seen2, "b", b_page["id"], b_url, t)
         seen2["b notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal,
-                                   "the moved page's notice", after=seen2["t select b"])
+                                   "the moved page's notice", after=t)
+        # 4. Its address typed: named by the user.
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": b_url}):
+            return
+        opens(seen2, "b typed", b_page["id"], b_url, t)
+        # 2. c's lane closed (b's stays selected), c.md swapped, the lane reopened.
+        t = time.time()
+        if not handled(st, "pane", {"type": "close", "page": c_page["id"]}):
+            return
+        logged(lambda e: e["event"] == "pane" and c_page["id"] not in [p.get("id") for p in pane_pages(e["detail"])],
+               "c's lane gone", after=t)
+        (notes / "c.md").unlink()
+        (notes / "c.md").symlink_to("../secret.md")
+        t = seen2["t reopen"] = time.time()
+        xdo("key", "ctrl+shift+t")
+        reopened = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "markdown"
+                          and e["detail"]["url"] == c_url, "c's lane reopened", after=t)
+        if not reopened:
+            return
+        seen2["reopened"] = reopened["detail"]["entry"]
+        opens(seen2, "c reopened", seen2["reopened"], c_url, t)
         seen2["end"] = time.time()
 
     log2 = steps_run(None, run2, data_dir=data)
     ev2 = events(log2)
     check(f"{label}: control: every step of run 2 was reached", seen2.get("end") is not None, sorted(seen2))
-    c_open, c_req = [(seen2.get(k) or {}).get("detail") or {} for k in ("c opened", "c served")]
+    got = {k: [(seen2.get(f"{k} {w}") or {}).get("detail") or {} for w in ("opened", "served")]
+           for k in ("c", "c reopened", "b", "b typed")}
+    (c_open, c_req), (r_open, r_req), (b_open, b_req), (t_open, t_req) = got.values()
     check(f"{label}: control: relaunched, a lane whose file is unchanged opens, judged, its page served",
           c_open.get("judged") is True and c_req.get("status") == 200 and c_req.get("refused") is None, (c_open, c_req))
-    b_open, b_req = [(seen2.get(k) or {}).get("detail") or {} for k in ("b opened", "b served")]
+    check(f"{label}: a link-made lane closed and reopened under a new id is still checked: refused once its file "
+          "leads out of the folder",
+          r_open.get("judged") is True and r_req.get("refused") == "Moved" and seen2.get("reopened") != c_open.get("entry"),
+          (r_open, r_req))
     secret = [e["detail"] for e in ev2 if e["event"] == "markdown-request" and "secret" in e["detail"]["url"]]
     check(f"{label}: relaunched, a lane whose file now leads out of the folder is refused when selected, "
           "with a web page's link's notice",
           b_open.get("judged") is True and b_req.get("refused") == "Moved" and bool(seen2.get("b notice"))
           and secret == [], (b_open, b_req, secret))
+    check(f"{label}: its address typed into it opens it by its name, unjudged, and served",
+          t_open.get("judged") is False and t_req.get("status") == 200 and t_req.get("refused") is None, (t_open, t_req))
+    pages2 = nav_pages(read_nav(data))
+    marked2 = {p.get("id"): p.get("link") for p in pages2 if p.get("url") in (b_url, c_url)}
+    check(f"{label}: run 2's file holds the reopened lane marked under its new id, and the typed lane unmarked",
+          marked2 == {seen2.get("reopened"): "page", (b_open or {}).get("entry"): None}, marked2)
+
+    seen3 = {}
+
+    def run3(st):
+        pane = relaunched(st)
+        row, page = pane_page(pane and pane["detail"], c_url)
+        t = time.time()
+        if not (row and handled(st, "pane", {"type": "select", "row": row["id"]})):
+            return
+        opens(seen3, "c", page["id"], c_url, t)
+        t = time.time()
+        if not (handled(st, "bar", {"type": "home"}) and made_home(page["id"], t, "Home in the reopened lane")):
+            return
+        t = click_drop_card(st, window_id(), "pick c.md")
+        if not t:
+            return
+        opens(seen3, "c picked", page["id"], c_url, t)
+        seen3["page"] = page["id"]
+        seen3["end"] = time.time()
+
+    steps_run(None, run3, data_dir=data, extra={"MAKO_TEST_FILE_CHOICE": json.dumps([str(notes / "c.md")])})
+    r3_open, r3_req = [(seen3.get(k) or {}).get("detail") or {} for k in ("c opened", "c served")]
+    check(f"{label}: control: every step of run 3 was reached", seen3.get("end") is not None, sorted(seen3))
+    check(f"{label}: relaunched again, the reopened lane is still checked, and refused",
+          r3_open.get("judged") is True and r3_req.get("refused") == "Moved", (r3_open, r3_req))
+    p_open, p_req = [(seen3.get(k) or {}).get("detail") or {} for k in ("c picked opened", "c picked served")]
+    check(f"{label}: Home, then its file picked onto the launcher, opens it by its name, unjudged, and served",
+          p_open.get("judged") is False and p_req.get("status") == 200 and p_req.get("refused") is None, (p_open, p_req))
+    picked = next((p for p in nav_pages(read_nav(data)) if p.get("id") == seen3.get("page")), {})
+    check(f"{label}: run 3's file holds the picked lane at c.md, unmarked",
+          picked.get("url") == c_url and "link" not in picked, picked)
+
+
+def scenario_markdown_viewer_relaunch():
+    """Lanes made from a Markdown page's links stay checked over a restart
+    (`link = "markdown"`), whether they waited, were opened before the
+    quit, or are the page that followed a link in its own place.
+
+    notes/a.md, typed into the first row, links in order: b.md, c.md,
+    e.md, d.md. Run 1 opens b.md, c.md and e.md behind (Ctrl+Return),
+    follows d.md in a.md's own place (Return: markdown-here, so the first
+    lane is now d.md, judged), and selects c.md's lane, which opens
+    judged and is served. The run quits: its file holds the b, c and e
+    lanes and the first lane (d.md) marked `link = "markdown"`.
+
+    Between the runs b.md, c.md and d.md are swapped for symbolic links to
+    ../secret.md; e.md stays.
+
+    Run 2, on that file: e.md's lane, selected, opens judged and is served
+    (control); each of b.md's, c.md's and the first lane, selected, opens
+    judged and is refused as Moved, with the notice a Markdown page's
+    link gets ("Only Markdown files in this file's folder, and web pages,
+    open from here", Refused::MarkdownLink); nothing of secret.md is
+    served."""
+    label = "markdown viewer relaunch"
+    reset_server_log()
+    root = markdown_tree("viewer-relaunch")
+    notes = root / "notes"
+    for n in ("c", "d", "e"):
+        (notes / f"{n}.md").write_text(f"# Page {n.upper()}\n")
+    (notes / "a.md").write_text("# Page A\n\n[Notes B](b.md)\n\n[Notes C](c.md)\n\n[Notes E](e.md)\n\n[Notes D](d.md)\n")
+    url = {n: "file://" + str(notes / f"{n}.md") for n in "abcde"}
+    at = "mako-md://local" + urllib.parse.quote(str(notes)) + "/"
+    refusal = "Only Markdown files in this file's folder, and web pages, open from here"
+    data = WORK / f"md-viewer-relaunch-{time.time_ns()}"
+    seen = {}
+
+    def served(n):
+        return lambda e: e["event"] == "markdown-request" and e["detail"]["url"] == at + f"{n}.md"
+
+    def run1(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url["a"]}):
+            return
+        if not (md_opened("e1", url["a"], t, "a.md in the viewer") and md_request(at + "a.md", 200, t, "a.md served")):
+            return
+        for n, tabs in (("b", 1), ("c", 2), ("e", 3)):
+            t = md_key_link(wid, ["Tab"] * tabs + ["ctrl+Return"], f"{n} behind")
+            seen[f"{n} behind"] = logged(is_event("open-behind", entry="e1", url=url[n]), f"{n}.md opened behind", after=t)
+            if not seen[f"{n} behind"]:
+                return
+        t = md_key_link(wid, ["Tab"] * 4 + ["Return"], "d here")
+        seen["d here"] = logged(is_event("markdown-here", entry="e1", url=url["d"]), "d.md followed in place", after=t)
+        seen["d opened"] = md_opened("e1", url["d"], t, "d.md in the first lane's viewer")
+        if not seen["d opened"]:
+            return
+        pane = None
+        if handled(st, "bar", {"type": "toggle-pane"}):
+            pane = logged(lambda e: e["event"] == "pane" and pane_page(e["detail"], url["c"])[1] is not None,
+                          "c's lane listed")
+        row, page = pane_page(pane and pane["detail"], url["c"])
+        t = time.time()
+        if not (row and handled(st, "pane", {"type": "select", "row": row["id"]})):
+            return
+        seen["c opened"] = md_opened(page["id"], url["c"], t, "c.md's lane opened in run 1")
+        seen["c served"] = logged(served("c"), "c.md served in run 1", after=t)
+        seen["end"] = time.time()
+
+    steps_run(None, run1, data_dir=data)
+    c1 = [(seen.get(k) or {}).get("detail") or {} for k in ("d opened", "c opened", "c served")]
+    check(f"{label}: control: run 1 opened three lanes behind, followed d.md in place, and opened c.md's lane, judged",
+          seen.get("end") is not None and c1[0].get("judged") is True and c1[1].get("judged") is True
+          and c1[2].get("status") == 200, (sorted(seen), c1))
+    kept = {n: (saved_page_of(data, url[n]) or {}).get("link") for n in "bcde"}
+    first = next((p for p in nav_pages(read_nav(data)) if p.get("id") == "e1"), {})
+    check(f"{label}: run 1's file marks the four link-made pages as a Markdown page's link, the first lane at d.md",
+          kept == {n: "markdown" for n in "bcde"} and first.get("url") == url["d"], (kept, first))
+
+    for n in "bcd":
+        (notes / f"{n}.md").unlink()
+        (notes / f"{n}.md").symlink_to("../secret.md")
+    seen2 = {}
+
+    def run2(st):
+        if not (window_id() and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        if not handled(st, "bar", {"type": "toggle-pane"}):
+            return
+        pane = logged(lambda e: e["event"] == "pane" and all(pane_page(e["detail"], url[n])[1] for n in "bcde"),
+                      "the four lanes listed")
+        if not pane:
+            return
+        for n in "ebcd":
+            row, page = pane_page(pane["detail"], url[n])
+            t = seen2[f"t {n}"] = time.time()
+            if not handled(st, "pane", {"type": "select", "row": row["id"]}):
+                return
+            seen2[f"{n} opened"] = md_opened(page["id"], url[n], t, f"{n}.md's lane in the viewer")
+            seen2[f"{n} served"] = logged(served(n), f"{n}.md's page answered", after=t)
+        seen2["notice"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["detail"] == refusal,
+                                 "the moved pages' notice", after=seen2["t b"])
+        seen2["end"] = time.time()
+
+    log2 = steps_run(None, run2, data_dir=data)
+    ev2 = events(log2)
+    check(f"{label}: control: every step of run 2 was reached", seen2.get("end") is not None, sorted(seen2))
+    got = {n: [(seen2.get(f"{n} {w}") or {}).get("detail") or {} for w in ("opened", "served")] for n in "ebcd"}
+    check(f"{label}: control: relaunched, the lane whose file is unchanged opens, judged, its page served",
+          got["e"][0].get("judged") is True and got["e"][1].get("status") == 200 and got["e"][1].get("refused") is None,
+          got["e"])
+    secret = [e["detail"] for e in ev2 if e["event"] == "markdown-request" and "secret" in e["detail"]["url"]]
+    for n, what in (("b", "a lane that waited"), ("c", "a lane opened before the quit"),
+                    ("d", "the page that followed a link in its own place")):
+        check(f"{label}: relaunched, {what} is still checked: refused once its file leads out of the folder",
+              got[n][0].get("judged") is True and got[n][1].get("refused") == "Moved" and secret == [], (got[n], secret))
+    check(f"{label}: the refusal's notice is a Markdown page's link's", bool(seen2.get("notice")))
 
 
 def pane_raw(st, label):
@@ -35094,6 +35301,7 @@ SCENARIOS = {
     "markdown-behind": scenario_markdown_behind,
     "markdown-viewer-behind": scenario_markdown_viewer_behind,
     "markdown-behind-relaunch": scenario_markdown_behind_relaunch,
+    "markdown-viewer-relaunch": scenario_markdown_viewer_relaunch,
     "markdown-stall": scenario_markdown_stall,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
