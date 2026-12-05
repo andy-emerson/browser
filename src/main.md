@@ -4182,9 +4182,11 @@ fn open_settings_window(event_loop: &EventLoop<AppEvent>, parent: &Window) -> wr
 ```
 
 `open_settings` shows the window and gives it, and its page, the
-keyboard, and tells the page the tab to show when a notice's Settings
-opened it (`tab`, `ui::SettingsState`; none from the menu or ☰) (`ViewWindow::show`, which also brings it to the front, placed
-as above if it was closed, logged as `settings-place`). The Settings
+keyboard (`ViewWindow::show`, which also brings it to the front, placed
+as above if it was closed, logged as `settings-place`). It tells the
+page the tab to show when a notice's Settings opened it (`tab` in
+`ui::SettingsState`, kept until the page is ready by
+`ui::SettingsTabAsk`); from the menu or ☰ it names none. The Settings
 window's outer size is never read on Linux before it has been on the
 display (`settings_shown`): tao 0.37 seeds a window's outer size from
 its position (`root_origin`) until GTK first reports its frame, so an

@@ -2531,8 +2531,9 @@ note, one for At launch and one for each member of the trust switch
 whose time goes under its button. The window is `SETTINGS_WIDTH` wide
 and as tall as the tab row and the taller panel (Trust's, on both
 systems: 430 high, the Mac's title bar besides), so either panel fits
-without scrolling and choosing a tab never changes the window's size,
-as a GNOME preferences window keeps its size from page to page. The
+without scrolling and choosing a tab never changes the window's size
+(a settings window that keeps its size from tab to tab is the familiar
+kind; the Agent's choice, not checked against any one app). The
 page's CSS gives the same sizes. The window is this size on every
 screen, and a screen with less room than that cuts its bottom off,
 since only its place is put on a screen (`settings_frame`), not its
@@ -9191,8 +9192,8 @@ order, each a pair of keys), and At launch (`trustAtLaunch`); and the
 tab to show (`tab`, `general` or `trust`), given only with the state
 sent as a notice's Settings opens the window, at the tab its setting
 lives on (`NoticeKind::settings_tab`: At launch and Passwords in
-addresses are Trust's), as System Settings and Chrome open at the
-relevant page; with any other state none, and the page keeps the tab it
+addresses are Trust's), the familiar way to a setting from where it is
+mentioned; with any other state none, and the page keeps the tab it
 shows (General when the window opens from the menu or ☰, as it is put
 back there on closing). The tab is never saved. Every field is a string,
 a number, a flag or a list of them, so it always serializes.

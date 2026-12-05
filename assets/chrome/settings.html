@@ -11,11 +11,12 @@
    (the Human, 2026-12-05), General and Trust, shows one panel at a time:
    General holds the General and Terminal groups, Trust the Trust and
    Block lists groups, each group under a small label. Its sizes are
-   ui.md's: the tab row SETTINGS_TABS, then SETTINGS_PADDING above and
-   below the panel, each group's label SETTINGS_HEADING, each setting's
+   ui.md's: the tab row SETTINGS_TABS (8 above a 26-high tab in 2 of
+   the control's grey all round), then SETTINGS_PADDING above and below
+   the panel, each group's label SETTINGS_HEADING, each setting's
    row SETTINGS_ROW, the block lists' SETTINGS_LISTS_ROW (the Trust
    group's note, At launch and each of its members a SETTINGS_ROW too);
-   the window is as tall as the taller panel, so either fits without
+   the window is as tall as the tab row and the taller panel, so either fits without
    scrolling and choosing a tab never changes the window's size. A
    notice makes its row taller, and the panel then scrolls. Greys only,
    in light and dark as the engine prefers (the Appearance setting, or
@@ -314,7 +315,9 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
         if (document.activeElement && document.activeElement.closest("#tabs")) document.activeElement.blur();
       }
       // A notice's Settings names the tab its setting is on; any other
-      // state names none, and the tab shown stays.
+      // state names none, and the tab shown stays. Switching from General
+      // while a Home address is half typed takes the field away, which
+      // sends it as leaving the field always does (its change).
       if (next.open && TABS.includes(next.tab)) showTab(next.tab, false);
       showNotice($("home-notice"), next.noticeFor === "home" ? next.notice : "");
       const folder = next.downloads || "The system's Downloads folder";
