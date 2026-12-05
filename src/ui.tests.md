@@ -6921,6 +6921,30 @@ fn a_refused_password_offers_settings_until_it_would_open() {
 }
 ```
 
+A notice's Settings opens the window at the tab its setting lives on
+(the coordinator's ruling, 2026-12-05): At launch and Passwords in
+addresses are both on Trust; a kind with no Settings answer names
+General. The state the page is sent names the tab as the page reads it,
+`general` or `trust`, or none (null), when the page keeps its own. This
+fails if a notice's Settings would open at a tab without its setting,
+or the tab's words aren't the page's.
+
+```rust
+#[test]
+fn a_notices_settings_names_the_tab_its_setting_is_on() {
+    for kind in [NoticeKind::TrustAtLaunch, NoticeKind::PasswordRefused] {
+        assert!(kind.actions().contains(&NoticeAction::Settings), "{kind:?}");
+        assert_eq!(kind.settings_tab(), SettingsTab::Trust, "{kind:?}");
+    }
+    assert_eq!(NoticeKind::ShellEnded("x".into()).settings_tab(), SettingsTab::General);
+    assert_eq!(serde_json::to_value([Some(SettingsTab::General), Some(SettingsTab::Trust), None]).unwrap(), serde_json::json!(["general", "trust", null]));
+    let page = include_str!("../assets/chrome/settings.html");
+    for tab in ["general", "trust"] {
+        assert!(page.contains(&format!(r#"id="tab-{tab}""#)), "the page has the {tab} tab Rust names");
+    }
+}
+```
+
 Identical notices merge into one with a count (the Human, 2026-12-04):
 the same kind, text and subject counts the open one up, moves it to the
 newest place and gives it the new time, keeping its id; anything that

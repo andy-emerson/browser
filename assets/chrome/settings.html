@@ -224,7 +224,8 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   // the only one in the Tab order (the other's tabindex is -1), so Tab
   // goes from it into its panel. Which tab is shown is the page's alone:
   // Rust is told nothing, it is kept while the window is open, and the
-  // window opens at General (`update`, below), as most apps' settings do.
+  // window opens at General (`update`, below), as most apps' settings do,
+  // or at the tab Rust names when a notice's Settings opened it.
   const TABS = ["general", "trust"];
   const tabs = Object.fromEntries(TABS.map((t) => [t, $("tab-" + t)]));
   const panels = Object.fromEntries(TABS.map((t) => [t, $("panel-" + t)]));
@@ -312,6 +313,9 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
         showTab("general", false);
         if (document.activeElement && document.activeElement.closest("#tabs")) document.activeElement.blur();
       }
+      // A notice's Settings names the tab its setting is on; any other
+      // state names none, and the tab shown stays.
+      if (next.open && TABS.includes(next.tab)) showTab(next.tab, false);
       showNotice($("home-notice"), next.noticeFor === "home" ? next.notice : "");
       const folder = next.downloads || "The system's Downloads folder";
       $("downloads-folder").textContent = folder;

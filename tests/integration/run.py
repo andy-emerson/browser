@@ -3202,6 +3202,12 @@ def scenario_typed_password():
         s["action"] = t and logged(is_event("notice-action", id=nid, action="settings"), "Settings acted on", after=t)
         s["window"] = t and logged(is_event("settings-window", open=True), "the Settings window", after=t)
         s["gone"] = t and bell_at(t, 0, "the notice answered")
+        # At the Trust tab, where Passwords in addresses is (the
+        # coordinator, 2026-12-05).
+        s["tab state"] = t and settings_state(t, lambda d: d.get("open") is True, "the window's state, by the notice")
+        reads = iter(range(10 ** 6))
+        s["tab items"] = t and shows(lambda: settings_items(st, f"password notice's Settings {next(reads)}"),
+                                     lambda v: settings_tab_shown(v, "trust"), "the Trust tab shown")
         f = flip(st, True)
         if not f:
             return
@@ -3267,6 +3273,10 @@ def scenario_typed_password():
     check(f"{label}: the notice's Settings opens the Settings window, and answers it",
           bool(s.get("action")) and bool(s.get("window")) and bool(s.get("gone")),
           (s.get("action"), s.get("window"), s.get("gone")))
+    pw = (s.get("tab items") or {}).get("select#trust-address-passwords") or {}
+    check(f"{label}: ... at the Trust tab, Passwords in addresses shown, Rust naming it (tab: trust)",
+          (s.get("tab state") or {}).get("tab") == "trust" and settings_tab_shown(s.get("tab items"), "trust")
+          and pw.get("visible") is True, ((s.get("tab state") or {}).get("tab"), pw))
     auths = [e.get("auth") for e in (s.get("trusted asked") or [])]
     check(f"{label}: trusted, the address opens, and the server gets the typed name and password",
           bool(s.get("loaded")) and want_auth in auths, (s.get("loaded"), auths))
@@ -29049,6 +29059,9 @@ def scenario_favicons():
 #             checking, notice, trust}  the state sent to the window's page,
 #                                       and whether the window is open;
 #                                       trust: [[member, setting]] (M6 T28)
+#                                       tab: the tab the page is told to
+#                                       show ("trust" from a notice's
+#                                       Settings), else null
 #   trust-links {members, ends_pages}   a member of the trust switch set
 #                                       (members: {key: {link, looser}});
 #                                       ends_pages: every web page ended
@@ -30910,8 +30923,11 @@ def scenario_notice_trust_now():
 
 def scenario_notice_settings():
     """As notice-trust-now, with Settings: a real click on it, once the
-    line is expanded, opens the Settings window, and the notice goes (it
-    was answered); the switch stays untrusted."""
+    line is expanded, opens the Settings window at its Trust tab, where
+    At launch is (the coordinator, 2026-12-05), and the notice goes (it
+    was answered); the switch stays untrusted. Closed, and opened again
+    by Ctrl+, (Settings…), the window is at General: only a notice names
+    a tab."""
     reset_server_log()
     label = "notice settings"
     data = WORK / f"notice-settings-{time.time_ns()}"
@@ -30935,6 +30951,17 @@ def scenario_notice_settings():
         seen["window"] = logged(is_event("settings-window", open=True), "the Settings window to open", after=t)
         seen["gone"] = bell_at(t, 0, "the notice gone")
         watch_on(t, 0.5)  # the subject: no flip follows
+        # At the Trust tab, where At launch is (the coordinator, 2026-12-05).
+        seen["tab state"] = settings_state(t, lambda d: d.get("open") is True, "the window's state, opened by the notice")
+        reads = iter(range(10 ** 6))
+        seen["tab items"] = shows(lambda: settings_items(st, f"opened by the notice {next(reads)}"),
+                                  lambda v: settings_tab_shown(v, "trust"), "the Trust tab shown")
+        # Closed, and opened by Ctrl+, (Settings…): at General, as ever.
+        t = time.time()
+        xdo("key", "Escape")
+        if settings_closed(t, "after the notice's Settings") and settings_by_key("after the notice's Settings"):
+            seen["key state"] = settings_state(t, lambda d: d.get("open") is True, "the window's state, by Ctrl+,")
+            seen["key items"] = settings_items(st, "opened by Ctrl+,")
 
     steps_run(None, drive, data_dir=data)
     ev = events(CURRENT["log"])
@@ -30945,6 +30972,13 @@ def scenario_notice_settings():
           (seen.get("action"), seen.get("window"), seen.get("gone")))
     flips = [e for e in ev if e["event"] == "trust-changed"]
     check(f"{label}: ... and the switch stays untrusted", bool(seen.get("t")) and flips == [], flips)
+    tal = (seen.get("tab items") or {}).get("select#trust-at-launch") or {}
+    check(f"{label}: ... the window opening at the Trust tab, At launch's, Rust naming it (tab: trust)",
+          (seen.get("tab state") or {}).get("tab") == "trust" and settings_tab_shown(seen.get("tab items"), "trust")
+          and tal.get("visible") is True, ((seen.get("tab state") or {}).get("tab"), tal))
+    check(f"{label}: closed and opened again by Ctrl+, it opens at General, Rust naming no tab",
+          bool(seen.get("key state")) and seen["key state"].get("tab") is None
+          and settings_tab_shown(seen.get("key items"), "general"), (seen.get("key state") or {}).get("tab"))
 
 
 def scenario_notice_relevance():

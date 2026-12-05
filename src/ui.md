@@ -3902,6 +3902,13 @@ impl NoticeKind {
         self.actions().is_empty()
     }
 
+    pub fn settings_tab(&self) -> SettingsTab {
+        match self {
+            NoticeKind::TrustAtLaunch | NoticeKind::PasswordRefused => SettingsTab::Trust,
+            _ => SettingsTab::General,
+        }
+    }
+
     pub fn has_condition(&self) -> bool {
         matches!(self, NoticeKind::TrustAtLaunch | NoticeKind::PageNotOpened { .. } | NoticeKind::PasswordRefused)
     }
@@ -9173,8 +9180,15 @@ with the setting it is about (`home` or `downloads`): why what the user
 set was refused; whether the window is open (`open`), so that it puts
 an unfinished Home address back as it closes, whatever closed it; and
 each member of the trust switch with its setting (`trust`, in `MEMBERS`'
-order, each a pair of keys), and At launch (`trustAtLaunch`). Every field is a string, a number, a flag
-or a list of them, so it always serializes.
+order, each a pair of keys), and At launch (`trustAtLaunch`); and the
+tab to show (`tab`, `general` or `trust`), given only with the state
+sent as a notice's Settings opens the window, at the tab its setting
+lives on (`NoticeKind::settings_tab`: At launch and Passwords in
+addresses are Trust's), as System Settings and Chrome open at the
+relevant page; with any other state none, and the page keeps the tab it
+shows (General when the window opens from the menu or ☰, as it is put
+back there on closing). The tab is never saved. Every field is a string,
+a number, a flag or a list of them, so it always serializes.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -9194,6 +9208,14 @@ pub struct SettingsState {
     pub notice_for: String,
     pub trust: Vec<(Member, Link)>,
     pub trust_at_launch: TrustAtLaunch,
+    pub tab: Option<SettingsTab>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SettingsTab {
+    General,
+    Trust,
 }
 ```
 

@@ -1533,7 +1533,7 @@ impl Browser {
             ChromeMessage::New {} => self.act(ui::Command::NewRow),
             ChromeMessage::Home {} => self.act(ui::Command::Home),
             ChromeMessage::ToggleDownloads {} => self.act(ui::Command::ShowDownloads),
-            ChromeMessage::OpenSettings {} => self.open_settings(),
+            ChromeMessage::OpenSettings {} => self.open_settings(None),
             ChromeMessage::CloseDownloads {} | ChromeMessage::ClosePopup {} => self.close_panels(Handover::Kept),
             ChromeMessage::ToggleMenu {} => self.toggle_menu(),
             ChromeMessage::ToggleNotices {} => self.toggle_notices(),
@@ -1729,6 +1729,8 @@ impl Browser {
                 self.push_notices();
             }
             ui::NoticesMessage::Act { id, action } => {
+                // The tab its setting lives on, read while it is open.
+                let tab = self.ui.notices.get(id).map(|n| n.kind.settings_tab());
                 let Some(action) = self.ui.notices.act(id, action) else {
                     testlog::event!("notice-refused", { "id": id, "action": action });
                     return;
@@ -1741,7 +1743,7 @@ impl Browser {
                             self.toggle_trust();
                         }
                     }
-                    ui::NoticeAction::Settings => self.open_settings(),
+                    ui::NoticeAction::Settings => self.open_settings(tab),
                 }
             }
             ui::NoticesMessage::Acknowledge { id } => {
@@ -3669,7 +3671,7 @@ impl Browser {
             C::ZoomIn | C::ZoomOut | C::ActualSize => self.zoom(command),
             C::ClearBrowsingData => self.open_popup(ui::Popup::ClearData),
             C::KeyboardShortcuts => self.open_popup(ui::Popup::Shortcuts),
-            C::Settings => self.open_settings(),
+            C::Settings => self.open_settings(None),
             C::ToggleFavorite => self.toggle_favorite(),
             C::ShowHistory => self.show_tab(ui::Tab::History),
             C::ShowFavorites => self.show_tab(ui::Tab::Favorites),
@@ -4177,7 +4179,8 @@ fn open_settings_window(event_loop: &EventLoop<AppEvent>, parent: &Window) -> wr
 ```
 
 `open_settings` shows the window and gives it, and its page, the
-keyboard (`ViewWindow::show`, which also brings it to the front, placed
+keyboard, and tells the page the tab to show when a notice's Settings
+opened it (`tab`, `ui::SettingsState`; none from the menu or ☰) (`ViewWindow::show`, which also brings it to the front, placed
 as above if it was closed, logged as `settings-place`). The Settings
 window's outer size is never read on Linux before it has been on the
 display (`settings_shown`): tao 0.37 seeds a window's outer size from
@@ -4200,7 +4203,7 @@ or losing the keyboard is kept (`keys`) and logged
 
 ```rust
 impl Browser {
-    fn open_settings(&mut self) {
+    fn open_settings(&mut self, tab: Option<ui::SettingsTab>) {
         let was = std::mem::replace(&mut self.settings_open, true);
         let at = (!was).then(|| {
             let (main, own) = (&self.window, self.settings_window.window());
@@ -4227,7 +4230,7 @@ impl Browser {
         self.settings_shown = true;
         wrapper::focus(&self.settings_view);
         testlog::event!("settings-window", { "open": true, "was": was, "at": at.map(|p| [p.x, p.y]) });
-        self.push_settings();
+        self.push_settings_at(tab);
         self.show_menus();
     }
 
@@ -4614,12 +4617,18 @@ under way, the window's notice, and each member of the trust switch with
 its setting. While the folder chosen isn't there
 (a drive unplugged since), and nothing else is to be said, the notice
 says so, and where downloads go meanwhile (review round 1): the window
-doesn't only show the system's folder as if it were the choice. It is
-logged as `settings`, with `open`.
+doesn't only show the system's folder as if it were the choice.
+`push_settings_at` sends it with the tab to show (`open_settings`'s),
+`push_settings` with none. It is logged as `settings`, with `open` and
+`tab`.
 
 ```rust
 impl Browser {
     fn push_settings(&self) {
+        self.push_settings_at(None);
+    }
+
+    fn push_settings_at(&self, tab: Option<ui::SettingsTab>) {
         let (s, notice, open) = (&self.ui.settings, &self.settings_notice, self.settings_open);
         let checked: Option<Vec<f64>> = self.lists.checks.iter().map(|c| c.as_ref().and_then(|c| c.checked)).collect();
         let lists_updated = checked.and_then(|c| c.into_iter().reduce(f64::min)).map(|secs| (secs * 1000.0).round());
@@ -4638,6 +4647,7 @@ impl Browser {
             notice: notice.1.clone(),
             trust: ui::MEMBERS.into_iter().map(|m| (m, s.trust.get(m))).collect(),
             trust_at_launch: s.trust_at_launch,
+            tab,
         };
         let mut state = state;
         if let Some(chosen) = s.downloads.as_ref().filter(|d| !d.is_dir() && notice.1.is_empty()) {
@@ -4654,7 +4664,7 @@ impl Browser {
                 "open": open, "home": state.home, "downloads": state.downloads, "zoom": state.zoom,
                 "appearance": state.appearance, "option_as_meta": state.option_as_meta, "lists_updated": state.lists_updated,
                 "checking": state.checking, "notice": state.notice, "trust": state.trust,
-                "trust_at_launch": state.trust_at_launch,
+                "trust_at_launch": state.trust_at_launch, "tab": state.tab,
             },
         );
         let json = serde_json::to_string(&state).expect("the settings' state serializes");
