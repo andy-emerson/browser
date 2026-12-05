@@ -35920,6 +35920,48 @@ def scenario_table_from_page():
           (b_open, b_replies, seen.get("b notice")))
 
 
+def scenario_local_file_title():
+    """B3: a local file page whose document has no title is titled by the
+    file's name, as familiar browsers title a text or JSON file's tab, not
+    "Local file" (the pill's detail line).
+
+    1. tables/people.json typed with nothing selected (e1): it loads as
+       text in a web page's view, and its lane is titled "people.json".
+    2. untitled.html (a local page with no <title>) typed in e1's place:
+       titled "untitled.html".
+    3. titled.html (a local page titled "Own title") typed in e1's place:
+       its own title stands (control)."""
+    folder = table_folder()
+    (folder / "people.json").write_text('{"id":1,"name":"Ann"}\n')
+    (folder / "untitled.html").write_text("<!doctype html><p>no title here")
+    (folder / "titled.html").write_text("<!doctype html><title>Own title</title><p>titled")
+    url = lambda name: "file://" + str(folder / name)
+    seen = {}
+
+    def titled(title, after, what):
+        return logged(lambda e: e["event"] == "pane" and ("e1", title) in [
+            (p.get("id"), p.get("title")) for p in pane_pages(e["detail"])], what, after=after)
+
+    def drive(st):
+        if not bar_ready():
+            return
+        for name, title in (("people.json", "people.json"), ("untitled.html", "untitled.html"), ("titled.html", "Own title")):
+            t = time.time()
+            if not handled(st, "bar", {"type": "navigate", "input": url(name)}):
+                return
+            seen[f"{name} loaded"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                            and e["detail"]["url"] == url(name), f"{name} loaded", after=t)
+            seen[name] = titled(title, t, f"e1 titled {title}")
+        seen["end"] = time.time()
+
+    steps_run(None, drive)
+    label = "B3 local file title"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: a JSON file shown as text is titled by its file name", bool(seen.get("people.json")))
+    check(f"{label}: a local page with no title is titled by its file name", bool(seen.get("untitled.html")))
+    check(f"{label}: control: a local page's own title stands", bool(seen.get("titled.html")))
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -36130,6 +36172,7 @@ SCENARIOS = {
     "table-ways-in": scenario_table_ways_in,
     "table-json": scenario_table_json,
     "table-from-page": scenario_table_from_page,
+    "local-file-title": scenario_local_file_title,
 }
 
 

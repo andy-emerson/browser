@@ -3001,6 +3001,9 @@ impl Browser {
 
     fn finished(&mut self, id: &str) {
         self.record_url(id);
+        if self.ui.rows.page(id).is_some_and(|p| p.title.is_empty() && !ui::untitled_title(&p.url).is_empty()) {
+            self.blank_titles.insert(id.to_string());
+        }
         self.load_ended(id);
         probe_cookies(self, id);
     }
@@ -3039,7 +3042,12 @@ loading; a load's end asks again): a page with no title once its
 load is over, or one that blanked its own (`document.title = ''`). A
 document that has a title leaves the old one until the engine reports
 it. The pill then shows the page's detail line, as a tab shows the
-address of a page with no title. The star's note of where the title was
+address of a page with no title; a local file's page is titled instead
+by the file's name (`ui::untitled_title`), as browsers title a text or
+JSON file's tab (B3). A page whose view's title was already blank (one
+typed into a new view) need get no title report at all, so a local
+file's page that finishes loading with no title in its row is marked
+too (`finished`), and its document asked. The star's note of where the title was
 reported (`ui::Ui::title_seen`) is made when a title is applied, so a
 blank that is waiting never lends the old page's title to the new
 address. A load that fails before it commits brings no title, so a page
@@ -3083,7 +3091,8 @@ impl Browser {
             && !self.loads.contains(id)
             && !wrapper::is_loading(&p.view);
         if untitled && self.blank_titles.remove(id) {
-            if self.ui.rows.set_title(id, "") {
+            let fallback = self.ui.rows.page(id).map(|p| ui::untitled_title(&p.url)).unwrap_or_default();
+            if self.ui.rows.set_title(id, &fallback) {
                 self.push_pane();
             }
             self.ui.title_seen(id);

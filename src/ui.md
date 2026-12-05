@@ -5688,6 +5688,25 @@ pub fn page_name(p: &Page) -> String {
 }
 ```
 
+`untitled_title` is the title a page whose document has none is given
+(`main.md`, `title_read`): a local file's name, as browsers title a
+plain-text or JSON file's tab by it (B3: such a page's pill read "Local
+file"), made inert as the grid shows a file's name (`grid::inert`), so a
+name's control and bidirectional characters show as their stand-ins and
+an ordinary name is unchanged. Any other page gets none, and its pill
+shows its detail line, its host.
+
+```rust
+pub fn untitled_title(url: &str) -> String {
+    let name = Url::parse(url)
+        .ok()
+        .filter(|u| u.scheme() == "file")
+        .and_then(|u| u.to_file_path().ok())
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+    name.map_or_else(String::new, |n| bounded_title(&crate::grid::inert(&n)))
+}
+```
+
 ## The downloads list
 
 The downloads list is this run's downloads, newest first, each as the

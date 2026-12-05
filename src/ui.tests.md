@@ -6606,6 +6606,23 @@ fn the_notice_kinds_read_as_ruled() {
 }
 ```
 
+A page whose document has no title is titled, if it is a local file, by
+the file's name, inert (B3: a JSON file shown as text read "Local
+file"); a web page, or an address that isn't a file's, gets none, and
+its pill keeps its host.
+
+```rust
+#[test]
+fn an_untitled_local_file_is_titled_by_its_name() {
+    assert_eq!(untitled_title("file:///home/u/tables/people.json"), "people.json");
+    assert_eq!(untitled_title("file:///home/u/notes%20a.txt"), "notes a.txt", "percent-decoded, as the path is");
+    assert_eq!(untitled_title("file:///home/u/a%E2%80%AEb.txt"), "a⟨U+202E⟩b.txt", "a name's controls show inert");
+    assert_eq!(untitled_title("https://example.com/people.json"), "", "a web page gets none");
+    assert_eq!(untitled_title("file:///"), "", "no file name");
+    assert_eq!(untitled_title("not an address"), "");
+}
+```
+
 A notice stays until it is answered, acknowledged, or its condition no
 longer holds; there is no timer. Trust at launch holds while the switch
 is untrusted and At launch unread: a flip by any means (the conditions
