@@ -1831,8 +1831,9 @@ so a file chosen always has a path. Its answer comes through its
 the window closed; it is destroyed then, and the answer handed on
 (`done`). One at a time: a second click while one is up does nothing
 (`PICKING`), and logs that it was skipped. Given extensions (`only`, the
-Table card's, W6), it shows only files named with one of them, in lower
-or upper case; given none, any file. The test log has
+Table card's, W6), it shows only files named with one of them, in any
+case (`only_these`: `Data.Csv` as well as `data.csv` and `DATA.CSV`);
+given none, any file. The test log has
 `file-chooser` as it shows (`open`, with `only`), and as it is answered (`closed`,
 with the file's path, or none).
 
@@ -1857,12 +1858,7 @@ impl Container {
         dialog.set_modal(true);
         dialog.set_select_multiple(false);
         if !only.is_empty() {
-            let filter = gtk::FileFilter::new();
-            for ext in only {
-                filter.add_pattern(&format!("*.{ext}"));
-                filter.add_pattern(&format!("*.{}", ext.to_ascii_uppercase()));
-            }
-            dialog.set_filter(&filter);
+            dialog.set_filter(&only_these(only));
         }
         dialog.connect_response(move |d, response| {
             let file = if response == gtk::ResponseType::Accept { d.filename() } else { None };
@@ -1877,6 +1873,33 @@ impl Container {
         dialog.show();
         crate::testlog::event!("file-chooser", { "state": "open", "only": only });
     }
+}
+```
+
+`only_these` is the picker's filter for `only`: a GTK pattern is matched
+with case (GTK 3's `add_pattern`; `add_suffix`, which isn't, is GTK 4's),
+so each extension's letters are written as a class of both cases
+(`any_case`: `csv` is `*.[cC][sS][vV]`).
+
+```rust
+fn only_these(only: &[&str]) -> gtk::FileFilter {
+    let filter = gtk::FileFilter::new();
+    for ext in only {
+        filter.add_pattern(&format!("*.{}", any_case(ext)));
+    }
+    filter
+}
+
+fn any_case(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_ascii_alphabetic() {
+                format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase())
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 ```
 
