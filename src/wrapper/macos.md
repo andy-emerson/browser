@@ -4080,6 +4080,8 @@ wry 0.57.1 always gives a view a navigation delegate; were there none,
 the view would get no front piece, and run on wry's delegates alone.
 
 ```rust
+type SignIns = (Rc<RefCell<mako::ui::ViewNavigator>>, Box<dyn Fn(String, String)>);
+
 fn front_delegates(
     view: &WebView,
     downloads: &Downloads,
@@ -4087,7 +4089,7 @@ fn front_delegates(
     judge: impl Fn(String) -> bool + 'static,
     behind: Behind,
     on_failed: impl Fn(super::LoadFailed) -> bool + 'static,
-    (nav, sent): (Rc<RefCell<mako::ui::ViewNavigator>>, Box<dyn Fn(String, String)>),
+    (nav, sent): SignIns,
 ) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
