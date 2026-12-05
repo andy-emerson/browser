@@ -17,7 +17,7 @@ flowchart LR
   W0 --> W1["W1 Terminal"]
   W0 --> W2["W2 Sidebar and address field<br/>earned"]
   W0 --> W3["W3 Local files"]
-  W0 --> W4["W4 Markdown viewer"]
+  W0 --> W4["W4 Markdown viewer<br/>earned"]
   W4 --> W5["W5 Markdown editor"]
   W0 --> W6["W6 Table viewer"]
   W6 --> W7["W7 Table queries"]
@@ -31,13 +31,13 @@ flowchart LR
 The Chromium track lives in `mako-browser`, with its own plans (C1 first). It uses this repository as its oracle (D213), so its milestones aren't on this map.
 
 **Where things stand.**
-- **Earned.** M1, M2, M3, Simplify and M4 are earned on Linux, ruled by the Human: M1 and M2 on 2026-11-08, M3 on 2026-11-09, Simplify on 2026-11-10 and M4 on 2026-11-19. M4 is also earned on macOS (2026-11-22), M5 on 2026-11-24, M6 on 2026-11-27, and W2 on 2026-12-04 (delegated).
-- **Next.** W1 and W3–W11 in the Human's order. W0 is done: M6 is on `main` (2026-11-28). The Chromium track runs in parallel; C1 is in its build.
+- **Earned.** M1, M2, M3, Simplify and M4 are earned on Linux, ruled by the Human: M1 and M2 on 2026-11-08, M3 on 2026-11-09, Simplify on 2026-11-10 and M4 on 2026-11-19. M4 is also earned on macOS (2026-11-22), M5 on 2026-11-24, M6 on 2026-11-27, W2 on 2026-12-04 (delegated), and W4 on 2026-12-05 (delegated).
+- **Next.** W1, W3 and W5–W11 in the Human's order. W0 is done: M6 is on `main` (2026-11-28). The Chromium track runs in parallel; C1 is in its build.
 - **The branch.** GitHub's `main` holds M6 and its review.
 
 **Working** is M3 (D55). The critical path is M1 → M2 → M3. After it come two tracks (D213; the Human, 2026-11-27): this repository's milestones, each about two days of work, grouped by related features; and the Chromium track, catching up.
 
-**Ungated:** W1, W3, W4, W5 (after W4), W6, W7 (after W6), W9, W10 and W11 (W10 needs the Human's Apple developer account). 
+**Ungated:** W1, W3, W5, W6, W7 (after W6), W9, W10 and W11 (W10 needs the Human's Apple developer account). 
 
 v1 is the version ready for public release: M4–M6 and W1–W10 (D83 as regrouped 2026-11-27).
 
@@ -57,7 +57,7 @@ v1 is the version ready for public release: M4–M6 and W1–W10 (D83 as regroup
 | W1 | **Terminal:** drops onto it, checked like pastes; the middle-click route guarded; a terminal's link opens in a page; shell and font settings. | Scenarios; Mac steps. | W0 | — | **Not started.** About two days (the Agent's estimate). |
 | W2 | **The address field and new lanes:** searching with Brave from the address field (D215); the list under the field filtering what's saved, best fit first, with inline completion (D216); new lanes at the top (D217); lanes added without visiting, loading only when selected (D218); trust at launch as a setting, defaulting to as it was at quit (D227). Grown in build: the notice pane and bell (D229); settings v3 and its migration (D230); the address field's password, space and port-and-path rules, with a password typed before a host a member of the trust switch (D215 as refined). | Unit tests (the address-or-search rule, the ranking); scenarios (the list's keys, nothing sent out while typing, unloaded lanes); Mac steps (`docs/manual-check.md`, steps 247 on). | W0 | — | **Earned** (the Human, 2026-12-04, delegated). Linux: full suite at 5091ba0: 4114 passed, 12 failed, every failure in drop-preview and address-suggest, each passing alone twice (49/0, 21/0); cargo test 656 passed, Clippy clean with and without test-hooks. Mac: at a866b2e builds, tests and Clippy (both) pass (Apple Silicon, Rust 1.100); hands-on Mac steps for search, suggestions, ports, the notice pane and refusals checked by the Agent on 4efa3bc (before the password member); steps 258–260 unchecked by hand. |
 | W3 | **Local files:** frames judged by their own address (D223); what local file pages may reach, kept (D88), with the Linux check D88 never had. Local search waits on G39. | Scenarios. | W0 | — | **Not started.** About two days (the Agent's estimate). |
-| W4 | **Markdown viewer:** a `.md` file opens as a rendered page (D47), by Pandoc's dialect with GitHub's additions (D225); the launcher gains a drop card, \"Drop a file here to open it\", outlined while a file is dragged over it, and opening the file picker when clicked. | Scenarios; screenshots. | W0 | — | **Not started.** About two days (the Agent's estimate). |
+| W4 | **Markdown viewer:** a `.md` file opens as a rendered page (D47), in GitHub's and comrak's forms (D225 as narrowed); the launcher gains a drop card, "Drop a file here to open it", outlined while a file is dragged over it, and opening the file picker when clicked. Grown in build: the viewer's own scheme, reach and one reader per view (D231); raw HTML cleaned to GitHub's kind of list (D225 as changed 2026-12-04); a lane made from a link checked again after a restart, `navigator.toml` version 6 (D231); a Markdown page's bar, its `file:` address with Reload. | Unit tests (`markdown.tests.md`; its timing tests run by hand); scenarios (W4's in `run.py`); Mac steps (`docs/manual-check.md`, 222–231 and 261–262). | W0 | — | **Earned** (the Human, 2026-12-05, delegated). Linux: full suite at 86420af: <SUITE>. Mac: <MAC>. |
 | W5 | **Markdown editor** (D226): one view with an Edit/Preview toggle, or split into editor and live preview side by side; files in by upload (from the computer or a web page), out by download under their own name; the original file is never changed; closing with edits not downloaded asks first; a Markdown card in the launcher opens the editor on a new, empty document. | Scenarios: the toggle; an edit shows in the split preview; a download round-trips; the original untouched; the close prompt. | W4 | — | **Not started.** About two days (the Agent's estimate). |
 | W6 | **Table viewer** (D228, Polars): a page kind with a grid like Excel's and a query bar where the formula bar is; it opens a local CSV, Parquet or JSON file. | Unit tests of reading; scenarios: open, scroll, select a cell. | W0 | — | **Not started.** About two days (the Agent's estimate). |
 | W7 | **Table queries:** SQL typed in the query bar runs over the open tables and fills the grid; errors show in the bar. | Unit tests of queries; scenarios. | W6 | — | **Not started.** About two days (the Agent's estimate). |
@@ -180,6 +180,8 @@ Open entries only. The closed line follows the table.
 | B96 | Prose: `ui.md` ("The menus") says the pane has no menu of its own, but right-clicking a lane opens one. | M6 doc review |
 | B97 | `trust-switch-loads` failed in 2 of 3 W2 full runs on 2026-12-01 and passed in every run after. Cause unknown; recorded and watched. | W2 |
 | B98 | macOS, unchecked: a page's dialog under the notice pane stays covered where they overlap, since it is drawn inside the page's view (`wrapper/macos.md`, `raise_dialogs`). | W2 |
+| B99 | macOS: WebKit reports a link a local page's own script clicks (`a.click()`) as a user's click, so such a script can open a `.md` of the page's folder or below in the Markdown viewer. The folder bound still holds. | W4 |
+| B100 | Linux: WebKitGTK doesn't say which frame a link is for, so a link the user clicks inside a local frame is judged by the page's folder, not the frame's. | W4 |
 
 **Closed in W2:** the bar's last button carrying both systems' menu icons: each system's bar now carries only its own (`78db67a`, `9511bb5`).
 
@@ -267,7 +269,10 @@ Linux (Xvfb, WebKitGTK 2.52.6) unless a row says otherwise.
 |---|---|
 | `tests/integration/run.py`, all scenarios (W2) | full suite at 5091ba0: 4114 passed, 12 failed, every failure in drop-preview and address-suggest, each passing alone twice (49/0, 21/0); cargo test 656 passed, Clippy clean with and without test-hooks |
 | macOS (W2) | Mac: at a866b2e builds, tests and Clippy (both) pass (Apple Silicon, Rust 1.100); hands-on Mac steps for search, suggestions, ports, the notice pane and refusals checked by the Agent on 4efa3bc (before the password member); steps 258–260 unchecked by hand |
-| Manual checks, macOS | M6's features: the Human's checks passed, 2026-11-25 to 27 (the decisions log, `claude/reviews/M6-agent-decisions.md`). W2's steps (222 on): in the macOS row above. |
+| `tests/integration/run.py`, all scenarios (W4) | full suite at 86420af: <SUITE> |
+| macOS (W4) | Mac: <MAC> |
+| The Markdown timing tests (`cargo test --lib -- --ignored megabyte`, in release: the `:::` guard and the raw-HTML cleaning on a hostile megabyte) | Not run by the suite. Last recorded in `src/markdown.tests.md`, one-off runs: each at most 1.3 s in release. |
+| Manual checks, macOS | M6's features: the Human's checks passed, 2026-11-25 to 27 (the decisions log, `claude/reviews/M6-agent-decisions.md`). W2's steps (247–260) and W4's (222–231, 261–262): in the macOS rows above. |
 | Mutation testing (`tests/mutants.sh`) | Not re-run since M4 (`docs/reviews/M4-mutation-testing.md`) |
 
 ## Reports for third-party projects

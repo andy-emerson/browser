@@ -2,7 +2,7 @@
 
 A browser for running browser apps, whether they're served from the web or from your own machine. It's written in Rust, on top of the WebKit that comes with macOS and Linux.
 
-> **Status: early development. Nothing is ready to use yet.** The first eight stages are built and pass their checks on Linux and macOS. A Chromium-based version is being built alongside, in its own repository.
+> **Status: early development. Nothing is ready to use yet.** The first nine stages are built and pass their checks on Linux and macOS. A Chromium-based version is being built alongside, in its own repository.
 
 ## What it does today
 
@@ -15,7 +15,8 @@ These work on Linux and macOS, except where noted:
 - **Keyboard shortcuts** as in Safari on macOS and Chrome or Firefox on Linux: new lane, close lane, reopen a closed lane, next and previous lane, the address field, reload, back and forward, find, zoom, print, history and favorites. A terminal gets every key while you use it, except the keys that move to the next or previous lane (Ctrl+Page Down and Up on Linux, ⇧⌘] and ⇧⌘[ on macOS). Middle-click or ⌘-click (Ctrl-click on Linux) opens a link in a lane in the background.
 - **Menus** as each system has them: the menu bar on macOS, and a ☰ menu on Linux. A Settings window for your home page, downloads folder, default zoom, light or dark appearance, what the trust switch changes, and how it starts; Keyboard Shortcuts; and Clear Browsing Data.
 - **Find in page, zoom and printing**, WebKit's own. On Linux, find says how many matches there are; on macOS it says only when there are none.
-- **New opens a launcher:** type an address, click Terminal, or click one of your favorites. Drop a file on it, or on the address field, to open it. Home takes the page you're in back to your home page, the launcher unless you set one.
+- **New opens a launcher:** type an address, click Terminal, or click one of your favorites. Drop a file on it, or on the address field, to open it, or click Open File… to pick one. Home takes the page you're in back to your home page, the launcher unless you set one.
+- **Read Markdown files.** Drop a `.md` file on the launcher, pick one, or follow a link to one, and Mako shows it as a readable page: tables, footnotes, task lists, callouts, maths, and the small set of HTML GitHub allows, such as collapsible sections. It runs no scripts, and it reads only images from the file's own folder and below.
 - **Icons** of the pages in the Sidebar.
 - **Ads and trackers blocked.** EasyList and EasyPrivacy are downloaded the first time you start the browser, and kept up to date when they expire, checked at launch and when the computer wakes. Blocking starts once they're ready.
 - **One switch to trust the web.** The shield button: filled, the web is untrusted; clear, trusted. It starts the way you left it, or always untrusted if you choose that in Settings. Flipping it reloads the pages on screen; the others reload when you next show them. By default:
@@ -34,7 +35,7 @@ These work on Linux and macOS, except where noted:
   - Websites can't open files on your computer or launch other programs, and can't talk to the browser itself or to the terminal.
   - An address you type never runs as code. An address carrying a username or password is refused, except a password you type yourself while trusted (above).
 - **Full screen**, the way each platform's WebKit does it. Esc always leaves it. On macOS there's no "Press Esc" notice, as WebKit shows none there.
-- **Files you type** (`file:` addresses) open, and on macOS a file can use the files in its own folder and below.
+- **Files you type** (`file:` addresses) open, a Markdown file as a readable page, and on macOS a file can use the files in its own folder and below.
 - **Built-in terminals** running your usual shell, as many as you like, from the launcher.
   - A multi-line paste waits at the prompt when your shell supports it (zsh does, and bash from 5.1). Characters you can't see are removed from every paste.
   - Closing a terminal works like closing a terminal window on your desktop.

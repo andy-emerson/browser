@@ -42,6 +42,7 @@ The code is organized in four parts by job (D62). This is the account of how the
 - **The viewer** is what's inside each view on screen.
   - **Pages** are drawn by the engine. The viewer adds the few rules the engine doesn't give: the local-network guard, the checks every address passes (typed or not), and the block-list converter (`blocklist.md`, our own, D110), whose rules WebKit enforces. Pointer anchoring and the click guard are a script of ours (`assets/content/anchoring.js`) that the wrapper gives every content view.
   - **The terminal** is ours. It is the user's shell in a pseudo-terminal, drawn by xterm.js, with the paste guard at its door.
+  - **Markdown pages** are ours around the file's content: its Markdown turned into HTML in Rust, and what the page may load or open (`markdown.md`). The wrapper serves it in a view of its own.
 - **The wrapper** talks to wry and the engine. It builds each view with its settings, and it holds everything that differs by platform, behind one boundary. There is one shared document (`mod.md`), one each for Linux and macOS, and `unix.md`, the terminal's master side.
   - `unix.md` is compiled into the library as part of the viewer, because the viewer's `Pty` is built on it (D71).
   - On macOS one piece of our own sits in front of wry's delegates and takes what wry keeps to itself: a page closing its window, downloads, dialogs, the link menu's download items, and failed loads (D124).
@@ -64,6 +65,7 @@ A typed address shows the parts working together:
 | Launcher view, one per lane New made, until the user chooses | Level 1, ours | Yes, messages with no fields | The browser's own bundled page only | M4 |
 | The Settings window's page, at most one, in a window of its own | Level 1, ours | Yes, every message checked | The browser's own bundled page only | Page M5; window M6 |
 | Terminal view, one per terminal page | Level 1, ours | Yes, to its own shell | The browser's own bundled page only | M2 |
+| Markdown view, one per Markdown page | Its own: a file's content, served by our own page with JavaScript off; incognito whatever the trust switch says | None | Its file and its folder's images, on our own scheme (`mako-md`); images from the web, under the content rules | W4 |
 | Content view, one per web page. Up to three are on screen, and hidden ones keep running | Level 3, untrusted; or level 2 if made while the trust switch is on (D106, D154) | None from the page. Our scripts' two handlers, in isolated worlds only (D184) | Public sites over HTTPS; the local machine and local network over plain HTTP too | One shown M1; several M2; two on screen M3; trust switch M4; three on screen M5 |
 
 ## Intended behaviour
@@ -143,7 +145,7 @@ A typed address shows the parts working together:
   - **Hidden pages** keep running, as WebKit runs them (D30). A page gets its view when its lane is first selected.
   - **Pills** show the page's title and icon (D170). A launcher's pill reads "New", with "Launcher" as its detail (D192). A `file:` page's detail is "Local file" (D90). An unloaded lane's pill shows what is known without a visit (the link's text, or the History or favorite title), its site or "Local file" as its second line, and its full address on hover (D218). On Linux, after a press in the Sidebar no tooltip shows until the pointer moves.
 - **The launcher** (D118, D192). This is our own view in the new lane, from which the user picks what the lane becomes.
-  - **Start:** a Terminal card makes the lane a terminal, with its own shell, and there can be several.
+  - **Start:** a Terminal card makes the lane a terminal, with its own shell, and there can be several. The drop card, Open File…, reads "Drop a file here to open it". It is outlined while a drag the launcher would take is over the launcher, and a click opens the system's file picker, whose file opens as a dropped one does.
   - **Favorites:** one card for every favorite, in the list's order, with the sections as headings; a lane favorite is one card. A card opens its page, or its lane's pages, in the launcher's place, checked as a typed address is. Opened from the empty view's launcher, a lane favorite opens as a new lane. Each card's × removes it.
   - An address typed in the bar makes the lane that page. The cursor starts in the address field, so typing needs no click.
   - Files, links and addresses dropped on it open there (see Drops).
@@ -169,7 +171,7 @@ A typed address shows the parts working together:
 - **Addresses.**
   - A typed `javascript:` URL is refused: a typed address never runs as code.
   - A URL carrying credentials (`user:pass@host`) is refused when a page reaches it. Typed, a password before the host follows the trust switch's Passwords in addresses member (D215; see Trust), and a user name with no password is refused. In a typed address, credentials are looked for only before the host ends, at the first `/`, `\`, `?` or `#`. So an `@` in a path, such as `youtube.com/@channel`, is part of the address.
-  - A typed `file:` URL opens the file. On macOS the page may read its own folder and everything below it, so it shows its own images, stylesheets and scripts. On Linux it reads what WebKitGTK allows a file page.
+  - A typed `file:` URL opens the file; a `.md` file opens in the Markdown viewer (below). On macOS the page may read its own folder and everything below it, so it shows its own images, stylesheets and scripts. On Linux it reads what WebKitGTK allows a file page.
   - On macOS a folder, or a package such as an app, typed or dropped, is refused with a notice in the notice pane, because WebKit shows nothing for one (D196).
   - A typed `data:` or `mailto:` URL opens, as other browsers allow (D20).
   - An address typed without a scheme gets `http://` when its host is local, and `https://` otherwise (D78).
@@ -204,7 +206,7 @@ A typed address shows the parts working together:
   The kinds today:
   - trust at launch couldn't be read (Trust now, Settings), which stays while the switch is untrusted and At launch unset;
   - a page couldn't be opened, which stays until that page opens or is closed;
-  - refused addresses and refused navigations with no error page to show them: text dropped on the bar that isn't an address, a folder on macOS, a page's refused navigation or link to open behind, a partly refused drop on the launcher;
+  - refused addresses and refused navigations with no error page to show them: text dropped on the bar that isn't an address, a folder on macOS, a page's refused navigation or link to open behind, a partly refused drop on the launcher, a Markdown page's refused link, and a page made from a link whose file name now leads elsewhere;
   - a password typed in an address refused (Settings), which stays while Passwords in addresses is at its safer form;
   - a sign-in typed in an address sent: "Sent your sign-in to <site> as <name>";
   - a shell that ended with an error;
@@ -332,7 +334,7 @@ A typed address shows the parts working together:
   A default folder from before the name, `untitled-browser`, is moved to the new one once at launch, if the new one isn't there yet, and safely against two instances. If the move fails, the old folder is used and the pane says so. The local-network rules compiled under the old identifier are then removed.
 
   The files:
-  - `navigator.toml`, the lanes and pages in the user's order: version 5: loose lanes and sections in the user's order, each section with its name, whether it is collapsed and its lanes of up to three; the Sidebar's tab; the window's frame; each page's zoom; the launcher a kind of its own (D44, D177, D192); the trust switch as it was at quit (`trusted`, D227). Versions 1–4 are converted as they are read, and written as version 5 at the next save. Some files are kept beside it as `navigator.toml.damaged-…`, and the browser starts empty (D31): one it can't read, one whose ids are out of range (D79), or one of a version it doesn't know.
+  - `navigator.toml`, the lanes and pages in the user's order: version 6: loose lanes and sections in the user's order, each section with its name, whether it is collapsed and its lanes of up to three; the Sidebar's tab; the window's frame; each page's zoom; the launcher a kind of its own (D44, D177, D192); the trust switch as it was at quit (`trusted`, D227); and a page made from a link to the Markdown file at its address marked with the kind of link (`link`, `markdown` or `page`), so it is checked again as it opens after a restart (D231). Versions 1–5 are converted as they are read (version 5 with no marks), and written as version 6 at the next save. Some files are kept beside it as `navigator.toml.damaged-…`, and the browser starts empty (D31): one it can't read, one whose ids are out of range (D79), or one of a version it doesn't know.
   - `settings.toml`, the settings (D180), version 3 (D230); versions 1 and 2 are read and written again at once as version 3.
   - `history.toml`, the visits recorded (D168).
   - `favorites.toml`, the favorites: version 3, pages and lanes, loose or in sections, in the shape of `navigator.toml`'s. Versions 1 and 2 are read.
@@ -365,11 +367,26 @@ A typed address shows the parts working together:
   - **Closing.** Closing a terminal behaves like closing a desktop terminal window: everything attached to it is hung up, and deliberately detached programs keep running (D53). A shell that ends by itself closes its page, and a shell that ended with an error gets a notice. An ended shell isn't replaced automatically.
   - **The keyboard.** A terminal takes the keyboard once ready only if its view still has it, and never from an open panel, popup or find bar.
 
+### The Markdown viewer
+- **What it is** (D47, D225). A `.md` file opens as a page drawn from its Markdown, in a view of its own. The Markdown is turned into HTML in Rust by comrak, in GitHub's and comrak's forms: pipe tables, footnotes, strikethrough, sub- and superscript, task lists, definition lists, `::: name` blocks, heading ids, autolinks, callouts, maths as MathML, wiki links and front matter. What comrak doesn't parse shows as written. Mermaid shows as code.
+  - **The guard.** A broken or Pandoc-style `:::` fence never wraps the rest of the document; its lines show as plain text.
+  - **Raw HTML** is cleaned in Rust to GitHub's kind of list of harmless tags and attributes (`<details>`, `<kbd>`, `<sub>`, tables, images, links and the like; the list is `markdown.md`'s "Raw HTML"), and everything else is removed: no script, style, frame, form or event attribute reaches the page. A kept tag must close in the element it opens in, so an unclosed `<details>` can't swallow the file. A kept image or link is judged as a Markdown one is.
+  - **Links and images** keep only web, mail and relative addresses.
+- **Its reach** (D231, D88). The page is served on our own scheme, `mako-md://local/<path>`, never as a `file:` page. The handler resolves each request, symbolic links included, and serves only the page itself (once for each load or reload) and images of the file's folder and below; files are opened, then checked by the opened file's real path. Web images load as a web page's do, under the content rules. JavaScript is off in the view, every answer carries a strict policy naming no script source, and the view has no message channel.
+  - **Caps:** the file at 4 MiB (a larger one shows "This file is too large to show"), an image at 32 MiB, and a page's images together at 64 MiB.
+  - **A click on a link:** a `.md` file of the folder or below opens in the page's place, as the file it resolved to, and its reach is then its own folder; a web address opens as a new lane at the top (D217); anything else is refused, with a notice. A link opened behind makes a lane that waits unloaded, named by the link's text (D218).
+  - **From a local web page:** a user's click in its main frame may open a `.md` of the page's own folder or below; a frame or the page's own script can't (with the limits in `HOW.md`).
+  - **A lane made from a link** is checked again when it opens: its file name must still lead to the file the folder rule let through, or the page is refused. The mark is kept over a restart in `navigator.toml` and follows a reopened page; a page the user names (typed, dropped or picked) has none.
+- **The reader** (D231). Each Markdown view reads its files on one thread of its own, never on the browser's thread, so a stalled disk stalls only the page reading from it. A thread stuck in a read that never returns stays until the read does, even after its view closes.
+- **The five ways a file comes:** a drop on the launcher; the drop card's file picker; a typed `file:` address; a link from a local page or another Markdown page; and a link opened behind.
+- **The bar.** For a Markdown page the bar shows its `file:` address, and Reload reads the file again. Back and Forward have nothing to go to (a linked file replaces the page's view), and find, zoom and printing are greyed. The star can keep it as a favorite.
+- **The look.** The Sidebar's greys, light or dark with the system; the system's font, code in its monospace, in a centred column 60 characters wide; links underlined in grey. Callouts are told apart by a glyph, not a colour, and task boxes are drawn by our sheet. The page loads no font, sheet or image of ours from outside.
+
 ## Source and build
 
 - **Four parts** (D62).
-  - **The files:** `src/main.md`; `src/ui.md`; `src/viewer.md`, with the block-list converter in `src/blocklist.md`; and the wrapper as `src/wrapper/mod.md`, `linux.md`, `macos.md` and `unix.md`. `src/lib.md` is the library's root and `src/testlog.md` the test log.
-  - **Unit tests:** the UI, the viewer and the converter in `ui.tests.md`, `viewer.tests.md` and `blocklist.tests.md`. Main's are in `main.tests.md`: its lifecycle triggers, when a list is due, the sweep of unused lists, and moving the data folder from before the name (D116). The wrapper's pure parts are in `wrapper/mod.tests.md` and `linux.tests.md`.
+  - **The files:** `src/main.md`; `src/ui.md`; `src/viewer.md`, with the block-list converter in `src/blocklist.md` and the Markdown viewer's turning and reach in `src/markdown.md`; and the wrapper as `src/wrapper/mod.md`, `linux.md`, `macos.md` and `unix.md`. `src/lib.md` is the library's root and `src/testlog.md` the test log.
+  - **Unit tests:** the UI, the viewer, the converter and the Markdown module in `ui.tests.md`, `viewer.tests.md`, `blocklist.tests.md` and `markdown.tests.md`. Tests of time (the Markdown module's `:::` guard and raw-HTML cleaning on a hostile megabyte), measurements, and tests needing files from outside are `#[ignore]`, run by hand. Main's are in `main.tests.md`: its lifecycle triggers, when a list is due, the sweep of unused lists, and moving the data folder from before the name (D116). The wrapper's pure parts are in `wrapper/mod.tests.md` and `linux.tests.md`.
   - **The integration suite** tests the rest of main and the wrapper.
 - **The licence** (D161). MIT OR Apache-2.0, at the user's choice (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`). Every file is the project's own.
 - **Literate source** (D52, D63). Every Rust module is a Markdown file.
@@ -415,6 +432,8 @@ A typed address shows the parts working together:
 | gtk, webkit2gtk (Linux) | The view container, the dialogs' widgets, and the WebKitGTK calls wry doesn't make; `gio`, through gtk, hears logind's wake (D108) |
 | javascriptcore-rs (Linux) | Reads the widget guard's messages (D184), already in the tree through webkit2gtk |
 | soup3 (Linux) | Downloads the block lists (libsoup, already in the tree through WebKitGTK) |
+| comrak | Parses Markdown into a tree (W4, D225); BSD-2-Clause |
+| math-core | Turns a Markdown page's LaTeX into MathML (W4, D225); MIT |
 | idna | The converter's punycode site names, already in the tree through `url` |
 | dirs | The system's Downloads folder and data folder |
 | portable-pty, filedescriptor | Run each shell in a pseudo-terminal, and wait on it |
@@ -473,7 +492,7 @@ flowchart TD
     trustdata["Trusted mode's store and history; Clear Browsing Data<br/>M5"]
     settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6; At launch and version 3 W2"]
     prompts["Permission prompts<br/>Chromium track, C4"]
-    sections["Sections in the Sidebar; navigator.toml v5<br/>M6"]
+    sections["Sections in the Sidebar; navigator.toml v5<br/>M6; v6's link marks W4"]
     tabs["The Sidebar's History and Favorites tabs<br/>M6"]
     favorites["Favorites: the star, lanes, sections, favorites.toml<br/>M6"]
     members["The trust switch's members and their settings<br/>M6; passwords in addresses W2"]
@@ -494,7 +513,7 @@ flowchart TD
     anchor5["Our own scroll anchoring; the widget guard<br/>M5"]
     secrets["Secrets manager (D48)<br/>Chromium track, C4"]
     termdrops["Drops onto the terminal; the middle-click guard; terminal links<br/>M7"]
-    markdown["Markdown files; what local file pages may reach<br/>M9"]
+    markdown["Markdown files; what local file pages may reach<br/>the viewer W4; the editor W5; local file pages W3"]
   end
 
   core --> wrap
@@ -600,7 +619,7 @@ flowchart TD
 
 ## Built map
 
-M1, M2, M3, Simplify and M4 are earned on Linux, M4 is earned on macOS too (the Human, 2026-11-22), M5 is earned (the Human, 2026-11-24), M6 is earned (the Human, 2026-11-27), and W2 is earned (the Human, 2026-12-04, delegated). Whether M1–Simplify are earned on macOS is `HOW.md`'s to record. This map is the intended map with only the built nodes and the edges between them. The built nodes are these:
+M1, M2, M3, Simplify and M4 are earned on Linux, M4 is earned on macOS too (the Human, 2026-11-22), M5 is earned (the Human, 2026-11-24), M6 is earned (the Human, 2026-11-27), W2 is earned (the Human, 2026-12-04, delegated), and W4 is earned (the Human, 2026-12-05, delegated). Whether M1–Simplify are earned on macOS is `HOW.md`'s to record. This map is the intended map with only the built nodes and the edges between them. The built nodes are these:
 
 ```mermaid
 flowchart TD
@@ -643,7 +662,7 @@ flowchart TD
     dpanel["The downloads panel<br/>M5"]
     trustdata["Trusted mode's store and history; Clear Browsing Data<br/>M5"]
     settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6; At launch and version 3 W2"]
-    sections["Sections in the Sidebar; navigator.toml v5<br/>M6"]
+    sections["Sections in the Sidebar; navigator.toml v5<br/>M6; v6's link marks W4"]
     tabs["The Sidebar's History and Favorites tabs<br/>M6"]
     favorites["Favorites: the star, lanes, sections, favorites.toml<br/>M6"]
     members["The trust switch's members and their settings<br/>M6; passwords in addresses W2"]
@@ -661,6 +680,7 @@ flowchart TD
     clip["Clipboard, uploads, dragging out: the engine's<br/>M4"]
     drops["Drops onto pages and the launcher<br/>M4"]
     anchor5["Our own scroll anchoring; the widget guard<br/>M5"]
+    markdown["Markdown files<br/>the viewer W4"]
   end
 
   core --> wrap
@@ -750,6 +770,7 @@ flowchart TD
   commands --> settings
   ipc --> settings
   anchor --> anchor5
+  content1 --> markdown
 ```
 
 Every built node and edge appears in the intended map. Node labels name the milestone that earned each node's built part; the intended map's labels add what later milestones bring.

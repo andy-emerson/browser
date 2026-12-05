@@ -543,7 +543,7 @@ http.server.ThreadingHTTPServer(("", port), Handler).serve_forever()
 EOF
 ```
 
-For the Markdown viewer's steps (222 to 231), make a folder of notes beside them (run it again to rewrite them):
+For the Markdown viewer's steps (222 to 231, 261 and 262), make a folder of notes beside them (run it again to rewrite them):
 
 ```sh
 mkdir -p ~/mako-test/notes && cd ~/mako-test/notes
@@ -567,7 +567,20 @@ Outside the folder: ![another green square](../pixel.svg)
 
 ## Raw HTML
 
+<details>
+<summary>Click to open</summary>
+
+Hidden until opened.
+
+</details>
+
+Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to copy.
+
 <script>document.body.textContent = "SCRIPT RAN"</script>
+
+<img src="pixel.svg" alt="a kept square" onerror="document.body.textContent = 'ONERROR RAN'">
+
+<img src="missing.svg" alt="a missing square" onerror="document.body.textContent = 'ONERROR RAN'">
 
 ## The look
 
@@ -1060,13 +1073,13 @@ A `.md` file opens as a page of our own, drawn from its Markdown (D47, D225): no
 
 | # | On | Do | Expect |
 |---|---|---|---|
-| 222 | macOS | Click New. From Finder, drag `pixel.svg` over the launcher, then off it, then back over it, and drop it. Click New again and click the Open File… card. Click it again while its sheet is up. Cancel. Then run `grep -E '"(launcher-drag\|file-chooser)"' ~/mako-log.jsonl \| tail -6`. | While the drag is over the launcher, the drop card is outlined in grey on the hover grey, as a focused card is; off the launcher the outline goes. The drop opens the green square in the launcher's row. The click opens the system's open panel as a sheet on the window, for one file and no folders; the second click opens no second sheet. Cancel closes it, and the launcher stays as it was. The log has `launcher-drag` lines with `"over": true` and `false`, and `file-chooser` with `open`, `skipped` and `closed`. (The picker is unchecked on a Mac.) |
-| 223 | Both | Click New. From the file manager, drag `notes/read.md` onto the launcher. | It opens in the launcher's row as a page with the heading "Read me": not its text as written, and not a download. Its pill's title is `read.md`. |
-| 224 | Both | Click New, click the Open File… card, and pick `notes/read.md`. | The system's file picker opens; the file opens in the launcher's row, as on a drop. |
-| 225 | Both | Over `example.com`, type `file:///Users/you/mako-test/notes/read.md` and press Return. Reload. | It opens in the row in example.com's place, as in step 223. Reload shows it again, read anew. |
+| 222 | macOS | Click New. From Finder, drag `pixel.svg` over the launcher, then off it, then back over it, and drop it. Click New again and click the Open File… card. Click it again while its sheet is up. Cancel. Then run `grep -E '"(launcher-drag\|file-chooser)"' ~/mako-log.jsonl \| tail -6`. | While the drag is over the launcher, the drop card is outlined in grey on the hover grey, as a focused card is; off the launcher the outline goes. The drop opens the green square in the launcher's lane. The click opens the system's open panel as a sheet on the window, for one file and no folders; the second click opens no second sheet. Cancel closes it, and the launcher stays as it was. The log has `launcher-drag` lines with `"over": true` and `false`, and `file-chooser` with `open`, `skipped` and `closed`. (The picker is unchecked on a Mac.) |
+| 223 | Both | Click New. From the file manager, drag `notes/read.md` onto the launcher. | It opens in the launcher's lane as a page with the heading "Read me": not its text as written, and not a download. Its pill's title is `read.md`. |
+| 224 | Both | Click New, click the Open File… card, and pick `notes/read.md`. | The system's file picker opens; the file opens in the launcher's lane, as on a drop. |
+| 225 | Both | Over `example.com`, type `file:///Users/you/mako-test/notes/read.md` and press Return. Reload. | It opens in the lane in example.com's place, as in step 223. Reload shows it again, read anew. |
 | 226 | Both | Type `file:///Users/you/mako-test/notes/index.html`, and click its link "Read me, a Markdown file". | The local web page opens, and the link opens `read.md` in its place, as in step 223 (D88: a file of the page's folder). |
-| 227 | Both | On `read.md`, click "Another note" under Links. Then type `read.md`'s address again and click "A web page". Then click "A text file of the folder". | "Another note" opens `other.md` in the row, in `read.md`'s place; Back doesn't return to `read.md` (a Markdown page keeps no history). "A web page" opens example.com in a new row at the top of the pane, and `read.md` stays where it was. The text file opens nothing: the page stays, and the notice icon says "Only Markdown files in this file's folder, and web pages, open from here". |
-| 228 | Both | On `read.md`, look under Images and Raw HTML. | The green square in the folder shows. The one outside the folder (`../pixel.svg`) doesn't: an empty or broken image in its place. Under Raw HTML there is nothing: the `<script>` was dropped and didn't run, and the page doesn't read "SCRIPT RAN". |
+| 227 | Both | On `read.md`, click "Another note" under Links. Then type `read.md`'s address again and click "A web page". Then click "A text file of the folder". | "Another note" opens `other.md` in the lane, in `read.md`'s place; Back doesn't return to `read.md` (a Markdown page keeps no history). "A web page" opens example.com in a new lane at the top of the Open list, and `read.md` stays where it was. The text file opens nothing: the page stays, and a notice in the notice pane says "Only Markdown files in this file's folder, and web pages, open from here". |
+| 228 | Both | On `read.md`, look under Images and Raw HTML. | The green square in the folder shows. The one outside the folder (`../pixel.svg`) doesn't: an empty or broken image in its place. Under Raw HTML the `<script>` is dropped: it never runs, and the page never reads "SCRIPT RAN" (step 261 checks the rest of Raw HTML). |
 | 229 | Both | Type the address of `notes/huge.md` (5 MB). | The page reads "This file is too large to show: it is over 4 MB." The browser stays responsive. |
 | 230 | Both | On `read.md`, look in light and in dark mode (macOS: System Settings › Appearance; the page follows the system). Select some text. | The text sits in a centred column about 60 characters wide, in the system's font, code in its monospace. Everything is greys, with no colour, the selection and the links (underlined in grey) too: the accent colour shows nowhere. The callouts are told apart by a glyph, not a colour: NOTE an italic i and TIP a ✓, each in a ring; IMPORTANT a ! in a box; WARNING a ! and CAUTION a ✕, filled. The task boxes are drawn: the first empty, the second filled. In dark mode the page is dark, its greys light on dark. |
 | 231 | macOS | On `read.md`, turn VoiceOver on (⌘F5), press VO-U (Control-Option-U) for the rotor, and go to Headings. Close it, and press VO-⌘H a few times. | The rotor lists the headings "Read me", "Links", "Images", "Raw HTML", "The look" and "A third-level heading", each read with its level (1, 2 or 3). VO-⌘H moves through them in order. Note anything read that isn't on the page. |
@@ -1091,6 +1104,13 @@ Start untrusted, with the test server running and a few rows open. Watch the ser
 | 258 | Both | Untrusted, with Settings › Trust › Passwords in addresses on Follow the trust switch, type `http://u:pw-w2check@localhost:8000/auth`. Click the bell; expand the new notice; click its Settings. | Nothing loads, and the server's log shows no request for `/auth`: the error page "This address was refused", "Refused: address contains a username or password" (D215, safer form). The notice, "A password in an address was refused", expands to "An address typed with a password before its host isn't opened. Passwords in addresses, in Settings, chooses when it is." with a Settings button, which opens the Settings window. |
 | 259 | Both | Click the shield (trusted). Type `http://u:pw-w2check@localhost:8000/auth` again. Look at the field, the row's pill, and the notice pane. Reload. Quit (trusted), then run `grep -l pw-w2check "$MAKO"/*.toml`. | The flip takes step 258's notice away. The page behind the sign-in box opens with no box, and the server's log says `sign-in sent for /auth: u:pw-w2check` (D215, looser form). The field shows `http://localhost:8000/auth`, with no name or password. A notice, "Sent a sign-in typed in an address", with a ✓, says "Sent your sign-in to localhost:8000 as u". Reload brings no box: the sign-in is kept as one typed in a box is (D182). `grep` lists no file: the password is in none of `navigator.toml`, `history.toml`, `favorites.toml` or `settings.toml`. |
 | 260 | Both | Still trusted, set Passwords in addresses to Never open, and type step 259's address in a new row. Set it to Always open, click the shield (untrusted), and type it again. Then type `https://user@example.com`. Set the setting back to Follow the trust switch. | Never open, while trusted: refused, as in step 258, with its notice; changing the setting reloads no page. Always open takes that notice away, and the address opens while untrusted, with a "Sent your sign-in" notice, as in step 259. `https://user@example.com`, a user name with no password, is refused in either form, with no notice offering Settings. |
+
+### W4: raw HTML and the Markdown page's bar
+
+| # | On | Do | Expect |
+|---|---|---|---|
+| 261 | Both | Open `notes/read.md` and go to Raw HTML. Click "Click to open", and click it again. | "Click to open" is a collapsible section: the click shows "Hidden until opened.", the second hides it. `Ctrl` and `C` are drawn as keys, outlined in grey. The first image is the green square; the second shows its description, "a missing square", or a broken image. Nothing runs: the page never reads "SCRIPT RAN" or "ONERROR RAN" (D225: raw HTML cleaned to GitHub's kind of list, with no script or `on…` attribute). |
+| 262 | Both | On `read.md`, look at the bar and the menus (macOS: the menu bar; Linux: ☰). Then run `echo "A line added." >> ~/mako-test/notes/read.md` and click Reload. Click the star, then click it again. | The address field shows `file:///Users/you/mako-test/notes/read.md`. Reload is enabled; Find, the zoom items and Print are greyed. Reload shows "A line added." at the end: the file is read again. The star fills, keeping the page as a favorite, and empties on the second click. |
 
 ### A known limitation
 
