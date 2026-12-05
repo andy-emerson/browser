@@ -40,6 +40,7 @@ section { height: 100%; overflow-y: auto; }
 .item .title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .key { color: var(--muted); font-size: 13px; white-space: nowrap; }
 .item:focus { background: var(--hover); }
+.item:disabled { color: var(--muted); opacity: 0.55; }
 .item .more { color: var(--muted); }
 .item.header { font-weight: 600; gap: 8px; }
 .separator { height: 9px; padding: 4px 0; }
@@ -107,8 +108,8 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
   // header (data-mako "back", "‹ File", which goes back), then its groups
   // of items with a line between each two. Each item is a button naming
   // its command (data-mako "item-<command>"), with its title and its key
-  // (data-mako "key-<command>"). Rust sends only the items that apply, so
-  // none is greyed here. The row with the keyboard is kept across a new
+  // (data-mako "key-<command>"), disabled (greyed) where it doesn't apply
+  // now. Rust sends only the items for the active viewer's kind. The row with the keyboard is kept across a new
   // state of the same level (the items follow the active viewer while the
   // menu is open); a change of level asked here (`go`) says where the
   // keyboard goes once Rust sends that level (`want`).
@@ -136,7 +137,7 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
     }
     if (extra) extra(b);
     // The pointer over a row gives it the keyboard, as in a menu.
-    b.addEventListener("pointermove", () => { if (document.activeElement !== b) b.focus(); });
+    b.addEventListener("pointermove", () => { if (!b.disabled && document.activeElement !== b) b.focus(); });
     return b;
   }
 
@@ -150,7 +151,8 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
 
   function command(entry) {
     const b = menuRow(`item-${entry.command}`, entry.title, entry.key);
-    b.addEventListener("click", () => send({ type: "command", command: entry.command }));
+    b.disabled = !entry.enabled;
+    b.addEventListener("click", () => { if (!b.disabled) send({ type: "command", command: entry.command }); });
     return b;
   }
 
@@ -206,14 +208,14 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
       want = null;
     }
     const again = focus && menu.querySelector(`[data-mako="${focus}"]`);
-    if (again) again.focus();
+    if (again && !again.disabled) again.focus();
     else if (changed && document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
   }
 
-  const items = () => [...$("menu").querySelectorAll(".item")];
+  const items = () => [...$("menu").querySelectorAll(".item")].filter((b) => !b.disabled);
 
   // A menu's keys, as GTK 4's popover menus: Down and Up move among the
-  // rows (wrapping round), Home and End to the first and the last; Return
+  // rows that aren't greyed (wrapping round), Home and End to the first and the last; Return
   // or Space chooses the row with the keyboard (an item runs, a submenu's
   // row opens it, the header goes back); Right opens a submenu from its
   // row; Left goes back from a submenu (Escape too, below).

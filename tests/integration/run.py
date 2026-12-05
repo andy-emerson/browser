@@ -18036,8 +18036,8 @@ def scenario_bar_order():
 # case>, aria-haspopup menu), then a line and Settings… (item-settings); a
 # submenu's rows, its header (data-mako back, which goes back), then its
 # items, button[data-mako=item-<command>], each with its key in
-# span[data-mako=key-<command>] (data-mako-text), only those that apply to
-# the active viewer. The `popup` event names the level shown (`level`) and
+# span[data-mako=key-<command>] (data-mako-text): only the items for the
+# active viewer's kind, greyed (disabled) where they don't apply now. The `popup` event names the level shown (`level`) and
 # the view's place (`place`). The same view shows Clear Browsing Data…
 # (section#clear: input#clear-history, #clear-cookies, #clear-cache,
 # button#clear-go and #clear-cancel) and Keyboard Shortcuts
@@ -18072,10 +18072,9 @@ MENU_KEYS = {
 }
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
 SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
-# What applies with nothing shown (the empty view): what acts on no viewer.
-# So Edit and Window, none of whose items apply, are hidden.
-MENU_EMPTY_APPLIES = {"new-row", "open-address", "toggle-rows", "show-downloads", "show-history", "show-favorites",
-                      "clear-browsing-data", "keyboard-shortcuts", "settings"}
+# The top level with nothing selected (the empty view's launcher): Edit,
+# none of whose items is for the launcher, is hidden.
+MENU_EMPTY_TOP = ["submenu-file", "submenu-view", "submenu-history", "submenu-window", "submenu-help", "item-settings"]
 
 
 def menu_height(rows, lines):
@@ -18092,10 +18091,11 @@ def menu_place(height):
 
 
 def menu_expected(title, applies):
-    """The rows a level should show, given the commands that apply:
-    (row names in order, groups by name). The top level is the submenus
-    with an item that applies, then Settings…; a submenu is its header,
-    then its groups' items that apply, empty groups dropped."""
+    """The rows a level should show, given the commands for the active
+    viewer's kind (`applies`): (row names in order, groups by name). The
+    top level is the submenus with such an item, then Settings…; a
+    submenu is its header, then its groups' such items, empty groups
+    dropped."""
     if title is None:
         subs = [t for t, gs in MENU_SUBMENUS.items() if any(c in applies for g in gs for c in g)]
         rows = [f"submenu-{t.lower()}" for t in subs] + ["item-settings"]
@@ -18122,21 +18122,26 @@ def menu_rows(items):
     return [k for k, _ in rows], groups, [r for _, r in rows]
 
 
-def menu_level_ok(items, place, title, applies):
+def menu_level_ok(items, place, title, state):
     """Whether a popup-rects answer shows level `title` (None for the
-    top) as it should with `applies`: its rows and groups, the view at
-    menu_place of the level's height, every row inside it, the last
-    ending 6 px above its bottom, and the menu not scrolling. Returns (ok,
-    what was seen)."""
+    top) as it should with `state` (menus_state_now: the commands for the
+    viewer's kind, and those enabled): its rows and groups, the items
+    greyed exactly where not enabled, the view at menu_place of the
+    level's height, every row inside it, the last ending 6 px above its
+    bottom, and the menu not scrolling. Returns (ok, what was seen)."""
+    kind, enabled = state
     names, groups, rects = menu_rows(items)
-    want, want_groups = menu_expected(title, applies)
+    want, want_groups = menu_expected(title, kind)
+    greyed = sorted(n for n in names if n.startswith("item-") and (items[n].get("disabled") is True))
+    want_greyed = sorted(n for n in want if n.startswith("item-") and n[5:] not in enabled)
     height = menu_height(len(want), len(want_groups) - 1)
     menu = (items or {}).get("section#menu") or {}
-    ok = (names == want and groups == want_groups and place == menu_place(height)
+    ok = (names == want and groups == want_groups and greyed == want_greyed and place == menu_place(height)
           and all(inside_rect(r, place) for r in rects) and bool(rects)
           and abs(rects[-1][1] + rects[-1][3] + 6 - (place[1] + place[3])) <= 0.5
           and menu.get("scrolls") is False)
-    return ok, {"names": names, "groups": groups, "place": place, "want": want, "want place": menu_place(height),
+    return ok, {"names": names, "groups": groups, "greyed": greyed, "want greyed": want_greyed, "place": place,
+                "want": want, "want place": menu_place(height),
                 "scrolls": menu.get("scrolls")}
 
 
@@ -18223,12 +18228,13 @@ def menu_focused(items):
     return next((k for k, i in (items or {}).items() if i.get("focused") is True), None)
 
 
-def menus_applies_now():
-    """The commands that apply now, as the last `menus` event logged gives
-    them (the menus' state, ui::Ui::menu_items, logged each time it is
-    shown): what the ☰ menu should show."""
-    last = [e for e in events(CURRENT.get("log")) if e["event"] == "menus"][-1:]
-    return {i["command"] for e in last for i in e["detail"]["items"] if i["enabled"]}
+def menus_state_now():
+    """The commands for the active viewer's kind, and those that apply
+    now, as the last `menus` event logged gives them (the menus' state,
+    ui::Ui::menu_items, logged each time it is shown): what the ☰ menu
+    should show, and what it should grey."""
+    last = [i for e in [e for e in events(CURRENT.get("log")) if e["event"] == "menus"][-1:] for i in e["detail"]["items"]]
+    return {i["command"] for i in last if i.get("kind")}, {i["command"] for i in last if i["enabled"]}
 
 
 def open_menu_at(st, wid, title, what):
@@ -18297,13 +18303,14 @@ def scenario_menu():
     The bar's last control is the ☰ button, right of Downloads, named
     "Menu", its icon three lines drawn as the other icons are. A real click
     on it opens the menu under it, over the page, with the keyboard, at its
-    top level: a row per submenu that has an item applying now, in the
-    Mac's menus' order, then a line and Settings… (menu_level_ok; with
-    nothing shown Edit and Window, none of whose items apply, are hidden).
-    Each level shows only the items that apply, in its groups, with their
-    keys (MENU_KEYS), and the view is as tall as the level, never
-    scrolling, every row inside it (a window of the first size, 1200 by
-    800).
+    top level: a row per submenu that has an item for the active viewer's
+    kind, in the Mac's menus' order, then a line and Settings…
+    (menu_level_ok; with nothing selected, the empty view's launcher, Edit
+    is hidden). Each level shows only the items for the viewer's kind, in
+    its groups, greyed where they don't apply now (the menus' logged
+    state), with their keys (MENU_KEYS), and the view is as tall as the
+    level, never scrolling, every row inside it (a window of the first
+    size, 1200 by 800).
 
     The keys are GTK 4's popover menus': Down, Up, End and Home move among
     the rows; Right on a submenu's row opens it, its first item given the
@@ -18312,13 +18319,13 @@ def scenario_menu():
     without closing; a click on the header goes back; Escape at the top
     closes the menu, the keyboard back on the ☰ button. Return on an item
     runs it (New row: a launcher in a new row) and closes the menu. A
-    message naming a hidden item runs nothing, nor one naming Use
+    message naming a hidden or greyed item runs nothing, nor one naming Use
     Selection for Find (not Linux's), and one asking for a hidden submenu
     shows nothing.
 
     On a web page Edit is shown; each submenu shown opens by a real click,
-    and goes back by its header. History, open while a second page loads,
-    gains Back. A click outside closes the menu, so does the button; a
+    and goes back by its header; History holds Back, greyed, which applies
+    once a second page loads while it is open. A click outside closes the menu, so does the button; a
     click on an item runs it (Show Sidebar opens the pane). On a terminal
     (a second row) Edit is hidden, View holds no Reload or zoom, File
     holds Close Lane, and Window Next and Previous Lane. The popup's web
@@ -18339,7 +18346,7 @@ def scenario_menu():
         arr, items = open_menu(st, wid, "empty")
         if not arr:
             return
-        seen["arr"], seen["empty"] = arr, items
+        seen["arr"], seen["empty"], seen["empty state"] = arr, items, menus_state_now()
         k = seen["keys"]
         for name, key in (("down", "Down"), ("down 2", "Down"), ("up", "Up"), ("end", "End"), ("home", "Home")):
             xdo("key", key)
@@ -18396,7 +18403,7 @@ def scenario_menu():
                 and finished(BO_PAGE, after=t) and bar_shows(BO_PAGE, after=t)):
             return
         arr, items = open_menu(st, wid, "page")
-        seen["page applies"] = menus_applies_now()
+        seen["page applies"] = menus_state_now()
         seen["page"], seen["page place"] = items, arr and arr.get("popup")
         if not arr:
             return
@@ -18532,9 +18539,10 @@ def scenario_menu():
           isinstance(empty_place, list) and empty_place[:3] == menu_place(0)[:3] and arr.get("area") == [0, 44, 1200, 756],
           (empty_place, arr.get("area")))
     items = seen.get("empty") or {}
-    ok, what = menu_level_ok(items, empty_place, None, MENU_EMPTY_APPLIES)
-    check(f"{label}: nothing shown, its top level is File, View, History and Help, a line, then Settings… (Edit and "
-          "Window, none of whose items apply, hidden), the view as tall as the level, unscrolled", ok, what)
+    ok, what = menu_level_ok(items, empty_place, None, seen.get("empty state") or (set(), set()))
+    check(f"{label}: nothing selected, its top level is File, View, History, Window and Help, a line, then Settings… "
+          "(Edit, none of whose items is for the launcher, hidden), the view as tall as the level, unscrolled",
+          ok and what["names"] == MENU_EMPTY_TOP, what)
     subs = {k: i.get("haspopup") for k, i in items.items() if isinstance(k, str) and k.startswith("submenu-")}
     roles = {k: i.get("role") for k, i in items.items() if isinstance(k, str) and (k.startswith("submenu-") or k.startswith("item-"))}
     check(f"{label}: each submenu's row is a menu item that opens a menu (role menuitem, aria-haspopup menu)",
@@ -18549,9 +18557,9 @@ def scenario_menu():
     levels = [("right", "File"), ("return", "View"), ("space", "History")]
     for key, title in levels:
         place, sub = seen.get(key) or (None, None)
-        ok, what = menu_level_ok(sub, place, title, MENU_EMPTY_APPLIES)
-        check(f"{label}: {key.capitalize()} on {title}'s row opens it in place: its header, then the items that apply "
-              "in its groups, the view as tall as the level, unscrolled", ok, what)
+        ok, what = menu_level_ok(sub, place, title, seen.get("empty state") or (set(), set()))
+        check(f"{label}: {key.capitalize()} on {title}'s row opens it in place: its header, then the items for the "
+              "launcher in its groups, greyed where they don't apply now, the view as tall as the level, unscrolled", ok, what)
         keys = {n[5:]: (sub or {}).get(f"key-{n[5:]}", {}).get("text") for n in menu_rows(sub)[0] if n.startswith("item-")}
         check(f"{label}: ... each item showing its key ({title})", bool(keys) and keys == {c: MENU_KEYS[c] for c in keys},
               keys)
@@ -18559,10 +18567,14 @@ def scenario_menu():
     check(f"{label}: a submenu's header is a menu item that goes back (\"Back from File\")",
           hdr.get("role") == "menuitem" and hdr.get("label") == "Back from File", hdr)
     check(f"{label}: Right gives File's first item the keyboard (New Lane)", k.get("right") == "item-new-row", k.get("right"))
+    fg = sorted(n for n, i in ((seen.get("right") or (None, None))[1] or {}).items()
+                if isinstance(n, str) and n.startswith("item-") and i.get("disabled") is True)
+    check(f"{label}: ... Reopen Closed Lane and Close Lane are there, greyed (nothing to reopen or close)",
+          fg == ["item-close-row", "item-reopen-closed-row"], fg)
     check(f"{label}: Return opening View gives its first item the keyboard (Show Sidebar)",
           k.get("return") == "item-toggle-rows", k.get("return"))
     place, top = seen.get("left") or (None, None)
-    ok, what = menu_level_ok(top, place, None, MENU_EMPTY_APPLIES)
+    ok, what = menu_level_ok(top, place, None, seen.get("empty state") or (set(), set()))
     check(f"{label}: Left goes back to the top level, as tall as before", ok and place == empty_place, what)
     check(f"{label}: ... the keyboard on the row it came from (File)", k.get("left") == "submenu-file", k.get("left"))
     place, top = seen.get("escape back") or (None, None)
@@ -18570,14 +18582,14 @@ def scenario_menu():
           bool(top) and place == empty_place and k.get("escape back") == "submenu-view" and seen.get("escape back open") is True,
           (place, k.get("escape back"), seen.get("escape back open")))
     place, top = seen.get("header") or (None, None)
-    ok, what = menu_level_ok(top, place, None, MENU_EMPTY_APPLIES)
+    ok, what = menu_level_ok(top, place, None, seen.get("empty state") or (set(), set()))
     check(f"{label}: a click on a submenu's header goes back to the top level", ok, what)
     ev = events(log)
     ran = [e["detail"]["command"] for e in ev if e["event"] == "command"]
     for c in ("reload", "close-row"):
         d = seen.get(f"direct {c}")
         after = [e["detail"]["command"] for e in ev if e["event"] == "command" and d and d["t"] <= e["t"] < d["t"] + 0.5]
-        check(f"{label}: a popup message naming a hidden item ({c}) runs nothing", bool(d) and c not in after
+        check(f"{label}: a popup message naming a hidden or greyed item ({c}) runs nothing", bool(d) and c not in after
               and c not in ran, (d and d["detail"], after))
     th, tc = seen.get("t hidden sub"), (seen.get("escape") or {}).get("t")
     edit = [e for e in ev if th and tc and e["event"] == "popup" and th <= e["t"] <= tc and e["detail"].get("level") == "Edit"]
@@ -18594,25 +18606,28 @@ def scenario_menu():
           seen.get("return item") == "item-new-row" and bool(seen.get("return command")) and bool(seen.get("launcher")),
           seen.get("return item"))
     check(f"{label}: ... and the menu closes", bool(seen.get("return closed")))
-    applies = seen.get("page applies") or set()
+    applies = seen.get("page applies") or (set(), set())
     page = seen.get("page") or {}
     ok, what = menu_level_ok(page, seen.get("page place"), None, applies)
     check(f"{label}: on a web page the top level shows Edit too, as tall as its rows", ok and "submenu-edit" in page, what)
     opened = seen["page levels"]
     for title, (place, sub) in opened.items():
         ok, what = menu_level_ok(sub, place, title, applies)
-        check(f"{label}: on a web page, a click opens {title}, showing the items that apply, unscrolled", ok, what)
+        check(f"{label}: on a web page, a click opens {title}, showing the items for a web page, greyed where they "
+              "don't apply now, unscrolled", ok, what)
     shown_subs = [n[len("submenu-"):] for n in menu_rows(page)[0] if n.startswith("submenu-")]
     check(f"{label}: ... every submenu shown was opened", bool(shown_subs) and [t.lower() for t in opened] == shown_subs,
           (list(opened), shown_subs))
     view = menu_rows((opened.get("View") or (None, None))[1])[0]
-    check(f"{label}: ... View holds Reload and Zoom In there, but not Show Editor (not a Markdown page)",
+    check(f"{label}: ... View holds Reload and Zoom In there, but not the Edit/Preview toggle (not a Markdown page)",
           "item-reload" in view and "item-zoom-in" in view and "item-toggle-preview" not in view, view)
-    hist = menu_rows((opened.get("History") or (None, None))[1])[0]
-    check(f"{label}: ... History holds no Back (nothing before)", bool(hist) and "item-back" not in hist, hist)
-    before, live = menu_rows(seen.get("live before"))[0], menu_rows(seen.get("live"))[0]
-    check(f"{label}: the items follow live while the menu is open: Back joins History once there is a page before",
-          "item-back" not in before and "item-back" in live and seen.get("live open") is True, (before, live))
+    hist = (opened.get("History") or (None, None))[1] or {}
+    check(f"{label}: ... History holds Back, greyed (nothing before)", (hist.get("item-back") or {}).get("disabled") is True,
+          hist.get("item-back"))
+    before, live = (seen.get("live before") or {}).get("item-back") or {}, (seen.get("live") or {}).get("item-back") or {}
+    check(f"{label}: the greying follows live while the menu is open: History's Back applies once there is a page before",
+          before.get("disabled") is True and live.get("disabled") is False and seen.get("live open") is True,
+          (before.get("disabled"), live.get("disabled")))
     check(f"{label}: a click outside it, on the page, closes it", bool(seen.get("outside")))
     check(f"{label}: the button again closes it", bool(seen.get("button again")))
     check(f"{label}: a real click on an item runs its command (View's Show Sidebar opens the pane)",
@@ -18648,9 +18663,9 @@ def scenario_menu():
 
 
 def scenario_menu_markdown():
-    """The ☰ menu shows only what applies to the active page (the Human,
-    2026-12-05), by the rule the Mac's menu bar greys by
-    (ui::Ui::menu_items): a Markdown page (notes/a.md, typed) and then an
+    """The ☰ menu shows only the items for the active page's kind (the
+    Human, 2026-12-05), by the rule the Mac's menu bar greys by
+    (ui::Ui::menu_items, its kind half): a Markdown page (notes/a.md, typed) and then an
     ordinary web page (bb-one, typed) differ. On the Markdown page, File
     holds Download Markdown and View the Edit/Preview toggle, but no Print or zoom, and Edit, whose find doesn't act on a
     Markdown view, is hidden; on the web page File holds Print and no
@@ -18667,7 +18682,7 @@ def scenario_menu_markdown():
             place, sub = menu_go(st, wid, items, f"submenu-{title.lower()}", title, f"{title}, {what}")
             out[title] = (place, sub)
             _, items = menu_go(st, wid, sub, "back", None, f"back from {title}, {what}")
-        out["applies"] = menus_applies_now()
+        out["applies"] = menus_state_now()
         t = time.time()
         xdo("key", "Escape")
         popup_closed(t, f"by Escape, {what}")
@@ -18698,12 +18713,12 @@ def scenario_menu_markdown():
     steps_run(None, drive)
     label = "W5 menu, Markdown"
     for page in ("md", "web"):
-        got, applies = seen.get(page) or {}, seen.get(f"{page} applies") or set()
+        got, applies = seen.get(page) or {}, seen.get(f"{page} applies") or (set(), set())
         for level in ("top", "File", "View"):
             place, items = got.get(level) or (None, None)
             ok, what = menu_level_ok(items, place, None if level == "top" else level, applies)
-            check(f"{label}: {page}: {level} shows the items that apply, as tall as its rows, unscrolled",
-                  bool(applies) and ok, what)
+            check(f"{label}: {page}: {level} shows the items for its kind, greyed by the moment, as tall as its rows, "
+                  "unscrolled", bool(applies[0]) and ok, what)
     rows = lambda page, level: menu_rows(((seen.get(page) or {}).get(level) or (None, None))[1])[0]
     md_file, md_view, md_top = rows("md", "File"), rows("md", "View"), rows("md", "top")
     check(f"{label}: on the Markdown page File holds Download Markdown, not Print; View Show Editor, no zoom",

@@ -3784,7 +3784,8 @@ on a page, a page going full screen),
 `panels_closed` then tells the bar's page, the panel and the popup their
 state and the menus theirs, so the Mac's Show/Hide Downloads item
 follows (review round 3). The menus' state shown is logged for the tests
-(`menus`, each item's command, title and whether it is enabled). While
+(`menus`, each item's command, title, whether it is for the active
+viewer's kind and whether it is enabled). While
 the ☰ menu is open it is sent its items too (`push_popup`), so it
 greys as the active viewer changes under it.
 
@@ -3795,7 +3796,7 @@ impl Browser {
         let items = ui::with_settings_key(self.ui.menu_items(ui::SYSTEM), settings_key);
         testlog::event!(
             "menus",
-            { "items": items.iter().map(|i| serde_json::json!({ "command": i.command.name(), "title": i.title, "enabled": i.enabled })).collect::<Vec<_>>() },
+            { "items": items.iter().map(|i| serde_json::json!({ "command": i.command.name(), "title": i.title, "kind": i.kind, "enabled": i.enabled })).collect::<Vec<_>>() },
         );
         self.menus.show(&items);
         if self.ui.popup() == Some(ui::Popup::Menu) {

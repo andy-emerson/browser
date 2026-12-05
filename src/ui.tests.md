@@ -11626,25 +11626,27 @@ fn each_level_of_the_menu_fits_unscrolled() {
 What the view is sent (`Ui::popup_state`), nothing while none is open:
 for the menu, the level shown, the submenus of `BUTTON_MENU` in order,
 and its own items, each item with its command's name, the title
-`menu_items` gives it now and its key as the system writes it (none for
-an item without one), but only the items that apply now (`menu_items`'s
-rule, the one the Mac's menu bar greys by): a group left empty is
+`menu_items` gives it now, its key as the system writes it (none for an
+item without one) and whether it applies now (greyed where not); but
+only the items for the active viewer's kind (`MenuItemState::kind`, the
+same rule's other half, the Human, 2026-12-05): a group left empty is
 dropped, so no line is doubled or left at an end, and a submenu left
-empty is hidden. With nothing shown (the sample's rows, none selected),
-Edit is hidden, File holds New Lane and Open Address with a line
-between, and History's first and second groups are gone; on a web page
-Edit is shown, and View holds Reload and the zoom but not Show Editor;
-on a Markdown page View holds Show Editor and File Download Markdown,
-which an ordinary web page's doesn't. For Clear Browsing Data…, which of
-the three are checked to start with: all three, as Chrome's dialog
-starts; for Keyboard Shortcuts, `shortcuts`. This fails if an item that
-doesn't apply is sent, or one that applies isn't, or its title or key
-differs from the model's, or an empty group or submenu is sent, or a
-choice starts unchecked.
+empty is hidden. With nothing selected (the empty view's launcher), Edit
+is hidden, as are History's Back, Forward and the favorites' items,
+while Reopen Closed Lane and Close Lane are there, greyed; on a web page
+Edit is shown, Back is there but greyed (nothing before), and View holds
+Reload and the zoom but not the Edit/Preview toggle; on a Markdown page
+View holds the toggle and File Download Markdown, which a web page's
+don't, and Edit, find and zoom are gone. For Clear Browsing Data…, which
+of the three are checked to start with: all three, as Chrome's dialog
+starts; for Keyboard Shortcuts, `shortcuts`. This fails if an item not
+for the viewer's kind is sent, or one that is isn't, or its title, key
+or greying differs from the model's, or an empty group or submenu is
+sent, or a choice starts unchecked.
 
 ```rust
 #[test]
-fn the_popup_is_sent_only_the_items_that_apply_with_their_keys() {
+fn the_popup_is_sent_the_items_for_the_kind_greyed_by_the_moment() {
     let mut ui = sample_ui();
     assert_eq!(ui.popup_state(System::Linux), None);
     let menu = |ui: &Ui, system: System| match ui.popup_state(system) {
@@ -11654,6 +11656,9 @@ fn the_popup_is_sent_only_the_items_that_apply_with_their_keys() {
     let names = |submenus: &[Submenu]| -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
         submenus.iter().map(|s| (s.title, s.groups.iter().map(|g| g.iter().map(|e| e.command).collect()).collect())).collect()
     };
+    let greyed = |submenus: &[Submenu]| -> Vec<&'static str> {
+        submenus.iter().flat_map(|s| s.groups.iter().flatten()).filter(|e| !e.enabled).map(|e| e.command).collect()
+    };
     for system in [System::Linux, System::Mac] {
         assert!(ui.open_popup(Popup::Menu) || ui.popup() == Some(Popup::Menu));
         let (level, submenus, own) = menu(&ui, system);
@@ -11661,14 +11666,15 @@ fn the_popup_is_sent_only_the_items_that_apply_with_their_keys() {
         let items = items(&ui, system);
         for entry in submenus.iter().flat_map(|s| s.groups.iter().flatten()).chain(&own) {
             let command = Command::from_name(entry.command).expect("a command's name");
-            assert!(items[&command].enabled, "{system:?} {command:?}: only what applies");
             assert_eq!(entry.title, items[&command].title, "{system:?} {command:?}");
+            assert_eq!(entry.enabled, items[&command].enabled, "{system:?} {command:?}");
             assert_eq!(entry.key, chord(system, command).map(|k| key_label(system, k)).unwrap_or_default(), "{system:?} {command:?}");
         }
         for (title, entries) in BUTTON_MENU {
             for command in entries.iter().flatten() {
                 let sent = submenus.iter().any(|s| s.title == *title && s.groups.iter().flatten().any(|e| e.command == command.name()));
-                assert_eq!(sent, items[command].enabled, "{system:?} {title} {command:?}: sent where it applies");
+                assert_eq!(sent, items[command].kind, "{system:?} {title} {command:?}: sent where it is for the kind");
+                assert!(items[command].kind || !items[command].enabled, "{system:?} {command:?}: never enabled outside its kind");
             }
         }
         for s in &submenus {
@@ -11680,23 +11686,28 @@ fn the_popup_is_sent_only_the_items_that_apply_with_their_keys() {
     assert_eq!(
         names(&submenus),
         [
-            ("File", vec![vec!["new-row"], vec!["open-address"]]),
+            ("File", vec![vec!["new-row", "reopen-closed-row"], vec!["open-address"], vec!["close-row"]]),
             ("View", vec![vec!["toggle-rows", "show-downloads"]]),
-            ("History", vec![vec!["show-history", "show-favorites"], vec!["clear-browsing-data"]]),
+            ("History", vec![vec!["home"], vec!["show-history", "show-favorites"], vec!["clear-browsing-data"]]),
             ("Window", vec![vec!["next-row", "previous-row"]]),
             ("Help", vec![vec!["keyboard-shortcuts"]]),
         ],
-        "nothing shown: Edit is hidden, and no line is left at an end or doubled"
+        "nothing selected, the launcher's kind: Edit is hidden, and no line is left at an end or doubled"
     );
+    let g = greyed(&submenus);
+    assert!(g.contains(&"reopen-closed-row") && g.contains(&"close-row"), "there, but greyed by the moment ({g:?})");
     assert!(ui.rows.select("r4"));
     ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
     let (_, page, _) = menu(&ui, System::Linux);
+    let g = greyed(&page);
     let page = names(&page);
     let sub = |all: &[(&'static str, Vec<Vec<&'static str>>)], t: &str| -> Vec<&'static str> {
         all.iter().find(|(n, _)| *n == t).map(|(_, g)| g.concat()).unwrap_or_default()
     };
     assert_eq!(sub(&page, "Edit"), ["find", "find-next", "find-previous"], "a web page: Edit is shown");
-    assert!(sub(&page, "View").contains(&"reload") && sub(&page, "View").contains(&"zoom-in"));
+    assert!(sub(&page, "History").contains(&"back") && g.contains(&"back"), "Back is there, greyed: nothing before ({g:?})");
+    assert!(sub(&page, "View").contains(&"reload") && sub(&page, "View").contains(&"zoom-in") && sub(&page, "View").contains(&"actual-size"));
+    assert!(g.contains(&"actual-size") && g.contains(&"stop"), "at the default zoom, not loading: greyed ({g:?})");
     assert!(!sub(&page, "View").contains(&"toggle-preview") && !sub(&page, "File").contains(&"download-markdown"));
     ui.bar(
         BarPage { url: "file:///home/a/notes.md".into(), markdown: true, markdown_mode: Some(Mode::Preview), ..BarPage::default() },
@@ -11705,9 +11716,10 @@ fn the_popup_is_sent_only_the_items_that_apply_with_their_keys() {
     );
     let (_, md, _) = menu(&ui, System::Linux);
     let md = names(&md);
-    assert!(sub(&md, "View").contains(&"toggle-preview"), "a Markdown page: Show Editor ({md:?})");
+    assert!(sub(&md, "View").contains(&"toggle-preview"), "a Markdown page: the Edit/Preview toggle ({md:?})");
     assert!(sub(&md, "File").contains(&"download-markdown"), "a Markdown page: Download Markdown ({md:?})");
-    assert!(!sub(&md, "View").contains(&"zoom-in") && sub(&md, "Edit").is_empty(), "find and zoom don't act on its view ({md:?})");
+    assert!(!sub(&md, "File").contains(&"print"), "printing isn't for its kind ({md:?})");
+    assert!(!sub(&md, "View").contains(&"zoom-in") && !md.iter().any(|(t, _)| *t == "Edit"), "find and zoom aren't for its kind ({md:?})");
     assert!(ui.open_popup(Popup::ClearData));
     assert_eq!(ui.popup_state(System::Linux), Some(PopupState::ClearData { history: true, cookies: true, cache: true }));
     assert!(ui.open_popup(Popup::Shortcuts));
@@ -11752,8 +11764,8 @@ fn the_menu_shows_one_level_at_a_time() {
     ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
     assert!(ui.open_submenu(Some("Edit")), "a web page: Edit is shown");
     assert!(ui.close_panels() && ui.open_popup(Popup::Menu) && ui.open_submenu(Some("Edit")));
-    ui.bar(BarPage::default(), false, false);
-    assert_eq!(level(&ui), None, "Edit hidden under it: the top level is shown");
+    ui.bar(BarPage { url: "file:///home/a/notes.md".into(), markdown: true, markdown_mode: Some(Mode::Edit), ..BarPage::default() }, false, false);
+    assert_eq!(level(&ui), None, "a Markdown page under it hides Edit: the top level is shown");
     assert_eq!(ui.menu_height(), menu_box_height(ui.button_menu(System::Linux).0.len() + 1, 1));
 }
 ```

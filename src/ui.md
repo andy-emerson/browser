@@ -11438,10 +11438,22 @@ impl Command {
 }
 ```
 
-`menu_items` is each command's item as it is now: its title, and whether
-it applies to the active viewer: greyed where it doesn't in the Mac's
-menu bar (D180), left out of Linux's ☰ menu (the Human, 2026-12-05;
-`popup_state`, under "The ☰ menu and the panels"). What the
+`menu_items` is each command's item as it is now: its title, whether it
+is for the active viewer's kind at all (`kind`), and whether it applies
+now (`enabled`, never without `kind`). The two are one rule, each
+command's arm giving both, so they can't drift apart. The Mac's menu bar
+greys an item that doesn't apply now, whatever the reason (D180); Linux's
+☰ menu leaves out an item not for this kind of viewer, and greys one that
+is but doesn't apply now (the Human, 2026-12-05: hidden by the page's
+kind, as the Edit/Preview toggle and Download Markdown only on Markdown
+pages; greyed by the moment, as menus keep Back, Zoom Out, Actual Size
+and Stop and grey them; `popup_state`, under "The ☰ menu and the
+panels"). The kinds: a terminal and the launcher, by `acts_on` (with
+nothing selected the empty view shows a launcher, D54, so it is judged as
+one); a Markdown page (`markdown`), which find, zoom and printing are not
+for, as they don't act on its view (D139); and a web page or an error
+page, which the Edit/Preview toggle and Download Markdown are not for.
+Everything else is for every kind, and its state decides. What the
 active viewer is and can do is read from the bar's state last sent
 (`last_bar`), which says it: a web page (with an address shown, not a
 terminal, the launcher, the empty view or an error page) can reload, and
@@ -11453,7 +11465,8 @@ button is (`can_go_home`, below). Reopen needs a page kept
 (`can_reopen`). Next and Previous need a row to go to, among the rows
 they walk (`walkable`: the rows the pane draws, a collapsed section's
 not counted but for the selected row). Find, zoom and print apply to a web page
-only (D139: with an address shown, not its error page, nor a Markdown page, whose view they don't act on);
+only (D139: with an address shown, not its error page; a Markdown page
+isn't their kind, above);
 Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
 Size not at the default, as Safari greys them; and none applies where it
 can't act on the active viewer's kind (`acts_on`, above). The others always apply,
@@ -11485,6 +11498,7 @@ its keys itself (`routed`), and its ☰ menu shows first keys only.
 pub struct MenuItemState {
     pub command: Command,
     pub title: &'static str,
+    pub kind: bool,
     pub enabled: bool,
     pub second_key: bool,
 }
@@ -11493,12 +11507,14 @@ impl Ui {
     pub fn menu_items(&self, system: System) -> Vec<MenuItemState> {
         let bar = self.last_bar.as_ref();
         let web = bar.is_some_and(|b| !b.refused && !b.terminal && !b.empty_page && !b.nothing_shown && !b.url.is_empty());
-        let view = web && !bar.is_some_and(|b| b.markdown);
+        let markdown = bar.is_some_and(|b| b.markdown || b.markdown_mode.is_some());
+        let view = web && !markdown;
         let focused = self.rows.focused_page();
         let viewer = match focused {
             _ if bar.is_some_and(|b| b.refused) => None,
             Some(p) if p.kind == Kind::Terminal => Some(Viewer::Terminal),
             Some(p) if p.is_launcher() => Some(Viewer::Launcher),
+            None => Some(Viewer::Launcher),
             _ => None,
         };
         let rows = self.rows.walkable(self.rows.selected()).len();
@@ -11506,7 +11522,7 @@ impl Ui {
         Command::ALL
             .into_iter()
             .map(|command| {
-                let enabled = match command {
+                let (kind, now) = match command {
                     Command::NewRow
                     | Command::OpenAddress
                     | Command::ToggleRows
@@ -11515,29 +11531,33 @@ impl Ui {
                     | Command::KeyboardShortcuts
                     | Command::Settings
                     | Command::ShowHistory
-                    | Command::ShowFavorites => true,
-                    Command::ReopenClosedRow => self.rows.can_reopen(),
-                    Command::CloseRow => focused.is_some(),
-                    Command::Home => self.can_go_home(bar.is_some_and(|b| b.refused)),
-                    Command::Reload => web || bar.is_some_and(|b| b.refused && b.can_reload),
-                    Command::Stop => bar.is_some_and(|b| b.loading && !b.refused),
-                    Command::Back => bar.is_some_and(|b| b.can_go_back),
-                    Command::Forward => bar.is_some_and(|b| b.can_go_forward),
-                    Command::NextRow | Command::PreviousRow => can_move,
-                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => view,
-                    Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
-                    Command::ToggleLaneFavorite => self.lane_target().is_some(),
-                    Command::TogglePreview => bar.is_some_and(|b| matches!(b.markdown_mode, Some(Mode::Edit | Mode::Preview))),
-                    Command::DownloadMarkdown => bar.is_some_and(|b| b.markdown_mode.is_some()),
-                    Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
-                        view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
+                    | Command::ShowFavorites => (true, true),
+                    Command::ReopenClosedRow => (true, self.rows.can_reopen()),
+                    Command::CloseRow => (true, focused.is_some()),
+                    Command::Home => (true, self.can_go_home(bar.is_some_and(|b| b.refused))),
+                    Command::Reload => (true, web || bar.is_some_and(|b| b.refused && b.can_reload)),
+                    Command::Stop => (true, bar.is_some_and(|b| b.loading && !b.refused)),
+                    Command::Back => (true, bar.is_some_and(|b| b.can_go_back)),
+                    Command::Forward => (true, bar.is_some_and(|b| b.can_go_forward)),
+                    Command::NextRow | Command::PreviousRow => (true, can_move),
+                    Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => {
+                        (!markdown, view)
                     }
+                    Command::ToggleFavorite => (true, bar.is_some_and(|b| b.starrable)),
+                    Command::ToggleLaneFavorite => (true, self.lane_target().is_some()),
+                    Command::TogglePreview => (markdown, bar.is_some_and(|b| matches!(b.markdown_mode, Some(Mode::Edit | Mode::Preview)))),
+                    Command::DownloadMarkdown => (markdown, bar.is_some_and(|b| b.markdown_mode.is_some())),
+                    Command::ZoomIn | Command::ZoomOut | Command::ActualSize => (
+                        !markdown,
+                        view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id)),
+                    ),
                 };
-                let enabled = enabled && viewer.is_none_or(|v| command.acts_on(v));
+                let kind = kind && viewer.is_none_or(|v| command.acts_on(v));
+                let enabled = kind && now;
                 let holder = if viewer == Some(Viewer::Terminal) { Holder::Terminal } else { Holder::Ours };
                 let second = enabled
                     && second_key(system, command).is_some_and(|k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass));
-                MenuItemState { command, title: self.title(command), enabled, second_key: second }
+                MenuItemState { command, title: self.title(command), kind, enabled, second_key: second }
             })
             .collect()
     }
@@ -11812,7 +11832,7 @@ blue), not greys, would be placed over a web view from outside it, and
 can't be read by the tests' hooks, which read our views' elements
 (T9a's choice). The menu's keys are written in the view's page instead,
 as in GTK 4's popover menus (GNOME's ☰ menus): Down and Up move among the
-items, Home and End to the ends, Return or Space chooses, Escape closes.
+rows not greyed, Home and End to the ends, Return or Space chooses, Escape closes.
 A submenu opens in place, in the same box, by a click on its row, or by
 Right, Return or Space while its row has the keyboard; its first row is a
 header, "‹ File", which goes back to the top level, as do Left and
@@ -11838,8 +11858,8 @@ opens at its top level, and closing it forgets the submenu it showed.
 
 `open_submenu` shows a submenu of the ☰ menu, by its title, or the top
 level for `None`, and says whether that changed what is shown: only
-while the menu is open and the submenu is shown there now (one whose
-items all don't apply is hidden, `popup_state`). Rust holds the level,
+while the menu is open and the submenu is shown there now (one with no
+item for the active viewer's kind is hidden, `popup_state`). Rust holds the level,
 not the page alone, because the box is as tall as the level shown
 (`menu_height`): main places the view anew when it changes.
 
@@ -11994,12 +12014,12 @@ tagged by its `kind`:
   title and its groups of items; and the top level's own items
   (Settings…). Each item has its command's name, its title as
   `menu_items` gives it now, and its key as the system writes it
-  (`key_label`; none for an item without one). Only the items that
-  apply now are sent, so the menu shows only those (the Human,
-  2026-12-05): whether one applies is `menu_items`'s, the rule the Mac's
-  menu bar greys by, so the two can't disagree. A group left with no
-  item is dropped, so no line is doubled or left at an end; a submenu
-  left with none is hidden, and while the level held names a hidden
+  (`key_label`; none for an item without one), and whether it applies
+  now (`enabled`; greyed where it doesn't). Only the items for the
+  active viewer's kind are sent (`MenuItemState::kind`, the Human,
+  2026-12-05), from `menu_items`, the rule the Mac's menu bar greys by,
+  so the two can't disagree. A group left with no item is dropped, so no
+  line is doubled or left at an end; a submenu left with none is hidden, and while the level held names a hidden
   submenu the top level is shown (`shown_level`), and is as tall.
   Main sends it again whenever the items' state changes while it is
   open, and places the view anew where its height changes;
@@ -12014,6 +12034,7 @@ pub struct MenuEntry {
     pub command: &'static str,
     pub title: &'static str,
     pub key: String,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -12034,10 +12055,11 @@ impl Ui {
     pub fn button_menu(&self, system: System) -> (Vec<Submenu>, Vec<MenuEntry>) {
         let items = self.menu_items(system);
         let entry = |command: Command| {
-            items.iter().find(|i| i.command == command && i.enabled).map(|i| MenuEntry {
+            items.iter().find(|i| i.command == command && i.kind).map(|i| MenuEntry {
                 command: command.name(),
                 title: i.title,
                 key: chord(system, command).map(|k| key_label(system, k)).unwrap_or_default(),
+                enabled: i.enabled,
             })
         };
         let submenus = BUTTON_MENU
