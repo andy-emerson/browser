@@ -35621,7 +35621,15 @@ def scenario_table_json():
        file: address, its row selected: e5 opens as text, a web page's
        view. A JSON page shown as a table keeps nothing of it in the saved
        navigator, pending the Human's ruling on how a relaunch should
-       keep it (the coordinator, 2026-12-04)."""
+       keep it (the coordinator, 2026-12-04).
+
+    The right-click menu has no Open as Table where it doesn't apply: on
+    people.csv's grid (step 2; a menu comes up, but it is the grid view's
+    own, which our hook never sees, so no context-menu event is logged),
+    and, typed in e3's place after it, on a local HTML page (page.html)
+    and on a remote page whose address ends in .json
+    (https://public.test:8443/people.json, an HTML page from the test
+    server), whose menus are logged without it."""
     folder = table_folder()
     rows = '{"id":1,"name":"Ann"}\n{"id":2,"name":"Bo"}\n{"id":3,"name":"Cy"}\n'
     js, jl = folder / "people.json", folder / "people.jsonl"
@@ -35629,9 +35637,29 @@ def scenario_table_json():
     jl.write_text(rows)
     csv = folder / "people.csv"
     csv.write_text("id,name\n1,Ann\n")
+    (folder / "page.html").write_text("<!doctype html><title>plain page</title><p style=\"height:100vh\">plain</p>")
     url = lambda p: "file://" + str(p)
+    remote = "https://public.test:8443/people.json"
     data = WORK / f"table-json-data-{time.time_ns()}"
     seen = {}
+
+    def right_menu(wid, what):
+        """Right-clicks the content view's middle and waits for a menu's
+        window; returns (whether one came up, the context-menu event our
+        hook logged for it or None), then closes it with Escape."""
+        before = visible_ids()
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "3")
+        up = bool(wait_until(lambda: visible_ids() - before, f"the right-click menu's window on {what}", x=True,
+                             alive=CURRENT.get("proc")))
+        logged_menu = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] == "context-menu"]
+        xdo("key", "Escape")
+        wait_until(lambda: not (visible_ids() - before), f"the right-click menu on {what} closed", x=True,
+                   alive=CURRENT.get("proc"))
+        return up, (logged_menu[-1] if logged_menu else None)
+
+    def labels(menu):
+        return [(i["label"] or "").replace("_", "") for i in ((menu or {}).get("detail") or {}).get("items", [])]
 
     def as_text(entry, path, after, what):
         opened = logged(is_event("entry-opened", entry=entry, kind="page"), f"{what} in a web page's view", after=after)
@@ -35675,6 +35703,16 @@ def scenario_table_json():
         seen["csv"] = opened
         seen["csv item"] = menu_item(wid, "on people.csv")
         xdo("key", "Escape")
+        seen["csv right"] = right_menu(wid, "people.csv's grid")
+        for name, address in (("html", url(folder / "page.html")), ("remote", remote)):
+            t = time.time()
+            if not handled(st, "bar", {"type": "navigate", "input": address}):
+                return
+            if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                          and e["detail"]["entry"] == "e3" and e["detail"]["url"] == address, f"{address} loaded in e3",
+                          after=t):
+                return
+            seen[f"{name} right"] = right_menu(wid, address)
         # 3. Typed JSONL: text; Open as Table from the right-click menu.
         t = time.time()
         if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's second launcher")):
@@ -35719,6 +35757,13 @@ def scenario_table_json():
     check(f"{label}: the menu greys Open as Table on the page once it is a table, and on a CSV's grid",
           (seen.get("item after") or {}).get("disabled") is True and (seen.get("csv item") or {}).get("disabled") is True
           and bool(seen.get("csv")), (seen.get("item after"), seen.get("csv item")))
+    csv_up, csv_menu = seen.get("csv right") or (False, None)
+    check(f"{label}: a CSV's grid has a right-click menu with no Open as Table (none of ours: no context-menu logged)",
+          csv_up and csv_menu is None, labels(csv_menu))
+    for name, what in (("html", "a local HTML page"), ("remote", "a remote page whose address ends in .json")):
+        up, menu = seen.get(f"{name} right") or (False, None)
+        check(f"{label}: {what}'s right-click menu has no Open as Table",
+              up and bool(labels(menu)) and "Open as Table" not in labels(menu), labels(menu))
     check(f"{label}: Open as Table from the page's right-click menu shows it in the grid",
           bool(seen.get("right chose")) and bool(seen.get("right grid")))
     check(f"{label}: the JSON file typed again opens as text again", bool(seen.get("again")))
