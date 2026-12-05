@@ -312,15 +312,15 @@ once the loop has ended, when there is no one left to tell.
 - the event loop proxy, which every view and shell is given to send events;
 - the menu bar (`wrapper::MenuBar`; none on Linux), whose items the
   browser greys where they don't apply (D180, "The browser's commands");
-- the bar and pane views, the downloads panel's view (`panel`, D172) and
-  whether its right-click menu is up (`panel_menu`, `wrapper::watch_menus`),
-  the popup's view (`popup`, D180: the ☰ menu, Clear Browsing Data…
+- the bar and pane views, the popup's view (`popup`, D180: the ☰ menu, Clear Browsing Data…
   and Keyboard Shortcuts; "The popup"), the state and size it was last
   sent (`popup_sent`), that state's number (`popup_seq`), whether its
   page has applied it, so it is on screen (`popup_shown`), and whether
   its web process has ended since its page last loaded (`popup_dead`),
   the find bar's view (`finder`, D139; "Find, zoom and printing"), the
-  notice pane's view (`notices`, "The notices"), and
+  right pane's view (`notices`, its tabs Notices and Downloads; "The
+  notices", "The downloads") and whether its right-click menu is up
+  (`right_menu`, `wrapper::watch_menus`), and
   the dividers between the shown pages, one fewer than a row holds at
   most (`ui::MAX_PAGES`), each placed or hidden as the layout says, and
   the placeholder cards, one for each place a row has (`CardView`, under
@@ -381,9 +381,9 @@ once the loop has ended, when there is no one left to tell.
   folder; nothing on Linux, where each view's context keeps its own), for
   each web page's icon watch (`icon_watch`, under "A web page"); and
 - in a test-hooks build only, what only the test hooks read (D59):
-  whether the bar's, the pane's, the downloads panel's, the suggestion
-  list's, the Settings window's, the popup's and the notice pane's pages
-  have said they are ready (`bar_ready`, `pane_ready`, `panel_ready`,
+  whether the bar's, the pane's, the suggestion
+  list's, the Settings window's, the popup's and the right pane's pages
+  have said they are ready (`bar_ready`, `pane_ready`,
   `suggest_ready`, `settings_ready`, `popup_ready`, `notices_ready`; see "Our
   views' navigation"), the number
   of the last state sent to the bar (`bar_seq`, `bar_number`), and
@@ -405,8 +405,6 @@ struct Browser {
     menus: wrapper::MenuBar,
     bar: WebView,
     pane: WebView,
-    panel: WebView,
-    panel_menu: Rc<std::cell::Cell<bool>>,
     suggest: WebView,
     popup: WebView,
     popup_sent: RefCell<Option<(Option<ui::PopupState>, Option<Rect>)>>,
@@ -415,6 +413,7 @@ struct Browser {
     popup_dead: std::cell::Cell<bool>,
     finder: WebView,
     notices: WebView,
+    right_menu: Rc<std::cell::Cell<bool>>,
     dividers: Vec<wrapper::Divider>,
     cards: Vec<CardView>,
     ui: ui::Ui,
@@ -445,8 +444,6 @@ struct Browser {
     bar_ready: bool,
     #[cfg(feature = "test-hooks")]
     pane_ready: bool,
-    #[cfg(feature = "test-hooks")]
-    panel_ready: bool,
     #[cfg(feature = "test-hooks")]
     suggest_ready: bool,
     #[cfg(feature = "test-hooks")]
@@ -842,8 +839,6 @@ impl Browser {
             .join(" ");
         let bar = wrapper::build_bar(&container, proxy.clone()).expect("navigation bar");
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
-        let panel = wrapper::build_downloads(&container, proxy.clone()).expect("downloads panel");
-        let panel_menu = wrapper::watch_menus(&panel);
         let suggest = wrapper::build_suggest(&container, proxy.clone()).expect("suggestion list");
         container.set_focusable(&suggest, false);
         // Realizing the view turns can-focus back on (`wrapper::pin_unfocused`).
@@ -866,7 +861,8 @@ impl Browser {
         let settings_view = wrapper::build_settings(&settings_window, proxy.clone()).expect("settings window's page");
         let popup = wrapper::build_popup(&container, proxy.clone()).expect("popup");
         let finder = wrapper::build_find(&container, proxy.clone()).expect("find bar");
-        let notices = wrapper::build_notices(&container, proxy.clone()).expect("notice pane");
+        let notices = wrapper::build_notices(&container, proxy.clone()).expect("right pane");
+        let right_menu = wrapper::watch_menus(&notices);
         let dividers = (0..ui::MAX_PAGES - 1)
             .map(|i| {
                 let (drag, press) = (proxy.clone(), proxy.clone());
@@ -909,8 +905,8 @@ impl Browser {
             );
         }
         if ui.notices.count() > 0 {
-            ui.set_notices_open(true);
-            testlog::event!("notices-pane", { "open": true, "launch": true });
+            ui.open_right(ui::RightTab::Notices);
+            testlog::event!("notices-pane", { "open": true, "launch": true, "tab": "notices" });
         }
         let maker = Maker {
             container: container.clone(),
@@ -942,8 +938,6 @@ impl Browser {
             menus,
             bar,
             pane,
-            panel_menu,
-            panel,
             suggest,
             popup,
             popup_sent: RefCell::new(None),
@@ -952,6 +946,7 @@ impl Browser {
             popup_dead: std::cell::Cell::new(false),
             finder,
             notices,
+            right_menu,
             dividers,
             cards,
             ui,
@@ -981,8 +976,6 @@ impl Browser {
             bar_ready: false,
             #[cfg(feature = "test-hooks")]
             pane_ready: false,
-            #[cfg(feature = "test-hooks")]
-            panel_ready: false,
             #[cfg(feature = "test-hooks")]
             suggest_ready: false,
             #[cfg(feature = "test-hooks")]
@@ -1359,7 +1352,6 @@ impl Browser {
             Event::UserEvent(AppEvent::Pane(message, seq)) => self.handle_pane(message, seq),
             Event::UserEvent(AppEvent::PaneRefused(seq)) => self.pane_refused(seq),
             Event::UserEvent(AppEvent::Card(place, ui::CardMessage::Ready {})) => self.card_ready(place),
-            Event::UserEvent(AppEvent::Downloads(message)) => self.handle_downloads(message),
             Event::UserEvent(AppEvent::Suggest(message)) => self.handle_suggest(message),
             Event::UserEvent(AppEvent::Settings(message)) => self.handle_settings(message),
             Event::UserEvent(AppEvent::Popup(message)) => self.handle_popup(message),
@@ -1385,8 +1377,8 @@ impl Browser {
                     self.show_menus();
                 }
                 if focused {
-                    self.panel_menu.set(false);
-                } else if !self.panel_menu.get() {
+                    self.right_menu.set(false);
+                } else if !self.right_menu.get() {
                     let to = if self.settings_open { Handover::Kept } else { Handover::Page };
                     self.close_panels(to);
                 }
@@ -1494,19 +1486,15 @@ it), and changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. The pane
 is sent its state whichever way it went: that keeps it current without
 depending on whether a hidden page runs the scripts it is sent, which is
-unchecked. The downloads panel opens and closes the same
-way (`toggle_downloads`), and closes on a press in the bar outside its
-button (`close-downloads`, `close_panels`, under "The downloads
-panel"). The ☰ button is the bar's last on both systems, and does what
+unchecked. The ☰ button is the bar's last on both systems, and does what
 each system expects (`ui::MenuButton`; a message the other system's
 button sends is refused, `takes`). On Linux it opens and closes the menu
 (`toggle_menu`, under "The popup"), and a press elsewhere in the bar
-closes it, or a panel it opened (`close-popup`), as for the downloads
-panel. On the Mac, whose menus are the menu bar's, it opens the Settings
+closes it, or a panel it opened (`close-popup`). On the Mac, whose menus are the menu bar's, it opens the Settings
 window (`open_settings`, under "The settings"), as Settings… does. The shield's toggle goes to `toggle_trust` (see "Trust"), and the star's
 to Add to / Remove from Favorites (`toggle_favorite`, under "The
-favorites"). The bell opens and closes the notice pane
-(`toggle_notices`, under "The notices"). While the error page shows (D141), Back
+favorites"). The bell opens and closes the right pane
+(`toggle_right`, under "The notices"). While the error page shows (D141), Back
 leaves it where there is something before it (`leave_refusal`), Reload
 tries a failed load's address again (`retry_refusal`, D174), and Forward
 and Stop, greyed in the bar, change nothing, nor does Reload on a refused
@@ -1535,11 +1523,10 @@ impl Browser {
             ChromeMessage::TogglePane {} => self.act(ui::Command::ToggleRows),
             ChromeMessage::New {} => self.act(ui::Command::NewRow),
             ChromeMessage::Home {} => self.act(ui::Command::Home),
-            ChromeMessage::ToggleDownloads {} => self.act(ui::Command::ShowDownloads),
             ChromeMessage::OpenSettings {} => self.open_settings(None),
-            ChromeMessage::CloseDownloads {} | ChromeMessage::ClosePopup {} => self.close_panels(Handover::Kept),
+            ChromeMessage::ClosePopup {} => self.close_panels(Handover::Kept),
             ChromeMessage::ToggleMenu {} => self.toggle_menu(),
-            ChromeMessage::ToggleNotices {} => self.toggle_notices(),
+            ChromeMessage::ToggleRightPane {} => self.toggle_right(),
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
             ChromeMessage::Suggest { input } => self.suggest_typed(&input),
             ChromeMessage::SuggestMove { by } => self.suggest_move(by),
@@ -1562,19 +1549,12 @@ impl Browser {
         self.push_pane();
     }
 
-    fn toggle_downloads(&mut self) {
-        let open = self.ui.downloads.toggle();
-        let popup_closed = open && self.ui.close_popup().is_some();
-        let suggest_closed = open && self.ui.close_suggest();
-        self.arrange();
-        self.push_downloads();
-        if suggest_closed {
-            self.push_suggest();
+    fn show_downloads(&mut self) {
+        if self.ui.right_open() && self.ui.right_tab() == ui::RightTab::Downloads {
+            self.close_right(false);
+        } else {
+            self.open_right(ui::RightTab::Downloads, true);
         }
-        if popup_closed {
-            self.push_popup();
-        }
-        self.show_menus();
     }
 }
 ```
@@ -1655,25 +1635,105 @@ impl Browser {
 }
 ```
 
-The bell opens and closes the pane (`toggle_notices`), logged as
-`notices-pane`: the views are arranged again, the pane over the pages'
-right edge (the Human, 2026-12-04: it floats, and never pushes or
-narrows a page, whether or not the Sidebar is open), and the bar told.
-Opened by the bell, the pane takes the keyboard (logged
-`notices-focus`), so the keys reach its notices next, as the downloads
-panel takes it from its button; closed, the keyboard stays in the bar,
-where the bell was pressed. Escape in the pane, while it has the
-keyboard, closes it too (`close`, logged `notices-pane` as the bell's
-is), and the keyboard goes back to the bell, with its ring, as it goes
-back to the Downloads button when Escape closes that panel. Nothing
-else closes it: not a press on a page, nor the Sidebar opening or
-closing (both may be open at once), nor a panel opening. Opened by
-itself at launch it takes nothing (above, "Starting the browser").
+The right pane (the Human, 2026-12-05; `ui.md`, "The right pane") is
+the notices and the downloads, each a tab of one view. `open_right`
+opens it at a tab, or shows that tab if it is open at the other, and
+`close_right` closes it; each is logged as `notices-pane` (whether it is
+open, whether it opened by itself at launch, which is `false` here, and
+the tab), the views are arranged again, the pane over the pages' right
+edge (the Human, 2026-12-04: it floats, and never pushes or narrows a
+page, whether or not the Sidebar is open), and the bar, the menus
+(Show or Hide Downloads) and the pane's page told, the page by
+`window.mako.tab` with the tab's name. What opens it says the tab:
 
-`push_notices` sends the notice pane its state (`ui::Ui::notices_state`)
-when it changed, logged as `notices` with the ids in the order shown,
-the order, and how many are acknowledge-only. Its page asks for it again
-when it has loaded (`ready`).
+- the bell (`toggle_right`) opens it at the tab most relevant
+  (`ui::right_button_tab`: Notices while any notice is open, otherwise
+  the tab shown last), or closes it;
+- Show Downloads (`show_downloads`: its key, ⌘⌥L or Ctrl+J, and the
+  menus' item) opens it at Downloads, or closes it if it is open there,
+  as the downloads panel's key did (D172);
+- a download starting (`download_changed`) opens it at Downloads;
+- a notice at launch opens it at Notices ("Starting the browser").
+
+Opened by the bell or Show Downloads, the user's own act, the pane takes
+the keyboard (logged `notices-focus`), so the keys reach its tabs next,
+and the popup and the suggestion list close, as they did for the
+downloads panel; opened by itself (a download starting, a notice at
+launch) it takes nothing, and closes nothing: the user is elsewhere.
+Closed by the bell, the keyboard stays in the bar, where the bell was
+pressed; by Show Downloads, it goes to the page, as an arrangement
+gives it. Escape in the pane, while it has the keyboard, closes it too
+(`close`, logged `notices-pane` as the bell's is), on either tab, and
+the keyboard goes back to the bell, with its ring, as it goes back to
+the ☰ button when Escape closes the menu. Nothing else closes it: not a
+press on a page, nor the Sidebar opening or closing (both may be open
+at once), nor a panel opening, nor the window losing the keyboard (the
+notice pane's rule, the Human, 2026-12-05). The tab the user chooses in
+the pane (`show-tab`) is kept as the tab shown last (`notices-tab`), in
+memory only.
+
+```rust
+impl Browser {
+    fn toggle_right(&mut self) {
+        if self.ui.right_open() {
+            self.close_right(false);
+        } else {
+            let tab = ui::right_button_tab(self.ui.notices.count(), self.ui.right_tab());
+            self.open_right(tab, true);
+        }
+    }
+
+    fn open_right(&mut self, tab: ui::RightTab, keyboard: bool) {
+        if !self.ui.open_right(tab) {
+            if keyboard {
+                wrapper::focus(&self.notices);
+                testlog::event!("notices-focus", {});
+            }
+            return;
+        }
+        testlog::event!("notices-pane", { "open": true, "launch": false, "tab": tab.name() });
+        let popup_closed = keyboard && self.ui.close_popup().is_some();
+        let suggest_closed = keyboard && self.ui.close_suggest();
+        self.arrange_for(false);
+        self.push_bar();
+        self.push_notices();
+        self.push_downloads();
+        let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.tab({:?});", tab.name()));
+        if suggest_closed {
+            self.push_suggest();
+        }
+        if popup_closed {
+            self.push_popup();
+        }
+        self.show_menus();
+        if keyboard {
+            wrapper::focus(&self.notices);
+            testlog::event!("notices-focus", {});
+        }
+    }
+
+    fn close_right(&mut self, to_bell: bool) {
+        if !self.ui.close_right() {
+            return;
+        }
+        testlog::event!("notices-pane", { "open": false, "launch": false, "tab": self.ui.right_tab().name() });
+        self.arrange_for(!to_bell);
+        self.push_bar();
+        self.show_menus();
+        if to_bell {
+            let _ = self.bar.focus();
+            let _ = self.bar.evaluate_script("window.mako && window.mako.focusBell();");
+        }
+    }
+}
+```
+
+`push_notices` sends the right pane its notices' state
+(`ui::Ui::notices_state`) when it changed, logged as `notices` with the
+ids in the order shown, the order, and how many are acknowledge-only.
+Its page asks for it again when it has loaded (`ready`), and is then
+sent the downloads list (`push_downloads`, "The downloads") and the tab
+to show too.
 
 The pane's messages (`ui::NoticesMessage`) act only on a notice still
 open, and only as its kind allows (`ui::Notices::act`,
@@ -1686,34 +1746,13 @@ isn't untrusted by it; Settings opens the Settings window
 (`notice-acknowledged`); Acknowledge All every one, leaving those that
 need an answer (`notices-acknowledged`, with how many). The order is the
 pane's Sort button (`notices-sort`). After each, the bar and the pane are
-sent their states.
+sent their states. The Downloads tab's controls cancel, pause or resume
+a download, named by the number of the id the list gave it (the message
+holds the number `ui::parse_notices` read); the platform does it
+(`wrapper::Downloads`).
 
 ```rust
 impl Browser {
-    fn toggle_notices(&mut self) {
-        let open = !self.ui.notices_open();
-        self.ui.set_notices_open(open);
-        testlog::event!("notices-pane", { "open": open, "launch": false });
-        self.arrange_for(false);
-        self.push_bar();
-        if open {
-            self.push_notices();
-            wrapper::focus(&self.notices);
-            testlog::event!("notices-focus", {});
-        }
-    }
-
-    fn close_notices(&mut self) {
-        if !self.ui.set_notices_open(false) {
-            return;
-        }
-        testlog::event!("notices-pane", { "open": false, "launch": false });
-        self.arrange_for(false);
-        self.push_bar();
-        let _ = self.bar.focus();
-        let _ = self.bar.evaluate_script("window.mako && window.mako.focusBell();");
-    }
-
     fn push_notices(&mut self) {
         let Some(state) = self.ui.notices_state() else { return };
         let ids: Vec<u64> = state.items.iter().map(|i| i.id).collect();
@@ -1730,6 +1769,9 @@ impl Browser {
                 ready_once(&mut self.notices_ready, &self.notices);
                 self.ui.forget_notices();
                 self.push_notices();
+                self.push_downloads();
+                let tab = self.ui.right_tab().name();
+                let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.tab({tab:?});"));
             }
             ui::NoticesMessage::Act { id, action } => {
                 // The tab its setting lives on, read while it is open.
@@ -1767,7 +1809,19 @@ impl Browser {
                 testlog::event!("notices-sort", { "newest": newest });
                 self.push_notices();
             }
-            ui::NoticesMessage::Close {} => self.close_notices(),
+            ui::NoticesMessage::ShowTab { tab } => {
+                // Only while it is open: a stale one opens nothing.
+                if !self.ui.right_open() {
+                    return;
+                }
+                self.ui.open_right(tab);
+                testlog::event!("notices-tab", { "tab": tab.name() });
+                self.show_menus();
+            }
+            ui::NoticesMessage::CancelDownload { id } => self.downloads.cancel(id),
+            ui::NoticesMessage::PauseDownload { id } => self.downloads.pause(id),
+            ui::NoticesMessage::ResumeDownload { id } => self.downloads.resume(id),
+            ui::NoticesMessage::Close {} => self.close_right(true),
         }
     }
 }
@@ -1918,21 +1972,17 @@ text the field shows; if the field's text is no longer the query and
 completion Rust holds, it is typed text, as `navigate` is. A press on a
 row does the same (`handle_suggest`). Opening one closes the list and
 the field, and logs `suggest-open` with the URL `navigate_user` says it
-loaded (empty when it was refused), so the address is made once. The other panels close when the list opens, so only one is
-open.
+loaded (empty when it was refused), so the address is made once. The popup closes when the list opens, so only one panel is
+open; the right pane, no panel, stays.
 
 ```rust
 impl Browser {
     fn suggest_typed(&mut self, input: &str) {
         let changed = self.ui.type_suggest(input, &self.history);
         if changed && self.ui.suggest_open() {
-            let downloads = self.ui.downloads.close();
             let popup = self.ui.close_popup().is_some();
             self.push_suggest();
             self.arrange_for(false);
-            if downloads {
-                self.push_downloads();
-            }
             if popup {
                 self.push_popup();
             }
@@ -2066,68 +2116,68 @@ impl Browser {
 }
 ```
 
-## The downloads panel
+## The downloads
 
-The downloads panel (D172) is the list of this run's downloads, in a view
-of its own over the page, under the bar's Downloads button. When its page
-says it is ready it is sent the list; in a test-hooks build, the first
-time, it is also given the test hooks' navigation (`ready_once`). Escape
-in it asks to close it (`close`), and its controls cancel, pause or
-resume a download, named by the number of the id the list gave it (the
-message holds the number `ui::parse_downloads` read); the platform does
-it (`wrapper::Downloads`). A message from it is logged as
-`downloads-message`.
-
-`close_panels` closes the panel, if it is open, and the popup (the ☰
-menu or a panel it opened, D180; "The popup", below) with it, which close the same ways: on Escape, on a press
-in the bar outside the button, and on a press on anything else outside
-it: a page, a terminal, a launcher or an error page (`clicked`, which
-closes it itself, under "Events from a page's view"), the pane
-(`AppEvent::PaneClicked`) or a divider (`AppEvent::DividerPressed`); and
-when the window loses the keyboard (as a popover closes when its app is
-left), when a page shown goes full screen (`full_screen_changed`) and
-when a page shown asks a dialog (`ViewEvent::Dialog`), which needs the
-user's attention. A press in the panel itself closes nothing. Only a
-change is acted on: the views are arranged and the panel and the bar
-told. The panel had the keyboard (`arrange`), and where it goes next
-(`Handover`) depends on what closed it. Escape gives it to the Downloads
-button, where it was before the panel opened, for a keyboard user
-(Space or Return opens the panel again), and the ☰ menu's to the ☰
-button, which it hangs from; a panel the menu
-opened (Clear Browsing Data…, Keyboard Shortcuts) has no button, and
-gives it to the page. A press in the bar or the pane
-has already given that view the keyboard, and the arrangement leaves it
-there: given back to the page, it would be taken from the address field
-just clicked into. Anything else gives it back to the focused page, as
-an arrangement does (or to the page's dialog, which takes it from
-there), except the browser's window losing the keyboard while Settings
-is open: the panels still close, and the keyboard stays with Settings.
+This run's downloads are the right pane's Downloads tab ("The notices",
+above; D172's list, the Human, 2026-12-05). A download's event
+(`AppEvent::Download`) changes its item in the list
+(`ui::DownloadList::apply`), and the pane and the bar are sent it only if
+it changed: the list to the pane (`push_downloads`), and the bar its
+state, whose bell draws the downloads' progress
+(`ui::DownloadList::progress`). A download starting opens the pane at
+its Downloads tab, without the keyboard (`open_right`), as browsers
+show a download as it starts. A download is not a page's: it goes on,
+and stays listed, after the page that started it is closed or
+navigated.
 
 ```rust
 impl Browser {
-    fn handle_downloads(&mut self, message: ui::DownloadsMessage) {
-        testlog::event!("downloads-message", { "message": format!("{message:?}") });
-        match message {
-            ui::DownloadsMessage::Ready {} => {
-                #[cfg(feature = "test-hooks")]
-                ready_once(&mut self.panel_ready, &self.panel);
-                self.push_downloads();
-            }
-            ui::DownloadsMessage::Close {} => self.close_panels(Handover::Button),
-            ui::DownloadsMessage::CancelDownload { id } => self.downloads.cancel(id),
-            ui::DownloadsMessage::PauseDownload { id } => self.downloads.pause(id),
-            ui::DownloadsMessage::ResumeDownload { id } => self.downloads.resume(id),
+    fn download_changed(&mut self, id: u64, event: ui::DownloadEvent) {
+        let started = event == ui::DownloadEvent::Started;
+        if self.ui.downloads.apply(id, event) {
+            self.push_downloads();
+            self.push_bar();
+        }
+        if started {
+            self.open_right(ui::RightTab::Downloads, false);
         }
     }
+}
+```
 
+`close_panels` closes the popup (the ☰ menu or a panel it opened, D180;
+"The popup", below) and the suggestion list, on Escape, on a press in
+the bar outside the ☰ button, and on a press on anything else outside
+it: a page, a terminal, a launcher or an error page (`clicked`, which
+closes it itself, under "Events from a page's view"), the pane
+(`AppEvent::PaneClicked`), the right pane (`AppEvent::NoticesPressed`)
+or a divider (`AppEvent::DividerPressed`); and when the window loses the
+keyboard (as a popover closes when its app is left), when a page shown
+goes full screen (`full_screen_changed`) and when a page shown asks a
+dialog (`ViewEvent::Dialog`), which needs the user's attention. A press
+in the popup itself closes nothing. Only a change is acted on: the views
+are arranged and the popup and the bar told. The popup had the keyboard
+(`arrange`), and where it goes next (`Handover`) depends on what closed
+it. Escape in the ☰ menu gives it to the ☰ button, which it hangs from,
+for a keyboard user (Space or Return opens the menu again); a panel the
+menu opened (Clear Browsing Data…, Keyboard Shortcuts) has no button,
+and gives it to the page. A press in the bar or the pane has already
+given that view the keyboard, and the arrangement leaves it there: given
+back to the page, it would be taken from the address field just clicked
+into. Anything else gives it back to the focused page, as an arrangement
+does (or to the page's dialog, which takes it from there), except the
+browser's window losing the keyboard while Settings is open: the popup
+still closes, and the keyboard stays with Settings. The right pane is
+no panel, and none of these close it.
+
+```rust
+impl Browser {
     fn close_panels(&mut self, to: Handover) {
-        let downloads = self.ui.downloads.is_open();
         let menu = self.ui.popup() == Some(ui::Popup::Menu);
         if !self.ui.close_panels() {
             return;
         }
         let button = match to {
-            Handover::Button if downloads => Some("focusDownloads"),
             Handover::Button if menu => Some("focusMenu"),
             _ => None,
         };
@@ -2141,9 +2191,9 @@ impl Browser {
 }
 ```
 
-Where the keyboard goes as the panel closes, which had it: to the focused
-page, as an arrangement gives it (`Page`); left where the press that
-closed the panel put it (`Kept`); or to the button it dropped from
+Where the keyboard goes as the popup closes, which had it: to the
+focused page, as an arrangement gives it (`Page`); left where the press
+that closed it put it (`Kept`); or to the button it dropped from
 (`Button`).
 
 ```rust
@@ -2152,21 +2202,6 @@ enum Handover {
     Page,
     Kept,
     Button,
-}
-```
-
-A download's event (`AppEvent::Download`) changes its item in the list
-(`ui::DownloadList::apply`), and the panel is sent the list only if it
-changed. A download is not a page's: it goes on, and stays listed, after
-the page that started it is closed or navigated.
-
-```rust
-impl Browser {
-    fn download_changed(&mut self, id: u64, event: ui::DownloadEvent) {
-        if self.ui.downloads.apply(id, event) {
-            self.push_downloads();
-        }
-    }
 }
 ```
 
@@ -2325,7 +2360,7 @@ impl Browser {
     }
 
     fn open_popup(&mut self, popup: ui::Popup) {
-        let (downloads, suggest) = (self.ui.downloads.is_open(), self.ui.suggest_open());
+        let suggest = self.ui.suggest_open();
         if !self.ui.open_popup(popup) {
             return;
         }
@@ -2335,9 +2370,6 @@ impl Browser {
         self.popup_shown.set(false);
         self.arrange();
         self.push_popup();
-        if downloads {
-            self.push_downloads();
-        }
         if suggest {
             self.push_suggest();
         }
@@ -3652,7 +3684,7 @@ impl Browser {
                 }
             }
             C::ToggleRows => self.toggle_pane(),
-            C::ShowDownloads => self.toggle_downloads(),
+            C::ShowDownloads => self.show_downloads(),
             C::Back => {
                 if !self.leave_refusal() {
                     self.user_load(WebView::go_back);
@@ -6499,7 +6531,7 @@ impl Browser {
                 "area": rect_json(Some(a.area)),
                 "pages": a.pages.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
                 "dividers": a.dividers.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
-                "errors": errors, "downloads": rect_json(a.downloads),
+                "errors": errors,
                 "find": rect_json(a.find),
                 "popup": rect_json(self.shown_popup(&a)),
                 "suggest": rect_json(a.suggest),
@@ -6509,11 +6541,6 @@ impl Browser {
         if self.shown_popup(&a).is_some() {
             wrapper::focus(&self.popup);
             testlog::event!("popup-focus", {});
-            return;
-        }
-        if a.downloads.is_some() {
-            wrapper::focus(&self.panel);
-            testlog::event!("downloads-focus", {});
             return;
         }
         // The suggestion list (D216) never takes the keyboard: the field keeps it.
@@ -6619,15 +6646,6 @@ impl Browser {
             }
             None => {
                 let _ = self.notices.set_visible(false);
-            }
-        }
-        match a.downloads {
-            Some(r) => {
-                wrapper::set_bounds(&self.panel, r);
-                let _ = self.panel.set_visible(true);
-            }
-            None => {
-                let _ = self.panel.set_visible(false);
             }
         }
         match a.suggest {
@@ -6915,13 +6933,10 @@ impl Browser {
         let outline = self.ui.outline(a, self.active_background());
         self.container.outline(outline);
         let popup = self.shown_popup(a);
-        self.container.keep_clear([a.find, a.notices, a.downloads, popup]);
+        self.container.keep_clear([a.find, a.notices, popup]);
         self.raise_over(a);
-        if a.find.is_some() && a.downloads.is_none() && popup.is_none() && self.ui.find.keyboard() {
+        if a.find.is_some() && popup.is_none() && self.ui.find.keyboard() {
             wrapper::focus(&self.finder);
-        }
-        if a.downloads.is_some() {
-            wrapper::focus(&self.panel);
         }
         if popup.is_some() {
             wrapper::focus(&self.popup);
@@ -6952,9 +6967,6 @@ impl Browser {
         wrapper::raise_dialogs();
         if a.find.is_some() {
             wrapper::raise(&self.finder);
-        }
-        if a.downloads.is_some() {
-            wrapper::raise(&self.panel);
         }
         if a.suggest.is_some() {
             wrapper::raise(&self.suggest);
@@ -7031,7 +7043,6 @@ impl Browser {
         let whole = Rect { x: 0, y: 0, width: w, height: h };
         let _ = self.bar.set_visible(false);
         let _ = self.pane.set_visible(false);
-        let _ = self.panel.set_visible(false);
         let _ = self.suggest.set_visible(false);
         let _ = self.finder.set_visible(false);
         let _ = self.popup.set_visible(false);
@@ -7134,7 +7145,7 @@ impl Browser {
                     return;
                 }
                 self.arrange_for(false);
-                if self.ui.downloads.is_open() || self.ui.popup().is_some() {
+                if self.ui.popup().is_some() {
                     return;
                 }
                 let _ = if was == KeyboardWas::Bar { self.bar.focus() } else { self.pane.focus() };
@@ -7291,22 +7302,21 @@ impl Browser {
 }
 ```
 
-`push_downloads` sends the downloads panel the list's state
+`push_downloads` sends the right pane's Downloads tab the list's state
 (`ui::DownloadList::state`), with whether the platform can pause and
 resume a download (`wrapper::CAN_PAUSE`; every platform can cancel one),
-and the bar whether it is open, for its button; and logs both as
-`downloads` (`open`, with the state's fields). Like the bar's, the state
+and logs it as `downloads` (`open`, whether the pane is open at
+Downloads, with the state's fields). Like the bar's, the state
 is strings, numbers and flags, and can't fail to serialize.
 
 ```rust
 impl Browser {
     fn push_downloads(&self) {
         let state = self.ui.downloads.state(wrapper::CAN_PAUSE);
-        let open = self.ui.downloads.is_open();
+        let open = self.ui.right_open() && self.ui.right_tab() == ui::RightTab::Downloads;
         testlog::event!("downloads", { "open": open, "pause": state.pause, "items": state.items });
         let json = serde_json::to_string(&state).expect("the downloads' state serializes");
-        let _ = self.panel.evaluate_script(&format!("window.mako && window.mako.downloads({json});"));
-        let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.downloadsOpen({open});"));
+        let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.downloads({json});"));
     }
 }
 ```
@@ -9401,11 +9411,6 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             let at = browser.ui.layout(w, h).notices;
             log_rects(&browser.notices, "notices-rects", message.as_str().unwrap_or("").to_string(), at);
         }
-        "downloads-rects" => {
-            let (w, h) = size(&browser.window);
-            let at = browser.ui.layout(w, h).downloads;
-            log_rects(&browser.panel, "downloads-rects", message.as_str().unwrap_or("").to_string(), at);
-        }
         "suggest-rects" => {
             let (w, h) = size(&browser.window);
             let at = browser.ui.layout(w, h).suggest;
@@ -9460,7 +9465,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "watch-keys" => {
             let name = message.get("view").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let view = match name.as_str() {
-                "downloads" => &browser.panel,
+                "notices" => &browser.notices,
                 "find" => &browser.finder,
                 _ => return,
             };
@@ -9750,8 +9755,8 @@ fn log_ui_rects(browser: &mut Browser, label: String) {
     if let Some(r) = a.pane.filter(|_| browser.pane_ready) {
         asked.push(("pane", &browser.pane, r));
     }
-    if let Some(r) = a.downloads.filter(|_| browser.panel_ready) {
-        asked.push(("downloads", &browser.panel, r));
+    if let Some(r) = a.notices.filter(|_| browser.notices_ready) {
+        asked.push(("notices", &browser.notices, r));
     }
     if let Some(r) = a.suggest.filter(|_| browser.suggest_ready) {
         asked.push(("suggest", &browser.suggest, r));

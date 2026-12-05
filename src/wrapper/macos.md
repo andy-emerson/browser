@@ -264,7 +264,7 @@ impl Container {
         builder.with_bounds(UNPLACED).build_as_child(&*self.window)
     }
 
-    pub fn keep_clear(&self, _clear: [Option<Rect>; 4]) {}
+    pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
         let Some(mtm) = MainThreadMarker::new() else { return };

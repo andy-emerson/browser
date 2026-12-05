@@ -368,7 +368,7 @@ fn knowing_the_time_is_not_a_wait() {
 fn the_shipped_browser_waits_without_a_clock() {
     let sources = product_sources();
     for want in ["src/main.md", "src/ui.md", "src/viewer.md", "src/wrapper/linux.md", "assets/chrome/index.html", "assets/chrome/pane.html",
-                 "assets/chrome/downloads.html",
+                 "assets/chrome/suggest.html",
                  "assets/terminal/terminal.html"] {
         assert!(sources.iter().any(|s| s == want), "control: {want} is among the product sources: {sources:?}");
     }

@@ -22,11 +22,11 @@ what it means:
    (`arrange`), and turns a drag of a divider into its new place
    (`edge_at`).
 4. **The messages** from the browser's own views (the navigation bar, the
-   rows pane, the launcher, the downloads panel, the Settings window, the
-   popup, the find bar and the error page) are parsed into a closed set
-   before main acts on them (`parse`, `parse_pane`, `parse_launcher`,
-   `parse_downloads`, `parse_popup`, `parse_find`, `parse_settings`,
-   `parse_error_page`). A terminal's messages are the viewer's
+   rows pane, the launcher, the right pane of notices and downloads, the
+   Settings window, the popup, the find bar and the error page) are
+   parsed into a closed set before main acts on them (`parse`,
+   `parse_pane`, `parse_launcher`, `parse_notices`, `parse_popup`,
+   `parse_find`, `parse_settings`, `parse_error_page`). A terminal's messages are the viewer's
    (`viewer.md`), read the same way.
 5. **The state sent back** to the bar and the pane is what they display
    (`ChromeState`, `PaneState`). `Ui` holds the rows with the rest of what
@@ -2349,24 +2349,20 @@ An arrangement is a rectangle for every view on screen:
   their order, and the dividers between them, left to right, one fewer: one
   page and no divider for a single page, and none for no row. Pages not
   shown are not laid out here; main moves them off the window.
-- `downloads`: the downloads panel (D172), a trusted view of its own, or
-  `None` while it is closed. It lies over the others: it drops from the
-  bar's Downloads button over the pages (and the pane), which keep their
-  places (`downloads_panel`).
 - `find`: the find bar (D139), a trusted view of its own over the top
-  right of the page it finds in, left of the notice pane where that would
+  right of the page it finds in, left of the right pane where that would
   cover it, or `None` while it is closed (`find_bar_beside`, under "Find,
-  zoom and printing"). The downloads panel lies over it.
+  zoom and printing").
 - `popup`: the ☰ menu, Clear Browsing Data… or Keyboard Shortcuts
   (D180), whichever is open, in a trusted view of its own over the
-  others, or `None` while none is (`popup_panel`, under "The keys"). It
-  is never open with the downloads panel.
+  others, or `None` while none is (`popup_panel`, under "The keys").
 - `suggest`: the list under the address field (D216), a trusted view of
   its own over the page, or `None` while the field has no typed text.
   It is placed under the field (`suggest_panel`) and never takes the
   keyboard: the keys stay in the field.
-- `notices`: the notice pane (the Human, 2026-12-04), a trusted view of
-  its own at the window's right edge, from the bar's bottom to the
+- `notices`: the right pane, its tabs Notices and Downloads (the Human,
+  2026-12-04 and 2026-12-05), a trusted view of its own at the window's
+  right edge, from the bar's bottom to the
   window's, or `None` while it is closed. It floats over the right edge
   of the page area, as the panels do (`notices_panel`): it never pushes
   or narrows the pages, whether or not the Sidebar is open.
@@ -2379,7 +2375,6 @@ pub struct Arrangement {
     pub area: Rect,
     pub pages: Vec<Rect>,
     pub dividers: Vec<Rect>,
-    pub downloads: Option<Rect>,
     pub find: Option<Rect>,
     pub popup: Option<Rect>,
     pub suggest: Option<Rect>,
@@ -2394,7 +2389,7 @@ overlap, and together they cover the window exactly: the bar's height plus
 the area's height is the window's height, and the pane's width plus the
 area's width is the window's width. Then the views are placed in the area:
 a single page fills it, and a split is divided by `split_area`. The panels
-and the notice pane are the exception, over the others, and `arrange`
+and the right pane are the exception, over the others, and `arrange`
 gives them no place: the UI's `layout` does, while one is open.
 
 A window smaller than the minimum is laid out as if it were the minimum. The
@@ -2419,7 +2414,7 @@ pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: 
     };
     let pane = pane_open.then_some(Rect { x: 0, y: BAR_HEIGHT, width: PANE_WIDTH, height: below });
     let bar = Rect { x: 0, y: 0, width, height: BAR_HEIGHT };
-    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None, suggest: None, notices: None }
+    Arrangement { bar, pane, area, pages, dividers, find: None, popup: None, suggest: None, notices: None }
 }
 ```
 
@@ -2434,49 +2429,33 @@ bar's view either clips the bar or shows a strip of empty view below it.
 pub const BAR_HEIGHT: u32 = 44;
 ```
 
-The downloads panel (D172) drops from the bar's Downloads button, over
-the page rather than pushing it down, as other browsers' downloads
-panels do: a view of its own (`assets/chrome/downloads.html`), its top
-at the bar's bottom, `DOWNLOADS_WIDTH` wide and `DOWNLOADS_HEIGHT` tall,
-its right edge under the button's. Two buttons come after Downloads on
-both systems: ☰ on Linux (D180) and the gear on the Mac (the Human,
-2026-11-24, where it opens the settings, `MenuButton`), then the bell, the
-last control (the Human, 2026-12-04, "The notices"). So the panel's edge
-is two buttons (`BUTTON_STEP` each: a 34 px button and the 4 px gap
-before the next) in from the bar's end, which is `DOWNLOADS_INSET` (the bar's own padding, the
-`nav` rule in `index.html`) from the window's right edge. Nothing else
-moves while it is open. It is placed by the window's width alone, laid out as the minimum
-for a smaller window, like everything else; it fits below the bar at the
-minimum size, so it is never cut. Its height is fixed, not its list's:
-a view can't be shorter than what it would grow to without a message
-from its page first, and a list longer than it scrolls inside it.
+The bar's buttons are 34 px wide with a 4 px gap between two
+(`BUTTON_STEP`, a button and the gap before the next), inside the bar's
+own padding, `BAR_INSET` at each end (the `nav` rule in
+`assets/chrome/index.html`). The ☰ menu drops from a button by these
+(`popup_panel`, under "The keys").
 
 ```rust
-pub const DOWNLOADS_WIDTH: u32 = 380;
-pub const DOWNLOADS_HEIGHT: u32 = 240;
-pub const DOWNLOADS_INSET: u32 = 8;
+pub const BAR_INSET: u32 = 8;
 pub const BUTTON_STEP: u32 = 38;
-
-pub fn downloads_panel(window_width: u32) -> Rect {
-    let width = window_width.max(MIN_WIDTH);
-    Rect { x: width - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT }
-}
 ```
 
-The suggestion list (D216) is the same kind of view, placed under the
-address field rather than under a button, and only while the user is
-typing. The field's left edge is the bar's padding, six buttons and the
-gaps before it, plus the field's own margin (`assets/chrome/index.html`:
-padding 8, button 34, gap 4, margin 4): `FIELD_X`. Four buttons follow
-it (the shield, Downloads, ☰ or the gear, and the bell), so `FIELD_RIGHT`
-is the inset on its right. The list is that wide,
-its top the bar's bottom, and `SUGGEST_HEIGHT` tall, which is eight rows
-and still fits below the bar at the minimum height. Its height is fixed,
-as the downloads panel's is. Nothing is fetched to fill it.
+The suggestion list (D216) is a view of the browser's own over the page
+(as the ☰ menu is), placed under the address field, and only while the
+user is typing. The field's left edge is the bar's padding, six buttons
+and the gaps before it, plus the field's own margin
+(`assets/chrome/index.html`: padding 8, button 34, gap 4, margin 4):
+`FIELD_X`. Three buttons follow it (the shield, ☰ or the gear, and the
+right pane's button), so `FIELD_RIGHT` is the inset on its right. The
+list is that wide, its top the bar's bottom, and `SUGGEST_HEIGHT` tall,
+which is eight rows and still fits below the bar at the minimum height.
+Its height is fixed, not its rows': a view can't be shorter than what
+it would grow to without a message from its page first. Nothing is
+fetched to fill it.
 
 ```rust
 pub const FIELD_X: u32 = 240;
-pub const FIELD_RIGHT: u32 = 164;
+pub const FIELD_RIGHT: u32 = 126;
 pub const SUGGEST_HEIGHT: u32 = 256;
 pub const SUGGEST_LIMIT: usize = 8;
 
@@ -2495,14 +2474,16 @@ of a row of three have room.
 pub const PANE_WIDTH: u32 = 300;
 ```
 
-The notice pane on the right is the Sidebar's width (the Human,
-2026-12-04), at the window's right edge, below the bar and as tall as
-the Sidebar (`notices_panel`). It floats over the page area as the
-panels do (the Human, 2026-12-04): the pages keep their places whether it
-is open or not, so opening it moves no page, and a page under it is
-covered, not narrowed. At the minimum
-width with the Sidebar open (D198: 600 pixels), it covers all of the
-page area; the bell, or Escape, closes it again. It is placed by the
+The right pane (the Human, 2026-12-04, as the notice pane; 2026-12-05,
+with Downloads as its second tab) is the Sidebar's width, at the
+window's right edge, below the bar and as tall as the Sidebar
+(`notices_panel`). It floats over the page area as the panels do (the
+Human, 2026-12-04): the pages keep their places whether it is open or
+not, so opening it moves no page, and a page under it is covered, not
+narrowed. Its size is the same on either tab; a downloads list longer
+than it scrolls inside it. At the minimum width with the Sidebar open
+(D198: 600 pixels), it covers all of the page area; its button, or
+Escape, closes it again. It is placed by the
 window's size alone, laid out as the minimum for a smaller window, like
 everything else.
 
@@ -2722,10 +2703,10 @@ pub fn with_settings_key(mut items: Vec<MenuItemState>, settings_key: bool) -> V
 The layout is designed for windows no smaller than 600 by 320 (D198,
 which made it 600 from D181's 500 for the Settings button): with the pane
 open (300 wide, D181) the content keeps at least 300 pixels. At 600 the
-bar's address field is narrowest: by the bar's CSS (ten 34-pixel
-buttons on both systems, the bell last, 4-pixel gaps,
+bar's address field is narrowest: by the bar's CSS (nine 34-pixel
+buttons on both systems, the right pane's button last, 4-pixel gaps,
 8 pixels of padding each side and the field's own 4-pixel margins) it is
-196 pixels wide, computed (the `settings` integration scenario checks
+234 pixels wide, computed (the `settings` integration scenario checks
 at least 190 and reports the width it measures). Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
@@ -2874,9 +2855,9 @@ fn edge_in(area: Rect, edges: &[f64], divider: usize, x: f64) -> f64 {
 ## The messages from the trusted views
 
 The browser's own interface is made of web views: the navigation bar, the
-rows pane, the launcher (D118), each terminal, the downloads panel, the
+rows pane, the launcher (D118), each terminal, the
 Settings window's page, the popup (the ☰ menu, Clear Browsing Data… and Keyboard
-Shortcuts), the find bar, the notice pane, the error page and the placeholder cards. These trusted views talk to
+Shortcuts), the find bar, the right pane (notices and downloads), the suggestion list, the error page and the placeholder cards. These trusted views talk to
 Rust by posting JSON strings. This section defines the messages the bar,
 the pane and the launcher may send and how they are parsed, and the first
 step every view's parser takes, the terminal's included (`viewer.md`); the
@@ -2914,11 +2895,7 @@ acts on the active viewer), ask to navigate to what the user typed
 (`navigate`, with the typed text as `input`), or flip the trust switch
 (`toggle-trust`, from the shield, D154), which names nothing. What the user
 typed is not yet a URL; turning it into one is `normalize_input`'s job.
-It may also open or close the
-downloads panel with its button (`toggle-downloads`), and close it
-(`close-downloads`), which a press anywhere in the bar but on that
-button does while it is open (D172). The panel's own controls are the
-panel's messages, below. On Linux the ☰ button opens or closes the menu
+On Linux the ☰ button opens or closes the menu
 (`toggle-menu`, D180), and a press anywhere else in the bar while the
 menu, or a panel it opened, is open closes it (`close-popup`). On the
 Mac the ☰ button opens the Settings window (`open-settings`), as
@@ -2926,10 +2903,11 @@ Settings… does, or brings it to the front if it is open; it has no menu
 there (`MenuButton`, under "The state sent to the views"). The Settings
 window's controls are its own messages ("The settings"). The
 menu's items are the popup's messages, below: the bar can't choose one.
-The bell at the bar's right end (the Human, 2026-12-04, under "The
-notices") opens or closes the notice pane (`toggle-notices`), which names
-nothing; the notices themselves are the notice pane's messages, below,
-so the bar can't act on one. The star at the field's right end (M6 T16) stars or unstars the shown page
+The button at the bar's right end (the Human, 2026-12-05, under "The
+right pane") opens or closes the right pane (`toggle-right-pane`), which
+names nothing, not even a tab: Rust chooses it (`right_button_tab`). The
+notices and the downloads themselves are the right pane's messages,
+below, so the bar can't act on one. The star at the field's right end (M6 T16) stars or unstars the shown page
 (`toggle-favorite`), which names nothing: it acts on the active viewer,
 as Home does, and only where the bar's state says the star applies
 (`Ui::toggle_favorite`). While the user types in the field (D216), each
@@ -2969,45 +2947,15 @@ pub enum ChromeMessage {
     Home {},
     Navigate { input: String },
     ToggleTrust {},
-    ToggleDownloads {},
-    CloseDownloads {},
     OpenSettings {},
     ToggleMenu {},
     ClosePopup {},
-    ToggleNotices {},
+    ToggleRightPane {},
     ToggleFavorite {},
     Suggest { input: String },
     SuggestMove { by: i64 },
     SuggestOpen { input: String },
     SuggestAccept { input: String },
-}
-```
-
-The downloads panel (D172, `assets/chrome/downloads.html`) may say it has
-loaded (`ready`), ask to close (`close`, its Escape), and cancel, pause or
-resume a download by its id in the list (`cancel-download`,
-`pause-download`, `resume-download`, D101; pausing is macOS's). Such a
-message holds the id's number, read as it is parsed (`download_number`,
-below), so main gets only a number the list could have given.
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum DownloadsMessage {
-    Ready {},
-    Close {},
-    CancelDownload {
-        #[serde(deserialize_with = "download_number")]
-        id: u64,
-    },
-    PauseDownload {
-        #[serde(deserialize_with = "download_number")]
-        id: u64,
-    },
-    ResumeDownload {
-        #[serde(deserialize_with = "download_number")]
-        id: u64,
-    },
 }
 ```
 
@@ -3220,14 +3168,19 @@ pub enum LauncherMessage {
 }
 ```
 
-The notice pane (`assets/chrome/notices.html`, under "The notices") may
-say it has loaded (`ready`); answer a notice with one of its kind's
+The right pane (`assets/chrome/notices.html`, under "The right pane")
+may say it has loaded (`ready`); show one of its tabs (`show-tab`, `tab`
+`notices` or `downloads`, as the user chose it there); answer a notice with one of its kind's
 actions (`act`, the notice's `id` and the action's name, one of those
 `NoticeAction` has: any other makes the message fail to parse);
 acknowledge one (`acknowledge`, its `id`), or every acknowledge-only one
 at once (`acknowledge-all`); choose the order (`sort`, `newest`
-first or not); and close the pane (`close`, Escape while it has the
-keyboard). An id is a number only; whether it names a notice still
+first or not); cancel, pause or resume a download by its id in the list
+(`cancel-download`, `pause-download`, `resume-download`, D101; pausing
+is macOS's); and close the pane (`close`, Escape while it has the
+keyboard). A download's message holds the id's number, read as it is
+parsed (`download_number`, under "The downloads list"), so main gets
+only a number the list could have given. A notice's id is a number only; whether it names a notice still
 open, and one of a kind that takes that answer, is the notices' to say
 (`Notices::act`, `Notices::acknowledge`), so a message for a notice
 already gone does nothing.
@@ -3241,6 +3194,19 @@ pub enum NoticesMessage {
     Acknowledge { id: u64 },
     AcknowledgeAll {},
     Sort { newest: bool },
+    ShowTab { tab: RightTab },
+    CancelDownload {
+        #[serde(deserialize_with = "download_number")]
+        id: u64,
+    },
+    PauseDownload {
+        #[serde(deserialize_with = "download_number")]
+        id: u64,
+    },
+    ResumeDownload {
+        #[serde(deserialize_with = "download_number")]
+        id: u64,
+    },
     Close {},
 }
 ```
@@ -3302,19 +3268,7 @@ pub fn parse(raw: &str) -> Option<ChromeMessage> {
 }
 ```
 
-The downloads panel's one field, a download's id, is read as its number
-while the message is parsed (`download_number`), so a message naming a
-download was refused by `parse_within` unless its id has the form the
-list gives ids; its parser adds no check.
-
-```rust
-pub fn parse_downloads(raw: &str) -> Option<DownloadsMessage> {
-    parse_within(raw, MAX_MESSAGE_BYTES)
-}
-```
-
-The suggestion list (D216) has its own messages, as the downloads panel
-does: it may say it has loaded (`ready`), and a press on a row names
+The suggestion list (D216) has its own messages, as every view does: it may say it has loaded (`ready`), and a press on a row names
 that row's place (`pick`, `index`, counted from the top, within the
 eight the list holds). The bar's keys never come from this view. A
 `pick` past the list's limit is dropped here; a place the list does not
@@ -3497,7 +3451,8 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
 ```
 
 The error page's one message is read the same way, and so is a card's,
-and the notice pane's, whose fields serde checks as they are read.
+and the right pane's, whose fields serde checks as they are read (a
+download's id by `download_number`).
 
 ```rust
 pub fn parse_notices(raw: &str) -> Option<NoticesMessage> {
@@ -3553,10 +3508,11 @@ page reads (`assets/chrome/index.html`).
   (D35; the split is made by `display`). Its `before`, `domain` and `after`
   are sent as fields of the bar's state itself.
 - `loading`, `can_go_back` and `can_go_forward` set the bar's buttons.
-- `bell` is what the bell at the bar's right end shows (`BellState`,
-  under "The notices"): how many notices are open, which its badge
-  counts and its name says, whether the notice pane is open, and the
-  newest notice, which the bar's live region reads out once as it comes.
+- `bell` is what the bell at the bar's right end, the right pane's
+  button, shows (`BellState`, under "The notices"): how many notices are
+  open, which its badge counts and its name says, whether the right pane
+  is open, the newest notice, which the bar's live region reads out once
+  as it comes, and the downloads' progress (under "The right pane").
   No notice is ever in the address field (D141).
 - `pane_open` is whether the menu pane is open.
 - `terminal` is set when the focused page is a terminal, so there is no
@@ -3724,10 +3680,11 @@ impl MenuButton {
 A notice tells the user something happened that they didn't see happen:
 an address refused where no error page shows, a shell that ended with an
 error, a launch that started untrusted because its setting couldn't be
-read. Every notice is in the notice pane (the Human, 2026-12-04), our own
-trusted view floating over the right edge of the page area, which the
-bell at the bar's right end opens and closes (`assets/chrome/notices.html`,
-`index.html`; its place is `notices_panel`).
+read. Every notice is in the right pane's Notices tab (the Human,
+2026-12-04 and 2026-12-05), our own trusted view floating over the right
+edge of the page area, which the bell at the bar's right end opens and
+closes (`assets/chrome/notices.html`, `index.html`; its place is
+`notices_panel`; "The right pane", below).
 Nothing is ever shown in the address field (D141), and nothing hides by
 itself: there are no timers (D57). A notice stays until one of three
 things:
@@ -3747,7 +3704,7 @@ The pane is sent each notice's id, its text, its time and its buttons,
 and sends back only an id, with an action's name (`act`) or none
 (`acknowledge`), or nothing at all (`acknowledge-all`, `sort`, `close`); Rust acts
 only on a notice still open, and only with an action its kind has. The
-messages come only from the notice pane's own view, whose page is ours
+messages come only from the right pane's own view, whose page is ours
 (level 1, D106), so neither a web page nor another of our views can send
 them.
 
@@ -4065,16 +4022,18 @@ A notice's time is written as the History tab writes a visit's
 minutes on the 24-hour clock, local. The pane's page can't write it
 itself: our pages read no clock (`tests/no_timers.rs`).
 
-The notice pane is sent the notices in the order chosen, each its id, its
+The right pane is sent the notices in the order chosen, each its id, its
 title, its details, its time, its count, whether it is acknowledge-only
 (a ✓ on its line) and its buttons (each its action's name and label,
 shown once its line is expanded); the order (`newest`), and how many are
 acknowledge-only, so the pane greys out Acknowledge All while none is
 open. The bar is sent the bell's state (`BellState`): the count of
-notices open (a merged one counts once), whether the pane is open, and
+notices open (a merged one counts once), whether the right pane is open,
 the newest notice's id and words, which the bar's live region reads out
 when a newer one comes: one with a higher id than any read before, so a
-notice merged again is not read out again.
+notice merged again is not read out again; and the downloads' progress
+(`progress`, `DownloadList::progress`, which the `Ui` puts in; `bell`
+leaves it `None`).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -4112,6 +4071,7 @@ pub struct BellState {
     pub count: usize,
     pub open: bool,
     pub latest: Option<LatestNotice>,
+    pub progress: Option<u32>,
 }
 
 impl Notices {
@@ -4130,7 +4090,54 @@ impl Notices {
 
     pub fn bell(&self, open: bool) -> BellState {
         let latest = self.latest().map(|n| LatestNotice { id: n.id, text: format!("{}. {}", n.kind.title(), n.kind.detail()) });
-        BellState { count: self.count(), open, latest }
+        BellState { count: self.count(), open, latest, progress: None }
+    }
+}
+```
+
+### The right pane
+
+The notices and the downloads list share one pane (the Human,
+2026-12-05): a trusted view floating over the right edge of the page
+area (`notices_panel`), with two tabs, **Notices** and **Downloads**, in
+the Sidebar's tab style and keys (`assets/chrome/pane.html`), and one
+button at the bar's right end, the bell, in place of the bell and the
+Downloads button the two had before. Which tab it shows is a
+`RightTab`, sent to its page and back as `notices` or `downloads`.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RightTab {
+    Notices,
+    Downloads,
+}
+
+impl RightTab {
+    pub fn name(self) -> &'static str {
+        match self {
+            RightTab::Notices => "notices",
+            RightTab::Downloads => "downloads",
+        }
+    }
+}
+```
+
+What opens it says at which tab. Whatever told of a notice opens it at
+Notices (a notice at launch); Show Downloads (its key, the menus) and a
+download starting open it at Downloads. The bell opens it at the tab
+most relevant (`right_button_tab`): Notices while any notice is open,
+which its badge counts, since a notice waits for the user and a
+download doesn't; otherwise the tab shown last, which the user chose
+there or something opened it at. The last tab is kept in memory only
+(`Ui::right_tab`): Notices at every launch, and nothing of it saved.
+
+```rust
+pub fn right_button_tab(notices_open: usize, last: RightTab) -> RightTab {
+    if notices_open > 0 {
+        RightTab::Notices
+    } else {
+        last
     }
 }
 ```
@@ -5184,14 +5191,16 @@ bar's state are computed with:
 - `last_bar`, the last state sent to the bar, so an unchanged state isn't
   sent again;
 - `notices`, the notices still open and their order (`Notices`, under
-  "The notices"), which main changes directly; `notices_open`, whether
-  the notice pane is open, closed at every launch; `last_notices`, the
-  last state sent to the notice pane, so an unchanged one isn't sent
+  "The notices"), which main changes directly; `right_open`, whether
+  the right pane is open, closed at every launch, and `right_tab`, the
+  tab it shows, or showed last, Notices at every launch (both in memory
+  only, under "The right pane"); `last_notices`, the
+  last state sent to the right pane's notices, so an unchanged one isn't sent
   again; and `launch_unread`, whether At launch couldn't be read at
   launch and hasn't been set since, the trust-at-launch notice's
   condition;
 - `downloads`, the downloads list (below), which main changes directly;
-  while it is open, the downloads panel shows it (`downloads_panel`).
+  the right pane's Downloads tab shows it.
 - `icons`, each page's icon (D170) as the pane is sent it, by page id: in
   memory only, for as long as the page's view keeps it (`set_icon`).
 - `errors`, the pill of each page shown under an error page (`ErrorPill`),
@@ -5234,11 +5243,12 @@ fields only through the methods below: `toggle_pane` opens or closes the
 pane; `set_pane_notice` sets the pane's
 notice, or drops it when given an empty one; `set_pane_handled` sets the
 number of the last numbered pane message handled, for the pane's state;
-`set_notices_open` opens or closes the notice pane and says whether that
-changed, and `notices_open` says whether it is open; `forget_bar` and
+`open_right` opens the right pane at a tab and `close_right` closes it,
+each saying whether that changed anything, and `right_open` and
+`right_tab` say whether it is open and at which tab; `forget_bar` and
 `forget_notices` forget the last state sent to the bar or to the notice
 pane, when its page has just loaded and has to be sent its state whatever
-it is; and `notices_state` is the notice pane's state, `None` when it is
+it is; and `notices_state` is the right pane's notices' state, `None` when it is
 the one last sent.
 
 What the suggestion list holds while it is open (D216), and the two
@@ -5286,7 +5296,8 @@ pub struct Ui {
     pane_handled: u64,
     last_bar: Option<ChromeState>,
     pub notices: Notices,
-    notices_open: bool,
+    right_open: bool,
+    right_tab: RightTab,
     last_notices: Option<NoticesState>,
     pub launch_unread: bool,
     pub find: FindBar,
@@ -5318,7 +5329,8 @@ impl Ui {
             pane_handled: 0,
             last_bar: None,
             notices: Notices::default(),
-            notices_open: false,
+            right_open: false,
+            right_tab: RightTab::Notices,
             last_notices: None,
             launch_unread: false,
             find: FindBar::default(),
@@ -5355,14 +5367,23 @@ impl Ui {
         self.pane_handled = handled;
     }
 
-    pub fn set_notices_open(&mut self, open: bool) -> bool {
-        let changed = self.notices_open != open;
-        self.notices_open = open;
+    pub fn open_right(&mut self, tab: RightTab) -> bool {
+        let changed = !self.right_open || self.right_tab != tab;
+        self.right_open = true;
+        self.right_tab = tab;
         changed
     }
 
-    pub fn notices_open(&self) -> bool {
-        self.notices_open
+    pub fn close_right(&mut self) -> bool {
+        std::mem::replace(&mut self.right_open, false)
+    }
+
+    pub fn right_open(&self) -> bool {
+        self.right_open
+    }
+
+    pub fn right_tab(&self) -> RightTab {
+        self.right_tab
     }
 
     pub fn forget_bar(&mut self) {
@@ -5493,10 +5514,9 @@ impl Ui {
 ```
 
 `layout` is the arrangement (`arrange`) for a window of this size:
-the bar, the downloads panel over the rest while it is open
-(`downloads_panel`), the popup's open menu or panel over everything
-(`popup_panel`, for this system), the pane if open, the notice pane over
-the pages' right edge if open (`notices_open`, `notices_panel`), and the selected
+the bar, the popup's open menu or panel over everything
+(`popup_panel`, for this system), the pane if open, the right pane over
+the pages' right edge if open (`right_open`, `notices_panel`), and the selected
 row's page (the one a drag's drop would select, while the pane previews
 it: "What the viewers show during a drag", below), full width, or its pages
 side by side at the row's split (`Navigator::split`), the find bar over
@@ -5527,14 +5547,13 @@ impl Ui {
             1 => Content::Single,
             _ => Content::Split { edges: rows.split() },
         };
-        let downloads = self.downloads.is_open().then(|| downloads_panel(window_width));
         let popup = self.popup.map(|p| popup_panel(p, window_width, window_height));
         let suggest = self.suggest_open().then(|| suggest_panel(window_width));
-        let notices = self.notices_open.then(|| notices_panel(window_width, window_height));
+        let notices = self.right_open.then(|| notices_panel(window_width, window_height));
         let a = arrange(window_width, window_height, self.pane_open(), content);
         let focused = rows.focused_page().map(|p| p.id.as_str());
         let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar_beside(r, notices));
-        Arrangement { downloads, find, popup, suggest, notices, ..a }
+        Arrangement { find, popup, suggest, notices, ..a }
     }
 
     pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
@@ -5941,7 +5960,7 @@ impl Ui {
             loading: page.loading,
             can_go_back: page.can_go_back,
             can_go_forward: page.can_go_forward,
-            bell: self.notices.bell(self.notices_open),
+            bell: BellState { progress: self.downloads.progress(), ..self.notices.bell(self.right_open) },
             pane_open: self.pane_open(),
             terminal,
             folder: if terminal { page.folder } else { String::new() },
@@ -6074,8 +6093,9 @@ The downloads list is this run's downloads, newest first, each as the
 engine last reported it: where it is saved, how much has arrived of how
 much, and whether it is running, finished, failed or cancelled (D101,
 D104). The engine decides all of that; the list only keeps what it was
-told, and is shown in the downloads panel (`assets/chrome/downloads.html`,
-D172), which drops from a button on the bar that never hides. It is kept in memory only, so quitting clears it, and
+told, and is shown in the right pane's Downloads tab
+(`assets/chrome/notices.html`; "The right pane"), which the bell at the
+bar's right end, a button that never hides, opens. It is kept in memory only, so quitting clears it, and
 nothing of it is saved (D50: no history).
 
 The wrapper reports each download by a number it gives it, unique in the
@@ -6137,12 +6157,12 @@ pub struct DownloadItem {
 }
 ```
 
-What the downloads panel is sent: whether a download can be
+What the Downloads tab is sent: whether a download can be
 paused and resumed here (`pause`), which the platform says, and the
 items, newest first. A download can be cancelled on every platform, so
-that isn't sent; nor is whether the panel is open, which is the
-browser's to act on (main shows or hides the panel) and the bar's
-button's to show, and which the panel's page has no use for.
+that isn't sent; nor is whether the pane is open, which is the
+browser's to act on (main shows or hides the pane) and the bar's
+button's to show.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -6152,12 +6172,11 @@ pub struct DownloadsState {
 }
 ```
 
-The list itself: whether it is open, and its items, newest first.
+The list itself: its items, newest first.
 
 ```rust
 #[derive(Debug, Default)]
 pub struct DownloadList {
-    open: bool,
     items: Vec<DownloadItem>,
 }
 ```
@@ -6203,34 +6222,43 @@ impl DownloadList {
 }
 ```
 
-The list opens and closes with the bar's button (`toggle`, which says
-whether it is now open), and closes on its own (`close`, which says
-whether it was open, so only a change is acted on): Escape in the panel,
-or a press outside it (D172). `state` is what the panel is sent, with
-whether the platform can pause and resume a download.
+`state` is what the Downloads tab is sent, with whether the platform
+can pause and resume a download.
+
+`progress` is what the bell draws of the downloads (the Human,
+2026-12-05: the one button shows a download's progress): `None` while
+no download is going on (running or paused), so nothing is drawn;
+otherwise how much has arrived of the downloads going on, in
+thousandths, drawn as the Downloads tab draws one download's (a thin
+track filled as the bytes arrive). The whole is the sum of the totals
+the servers gave, and only those downloads count towards the part
+arrived, so a download whose size is unknown neither fills nor empties
+it; with no total known, it is 0, a track with nothing filled, which
+still shows that something is downloading. Several downloads at once
+show as one, as Safari's toolbar button shows them.
 
 ```rust
 impl DownloadList {
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    pub fn toggle(&mut self) -> bool {
-        self.open = !self.open;
-        self.open
-    }
-
-    pub fn close(&mut self) -> bool {
-        std::mem::replace(&mut self.open, false)
-    }
-
     pub fn state(&self, pause: bool) -> DownloadsState {
         DownloadsState { pause, items: self.items.clone() }
+    }
+
+    pub fn progress(&self) -> Option<u32> {
+        let going: Vec<&DownloadItem> =
+            self.items.iter().filter(|i| matches!(i.state, DownloadState::Running | DownloadState::Paused)).collect();
+        if going.is_empty() {
+            return None;
+        }
+        let (got, whole) = going
+            .iter()
+            .filter_map(|i| i.total.filter(|&t| t > 0).map(|t| (i.received.min(t), t)))
+            .fold((0u128, 0u128), |(g, w), (r, t)| (g + u128::from(r), w + u128::from(t)));
+        Some((got * 1000).checked_div(whole).unwrap_or(0) as u32)
     }
 }
 ```
 
-A download's id in a message from the panel is `d` followed by 1 to 19
+A download's id in a message from the Downloads tab is `d` followed by 1 to 19
 decimal digits, without a leading zero, the form `apply` gives ids;
 `download_id` gives its number, or `None` for any other text, so a message
 can't name anything else.
@@ -6243,7 +6271,7 @@ pub fn download_id(id: &str) -> Option<u64> {
 }
 ```
 
-`download_number` reads a panel message's download id as its number
+`download_number` reads a right pane message's download id as its number
 (`download_id`); any other text makes the message fail to parse.
 
 ```rust
@@ -6693,7 +6721,7 @@ is where it was (the Human's ruling of 2026-11-24). The selection and
 the focus aren't saved (D54: nothing records where the user was), nor is
 a row's split (D39: kept until a restart, not over it); nor are the
 openers and the pages Reopen closed row can bring back, which are runtime
-state, nor what is open over the pages (the downloads panel, the find
+state, nor what is open over the pages (the right pane, the find
 bar, a dialog), nor whether the Settings window is open.
 
 A version-5 file written before that ruling may hold `selected` and
@@ -8283,7 +8311,7 @@ for the system's), on Linux GTK's `gtk-application-prefer-dark-theme`.
 Every page of ours already follows the engine's light or dark preference
 by its style sheet (`prefers-color-scheme`), as it follows the
 system's, so none of them is told the choice: the bar, the pane, the
-launcher, the Settings window, the downloads panel, the popup, the error
+launcher, the Settings window, the right pane, the popup, the error
 page, the find bar and the placeholder cards turn as the engine's
 preference does, live, with no reload. Two things drawn from a page
 keep the old scheme on the Mac until that page's next load, as they do
@@ -8609,7 +8637,7 @@ At launch is read apart from the rest (`read`, giving a `SettingsRead`),
 since the switch at launch depends on it (the Human, 2026-12-01): a file
 that can't be read at all, or an At launch value that can't be used, is
 `launch_unread`, and Mako then starts untrusted, never as at quit, and
-says so with a notice in the notice pane ("The notices"), not in the
+says so with a notice in the right pane ("The notices"), not in the
 Sidebar: At launch's own problem is `launch`, kept out of `problems`,
 which the Sidebar's notice lists. At launch missing from a current
 file is such a value; missing from an older file, or no file at all
@@ -11593,7 +11621,7 @@ impl Ui {
     fn title(&self, command: Command) -> &'static str {
         match command {
             Command::ToggleRows if self.pane_open() => "Hide Sidebar",
-            Command::ShowDownloads if self.downloads.is_open() => "Hide Downloads",
+            Command::ShowDownloads if self.right_open && self.right_tab == RightTab::Downloads => "Hide Downloads",
             Command::ToggleFavorite if self.last_bar.as_ref().is_some_and(|b| b.starred) => "Remove from Favorites",
             Command::ToggleLaneFavorite if self.lane_starred() => "Remove Lane from Favorites",
             Command::TogglePreview if self.last_bar.as_ref().is_some_and(|b| b.markdown_mode != Some(Mode::Edit)) => "Show Editor",
@@ -11844,8 +11872,8 @@ pub fn shortcuts(system: System) -> Shortcuts {
 Three things show in one view of the browser's own over the page
 (`assets/chrome/popup.html`), one at a time (`Popup`): Linux's ☰ menu
 (D180; the Mac's ☰ button opens no menu, `MenuButton`), and the two panels the menus open on both systems, Clear
-Browsing Data… and Keyboard Shortcuts. The view is built as the downloads
-panel's is, and for the same reasons (D172): a trusted view, placed over
+Browsing Data… and Keyboard Shortcuts. The view is built as D172's
+downloads panel was, and for the same reasons: a trusted view, placed over
 the pages, which keep their places; it has the keyboard while open; a
 press anywhere outside it, Escape, the window losing the keyboard, a
 dialog or full screen close it. GTK's own menu (a `GtkMenu` or
@@ -11863,13 +11891,13 @@ new kind of viewer, saved in `navigator.toml`, a format that outlives
 the change, for a list read for a moment and closed with Escape (T9a's
 choice).
 
-`Ui::open_popup` opens one, closing the downloads panel, the suggestion
-list (D216) (only one panel is open at a time; the notice pane is no
+`Ui::open_popup` opens one, closing the suggestion
+list (D216) (only one panel is open at a time; the right pane is no
 panel: it floats as they do, but stays, closed only by the bell or by
 Escape in it), and
 says whether anything changed; `close_popup` closes it and says which
-was open; `close_panels` closes whichever of the popup, the downloads
-panel and the suggestion list is open, and says whether one was. The
+was open; `close_panels` closes whichever of the popup and the
+suggestion list is open, and says whether one was. The
 Settings window is no panel: none of these close it.
 
 ```rust
@@ -11897,10 +11925,9 @@ impl Ui {
 
     pub fn open_popup(&mut self, popup: Popup) -> bool {
         let changed = self.popup != Some(popup);
-        let downloads = self.downloads.close();
         let suggest = self.close_suggest();
         self.popup = Some(popup);
-        changed || downloads || suggest
+        changed || suggest
     }
 
     pub fn close_popup(&mut self) -> Option<Popup> {
@@ -11908,9 +11935,8 @@ impl Ui {
     }
 
     pub fn close_panels(&mut self) -> bool {
-        let downloads = self.downloads.close();
         let suggest = self.close_suggest();
-        self.close_popup().is_some() || downloads || suggest
+        self.close_popup().is_some() || suggest
     }
 }
 ```
@@ -11918,8 +11944,8 @@ impl Ui {
 Where each goes (`popup_panel`), for a window of this size, laid out as
 the minimum for a smaller one, as everything else is. The ☰ menu drops
 from its button, the one before the bell, the bar's last (the Human,
-2026-12-04), as the downloads panel does from its own: `MENU_WIDTH`
-wide, its right edge one button (`BUTTON_STEP`) and `DOWNLOADS_INSET`
+2026-12-04): `MENU_WIDTH`
+wide, its right edge one button (`BUTTON_STEP`) and `BAR_INSET`
 from the window's, its top the bar's bottom, and as
 tall as its items (`menu_height`: `MENU_PADDING` above and below, each
 item `MENU_ROW`, a `MENU_SEPARATOR` between two sections; the page's CSS
@@ -11956,10 +11982,10 @@ pub fn popup_panel(popup: Popup, window_width: u32, window_height: u32) -> Rect 
     let top = BAR_HEIGHT + PANEL_GAP;
     match popup {
         Popup::Menu => Rect {
-            x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH,
+            x: w - BAR_INSET - BUTTON_STEP - MENU_WIDTH,
             y: BAR_HEIGHT,
             width: MENU_WIDTH,
-            height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
+            height: menu_height().min(h - BAR_HEIGHT - BAR_INSET),
         },
         Popup::ClearData => Rect { x: (w - CLEAR_WIDTH) / 2, y: top, width: CLEAR_WIDTH, height: CLEAR_HEIGHT },
         Popup::Shortcuts => {
@@ -12143,8 +12169,8 @@ impl Navigator {
 The find bar is the browsers' find bar (Chrome's, Firefox's, Epiphany's
 on Linux): a field, what was found, Previous, Next and Close, in a
 trusted view of its own (`assets/chrome/find.html`), over the top right
-of the page it finds in, hanging from the bar as the downloads panel
-does, so the page isn't moved. It is `FIND_WIDTH` wide, less on a page
+of the page it finds in, hanging from the bar as the ☰ menu does,
+so the page isn't moved. It is `FIND_WIDTH` wide, less on a page
 too narrow for it, keeping `FIND_INSET` from the page's right edge (and
 its left), and `FIND_HEIGHT` tall; on a page too narrow for any, it has
 no width, `FIND_INSET` left of the page's right edge, or at the window's
@@ -12163,7 +12189,7 @@ pub fn find_bar(page: Rect) -> Rect {
 }
 ```
 
-The notice pane floats over the right edge of the page area (the
+The right pane floats over the right edge of the page area (the
 Human, 2026-12-04), where the find bar of the page under it would be.
 So while the pane is open and would cover the bar (`notices`, the
 pane's place), the bar is placed by the same rule over the part of the

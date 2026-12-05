@@ -4933,9 +4933,10 @@ fn the_notice_messages_are_names_and_numbers_only() {
     ] {
         assert_eq!(parse_notices(raw), None, "malformed: {raw}");
     }
-    assert_eq!(parse(r#"{"type":"toggle-notices"}"#), Some(ChromeMessage::ToggleNotices {}));
+    assert_eq!(parse(r#"{"type":"toggle-right-pane"}"#), Some(ChromeMessage::ToggleRightPane {}));
     for old in [
-        r#"{"type":"toggle-notices","open":true}"#,
+        r#"{"type":"toggle-notices"}"#,
+        r#"{"type":"toggle-right-pane","open":true}"#,
         r#"{"type":"notice-action","id":1,"action":"trust-now"}"#,
         r#"{"type":"notice-close","id":1}"#,
         r#"{"type":"notice-step","by":1}"#,
@@ -7141,20 +7142,19 @@ time, whether it takes a ✓, and its buttons (none for an
 acknowledge-only one); the bell its count, whether the pane is open, and
 the newest notice's words for the live region. The pane's state is sent
 only when it changed, or when its page asks again (`forget_notices`);
-the notice pane is closed at the start and opens and closes by
-`set_notices_open`. This fails if the pages are sent anything else, a
+the right pane is closed at the start and opens by `open_right`. This fails if the pages are sent anything else, a
 state is sent twice, or the bell's count is wrong.
 
 ```rust
 #[test]
 fn the_notice_pane_and_the_bell_are_sent_the_notices() {
     let mut ui = Ui::new(Navigator::new(), String::new());
-    assert!(!ui.notices_open(), "closed at the start");
+    assert!(!ui.right_open(), "closed at the start");
     let bell = ui.bar(BarPage::default(), false, false).expect("the first state").bell;
-    assert_eq!((bell.count, bell.open, bell.latest), (0, false, None));
+    assert_eq!((bell.count, bell.open, bell.latest, bell.progress), (0, false, None, None));
     let id = ui.notices.add(NoticeKind::TrustAtLaunch, "08:30".into()).unwrap();
     let ack = ui.notices.add(NoticeKind::Refused(Refused::NotAnAddress), "08:31".into()).unwrap();
-    assert!(ui.set_notices_open(true) && !ui.set_notices_open(true));
+    assert!(ui.open_right(RightTab::Notices) && !ui.open_right(RightTab::Notices));
     let json = serde_json::to_value(ui.notices_state().expect("the first state")).unwrap();
     assert_eq!(
         json,
@@ -7178,7 +7178,8 @@ fn the_notice_pane_and_the_bell_are_sent_the_notices() {
     assert_eq!(
         bell,
         serde_json::json!({ "count": 2, "open": true,
-                            "latest": { "id": ack, "text": format!("This isn't an address. {}", Refused::NotAnAddress.reason()) } })
+                            "latest": { "id": ack, "text": format!("This isn't an address. {}", Refused::NotAnAddress.reason()) },
+                            "progress": null })
     );
     assert_eq!(ui.notices.acknowledge_all(), 1);
     assert_eq!(ui.bar(BarPage::default(), false, false).expect("changed").bell.count, 1);
@@ -10306,20 +10307,18 @@ fn downloads_are_listed_newest_first_and_stay_as_they_ended() {
     let first = &state.items[1];
     assert_eq!((first.name.as_deref(), first.path.as_deref()), (Some("a.txt"), Some("/d/a.txt")));
     assert_eq!((first.state, first.received, first.total), (DownloadState::Cancelled, 5, Some(10)));
-    assert!(!list.is_open() && list.toggle() && list.is_open());
 }
 ```
 
-What the downloads panel is sent is the list and whether a download can
-be paused, nothing more: whether the panel is open is the browser's, and
-the panel's page has no use for it (T3's review). This fails if the state
-carries a field the panel doesn't read.
+What the Downloads tab is sent is the list and whether a download can
+be paused, nothing more: whether the pane is open is the browser's, and
+the page has no use for it (T3's review). This fails if the state
+carries a field the tab doesn't read.
 
 ```rust
 #[test]
 fn the_panel_is_sent_the_list_and_nothing_more() {
     let mut list = DownloadList::default();
-    list.toggle();
     list.apply(1, DownloadEvent::Started);
     let sent = serde_json::to_value(list.state(true)).unwrap();
     let mut keys: Vec<&str> = sent.as_object().unwrap().keys().map(String::as_str).collect();
@@ -10328,17 +10327,19 @@ fn the_panel_is_sent_the_list_and_nothing_more() {
 }
 ```
 
-A download's id in a message from the downloads panel (D172) is only
+A download's id in a message from the right pane's Downloads tab is only
 ever `d` and a number the list could have given, so `cancel-download`,
 `pause-download` and `resume-download` carry nothing else into Rust. The
-panel is a view of its own, with a message set of its own: it may also
-say it is ready, and ask to close (`close`, its Escape). The bar has
-none of a download's controls now, so it can't send them; it may open
-and close the panel with its button (`toggle-downloads`) and close it
-(`close-downloads`, a click in the bar outside the button). This fails if
-the id check is loosened or dropped from `parse_downloads`, a message
-stops carrying the id's number, the bar still takes a download's
-controls, or either view takes a field it shouldn't.
+right pane is a view of its own, with a message set of its own: it may
+also say it is ready, show a tab (`show-tab`, Notices or Downloads and
+nothing else) and ask to close (`close`, its Escape). The bar has none of
+a download's controls, so it can't send them; it opens and closes the
+right pane with the bell (`toggle-right-pane`), which names no tab, and
+no longer sends the old Downloads button's messages (`toggle-downloads`,
+`close-downloads`) or the old bell's (`toggle-notices`). This fails if
+the id check is loosened or dropped, a message stops carrying the id's
+number, the bar still takes a download's controls or the old buttons'
+messages, or either view takes a field it shouldn't.
 
 ```rust
 #[test]
@@ -10349,91 +10350,113 @@ fn cancel_download_takes_only_a_download_id() {
         assert_eq!(download_id(bad), None, "{bad:?}");
     }
     let cancel = r#"{"type":"cancel-download","id":"d7"}"#;
-    assert_eq!(parse_downloads(cancel), Some(DownloadsMessage::CancelDownload { id: 7 }));
-    assert_eq!(parse_downloads(r#"{"type":"cancel-download","id":"../x"}"#), None);
-    assert_eq!(parse_downloads(r#"{"type":"pause-download","id":"d2"}"#), Some(DownloadsMessage::PauseDownload { id: 2 }));
-    assert_eq!(parse_downloads(r#"{"type":"resume-download","id":"d3"}"#), Some(DownloadsMessage::ResumeDownload { id: 3 }));
-    assert_eq!(parse_downloads(r#"{"type":"resume-download","id":"e2"}"#), None);
-    assert_eq!(parse_downloads(r#"{"type":"ready"}"#), Some(DownloadsMessage::Ready {}));
-    assert_eq!(parse_downloads(r#"{"type":"close"}"#), Some(DownloadsMessage::Close {}));
-    assert_eq!(parse_downloads(r#"{"type":"close","id":"d1"}"#), None);
-    assert_eq!(parse_downloads(r#"{"type":"toggle-downloads"}"#), None, "the panel has no button of the bar's");
-    assert_eq!(parse_downloads(r#"{"type":"navigate","input":"x"}"#), None, "nor the bar's other messages");
+    assert_eq!(parse_notices(cancel), Some(NoticesMessage::CancelDownload { id: 7 }));
+    assert_eq!(parse_notices(r#"{"type":"cancel-download","id":"../x"}"#), None);
+    assert_eq!(parse_notices(r#"{"type":"cancel-download","id":7}"#), None, "an id is the list's text, not a bare number");
+    assert_eq!(parse_notices(r#"{"type":"pause-download","id":"d2"}"#), Some(NoticesMessage::PauseDownload { id: 2 }));
+    assert_eq!(parse_notices(r#"{"type":"resume-download","id":"d3"}"#), Some(NoticesMessage::ResumeDownload { id: 3 }));
+    assert_eq!(parse_notices(r#"{"type":"resume-download","id":"e2"}"#), None);
+    assert_eq!(parse_notices(r#"{"type":"show-tab","tab":"downloads"}"#), Some(NoticesMessage::ShowTab { tab: RightTab::Downloads }));
+    assert_eq!(parse_notices(r#"{"type":"show-tab","tab":"notices"}"#), Some(NoticesMessage::ShowTab { tab: RightTab::Notices }));
+    for bad in [r#"{"type":"show-tab","tab":"history"}"#, r#"{"type":"show-tab"}"#, r#"{"type":"show-tab","tab":"notices","seq":1}"#] {
+        assert_eq!(parse_notices(bad), None, "{bad}");
+    }
+    assert_eq!(parse_notices(r#"{"type":"close","id":"d1"}"#), None);
+    assert_eq!(parse_notices(r#"{"type":"toggle-right-pane"}"#), None, "the pane has no button of the bar's");
+    assert_eq!(parse_notices(r#"{"type":"navigate","input":"x"}"#), None, "nor the bar's other messages");
     assert_eq!(parse(cancel), None, "the bar has no download's controls");
     assert_eq!(parse(r#"{"type":"pause-download","id":"d2"}"#), None);
-    assert_eq!(parse(r#"{"type":"toggle-downloads"}"#), Some(ChromeMessage::ToggleDownloads {}));
-    assert_eq!(parse(r#"{"type":"toggle-downloads","id":"d1"}"#), None);
-    assert_eq!(parse(r#"{"type":"close-downloads"}"#), Some(ChromeMessage::CloseDownloads {}));
-    assert_eq!(parse(r#"{"type":"close-downloads","x":1}"#), None);
+    assert_eq!(parse(r#"{"type":"toggle-right-pane"}"#), Some(ChromeMessage::ToggleRightPane {}));
+    assert_eq!(parse(r#"{"type":"toggle-right-pane","tab":"downloads"}"#), None, "the bell names no tab");
+    for gone in ["toggle-downloads", "close-downloads", "toggle-notices"] {
+        assert_eq!(parse(&format!(r#"{{"type":"{gone}"}}"#)), None, "{gone}: the old buttons' messages are gone");
+    }
 }
 ```
 
-The open downloads panel (D172) drops from its button over the page: the
-bar's view keeps its own height, the pane and the pages keep exactly the
-places they have with the panel closed (the page isn't pushed down), and
-the panel is `DOWNLOADS_WIDTH` (about 380 px) wide and `DOWNLOADS_HEIGHT`
-tall, its top at the bar's bottom, its right edge under the Downloads
-button's: two buttons (`BUTTON_STEP`, a button and the gap after it,
-each) in from the bar's end, `DOWNLOADS_INSET` (the bar's padding) from
-the window's right edge, on both systems, the buttons after it being ☰
-(D180; on the Mac Settings: the Human, 2026-11-24) and the bell (the
-Human, 2026-12-04). It is placed the same with the pane open,
-with a row of pages shown, and at the minimum size, where it still fits
-below the bar; a window smaller than that is laid out as the minimum.
-Closed, it has no place at all; closing it (`close`) says whether it was
-open. This fails if the panel's room is still given to the bar, any other
-view moves while it is open, the panel is placed anywhere but under the
-button, or a close misreports a change.
+What the bell draws of the downloads (`DownloadList::progress`): nothing
+with no download going on (none yet, or every one ended); otherwise how
+much has arrived, in thousandths, of the downloads running or paused
+whose size the server gave, all of them as one; 0 while none has a
+size. This fails if an ended download still shows, a download of
+unknown size skews the part, or several aren't summed.
 
 ```rust
 #[test]
-fn the_downloads_panel_drops_over_the_page() {
-    assert_eq!(DOWNLOADS_WIDTH, 380);
-    assert_eq!(DOWNLOADS_INSET, 8, "the bar's own padding at its right end (index.html's nav)");
-    const { assert!(DOWNLOADS_HEIGHT <= MIN_HEIGHT - BAR_HEIGHT, "it fits below the bar at the minimum height") };
-    let panel = |w: u32| Rect { x: w - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT };
-    let rows = vec![row("r1", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
-    for (w, h, pane, nav) in [
-        (1200, 800, false, Navigator::from_rows(Vec::new())),
-        (1200, 800, true, Navigator::from_rows(Vec::new())),
-        (1600, 900, false, Navigator::from_rows(rows.clone())),
-        (MIN_WIDTH, MIN_HEIGHT, true, Navigator::from_rows(rows.clone())),
-    ] {
-        let mut ui = Ui::new(nav, String::new());
-        let _ = ui.rows.select("r1");
-        if pane {
-            ui.toggle_pane();
-        }
-        let closed = ui.layout(w, h);
-        assert_eq!(closed.downloads, None, "closed, the panel has no place ({w}x{h})");
-        assert!(ui.downloads.toggle());
-        let open = ui.layout(w, h);
-        assert_eq!(open.downloads, Some(panel(w)), "under the button, at the bar's right end ({w}x{h})");
-        assert_eq!(open.bar, closed.bar, "the bar's view keeps its own height ({w}x{h})");
-        assert_eq!(open.bar.height, BAR_HEIGHT);
-        assert_eq!((open.pane, open.area, &open.pages, &open.dividers), (closed.pane, closed.area, &closed.pages, &closed.dividers),
-            "nothing else moves: the page isn't pushed down ({w}x{h})");
-        assert!(!ui.downloads.toggle());
-        assert_eq!(ui.layout(w, h), closed, "closed again, as before ({w}x{h})");
-    }
-    let mut ui = Ui::new(Navigator::from_rows(Vec::new()), String::new());
-    ui.downloads.toggle();
-    assert_eq!(ui.layout(10, 10).downloads, Some(panel(MIN_WIDTH)), "a tiny window is laid out as the minimum");
-    assert!(ui.downloads.close(), "closing the open panel (Escape, a press outside it) is a change");
-    assert!(!ui.downloads.close(), "closing it again is none");
-    assert_eq!(ui.layout(1200, 800).downloads, None);
-    assert_eq!(arrange(1200, 800, false, Content::None).downloads, None);
+fn the_bell_draws_the_downloads_going_on() {
+    let mut list = DownloadList::default();
+    assert_eq!(list.progress(), None, "none yet");
+    list.apply(1, DownloadEvent::Started);
+    assert_eq!(list.progress(), Some(0), "started, its size not known");
+    list.apply(1, DownloadEvent::Progress { received: 250, total: Some(1000) });
+    assert_eq!(list.progress(), Some(250));
+    list.apply(2, DownloadEvent::Started);
+    list.apply(2, DownloadEvent::Progress { received: 5000, total: None });
+    assert_eq!(list.progress(), Some(250), "one of unknown size neither fills nor empties it");
+    list.apply(3, DownloadEvent::Started);
+    list.apply(3, DownloadEvent::Progress { received: 750, total: Some(1000) });
+    assert_eq!(list.progress(), Some(500), "two of known size as one: 1000 of 2000");
+    list.apply(3, DownloadEvent::State(DownloadState::Paused));
+    assert_eq!(list.progress(), Some(500), "a paused one is still going on");
+    list.apply(1, DownloadEvent::State(DownloadState::Finished));
+    assert_eq!(list.progress(), Some(750), "an ended one leaves it");
+    list.apply(2, DownloadEvent::State(DownloadState::Cancelled));
+    list.apply(3, DownloadEvent::State(DownloadState::Failed));
+    assert_eq!(list.progress(), None, "every one ended: nothing drawn");
+    let mut big = DownloadList::default();
+    big.apply(1, DownloadEvent::Started);
+    big.apply(1, DownloadEvent::Progress { received: u64::MAX, total: Some(u64::MAX) });
+    assert_eq!(big.progress(), Some(1000), "no overflow at the largest sizes");
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    ui.downloads.apply(1, DownloadEvent::Started);
+    ui.downloads.apply(1, DownloadEvent::Progress { received: 1, total: Some(4) });
+    assert_eq!(ui.bar(BarPage::default(), false, false).expect("the first state").bell.progress, Some(250), "the bar is sent it");
 }
 ```
 
-The notice pane (the Human, 2026-12-04) floats over the right edge of
-the page area: `NOTICES_WIDTH`, the Sidebar's width, at the window's
+The bell opens the right pane at the tab most relevant (the Human,
+2026-12-05): Notices while any notice is open, whatever was shown last;
+with none, the tab shown last. The `Ui` keeps that tab while the pane is
+closed, Notices at the start, and says whether opening or closing it
+changed anything; Hide Downloads names the menus' item only while the
+pane shows Downloads. This fails if a notice open doesn't win, the last
+tab is forgotten on closing, or a change is misreported.
+
+```rust
+#[test]
+fn the_bell_opens_the_right_pane_at_the_tab_most_relevant() {
+    assert_eq!(right_button_tab(0, RightTab::Notices), RightTab::Notices);
+    assert_eq!(right_button_tab(0, RightTab::Downloads), RightTab::Downloads);
+    assert_eq!(right_button_tab(1, RightTab::Downloads), RightTab::Notices);
+    assert_eq!(right_button_tab(3, RightTab::Notices), RightTab::Notices);
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    assert_eq!((ui.right_open(), ui.right_tab()), (false, RightTab::Notices), "closed, at Notices, at the start");
+    let title = |ui: &Ui| ui.menu_items(System::Linux).into_iter().find(|i| i.command == Command::ShowDownloads).unwrap().title;
+    assert_eq!(title(&ui), "Show Downloads");
+    assert!(ui.open_right(RightTab::Downloads), "opened");
+    assert_eq!(title(&ui), "Hide Downloads");
+    assert!(!ui.open_right(RightTab::Downloads), "the same again is no change");
+    assert!(ui.open_right(RightTab::Notices), "another tab is a change");
+    assert_eq!(title(&ui), "Show Downloads", "open, but at Notices");
+    assert!(ui.open_right(RightTab::Downloads));
+    assert!(ui.close_right() && !ui.close_right());
+    assert_eq!(ui.right_tab(), RightTab::Downloads, "the last tab kept while closed");
+    assert_eq!(right_button_tab(ui.notices.count(), ui.right_tab()), RightTab::Downloads);
+    ui.notices.add(NoticeKind::Refused(Refused::NotAnAddress), "08:31".into());
+    assert_eq!(right_button_tab(ui.notices.count(), ui.right_tab()), RightTab::Notices, "a notice open wins");
+}
+```
+
+The right pane (the Human, 2026-12-04 and 2026-12-05) floats over the
+right edge of the page area, the same on either tab: `NOTICES_WIDTH`, the Sidebar's width, at the window's
 right edge, below the bar, as tall as the Sidebar. Opening it moves
 nothing: the bar, the Sidebar, the content area, the pages and the
 dividers are where they are with it closed, with the Sidebar open or not,
 at the minimum width too (where, beside the Sidebar, it covers all of
 the page area). A divider's drag works in the whole area. The bar's last
-button is the bell: the field ends four buttons before the bar's end.
+button is the bell, the one button for Notices and Downloads: the field
+ends three buttons before the bar's end (the shield, ☰ or the gear, and
+the bell).
 This fails if the pane pushes or narrows the pages, or is placed
 anywhere but the right edge.
 
@@ -10441,7 +10464,8 @@ anywhere but the right edge.
 #[test]
 fn the_notice_pane_floats_over_the_pages_on_the_right() {
     assert_eq!(NOTICES_WIDTH, PANE_WIDTH);
-    assert_eq!(FIELD_RIGHT, DOWNLOADS_INSET + 4 * BUTTON_STEP + 4, "the shield, Downloads, ☰ and the bell, and the field's margin (index.html)");
+    assert_eq!(BAR_INSET, 8, "the bar's own padding at its right end (index.html's nav)");
+    assert_eq!(FIELD_RIGHT, BAR_INSET + 3 * BUTTON_STEP + 4, "the shield, ☰ and the bell, and the field's margin (index.html)");
     let rows = vec![row("r1", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
     let mut ui = Ui::new(Navigator::from_rows(rows), String::new());
     ui.rows.select("r1");
@@ -10450,11 +10474,13 @@ fn the_notice_pane_floats_over_the_pages_on_the_right() {
             if ui.pane_open() != pane {
                 ui.toggle_pane();
             }
-            ui.set_notices_open(false);
+            ui.close_right();
             let closed = ui.layout(w, h);
             assert_eq!(closed.notices, None);
-            assert!(ui.set_notices_open(true));
+            assert!(ui.open_right(RightTab::Notices));
             let open = ui.layout(w, h);
+            assert!(ui.open_right(RightTab::Downloads));
+            assert_eq!(ui.layout(w, h), open, "{w}x{h} {pane}: the same place on either tab");
             let n = open.notices.expect("open: placed");
             let (ww, hh) = (w.max(MIN_WIDTH), h.max(MIN_HEIGHT));
             assert_eq!(n, Rect { x: ww - NOTICES_WIDTH, y: BAR_HEIGHT, width: NOTICES_WIDTH, height: hh - BAR_HEIGHT }, "{w}x{h} {pane}");
@@ -10472,7 +10498,7 @@ fn the_notice_pane_floats_over_the_pages_on_the_right() {
     let a = ui.layout(1200, 800);
     assert_eq!(a.pages[1].width, MIN_PAGE_WIDTH);
     assert_eq!(a.pages[1].x + a.pages[1].width, 1200, "the right page ends at the window's edge, under the pane");
-    assert!(ui.set_notices_open(false) && !ui.set_notices_open(false));
+    assert!(ui.close_right() && !ui.close_right());
     assert_eq!(ui.layout(1200, 800).notices, None);
     assert_eq!(arrange(1200, 800, false, Content::Single).notices, None, "arrange gives it no place");
 }
@@ -11571,21 +11597,19 @@ fn a_menu_item_runs_only_where_the_menu_shows_it_enabled() {
 ### The ☰ menu and the panels (D180; M5 part 2 T9a)
 
 The ☰ menu, Clear Browsing Data… and Keyboard Shortcuts show in one view
-of the browser's own (`Popup`), one of them at a time, and never with
-the downloads panel: opening one closes the other
-(`Ui::open_popup`, which says whether anything changed), and
-`Ui::close_panels` closes whichever is open, the downloads panel
-included, and says whether one was. This fails if two can be open at
-once, or a close misreports a change.
+of the browser's own (`Popup`), one of them at a time: opening one
+closes the other (`Ui::open_popup`, which says whether anything
+changed), and `Ui::close_panels` closes whichever is open and says
+whether one was. The right pane is no panel: it stays open through
+both. This fails if two can be open at once, a close misreports a
+change, or the right pane closes with the panels.
 
 ```rust
 #[test]
 fn one_panel_is_open_at_a_time() {
     let mut ui = sample_ui();
     assert_eq!(ui.popup(), None);
-    assert!(ui.downloads.toggle());
     assert!(ui.open_popup(Popup::Menu));
-    assert!(!ui.downloads.is_open(), "the menu closes the downloads panel");
     assert_eq!(ui.popup(), Some(Popup::Menu));
     assert!(!ui.open_popup(Popup::Menu), "open already: no change");
     assert!(ui.open_popup(Popup::ClearData), "an item of the menu opens its panel in the menu's place");
@@ -11594,26 +11618,23 @@ fn one_panel_is_open_at_a_time() {
     assert_eq!(ui.popup(), None);
     assert!(!ui.close_panels(), "nothing open: no change");
     assert_eq!(ui.close_popup(), None);
-    assert!(ui.downloads.toggle());
-    assert!(ui.close_panels() && !ui.downloads.is_open(), "the downloads panel is one of the panels");
-    assert!(ui.set_notices_open(true));
+    assert!(ui.open_right(RightTab::Downloads));
     assert!(ui.open_popup(Popup::Shortcuts));
-    assert!(ui.notices_open(), "the notice pane is no panel: it stays");
+    assert!(ui.right_open(), "the right pane is no panel: it stays");
     assert_eq!(ui.close_popup(), Some(Popup::Shortcuts));
+    assert!(ui.open_popup(Popup::Menu) && ui.close_panels());
+    assert!(ui.right_open(), "nor does closing the panels close it");
 }
 ```
 
-Where each goes (`popup_panel`), and the downloads panel with it
-(`downloads_panel`): the ☰ button is the one before the bell, the bar's
-last control, on both systems (D180; on the Mac too, the Human,
-2026-11-24, where it opens the settings, not this menu), so Linux's menu
-drops from it as the downloads panel does from its own, `MENU_WIDTH`
-wide, its right edge a button (`BUTTON_STEP`) and `DOWNLOADS_INSET` from
-the window's, its top the bar's bottom, as tall as its items
-(`menu_height`: rows of `MENU_ROW`, a `MENU_SEPARATOR` between sections,
-`MENU_PADDING` above and below), or as fits below the bar, when it
-scrolls; and the downloads panel's right edge is two buttons in, under
-its own. The popups' places are the same on
+Where each goes (`popup_panel`): the ☰ button is the one before the
+bell, the bar's last control, on both systems (D180; on the Mac too, the
+Human, 2026-11-24, where it opens the settings, not this menu), so
+Linux's menu drops from it, `MENU_WIDTH` wide, its right edge a button
+(`BUTTON_STEP`) and `BAR_INSET` from the window's, its top the bar's
+bottom, as tall as its items (`menu_height`: rows of `MENU_ROW`, a
+`MENU_SEPARATOR` between sections, `MENU_PADDING` above and below), or
+as fits below the bar, when it scrolls. The popups' places are the same on
 both systems. Clear Browsing Data… and
 Keyboard Shortcuts are panels over the page, centred across the window
 and `PANEL_GAP` below the bar, as a Mac sheet drops from a window's top:
@@ -11630,10 +11651,10 @@ fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
     assert_eq!(menu_height(), 2 * MENU_PADDING + 29 * MENU_ROW + 5 * MENU_SEPARATOR, "29 items in 6 sections");
     let menu = |w: u32, h: u32| Rect {
-        x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH,
+        x: w - BAR_INSET - BUTTON_STEP - MENU_WIDTH,
         y: BAR_HEIGHT,
         width: MENU_WIDTH,
-        height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
+        height: menu_height().min(h - BAR_HEIGHT - BAR_INSET),
     };
     assert_eq!(popup_panel(Popup::Menu, 1200, 800), menu(1200, 800));
     // W5's Edit/Preview toggle and Download made 29 items (D180: one item
@@ -11643,7 +11664,6 @@ fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(popup_panel(Popup::Menu, 1200, 845).height, menu_height(), "it fits: no scrolling");
     assert!(popup_panel(Popup::Menu, 1200, 800).height < menu_height(), "at the first size it scrolls");
     assert_eq!(popup_panel(Popup::Menu, 10, 10), menu(MIN_WIDTH, MIN_HEIGHT), "the minimum: it scrolls");
-    assert_eq!(downloads_panel(1200).x, 1200 - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH);
     let clear = popup_panel(Popup::ClearData, 1200, 800);
     assert_eq!(clear, Rect { x: (1200 - CLEAR_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: CLEAR_WIDTH, height: CLEAR_HEIGHT });
     let keys = popup_panel(Popup::Shortcuts, 1200, 800);
@@ -11896,7 +11916,7 @@ fn the_panes_and_the_downloads_items_say_what_they_will_do() {
     assert_eq!(title(&ui, Command::ToggleRows), "Show Sidebar");
     assert_eq!(title(&ui, Command::ShowDownloads), "Show Downloads");
     ui.toggle_pane();
-    ui.downloads.toggle();
+    ui.open_right(RightTab::Downloads);
     assert_eq!(title(&ui, Command::ToggleRows), "Hide Sidebar");
     assert_eq!(title(&ui, Command::ShowDownloads), "Hide Downloads");
     assert_eq!(title(&ui, Command::NewRow), "New Lane");
@@ -12237,7 +12257,7 @@ fn the_find_bar_moves_out_from_under_the_notice_pane() {
     assert!(ui.rows.select("r1"));
     assert!(ui.find.open("a1", 1));
     assert_eq!(ui.layout(1200, 800).find, Some(find_bar(page)));
-    ui.set_notices_open(true);
+    ui.open_right(RightTab::Notices);
     let open = ui.layout(1200, 800);
     assert_eq!((open.find, open.notices), (Some(beside), Some(pane)), "the layout places it beside the open pane");
     assert!(ui.find.keyboard(), "and it keeps the keyboard");
@@ -13171,8 +13191,7 @@ fn the_settings_window_is_as_big_as_its_taller_tab() {
     assert_eq!(SETTINGS_TABS, 8 + 2 + 26 + 2, "the CSS's tab row: 8 above, a 26-high tab in 2 around it");
 
     let mut ui = sample_ui();
-    assert!(ui.downloads.toggle());
-    assert!(ui.open_popup(Popup::Shortcuts) && !ui.downloads.is_open(), "one panel at a time, as before");
+    assert!(ui.open_popup(Popup::Shortcuts));
     assert!(ui.close_panels() && !ui.close_panels());
 }
 ```
@@ -13331,9 +13350,11 @@ fn the_settings_window_closes_on_each_systems_keys() {
 The bar fits at the minimum width (D198): by the bar's CSS
 (`assets/chrome/index.html`: 34 px buttons, 4 px gaps, 8 px of padding
 each side, the field's own 4 px margins), the address field keeps at
-least 190 px between its buttons on both systems, nine buttons each, the
-last ☰ on Linux and the gear on the Mac (D180; on the Mac it is Settings:
-the Human, 2026-11-24). Computed from the CSS's
+least 190 px between its buttons on both systems, nine buttons each:
+before it the Sidebar's, Back, Forward, Reload, Home and New, after it
+the shield, ☰ on Linux or the gear on the Mac (D180; on the Mac it is
+Settings: the Human, 2026-11-24), and last the bell, the one button of
+Notices and Downloads (the Human, 2026-12-05). Computed from the CSS's
 numbers, not measured (the `settings` integration scenario measures the
 bar at 600 px). This fails if the minimum width is lowered, or a button
 joins the bar, without room for the field.
@@ -13341,8 +13362,9 @@ joins the bar, without room for the field.
 ```rust
 #[test]
 fn the_bar_fits_at_the_minimum_width() {
-    let field = |buttons: u32| MIN_WIDTH - 2 * DOWNLOADS_INSET - buttons * BUTTON_STEP - 8;
-    assert_eq!(field(9), 234, "rows, back, forward, reload, home, new, shield, downloads, ☰");
+    let field = |buttons: u32| MIN_WIDTH - 2 * BAR_INSET - buttons * BUTTON_STEP - 8;
+    assert_eq!(field(9), 234, "rows, back, forward, reload, home, new, shield, ☰, bell");
+    assert_eq!(FIELD_X + FIELD_RIGHT + field(9), MIN_WIDTH, "the suggestion list's insets are the field's");
     assert!(field(9) >= 190);
 }
 ```
@@ -13376,7 +13398,7 @@ fn the_menu_button_works_as_each_system_expects() {
     let (menu, settings) = (ChromeMessage::ToggleMenu {}, ChromeMessage::OpenSettings {});
     assert!(MenuButton::Menu.takes(&menu) && !MenuButton::Menu.takes(&settings), "Linux: the menu, no Settings from ☰ itself");
     assert!(MenuButton::Settings.takes(&settings) && !MenuButton::Settings.takes(&menu), "the Mac: the Settings window, no ☰ menu");
-    for other in [ChromeMessage::ClosePopup {}, ChromeMessage::ToggleDownloads {}, ChromeMessage::Back {}] {
+    for other in [ChromeMessage::ClosePopup {}, ChromeMessage::ToggleRightPane {}, ChromeMessage::Back {}] {
         assert!(MenuButton::Menu.takes(&other) && MenuButton::Settings.takes(&other), "{other:?} is taken on both");
     }
 

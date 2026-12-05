@@ -290,11 +290,10 @@ page's view or shell carries its view key (under "View keys").
 
 The bar's messages are `Chrome`, the pane's `Pane` (and `PaneRefused`, a
 numbered message of its that didn't parse, by its number:
-`ui::refused_pane_seq`), the downloads
-panel's `Downloads` (D172), the Settings window's `Settings` (D198), the popup's `Popup` (the ☰ menu and the
+`ui::refused_pane_seq`), the suggestion list's `Suggest` (D216), the Settings window's `Settings` (D198), the popup's `Popup` (the ☰ menu and the
 panels it opens, D180) and the end of its web process `PopupEnded`, the find bar's `Find` (D139), a press in the
-find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, the notice pane's
-`Notices` and a press in it `NoticesPressed`, and what a drag from
+find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, the right pane's
+(notices and downloads) `Notices` and a press in it `NoticesPressed`, and what a drag from
 outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
 whether it came from one of our views (D147; M5 T12).
@@ -302,8 +301,8 @@ whether it came from one of our views (D147; M5 T12).
 Besides the views' own, eight events come from outside them: `Divider`, sent on every
 motion of a drag of a divider, with the divider's place among the row's
 dividers (0 the leftmost) and the pointer's x in the window;
-`DividerPressed`, a press on a divider, which closes the downloads
-panel (D172);
+`DividerPressed`, a press on a divider, which closes the popup and the
+suggestion list;
 `Download`, what the engine reports of a download, by the number
 `Downloads` gave it (`ui::DownloadEvent`), which is not a view's event
 because a download outlives the page that started it;
@@ -331,7 +330,6 @@ pub enum AppEvent {
     Chrome(ChromeMessage),
     Pane(PaneMessage, Option<u64>),
     PaneRefused(u64),
-    Downloads(DownloadsMessage),
     Suggest(ui::SuggestMessage),
     Settings(SettingsMessage),
     Popup(PopupMessage),
@@ -599,7 +597,7 @@ use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewB
 
 use crate::testlog;
 use mako::ui::{
-    ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, FindMessage, LauncherMessage, NoticesMessage, PaneMessage, PopupMessage,
+    ChromeMessage, DownloadEvent, ErrorPageMessage, FindMessage, LauncherMessage, NoticesMessage, PaneMessage, PopupMessage,
     SettingsMessage, ViewNavigator,
 };
 use mako::viewer::{Ended, TerminalMessage};
@@ -800,8 +798,8 @@ fn bar_drops(send: impl Fn(AppEvent) + 'static) -> Drops {
 ```
 
 The pane also reports a press on it (`wrapper::on_click`, as a page's
-view does) as `PaneClicked`, which closes the downloads panel, as a press
-anywhere outside it does (D172); its page sends no message for a press
+view does) as `PaneClicked`, which closes the popup, as a press
+anywhere outside it does; its page sends no message for a press
 that changes nothing. A press there also hides the pane's tooltips until
 the pointer moves (`quiet_tooltips`), so a click on an unloaded lane's
 pill, which starts it running, never brings up its address after.
@@ -821,25 +819,9 @@ pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry
 }
 ```
 
-The downloads panel (D172) is the list of this run's downloads, in a view
-of its own that main places over the pages, under the bar's Downloads
-button, while it is open (`ui::downloads_panel`), so the page under it
-isn't moved. Its messages are its own (`ui::parse_downloads`): it can't
-send the bar's.
-
-```rust
-pub fn build_downloads(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, DOWNLOADS_PAGE, "downloads", proxy, None, None, |raw| {
-        ui::parse_downloads(raw).map(AppEvent::Downloads)
-    })
-}
-```
-
-The suggestion list (D216) is that same kind of trusted view, placed
-under the address field while the user is typing. It is served
-`/suggest.html`, which is the downloads page's bytes: the page draws
-the list when its path is that, and the downloads list otherwise, so
-one bundled page is both. Its messages are its own
+The suggestion list (D216) is a trusted view of its own, placed
+under the address field while the user is typing
+(`assets/chrome/suggest.html`). Its messages are its own
 (`ui::parse_suggest`): a row's press, not the bar's keys. The keys stay
 in the field, and main keeps the view from taking them.
 
@@ -851,14 +833,15 @@ pub fn build_suggest(container: &Container, proxy: EventLoopProxy<AppEvent>) -> 
 }
 ```
 
-The notice pane (the Human, 2026-12-04; `ui.md`, "The notices") is every
-notice, in a view of its own that main places down the window's right
-side while it is open, over the pages' right edge, and raises above
-them (`raise`). Its messages are
-its own (`ui::parse_notices`): no other view can answer or acknowledge a
-notice, and it can send nothing else. A press on it is reported
-(`wrapper::on_click`) as `NoticesPressed`, which closes the downloads
-panel, as a press on the Sidebar does.
+The right pane (the Human, 2026-12-04 and 2026-12-05; `ui.md`, "The
+right pane") is every notice and this run's downloads, in two tabs of
+one view of its own that main places down the window's right side while
+it is open, over the pages' right edge, and raises above them (`raise`).
+Its messages are its own (`ui::parse_notices`): no other view can answer
+or acknowledge a notice, or cancel, pause or resume a download, and it
+can send nothing else. A press on it is reported (`wrapper::on_click`) as
+`NoticesPressed`, which closes the popup, as a press on the Sidebar
+does.
 
 ```rust
 pub fn build_notices(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
@@ -877,8 +860,8 @@ view of its own that fills the Settings window (`ViewWindow`, built by
 main; "The settings" there), the window opened by Settings… and the
 Mac's ☰ button.
 Its messages are its own (`ui::parse_settings`, which refuses a zoom that
-isn't one of the levels): it can't send the bar's or the downloads
-panel's. It is given no path and sends none: the downloads folder comes
+isn't one of the levels): it can't send the bar's or the right
+pane's. It is given no path and sends none: the downloads folder comes
 from the system's chooser (`ViewWindow::choose_folder`), never from the
 page. It takes no drops.
 
@@ -1114,7 +1097,6 @@ The pages trusted views load, by their path on that origin:
 ```rust
 const BAR_PAGE: &str = "/index.html";
 const PANE_PAGE: &str = "/pane.html";
-const DOWNLOADS_PAGE: &str = "/downloads.html";
 const SUGGEST_PAGE: &str = "/suggest.html";
 const FIND_PAGE: &str = "/find.html";
 const POPUP_PAGE: &str = "/popup.html";
@@ -1188,9 +1170,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
     Some(match path {
         BAR_PAGE => (bar_page_source().as_bytes(), HTML, PAGE_CSP),
         PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PANE_CSP),
-        DOWNLOADS_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
-        // D216: the same page, drawn as the list under the address field when the path is this.
-        SUGGEST_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
+        SUGGEST_PAGE => (include_bytes!("../../assets/chrome/suggest.html"), HTML, PAGE_CSP),
         FIND_PAGE => (include_bytes!("../../assets/chrome/find.html"), HTML, PAGE_CSP),
         POPUP_PAGE => (include_bytes!("../../assets/chrome/popup.html"), HTML, PAGE_CSP),
         NOTICES_PAGE => (include_bytes!("../../assets/chrome/notices.html"), HTML, PAGE_CSP),
