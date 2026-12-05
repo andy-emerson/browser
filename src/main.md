@@ -2929,10 +2929,30 @@ page load, and a trigger of the block lists' check (D150, `check_lists`).
 Each commit is told to the history, with whether it records
 (`Maker::looser` of the history, under "Trust") and the time.
 
+A name and password typed in an address that answered the page's
+sign-in (`ui::ViewNavigator::take_used`) are said in a notice, one per
+use, naming the site as it really is and the user name, never the
+password (`ui::NoticeKind::SignedInTyped`; the Human, 2026-12-04 22:36).
+The answer is the platform's, which tells main nothing itself, so main
+asks at the load's next news: its start, its finish, its failure
+(`load_failed`) or its end (`load_ended`); a sign-in answers only a
+load, so one of them follows it (`said_sign_ins`).
+
 ```rust
 impl Browser {
+    fn said_sign_ins(&mut self, id: &str) {
+        let used = match self.running.get(id) {
+            Some(Running::Page(p)) => p.nav.borrow_mut().take_used(),
+            _ => return,
+        };
+        for sign_in in used {
+            self.notify(ui::NoticeKind::signed_in(&sign_in));
+        }
+    }
+
     fn page_load(&mut self, id: &str, started: bool, user: bool, url: &str) {
         testlog::event!("page-load", { "entry": id, "started": started, "user": user, "url": url });
+        self.said_sign_ins(id);
         self.read_background(id);
         if started {
             self.committed(id, user, url);
@@ -3031,6 +3051,7 @@ impl Browser {
     }
 
     fn load_ended(&mut self, id: &str) {
+        self.said_sign_ins(id);
         self.loads.remove(id);
         if self.blank_titles.contains(id) {
             self.ask_title(id);
@@ -5331,6 +5352,7 @@ arrange the views.
 ```rust
 impl Browser {
     fn load_failed(&mut self, id: &str, url: String, kind: ui::Failure, message: &str) {
+        self.said_sign_ins(id);
         self.show_error_page(id.to_string(), ui::load_refusal(&url, kind, message), Some(url));
     }
 

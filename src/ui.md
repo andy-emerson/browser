@@ -3595,6 +3595,13 @@ Today's kinds:
   (`viewer::Ended::notice`). Acknowledge-only.
 - **`ErrorPageUnshown`**: an error page's view couldn't be built, so its
   heading and reason are said here instead. Acknowledge-only.
+- **`SignedInTyped`**: a name and password typed in an address were
+  sent, answering a site's sign-in (the passwords-in-addresses member
+  looser; the Human, 2026-12-04 22:36). It names the site as it really
+  is and the user name, "Signed in to evil.example as www.bank.com", so a
+  user name dressed as a site can't pass for where the password went;
+  the password is never shown. One per use, merging as other events'
+  notices do. Acknowledge-only.
 - **`PasswordRefused`**: an address typed with a password before its
   host was refused, the passwords-in-addresses member being at its safer
   form (the Human, 2026-12-04, b1). The error page says so in the page's
@@ -3637,6 +3644,7 @@ pub enum NoticeKind {
     ShellEnded(String),
     ErrorPageUnshown { heading: &'static str, reason: String },
     PasswordRefused,
+    SignedInTyped { site: String, name: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3675,6 +3683,10 @@ pub struct NoticeConditions {
 }
 
 impl NoticeKind {
+    pub fn signed_in(sign_in: &TypedSignIn) -> NoticeKind {
+        NoticeKind::SignedInTyped { site: sign_in.site(), name: sign_in.name_shown() }
+    }
+
     pub fn title(&self) -> &'static str {
         match self {
             NoticeKind::TrustAtLaunch => "Started untrusted",
@@ -3683,6 +3695,7 @@ impl NoticeKind {
             NoticeKind::ShellEnded(_) => "A shell ended with an error",
             NoticeKind::ErrorPageUnshown { heading, .. } => heading,
             NoticeKind::PasswordRefused => "A password in an address was refused",
+            NoticeKind::SignedInTyped { .. } => "Signed in with a password from an address",
         }
     }
 
@@ -3694,6 +3707,7 @@ impl NoticeKind {
             NoticeKind::ShellEnded(text) => text.clone(),
             NoticeKind::ErrorPageUnshown { reason, .. } => reason.clone(),
             NoticeKind::PasswordRefused => "An address typed with a password before its host isn't opened. Passwords in addresses, in Settings, chooses when it is.".to_string(),
+            NoticeKind::SignedInTyped { site, name } => format!("Signed in to {site} as {name}"),
         }
     }
 
@@ -3737,6 +3751,7 @@ impl NoticeKind {
             NoticeKind::ShellEnded(_) => "shell-ended",
             NoticeKind::ErrorPageUnshown { .. } => "error-page-unshown",
             NoticeKind::PasswordRefused => "password-refused",
+            NoticeKind::SignedInTyped { .. } => "signed-in-typed",
         }
     }
 }
@@ -4616,14 +4631,29 @@ URL's percent-encoding), with the origin they were typed for
 back as it was. `without_sign_in` is the address alone, which is also
 what the policy judges (`accepted`).
 
+Its `Debug` names the origin only: the name and password are written
+as `<hidden>`, so no log or panic message can carry them.
+
 ```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TypedSignIn {
     scheme: String,
     host: String,
     port: Option<u16>,
     pub name: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for TypedSignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypedSignIn")
+            .field("scheme", &self.scheme)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("name", &"<hidden>")
+            .field("password", &"<hidden>")
+            .finish()
+    }
 }
 
 pub fn split_sign_in(url: &str) -> (String, Option<TypedSignIn>) {
@@ -4685,12 +4715,47 @@ fn bare_host(host: &str) -> String {
 `answers` says whether a request for a sign-in is one the typed sign-in
 answers: to the origin it was typed for, the scheme, host and port the
 engine reports for the request (an IPv6 host with or without its
-brackets, any case).
+brackets, any case). A port that is none or 0 is the scheme's default
+on either side: the URL parser gives `http://host/` port 80, while
+WebKitGTK reports a request on the default port as 0 (found at review,
+2026-12-04), so the two are compared as the ports they mean.
+
+`site` is where the sign-in went, as the address really names it: its
+host (IPv6 in brackets) and its port when that isn't the scheme's
+default. `name_shown` is the user name with every control or hidden
+character (`viewer::is_hidden`) written as its code (`\u{202e}`), so a
+name can't reorder or hide the words around it. Both are for the notice
+that says the sign-in was used (`NoticeKind::SignedInTyped`); the
+password is never shown.
 
 ```rust
+fn default_port(scheme: &str) -> Option<u16> {
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" | "ws" => Some(80),
+        "https" | "wss" => Some(443),
+        _ => None,
+    }
+}
+
 impl TypedSignIn {
     pub fn answers(&self, scheme: &str, host: &str, port: Option<u16>) -> bool {
-        self.scheme.eq_ignore_ascii_case(scheme) && self.host == bare_host(host) && self.port == port
+        let meant = |p: Option<u16>| p.filter(|p| *p != 0).or_else(|| default_port(scheme));
+        self.scheme.eq_ignore_ascii_case(scheme) && self.host == bare_host(host) && meant(self.port) == meant(port)
+    }
+
+    pub fn site(&self) -> String {
+        let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
+        match self.port.filter(|p| Some(*p) != default_port(&self.scheme)) {
+            Some(port) => format!("{host}:{port}"),
+            None => host,
+        }
+    }
+
+    pub fn name_shown(&self) -> String {
+        self.name
+            .chars()
+            .map(|c| if c.is_control() || crate::viewer::is_hidden(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() })
+            .collect()
     }
 }
 ```
@@ -6060,6 +6125,8 @@ with no mark waits for the next save.
   next commit, at the user's stop, and when the page's process ends, so
   it never outlives the load it was typed for, but for a load that
   failed, whose sign-in waits for the next commit or user navigation.
+  Each answer is recorded (`used`) until main takes it (`take_used`) to
+  say so in a notice.
 
 ```rust
 #[derive(Default)]
@@ -6069,6 +6136,7 @@ pub struct ViewNavigator {
     dropped: Option<String>,
     asked: Option<String>,
     sign_in: Option<TypedSignIn>,
+    used: Vec<TypedSignIn>,
 }
 ```
 
@@ -6137,7 +6205,13 @@ impl ViewNavigator {
         if !self.sign_in.as_ref().is_some_and(|s| s.answers(scheme, host, port)) {
             return None;
         }
-        self.sign_in.take().filter(|_| !retry)
+        let answer = self.sign_in.take().filter(|_| !retry)?;
+        self.used.push(answer.clone());
+        Some(answer)
+    }
+
+    pub fn take_used(&mut self) -> Vec<TypedSignIn> {
+        std::mem::take(&mut self.used)
     }
 }
 ```
@@ -7984,16 +8058,19 @@ edit by hand: `home` and `downloads` as text (empty for the default),
 written as its path's text; one whose path isn't valid UTF-8 is never
 chosen (`main.md`, "The settings"), so none is lost here.
 
-The version is 2 (the Human, 2026-12-04, Q1): every key above is in
-every version-2 file, since this browser writes them all, so one missing
-is damage, not a file from before the setting. A version-1 file came
-before that rule, written as its settings were added, so a key it lacks
-is its default (`trust-at-launch` as it was at quit), and it is written
-again at once as version 2 (`SettingsFile::read`). A setting added later
-comes with the next version, read the same way.
+The version is 3 (the Human, 2026-12-04, Q1, D230): every key above is
+in every current file, since this browser writes them all, so one
+missing is damage, not a file from before the setting. An older file
+came before a setting: version 1 before the rule, written as its
+settings were added, and version 2 before passwords in addresses
+(`address-passwords`). A key an older file lacks is its default
+(`trust-at-launch` as it was at quit, a member following the switch),
+and the file is written again at once as the current version
+(`SettingsFile::read`). A setting added later comes with the next
+version, read the same way.
 
 ```rust
-pub const SETTINGS_VERSION: u32 = 2;
+pub const SETTINGS_VERSION: u32 = 3;
 
 #[derive(Serialize)]
 struct SettingsText<'a> {
@@ -8037,8 +8114,9 @@ found, one line each, naming its key:
 
 - A file that isn't TOML, has no version, or has one this browser doesn't
   know (one a later browser wrote) can't be read at all: every setting is
-  its default, and nothing of it is taken. Version 1 is read as version
-  2 is, but for what a missing key means (below), and is marked `older`.
+  its default, and nothing of it is taken. Versions 1 and 2 are read as
+  the current version is, but for what a missing key means (below), and
+  are marked `older`.
 - Otherwise each key is read on its own, and a value that can't be used
   is its default, with the reason: a Home address the address field would
   refuse (with the field's own reason, `Refused::reason`), a downloads
@@ -8048,8 +8126,8 @@ found, one line each, naming its key:
   user may not look in), a zoom that isn't one of the levels, an
   appearance that isn't `system`, `light` or `dark`, an At launch value
   that isn't `as-quit` or `always-untrusted`, or a value of the
-  wrong type. A key missing is its default: unreported in a version-1
-  file, which may come from before the setting existed; in a version-2
+  wrong type. A key missing is its default: unreported in an older
+  file, which may come from before the setting existed; in a current
   file it is damage, reported as `missing`, as a value that can't be
   used is (At launch's among them, `launch`). A key the format doesn't
   have is reported, and changes nothing.
@@ -8058,7 +8136,7 @@ found, one line each, naming its key:
   key that isn't a member is reported, each as `trust.<key>`; a member
   missing is as a key missing, above. A version-1 file from before the
   members existed has no table, and every member follows the switch; in
-  a version-2 file no table is reported, as is `trust` that isn't a
+  a current file no table is reported, as is `trust` that isn't a
   table, and every member follows it too.
 
 A downloads folder edited by hand is checked as one chosen is (review
@@ -8081,8 +8159,8 @@ that can't be read at all, or an At launch value that can't be used, is
 `launch_unread`, and Mako then starts untrusted, never as at quit, and
 says so with a notice in the notice pane ("The notices"), not in the
 Sidebar: At launch's own problem is `launch`, kept out of `problems`,
-which the Sidebar's notice lists. At launch missing from a version-2
-file is such a value; missing from a version-1 file, or no file at all
+which the Sidebar's notice lists. At launch missing from a current
+file is such a value; missing from an older file, or no file at all
 (a first launch, `SettingsFile::read`), it is the default, unreported.
 `from_toml` gives every problem in one list, At launch's last.
 
@@ -8115,7 +8193,7 @@ impl Settings {
         };
         let older = match table.get("version") {
             Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => false,
-            Some(toml::Value::Integer(1)) => true,
+            Some(toml::Value::Integer(1 | 2)) => true,
             Some(toml::Value::Integer(v)) => return whole(s, format!("format version {v} isn't one this browser knows")),
             _ => return whole(s, "the file has no format version".to_string()),
         };
@@ -8197,7 +8275,7 @@ impl Settings {
 ```
 
 `read_trust` reads the `[trust]` table: each member's setting, and a
-problem for each line it can't use, and, in a version-2 file, for each
+problem for each line it can't use, and, in a current file, for each
 member missing.
 
 ```rust
@@ -8343,7 +8421,7 @@ handled as the navigator's damaged file is, so nothing the user had is
 lost (D31), but value by value: the settings are what could be read,
 each other at its default, and the pane's notice names what couldn't
 be. The file itself is left as it is, for the user to see or mend by
-hand: nothing is written at launch (but for a version-1 file's update,
+hand: nothing is written at launch (but for an older file's update,
 below, which keeps every value as written), and a relaunch reads it the
 same way. Only the first change of a setting sets it aside, kept as
 `settings.toml.damaged-<stamp>` (`keep_aside`), as the settings are
@@ -8356,13 +8434,14 @@ given only when another setting had one. The file is set aside at the
 first change either way. No file at all is a first launch: nothing is
 unread.
 
-A version-1 file (`older`) is written again at once as version 2
-(the Human, 2026-12-04, Q1), so the next launch reads a current file.
+An older file (`older`: version 1 or 2) is written again at once as
+the current version (the Human, 2026-12-04, Q1, D230), so the next
+launch reads a current file.
 The rewrite only fills in (`migrate`): each key the file lacked is
 added at its default, and every value it held is kept as written, a bad
 one too (the Human, 2026-12-04), so a bad value is still damage at the
 next launch, reported, and a bad At launch still launches untrusted, as
-in a version-2 file. It is written as any save is (`write_text`): a
+in a current file. It is written as any save is (`write_text`): a
 file with problems is set aside first, so the file as the user left it
 is kept, and the Sidebar's notice says where it went. A write that fails
 leaves the file as it was, read the same way next time, and the
@@ -8430,7 +8509,7 @@ impl SettingsFile {
 }
 ```
 
-`migrate` is a version-1 file's text as version 2: the version first,
+`migrate` is an older file's text as the current version: the version first,
 then each setting in the order `to_toml` writes them, a key the file
 lacked at its default and a key it held with its value as written,
 whatever it is; then any key the format doesn't have, kept too; then

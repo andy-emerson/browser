@@ -3092,6 +3092,44 @@ def scenario_typed_addresses():
           not any(x.startswith("/sub/file-") for x in p), p)
 
 
+class Port80Auth:
+    """A Basic-auth page on 127.0.0.1:80 for one scenario: /auth answers
+    401 without `want` as its Authorization and a page with it, as the
+    test server's /auth does. Each request is in `log` as the test
+    server logs one ({port, path, auth, t}). Started at once; `close`
+    stops it."""
+
+    def __init__(self, want):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.log = []
+        log = self.log
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                auth = self.headers.get("Authorization", "")
+                log.append({"port": 80, "path": self.path, "auth": auth, "t": time.time()})
+                ok = auth == want
+                body = b"<!doctype html><title>auth ok</title>signed in" if ok else b"<!doctype html><title>auth</title>no"
+                self.send_response(200 if ok else 401)
+                if not ok:
+                    self.send_header("WWW-Authenticate", 'Basic realm="ub-test"')
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 80), Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
 def scenario_typed_password():
     """A password typed before the host is a member of the trust switch (the
     Human, 2026-12-04, rulings a1 and b1), shown with the test server's
@@ -3107,6 +3145,14 @@ def scenario_typed_password():
       the address (typed-sign-in) with no sign-in box, and the page commits
       as http://localhost:8080/auth?n=t. No bar state after the typing
       holds the password.
+      A notice says so, naming the site as it is and the user name ("Signed
+      in to localhost:8080 as ub-user"), never the password.
+    - Trusted, the same on the scheme's default port (`localhost/auth?n=d`,
+      which WebKitGTK reports as port 0) opens the same way, its notice
+      naming `localhost`. Port 80 is served for this run alone by a
+      Basic-auth server of the scenario's own (`Port80Auth`), since the
+      suite's test server doesn't hold it (RealListHosts does, in its own
+      scenarios).
     - Trusted, the same with a space after it is refused (the error page),
       never asked for and never searched.
     - Untrusted again, with the member set to Always open (no page ended),
@@ -3126,7 +3172,9 @@ def scenario_typed_password():
     s = {}
 
     def asked(path, after):
-        return [e for e in server_log() if e["path"] == path and e["t"] >= after]
+        return [e for e in server_log() + port80.log if e["path"] == path and e["t"] >= after]
+
+    port80 = Port80Auth(want_auth)
 
     def drive(st):
         if not bar_ready():
@@ -3153,6 +3201,13 @@ def scenario_typed_password():
         s["signed"] = nav and logged(is_event("typed-sign-in", host="localhost"), "the typed sign-in answered",
                                      after=nav["t"])
         s["trusted asked"] = nav and asked("/auth?n=t", nav["t"])
+        s["told"] = nav and logged(is_event("notice-added", kind="signed-in-typed"), "the sign-in's notice",
+                                   after=nav["t"])
+        nav = handled(st, "bar", {"type": "navigate", "input": "http://ub-user:ub-pass@localhost/auth?n=d"})
+        s["default loaded"] = nav and finished("http://localhost/auth?n=d", nav["t"])
+        s["default asked"] = nav and asked("/auth?n=d", nav["t"])
+        s["default told"] = nav and logged(is_event("notice-added", kind="signed-in-typed"),
+                                           "the default port's sign-in notice", after=nav["t"])
         s["t_spaced"] = time.time()
         spaced = typed("s") + " x"
         nav = handled(st, "bar", {"type": "navigate", "input": spaced})
@@ -3169,7 +3224,10 @@ def scenario_typed_password():
         s["fixed asked"] = nav and asked("/auth?n=f", nav["t"])
         s["t_end"] = time.time()
 
-    log = steps_run(None, drive, data_dir=data)
+    try:
+        log = steps_run(None, drive, data_dir=data)
+    finally:
+        port80.close()
     ev = events(log)
     check(f"{label}: untrusted, the address is refused with its error page", bool(s.get("refused")), s.get("refused"))
     check(f"{label}: ... and a notice that is answered, not acknowledged",
@@ -3189,6 +3247,16 @@ def scenario_typed_password():
              and s["t_trusted"] <= e["t"] < s["t_spaced"]]
     check(f"{label}: ... and no state of the address field holds the password, from the typing on",
           bool(shown) and f"{b}?n=t" in shown and not any("ub-pass" in u for u in shown), shown)
+    told = (s.get("told") or {}).get("detail") or {}
+    check(f"{label}: ... and a notice says so, naming the site and the user name, never the password",
+          told.get("detail") == "Signed in to localhost:8080 as ub-user" and told.get("acknowledge") is True
+          and "ub-pass" not in json.dumps(told), told)
+    auths = [(e.get("port"), e.get("auth")) for e in (s.get("default asked") or [])]
+    check(f"{label}: on the default port (80) it opens the same way, answered from the address",
+          bool(s.get("default loaded")) and (80, want_auth) in auths, (s.get("default loaded"), auths))
+    told = (s.get("default told") or {}).get("detail") or {}
+    check(f"{label}: ... its notice naming the site without a port",
+          told.get("detail") == "Signed in to localhost as ub-user", told)
     check(f"{label}: text with a space holding a password is refused while trusted, never asked for",
           bool(s.get("spaced")) and s.get("spaced asked") == [], (s.get("spaced"), s.get("spaced asked")))
     links = s.get("links") or {}
@@ -29800,9 +29868,9 @@ def scenario_settings():
     # 7. A damaged value, and a navigator file holding the old settings page.
     bad = WORK / f"settings-bad-{time.time_ns()}"
     bad.mkdir()
-    # A version-2 file (the Human, 2026-12-04, Q1), every key there: a
+    # A current, version-3 file (the Human, 2026-12-04, Q1, D230), every key there: a
     # version-1 file is written again at launch, its damage set aside.
-    text = (f'version = 2\nhome = "{SETTINGS_HOME}"\ndownloads = ""\nzoom = 1.3\nappearance = "system"\n'
+    text = (f'version = 3\nhome = "{SETTINGS_HOME}"\ndownloads = ""\nzoom = 1.3\nappearance = "system"\n'
             'option-as-meta = false\ntrust-at-launch = "as-quit"\n\n[trust]\nblocking = "follow-trust"\n'
             'history = "follow-trust"\nsite-data = "follow-trust"\naddress-passwords = "follow-trust"\n')
     (bad / "settings.toml").write_text(text)
@@ -30830,8 +30898,8 @@ def scenario_notice_launch_reads():
        couldn't be read (the other settings' problem).
     3. A version-1 settings.toml without trust-at-launch, kept trusted at
        quit: trusted (as at quit), no notice, and the file is written again
-       at once as version 2, trust-at-launch = "as-quit".
-    4. A version-2 settings.toml without trust-at-launch, kept trusted at
+       at once as version 3, trust-at-launch = "as-quit".
+    4. A version-3 settings.toml without trust-at-launch, kept trusted at
        quit: damage, so untrusted with the notice."""
     reset_server_log()
     label = "notice launch reads"
@@ -30871,12 +30939,12 @@ def scenario_notice_launch_reads():
     check(f"{label}: ... and the Sidebar still says the file couldn't be read",
           any("Some settings couldn't be read" in (n or "") and "trust-at-launch" not in (n or "") for n in panes), panes)
 
-    for version, name in [(1, "older"), (2, "current")]:
+    for version, name in [(1, "older"), (3, "current")]:
         run = {}
         data = WORK / f"notice-{name}-{time.time_ns()}"
-        text = 'version = 2\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n\n[trust]\n' \
+        text = 'version = 3\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n\n[trust]\n' \
                'address-passwords = "follow-trust"\nblocking = "follow-trust"\nhistory = "follow-trust"\n' \
-               'site-data = "follow-trust"\n' if version == 2 else 'version = 1\nzoom = 1.5\n'
+               'site-data = "follow-trust"\n' if version == 3 else 'version = 1\nzoom = 1.5\n'
         write_unread_launch(data, text)
 
         def run3(st, run=run):
@@ -30893,11 +30961,11 @@ def scenario_notice_launch_reads():
         if version == 1:
             check(f"{label}: a version-1 file without trust-at-launch launches as at quit (trusted), with no notice",
                   addr.get("trust") == "trusted" and added == [], (addr.get("trust"), added))
-            check(f"{label}: ... and is written again at once as version 2, its zoom kept, trust-at-launch as-quit",
-                  written.startswith("version = 2\n") and 'trust-at-launch = "as-quit"' in written and "zoom = 1.5" in written,
+            check(f"{label}: ... and is written again at once as version 3, its zoom kept, trust-at-launch as-quit",
+                  written.startswith("version = 3\n") and 'trust-at-launch = "as-quit"' in written and "zoom = 1.5" in written,
                   written)
         else:
-            check(f"{label}: a version-2 file without trust-at-launch is damaged: untrusted, with the notice",
+            check(f"{label}: a version-3 file without trust-at-launch is damaged: untrusted, with the notice",
                   addr.get("trust") == "untrusted" and added == ["trust-at-launch"], (addr.get("trust"), added))
             check(f"{label}: ... and is left as it is", written == text, written)
 

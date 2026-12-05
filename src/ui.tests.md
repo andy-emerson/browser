@@ -3404,6 +3404,94 @@ fn a_typed_sign_in_answers_its_origin_once() {
 }
 ```
 
+A sign-in typed for the scheme's default port answers a request there
+however the port is given: the URL parser gives `http://host/` port 80
+and `https://host/` port 443, while WebKitGTK reports a request on the
+default port as 0, which `answer_typed` passes as none (found at review,
+2026-12-04: the box showed for `http://user:pass@127.0.0.1/`). An
+explicit default port typed is the same port. This fails if a default
+port given as none or 0 isn't matched to the scheme's own, or a default
+is matched to another port.
+
+```rust
+#[test]
+fn a_typed_sign_in_answers_its_default_port_however_it_is_given() {
+    for (typed, scheme, port) in [
+        ("http://u:p@127.0.0.1/auth", "http", 80),
+        ("http://u:p@127.0.0.1:80/auth", "http", 80),
+        ("https://u:p@example.com/", "https", 443),
+        ("https://u:p@example.com:443/", "https", 443),
+    ] {
+        let sign_in = split_sign_in(typed).1.unwrap();
+        let host = if scheme == "http" { "127.0.0.1" } else { "example.com" };
+        for reported in [None, Some(0), Some(port)] {
+            assert!(sign_in.answers(scheme, host, reported.filter(|p| *p != 0)), "{typed}: {reported:?}");
+            assert!(sign_in.answers(scheme, host, reported), "{typed}: {reported:?} as given");
+        }
+        assert!(!sign_in.answers(scheme, host, Some(8080)), "{typed}: another port");
+        assert!(!sign_in.answers(if scheme == "http" { "https" } else { "http" }, host, None), "{typed}: another scheme");
+    }
+    let on_8080 = split_sign_in("http://u:p@127.0.0.1:8080/").1.unwrap();
+    assert!(!on_8080.answers("http", "127.0.0.1", None), "a port of its own isn't the default");
+}
+```
+
+A typed sign-in's `Debug` shows where it is for and never the name or
+password, so neither can reach a log or a panic message. This fails if
+either is written.
+
+```rust
+#[test]
+fn a_typed_sign_ins_debug_hides_the_name_and_password() {
+    let sign_in = split_sign_in("https://someone:hunter2@example.com/").1.unwrap();
+    let debug = format!("{sign_in:?}");
+    assert!(debug.contains("example.com") && debug.contains("<hidden>"), "{debug}");
+    assert!(!debug.contains("hunter2") && !debug.contains("someone"), "{debug}");
+}
+```
+
+When a typed sign-in answers, the view's navigator records it until main
+takes it, once, for the notice that says so (`take_used`); one that
+answers nothing (another origin, a retry) is not recorded. The notice
+(`SignedInTyped`) names the site as the address really names it and the
+user name, never the password: a user name dressed as a site reads
+"Signed in to evil.example as www.bank.com"; a port of the site's own is
+named, a default one isn't; a control or bidi character in the name is
+written as its code, so it can't reorder the words. It is
+acknowledge-only, with no condition, and the same use again merges into
+it. This fails if the password is shown, the site named is the one the
+user name claims, a hidden character is shown as itself, or a use is
+told twice or not at all.
+
+```rust
+#[test]
+fn a_used_typed_sign_in_is_told_with_its_real_site_and_never_its_password() {
+    let mut nav = ViewNavigator::default();
+    nav.sign_in_typed(split_sign_in("https://www.bank.com:secret@evil.example/login").1);
+    assert_eq!(nav.typed_sign_in("https", "other.example", None, false), None);
+    assert!(nav.take_used().is_empty(), "nothing answered, nothing told");
+    let answered = nav.typed_sign_in("https", "evil.example", None, false).unwrap();
+    let used = nav.take_used();
+    assert_eq!(used, vec![answered]);
+    assert!(nav.take_used().is_empty(), "taken once");
+    let kind = NoticeKind::signed_in(&used[0]);
+    assert_eq!(kind.detail(), "Signed in to evil.example as www.bank.com");
+    assert!(!kind.title().contains("secret") && !kind.detail().contains("secret"));
+    assert!(kind.acknowledge_only() && !kind.has_condition());
+    let mut n = Notices::default();
+    let id = n.add(kind.clone(), "22:40".into()).unwrap();
+    assert_eq!(n.add(kind, "22:41".into()), Some(id), "the same use again merges");
+    assert_eq!(n.get(id).unwrap().count, 2);
+
+    let on_port = split_sign_in("http://admin:pw@127.0.0.1:8080/").1.unwrap();
+    assert_eq!(NoticeKind::signed_in(&on_port).detail(), "Signed in to 127.0.0.1:8080 as admin");
+    let v6 = split_sign_in("http://admin:pw@[::1]/").1.unwrap();
+    assert_eq!(NoticeKind::signed_in(&v6).detail(), "Signed in to [::1] as admin");
+    let bidi = split_sign_in("https://moc.knab%E2%80%AE:pw@evil.example/").1.unwrap();
+    assert_eq!(NoticeKind::signed_in(&bidi).detail(), "Signed in to evil.example as moc.knab\\u{202e}");
+}
+```
+
 A name with a port and a path is an address only when the name is one
 `normalize_input` accepts, so a malformed name is searched rather than
 classed as an address and refused: `-nas:8080/x`, `nas-:8080/x`. Text
@@ -7023,19 +7111,22 @@ fn an_unread_trust_at_launch_is_told_apart() {
 }
 ```
 
-The version (the Human, 2026-12-04, Q1): a version-1 file is read with
-each key it lacks at its default (At launch as it was at quit,
-unreported) and is written again at once as version 2, the settings it
-held kept; a version-2 file lacking a key is damaged: that key, a
-`[trust]` member, or the table, each reported as missing and at its
-default, the file left as it is until the first change. This fails if
-an old file were left old, lost a setting it held, or a current file's
-missing key passed unreported.
+The version (the Human, 2026-12-04, Q1, D230): an older file, version 1
+or 2, is read with each key it lacks at its default (At launch as it
+was at quit, a member following the switch, unreported) and is written
+again at once as version 3, the settings it held kept. A version-2 file
+as the browser before passwords in addresses wrote it, every key but
+`address-passwords`, is no damage. A version-3 file lacking a key is
+damaged: that key, a `[trust]` member, or the table, each reported as
+missing and at its default, the file left as it is until the first
+change. This fails if an old file were left old, lost a setting it
+held, or were reported damaged for a key from after it, or a current
+file's missing key passed unreported.
 
 ```rust
 #[test]
 fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() {
-    assert_eq!(SETTINGS_VERSION, 2);
+    assert_eq!(SETTINGS_VERSION, 3);
     let dir = settings_folder("older");
     std::fs::write(dir.join(SETTINGS_FILE), "version = 1\nzoom = 1.5\n[trust]\nhistory = \"always-safer\"\n").unwrap();
     let (file, s, notice) = SettingsFile::read(&dir, false);
@@ -7043,11 +7134,24 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     assert_eq!((s.zoom, s.trust.history, s.trust_at_launch), (1.5, Link::Safer, TrustAtLaunch::AsQuit));
     let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
     assert_eq!(written, s.to_toml(), "written again at once, whole");
-    assert!(written.starts_with("version = 2\n") && written.contains("trust-at-launch = \"as-quit\""), "{written}");
+    assert!(written.starts_with("version = 3\n") && written.contains("trust-at-launch = \"as-quit\""), "{written}");
     let (_, again, notice) = SettingsFile::read(&dir, false);
     assert!(notice.is_none() && again == s, "the next launch reads a current file");
     assert_eq!(s.trust.address_passwords, Link::Follows, "a member the old file never had follows the switch");
     assert!(written.contains("address-passwords = \"follow-trust\"\n"), "and is written in: {written}");
+
+    let v2 = Settings { zoom: 1.5, trust: TrustLinks::default().with(Member::History, Link::Safer), ..Settings::default() }
+        .to_toml()
+        .replace("version = 3\n", "version = 2\n")
+        .replace("address-passwords = \"follow-trust\"\n", "");
+    let dir3 = settings_folder("older-v2");
+    std::fs::write(dir3.join(SETTINGS_FILE), &v2).unwrap();
+    let (file, s2, notice) = SettingsFile::read(&dir3, false);
+    assert!(!file.launch_unread() && notice.is_none(), "a version-2 file without the new member is no damage: {notice:?}");
+    assert_eq!((s2.zoom, s2.trust.history, s2.trust.address_passwords), (1.5, Link::Safer, Link::Follows));
+    let written = std::fs::read_to_string(dir3.join(SETTINGS_FILE)).unwrap();
+    assert_eq!(written, s2.to_toml(), "written again at once as version 3, whole");
+    let _ = std::fs::remove_dir_all(&dir3);
     let aside = |dir: &Path| std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("damaged")).count();
     assert_eq!(aside(&dir), 0, "nothing set aside: nothing was damaged");
 
@@ -7058,7 +7162,7 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     assert_eq!(aside(&dir), 1, "a damaged old file is set aside before it is written again");
     let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
     assert_eq!(s.zoom, 1.0, "the bad zoom at its default in memory");
-    assert!(written.starts_with("version = 2\n") && written.contains("zoom = 7\n"), "the bad value kept as written: {written}");
+    assert!(written.starts_with("version = 3\n") && written.contains("zoom = 7\n"), "the bad value kept as written: {written}");
     let (_, _, notice) = SettingsFile::read(&dir, false);
     assert!(notice.is_some_and(|n| n.contains("zoom (")), "still damage at the next launch");
 
@@ -7069,7 +7173,7 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     let (file, s, _) = SettingsFile::read(&dir2, false);
     assert!(file.launch_unread() && s.trust_at_launch == TrustAtLaunch::AsQuit, "untrusted this launch");
     let written = std::fs::read_to_string(dir2.join(SETTINGS_FILE)).unwrap();
-    assert!(written.starts_with("version = 2\n") && written.contains("trust-at-launch = \"sometimes\"") && written.contains("mystery = 3"), "{written}");
+    assert!(written.starts_with("version = 3\n") && written.contains("trust-at-launch = \"sometimes\"") && written.contains("mystery = 3"), "{written}");
     let (again, _, notice) = SettingsFile::read(&dir2, false);
     assert!(again.launch_unread(), "and the next launch untrusted too, not as-quit: {written}");
     assert!(notice.is_some_and(|n| n.contains("mystery")), "the unknown key still reported");
@@ -11948,9 +12052,9 @@ fn the_settings_default_and_survive_their_file() {
     assert!(!d.option_as_meta, "off by default (D166)");
     assert_eq!(d.appearance, Appearance::System, "the system's by default (M6 T34)");
     assert_eq!(d.trust_at_launch, TrustAtLaunch::AsQuit, "as it was at quit (D227)");
-    assert_eq!(SETTINGS_VERSION, 2);
+    assert_eq!(SETTINGS_VERSION, 3);
     let text = d.to_toml();
-    assert!(text.starts_with("version = 2\n"), "{text}");
+    assert!(text.starts_with("version = 3\n"), "{text}");
     assert!(text.contains("trust-at-launch = \"as-quit\""), "{text}");
     assert_eq!(Settings::from_toml(&text, false), (d.clone(), vec![]));
 
@@ -12288,7 +12392,7 @@ file whose format isn't known, or the problem isn't reported.
 #[test]
 fn a_file_of_no_known_version_gives_every_default() {
     for (text, named) in [
-        ("version = 3\nzoom = 1.5\n", "version 3"),
+        ("version = 4\nzoom = 1.5\n", "version 4"),
         ("zoom = 1.5\n", "version"),
         ("version = \"1\"\nzoom = 1.5\n", "version"),
         ("zoom = = 1.5\n", ""),
@@ -12426,10 +12530,10 @@ fn a_damaged_file_is_left_and_set_aside_at_the_first_change() {
     assert_eq!(aside, 1, "set aside once");
 
     let later = settings_folder("later");
-    std::fs::write(later.join("settings.toml"), "version = 3\nzoom = 1.5\n").unwrap();
+    std::fs::write(later.join("settings.toml"), "version = 4\nzoom = 1.5\n").unwrap();
     let (mut file, s, notice) = SettingsFile::read(&later, false);
     assert_eq!(s, Settings::default());
-    assert!(notice.is_some_and(|n| n.contains("version 3")));
+    assert!(notice.is_some_and(|n| n.contains("version 4")));
     assert!(matches!(file.save(&Settings { zoom: 2.0, ..s }), Saved::Written));
     let aside: Vec<_> = std::fs::read_dir(&later).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(aside.iter().any(|n| n.starts_with("settings.toml.damaged-")), "{aside:?}");
