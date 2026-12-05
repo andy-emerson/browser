@@ -80,11 +80,16 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .drop svg { flex: none; width: 20px; height: 20px; }
 /* The Table card's face (W6) is a sheet: a page's ground ruled in the
    lines' grey, with the strip over it a header row, as the grid it opens
-   is laid out. */
-.sheet { background-color: var(--page); box-shadow: inset 0 0 0 1px var(--line);
+   is laid out. The rules are drawn in the content box, below the strip
+   (padding-top 11px, where the strip's bottom line is) and above the
+   face's own bottom line (padding-bottom 1px), so its five rows fill it
+   whole, with no part-row at the bottom whatever the card's width. The
+   strip is ruled in the same four columns, at the same places. */
+.sheet { padding: 11px 0 1px; background-color: var(--page); box-shadow: inset 0 0 0 1px var(--line);
   background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
-  background-size: 25% 20%; background-position: -1px 11px; }
-.sheet::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px; background: var(--strip);
+  background-origin: content-box; background-clip: content-box; background-size: 25% 20%; background-position: -1px 0; }
+.sheet::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px;
+  background: linear-gradient(90deg, var(--line) 1px, transparent 1px) -1px 0 / 25% 100% repeat-x, var(--strip);
   border-bottom: 1px solid var(--line); }
 /* While a drag the launcher would take is over it, the drop card is
    outlined, as the keyboard's focus outlines a card, on the hover grey.
