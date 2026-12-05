@@ -175,10 +175,14 @@ registered types, passes over it (as for `Over`, below; unchecked on a
 Mac). No other view is dimmed (D176); the dimming D56 described was never
 built on macOS.
 
-The views main keeps over the others (the find bar, the downloads
-panel, D172, and the popup: `raise`, below) are drawn above the outline
-(the coordinator's ruling, T3), so there is nothing to leave out of its
-drawing (`keep_clear`, which Linux needs, does nothing here).
+The views main keeps over the others (the find bar, the notice pane,
+the downloads panel, D172, and the popup: `raise`, below) are drawn
+above the outline (the coordinator's ruling, T3), so there is nothing to
+leave out of its drawing (`keep_clear`, which Linux needs, does nothing
+here). The notice pane's place over the pages, and a press on it going
+to it rather than to the page beneath, are unchecked on a Mac: written
+to match Linux, where they are checked (`notice-float` in the
+integration tests).
 
 One outline view is made, the first time there is an outline, in the
 window's content view (`content_view`). Each time the outline is set it
@@ -260,7 +264,7 @@ impl Container {
         builder.with_bounds(UNPLACED).build_as_child(&*self.window)
     }
 
-    pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}
+    pub fn keep_clear(&self, _clear: [Option<Rect>; 4]) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
         let Some(mtm) = MainThreadMarker::new() else { return };
@@ -478,10 +482,11 @@ the downloads panel (D172), the find bar and the popup. AppKit draws a view's la
 earlier ones, and wry adds each web view to the window's content view as
 it is built (`build_as_child`), so a page's view built after a panel's,
 which is made at launch, would cover it. Main calls `raise` for the
-find bar, the panels and the popup each time it shows one and each time
-the outline is set while one is shown (`draw_outline`, in `main.md`:
-the outline first, then the find bar, the downloads panel and the
-popup, in that order, each over the one before). `raise` remembers each view it is
+find bar, the notice pane, the panels, the suggestion list and the popup
+each time it arranges the views and each time the outline is set while
+one is shown (`draw_outline`, in `main.md`: the outline first, then the
+views over the pages in `raise_over`'s order, each over the one before,
+the popup last). `raise` remembers each view it is
 given (`RAISED`, held weakly), which the outline then stays below
 (above), and each view given since the arrangement began
 (`THIS_PASS`, emptied by `Container::arranging`, which main calls first
@@ -500,8 +505,9 @@ move a view may take its first responder, which main gives back. The
 drop targets laid over the bar and a launcher (`Over`, under "Dialogs";
 "Taking drops on the launcher and the bar") are left where they are,
 over their own views. Unchecked on a Mac: that a move keeps the view's
-first responder and its page, and that the find bar, the panel and the
-popup stay over the outline and the pages, in that order.
+first responder and its page, and that the notice pane, the find bar,
+the panel, the suggestion list and the popup stay over the outline and
+the pages, in that order.
 
 ```rust
 thread_local! {
@@ -553,6 +559,16 @@ impl Container {
         THIS_PASS.with(|pass| pass.borrow_mut().clear());
     }
 }
+```
+
+`raise_dialogs` does nothing here. A page's dialog panel is a subview of
+the page's own view (under "Dialogs"), so it is above or below the
+notice pane as its page is, and raising it would mean raising the page
+over the pane. So on macOS a dialog of a page under the pane is still
+covered by it where they overlap: unchecked on a Mac, and left open.
+
+```rust
+pub fn raise_dialogs() {}
 ```
 
 ### The divider
@@ -4780,6 +4796,141 @@ fn action_url(action: &AnyObject) -> Option<String> {
     let url: Option<Retained<NSURL>> = request.and_then(|r| unsafe { msg_send![&*r, URL] });
     url.and_then(|u| u.absoluteString()).map(|s| s.to_string())
 }
+```
+
+### In front of the Markdown viewer's navigations
+
+`build_markdown` builds the Markdown viewer's view (`wrapper/mod.md`,
+"The Markdown viewer") with wry's navigation handler as its judge, and
+puts a smaller front piece, `MarkdownFront`, in front of wry's
+navigation delegate only, so that a link the user opens behind there
+(D166, D218) is told apart as on a content view: after a press in the
+view that could have made it (`watch_presses`, "Opened behind only after
+a press"), `behind_link` names it, and it is judged with the view's
+judge told so (`Followed::Behind`) and cancelled. The judge
+(`follow_markdown`) sends what it opens itself, so `open` does nothing.
+Every other action is passed on to wry's delegate, around which the
+judge is told whether it is a link activated in the main frame, as
+`FrontDelegate` does; were wry's gone, it is judged here and cancelled
+unless allowed. Every other call goes to wry's
+(`forwardingTargetForSelector:`). The view has no downloads, dialogs or
+window of its own to answer for, so nothing else of `FrontDelegate` is
+needed.
+
+It is held as `FrontDelegate` is ("Who holds it", above): weakly by the
+view, and by wry's navigation delegate through a tie (`MarkdownTie`),
+which takes it off the view when wry's delegate goes. Unchecked: not
+yet built or run on macOS.
+
+```rust
+pub fn build_markdown(
+    container: &Container,
+    builder: WebViewBuilder,
+    navigate: impl Fn(String) -> bool + 'static,
+    on_link: impl Fn(i64, &str) + 'static,
+) -> wry::Result<WebView> {
+    let navigate: Rc<dyn Fn(String) -> bool> = Rc::new(navigate);
+    let wry_judges = navigate.clone();
+    let view = container.build(builder.with_navigation_handler(move |url| wry_judges(url)))?;
+    let pressed = Rc::new(mako::ui::PressSeen::default());
+    watch_presses(&view, pressed.clone());
+    let behind = Behind { navigate, open: Box::new(|_| {}), log: Box::new(on_link), pressed };
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
+    let Some(navigation) = navigation else { return Ok(view) };
+    let ivars = MarkdownFrontIvars { navigation: objc2::rc::Weak::from_retained(&navigation), behind };
+    let front = MarkdownFront::alloc().set_ivars(ivars);
+    let front: Retained<MarkdownFront> = unsafe { msg_send![super(front), init] };
+    unsafe {
+        let _: () = msg_send![&*webview, setNavigationDelegate: &*front];
+    }
+    let tie = MarkdownTied::alloc().set_ivars(MarkdownTie { front, view: webview });
+    let tie: Retained<MarkdownTied> = unsafe { msg_send![super(tie), init] };
+    hold(&*navigation, &MARKDOWN_TIE_KEY, &*tie);
+    Ok(view)
+}
+
+struct MarkdownFrontIvars {
+    navigation: objc2::rc::Weak<AnyObject>,
+    behind: Behind,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "MakoMarkdownFront"]
+    #[ivars = MarkdownFrontIvars]
+    struct MarkdownFront;
+
+    impl MarkdownFront {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide_navigation(&self, webview: &AnyObject, action: &AnyObject, decide: &block2::DynBlock<dyn Fn(isize)>) {
+            let behind = &self.ivars().behind;
+            if let Some(url) = behind_link(action, &*behind.log) {
+                if behind.pressed.take() {
+                    super::judging(super::Followed::Behind, || (behind.navigate)(url));
+                    return decide.call((WK_NAVIGATION_ACTION_POLICY_CANCEL,));
+                }
+                crate::testlog::event!("behind-unpressed", { "url": url.as_str() });
+            }
+            let followed = if followed_in_page(action) { super::Followed::Here } else { super::Followed::No };
+            let selector = sel!(webView:decidePolicyForNavigationAction:decisionHandler:);
+            super::judging(followed, || match self.navigation_answering(selector) {
+                Some(wry) => {
+                    let _: () = unsafe { msg_send![&*wry, webView: webview, decidePolicyForNavigationAction: action, decisionHandler: decide] };
+                }
+                None => {
+                    let allowed = action_url(action).is_some_and(|url| (behind.navigate)(url));
+                    let policy = if allowed { WK_NAVIGATION_ACTION_POLICY_ALLOW } else { WK_NAVIGATION_ACTION_POLICY_CANCEL };
+                    decide.call((policy,));
+                }
+            })
+        }
+
+        #[unsafe(method(respondsToSelector:))]
+        fn responds_to_selector(&self, selector: Sel) -> bool {
+            let own: bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
+            own || self.navigation_answering(selector).is_some()
+        }
+
+        #[unsafe(method(forwardingTargetForSelector:))]
+        fn forwarding_target_for_selector(&self, selector: Sel) -> *mut AnyObject {
+            // Handed to the autorelease pool, so it stays good for the call
+            // forwarded to it: the front holds wry's delegate only weakly.
+            self.navigation_answering(selector).map_or(std::ptr::null_mut(), Retained::autorelease_ptr)
+        }
+    }
+
+    unsafe impl NSObjectProtocol for MarkdownFront {}
+);
+
+impl MarkdownFront {
+    fn navigation_answering(&self, selector: Sel) -> Option<Retained<AnyObject>> {
+        self.ivars().navigation.load().filter(|n| unsafe { msg_send![&**n, respondsToSelector: selector] })
+    }
+}
+
+struct MarkdownTie {
+    #[allow(dead_code)]
+    front: Retained<MarkdownFront>,
+    view: Retained<WKWebView>,
+}
+
+impl Drop for MarkdownTie {
+    fn drop(&mut self) {
+        unsafe {
+            let _: () = msg_send![&*self.view, setNavigationDelegate: std::ptr::null::<AnyObject>()];
+        }
+    }
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "MakoMarkdownTie"]
+    #[ivars = MarkdownTie]
+    struct MarkdownTied;
+);
+
+static MARKDOWN_TIE_KEY: [u8; 1] = [0];
 ```
 
 ### What the engine says of a page's loads

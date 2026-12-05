@@ -5,9 +5,10 @@
 <title>Notifications</title>
 <style>
 /* The notice pane (the Human, 2026-12-04; ui.md, "The notices"): every
-   notice, in a view of its own down the window's right side, the Sidebar
-   mirrored (assets/chrome/pane.html): the same greys, type and rows, its
-   edge line on its left. Greys only (no colour in our interface). */
+   notice, in a view of its own floating over the right edge of the page
+   area, the Sidebar mirrored (assets/chrome/pane.html): the same greys,
+   type and rows, its edge line on its left. Greys only (no colour in our
+   interface). */
 /* The engine's own drawing in the scheme too (pane.html says why). */
 :root { color-scheme: light dark; }
 :root {
@@ -32,19 +33,18 @@ button:focus-visible, #empty:focus-visible { outline: 2px solid var(--accent); o
 svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 * { -webkit-user-drag: none; }
 [hidden] { display: none !important; }
-/* The order, at the top: Newest first or Oldest first, one segmented
-   control as the Sidebar's tabs are (pane.html's #tabs), the chosen one
-   raised. */
-#sort { flex: none; display: flex; gap: 2px; margin: 8px 6px 2px; padding: 2px; border-radius: 8px; background: var(--hover); }
-#sort button { flex: 1; min-width: 0; height: 26px; border-radius: 6px; font-size: 13px; color: var(--muted); }
-#sort button:hover { color: var(--text); }
-#sort button[aria-pressed="true"] { background: var(--raised); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
-/* Acknowledge All, under the order, while an acknowledge-only notice is
-   open: a row button as the Sidebar's "+ Section" is. */
-#ack-all-row { flex: none; padding: 4px 6px 0; }
-#ack-all { width: 100%; justify-content: flex-start; gap: 6px; height: 28px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
-#ack-all:hover { background: var(--hover); color: var(--text); }
-#ack-all svg { width: 13px; height: 13px; }
+/* The top (the Human, 2026-12-04): two buttons side by side, in the
+   Sidebar's button style (pane.html's "+ Section" and Clear History):
+   Sort, its arrow pointing down for newest first and up for oldest
+   first, its label the order it is in, one click the other; and
+   Acknowledge All, greyed out while no acknowledge-only notice is open.
+   A line under them, as under the Sidebar's tabs. */
+#top { flex: none; display: flex; gap: 4px; padding: 8px 6px 6px; border-bottom: 1px solid var(--line); }
+#top button { flex: 1; min-width: 0; justify-content: flex-start; gap: 6px; height: 28px; padding: 0 8px; border-radius: 6px;
+  font-size: 13px; white-space: nowrap; }
+#top button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+#top button:disabled { opacity: 0.4; cursor: default; }
+#top svg { flex: none; width: 13px; height: 13px; }
 /* The list keeps its scroll bar's room, as the Sidebar's does. */
 #list { flex: 1; min-height: 0; overflow-y: scroll; padding: 6px 6px 12px; }
 /* A notice: one line, collapsed (its icon, its title, its time; a ✓ at
@@ -62,6 +62,11 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item.open .title { font-weight: 600; }
 .when { flex: none; font-size: 12px; color: var(--muted); }
+/* How many times an identical notice came (ui.md, "The notices"), shown
+   only past one: "×12", before its time. */
+.count { flex: none; padding: 1px 6px; border-radius: 8px; background: var(--line); color: var(--text);
+  font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .ack { width: 26px; height: 26px; border-radius: 6px; }
 .ack:hover { background: var(--line); color: var(--text); }
 .ack svg { width: 14px; height: 14px; }
@@ -75,12 +80,13 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 </style>
 </head>
 <body>
-<div id="sort" role="group" aria-label="Order">
-  <button id="sort-newest" type="button" aria-pressed="true">Newest first</button>
-  <button id="sort-oldest" type="button" aria-pressed="false">Oldest first</button>
-</div>
-<div id="ack-all-row" hidden>
-  <button id="ack-all" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Acknowledge All</button>
+<div id="top">
+  <button id="sort" type="button" aria-label="Newest first. Click for oldest first">
+    <svg id="sort-down" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+    <svg id="sort-up" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+    <span id="sort-label" data-mako-text>Newest first</span>
+  </button>
+  <button id="ack-all" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Acknowledge All</button>
 </div>
 <div id="list" role="list" aria-label="Notifications"></div>
 <div id="empty" tabindex="-1" data-mako-text hidden>No notifications</div>
@@ -90,6 +96,8 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       <button class="open-line" type="button" aria-expanded="false">
         <span class="icon" aria-hidden="true"></span>
         <span class="title" data-mako-text></span>
+        <span class="count" aria-hidden="true" data-mako-text hidden></span>
+        <span class="sr"></span>
         <span class="when" data-mako-text></span>
       </button>
     </div>
@@ -128,10 +136,11 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 
   // The keyboard after a redraw: on the same control if its notice is still
   // there; if it went, on the line of the notice now in its place, or the
-  // one before it at the list's end; with none left, on the order's chosen
-  // button, so it never falls out of the pane.
+  // one before it at the list's end; with none left, on Sort, so it never
+  // falls out of the pane. On Acknowledge All, it stays there while it can
+  // be pressed; greyed out, it goes on as if a notice had gone.
   function restoreFocus(was, wasAll) {
-    if (wasAll && !$("ack-all-row").hidden) return $("ack-all").focus();
+    if (wasAll && !$("ack-all").disabled) return $("ack-all").focus();
     if (!was && !wasAll) return;
     const items = [...list.children];
     const same = was && items.find((i) => Number(i.dataset.id) === was.id);
@@ -141,16 +150,21 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     }
     const at = was ? Math.min(was.at, items.length - 1) : 0;
     if (items.length) return items[at].querySelector(".open-line").focus();
-    $(state.newest ? "sort-newest" : "sort-oldest").focus();
+    $("sort").focus();
   }
 
   function render() {
     const was = focusedControl();
     const wasAll = document.activeElement === $("ack-all");
     if (expanded !== null && !state.items.some((n) => n.id === expanded)) expanded = null;
-    $("sort-newest").setAttribute("aria-pressed", String(state.newest));
-    $("sort-oldest").setAttribute("aria-pressed", String(!state.newest));
-    $("ack-all-row").hidden = state.acknowledgeable === 0;
+    // Sort says the order it is in, and its name what a click does.
+    const order = state.newest ? "Newest first" : "Oldest first";
+    $("sort-label").textContent = order;
+    $("sort").setAttribute("aria-label", `${order}. Click for ${state.newest ? "oldest" : "newest"} first`);
+    // An svg has no `hidden` property: the attribute itself.
+    $("sort-down").toggleAttribute("hidden", !state.newest);
+    $("sort-up").toggleAttribute("hidden", state.newest);
+    $("ack-all").disabled = state.acknowledgeable === 0;
     $("empty").hidden = state.items.length > 0;
     list.replaceChildren(...state.items.map(item));
     restoreFocus(was, wasAll);
@@ -174,6 +188,11 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     const when = el.querySelector(".when");
     when.textContent = n.when;
     when.dataset.mako = `notice-when-${n.id}`;
+    const count = el.querySelector(".count");
+    count.dataset.mako = `notice-count-${n.id}`;
+    count.textContent = `×${n.count}`;
+    count.hidden = n.count < 2;
+    el.querySelector(".sr").textContent = n.count < 2 ? "" : `, ${n.count} times`;
     line.addEventListener("click", () => {
       expanded = expanded === n.id ? null : n.id;
       render();
@@ -219,9 +238,16 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     },
   };
 
-  $("sort-newest").addEventListener("click", () => { if (!state.newest) send({ type: "sort", newest: true }); });
-  $("sort-oldest").addEventListener("click", () => { if (state.newest) send({ type: "sort", newest: false }); });
+  $("sort").addEventListener("click", () => send({ type: "sort", newest: !state.newest }));
   $("ack-all").addEventListener("click", () => send({ type: "acknowledge-all" }));
+  // Escape closes the pane while it has the keyboard (the Human,
+  // 2026-12-04); Rust gives the keyboard back to the bell.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      send({ type: "close" });
+    }
+  });
   // Nothing is dropped here (D7, D45).
   for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault());
 

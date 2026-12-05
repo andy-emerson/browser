@@ -335,7 +335,10 @@ once the loop has ended, when there is no one left to tell.
   been handled and their load's end not yet; and `blank_titles`, the
   pages whose view reported a blank title, whose old title is kept
   until a title comes or the page is found to have none
-  (`title_changed`, under "Events from a page's view");
+  (`title_changed`, under "Events from a page's view"); `judged`, the
+  Markdown pages whose address is the file a link resolved to, with that
+  address and the refusal a link of that kind gets, which are checked
+  again as they open ("A Markdown page");
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
@@ -411,6 +414,7 @@ struct Browser {
     from_launcher: std::collections::HashSet<String>,
     loads: std::collections::HashSet<String>,
     blank_titles: std::collections::HashSet<String>,
+    judged: HashMap<String, (String, ui::Refused)>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -907,6 +911,7 @@ impl Browser {
             from_launcher: Default::default(),
             loads: Default::default(),
             blank_titles: Default::default(),
+            judged: HashMap::new(),
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -1515,12 +1520,13 @@ impl Browser {
 ## The notices
 
 Every notice (`ui.md`, "The notices") goes to the notice pane, a trusted
-view of our own down the window's right side, which the bell at the
-bar's right end opens and closes (the Human, 2026-12-04). `notify` adds
-one, as it comes, with the time of day it came (`notice_time`, the
-clock read once, as `ui::clock_time` writes it), and logs it
-(`notice-added`, with its id, `null` when a notice of a kind with a
-condition is open already and nothing is added; its kind's name, its
+view of our own floating over the right edge of the page area, which the
+bell at the bar's right end opens and closes (the Human, 2026-12-04).
+`notify` adds one, as it comes, with the time of day it came
+(`notice_time`, the clock read once, as `ui::clock_time` writes it), and
+logs it (`notice-added`, with its id, `null` when a notice of a kind with
+a condition is open already and nothing is added; its count, above 1
+when it merged into an identical one still open; its kind's name, its
 title and details, and whether it is acknowledge-only); the bar is then
 sent its state, its `address` event naming the notice's details as
 `notice`, and the notice pane its own (`push_notices`). Each place that
@@ -1553,9 +1559,10 @@ impl Browser {
     fn notify(&mut self, kind: ui::NoticeKind) {
         let (name, title, detail, acknowledge) = (kind.name(), kind.title(), kind.detail(), kind.acknowledge_only());
         let id = self.ui.notices.add(kind, notice_time());
+        let count = id.and_then(|id| self.ui.notices.get(id)).map(|n| n.count);
         testlog::event!(
             "notice-added",
-            { "id": id, "kind": name, "title": title, "detail": detail, "acknowledge": acknowledge },
+            { "id": id, "count": count, "kind": name, "title": title, "detail": detail, "acknowledge": acknowledge },
         );
         if id.is_some() {
             self.push_bar_as(&detail, false);
@@ -1582,13 +1589,19 @@ impl Browser {
 ```
 
 The bell opens and closes the pane (`toggle_notices`), logged as
-`notices-pane`, as the Sidebar's button opens its pane: the views are
-arranged again, the pages pushed aside, and the bar told. Opened by the
-bell, the pane takes the keyboard (logged `notices-focus`), so the keys
-reach its notices next, as the downloads panel takes it from its button;
-closed, the keyboard stays in the bar, where the bell was pressed.
-Opened by itself at launch it takes nothing (above, "Starting the
-browser").
+`notices-pane`: the views are arranged again, the pane over the pages'
+right edge (the Human, 2026-12-04: it floats, and never pushes or
+narrows a page, whether or not the Sidebar is open), and the bar told.
+Opened by the bell, the pane takes the keyboard (logged
+`notices-focus`), so the keys reach its notices next, as the downloads
+panel takes it from its button; closed, the keyboard stays in the bar,
+where the bell was pressed. Escape in the pane, while it has the
+keyboard, closes it too (`close`, logged `notices-pane` as the bell's
+is), and the keyboard goes back to the bell, with its ring, as it goes
+back to the Downloads button when Escape closes that panel. Nothing
+else closes it: not a press on a page, nor the Sidebar opening or
+closing (both may be open at once), nor a panel opening. Opened by
+itself at launch it takes nothing (above, "Starting the browser").
 
 `push_notices` sends the notice pane its state (`ui::Ui::notices_state`)
 when it changed, logged as `notices` with the ids in the order shown,
@@ -1605,7 +1618,7 @@ isn't untrusted by it; Settings opens the Settings window
 (`open_settings`), on both systems. ✓ removes one acknowledge-only notice
 (`notice-acknowledged`); Acknowledge All every one, leaving those that
 need an answer (`notices-acknowledged`, with how many). The order is the
-pane's switch (`notices-sort`). After each, the bar and the pane are
+pane's Sort button (`notices-sort`). After each, the bar and the pane are
 sent their states.
 
 ```rust
@@ -1621,6 +1634,17 @@ impl Browser {
             wrapper::focus(&self.notices);
             testlog::event!("notices-focus", {});
         }
+    }
+
+    fn close_notices(&mut self) {
+        if !self.ui.set_notices_open(false) {
+            return;
+        }
+        testlog::event!("notices-pane", { "open": false, "launch": false });
+        self.arrange_for(false);
+        self.push_bar();
+        let _ = self.bar.focus();
+        let _ = self.bar.evaluate_script("window.mako && window.mako.focusBell();");
     }
 
     fn push_notices(&mut self) {
@@ -1674,6 +1698,7 @@ impl Browser {
                 testlog::event!("notices-sort", { "newest": newest });
                 self.push_notices();
             }
+            ui::NoticesMessage::Close {} => self.close_notices(),
         }
     }
 }
@@ -3694,24 +3719,32 @@ new page's id. A link text that arrives after the row is made
 address, and no page that already has a title or a view, nor one another
 view opened (`ui::Navigator::name_behind`).
 
-A local page's link to a Markdown file opened behind comes instead as
-the file it resolved to (`ViewEvent::MarkdownBehind`), which the page's
-judge has let through by the folder rule (`wrapper/mod.md`, `judge`;
-D88): a `file:` address no other link may hand the browser. So
+A local page's or a Markdown page's link to a Markdown file opened
+behind comes instead as the file it resolved to
+(`ViewEvent::MarkdownBehind`), which the page's judge has let through by
+the folder rule (`wrapper/mod.md`, `judge` and `follow_markdown`; D88):
+a `file:` address no other link may hand the browser. So
 `open_markdown_behind` checks it once more as an address, as
 `open_markdown_here` does, and makes the same waiting lane, named by the
 link's text (taken by the link's address); selected, the page opens in
 the Markdown viewer, as any page with a Markdown file's address does ("A
-Markdown page"). A link text that arrives later names it by the file's
-address, so it misses a link whose address isn't the file's own (one
-through a symbolic link, say): that lane shows its address until it
-loads.
+Markdown page"), checked again as `judged` (noted with the refusal a
+link from that kind of page gets). A link text that arrives later names
+it by the file's address, so it misses a local web page's link whose
+address isn't the file's own (one through a symbolic link, say): that
+lane shows its address until it loads. A Markdown page's always comes
+later, by the file's address (`LinkLabel`).
 
 ```rust
 impl Browser {
     fn open_markdown_behind(&mut self, id: &str, file: &str, title: &str) {
         let Ok(url) = self.user_address(file, false) else { return };
         let Some(page) = self.ui.rows.open_behind(id, &url, title) else { return };
+        let why = match self.running.get(id) {
+            Some(Running::Markdown(_)) => ui::Refused::MarkdownLink,
+            _ => ui::Refused::PageMarkdownLink,
+        };
+        self.judged.insert(page.clone(), (url.clone(), why));
         testlog::event!("open-behind", { "entry": id, "url": url, "page": page, "title": title, "markdown": true });
         self.apply();
     }
@@ -4896,14 +4929,31 @@ long as the page lives (`Maker::store_for`); so an image from the web is
 judged as a web page's would be. Then the page is loaded, on the view's
 own scheme (`Reach::page`).
 
-The four ways a `.md` file comes all end here: a drop on the launcher,
+The five ways a `.md` file comes all end here: a drop on the launcher,
 or a file picked from its drop card (`dropped`, which puts the address
 in the launcher's page and lets `apply` open it), an address typed
 (`navigate_user`, which gives the page a new view rather than loading
-the file in a web page's), and a link followed, from a local web page
+the file in a web page's), a link followed, from a local web page
 (`wrapper::build_content_view`'s `judge`) or from another Markdown page
 (`wrapper::build_markdown_view`), both sent as `ViewEvent::OpenMarkdown`
-(`open_markdown_here`, below).
+(`open_markdown_here`, below), and a link from either opened behind,
+sent as `ViewEvent::MarkdownBehind`, whose lane opens here once selected
+(`open_markdown_behind`, under "The browser's commands").
+
+The last two give the page the address of the file the link resolved to,
+which the folder rule let through then, and note it in `judged` with the
+refusal a link of that kind gets (`ui::Refused::MarkdownLink` from a
+Markdown page, `PageMarkdownLink` from a web page). Such a page is
+opened as `judged` (`markdown::Reach::judged`) for as long as it keeps
+that address: its name must still be the file it was, or the page is
+refused, with that refusal's notice (`markdown::Answer::Moved`). So a
+lane that waited while its file was swapped for a symbolic link out of
+the folder shows nothing of where it leads. The check is made as the
+page is read, on the view's reader, as every read of the file is. A
+page the user named (typed, dropped or picked) isn't `judged`: its name
+may lead elsewhere, as a dotfiles manager's links do. `judged` is held
+for the session only: a page restored from the navigator's file after a
+relaunch can't be told from one the user named, so it opens as named.
 
 What a web page has and a Markdown page doesn't: Back and Forward
 (opening a linked file replaces the page's view, so there is no history
@@ -4918,7 +4968,12 @@ impl Browser {
     fn open_markdown(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let Some(reach) = viewer::markdown::Reach::of(url) else { return false };
         let page = reach.page().to_string();
-        let (view, reader) = match wrapper::build_markdown_view(&self.container, to, reach) {
+        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, why)| why);
+        let (reach, moved) = match judged {
+            Some(why) => (reach.judged(), why),
+            None => (reach, ui::Refused::MarkdownLink),
+        };
+        let (view, reader) = match wrapper::build_markdown_view(&self.container, to, reach, moved) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "markdown view failed", e);
@@ -4940,7 +4995,7 @@ impl Browser {
             return false;
         }
         self.running.insert(id.to_string(), Running::Markdown(MarkdownView { gen, view, _store: store, _reader: reader }));
-        testlog::event!("entry-opened", { "entry": id, "kind": "markdown", "url": url, "page": page });
+        testlog::event!("entry-opened", { "entry": id, "kind": "markdown", "url": url, "page": page, "judged": judged.is_some() });
         true
     }
 }
@@ -4990,6 +5045,8 @@ impl Browser {
             return;
         }
         testlog::event!("markdown-here", { "entry": id, "url": url });
+        let why = if asked.is_some() { ui::Refused::PageMarkdownLink } else { ui::Refused::MarkdownLink };
+        self.judged.insert(id.to_string(), (url.clone(), why));
         self.ui.rows.set_url(id, &url);
         self.ui.rows.set_title(id, "");
         self.stop(id);
@@ -5947,12 +6004,16 @@ impl Browser {
 
 The bar is always shown, each divider is placed where the layout puts it,
 the first between the first two pages, and one the layout has no place
-for is hidden; the pane and the notice pane are each shown where the
-layout puts it, or hidden if the layout has none; and so are the find bar and then the downloads
-panel, each put over every other view as it is shown
-(`wrapper::raise`), since views made later (a new page's, a dialog's
-panel) lie over them, the panel over the find bar
-(`place_bar_and_pane`). Then `place_pages` puts the
+for is hidden; the pane is shown where the layout puts it, or hidden if
+the layout has none; and so are the find bar, the notice pane, the
+downloads panel, the suggestion list and the popup. Once all are placed,
+those shown are put over every other view (`wrapper::raise`, in
+`raise_over`'s order, below), since views made later (a new page's, a
+dialog's panel, a placeholder card) lie over them: the pages' dialogs
+over the notice pane, the find bar over both, and the panels and the
+suggestion list over all of them (`place_bar_and_pane`). A raised view is
+on top for the pointer too, so a press on the notice pane goes to it,
+not to the page beneath. Then `place_pages` puts the
 selected row's pages in their places, in order, or with nothing selected
 the empty view's launcher in the content area. Every other running
 view is moved off the window to the left rather than hidden: WebKit
@@ -6000,6 +6061,15 @@ impl Browser {
                 let _ = self.pane.set_visible(false);
             }
         }
+        match a.find {
+            Some(r) => {
+                wrapper::set_bounds(&self.finder, r);
+                let _ = self.finder.set_visible(true);
+            }
+            None => {
+                let _ = self.finder.set_visible(false);
+            }
+        }
         match a.notices {
             Some(r) => {
                 wrapper::set_bounds(&self.notices, r);
@@ -6009,21 +6079,10 @@ impl Browser {
                 let _ = self.notices.set_visible(false);
             }
         }
-        match a.find {
-            Some(r) => {
-                wrapper::set_bounds(&self.finder, r);
-                let _ = self.finder.set_visible(true);
-                wrapper::raise(&self.finder);
-            }
-            None => {
-                let _ = self.finder.set_visible(false);
-            }
-        }
         match a.downloads {
             Some(r) => {
                 wrapper::set_bounds(&self.panel, r);
                 let _ = self.panel.set_visible(true);
-                wrapper::raise(&self.panel);
             }
             None => {
                 let _ = self.panel.set_visible(false);
@@ -6033,7 +6092,6 @@ impl Browser {
             Some(r) => {
                 wrapper::set_bounds(&self.suggest, r);
                 let _ = self.suggest.set_visible(true);
-                wrapper::raise(&self.suggest);
             }
             None => {
                 let _ = self.suggest.set_visible(false);
@@ -6043,7 +6101,6 @@ impl Browser {
             Some(r) if self.popup_shown.get() => {
                 wrapper::set_bounds(&self.popup, r);
                 let _ = self.popup.set_visible(true);
-                wrapper::raise(&self.popup);
             }
             Some(r) => {
                 wrapper::set_bounds_offscreen(&self.popup, r);
@@ -6053,6 +6110,7 @@ impl Browser {
                 let _ = self.popup.set_visible(false);
             }
         }
+        self.raise_over(a);
     }
 
     fn place_pages(&self, shown: &[String], places: &[Rect], area: Rect, focus: Option<&String>) {
@@ -6275,10 +6333,11 @@ impl Browser {
 ```
 
 `draw_outline` sets the outline for an arrangement, and keeps the
-find bar, the downloads panel and the popup, when they are shown, drawn
-above it (the coordinator's ruling, T3): the outline leaves their places
-out (`Container::keep_clear`, which Linux's painting needs), and each is
-raised again after the outline is set, in that order, the popup last
+find bar, the notice pane, the downloads panel and the popup, when they
+are shown, drawn above it (the coordinator's ruling, T3): the outline
+leaves their places out (`Container::keep_clear`, which Linux's painting
+needs), and the views over the pages are raised again after the outline
+is set, in `raise_over`'s order, the popup last
 (`wrapper::raise`; each arrangement first tells the container it begins,
 `Container::arranging`, so that macOS's raise knows the order of this
 arrangement's raises). On macOS the outline is put below the raised
@@ -6296,22 +6355,53 @@ impl Browser {
         let outline = self.ui.outline(a, self.active_background());
         self.container.outline(outline);
         let popup = self.shown_popup(a);
-        self.container.keep_clear([a.find, a.downloads, popup]);
-        if a.find.is_some() {
-            wrapper::raise(&self.finder);
-            if a.downloads.is_none() && popup.is_none() && self.ui.find.keyboard() {
-                wrapper::focus(&self.finder);
-            }
+        self.container.keep_clear([a.find, a.notices, a.downloads, popup]);
+        self.raise_over(a);
+        if a.find.is_some() && a.downloads.is_none() && popup.is_none() && self.ui.find.keyboard() {
+            wrapper::focus(&self.finder);
         }
         if a.downloads.is_some() {
-            wrapper::raise(&self.panel);
             wrapper::focus(&self.panel);
         }
         if popup.is_some() {
-            wrapper::raise(&self.popup);
             wrapper::focus(&self.popup);
         }
         outline
+    }
+}
+```
+
+`raise_over` is the one place the views over the pages are put in their
+order, bottom to top, each over the ones before it: the notice pane;
+the pages' dialogs (`wrapper::raise_dialogs`), each its page's and to be
+answered there, so never under the pane; the find bar, beside the pane
+(`ui::find_bar_beside`) and over the pane only on a page with no room
+beside it; the downloads panel; the suggestion list, which the user is
+typing into, so over the pane and the downloads panel too; and the popup.
+Only the views shown are raised (the popup once its page has drawn,
+`shown_popup`), and the dialogs always. Both `place_bar_and_pane` and
+`draw_outline` raise through it, so a later raise can't put a view back
+under one that should be under it.
+
+```rust
+impl Browser {
+    fn raise_over(&self, a: &ui::Arrangement) {
+        if a.notices.is_some() {
+            wrapper::raise(&self.notices);
+        }
+        wrapper::raise_dialogs();
+        if a.find.is_some() {
+            wrapper::raise(&self.finder);
+        }
+        if a.downloads.is_some() {
+            wrapper::raise(&self.panel);
+        }
+        if a.suggest.is_some() {
+            wrapper::raise(&self.suggest);
+        }
+        if self.shown_popup(a).is_some() {
+            wrapper::raise(&self.popup);
+        }
     }
 }
 ```
@@ -6344,8 +6434,9 @@ window of its own and the main window is left as it is (under "Arranging
 the views"). On Linux it stays in the main window, and while it is full
 screen it has the whole window and nothing else of the browser's is on
 screen: the bar, the pane, the downloads panel, the popup (which going
-full screen closes, `full_screen_changed`), the find bar (left open), the
-dividers and the outline are hidden, and
+full screen closes, `full_screen_changed`), the find bar and the notice
+pane (each left open, and shown again after), the dividers and the
+outline are hidden, and
 every other view, the other pages of its row included, is moved off the
 window as hidden pages are (`place_pages`, with the page as the only one
 shown and the whole window as its place), and so is every error page
@@ -6384,6 +6475,7 @@ impl Browser {
         let _ = self.suggest.set_visible(false);
         let _ = self.finder.set_visible(false);
         let _ = self.popup.set_visible(false);
+        let _ = self.notices.set_visible(false);
         for divider in &self.dividers {
             divider.place(None);
         }
@@ -8555,19 +8647,31 @@ fn start_address(browser: &mut Browser) {
 `extra_notice` adds acknowledge-only notices at launch when
 `MAKO_TEST_EXTRA_NOTICE` is set, so the tests can see several notices,
 sorted, acknowledged one by one and all at once: as many as its number
-says (one if it isn't a number, at most nine), each the refusal of a
-dropped text that isn't an address (`Refused::NotAnAddress`), added after
-the trust-at-launch notice, if any, so the newest. It adds no kind. In a
-plain build it does nothing and the variable's name isn't in the binary
+says (one if it isn't a number, at most seven), each a different refusal
+(identical ones would merge into one, "The notices"), added after the
+trust-at-launch notice, if any, so the newest, the newest of them the
+refusal of a dropped text that isn't an address
+(`Refused::NotAnAddress`). It adds no kind. In a plain build it does
+nothing and the variable's name isn't in the binary
 (`tests/test_hooks.rs`).
 
 ```rust
 fn extra_notice(ui: &mut ui::Ui) {
     #[cfg(feature = "test-hooks")]
     if let Some(n) = std::env::var_os("MAKO_TEST_EXTRA_NOTICE") {
-        let n = n.to_str().and_then(|n| n.parse::<usize>().ok()).unwrap_or(1).min(9);
-        for _ in 0..n {
-            ui.notices.add(ui::NoticeKind::Refused(ui::Refused::NotAnAddress), notice_time());
+        use mako::viewer::Reason;
+        let kinds = [
+            ui::Refused::NotAnAddress,
+            ui::Refused::Folder,
+            ui::Refused::FromPage,
+            ui::Refused::Policy(Reason::Unparseable),
+            ui::Refused::Policy(Reason::Credentials),
+            ui::Refused::Policy(Reason::Script),
+            ui::Refused::Policy(Reason::PlainHttp),
+        ];
+        let n = n.to_str().and_then(|n| n.parse::<usize>().ok()).unwrap_or(1).min(kinds.len());
+        for &why in kinds[..n].iter().rev() {
+            ui.notices.add(ui::NoticeKind::Refused(why), notice_time());
         }
     }
     #[cfg(not(feature = "test-hooks"))]

@@ -107,7 +107,7 @@ can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command`,
-`mark_keyboard`, `watch_full_screen` and `choose_file`), `place`, `raise`, `Divider`
+`mark_keyboard`, `watch_full_screen` and `choose_file`), `place`, `raise`, `raise_dialogs`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
 `Finder` and `print`, `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
@@ -436,8 +436,10 @@ What a page's view or shell reports:
   the navigation policy has already allowed; the page itself didn't
   navigate. The lane waits unloaded until it is selected (D218).
 - `LinkLabel`: the link's address and its text, as the anchoring script
-  reported them (D218), so a lane opened behind can show that text before
-  the page loads. It may arrive before or after `OpenBehind`.
+  reported them (D218), or as a Markdown page's own render kept them
+  (`Serving::link_text`), so a lane opened behind can show that text
+  before the page loads. It may arrive before or after `OpenBehind`; a
+  Markdown page's always comes after.
 - `Found`: the engine's answer to a find or a count in the page, naming
   what it answers (`ui::FindAnswer`, D139; past `ui::MAX_FIND_MATCHES`
   WebKit counts `u32::MAX`, its `kWKMoreThanMaximumMatchCount`).
@@ -460,12 +462,13 @@ What a page's view or shell reports:
   (`grid::is_json`), for main to show the page in the grid (W6).
 - `OpenWeb`: a web address a Markdown page linked to, to open as a new
   lane (D225, D217); main checks it as an address.
-- `MarkdownBehind`: a Markdown file a local web page linked to that the
-  user opened behind (D218), judged as `OpenMarkdown`'s is (`judge`, by
-  `markdown::opens_from`), with the link's address (`link`, for its text)
-  and the file's (`file`, the one it resolved to). Main gives it a lane
-  that waits unloaded, as `OpenBehind`'s, and opens it in the Markdown
-  viewer once it is selected.
+- `MarkdownBehind`: a Markdown file a local web page or a Markdown page
+  linked to that the user opened behind (D218), judged as
+  `OpenMarkdown`'s is (`judge`, by `markdown::opens_from`, or
+  `Reach::link`), with the link's address (`link`, for its text) and the
+  file's (`file`, the one it resolved to). Main gives it a lane that
+  waits unloaded, as `OpenBehind`'s, and opens it in the Markdown viewer
+  once it is selected.
 
 ```rust
 #[derive(Debug)]
@@ -823,7 +826,8 @@ pub fn build_suggest(container: &Container, proxy: EventLoopProxy<AppEvent>) -> 
 
 The notice pane (the Human, 2026-12-04; `ui.md`, "The notices") is every
 notice, in a view of its own that main places down the window's right
-side while it is open, as the Sidebar is on the left. Its messages are
+side while it is open, over the pages' right edge, and raises above
+them (`raise`). Its messages are
 its own (`ui::parse_notices`): no other view can answer or acknowledge a
 notice, and it can send nothing else. A press on it is reported
 (`wrapper::on_click`) as `NoticesPressed`, which closes the downloads
@@ -1484,7 +1488,9 @@ Every part of the builder is part of its contract:
   it) goes ahead in the view. A `.md` file of the
   folder becomes `ViewEvent::OpenMarkdown`, and a web address
   `ViewEvent::OpenWeb`, for main to open; anything else is refused, and
-  the bar says so (`ViewEvent::Refused`).
+  the bar says so (`ViewEvent::Refused`). A link opened behind, by a
+  middle click or a Ctrl/⌘-click (D166, D218), is judged the same way,
+  and makes a lane that waits unloaded instead (below).
 - **New windows** are denied, and drags from outside refused as on a
   trusted view (`wrapper::guard_drags`). Clicks are reported, so a click
   puts the focus on the page's place (D38), and the view is marked as a
@@ -1495,32 +1501,50 @@ The view is built with no address; main loads the page
 (`wrapper::load_url`, with `Reach::page`) once it has added the content
 rules, so no request escapes them. It is returned with its reader, which
 main keeps with the view and drops with it (`main.md`, `MarkdownView`).
+`moved` is the notice for a `judged` page whose name now leads elsewhere
+(`markdown::Answer::Moved`): the refusal of the kind of link that made
+the page.
+
+The platform builds the view (`wrapper::build_markdown`) and hooks its
+navigations where it can see the click that made each, as for a content
+view ("Content views"): on Linux on the engine's policy signal,
+in place of wry's handler; on the Mac in front of wry's navigation
+delegate, after a press in the view that could have made it. Either way
+the judge is told how the link was followed (`judging`), and a link
+opened behind (`Followed::Behind`) never navigates the view.
 
 ```rust
 pub fn build_markdown_view(
     container: &Container,
     to: &ViewSender,
     reach: viewer::markdown::Reach,
+    moved: ui::Refused,
 ) -> wry::Result<(WebView, MarkdownReader)> {
     let serving = std::sync::Arc::new(viewer::markdown::Serving::new(reach));
     let reader = MarkdownReader::new();
-    let (served, judged, me) = (serving.clone(), serving, to.clone());
+    let (served, judged, me, told, link) = (serving.clone(), serving, to.clone(), to.clone(), to.clone());
     let (reads, follows) = (reader.0.clone(), reader.0.clone());
     let builder = WebViewBuilder::new()
         .with_incognito(true)
         .with_devtools(false)
         .with_asynchronous_custom_protocol(viewer::markdown::SCHEME.into(), move |_id, request, responder| {
-            let serving = served.clone();
+            let (serving, told) = (served.clone(), told.clone());
             reads.run(Box::new(move |read| {
-                let response = if read { serve_markdown(&serving, &request) } else { markdown_busy(&request) };
+                let response = if read { serve_markdown(&serving, &request, &told, moved) } else { markdown_busy(&request) };
                 crate::wrapper::respond_from_thread(responder, response);
             }));
         })
-        .with_navigation_handler(move |url| follow_markdown(&judged, &follows, &me, url))
         .with_document_title_changed_handler(pass_title(to))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_drag_drop_handler(|_| true);
-    let view = container.build(builder)?;
+    let view = crate::wrapper::build_markdown(
+        container,
+        builder,
+        move |url| follow_markdown(&judged, &follows, &me, url),
+        move |button: i64, modifiers: &str| {
+            testlog::event!("link-action", { "entry": link.key.page, "button": button, "modifiers": modifiers });
+        },
+    )?;
     crate::wrapper::no_scripts(&view);
     container.mark_keyboard(&view, ui::Holder::Page);
     crate::wrapper::guard_drags(
@@ -1553,25 +1577,48 @@ A file the link opens is sent as `OpenMarkdown` with no navigation id
 that comes after the page was left is for a view that is gone, and main
 drops it by its generation as any old view's event.
 
+A link opened behind (`Followed::Behind`, D166, D218) is judged by the
+same rule, and the page stays where it is whatever the answer. A `.md`
+file of the folder is sent as `MarkdownBehind`, which main makes a lane
+that waits unloaded (`main.md`, `open_markdown_behind`), and a web
+address as `OpenBehind`, a lane as any web link opened behind makes
+(`open_behind`); each is followed by its `LinkLabel`, the link's text as
+the page's render kept it (`Serving::link_text`), so the waiting lane is
+named by it. A refused one is refused as a followed link is, with its
+notice. A link to the page itself (a heading) opens nothing behind. The
+page's own `asked` (`Serving::link_now`) is left alone, since a link
+opened behind loads nothing in the view.
+
 ```rust
 fn follow_markdown(serving: &std::sync::Arc<viewer::markdown::Serving>, reader: &Reader, to: &ViewSender, url: String) -> bool {
     use viewer::markdown::{Link, Refusal};
-    if let Some(link) = serving.link_now(&url) {
-        return markdown_link(to, &url, link);
+    let behind = FOLLOWED.get() == Followed::Behind;
+    let now = if behind { serving.reach().link_now(&url) } else { serving.link_now(&url) };
+    if let Some(link) = now {
+        return markdown_link(serving, to, &url, link, behind);
     }
     let (serving, to) = (serving.clone(), to.clone());
     reader.run(Box::new(move |read| {
         let link = if read { serving.link(&url) } else { Link::Refused(Refusal::Busy) };
-        markdown_link(&to, &url, link);
+        markdown_link(&serving, &to, &url, link, behind);
     }));
     false
 }
 
-fn markdown_link(to: &ViewSender, url: &str, link: viewer::markdown::Link) -> bool {
+fn markdown_link(serving: &viewer::markdown::Serving, to: &ViewSender, url: &str, link: viewer::markdown::Link, behind: bool) -> bool {
     use viewer::markdown::Link;
-    testlog::event!("markdown-link", { "entry": to.key.page, "url": url, "link": format!("{link:?}") });
+    testlog::event!("markdown-link", { "entry": to.key.page, "url": url, "link": format!("{link:?}"), "behind": behind });
+    let named = |lane: String| ViewEvent::LinkLabel { url: lane, title: serving.link_text(url) };
     match link {
-        Link::Here => return true,
+        Link::Here => return !behind,
+        Link::Markdown(file) if behind => {
+            to.send(ViewEvent::MarkdownBehind { link: url.to_string(), file: file.clone() });
+            to.send(named(file));
+        }
+        Link::Web(address) if behind => {
+            to.send(ViewEvent::OpenBehind(address.clone()));
+            to.send(named(address));
+        }
         Link::Markdown(file) => to.send(ViewEvent::OpenMarkdown { file, asked: None }),
         Link::Web(address) => to.send(ViewEvent::OpenWeb(address)),
         Link::Refused(_) => to.send(ViewEvent::Refused(ui::Refused::MarkdownLink)),
@@ -1582,18 +1629,29 @@ fn markdown_link(to: &ViewSender, url: &str, link: viewer::markdown::Link) -> bo
 
 `serve_markdown` answers one request, on the view's reader: `Serving::answer`'s
 page, rendered, or image of the folder, or a 404 with the refusal's
-reason. Every answer carries `markdown::CSP`, and each is logged
+reason. A page refused as `Moved` is served as our page saying so, and
+`moved`, its notice, is sent to main (`ViewEvent::Refused`), which shows
+it if the page is focused. Every answer carries `markdown::CSP`, and each is logged
 (`markdown-request`) with the address, its status and, for a refusal,
 why.
 
 ```rust
-fn serve_markdown(serving: &viewer::markdown::Serving, request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+fn serve_markdown(
+    serving: &viewer::markdown::Serving,
+    request: &Request<Vec<u8>>,
+    to: &ViewSender,
+    moved: ui::Refused,
+) -> Response<Cow<'static, [u8]>> {
     use viewer::markdown::Answer;
     let address = request.uri().to_string();
     #[cfg(feature = "test-hooks")]
     stall_for_test(&address);
     let (status, kind, body, why): (u16, &str, Vec<u8>, Option<String>) = match serving.answer(&address) {
         Answer::Page(html) => (200, "text/html; charset=utf-8", html.into_bytes(), None),
+        Answer::Moved(html) => {
+            to.send(ViewEvent::Refused(moved));
+            (200, "text/html; charset=utf-8", html.into_bytes(), Some("Moved".to_string()))
+        }
         Answer::Image(bytes, kind) => (200, kind, bytes, None),
         Answer::Refused(why) => (404, "text/plain", b"not found".to_vec(), Some(format!("{why:?}"))),
     };

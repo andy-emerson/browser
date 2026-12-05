@@ -4635,7 +4635,7 @@ fn suggest_text_is_a_bounded_string() {
 The notice pane's messages (the Human, 2026-12-04) are a closed set of
 its own, checked as the others are: `act` names a notice by its number
 and one of `NoticeAction`'s names, `acknowledge` the number alone,
-`acknowledge-all` nothing, `sort` only whether newest first. Any other
+`acknowledge-all` and `close` nothing, `sort` only whether newest first. Any other
 name, an id that isn't a whole number, or a field more is refused; the
 bar's messages name no notice at all (its bell, `toggle-notices`, names
 nothing), the old bar's notice messages are refused, and neither the
@@ -4658,6 +4658,7 @@ fn the_notice_messages_are_names_and_numbers_only() {
     assert_eq!(parse_notices(r#"{"type":"acknowledge-all"}"#), Some(NoticesMessage::AcknowledgeAll {}));
     assert_eq!(parse_notices(r#"{"type":"sort","newest":false}"#), Some(NoticesMessage::Sort { newest: false }));
     assert_eq!(parse_notices(r#"{"type":"ready"}"#), Some(NoticesMessage::Ready {}));
+    assert_eq!(parse_notices(r#"{"type":"close"}"#), Some(NoticesMessage::Close {}));
     for raw in [
         r#"{"type":"act","id":1}"#,
         r#"{"type":"act","action":"trust-now"}"#,
@@ -6630,7 +6631,8 @@ fn a_notice_goes_when_its_condition_ends() {
     let shell = n.add(NoticeKind::ShellEnded("x".into()), "10:02".into()).expect("added");
     assert_eq!(n.add(NoticeKind::TrustAtLaunch, "10:03".into()), None, "one at a time");
     assert_eq!(n.add(not_opened("e1", "A title since"), "10:03".into()), None, "one per page");
-    let again = n.add(NoticeKind::ShellEnded("x".into()), "10:03".into()).expect("an event's notice can come twice");
+    assert_eq!(n.add(NoticeKind::ShellEnded("x".into()), "10:03".into()), Some(shell), "an event's notice can come twice: merged");
+    let again = n.add(NoticeKind::ShellEnded("y".into()), "10:03".into()).expect("another text is another notice");
     assert_eq!(n.prune(&unread), Vec::<u64>::new(), "every condition holds");
     assert_eq!(n.prune(&NoticeConditions { trusted: true, ..unread.clone() }), vec![tal], "a flip to trusted");
     let tal2 = n.add(NoticeKind::TrustAtLaunch, "10:04".into()).expect("gone, so it can come again");
@@ -6639,6 +6641,78 @@ fn a_notice_goes_when_its_condition_ends() {
     assert_eq!(n.prune(&NoticeConditions { unopened: vec![], ..unread }), vec![other], "e2 too");
     assert_eq!(n.prune(&NoticeConditions::default()), Vec::<u64>::new(), "an event's notice has no condition");
     assert_eq!(n.sorted().iter().map(|x| x.id).collect::<Vec<_>>(), vec![again, shell]);
+    assert_eq!(n.get(shell).map(|x| x.count), Some(2));
+}
+```
+
+Identical notices merge into one with a count (the Human, 2026-12-04):
+the same kind, text and subject counts the open one up, moves it to the
+newest place and gives it the new time, keeping its id; anything that
+differs (another kind, another text) is a notice of its own. The pane is
+sent the count. Acknowledging a merged notice removes it whatever its
+count, and the next one like it starts again at 1, with a new id. A page
+refused a thousand times makes one notice. A kind with a condition is
+not counted: it tells of a state, which is open once. This fails if
+identical notices pile up, differing ones merge, a merged one keeps its
+old place or time, or a count outlives its notice.
+
+```rust
+#[test]
+fn identical_notices_merge_into_one_with_a_count() {
+    let plain = NoticeKind::Refused(Refused::Policy(crate::viewer::Reason::PlainHttp));
+    let mut n = Notices::default();
+    let a = n.add(plain.clone(), "10:00".into()).unwrap();
+    let b = n.add(NoticeKind::Refused(Refused::NotAnAddress), "10:01".into()).unwrap();
+    let c = n.add(NoticeKind::Refused(Refused::Policy(crate::viewer::Reason::Script)), "10:02".into()).unwrap();
+    assert_eq!(n.add(plain.clone(), "10:03".into()), Some(a), "merged into the open one");
+    let ids = |n: &Notices| n.sorted().iter().map(|x| x.id).collect::<Vec<_>>();
+    assert_eq!(ids(&n), vec![a, c, b], "moved to the newest place");
+    assert_eq!(n.latest().map(|x| x.id), Some(a));
+    let state = n.state();
+    assert_eq!((state.items[0].count, state.items[0].when.as_str()), (2, "10:03"), "counted, its time the last");
+    assert_eq!((state.items[1].count, state.items[2].count), (1, 1));
+    for _ in 0..1000 {
+        n.add(plain.clone(), "10:04".into());
+    }
+    assert_eq!((n.count(), n.get(a).map(|x| x.count)), (3, Some(1002)), "a page can add one notice, not a list");
+    n.set_newest_first(false);
+    assert_eq!(ids(&n), vec![b, c, a], "oldest first, by the last coming");
+    assert!(n.acknowledge(a), "acknowledged whatever its count");
+    assert_eq!(n.get(a), None);
+    let d = n.add(plain, "10:05".into()).unwrap();
+    assert!(d > c && n.get(d).map(|x| x.count) == Some(1), "the next one is new");
+    assert_eq!(n.add(NoticeKind::TrustAtLaunch, "10:06".into()).and_then(|id| n.get(id)).map(|x| x.count), Some(1));
+    assert_eq!(n.add(NoticeKind::TrustAtLaunch, "10:07".into()), None, "a state's notice is not counted");
+    assert_eq!(n.acknowledge_all(), 3);
+    assert_eq!(n.count(), 1);
+}
+```
+
+The Markdown viewer's and the grid's refusals (W4, W6) are notices like
+every other refusal, and merge by the same rule: a Markdown page's
+refused link (`MarkdownLink`), a web page's refused link to a Markdown
+file (`PageMarkdownLink`) and its refused link to a table file
+(`PageTableLink`) share their title with a page's refused `file:` link
+(`FromPage`), "This link was refused", but not their text, so each
+merges only with itself. Each is acknowledge-only. This fails if two
+refusals with one title but different text merge, or a Markdown or table
+refusal repeated piles up.
+
+```rust
+#[test]
+fn viewer_refusals_merge_by_kind_and_text() {
+    let kinds =
+        [Refused::MarkdownLink, Refused::PageMarkdownLink, Refused::PageTableLink, Refused::FromPage].map(NoticeKind::Refused);
+    let mut n = Notices::default();
+    let ids: Vec<u64> = kinds.iter().map(|k| n.add(k.clone(), "11:00".into()).unwrap()).collect();
+    assert_eq!(kinds.iter().map(|k| k.title()).collect::<std::collections::HashSet<_>>().len(), 1, "one title");
+    assert_eq!(kinds.iter().map(|k| k.detail()).collect::<std::collections::HashSet<_>>().len(), 4, "four texts");
+    assert!(kinds.iter().all(|k| k.acknowledge_only()));
+    for (k, &id) in kinds.iter().zip(&ids) {
+        assert_eq!(n.add(k.clone(), "11:01".into()), Some(id), "merged with itself: {k:?}");
+    }
+    assert_eq!(n.count(), 4, "and with nothing else");
+    assert!(ids.iter().all(|&id| n.get(id).map(|x| x.count) == Some(2)));
 }
 ```
 
@@ -6729,10 +6803,10 @@ fn the_notice_pane_and_the_bell_are_sent_the_notices() {
         serde_json::json!({
             "items": [
                 { "id": ack, "title": "This isn't an address", "detail": Refused::NotAnAddress.reason(), "when": "08:31",
-                  "acknowledge": true, "buttons": [] },
+                  "count": 1, "acknowledge": true, "buttons": [] },
                 { "id": id, "title": "Started untrusted",
                   "detail": "Your trust-at-launch setting couldn't be read, so Mako started untrusted.", "when": "08:30",
-                  "acknowledge": false,
+                  "count": 1, "acknowledge": false,
                   "buttons": [{ "action": "trust-now", "label": "Trust now" }, { "action": "settings", "label": "Settings" }] },
             ],
             "newest": true,
@@ -9795,67 +9869,55 @@ fn the_downloads_panel_drops_over_the_page() {
 }
 ```
 
-The notice pane (the Human, 2026-12-04) is the Sidebar mirrored on the
-right: `NOTICES_WIDTH`, the Sidebar's width, at the window's right edge,
-below the bar, as tall as the Sidebar; it pushes the content area aside,
-with either pane or both, so the views still never overlap and together
-cover the window, and the bar keeps its height. Closed, it takes no
-space. Where the window can't hold both panes and a page of
-`MIN_PAGE_WIDTH`, it narrows first, to no less than `NOTICES_MIN_WIDTH`.
-A divider's drag works in the area left. The bar's last button is the
-bell: the field ends four buttons before the bar's end. This fails if the
-pane lies over the pages, leaves a strip, or the content isn't given what
-it gives up.
+The notice pane (the Human, 2026-12-04) floats over the right edge of
+the page area: `NOTICES_WIDTH`, the Sidebar's width, at the window's
+right edge, below the bar, as tall as the Sidebar. Opening it moves
+nothing: the bar, the Sidebar, the content area, the pages and the
+dividers are where they are with it closed, with the Sidebar open or not,
+at the minimum width too (where, beside the Sidebar, it covers all of
+the page area). A divider's drag works in the whole area. The bar's last
+button is the bell: the field ends four buttons before the bar's end.
+This fails if the pane pushes or narrows the pages, or is placed
+anywhere but the right edge.
 
 ```rust
 #[test]
-fn the_notice_pane_pushes_the_pages_aside_on_the_right() {
+fn the_notice_pane_floats_over_the_pages_on_the_right() {
     assert_eq!(NOTICES_WIDTH, PANE_WIDTH);
     assert_eq!(FIELD_RIGHT, DOWNLOADS_INSET + 4 * BUTTON_STEP + 4, "the shield, Downloads, ☰ and the bell, and the field's margin (index.html)");
-    for (w, h) in [(1200, 800), (MIN_WIDTH, MIN_HEIGHT), (900, 500), (10, 10)] {
-        for pane in [false, true] {
-            let closed = arrange_with(w, h, pane, false, Content::Single);
-            assert_eq!(closed, arrange(w, h, pane, Content::Single), "closed: as ever");
-            assert_eq!(closed.notices, None);
-            let open = arrange_with(w, h, pane, true, Content::Single);
-            let n = open.notices.expect("open: placed");
-            let (ww, hh) = (w.max(MIN_WIDTH), h.max(MIN_HEIGHT));
-            assert_eq!((n.x + n.width, n.y, n.height), (ww, BAR_HEIGHT, hh - BAR_HEIGHT), "{w}x{h} {pane}: at the right edge");
-            assert_eq!(open.bar, closed.bar, "the bar keeps its height");
-            assert_eq!(open.pane, closed.pane, "the Sidebar keeps its place");
-            assert_eq!(open.area.x, closed.area.x);
-            assert_eq!(open.area.x + open.area.width, n.x, "the pages end where it starts: pushed, not covered");
-            assert_eq!(open.pages, vec![open.area]);
-            assert!(n.width <= NOTICES_WIDTH && n.width >= NOTICES_MIN_WIDTH, "{n:?}");
-        }
-    }
-    let one = arrange_with(1200, 800, false, true, Content::None);
-    assert_eq!(one.notices, Some(Rect { x: 900, y: BAR_HEIGHT, width: 300, height: 800 - BAR_HEIGHT }));
-    assert_eq!(one.area.width, 900);
-    let both = arrange_with(1200, 800, true, true, Content::None);
-    assert_eq!((both.area.x, both.area.width), (PANE_WIDTH, 600), "both panes at full width");
-    let tight = arrange_with(MIN_WIDTH, MIN_HEIGHT, true, true, Content::None);
-    assert_eq!(tight.notices.map(|r| r.width), Some(NOTICES_MIN_WIDTH), "too narrow for both: it narrows first");
-    assert_eq!(tight.area.width, MIN_WIDTH - PANE_WIDTH - NOTICES_MIN_WIDTH);
-    let mid = arrange_with(750, 600, true, true, Content::None);
-    assert_eq!((mid.notices.map(|r| r.width), mid.area.width), (Some(250), MIN_PAGE_WIDTH), "a page keeps its minimum while it can");
-
     let rows = vec![row("r1", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
     let mut ui = Ui::new(Navigator::from_rows(rows), String::new());
     ui.rows.select("r1");
-    assert!(ui.set_notices_open(true));
-    let a = ui.layout(1200, 800);
-    assert_eq!(a.notices.map(|r| r.x), Some(900));
-    assert_eq!(a.pages.last().map(|r| r.x + r.width), Some(900), "the row's pages share what is left");
-    assert!(ui.drag_divider(1200, 0, 50.0), "a drag in the narrower area");
-    let a = ui.layout(1200, 800);
-    assert_eq!(a.pages[0].width, MIN_PAGE_WIDTH, "the left page clamped at its minimum");
-    assert!(ui.drag_divider(1200, 0, 2000.0));
+    for (w, h) in [(1200, 800), (MIN_WIDTH, MIN_HEIGHT), (900, 500), (10, 10)] {
+        for pane in [false, true] {
+            if ui.pane_open() != pane {
+                ui.toggle_pane();
+            }
+            ui.set_notices_open(false);
+            let closed = ui.layout(w, h);
+            assert_eq!(closed.notices, None);
+            assert!(ui.set_notices_open(true));
+            let open = ui.layout(w, h);
+            let n = open.notices.expect("open: placed");
+            let (ww, hh) = (w.max(MIN_WIDTH), h.max(MIN_HEIGHT));
+            assert_eq!(n, Rect { x: ww - NOTICES_WIDTH, y: BAR_HEIGHT, width: NOTICES_WIDTH, height: hh - BAR_HEIGHT }, "{w}x{h} {pane}");
+            assert_eq!(n, notices_panel(w, h));
+            assert_eq!(Arrangement { notices: None, ..open }, closed, "{w}x{h} {pane}: nothing else moves");
+        }
+    }
+    assert!(ui.pane_open());
+    let tight = ui.layout(MIN_WIDTH, MIN_HEIGHT);
+    assert_eq!((tight.area.x, tight.area.width), (PANE_WIDTH, MIN_WIDTH - PANE_WIDTH), "the pages keep their width");
+    assert_eq!(tight.notices.map(|r| (r.x, r.width)), Some((tight.area.x, tight.area.width)), "covering all of the area");
+    ui.toggle_pane();
+    assert_eq!(ui.layout(1200, 800).notices, Some(Rect { x: 900, y: BAR_HEIGHT, width: 300, height: 800 - BAR_HEIGHT }));
+    assert!(ui.drag_divider(1200, 0, 2000.0), "a drag in the whole area");
     let a = ui.layout(1200, 800);
     assert_eq!(a.pages[1].width, MIN_PAGE_WIDTH);
-    assert_eq!(a.pages[1].x + a.pages[1].width, 900, "the right page ends at the notice pane");
+    assert_eq!(a.pages[1].x + a.pages[1].width, 1200, "the right page ends at the window's edge, under the pane");
     assert!(ui.set_notices_open(false) && !ui.set_notices_open(false));
     assert_eq!(ui.layout(1200, 800).notices, None);
+    assert_eq!(arrange(1200, 800, false, Content::Single).notices, None, "arrange gives it no place");
 }
 ```
 
@@ -11020,7 +11082,7 @@ fn one_panel_is_open_at_a_time() {
     assert!(ui.close_panels() && !ui.downloads.is_open(), "the downloads panel is one of the panels");
     assert!(ui.set_notices_open(true));
     assert!(ui.open_popup(Popup::Shortcuts));
-    assert!(ui.notices_open(), "the notice pane is a pane, not a panel: it stays");
+    assert!(ui.notices_open(), "the notice pane is no panel: it stays");
     assert_eq!(ui.close_popup(), Some(Popup::Shortcuts));
 }
 ```
@@ -11608,6 +11670,45 @@ fn the_find_bar_hangs_over_its_page() {
     assert_eq!(ui.find.close(), Some("b1".to_string()));
     assert_eq!(ui.find.close(), None, "closed already");
     assert_eq!(ui.find.view(), None);
+}
+```
+
+The notice pane floats over the right edge of the page area, where the
+find bar of the page under it would be. While it is open and would
+cover the bar, the bar is placed `FIND_INSET` in from the pane's left
+edge, its width kept, or clamped to the room left of the pane; a page
+with no room left of the pane keeps the bar in its own place (raised
+over the pane by main). A bar the pane doesn't cover (the left page of
+a pair) stays where it was. This fails if the bar is left under the
+pane, loses width it has room for, or spills left of its page.
+
+```rust
+#[test]
+fn the_find_bar_moves_out_from_under_the_notice_pane() {
+    let pane = notices_panel(1200, 800);
+    let page = Rect { x: 0, y: BAR_HEIGHT, width: 1200, height: 756 };
+    let beside = find_bar_beside(page, Some(pane));
+    assert_eq!(beside, Rect { x: 900 - 8 - 360, y: BAR_HEIGHT, width: 360, height: 40 }, "left of the pane, as wide");
+    assert!(beside.x + beside.width <= pane.x, "nothing of it under the pane");
+    assert_eq!(find_bar_beside(page, None), find_bar(page), "no pane: in its own place");
+    let left = Rect { x: 0, y: BAR_HEIGHT, width: 600, height: 756 };
+    assert_eq!(find_bar_beside(left, Some(pane)), find_bar(left), "not covered: where it was");
+    let narrow = Rect { x: 0, y: BAR_HEIGHT, width: 600, height: 356 };
+    let small = notices_panel(600, 400);
+    assert_eq!(find_bar_beside(narrow, Some(small)), Rect { x: 8, y: BAR_HEIGHT, width: 284, height: 40 }, "clamped to the room left of the pane");
+    let under = Rect { x: 300, y: BAR_HEIGHT, width: 300, height: 356 };
+    assert_eq!(find_bar_beside(under, Some(small)), find_bar(under), "no room beside it: its own place, over the pane");
+    let sliver = Rect { x: 290, y: BAR_HEIGHT, width: 310, height: 356 };
+    assert_eq!(find_bar_beside(sliver, Some(small)), find_bar(sliver), "too little room beside it: the same");
+
+    let mut ui = Ui::new(Navigator::from_rows(vec![row("r1", page_of("a1"), None)]), String::new());
+    assert!(ui.rows.select("r1"));
+    assert!(ui.find.open("a1", 1));
+    assert_eq!(ui.layout(1200, 800).find, Some(find_bar(page)));
+    ui.set_notices_open(true);
+    let open = ui.layout(1200, 800);
+    assert_eq!((open.find, open.notices), (Some(beside), Some(pane)), "the layout places it beside the open pane");
+    assert!(ui.find.keyboard(), "and it keeps the keyboard");
 }
 ```
 
