@@ -305,7 +305,8 @@ once the loop has ended, when there is no one left to tell.
   the Human's ruling of 2026-11-25; "The settings") and its page's view
   (`settings_view`), whether it is open (`settings_open`), where it was
   when it last closed (`settings_at`, in logical pixels), whether it has
-  been on the display yet (`settings_shown`), and whether the Settings
+  been on the display yet (`settings_shown`), the tab a notice's Settings
+  asked for until its page is ready (`settings_tab`), and whether the Settings
   window or its folder chooser has the keyboard (`keys`, `ui::KeyWindows`),
   for the commands' routing while Settings is open;
 - the event loop proxy, which every view and shell is given to send events;
@@ -398,6 +399,7 @@ struct Browser {
     settings_open: bool,
     settings_at: Option<ui::Frame>,
     settings_shown: bool,
+    settings_tab: ui::SettingsTabAsk,
     keys: ui::KeyWindows,
     proxy: EventLoopProxy<AppEvent>,
     menus: wrapper::MenuBar,
@@ -933,6 +935,7 @@ impl Browser {
             settings_open: false,
             settings_at: None,
             settings_shown: false,
+            settings_tab: Default::default(),
             keys: ui::KeyWindows::default(),
             lists,
             proxy,
@@ -1533,7 +1536,7 @@ impl Browser {
             ChromeMessage::New {} => self.act(ui::Command::NewRow),
             ChromeMessage::Home {} => self.act(ui::Command::Home),
             ChromeMessage::ToggleDownloads {} => self.act(ui::Command::ShowDownloads),
-            ChromeMessage::OpenSettings {} => self.open_settings(),
+            ChromeMessage::OpenSettings {} => self.open_settings(None),
             ChromeMessage::CloseDownloads {} | ChromeMessage::ClosePopup {} => self.close_panels(Handover::Kept),
             ChromeMessage::ToggleMenu {} => self.toggle_menu(),
             ChromeMessage::ToggleNotices {} => self.toggle_notices(),
@@ -1729,6 +1732,8 @@ impl Browser {
                 self.push_notices();
             }
             ui::NoticesMessage::Act { id, action } => {
+                // The tab its setting lives on, read while it is open.
+                let tab = self.ui.notices.get(id).map(|n| n.kind.settings_tab());
                 let Some(action) = self.ui.notices.act(id, action) else {
                     testlog::event!("notice-refused", { "id": id, "action": action });
                     return;
@@ -1741,7 +1746,7 @@ impl Browser {
                             self.toggle_trust();
                         }
                     }
-                    ui::NoticeAction::Settings => self.open_settings(),
+                    ui::NoticeAction::Settings => self.open_settings(tab),
                 }
             }
             ui::NoticesMessage::Acknowledge { id } => {
@@ -3669,7 +3674,7 @@ impl Browser {
             C::ZoomIn | C::ZoomOut | C::ActualSize => self.zoom(command),
             C::ClearBrowsingData => self.open_popup(ui::Popup::ClearData),
             C::KeyboardShortcuts => self.open_popup(ui::Popup::Shortcuts),
-            C::Settings => self.open_settings(),
+            C::Settings => self.open_settings(None),
             C::ToggleFavorite => self.toggle_favorite(),
             C::ShowHistory => self.show_tab(ui::Tab::History),
             C::ShowFavorites => self.show_tab(ui::Tab::Favorites),
@@ -4127,7 +4132,10 @@ and gives it the keyboard, as Safari's Settings… does.
 The window is as the platforms and Safari have theirs, kept simple:
 
 - **Its title** is Settings, with no heading inside, and **its size** is
-  its groups', their headings and rows (`ui::settings_size`); it can't be resized, zoomed or
+  its row of tabs (General, Trust) and the taller of their panels
+  (`ui::settings_size`), so choosing a tab never resizes it; which tab
+  is shown is its page's alone, kept while it is open, and it opens at
+  General. It can't be resized, zoomed or
   minimized. Safari's Settings can't be resized or zoomed; minimizing is
   left out too, so it can't be lost to the Dock while Settings… only
   brings it to the front (`show` still brings a minimized one back).
@@ -4175,7 +4183,10 @@ fn open_settings_window(event_loop: &EventLoop<AppEvent>, parent: &Window) -> wr
 
 `open_settings` shows the window and gives it, and its page, the
 keyboard (`ViewWindow::show`, which also brings it to the front, placed
-as above if it was closed, logged as `settings-place`). The Settings
+as above if it was closed, logged as `settings-place`). It tells the
+page the tab to show when a notice's Settings opened it (`tab` in
+`ui::SettingsState`, kept until the page is ready by
+`ui::SettingsTabAsk`); from the menu or ☰ it names none. The Settings
 window's outer size is never read on Linux before it has been on the
 display (`settings_shown`): tao 0.37 seeds a window's outer size from
 its position (`root_origin`) until GTK first reports its frame, so an
@@ -4197,7 +4208,7 @@ or losing the keyboard is kept (`keys`) and logged
 
 ```rust
 impl Browser {
-    fn open_settings(&mut self) {
+    fn open_settings(&mut self, tab: Option<ui::SettingsTab>) {
         let was = std::mem::replace(&mut self.settings_open, true);
         let at = (!was).then(|| {
             let (main, own) = (&self.window, self.settings_window.window());
@@ -4224,7 +4235,8 @@ impl Browser {
         self.settings_shown = true;
         wrapper::focus(&self.settings_view);
         testlog::event!("settings-window", { "open": true, "was": was, "at": at.map(|p| [p.x, p.y]) });
-        self.push_settings();
+        let tab = self.settings_tab.open(tab);
+        self.push_settings_at(tab);
         self.show_menus();
     }
 
@@ -4244,6 +4256,7 @@ impl Browser {
         self.keys.apply(ui::KeyEvent::Settings(false));
         self.window.set_focus();
         testlog::event!("settings-window", { "open": false });
+        self.settings_tab.close();
         self.push_settings();
         self.show_menus();
     }
@@ -4278,7 +4291,9 @@ then, and none again each time the window opens), and the page is sent
 its state after (`push_settings`):
 
 - **Ready**: logged (`settings-ready`), and in a test-hooks build
-  recorded, the first time with the test hooks' navigation (`ready_once`).
+  recorded, the first time with the test hooks' navigation (`ready_once`);
+  the state sent then names the tab a notice's Settings asked for before
+  the page was ready, if the window is still open (`ui::SettingsTabAsk`).
 - **Home**: the address typed, checked as the address field checks a
   typed one (`ui::home_setting`): taken if valid, as the field writes it,
   and empty for the launcher; refused with the field's own reason
@@ -4317,6 +4332,7 @@ impl Browser {
         if drag_ended {
             testlog::event!("drag-ended-here", { "cause": "elsewhere" });
         }
+        let mut tab = None;
         let applied = match message {
             M::Key { key, ctrl, shift, alt, meta } => {
                 if ui::closes_settings(ui::SYSTEM, key.chord(ctrl, shift, alt, meta)) {
@@ -4328,6 +4344,7 @@ impl Browser {
                 #[cfg(feature = "test-hooks")]
                 ready_once(&mut self.settings_ready, &self.settings_view);
                 testlog::event!("settings-ready", {});
+                tab = self.settings_tab.ready();
                 false
             }
             M::Home { address } => match ui::home_setting(&address, wrapper::LOADS_FOLDERS) {
@@ -4365,7 +4382,7 @@ impl Browser {
         if drag_ended && !applied {
             self.apply_for(false);
         }
-        self.push_settings();
+        self.push_settings_at(tab);
     }
 
     fn check_lists_now(&mut self) {
@@ -4611,12 +4628,18 @@ under way, the window's notice, and each member of the trust switch with
 its setting. While the folder chosen isn't there
 (a drive unplugged since), and nothing else is to be said, the notice
 says so, and where downloads go meanwhile (review round 1): the window
-doesn't only show the system's folder as if it were the choice. It is
-logged as `settings`, with `open`.
+doesn't only show the system's folder as if it were the choice.
+`push_settings_at` sends it with the tab to show (`open_settings`'s),
+`push_settings` with none. It is logged as `settings`, with `open` and
+`tab`.
 
 ```rust
 impl Browser {
     fn push_settings(&self) {
+        self.push_settings_at(None);
+    }
+
+    fn push_settings_at(&self, tab: Option<ui::SettingsTab>) {
         let (s, notice, open) = (&self.ui.settings, &self.settings_notice, self.settings_open);
         let checked: Option<Vec<f64>> = self.lists.checks.iter().map(|c| c.as_ref().and_then(|c| c.checked)).collect();
         let lists_updated = checked.and_then(|c| c.into_iter().reduce(f64::min)).map(|secs| (secs * 1000.0).round());
@@ -4635,6 +4658,7 @@ impl Browser {
             notice: notice.1.clone(),
             trust: ui::MEMBERS.into_iter().map(|m| (m, s.trust.get(m))).collect(),
             trust_at_launch: s.trust_at_launch,
+            tab,
         };
         let mut state = state;
         if let Some(chosen) = s.downloads.as_ref().filter(|d| !d.is_dir() && notice.1.is_empty()) {
@@ -4651,7 +4675,7 @@ impl Browser {
                 "open": open, "home": state.home, "downloads": state.downloads, "zoom": state.zoom,
                 "appearance": state.appearance, "option_as_meta": state.option_as_meta, "lists_updated": state.lists_updated,
                 "checking": state.checking, "notice": state.notice, "trust": state.trust,
-                "trust_at_launch": state.trust_at_launch,
+                "trust_at_launch": state.trust_at_launch, "tab": state.tab,
             },
         );
         let json = serde_json::to_string(&state).expect("the settings' state serializes");

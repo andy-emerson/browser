@@ -3202,6 +3202,12 @@ def scenario_typed_password():
         s["action"] = t and logged(is_event("notice-action", id=nid, action="settings"), "Settings acted on", after=t)
         s["window"] = t and logged(is_event("settings-window", open=True), "the Settings window", after=t)
         s["gone"] = t and bell_at(t, 0, "the notice answered")
+        # At the Trust tab, where Passwords in addresses is (the
+        # coordinator, 2026-12-05).
+        s["tab state"] = t and settings_state(t, lambda d: d.get("open") is True, "the window's state, by the notice")
+        reads = iter(range(10 ** 6))
+        s["tab items"] = t and shows(lambda: settings_items(st, f"password notice's Settings {next(reads)}"),
+                                     lambda v: settings_tab_shown(v, "trust"), "the Trust tab shown")
         f = flip(st, True)
         if not f:
             return
@@ -3267,6 +3273,10 @@ def scenario_typed_password():
     check(f"{label}: the notice's Settings opens the Settings window, and answers it",
           bool(s.get("action")) and bool(s.get("window")) and bool(s.get("gone")),
           (s.get("action"), s.get("window"), s.get("gone")))
+    pw = (s.get("tab items") or {}).get("select#trust-address-passwords") or {}
+    check(f"{label}: ... at the Trust tab, Passwords in addresses shown, Rust naming it (tab: trust)",
+          (s.get("tab state") or {}).get("tab") == "trust" and settings_tab_shown(s.get("tab items"), "trust")
+          and pw.get("visible") is True, ((s.get("tab state") or {}).get("tab"), pw))
     auths = [e.get("auth") for e in (s.get("trusted asked") or [])]
     check(f"{label}: trusted, the address opens, and the server gets the typed name and password",
           bool(s.get("loaded")) and want_auth in auths, (s.get("loaded"), auths))
@@ -29049,6 +29059,9 @@ def scenario_favicons():
 #             checking, notice, trust}  the state sent to the window's page,
 #                                       and whether the window is open;
 #                                       trust: [[member, setting]] (M6 T28)
+#                                       tab: the tab the page is told to
+#                                       show ("trust" from a notice's
+#                                       Settings), else null
 #   trust-links {members, ends_pages}   a member of the trust switch set
 #                                       (members: {key: {link, looser}});
 #                                       ends_pages: every web page ended
@@ -29073,13 +29086,19 @@ def scenario_favicons():
 SETTINGS_HOME = "http://localhost:8080/settings-home"
 # The alternative kept (M6 T20): a Settings gear, not on the bar.
 GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
-# The Settings window's size on Linux (ui.md, settings_size): 8 px above
-# and below its three groups, each under a 28 px heading (M6 T35):
-# General's four settings' rows, Trust's note, At launch and its three
-# members' rows, and the block lists' (Terminal's group is the Mac's only).
-SETTINGS_SIZE = (400, 8 + 3 * 28 + 10 * 44 + 56 + 8)
-# Its groups (M6 T35): each a role=group labelled by its heading's id.
-SETTINGS_GROUPS = (("general-head", "General"), ("trust-head", "Trust"), ("lists-head", "Block lists"))
+# The Settings window's size (ui.md, settings_size): its row of tabs (38
+# px, the Human, 2026-12-05), then the taller of its two panels, Trust's:
+# 8 px above and below its two groups, each under a 28 px heading (M6
+# T35), Trust's note, At launch and its four members' rows, and the block
+# lists'. General's panel (General's four rows; Terminal's group is the
+# Mac's only) is shorter, so it shows empty ground under it.
+SETTINGS_SIZE = (400, 38 + 8 + 2 * 28 + 6 * 44 + 56 + 8)
+# Its tabs, in order, and the groups each one's panel holds on Linux (M6
+# T35): each a role=group labelled by its heading's id.
+SETTINGS_TABS = ("general", "trust")
+SETTINGS_TAB_GROUPS = {"general": (("general-head", "General"),),
+                       "trust": (("trust-head", "Trust"), ("lists-head", "Block lists"))}
+SETTINGS_GROUPS = SETTINGS_TAB_GROUPS["general"] + SETTINGS_TAB_GROUPS["trust"]
 # Which group each of the window's elements sits in on Linux (M6 T35), by
 # the id of the heading that labels it (settings-rects' `group`, its
 # nearest role=group as the page is laid out, not as its text reads).
@@ -29093,6 +29112,9 @@ SETTINGS_MEMBERSHIP = {
     "select#trust-address-passwords": "trust-head", "select#trust-at-launch": "trust-head",
     "div#lists-head": "lists-head", "button#check-lists": "lists-head", "span#lists-updated": "lists-head",
     "div#general-head": "general-head",
+    # The tabs and their panels sit in no group.
+    "div#tabs": None, "button#tab-general": None, "button#tab-trust": None, "div#panel-general": None,
+    "div#panel-trust": None,
 }
 SETTINGS_PLACE = [0, 0, *SETTINGS_SIZE]  # its page's place, in its own window
 
@@ -29231,7 +29253,8 @@ def panel_bottom_drawn(wid, place, what, panel="settings"):
     the page's rects had them inside its view): the ground just inside
     the bottom-left corner of `place` in the window `wid`, in its last
     row (for the downloads panel, its list's; for the Settings window,
-    under the block lists' name). Returns the pixel read last, or None. A
+    under the block lists' name on its Trust tab, empty ground on its
+    General tab). Returns the pixel read last, or None. A
     page's view put in the container after the downloads panel was drawn
     over its lower rows at 600 by 400 (M6 T18; `draw_stacked`,
     wrapper/linux.md)."""
@@ -29277,10 +29300,46 @@ def inside_all(items, names, place):
     return out
 
 
-SETTINGS_CONTROLS = ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance",
-                     "span#trust-note", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
-                     "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists",
-                     "span#lists-updated")
+# The window's controls and lines on Linux, by the tab whose panel holds
+# them (the Human, 2026-12-05).
+SETTINGS_TAB_CONTROLS = {
+    "general": ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance"),
+    "trust": ("span#trust-note", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
+              "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists", "span#lists-updated"),
+}
+# What Tab goes round on each tab, from the shown tab, on Linux: the tab,
+# then its panel's controls that take the keyboard, in the page's order.
+SETTINGS_TAB_ORDER = {
+    "general": ("button#tab-general", "input#home", "button#choose-downloads", "select#zoom", "select#appearance"),
+    "trust": ("button#tab-trust", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
+              "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists"),
+}
+
+
+def settings_tab_shown(items, tab):
+    """Whether a settings-rects answer shows the tab `tab` chosen: it
+    selected and in the Tab order, its panel shown, and every other tab
+    not selected, out of the Tab order, its panel hidden."""
+    def one(t, on):
+        b = (items or {}).get(f"button#tab-{t}") or {}
+        p = (items or {}).get(f"div#panel-{t}") or {}
+        return (b.get("selected") == str(on).lower() and b.get("tabindex") == ("0" if on else "-1")
+                and p.get("visible") is on)
+    return all(one(t, t == tab) for t in SETTINGS_TABS)
+
+
+def settings_tab(st, sid, tab, what):
+    """A real click on the Settings window's tab `tab` (`general`,
+    `trust`) in the window `sid`; then reads its elements until that tab
+    is shown (settings_tab_shown). Returns them then, or None."""
+    r = (((settings_items(st, f"the tabs, for {tab} ({what})") or {}).get(f"button#tab-{tab}")) or {}).get("rect")
+    if not (sid and isinstance(r, list) and r[2] > 0):
+        return None
+    click_rect(sid, r)
+    reads = iter(range(10 ** 6))
+    got = shows(lambda: settings_items(st, f"the {tab} tab, {what} {next(reads)}"),
+                lambda v: settings_tab_shown(v, tab), f"the {tab} tab shown ({what})")
+    return got if settings_tab_shown(got, tab) else None
 # The trust switch's members (ui.md, MEMBERS), by their keys, and each
 # one's three settings as the file and the page's lists write them.
 TRUST_MEMBERS = ("blocking", "site-data", "history", "address-passwords")
@@ -29299,8 +29358,11 @@ def scenario_settings():
        resizable (its size hints' minimum and maximum its size),
        transient for the browser's window, in the middle of it, with the
        keyboard; the browser's window loses the keyboard to it, and
-       nothing of it moves (no arrangement). Its controls are inside it,
-       drawn to its last row, and it starts at the defaults: home empty
+       nothing of it moves (no arrangement). It opens at its General
+       tab; a click on its Trust tab shows Trust's (the Human,
+       2026-12-05), the window the same size. Each tab's controls are
+       inside it, under the tabs, drawn to its last row, and it starts
+       at the defaults: home empty
        (the launcher), the system's Downloads folder, zoom 1, Option as
        Meta not shown (the Mac's only). The ☰ button shows nothing of it
        (no expanded, no ground), and pressed while the window is open it
@@ -29311,8 +29373,8 @@ def scenario_settings():
     3. Closing, as Linux's windows close: Escape (the page's key, judged
        by Rust), Ctrl+W (no row closed) and its close button (the
        window manager's WM_DELETE_WINDOW): each hides it and gives the
-       browser's window the keyboard back. Tab goes round its controls,
-       staying in it. A click in the browser's window leaves it open (a
+       browser's window the keyboard back. Tab goes round the General
+       tab and its controls, staying in it. A click in the browser's window leaves it open (a
        window, not a panel). The downloads panel closes as it opens (the
        browser's window losing the keyboard), and opens over the page
        while it is up, leaving it open. Moved, closed and opened again,
@@ -29384,6 +29446,10 @@ def scenario_settings():
         seen["transient"] = xprop(sid, "WM_TRANSIENT_FOR")
         seen["drawn"] = panel_bottom_drawn(sid, SETTINGS_PLACE, "at its size", "Settings window")
         seen["items"] = settings_items(st, "open")
+        # Its Trust tab, by a real click (the Human, 2026-12-05).
+        seen["trust items"] = settings_tab(st, sid, "trust", "in the first opening")
+        seen["trust geometry"] = window_geometry(sid)
+        seen["trust drawn"] = panel_bottom_drawn(sid, SETTINGS_PLACE, "on the Trust tab", "Settings window")
         b = next((i for i in our_items(st, "bar-rects", "☰, Settings open") or [] if i.get("mako") == MENU_BUTTON), {})
         seen["button"] = (b.get("expanded"), b.get("ground"))
         t = menu_button_click(st, wid, "with Settings open")
@@ -29436,11 +29502,10 @@ def scenario_settings():
             t = close_button(sid)
             seen["button closed"] = t and settings_closed(t, "by its close button")
             seen["button back"] = t and keyboard_back(t, "after its close button")
-        # Tab goes round its controls and stays in it.
+        # Tab goes round the General tab and its controls and stays in it
+        # (the Trust tab's own round is the settings-tabs scenario's).
         sid = seen["for tabs"] = settings_by_key("for Tab")
-        names = ["input#home", "button#choose-downloads", "select#zoom", "select#appearance", "select#trust-blocking",
-                 "select#trust-site-data", "select#trust-history", "select#trust-address-passwords",
-                 "select#trust-at-launch", "button#check-lists"]
+        names = list(SETTINGS_TAB_ORDER["general"])
         for key, want in [("Tab", n) for n in names] + [("Tab", names[0]), ("shift+Tab", names[-1])]:
             xdo("key", key)
             got = shows(lambda: focused_in(st, "settings-rects", "tab"), lambda v: v == want,
@@ -29688,9 +29753,17 @@ def scenario_settings():
           wid_hex in (seen.get("transient") or ""), (seen.get("transient"), wid_hex))
     check(f"{label}: on screen, the window is drawn down to its last row",
           is_panel_ground(seen.get("drawn")), seen.get("drawn"))
-    for n, ok, r in inside_all(seen.get("items"), SETTINGS_CONTROLS, SETTINGS_PLACE):
-        check(f"{label}: the window has {n}, shown, inside it", ok, r)
+    check(f"{label}: ... and on the Trust tab, at the same size",
+          is_panel_ground(seen.get("trust drawn")) and bool(geo) and seen.get("trust geometry") == geo,
+          (seen.get("trust drawn"), seen.get("trust geometry"), geo))
     items = seen.get("items") or {}
+    trust_items = seen.get("trust items") or {}
+    check(f"{label}: it opens at the General tab", settings_tab_shown(items, "general"),
+          {n: items.get(n) for n in ("button#tab-general", "button#tab-trust")})
+    check(f"{label}: control: a click on the Trust tab shows it", settings_tab_shown(trust_items, "trust"))
+    for tab, shown in (("general", items), ("trust", trust_items)):
+        for n, ok, r in inside_all(shown, SETTINGS_TAB_CONTROLS[tab], SETTINGS_PLACE):
+            check(f"{label}: the window has {n}, shown, inside it, on the {tab.capitalize()} tab", ok, r)
     check(f"{label}: Option as Meta isn't shown on Linux (the Mac's only)",
           (items.get("div#option-row") or {}).get("visible") is False, items.get("div#option-row"))
     page = (ROOT / "assets" / "chrome" / "settings.html").read_text()
@@ -29700,15 +29773,19 @@ def scenario_settings():
     labelled = re.findall(r'role="group" aria-labelledby="([\w-]+)"', page)
     check(f"{label}: its rows are in labelled groups (role=group, aria-labelledby): General, Terminal, Trust, Block lists",
           labelled == ["general-head", "terminal-head", "trust-head", "lists-head"], labelled)
-    for n, ok, r in inside_all(items, [f"div#{h}" for h, _ in SETTINGS_GROUPS], SETTINGS_PLACE):
-        check(f"{label}: the group heading {n} is shown, inside the window", ok, r)
-    top = lambda n: ((items.get(n) or {}).get("rect") or [None, None])[1]  # noqa: E731
-    order = ["div#general-head", "input#home", "select#appearance", "div#trust-head", "span#trust-note",
-             "select#trust-history", "select#trust-at-launch", "div#lists-head", "button#check-lists"]
-    tops = [top(n) for n in order]
-    check(f"{label}: ... each above its own rows, the groups in the Human's order",
-          all(isinstance(t, (int, float)) for t in tops) and tops == sorted(tops) and len(set(tops)) == len(tops),
-          list(zip(order, tops)))
+    for tab, shown in (("general", items), ("trust", trust_items)):
+        heads = [f"div#{h}" for h, _ in SETTINGS_TAB_GROUPS[tab]]
+        for n, ok, r in inside_all(shown, heads, SETTINGS_PLACE):
+            check(f"{label}: the group heading {n} is shown, inside the window, on the {tab.capitalize()} tab", ok, r)
+    orders = {"general": ["div#tabs", "div#general-head", "input#home", "select#appearance"],
+              "trust": ["div#tabs", "div#trust-head", "span#trust-note", "select#trust-history",
+                        "select#trust-at-launch", "div#lists-head", "button#check-lists"]}
+    for tab, shown in (("general", items), ("trust", trust_items)):
+        tops = [((shown.get(n) or {}).get("rect") or [None, None])[1] for n in orders[tab]]
+        check(f"{label}: ... on the {tab.capitalize()} tab, under the tabs, each above its own rows, the groups in "
+              "the Human's order",
+              all(isinstance(t, (int, float)) for t in tops) and tops == sorted(tops) and len(set(tops)) == len(tops),
+              list(zip(orders[tab], tops)))
     groups = {n: (items.get(n) or {}).get("group", "missing") for n in sorted(items)}
     check(f"{label}: ... each control and line sits in its own group, as laid out (settings-rects' group)",
           groups == SETTINGS_MEMBERSHIP,
@@ -29964,16 +30041,17 @@ def scenario_settings_controls():
     2. Default zoom: a click on the select opens its list; Down and Return
        choose the next level, 110%: the page sends it, and it is taken; the
        list's own menu leaves the window open.
-    3. Check for updates now: a click: the page sends it, and the lists'
-       check runs for the settings (blocklist-update).
-    4. Choose…: a click: the page sends it, and the folder the test hook's
+    3. Choose…: a click: the page sends it, and the folder the test hook's
        chooser answers (MAKO_TEST_FOLDER_CHOICE) is taken.
-    5. The Trust group's history list (M6 T28): a click opens it; Down
-       and Return choose "Never record": the page sends it, and it is
-       taken and saved.
-    6. Appearance (M6 T34): a click opens its list; Down and Return
+    4. Appearance (M6 T34): a click opens its list; Down and Return
        choose Light, after Follow the system: the page sends it, and it
        is applied and saved.
+    Then the Trust tab, by a click on it (the Human, 2026-12-05):
+    5. Check for updates now: a click: the page sends it, and the lists'
+       check runs for the settings (blocklist-update).
+    6. The Trust group's history list (M6 T28): a click opens it; Down
+       and Return choose "Never record": the page sends it, and it is
+       taken and saved.
 
     Fails if a control's handler in settings.html is gone or sends what
     Rust doesn't read."""
@@ -30004,8 +30082,7 @@ def scenario_settings_controls():
         if not items:
             return
         rect = lambda name: (items.get(name) or {}).get("rect")  # noqa: E731
-        if not all(rect(n) for n in ("input#home", "select#zoom", "button#check-lists", "button#choose-downloads",
-                                     "select#trust-history", "select#appearance")):
+        if not all(rect(n) for n in ("input#home", "select#zoom", "button#choose-downloads", "select#appearance")):
             s["missing"] = sorted(items)
             return
         # 1. Home. The click reaches the page a little after xdotool
@@ -30039,18 +30116,32 @@ def scenario_settings_controls():
         s["zoom"] = message("Zoom", t)
         s["zoom state"] = settings_state(t, lambda d: d.get("zoom") == 1.1, "the default zoom taken")
         s["t_zoom_end"] = time.time()
-        # 3. Check for updates now.
+        # 3. Choose…, answered by the test hook's chooser.
+        t = time.time()
+        click_rect(wid, rect("button#choose-downloads"))
+        s["choose"] = message("ChooseDownloads", t)
+        s["chosen"] = settings_state(t, lambda d: d.get("downloads") == str(chosen), "the chosen folder taken")
+        # 4. The appearance (M6 T34): Down and Return choose Light.
+        t = time.time()
+        click_rect(wid, rect("select#appearance"))
+        s["appearance focused"] = focused_on(st, "select#appearance")
+        xdo("key", "Down")
+        xdo("key", "Return")
+        s["appearance"] = message("Appearance", t)
+        s["appearance applied"] = logged(is_event("appearance", appearance="light"), "Light applied", after=t)
+        s["appearance saved"] = logged(is_event("settings-saved"), "settings.toml written for the appearance", after=t)
+        # The Trust tab's controls, its tab clicked first (the Human,
+        # 2026-12-05): their places are read again, as shown.
+        items = s["trust tab"] = settings_tab(st, wid, "trust", "for its controls")
+        if not items:
+            return
+        # 5. Check for updates now.
         t = time.time()
         click_rect(wid, rect("button#check-lists"))
         s["check"] = message("CheckLists", t)
         s["round"] = logged(is_event("blocklist-update", trigger="settings"), "the lists' check for the settings",
                             after=t)
-        # 4. Choose…, answered by the test hook's chooser.
-        t = time.time()
-        click_rect(wid, rect("button#choose-downloads"))
-        s["choose"] = message("ChooseDownloads", t)
-        s["chosen"] = settings_state(t, lambda d: d.get("downloads") == str(chosen), "the chosen folder taken")
-        # 5. A member of the trust switch (M6 T28): the history's list,
+        # 6. A member of the trust switch (M6 T28): the history's list,
         # Down and Return choose its next setting, never recording.
         t = time.time()
         click_rect(wid, rect("select#trust-history"))
@@ -30061,15 +30152,6 @@ def scenario_settings_controls():
         s["trust state"] = settings_state(t, lambda d: ["history", "always-safer"] in (d.get("trust") or []),
                                           "the history fixed at never recording")
         s["trust saved"] = logged(is_event("settings-saved"), "settings.toml written for the member", after=t)
-        # 6. The appearance (M6 T34): Down and Return choose Light.
-        t = time.time()
-        click_rect(wid, rect("select#appearance"))
-        s["appearance focused"] = focused_on(st, "select#appearance")
-        xdo("key", "Down")
-        xdo("key", "Return")
-        s["appearance"] = message("Appearance", t)
-        s["appearance applied"] = logged(is_event("appearance", appearance="light"), "Light applied", after=t)
-        s["appearance saved"] = logged(is_event("settings-saved"), "settings.toml written for the appearance", after=t)
 
     log = steps_run(None, drive, extra={"HOME": str(home_dir), "MAKO_TEST_FOLDER_CHOICE": json.dumps([str(chosen)])})
     ev = events(log)
@@ -30088,6 +30170,7 @@ def scenario_settings_controls():
     shut = [e["detail"] for e in ev if e["event"] == "settings-window" and e["detail"].get("open") is False
             and t0 and t1 and t0 <= e["t"] <= t1]
     check(f"{label}: the zoom's list leaves the window open", bool(t1) and shut == [], shut)
+    check(f"{label}: control: the Trust tab was shown by a click on it", bool(s.get("trust tab")))
     check(f"{label}: Check for updates now clicked: the page sends it, and the lists' check runs",
           bool(s.get("check")) and bool(s.get("round")))
     check(f"{label}: Choose… clicked: the page sends it, and the chooser's folder is taken",
@@ -30099,6 +30182,133 @@ def scenario_settings_controls():
     check(f"{label}: the appearance's list, its next choice taken: the page sends Light, which is applied and saved",
           s.get("appearance focused") is True and bool(s.get("appearance")) and bool(s.get("appearance applied"))
           and bool(s.get("appearance saved")), s.get("appearance") and s["appearance"]["detail"])
+
+
+def scenario_settings_tabs():
+    """The Settings window's tabs (the Human, 2026-12-05), on Linux,
+    driven by real input. Ctrl+, opens the window; then:
+
+    1. Its tabs: a tablist of two, General then Trust, each a tab, each
+       panel a tabpanel; it opens at General, selected and the only tab
+       in the Tab order, General's panel shown and Trust's hidden, the
+       General tab's controls shown inside the window and Trust's not.
+    2. A click on Trust shows Trust's panel, its controls inside the
+       window; a click on General shows General's again.
+    3. The keyboard, as a tablist takes it: Shift+Tab from the panel's
+       first control goes to the shown tab; Right and Left (round) and Home and End move between
+       the tabs, each showing its panel and keeping the keyboard on the
+       tab; Tab goes from the tab into its panel and round the panel's
+       controls back to the tab, never into the hidden panel; Shift+Tab
+       goes back.
+    4. The window's size never changes as the tabs change (X's geometry
+       after each), and is its size, SETTINGS_SIZE.
+    5. Choosing tabs sends Rust nothing (no settings-message).
+    6. Closed (Escape) on the Trust tab, the keyboard on one of its
+       controls, and opened again: it is at General, and Tab goes to the
+       General tab.
+
+    Fails on the code before the tabs: there is no tablist, and every
+    control is shown at once in a taller window."""
+    label = "settings tabs"
+    s = {"keys": [], "geos": []}
+
+    def focused_name(items):
+        return next((n for n, i in (items or {}).items() if i.get("focused") is True), None)
+
+    def press(st, sid, key, focus, tab):
+        xdo("key", key)
+        reads = iter(range(10 ** 6))
+        got = shows(lambda: settings_items(st, f"{key} to {focus} {next(reads)}"),
+                    lambda v: focused_name(v) == focus and settings_tab_shown(v, tab),
+                    f"{key}: the keyboard on {focus}, the {tab} tab shown")
+        s["keys"].append((key, focus, tab, focused_name(got), settings_tab_shown(got, tab)))
+        s["geos"].append((key, window_geometry(sid)))
+        return focused_name(got) == focus and settings_tab_shown(got, tab)
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        sid = s["sid"] = settings_by_key("for its tabs")
+        if not sid:
+            return
+        s["t0"] = time.time()
+        s["geo"] = window_geometry(sid)
+        s["open"] = settings_items(st, "opened")
+        # 2. Clicks.
+        s["click trust"] = settings_tab(st, sid, "trust", "by a click")
+        s["geos"].append(("click on Trust", window_geometry(sid)))
+        s["click general"] = settings_tab(st, sid, "general", "by a click back")
+        s["geos"].append(("click on General", window_geometry(sid)))
+        # 3. The keyboard, from the Home field (a click in it): Shift+Tab
+        # goes back to the shown tab.
+        gen, tru = SETTINGS_TAB_ORDER["general"], SETTINGS_TAB_ORDER["trust"]
+        home = ((s.get("click general") or {}).get("input#home") or {}).get("rect")
+        if not home:
+            return
+        click_rect(sid, home)
+        reads = iter(range(10 ** 6))
+        s["home focused"] = shows(lambda: focused_name(settings_items(st, f"home focused? {next(reads)}")),
+                                  lambda v: v == "input#home", "the Home field to have the keyboard")
+        steps = [("shift+Tab", gen[0], "general"), ("Right", tru[0], "trust")]
+        steps += [("Tab", n, "trust") for n in tru[1:]] + [("Tab", tru[0], "trust"), ("shift+Tab", tru[-1], "trust"),
+                                                           ("Tab", tru[0], "trust"), ("Left", gen[0], "general")]
+        steps += [("Tab", n, "general") for n in gen[1:]] + [("Tab", gen[0], "general")]
+        steps += [("End", tru[0], "trust"), ("Home", gen[0], "general"), ("Left", tru[0], "trust"),
+                  ("Right", gen[0], "general"), ("Right", tru[0], "trust"), ("Tab", tru[1], "trust")]
+        for key, focus, tab in steps:
+            if not press(st, sid, key, focus, tab):
+                return  # the rest would only wait in turn
+        watch_on(time.time(), 0.3)  # the subject: no message from any of it
+        s["messages"] = [e["detail"]["message"] for e in events(CURRENT["log"])
+                         if e["event"] == "settings-message" and e["t"] >= s["t0"]]
+        # 6. Closed on Trust, the keyboard on its first control; opened again.
+        t = s["t_close"] = time.time()
+        xdo("key", "Escape")
+        s["closed"] = settings_closed(t, "on the Trust tab")
+        s["again"] = s["closed"] and settings_by_key("again")
+        if s["again"]:
+            s["again items"] = settings_items(st, "opened again")
+            s["geos"].append(("opened again", window_geometry(sid)))
+            press(st, sid, "Tab", gen[0], "general")
+
+    steps_run(None, drive)
+    check(f"{label}: control: every step was reached, a click in the Home field giving it the keyboard",
+          bool(s.get("again")) and s.get("home focused") == "input#home", sorted(s))
+    page = (ROOT / "assets" / "chrome" / "settings.html").read_text()
+    names = re.findall(r'role="tab" [^>]*>([^<]+)</button>', page)
+    check(f"{label}: two tabs, named General and Trust, in that order", names == ["General", "Trust"], names)
+    items = s.get("open") or {}
+    roles = {n: (items.get(n) or {}).get("role") for n in ("div#tabs", "button#tab-general", "button#tab-trust",
+                                                          "div#panel-general", "div#panel-trust")}
+    check(f"{label}: ... a tablist of tabs, each panel a tabpanel",
+          roles == {"div#tabs": "tablist", "button#tab-general": "tab", "button#tab-trust": "tab",
+                    "div#panel-general": "tabpanel", "div#panel-trust": "tabpanel"}, roles)
+    for n, ok, r in inside_all(items, ("div#tabs", "button#tab-general", "button#tab-trust"), SETTINGS_PLACE):
+        check(f"{label}: ... {n} shown, inside the window", ok, r)
+    check(f"{label}: it opens at General: selected, in the Tab order, its panel shown, Trust's hidden",
+          settings_tab_shown(items, "general"),
+          {n: items.get(n) for n in ("button#tab-general", "button#tab-trust")})
+    for tab, shown in (("general", s.get("click general")), ("trust", s.get("click trust"))):
+        check(f"{label}: a click on the {tab.capitalize()} tab shows it", settings_tab_shown(shown, tab))
+        for n, ok, r in inside_all(shown, SETTINGS_TAB_CONTROLS[tab], SETTINGS_PLACE):
+            check(f"{label}: ... {n} shown, inside the window", ok, r)
+        other = [n for t, ns in SETTINGS_TAB_CONTROLS.items() if t != tab for n in ns]
+        seen = [n for n in other if ((shown or {}).get(n) or {}).get("visible") is not False]
+        check(f"{label}: ... and none of the other tab's", bool(shown) and seen == [], seen)
+    for key, focus, tab, got, on in s.get("keys") or [("?", "?", "?", None, False)]:
+        check(f"{label}: {key}: the keyboard on {focus}, the {tab.capitalize()} tab shown", got == focus and on,
+              (got, on))
+    geo = s.get("geo")
+    check(f"{label}: the window is its size, SETTINGS_SIZE", bool(geo) and tuple(geo[2:]) == SETTINGS_SIZE, geo)
+    changed = [(k, g) for k, g in s.get("geos") or [] if g != geo]
+    check(f"{label}: ... and it neither moves nor changes size as the tabs change ({len(s.get('geos') or [])} read)",
+          bool(geo) and len(s.get("geos") or []) > 10 and changed == [], changed)
+    check(f"{label}: choosing tabs sends Rust nothing", s.get("messages") == [], s.get("messages"))
+    again = s.get("again items") or {}
+    check(f"{label}: closed on Trust and opened again, it is at General, Trust's controls hidden",
+          bool(s.get("closed")) and settings_tab_shown(again, "general")
+          and all((again.get(n) or {}).get("visible") is False for n in SETTINGS_TAB_CONTROLS["trust"]),
+          {n: again.get(n) for n in ("button#tab-general", "button#tab-trust")})
 
 
 def scenario_settings_lists():
@@ -30140,7 +30350,8 @@ def scenario_settings_lists():
             r["after"] = settings_state(t, lambda d: d.get("checking") is False
                                         and (d.get("lists_updated") or 0) > r["before"]["lists_updated"],
                                         "the new time shown")
-            r["items"] = settings_items(st, "settings lists")
+            # The lists' line is on the Trust tab (the Human, 2026-12-05).
+            r["items"] = settings_tab(st, r["open"], "trust", "for the lists' time")
         steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
     check(f"{label}: control: the lists were installed at launch", bool(r.get("installed")))
     check(f"{label}: the window shows when the lists last updated", bool(r.get("before")), r.get("before"))
@@ -30268,7 +30479,8 @@ def scenario_trust_settings():
         t = time.time()
         s["open"] = settings_by_key("for the Trust group")
         s["first"] = s["open"] and settings_state(t, lambda d: d.get("open") is True, "the window's first state")
-        s["items"] = s["open"] and settings_items(st, "trust")
+        # The Trust group is on the Trust tab (the Human, 2026-12-05).
+        s["items"] = s["open"] and settings_tab(st, s["open"], "trust", "for the Trust group")
         s["shield before"] = shield_words(st, "the shield, every member following")
         for name, member, link in (("history", "history", "always-safer"), ("site data", "site-data", "always-safer")):
             m = trust_step(st, member, link)
@@ -30711,8 +30923,11 @@ def scenario_notice_trust_now():
 
 def scenario_notice_settings():
     """As notice-trust-now, with Settings: a real click on it, once the
-    line is expanded, opens the Settings window, and the notice goes (it
-    was answered); the switch stays untrusted."""
+    line is expanded, opens the Settings window at its Trust tab, where
+    At launch is (the coordinator, 2026-12-05), and the notice goes (it
+    was answered); the switch stays untrusted. Closed, and opened again
+    by Ctrl+, (Settings…), the window is at General: only a notice names
+    a tab."""
     reset_server_log()
     label = "notice settings"
     data = WORK / f"notice-settings-{time.time_ns()}"
@@ -30736,6 +30951,17 @@ def scenario_notice_settings():
         seen["window"] = logged(is_event("settings-window", open=True), "the Settings window to open", after=t)
         seen["gone"] = bell_at(t, 0, "the notice gone")
         watch_on(t, 0.5)  # the subject: no flip follows
+        # At the Trust tab, where At launch is (the coordinator, 2026-12-05).
+        seen["tab state"] = settings_state(t, lambda d: d.get("open") is True, "the window's state, opened by the notice")
+        reads = iter(range(10 ** 6))
+        seen["tab items"] = shows(lambda: settings_items(st, f"opened by the notice {next(reads)}"),
+                                  lambda v: settings_tab_shown(v, "trust"), "the Trust tab shown")
+        # Closed, and opened by Ctrl+, (Settings…): at General, as ever.
+        t = time.time()
+        xdo("key", "Escape")
+        if settings_closed(t, "after the notice's Settings") and settings_by_key("after the notice's Settings"):
+            seen["key state"] = settings_state(t, lambda d: d.get("open") is True, "the window's state, by Ctrl+,")
+            seen["key items"] = settings_items(st, "opened by Ctrl+,")
 
     steps_run(None, drive, data_dir=data)
     ev = events(CURRENT["log"])
@@ -30746,6 +30972,13 @@ def scenario_notice_settings():
           (seen.get("action"), seen.get("window"), seen.get("gone")))
     flips = [e for e in ev if e["event"] == "trust-changed"]
     check(f"{label}: ... and the switch stays untrusted", bool(seen.get("t")) and flips == [], flips)
+    tal = (seen.get("tab items") or {}).get("select#trust-at-launch") or {}
+    check(f"{label}: ... the window opening at the Trust tab, At launch's, Rust naming it (tab: trust)",
+          (seen.get("tab state") or {}).get("tab") == "trust" and settings_tab_shown(seen.get("tab items"), "trust")
+          and tal.get("visible") is True, ((seen.get("tab state") or {}).get("tab"), tal))
+    check(f"{label}: closed and opened again by Ctrl+, it opens at General, Rust naming no tab",
+          bool(seen.get("key state")) and seen["key state"].get("tab") is None
+          and settings_tab_shown(seen.get("key items"), "general"), (seen.get("key state") or {}).get("tab"))
 
 
 def scenario_notice_relevance():
@@ -32158,7 +32391,7 @@ def scenario_appearance():
     launcher = {d: scheme_colour("launcher/launcher.html", "--bg", d) for d in (False, True)}
     settings_bg = {d: scheme_colour("chrome/settings.html", "--bg", d) for d in (False, True)}
     ground = (WIN_W - 8, WIN_H - 8)  # the empty view's launcher, clear of its cards
-    under_lists = (6, SETTINGS_SIZE[1] - 6)  # the Settings window, under the block lists' name
+    settings_corner = (6, SETTINGS_SIZE[1] - 6)  # the Settings window's bottom left, its General tab's empty ground
     s = {}
 
     def told(st, what):
@@ -32214,14 +32447,14 @@ def scenario_appearance():
         if not sid:
             return
         s["first"] = settings_state(t0, lambda d: d.get("open") is True, "the window's first state")
-        s["light settings"] = pixel(sid, under_lists, settings_bg[False], "the Settings window's ground light")
+        s["light settings"] = pixel(sid, settings_corner, settings_bg[False], "the Settings window's ground light")
         # 2. Dark, live.
         c = s["dark"] = choose(st, "dark")
         if not c["t"]:
             return
         s["dark told"] = told(st, "dark")
         s["dark ground"] = pixel(wid, ground, launcher[True], "the launcher's ground dark, live")
-        s["dark settings"] = pixel(sid, under_lists, settings_bg[True], "the Settings window's ground dark, live")
+        s["dark settings"] = pixel(sid, settings_corner, settings_bg[True], "the Settings window's ground dark, live")
         # 3. Web pages while dark.
         t = time.time()
         if not (handled(st, "pane", {"type": "select", "row": "e2"}) and logged(loaded("e1"), "e1 to load", after=t)
@@ -32240,23 +32473,23 @@ def scenario_appearance():
         xdo("windowfocus", "--sync", sid)
         s["system"] = choose(st, "system")
         s["system told"] = told(st, "system from dark")
-        s["system settings"] = pixel(sid, under_lists, settings_bg[False], "the Settings window light, the system's")
+        s["system settings"] = pixel(sid, settings_corner, settings_bg[False], "the Settings window light, the system's")
         # 5. The system turns dark while the browser runs.
         s["turn dark"] = system_turns(1, "dark, following")
         s["turn dark told"] = told(st, "the system turned dark")
-        s["turn dark settings"] = pixel(sid, under_lists, settings_bg[True], "the Settings window dark, following")
+        s["turn dark settings"] = pixel(sid, settings_corner, settings_bg[True], "the Settings window dark, following")
         s["turn dark own"] = pixel(wid, mid[1], (0, 0, 0), "the page with a dark scheme dark, following")
         s["light"] = choose(st, "light")
-        s["light settings 2"] = pixel(sid, under_lists, settings_bg[False], "the Settings window light, Light chosen")
+        s["light settings 2"] = pixel(sid, settings_corner, settings_bg[False], "the Settings window light, Light chosen")
         s["hold light"] = system_turns(1, "dark again, Light chosen")
         s["hold light told"] = told(st, "Light held")
-        s["hold light settings"] = pixel(sid, under_lists, settings_bg[False], "the Settings window still light")
+        s["hold light settings"] = pixel(sid, settings_corner, settings_bg[False], "the Settings window still light")
         s["system now"] = choose(st, "system")
         s["system now told"] = told(st, "the system's, now dark")
         s["dark again"] = choose(st, "dark")
         s["hold dark"] = system_turns(2, "light, Dark chosen")
         s["hold dark told"] = told(st, "Dark held")
-        s["hold dark settings"] = pixel(sid, under_lists, settings_bg[True], "the Settings window still dark")
+        s["hold dark settings"] = pixel(sid, settings_corner, settings_bg[True], "the Settings window still dark")
         s["loads"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "page-load"
                       and e["detail"].get("started") and e["t"] >= s["t_live"]]
 
@@ -36971,6 +37204,7 @@ SCENARIOS = {
     "trust-fixed-blocking": scenario_trust_fixed_blocking,
     "trust-during-drag": scenario_trust_during_drag,
     "settings-controls": scenario_settings_controls,
+    "settings-tabs": scenario_settings_tabs,
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,
     "blocklists-popups": scenario_blocklists_popups,
