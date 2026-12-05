@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Suggestions</title>
+<style>
+/* The suggestion list (D216): a view of its own under the address field
+   while the user types (ui.md, suggest_panel): one row 32 px tall, eight
+   of them the view's height. Greys only, in both schemes, as the bar's. */
+/* The engine's own drawing (a scroll bar) in the scheme too. */
+:root { color-scheme: light dark; }
+:root { --bg: #f4f4f4; --line: #dcdcdc; --text: #1e1e1e; --muted: #5f5f5f; --button: #3e3e3e; --hover: #e6e6e6; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #242424; --line: #3c3c3c; --text: #ededed; --muted: #a4a4a4; --button: #d6d6d6; --hover: #333333; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+  font: 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; user-select: none; }
+body { border: 1px solid var(--line); border-top: 0; }
+#suggest { height: 100%; overflow-y: auto; }
+#suggest button { display: flex; align-items: center; width: 100%; height: 32px; padding: 0 12px; border: 0;
+  border-radius: 0; background: transparent; color: var(--button); font: inherit; font-size: 12px; cursor: pointer;
+  text-align: left; gap: 8px; overflow: hidden; }
+#suggest button:hover, #suggest button[aria-selected="true"] { background: var(--hover); }
+#suggest .addr { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="suggest" role="listbox" aria-label="Suggestions"></div>
+<script>
+"use strict";
+(() => {
+  const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+  // The list under the address field (D216). A press on a row tells Rust
+  // at once; the keys stay in the field.
+  const list = document.getElementById("suggest");
+  const paint = (state) => {
+    list.replaceChildren();
+    const rows = (state && state.rows) || [];
+    rows.forEach((row, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.mako = "row-" + i;
+      b.setAttribute("data-mako-text", "");
+      b.setAttribute("role", "option");
+      b.setAttribute("aria-selected", row.selected ? "true" : "false");
+      const line = document.createElement("span");
+      line.textContent = row.line || "";
+      b.append(line);
+      if (row.url) {
+        const addr = document.createElement("span");
+        addr.className = "addr";
+        addr.textContent = row.url;
+        b.append(addr);
+      }
+      b.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        send({ type: "pick", index: i });
+      });
+      list.append(b);
+    });
+  };
+  // Called by Rust. Only displayed, never trusted back.
+  window.mako = { show: paint };
+  send({ type: "ready" });
+})();
+</script>
+</body>
+</html>

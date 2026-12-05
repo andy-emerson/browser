@@ -10,12 +10,14 @@
   --bg: #f4f4f4; --line: #dcdcdc; --field: #ffffff; --field-line: #d5d5d5;
   --text: #1e1e1e; --muted: #5f5f5f; --button: #3e3e3e; --hover: #e6e6e6;
   --badge-bg: #3e3e3e; --badge-text: #ffffff; --focus: #5e5e5e; --focus-ring: rgba(94, 94, 94, 0.35);
+  --track: #dcdcdc; --fill: #6e6e6e;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #242424; --line: #363636; --field: #1b1b1b; --field-line: #3c3c3c;
     --text: #ededed; --muted: #a4a4a4; --button: #d6d6d6; --hover: #333333;
     --badge-bg: #d6d6d6; --badge-text: #1b1b1b; --focus: #a4a4a4; --focus-ring: rgba(164, 164, 164, 0.35);
+    --track: #3c3c3c; --fill: #b4b4b4;
   }
 }
 * { box-sizing: border-box; }
@@ -29,7 +31,7 @@ button:disabled { opacity: 0.35; cursor: default; }
 /* The keyboard's focus rings are greys of our own, never the engine's,
    which is drawn in the system's accent colour (blue on a Mac; B56):
    no colour in our interface. */
-button:focus-visible, #downloads.keyboard:focus, #menu.keyboard:focus, #bell.keyboard:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
+button:focus-visible, #menu.keyboard:focus, #bell.keyboard:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
 #rows[aria-expanded="true"] { background: var(--hover); }
 /* The shield (D130, D154, D171), a button of the bar right of the address
    field, the first there: the trust switch for the whole open web, not a
@@ -57,13 +59,19 @@ button:focus-visible, #downloads.keyboard:focus, #menu.keyboard:focus, #bell.key
   width: 26px; height: 26px; border-radius: 6px; }
 #star svg { width: 16px; height: 16px; }
 #star[aria-pressed="true"] svg { fill: currentColor; }
-/* The bell (the Human, 2026-12-04), the bar's last button: it opens and
-   closes the notice pane, which floats over the right edge of the pages,
-   and shows its ground while the pane is open, as the Sidebar's button does. Its badge
-   counts the notices open, none at 0: a small dark grey pill over the
-   bell's top right corner (light grey in the dark scheme), in our greys
-   (no colour). */
+/* The bell (the Human, 2026-12-04), the bar's last button, and since
+   2026-12-05 the one button of the right pane, Notices and Downloads: it
+   opens and closes the pane, which floats over the right edge of the
+   pages, and shows its ground while the pane is open, as the Sidebar's
+   button does. Its badge counts the notices open, none at 0: a small dark
+   grey pill over the bell's top right corner (light grey in the dark
+   scheme), in our greys (no colour). While a download is going on, a
+   progress bar along its foot, drawn as the Downloads tab draws one
+   download's: a rounded track filled darker as the bytes arrive. */
 #bell { position: relative; }
+#bell-progress { position: absolute; left: 7px; right: 7px; bottom: 3px; height: 3px; border-radius: 2px; background: var(--track);
+  overflow: hidden; pointer-events: none; }
+#bell-fill { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--fill); }
 #bell[aria-expanded="true"] { background: var(--hover); }
 #bell-badge { position: absolute; top: 3px; right: 2px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 8px;
   background: var(--badge-bg); color: var(--badge-text); font-size: 10px; font-weight: 600; line-height: 15px; text-align: center;
@@ -87,11 +95,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 /* The focused field's ring is a grey of the page's own in each scheme,
    not the engine's accent (no colour). */
 #input:focus { border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus-ring); }
-/* Downloads (D104, D172), right of the shield. The list it opens is a
-   panel of its own, a view that drops from it over the page
-   (assets/chrome/downloads.html; ui.md, downloads_panel), not part of
-   this page. */
-#downloads[aria-expanded="true"] { background: var(--hover); }
 /* The bar's last button: the same place on both systems, and working as
    each system expects (the Human, 2026-11-24; ui.md, MenuButton, which
    the bar's state gives as menuButton). On Linux it is ☰ and opens the
@@ -112,11 +115,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 </head>
 <body>
 <!-- The bar, left to right (D171): the rows-pane button, Back, Forward,
-     Reload, Home, New, the address field, the shield, Downloads, the
-     bar's way to the settings (D198): on Linux ☰, by its menu (D180),
-     whose Settings… opens them, and on the Mac the gear, which opens
-     them directly (menuButton); and last the bell, which opens the
-     notice pane (the Human, 2026-12-04).
+     Reload, Home, New, the address field, the shield, the bar's way to
+     the settings (D198): on Linux ☰, by its menu (D180), whose Settings…
+     opens them, and on the Mac the gear, which opens them directly
+     (menuButton); and last the bell, which opens the right pane, its
+     tabs Notices and Downloads (the Human, 2026-12-04 and 2026-12-05).
      The document's order is the bar's, so the keyboard reaches them in
      the order seen. -->
 <nav aria-label="Navigation bar">
@@ -164,17 +167,18 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   <button id="shield" type="button" aria-label="Blocking: click to trust the web" aria-pressed="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path class="outline" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/></svg>
   </button>
-  <button id="downloads" type="button" aria-label="Downloads" aria-expanded="false">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
-  </button>
   <button id="menu" type="button" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false">
     <svg id="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><!--menu-icon--></svg>
   </button>
-  <!-- The bell: its name says how many notices are open ("Notifications,
-       2 open"), its badge shows the count, none at 0. -->
-  <button id="bell" type="button" aria-label="Notifications, 0 open" title="Notifications, 0 open" aria-expanded="false">
+  <!-- The bell: its name says what it opens and how many notices are
+       open ("Notices and Downloads, 2 notices open"), and how far the
+       downloads going on have come; its badge shows the count, none at
+       0, and its foot the downloads' progress, none while none is going
+       on. -->
+  <button id="bell" type="button" aria-label="Notices and Downloads, 0 notices open" title="Notices and Downloads, 0 notices open" aria-expanded="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg>
     <span id="bell-badge" aria-hidden="true" data-mako-text hidden></span>
+    <span id="bell-progress" aria-hidden="true" hidden><span id="bell-fill"></span></span>
   </button>
 </nav>
 <div id="notice-live" role="status" aria-live="polite" data-mako-text></div>
@@ -186,15 +190,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const display = $("display"), input = $("input");
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
-    bell: { count: 0, open: false, latest: null }, paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
+    bell: { count: 0, open: false, latest: null, progress: null }, paneOpen: false, terminal: false, folder: "", emptyPage: false, nothingShown: false, trusted: false,
     // The shield's words before Rust's first state: the button's label
     // (ui.md, shield_label: untrusted, nothing fixed). `render` copies it
     // to the tooltip.
     shield: $("shield").getAttribute("aria-label"),
     refused: false, canReload: false, canGoHome: false,
     starrable: false, starred: false, menuButton: { opens: "menu", label: "Menu", title: "Menu" } };
-  // Whether the downloads panel is open (`window.mako.downloadsOpen`).
-  let downloadsOpen = false;
   // The ☰ button is expanded while its menu is open.
   const expanded = () => $("menu").setAttribute("aria-expanded", String(popupOpen === "menu"));
   // What the popup shows, if anything (`window.mako.popupOpen`): "menu",
@@ -292,10 +294,15 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     const starLabel = state.starred ? "Remove from Favorites" : "Add to Favorites";
     star.setAttribute("aria-label", starLabel);
     star.title = starLabel;
-    // The bell (ui.md, "The notices"): its name and badge say how many
-    // notices are open, and it is pressed in while the pane is.
-    const bell = $("bell"), count = state.bell.count;
-    const bellLabel = `Notifications, ${count} open`;
+    // The bell (ui.md, "The notices", "The right pane"): its name and
+    // badge say how many notices are open, its name and foot how far the
+    // downloads going on have come (in thousandths), and it is pressed in
+    // while the pane is.
+    const bell = $("bell"), count = state.bell.count, progress = state.bell.progress;
+    const going = progress === null || progress === undefined ? "" : `, downloading, ${Math.floor(progress / 10)}%`;
+    const bellLabel = `Notices and Downloads, ${count} ${count === 1 ? "notice" : "notices"} open${going}`;
+    $("bell-progress").hidden = going === "";
+    $("bell-fill").style.width = going === "" ? "0%" : `${(progress / 10).toFixed(1)}%`;
     bell.setAttribute("aria-label", bellLabel);
     bell.title = bellLabel;
     bell.setAttribute("aria-expanded", String(state.bell.open));
@@ -412,24 +419,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
   // Called by Rust. Only displayed, never trusted back.
   window.mako = {
-    // Whether the downloads panel is open (D172), as Rust holds it: the
-    // button shows it, and a press elsewhere in the bar closes it.
-    downloadsOpen(open) {
-      downloadsOpen = open;
-      $("downloads").setAttribute("aria-expanded", String(open));
-    },
-    // The panel closed on Escape (D172): the keyboard comes back to its
-    // button, with its focus ring, as a keyboard user expects. The last
-    // press in this page was the mouse's (on the button), after which
-    // focus() draws no ring, and WebKitGTK 2.52 doesn't take focus()'s
-    // `focusVisible` (T3's review, round 3: the ring stayed undrawn), so
-    // the button is marked (`keyboard`) and draws the ring itself until it
-    // loses the keyboard.
-    focusDownloads() {
-      const b = $("downloads");
-      b.classList.add("keyboard");
-      b.focus();
-    },
     // What the popup shows (D180), as Rust holds it: the ☰ button shows
     // whether its menu is open, and a press elsewhere in the bar closes it.
     popupOpen(open) {
@@ -437,14 +426,19 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       expanded();
     },
     // The menu closed on Escape: the keyboard comes back to its button,
-    // with its ring, as for the downloads panel (focusDownloads).
+    // with its focus ring, as a keyboard user expects. The last press in
+    // this page may have been the mouse's (on the button), after which
+    // focus() draws no ring, and WebKitGTK 2.52 doesn't take focus()'s
+    // `focusVisible` (T3's review, round 3: the ring stayed undrawn), so
+    // the button is marked (`keyboard`) and draws the ring itself until it
+    // loses the keyboard.
     focusMenu() {
       const b = $("menu");
       b.classList.add("keyboard");
       b.focus();
     },
-    // The notice pane closed on Escape: the keyboard comes back to the
-    // bell, with its ring, as for the downloads panel (focusDownloads).
+    // The right pane closed on Escape: the keyboard comes back to the
+    // bell, with its ring, as for the menu (focusMenu).
     focusBell() {
       const b = $("bell");
       b.classList.add("keyboard");
@@ -480,21 +474,17 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     },
   };
 
-  // A press in the bar outside the Downloads button closes the open
-  // downloads panel (D172), as a press anywhere outside it does: on the
-  // button, the button's own click opens or closes it instead.
+  // A press in the bar closes the open popup: the ☰ menu on a press
+  // anywhere but its button, whose click closes it itself, and a panel it
+  // opened on any.
   document.addEventListener("pointerdown", (e) => {
-    if (downloadsOpen && !$("downloads").contains(e.target)) send({ type: "close-downloads" });
-    // And so the open popup: the ☰ menu on a press anywhere but its
-    // button, whose click closes it itself, and a panel it opened on any.
     if (popupOpen && !(popupOpen === "menu" && $("menu").contains(e.target))) send({ type: "close-popup" });
   }, true);
 
   $("rows").addEventListener("click", () => send({ type: "toggle-pane" }));
-  // Names nothing: it opens or closes the notice pane.
-  $("bell").addEventListener("click", () => send({ type: "toggle-notices" }));
-  $("downloads").addEventListener("click", () => send({ type: "toggle-downloads" }));
-  $("downloads").addEventListener("blur", () => $("downloads").classList.remove("keyboard"));
+  // Names nothing, not even a tab: it opens or closes the right pane, at
+  // the tab Rust chooses.
+  $("bell").addEventListener("click", () => send({ type: "toggle-right-pane" }));
   // On the Mac the gear is Settings: it opens the Settings window, or
   // brings it to the front, as Settings… does. On Linux ☰ opens or
   // closes its menu.
