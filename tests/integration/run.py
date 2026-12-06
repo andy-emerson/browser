@@ -18682,8 +18682,8 @@ def scenario_menu():
           bool(seen.get("click command")) and bool(seen.get("click pane")))
     check(f"{label}: ... and closes the menu", bool(seen.get("click closed")))
     dl, b = seen.get("downloads"), seen.get("dl button")
-    check(f"{label}: the right pane's right edge is the window's, under the bell (DL_PANEL)",
-          dl == DL_PANEL and isinstance(b, list) and abs(dl[0] + dl[2] - (b[0] + b[2])) <= 8 + 0.5, (dl, b))
+    check(f"{label}: the right pane's right edge is the window's, under the bell (RIGHT_PANE)",
+          dl == RIGHT_PANE and isinstance(b, list) and abs(dl[0] + dl[2] - (b[0] + b[2])) <= 8 + 0.5, (dl, b))
     term = menu_rows(seen.get("terminal"))[0]
     tl = {t: menu_rows(sub)[0] for t, sub in seen["terminal levels"].items()}
     check(f"{label}: on a terminal Edit is hidden (find doesn't act there); File, View and Window are shown",
@@ -20101,7 +20101,7 @@ def open_list(st, wid, label, seen):
         # two (WebKitGTK takes a view's size at a frame it draws).
         tab = notices_until(st, f"the Downloads tab ({label})",
                             lambda i: (i.get("button#tab-downloads") or {}).get("visible") is True
-                            and inside_rect((i.get("button#tab-downloads") or {}).get("rect"), DL_PANEL), tries=40)
+                            and inside_rect((i.get("button#tab-downloads") or {}).get("rect"), RIGHT_PANE), tries=40)
         t = click_item(wid, tab.get("button#tab-downloads"))
         if t is None:
             return None
@@ -20686,7 +20686,7 @@ DL_UNDER = "http://localhost:8080/dl-under"
 # Where the right pane is in a 1200-wide, 800-tall window (ui.md,
 # notices_panel): the Sidebar's width at the window's right edge, from the
 # bar's bottom to the window's (the Human, 2026-12-04 and 2026-12-05).
-DL_PANEL = [1200 - 300, 44, 300, 800 - 44]
+RIGHT_PANE = [1200 - 300, 44, 300, 800 - 44]
 
 
 def panel_items_live(st, label):
@@ -20702,7 +20702,7 @@ def panel_items_live(st, label):
             if isinstance(i, dict)}
 
 
-def scenario_downloads_panel():
+def scenario_right_pane_downloads():
     """M5 part 2, T3 (D172, D121, D104), as the right pane's Downloads tab
     (the Human, 2026-12-05), on Linux. A page (/dl-under, all #0c0) is
     shown and a download is held part way. A real click on the bell opens
@@ -20724,7 +20724,7 @@ def scenario_downloads_panel():
     1200 by 800 and, opened again by the bell after a resize, at its
     Downloads tab (the tab shown last), at 600 by 400 over the page.
 
-    Then downloads_panel_keys_and_closing and downloads_panel_full_screen,
+    Then right_pane_downloads_keys_and_closing and right_pane_downloads_full_screen,
     below."""
     reset_server_log()
     DL_SEEN.clear()
@@ -20791,7 +20791,7 @@ def scenario_downloads_panel():
             return
         button_seen(st, "open", 1200, out["button"])
         out["items"] = panel_items_live(st, "open")
-        px, py, pw, ph = DL_PANEL
+        px, py, pw, ph = RIGHT_PANE
         inside, beside = (px + pw // 2, py + ph - 20), (px - 60, py + 100)
         out["pixels"] = shows(lambda: rgb_at(wid, [inside, beside]),
                               lambda v: bool(v[0] and v[1]) and hue_green(v[1]) and not hue_green(v[0]),
@@ -20855,7 +20855,7 @@ def scenario_downloads_panel():
         # 8. On screen, drawn whole: at 1200 by 800 (open since 7), and at
         # 600 by 400, opened by the bell after the resize, over the page.
         if out.get("cancelled"):
-            out["drawn 1200"] = panel_bottom_drawn(wid, DL_PANEL, "at 1200 by 800", "downloads")
+            out["drawn 1200"] = panel_bottom_drawn(wid, RIGHT_PANE, "at 1200 by 800", "downloads")
         t = time.time()
         if handled(st, "bar", {"type": "toggle-right-pane"}) and closed(t, "before the resize"):
             t = time.time()
@@ -20890,7 +20890,7 @@ def scenario_downloads_panel():
     check(f"{label}: control: real clicks on the bell and the Downloads tab opened the list, with the keyboard",
           bool(opn) and bool(out["focus"].get("open")), (opn, out["focus"].get("open")))
     check(f"{label}: the pane is placed at the window's right edge, the Sidebar's width, below the bar",
-          opn.get("notices") == DL_PANEL, opn.get("notices"))
+          opn.get("notices") == RIGHT_PANE, opn.get("notices"))
     check(f"{label}: the page isn't pushed or narrowed: its area and its place are the same open as closed",
           bool(opn) and opn.get("area") == before.get("area") and opn.get("pages") == before.get("pages")
           and before.get("area") == [0, 44, 1200, 756], (before.get("area"), opn.get("area"), opn.get("pages")))
@@ -20923,7 +20923,7 @@ def scenario_downloads_panel():
     check(f"{label}: ... and leaves the pane open", bool(out.get("stays-page")))
     check(f"{label}: a click in the bar's address field leaves it open", bool(out.get("stays-bar")))
     pane = out.get("pane-open") or {}
-    check(f"{label}: with the rows pane open, the pane is placed the same", pane.get("notices") == DL_PANEL
+    check(f"{label}: with the rows pane open, the pane is placed the same", pane.get("notices") == RIGHT_PANE
           and pane.get("pane") is True, pane.get("notices"))
     check(f"{label}: a click in the rows pane leaves it open", bool(out.get("stays-pane")))
     check(f"{label}: Escape closes it (the pane's close)", bool(out.get("closed-escape")) and bool(out.get("escape-msg")))
@@ -20945,8 +20945,8 @@ def scenario_downloads_panel():
     check(f"{label}: on screen, the pane is drawn down to its last row at 600 by 400",
           is_panel_ground(out.get("drawn 600")), out.get("drawn 600"))
 
-    downloads_panel_keys_and_closing()
-    downloads_panel_full_screen()
+    right_pane_downloads_keys_and_closing()
+    right_pane_downloads_full_screen()
 
 
 PANEL_READS = {"n": 0}
@@ -21000,7 +21000,7 @@ def click_window(wid, x, y):
     return t
 
 
-def downloads_panel_keys_and_closing():
+def right_pane_downloads_keys_and_closing():
     """T3's review, round 2, as the right pane's Downloads tab (the Human,
     2026-12-05: the pane floats and stays, closed only by the bell or
     Escape), on Linux. A row of two pages (/dl-under twice) and three
@@ -21083,7 +21083,7 @@ def downloads_panel_keys_and_closing():
                                                f"{key} to move the keyboard to {want}")))
         # A right-click inside the panel: WebKit's menu, the panel left open.
         before = set(top_windows())
-        px, py, pw, ph = DL_PANEL
+        px, py, pw, ph = RIGHT_PANE
         t = o["t_right"] = time.time()
         xdo("mousemove", "--window", wid, str(px + pw // 2), str(py + ph - 20), "click", "3")
         o["menu"] = wait_until(lambda: set(top_windows()) - before, "the pane's right-click menu on screen", x=True)
@@ -21219,7 +21219,7 @@ def downloads_panel_keys_and_closing():
           bool(o.get("dialog-sync")) and not pane_shut(ev, o.get("t_dialog"), o.get("t_dialog_end")))
 
 
-def downloads_panel_full_screen():
+def right_pane_downloads_full_screen():
     """T3's review, round 2, as the right pane (the Human, 2026-12-05: it
     stays until the bell or Escape closes it): a page going full screen
     hides the pane, which stays open, and it shows again where it was once
@@ -21248,7 +21248,7 @@ def downloads_panel_full_screen():
         t_out = time.time()
         xdo("key", "Escape")
         o["out"] = wait_server(lambda p: fsd(p) == "/report/fsd-state?in=0&n=A", "the page out of full screen", after=t)
-        o["back"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("notices") == DL_PANEL,
+        o["back"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("notices") == RIGHT_PANE,
                            "the pane shown again where it was", after=t_out)
         o["t_end"] = time.time()
 
@@ -40584,7 +40584,7 @@ SCENARIOS = {
     "logind-wake": scenario_logind_wake,
     "downloads": scenario_downloads,
     "download-buttons": scenario_download_buttons,
-    "downloads-panel": scenario_downloads_panel,
+    "downloads-panel": scenario_right_pane_downloads,
     "anchoring": scenario_anchoring,
     "own-anchoring": scenario_own_anchoring,
     "anchor-vanished": scenario_anchor_vanished,
