@@ -6248,8 +6248,9 @@ What asks, and what follows each answer:
   never leave a Markdown page: they act only on a web page's view
   (`user_load`, `focused_view`), and Back from an error page over a
   Markdown page only takes the error page away (`back_of`). The step
-  is kept (`closing.leaving`, a `Leave`, with the page it acts on) to be
-  taken again.
+  is kept (`closing.leaving`, a `Leaving`: the `Leave`, the page it acts
+  on, every page it changes, and the generation of the view it was asked
+  over) to be taken again.
 - **Reload** of a Markdown page (E8; `reload_asked`) asks whenever its
   file has unsaved edits, the last page showing it or not: Discard drops
   the one text every page of that file edits.
@@ -6279,8 +6280,10 @@ Then:
   again first, so the step acts on it whatever was selected meanwhile),
   which asks again only
   if an edit came while the download ran, so the edits it didn't write
-  aren't lost unasked. If it fails, nothing follows: the page stays, the
-  failure is in the right pane's Downloads as any download's, and a quit stops.
+  aren't lost unasked. If it fails, the step is not taken: the page
+  stays, the failure is in the right pane's Downloads as any download's,
+  a quit stops, and a leave ends as Cancel ends it, so an address typed
+  in the bar's field is given back to the field.
 - **Discard** drops the file's text (`discard`): every page editing the
   file reads it again from disk (`ensure_doc`), and the step is taken
   again, which now asks nothing. A new document has no file: its text
@@ -6300,33 +6303,44 @@ held (`unsaved_busy`): a second close or Reload of it, its bar's buttons
 and the toggle do nothing, and so does a navigation of it (an address
 typed, dropped or chosen, Home, a link followed), and no error page is
 put over it (`show_error_page`), as a document with a sheet takes
-nothing else. A leave asked over the split partner of the page typed in
-holds that page too, so nothing typed there can race the kept step. A
-request on a held page is dropped, not queued: an address typed over it
-is not given back to the field, and the drop is logged (`unsaved-held`,
-with the page and the page whose question holds it).
+nothing else. A leave holds every page it would change, whichever of
+them its question is over (`Leaving`'s `pages`: the page typed in and,
+for an address typed over a split half, the other half whose link mark
+it clears), so nothing done there can race the kept step. A request on a
+held page is dropped, not queued: an address typed over it is not given
+back to the field, and the drop is logged (`unsaved-held`, with the page
+and the page whose question or Download holds it).
 A second reason to ask about a page already asked takes the first's
-place, so the window closed while a page's close is asked about turns
-that question into the quit's, and Quit while a leave is asked replaces
-the leave: the leave's step is dropped, and Cancel then stops the quit
-without opening the field again. The page's view may go while it is held
+place, with no second question. A quit asks about one file at a time, so
+it takes a page's question only when it reaches that page's file, and
+then asks over that page: the close, Reload or leave asked there becomes
+the quit's question, a leave's kept step is dropped, and Cancel then
+stops the quit without opening the field again. Until then the earlier
+question stays up as it was, and its answer does what it would have
+done. The page's view may go while it is held
 (a navigation building a new view, or a flip of the switch ending it):
 the hold goes with the view (`unsaved_view_gone`, from `stop`). A
 question up goes with it as Cancel: a quit stops, and a leave's step is
 dropped without opening the field again or showing a page, so nothing
 navigates while a flip is ending the views. A Download being
-written goes on, and its step is taken when it ends (`wrote`) if the
-view that asked still runs, or if the step is the quit's, which is the
-window's and asks again about whatever is still unsaved; a close, a
-Reload or a leave whose view went is not taken (logged `unsaved-gone`;
-the leave's kept step is dropped).
+written goes on, and when it ends (`wrote`) its step is taken, or
+stopped if the write failed, as above, only if the view that asked still
+runs, or if the step is the quit's, which is the window's: the quit then
+asks again about whatever is still unsaved, or stops. A close, a Reload
+or a leave whose view went is neither taken nor stopped, whether the
+write failed or not (logged `unsaved-gone`): the leave's kept step is
+dropped if it is still the one that view's question kept (`Leaving`'s
+`gen`), and left alone if the page has been asked about again since,
+over its new view, so the old write never acts on the new question.
 
 The test log names each step: `unsaved-asked` (the page, why: `close`,
 `reload`, `quit` or `leave`, and the file), `unsaved-answer` (the page and its
 answer), `unsaved-wrote` (a download of the text written or not, and
 whether it saved the text's edits), `unsaved-then` (the step taken
-again), `unsaved-gone` (a step not taken, its view gone),
-`unsaved-held` (a request on a held page dropped),
+again), `unsaved-gone` (a step not taken, its view gone: whether its
+write succeeded, and whether a leave's kept step was dropped),
+`unsaved-held` (a request on a held page dropped, and the page whose
+question or Download holds it),
 `markdown-discarded`, and `window-close` (the window closed with nothing
 left to ask).
 

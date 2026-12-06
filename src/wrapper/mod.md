@@ -2289,6 +2289,13 @@ fn download_failure_for_test() -> Option<String> {
 }
 ```
 
+`MAKO_TEST_DOWNLOAD_GATE`, in a test-hooks build, names a named pipe
+that every Markdown download's job opens and reads to its end before it
+writes, logged as `markdown-download-gate`: the write waits there,
+holding its page's reader, until the test opens the pipe for writing and
+closes it (`markdown-unsaved-leave-write`'s scenario: a view that goes
+while its Download is being written). It waits on the pipe, not a timer.
+
 ```rust
 #[cfg(feature = "test-hooks")]
 fn download_gate_for_test() {
