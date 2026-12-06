@@ -301,7 +301,8 @@ fn window_mako_screen_is_only_in_a_test_hooks_build() {
 // (`LauncherView::ready`) has a name too common to search for:
 // main.tests.md checks it.
 
-const TEST_ONLY_STATE: &[&str] = &["bar_ready", "pane_ready", "panel_ready", "bar_seq", "pane_held", "pane_waiting"];
+const TEST_ONLY_STATE: &[&str] =
+    &["bar_ready", "pane_ready", "suggest_ready", "settings_ready", "popup_ready", "notices_ready", "bar_seq", "pane_held", "pane_waiting"];
 
 fn names(hay: &[u8], name: &str) -> bool {
     contains(hay, &format!("\0{name}\0"))

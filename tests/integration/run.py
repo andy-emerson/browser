@@ -38145,6 +38145,274 @@ def scenario_markdown_download_fail():
           [p.name for p in folder.iterdir()])
 
 
+def dl_listed(name, after, what, state="finished"):
+    """Waits for a `downloads` event listing an item named `name` in `state`."""
+    return logged(lambda e: e["event"] == "downloads" and any(
+        i.get("name") == name and i.get("state") == state for i in e["detail"]["items"]), what, after=after)
+
+
+def dl_last_items():
+    """The items of the latest `downloads` event."""
+    dl = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "downloads"]
+    return dl[-1]["items"] if dl else []
+
+
+def first_render(entry):
+    """Waits for `entry`'s first render to be served (markdown-render),
+    past the stall that holds it, so the reader is free again."""
+    return logged(lambda e: e["event"] == "markdown-render" and e["detail"].get("entry") == entry, f"{entry}'s first render", after=0)
+
+
+def scenario_markdown_download_page_gone():
+    """The W5 review's finding 1: a Markdown download ends whatever became
+    of the page's view while it was written, and finding 5: a quit's
+    question whose view goes is answered as Cancel.
+
+    The reader is held by MAKO_TEST_MARKDOWN_STALL (a render of stall-*.md
+    waits 6 s on its page's reader), so a Download asked after a render
+    waits behind it on the same reader.
+    1. stall-notes.md typed, in Preview, rendered; Reload (the reader held), then
+       Download; the page closed from the Sidebar before the write. The
+       download ends: listed finished, with its name, and the file is in
+       Downloads, whole.
+    2. stall-q.md restored and rendered, edited, then back in Preview (its render holds
+       the reader); the window's close button: asked; Return (Download),
+       and the switch flipped before the write ends (every Markdown view
+       ended). The download ends, its edits are saved, and the quit goes
+       on: the window closes, status 0.
+    3. q.md restored, edited; the close button: asked; the switch flipped
+       while the question is up: the question goes with its view, as
+       Cancel (unsaved-stopped, quit). The close button again asks again
+       (the edits are kept); Escape."""
+    label = "W5 download, its page gone"
+    stall = {"MAKO_TEST_MARKDOWN_STALL": "stall-:6"}
+    home, folder = unsaved_home("pg-close")
+    f = md_file("pg-close", "# Notes\n\nOne.\n", name="stall-notes.md")
+    seen = {}
+
+    def closed(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, "file://" + str(f), "e1", "stall-notes.md") is None:
+            return
+        if not first_render("e1"):
+            return
+        t = time.time()
+        handled(st, "bar", {"type": "reload"})
+        seen["stall"] = logged(lambda e: e["event"] == "markdown-stall", "the reload holds the reader", after=t)
+        t = ed_click(st, wid, "e1", "button#download", "Download while the reader is held")
+        seen["asked"] = t and logged(is_event("markdown-download-asked", entry="e1"), "Download asked", after=t)
+        t = seen["t close"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e1"}):
+            return
+        seen["closed"] = unsaved_closed("e1", t, "the page closed")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "the download's end reaches the list", after=t)
+        seen["listed"] = dl_listed("stall-notes.md", t, "listed finished, with its name")
+        seen["end"] = time.time()
+
+    steps_run(None, closed, extra={"HOME": str(home), **stall})
+    early = [e for e in events(CURRENT["log"]) if e["event"] == "markdown-download" and e["t"] < seen.get("t close", 0)]
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: the page closed before the download was written", bool(seen.get("closed")) and early == [], early)
+    check(f"{label}: a page closed during the write: its download is listed finished, with its name, and the file is there, whole",
+          ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True and bool(seen.get("listed"))
+          and (folder / "stall-notes.md").read_text() == "# Notes\n\nOne.\n", dl_last_items())
+
+    home, folder = unsaved_home("pg-quit")
+    q = md_file("pg-quit", "# Q\n", name="stall-q.md")
+    data = unsaved_rows("pg-quit", q)
+    seen = {}
+
+    def quit_flip(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", q, "stall-q.md") and first_render("e1")):
+            return
+        if unsaved_type(st, wid, "e1", "Q1", "# Q\nQ1", "stall-q.md, edited") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#preview", "Preview")
+        if not (t and ed_mode("e1", "preview", t, "in Preview")
+                and logged(lambda e: e["event"] == "markdown-stall", "its render holds the reader", after=t)):
+            return
+        t = close_button(wid)
+        if not unsaved_asked("e1", "quit", t, "the close button"):
+            return
+        t = seen["t download"] = time.time()
+        xdo("key", "Return")
+        seen["answer"] = logged(is_event("unsaved-answer", entry="e1", answer="Download"), "Return: Download", after=t)
+        seen["proc"] = CURRENT.get("proc")
+        msg = handled(st, "bar", TOGGLE)
+        seen["flipped"] = msg and logged(lambda e: e["event"] == "trust-changed", "the switch flipped", after=t)
+        seen["t flip"] = seen["flipped"] and seen["flipped"]["t"]
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "the download's end", after=t)
+        seen["wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the download told to the text", after=t)
+        seen["closed"] = logged(lambda e: e["event"] == "window-close", "the quit goes on: the window closed", after=t)
+        seen["gone"] = wait_until(lambda: not xdo("search", "--onlyvisible", "--name", "Mako"), "the browser's window gone", x=True)
+        seen["end"] = time.time()
+
+    ev = events(steps_run(None, quit_flip, data_dir=data, extra={"HOME": str(home), **stall}))
+    written = [e["t"] for e in ev if e["event"] == "markdown-download"]
+    code = seen["proc"].returncode if seen.get("proc") else None
+    check(f"{label}, quitting: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}, quitting: control: the switch flipped before the download was written",
+          bool(seen.get("t flip")) and bool(written) and seen["t flip"] < written[0], {"flip": seen.get("t flip"), "written": written})
+    check(f"{label}, quitting: the download ends, saves the edits, and the quit goes on: window closed, status 0",
+          ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True
+          and ((seen.get("wrote") or {}).get("detail") or {}).get("saved") is True
+          and bool(seen.get("closed")) and seen.get("gone") is True and code == 0, {"wrote": seen.get("wrote"), "code": code})
+    check(f"{label}, quitting: the edited text is in Downloads",
+          (folder / "stall-q.md").exists() and (folder / "stall-q.md").read_text() == "# Q\nQ1", [p.name for p in folder.iterdir()])
+
+    home, folder = unsaved_home("pg-ask")
+    a = md_file("pg-ask", "# A\n", name="q.md")
+    data = unsaved_rows("pg-ask", a)
+    seen = {}
+
+    def ask_flip(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "q.md")):
+            return
+        if unsaved_type(st, wid, "e1", "A1", "# A\nA1", "q.md, edited") is None:
+            return
+        t = close_button(wid)
+        if not unsaved_asked("e1", "quit", t, "the close button"):
+            return
+        t = seen["t flip"] = time.time()
+        if not handled(st, "bar", TOGGLE):
+            return
+        seen["stopped"] = logged(is_event("unsaved-stopped", entry="e1", then="quit"), "the question gone: Cancel", after=t)
+        seen["rebuilt"] = logged(is_event("editor-ready", entry="e1"), "e1's view built again", after=t)
+        time.sleep(0.5)
+        t = seen["t again"] = close_button(wid)
+        seen["again"] = unsaved_asked("e1", "quit", t, "the close button again")
+        t = time.time()
+        xdo("key", "Escape")
+        seen["cancel"] = logged(is_event("unsaved-stopped", entry="e1", then="quit"), "Escape: Cancel", after=t)
+        time.sleep(0.5)
+        seen["end"] = time.time()
+
+    ev = events(steps_run(None, ask_flip, data_dir=data, extra={"HOME": str(home)}))
+    closes = [e for e in ev if e["event"] == "window-close"]
+    check(f"{label}, asking: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}, asking: a flip while the quit's question is up stops the quit, as Cancel", bool(seen.get("stopped")) and closes == [],
+          closes)
+    check(f"{label}, asking: the edits are kept: closing again asks again", bool(seen.get("again")) and bool(seen.get("cancel")))
+    check(f"{label}, asking: nothing was downloaded", list(folder.iterdir()) == [], [p.name for p in folder.iterdir()])
+
+
+def scenario_markdown_download_waiting():
+    """The W5 review's finding 2: a Download waiting for another page's
+    read of the file is not lost when that page closes first.
+
+    stall-w.md restored twice in one lane, e1 and e2 (both named, so one
+    text). MAKO_TEST_MARKDOWN_STALL holds each page's reader 8 s at its
+    first render. e1: Edit, so its read of the file waits behind the
+    stall; e2: Download, which waits for that read (from: waiting). e1
+    closed from the Sidebar (nothing asked: no text yet). e2's download
+    starts: listed finished, with its name, the file whole in Downloads."""
+    label = "W5 download waiting on a closed page's read"
+    home, folder = unsaved_home("waiting")
+    f = md_file("waiting", "# W\n", name="stall-w.md")
+    data = unsaved_rows("waiting", f, f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", f, "e1") and unsaved_ready("e2", f, "e2")):
+            return
+        t = ed_click(st, wid, "e1", "button#edit", "e1: Edit")
+        if not (t and ed_mode("e1", "edit", t, "e1 in Edit")):
+            return
+        t = ed_click(st, wid, "e2", "button#download", "e2: Download")
+        seen["asked"] = t and logged(is_event("markdown-download-asked", entry="e2"), "e2's Download asked", after=t)
+        t = seen["t close"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e1"}):
+            return
+        seen["closed"] = unsaved_closed("e1", t, "e1 closed")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "e2's download ends", after=t)
+        seen["listed"] = dl_listed("stall-w.md", t, "listed finished, with its name")
+        seen["end"] = time.time()
+
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home), "MAKO_TEST_MARKDOWN_STALL": "stall-:8"}))
+    asked = ((seen.get("asked") or {}).get("detail") or {}).get("from")
+    docs = [e for e in ev if e["event"] == "markdown-doc" and e["t"] < seen.get("t close", 0)]
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: e2's Download waited for e1's read, and e1 closed before it came",
+          asked == "waiting" and docs == [], {"from": asked, "docs": docs})
+    check(f"{label}: the waiting download starts once the page reading closes: listed finished, the file whole",
+          ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True and bool(seen.get("listed"))
+          and (folder / "stall-w.md").exists() and (folder / "stall-w.md").read_text() == "# W\n", dl_last_items())
+
+
+def scenario_markdown_doc_pruned():
+    """The W5 review's finding 3: a file's text goes with the last page
+    that shows it by its key (address, and whether a link made it), not by
+    its address alone.
+
+    notes.md is shown twice: by e1, reached by a link from index.md
+    (judged), in lane e9, and by e2, named, in lane e8. e2: Edit, a word
+    typed, Ctrl+S (downloaded, so saved); e2 closed (nothing asked). A new
+    lane, notes.md typed, Edit: the editor holds the file as it is on
+    disk, not the text e2 edited."""
+    label = "W5 a text pruned by its key"
+    home, folder = unsaved_home("pruned")
+    root = WORK / f"pruned-{time.time_ns()}"
+    root.mkdir()
+    index, notes = root / "index.md", root / "notes.md"
+    index.write_text("# Index\n\n[notes](notes.md)\n")
+    notes.write_text("# N\n")
+    notes_url = "file://" + str(notes)
+    data = WORK / f"pruned-data-{time.time_ns()}"
+    write_rows(data, [("e9", ("e1", "file://" + str(index), "page"), None), ("e8", ("e2", notes_url, "page"), None)])
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e9"})):
+            return
+        if not md_opened("e1", "file://" + str(index), 0, "index.md opened"):
+            return
+        time.sleep(0.5)
+        t = md_key_link(wid, ["Tab", "Return"], "notes")
+        seen["judged"] = md_opened("e1", notes_url, t, "notes.md in e1's place, by the link")
+        if not (seen["judged"] and handled(st, "pane", {"type": "select", "row": "e8"}) and unsaved_ready("e2", notes, "e2")):
+            return
+        if unsaved_type(st, wid, "e2", "X", "# N\nX", "e2, edited") is None:
+            return
+        t = time.time()
+        xdo("key", "ctrl+s")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "Ctrl+S: downloaded", after=t)
+        time.sleep(0.5)
+        t = seen["t close"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e2"}):
+            return
+        seen["closed"] = unsaved_closed("e2", t, "e2 closed")
+        time.sleep(0.5)
+        if not new_lane_launcher(st, "a new lane"):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": notes_url}):
+            return
+        entry = seen["entry"] = md_opened_at(notes_url, t, "notes.md typed again")
+        if not (entry and logged(is_event("editor-ready", entry=entry), "its editor's page ready", after=t)):
+            return
+        t = ed_click(st, wid, entry, "button#edit", "Edit")
+        if not (t and ed_mode(entry, "edit", t, "in Edit")):
+            return
+        seen["text"] = ed_wait_text(st, entry, "# N\n", "the editor holds the file as it is on disk")
+        seen["end"] = time.time()
+
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+    asked = [e for e in ev if e["event"] == "unsaved-asked"]
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: e1 reached notes.md by the link, judged",
+          ((seen.get("judged") or {}).get("detail") or {}).get("judged") is True, seen.get("judged"))
+    check(f"{label}: control: e2's edits were downloaded, and it closed asking nothing",
+          bool(seen.get("saved")) and bool(seen.get("closed")) and asked == [], asked)
+    check(f"{label}: notes.md named again is edited from the file, not from the closed page's text",
+          seen.get("text") == "# N\n" and notes.read_text() == "# N\n", seen.get("text"))
+
+
 # ------------------------------------------------------------------ W5 task 4: closing with unsaved edits
 
 def unsaved_home(tag):
@@ -40484,6 +40752,9 @@ SCENARIOS = {
     "markdown-judged-doc": scenario_markdown_judged_doc,
     "markdown-download": scenario_markdown_download,
     "markdown-download-fail": scenario_markdown_download_fail,
+    "markdown-download-page-gone": scenario_markdown_download_page_gone,
+    "markdown-download-waiting": scenario_markdown_download_waiting,
+    "markdown-doc-pruned": scenario_markdown_doc_pruned,
     "markdown-unsaved-close": scenario_markdown_unsaved_close,
     "markdown-unsaved-download": scenario_markdown_unsaved_download,
     "markdown-unsaved-rules": scenario_markdown_unsaved_rules,

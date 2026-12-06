@@ -2063,7 +2063,7 @@ fn download(folder: Option<&Path>, name: &OsStr, text: DownloadText, reach: &vie
         DownloadText::Edited(bytes) => bytes,
         DownloadText::File => file_text(reach)?,
     };
-    let original = (!reach.moved()).then(|| std::fs::metadata(reach.file()).ok()).flatten();
+    let original = original(reach).and_then(|file| std::fs::metadata(file).ok());
     let mode = original.map_or(0o666, |m| m.permissions().mode() & 0o777);
     write_new(folder, name, mode, |file| {
         use std::io::Write as _;
@@ -2074,6 +2074,10 @@ fn download(folder: Option<&Path>, name: &OsStr, text: DownloadText, reach: &vie
         }
         file.write_all(&bytes)
     })
+}
+
+fn original(reach: &viewer::markdown::Reach) -> Option<&Path> {
+    (!reach.is_new() && !reach.moved()).then(|| reach.file())
 }
 
 fn file_text(reach: &viewer::markdown::Reach) -> Result<Vec<u8>, String> {

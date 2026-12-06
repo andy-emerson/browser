@@ -1425,6 +1425,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
+            Event::UserEvent(AppEvent::View { key, event: ViewEvent::Saved { n, saved } }) => self.markdown_saved(&key.page, n, saved),
             Event::UserEvent(AppEvent::View { key, event }) if self.is_error_view(&key) => {
                 self.error_view_event(&key.page, event);
             }
@@ -3011,7 +3012,7 @@ impl Browser {
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
             ViewEvent::Grid(message) => self.handle_grid(id, message),
             ViewEvent::TableReply(reply) => self.table_reply(id, reply),
-            ViewEvent::ErrorPage(_) | ViewEvent::SignInSent { .. } => {}
+            ViewEvent::ErrorPage(_) | ViewEvent::SignInSent { .. } | ViewEvent::Saved { .. } => {}
             ViewEvent::Dropped { items, from_view } => self.dropped(id, &items, from_view),
             ViewEvent::DragOver(on) => self.launcher_drag(id, on),
             ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
@@ -3050,7 +3051,6 @@ impl Browser {
             ViewEvent::Editor(message) => self.handle_editor(id, message),
             ViewEvent::MarkdownRead { url, judged, read } => self.markdown_read((url, judged), read),
             ViewEvent::Rendered(how) => self.rendered(id, how),
-            ViewEvent::Saved { n, saved } => self.markdown_saved(id, n, saved),
             ViewEvent::Unsaved(answer) => self.unsaved_answered(id, answer),
             ViewEvent::FileBehind { link, file } => self.open_file_behind(id, &file, &wrapper::take_link_title(key, &link)),
             ViewEvent::FileChecked { url, refused } => self.file_checked(id, &url, refused),
@@ -4992,6 +4992,8 @@ impl Browser {
     }
 
     fn stop(&mut self, id: &str) {
+        self.downloads_unwaited(id);
+        self.unsaved_view_gone(id);
         let appended = self.history.end(id);
         self.appended(id, appended);
         self.maker.governing.borrow_mut().remove(id);
@@ -5819,7 +5821,9 @@ impl Browser {
 
     fn prune_docs(&mut self) {
         let rows = self.ui.rows.rows();
-        self.docs.retain(|(url, _), _| rows.iter().flat_map(|r| &r.pages).any(|p| p.url == *url));
+        let pages = rows.iter().flat_map(|r| &r.pages);
+        let shown: std::collections::HashSet<DocKey> = pages.map(|p| self.page_doc_key(&p.id, &p.url)).collect();
+        self.docs.retain(|key, _| shown.contains(key));
     }
 }
 ```
@@ -6073,8 +6077,12 @@ impl Browser {
     }
 
     fn start_download(&mut self, id: &str) -> Option<u64> {
-        let Some(Running::Markdown(m)) = self.running.get(id) else { return None };
         let n = self.downloads.number();
+        let Some(Running::Markdown(m)) = self.running.get(id) else {
+            self.download_changed(n, ui::DownloadEvent::Started);
+            self.markdown_saved(id, n, Err("gone".to_string()));
+            return Some(n);
+        };
         let key = m.doc_key();
         let text = match self.docs.get(&key) {
             Some(Doc::Ready { buffer, endings }) => {
@@ -6092,6 +6100,19 @@ impl Browser {
         wrapper::save_download(&m.reader, wrapper::downloads_folder(), name, text, m.reach.clone(), &m.to, n);
         self.download_changed(n, ui::DownloadEvent::Started);
         Some(n)
+    }
+
+    fn downloads_unwaited(&mut self, id: &str) {
+        let Some(Running::Markdown(m)) = self.running.get(id) else { return };
+        let key = m.doc_key();
+        let reading = matches!(self.docs.get(&key), Some(Doc::Reading { page, gen }) if page == id && *gen == m.gen);
+        let (due, waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.downloads_due).into_iter().partition(|(page, k)| page == id || (reading && *k == key));
+        self.downloads_due = waiting;
+        for (page, _) in due {
+            testlog::event!("markdown-download-unwaited", { "entry": page, "stopped": id });
+            self.start_download(&page);
+        }
     }
 
     fn markdown_saved(&mut self, id: &str, n: u64, saved: Result<(PathBuf, u64), String>) {
@@ -6210,7 +6231,13 @@ impl Then {
 struct Writing {
     key: DocKey,
     revision: editor::Revision,
-    follows: Option<String>,
+    follows: Option<Follows>,
+}
+
+struct Follows {
+    page: String,
+    then: Then,
+    gen: u64,
 }
 
 #[derive(Default)]
@@ -6378,7 +6405,7 @@ impl Browser {
             }
             editor::Unsaved::Download => match self.download_markdown(id).and_then(|n| self.closing.writing.get_mut(&n)) {
                 Some(writing) => {
-                    writing.follows = Some(id.to_string());
+                    writing.follows = Some(Follows { page: id.to_string(), then, gen });
                     self.closing.held.insert(id.to_string(), (then, gen));
                 }
                 None => self.unsaved_stopped(id, then),
@@ -6394,12 +6421,31 @@ impl Browser {
             }
             _ => false,
         };
-        testlog::event!("unsaved-wrote", { "ok": ok, "saved": saved, "follows": writing.follows });
-        let Some(id) = writing.follows else { return };
-        let Some((then, _)) = self.closing.held.remove(&id) else { return };
+        testlog::event!("unsaved-wrote", { "ok": ok, "saved": saved, "follows": writing.follows.as_ref().map(|f| &f.page) });
+        let Some(Follows { page: id, mut then, gen }) = writing.follows else { return };
+        if let Some(&(held, _)) = self.closing.held.get(&id).filter(|(_, g)| *g == gen) {
+            then = held;
+            self.closing.held.remove(&id);
+        }
+        let asking = self.running.get(&id).is_some_and(|r| r.gen() == gen);
         match ok {
-            true => self.unsaved_then(&id, then),
+            true if asking || then == Then::Quit => self.unsaved_then(&id, then),
+            true => testlog::event!("unsaved-gone", { "entry": id, "then": then.name() }),
             false => self.unsaved_stopped(&id, then),
+        }
+    }
+
+    fn unsaved_view_gone(&mut self, id: &str) {
+        let Some(gen) = self.running.get(id).map(Running::gen) else { return };
+        let Some(&(then, held)) = self.closing.held.get(id) else { return };
+        if held != gen {
+            return;
+        }
+        self.closing.held.remove(id);
+        let follows = self.closing.writing.values_mut().find_map(|w| w.follows.as_mut().filter(|f| f.page == id && f.gen == gen));
+        match follows {
+            Some(follows) => follows.then = then,
+            None => self.unsaved_stopped(id, then),
         }
     }
 

@@ -1339,6 +1339,10 @@ impl Reach {
         self.judged
     }
 
+    pub fn is_new(&self) -> bool {
+        self.new
+    }
+
     pub fn moved(&self) -> bool {
         self.judged && self.real() != Some(self.file.as_path())
     }
