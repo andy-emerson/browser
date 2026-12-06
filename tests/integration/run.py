@@ -38553,6 +38553,196 @@ def scenario_markdown_unsaved_quit():
           and [e for e in ev if e["event"] == "unsaved-asked"] == [], code)
 
 
+def unsaved_field(st, what):
+    """The bar's address field as it is now: (value, focused) of its
+    input#input while it is open, or (None, None)."""
+    items = our_items(st, "bar-rects", what) or []
+    field = next((i for i in items if i.get("mako") == "input#input" and i.get("visible") is True), None)
+    return (field.get("value"), field.get("focused")) if field else (None, None)
+
+
+def scenario_markdown_unsaved_leave():
+    """W5 task 12: leaving the last page that shows a file with unsaved
+    edits asks first, as closing it does: an address typed over it, Home,
+    and a link in its preview to another Markdown file followed in its
+    place. Back and Forward never act on a Markdown page (no history), so
+    they aren't asked about.
+
+    Run 1, a.md alone in its lane, edited:
+    1. b.md's address typed in the field (a real click, typing, Return):
+       asked (then leave) over e1. Escape (Cancel): the page stays on a.md,
+       and the field is open again holding the typed address, with the
+       keyboard.
+    2. Return in it: asked again. Discard, clicked: a.md's text is dropped,
+       and e1 opens b.md. Nothing downloaded; a.md on disk as it was.
+    3. b.md edited, then the bar's Home: asked. Return (Download): b.md's
+       edited text is downloaded, and then e1 is the launcher.
+    Run 2, c.md (linking d.md) alone, edited, in Preview: its link
+    followed (Tab, Return): asked; Escape: stays on c.md, nothing
+    followed. Followed again: asked; Discard: d.md opens in e1.
+    Run 3: a new document (mako-new:1) with "Draft" typed: b.md's address
+    typed over it asks; Discard: the text dropped, b.md opens there. Then
+    a.md, edited and split: an address typed over the editor half asks
+    nothing (the preview half still shows the file, its edits kept)."""
+    home, downloads = unsaved_home("leave")
+    folder = WORK / f"unsaved-leave-files-{time.time_ns()}"
+    folder.mkdir()
+    a, b, c, d = (folder / f"{n}.md" for n in "abcd")
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    c.write_text("# C\n\n[To D](d.md)\n")
+    d.write_text("# D\n")
+    url = {n: "file://" + str(folder / f"{n}.md") for n in "abcd"}
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "A1", "# A\nA1", "a.md, edited") is None:
+            return
+        t = seen["t1"] = time.time()
+        type_address(wid, url["b"])
+        if not unsaved_asked("e1", "leave", t, "an address typed over a.md"):
+            return
+        t = seen["t cancel"] = time.time()
+        xdo("key", "Escape")
+        seen["cancel"] = logged(is_event("unsaved-stopped", entry="e1", then="leave"), "Escape: Cancel", after=t)
+        seen["field"] = shows(lambda: unsaved_field(st, "the field after Cancel"), lambda f: f == (url["b"], True),
+                              "the field open again with the typed address")
+        t = seen["t2"] = time.time()
+        xdo("key", "Return")
+        asked = unsaved_asked("e1", "leave", t, "Return in the field again")
+        if not asked:
+            return
+        t = unsaved_discard(wid, asked[2])
+        seen["discard"] = logged(is_event("unsaved-answer", entry="e1", answer="Discard"), "Discard clicked", after=t)
+        seen["discarded"] = logged(is_event("markdown-discarded", url=url["a"]), "a.md's text dropped", after=t)
+        seen["b"] = md_opened("e1", url["b"], t, "b.md opens in e1")
+        if not (seen["b"] and logged(is_event("editor-ready", entry="e1"), "b.md's bar ready", after=t)):
+            return
+        if unsaved_type(st, wid, "e1", "B1", "# B\nB1", "b.md, edited") is None:
+            return
+        t = seen["t3"] = time.time()
+        if not handled(st, "bar", {"type": "home"}):
+            return
+        if not unsaved_asked("e1", "leave", t, "Home"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "b.md downloaded", after=t)
+        seen["launcher"] = logged(is_event("entry-opened", entry="e1", kind="launcher"), "then e1 is the launcher", after=t)
+        seen["end"] = time.time()
+
+    data = unsaved_rows("leave", a)
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+    label = "W5 unsaved: leaving"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    left = [e for e in ev if e["event"] == "entry-opened" and e["detail"]["entry"] == "e1"
+            and seen.get("t1", 0) <= e["t"] <= seen.get("t2", 0)]
+    check(f"{label}: an address typed over the last page of an edited file asks; Cancel keeps the page",
+          bool(seen.get("cancel")) and left == [], left)
+    check(f"{label}: ... and the field is open again holding the typed address, with the keyboard",
+          seen.get("field") == (url["b"], True), seen.get("field"))
+    check(f"{label}: asked again, Discard drops the text and the page goes to the typed address",
+          bool(seen.get("discard")) and bool(seen.get("discarded")) and bool(seen.get("b")))
+    got = (downloads / "b.md").read_text() if (downloads / "b.md").exists() else None
+    check(f"{label}: Home asks; Download writes the text, and then Home goes on: e1 is the launcher",
+          bool(seen.get("saved")) and bool(seen.get("launcher")) and got == "# B\nB1", got)
+    check(f"{label}: only b.md was downloaded; the files on disk are as they were",
+          sorted(p.name for p in downloads.iterdir()) == ["b.md"] and a.read_text() == "# A\n" and b.read_text() == "# B\n",
+          sorted(p.name for p in downloads.iterdir()))
+
+    link = {}
+
+    def drive_link(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", c, "c.md")):
+            return
+        if unsaved_type(st, wid, "e1", "C1", "# C\n\n[To D](d.md)\nC1", "c.md, edited") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#preview", "Preview")
+        if not (t and ed_mode("e1", "preview", t, "in Preview") and ed_render("e1", t, "the preview from the text", tail="C1")):
+            return
+        t = link["t1"] = md_key_link(wid, ["Tab", "Return"], "the link to d.md")
+        if not unsaved_asked("e1", "leave", t, "the link followed"):
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        link["cancel"] = logged(is_event("unsaved-stopped", entry="e1", then="leave"), "Escape: Cancel", after=t)
+        time.sleep(0.5)
+        t = link["t2"] = md_key_link(wid, ["Tab", "Return"], "the link again")
+        asked = unsaved_asked("e1", "leave", t, "the link followed again")
+        if not asked:
+            return
+        t = unsaved_discard(wid, asked[2])
+        link["here"] = logged(is_event("markdown-here", entry="e1", url=url["d"]), "d.md followed in place", after=t)
+        link["d"] = md_opened("e1", url["d"], t, "d.md opens in e1")
+        link["end"] = time.time()
+
+    ev = events(steps_run(None, drive_link, data_dir=unsaved_rows("leave-link", c), extra={"HOME": str(home)}))
+    followed = [e for e in ev if e["event"] == "markdown-here" and link.get("t1", 0) <= e["t"] <= link.get("t2", 0)]
+    check(f"{label}: control: every link step was reached", link.get("end") is not None, sorted(link))
+    check(f"{label}: a preview's link to another Markdown file asks; Cancel stays on the page, nothing followed",
+          bool(link.get("cancel")) and followed == [], followed)
+    check(f"{label}: followed again, Discard: the linked file opens in the page's place",
+          bool(link.get("here")) and bool(link.get("d")) and c.read_text() == "# C\n\n[To D](d.md)\n")
+
+    other = {}
+
+    def drive_other(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        t = click_launcher_card(st, wid, NEW_MARKDOWN_CARD, "New Markdown")
+        made = t and logged(lambda e: e["event"] == "new-document", "a new document made", after=t)
+        if not (made and logged(is_event("editor-ready", entry=made["detail"]["entry"]), "its editor ready", after=t)):
+            return
+        entry = other["entry"] = made["detail"]["entry"]
+        xdo("type", "Draft")
+        if ed_wait_text(st, entry, "Draft", "the typed draft") != "Draft":
+            return
+        t = time.time()
+        type_address(wid, url["b"])
+        asked = unsaved_asked(entry, "leave", t, "an address typed over the new document")
+        if not asked:
+            return
+        t = unsaved_discard(wid, asked[2])
+        other["discarded"] = logged(is_event("markdown-discarded", url=made["detail"]["url"]), "the draft dropped", after=t)
+        other["b"] = md_opened(entry, url["b"], t, "b.md opens in its place")
+        if not (unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "", "# A\n", "a.md in Edit") is None:
+            return
+        t, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        other["preview"] = preview
+        ed_wait_text(st, "e1", "# A\n", "the split's editor holds the file")
+        t = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "Kept")
+        if not ed_render(preview, t, "the edit in the split's preview", tail="Kept"):
+            return
+        t = other["t split"] = time.time()
+        type_address(wid, url["d"])
+        other["d"] = md_opened("e1", url["d"], t, "the editor half goes to d.md")
+        time.sleep(0.5)
+        other["end"] = time.time()
+
+    ev = events(steps_run(None, drive_other, data_dir=unsaved_rows("leave-other", a), extra={"HOME": str(home)}))
+    check(f"{label}: control: every step of the new document and the split was reached", other.get("end") is not None,
+          sorted(other))
+    check(f"{label}: a new document is asked about as a file is: Discard drops the draft and goes to the typed address",
+          bool(other.get("discarded")) and bool(other.get("b")))
+    split = unsaved_events(ev, "unsaved-asked", other.get("t split", 0))
+    dropped = [d for d in unsaved_events(ev, "markdown-discarded", other.get("t split", 0)) if d.get("url") == url["a"]]
+    check(f"{label}: an address typed over one half of a split asks nothing, and the other half keeps the edits",
+          bool(other.get("d")) and split == [] and dropped == [], (split, dropped))
+    check(f"{label}: nothing else was downloaded; a.md on disk as it was",
+          sorted(p.name for p in downloads.iterdir()) == ["b.md"] and a.read_text() == "# A\n")
+
+
 def scenario_quit_command():
     """W5 task 11: Quit, Ctrl+Q and the ☰ menu's last item on Linux, is
     closing the window: with unsaved edits it asks about each file
@@ -40593,6 +40783,7 @@ SCENARIOS = {
     "markdown-unsaved-rules": scenario_markdown_unsaved_rules,
     "markdown-unsaved-quit": scenario_markdown_unsaved_quit,
     "quit-command": scenario_quit_command,
+    "markdown-unsaved-leave": scenario_markdown_unsaved_leave,
     "markdown-ways-to-edit": scenario_markdown_ways_to_edit,
     "markdown-new": scenario_markdown_new,
     "markdown-new-unsaved": scenario_markdown_new_unsaved,
