@@ -18076,7 +18076,8 @@ def scenario_bar_order():
 # over the page (the popup view, as the downloads panel is one, D172):
 # section#menu, showing one level at a time (the Human, 2026-12-05): the
 # top level's rows, a submenu's row each (data-mako submenu-<title in lower
-# case>, aria-haspopup menu), then a line and Settings… (item-settings); a
+# case>, aria-haspopup menu), then a line and Settings… (item-settings),
+# then a line and Quit (item-quit, W5 task 11); a
 # submenu's rows, its header (data-mako back, which goes back), then its
 # items, button[data-mako=item-<command>], each with its key in
 # span[data-mako=key-<command>] (data-mako-text): only the items for the
@@ -18111,13 +18112,13 @@ MENU_KEYS = {
     "stop": "Esc", "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "toggle-preview": "Ctrl+Shift+P",
     "back": "Alt+Left", "forward": "Alt+Right", "home": "Alt+Home", "show-history": "Ctrl+H", "show-favorites": "Ctrl+B",
     "toggle-favorite": "Ctrl+D", "toggle-lane-favorite": "Ctrl+Shift+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab",
-    "previous-row": "Ctrl+Shift+Tab", "settings": "Ctrl+,", "keyboard-shortcuts": "", "open-as-table": "",
+    "previous-row": "Ctrl+Shift+Tab", "settings": "Ctrl+,", "keyboard-shortcuts": "", "open-as-table": "", "quit": "Ctrl+Q",
 }
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
 SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
 # The top level with nothing selected (the empty view's launcher): Edit,
 # none of whose items is for the launcher, is hidden.
-MENU_EMPTY_TOP = ["submenu-file", "submenu-view", "submenu-history", "submenu-window", "submenu-help", "item-settings"]
+MENU_EMPTY_TOP = ["submenu-file", "submenu-view", "submenu-history", "submenu-window", "submenu-help", "item-settings", "item-quit"]
 
 
 def menu_height(rows, lines):
@@ -18136,13 +18137,13 @@ def menu_place(height):
 def menu_expected(title, applies):
     """The rows a level should show, given the commands for the active
     viewer's kind (`applies`): (row names in order, groups by name). The
-    top level is the submenus with such an item, then Settings…; a
-    submenu is its header, then its groups' such items, empty groups
-    dropped."""
+    top level is the submenus with such an item, then Settings…, then
+    Quit, a line before each; a submenu is its header, then its groups'
+    such items, empty groups dropped."""
     if title is None:
-        subs = [t for t, gs in MENU_SUBMENUS.items() if any(c in applies for g in gs for c in g)]
-        rows = [f"submenu-{t.lower()}" for t in subs] + ["item-settings"]
-        return rows, [rows[:-1], rows[-1:]] if subs else [rows]
+        subs = [f"submenu-{t.lower()}" for t, gs in MENU_SUBMENUS.items() if any(c in applies for g in gs for c in g)]
+        own = [["item-settings"], ["item-quit"]]
+        return subs + ["item-settings", "item-quit"], ([subs] if subs else []) + own
     groups = [[f"item-{c}" for c in g if c in applies] for g in MENU_SUBMENUS[title]]
     groups = [g for g in groups if g]
     if groups:
@@ -18347,8 +18348,8 @@ def scenario_menu():
     "Menu", its icon three lines drawn as the other icons are. A real click
     on it opens the menu under it, over the page, with the keyboard, at its
     top level: a row per submenu that has an item for the active viewer's
-    kind, in the Mac's menus' order, then a line and Settings…
-    (menu_level_ok; with nothing selected, the empty view's launcher, Edit
+    kind, in the Mac's menus' order, then a line and Settings…, then a
+    line and Quit (menu_level_ok; with nothing selected, the empty view's launcher, Edit
     is hidden). Each level shows only the items for the viewer's kind, in
     its groups, greyed where they don't apply now (the menus' logged
     state), with their keys (MENU_KEYS), and the view is as tall as the
@@ -18394,7 +18395,7 @@ def scenario_menu():
         # Each key's effect is read until it shows (`shows`): the page may
         # not have handled a key yet when its read is answered.
         for name, key, want in (("down", "Down", "submenu-file"), ("down 2", "Down", "submenu-view"),
-                                ("up", "Up", "submenu-file"), ("end", "End", "item-settings"),
+                                ("up", "Up", "submenu-file"), ("end", "End", "item-quit"),
                                 ("home", "Home", "submenu-file")):
             xdo("key", key)
             k[name] = shows(lambda: menu_focused(popup_rects(st, f"key {name}")), lambda f, want=want: f == want,
@@ -18588,7 +18589,7 @@ def scenario_menu():
           (empty_place, arr.get("area")))
     items = seen.get("empty") or {}
     ok, what = menu_level_ok(items, empty_place, None, seen.get("empty state") or (set(), set()))
-    check(f"{label}: nothing selected, its top level is File, View, History, Window and Help, a line, then Settings… "
+    check(f"{label}: nothing selected, its top level is File, View, History, Window and Help, a line, Settings…, a line, Quit "
           "(Edit, none of whose items is for the launcher, hidden), the view as tall as the level, unscrolled",
           ok and what["names"] == MENU_EMPTY_TOP, what)
     subs = {k: i.get("haspopup") for k, i in items.items() if isinstance(k, str) and k.startswith("submenu-")}
@@ -18600,8 +18601,8 @@ def scenario_menu():
     k = seen["keys"]
     check(f"{label}: Down moves to the first row (File), and on (View); Up moves back",
           (k.get("down"), k.get("down 2"), k.get("up")) == ("submenu-file", "submenu-view", "submenu-file"), k)
-    check(f"{label}: End moves to the last row (Settings…), Home to the first",
-          k.get("end") == "item-settings" and k.get("home") == "submenu-file", k)
+    check(f"{label}: End moves to the last row (Quit), Home to the first",
+          k.get("end") == "item-quit" and k.get("home") == "submenu-file", k)
     levels = [("right", "File"), ("return", "View"), ("space", "History")]
     for key, title in levels:
         place, sub = seen.get(key) or (None, None)
@@ -18992,7 +18993,7 @@ def scenario_clear_browsing_data():
 # lists them, in the commands' order (D166, G16): the bindings' own keys,
 # checked here against the keys the D166 table gives.
 SHORTCUT_PAGE_KEYS = [
-    ("settings", "Ctrl+,"), ("new-row", "Ctrl+T"), ("reopen-closed-row", "Ctrl+Shift+T"), ("open-address", "Ctrl+L"), ("close-row", "Ctrl+W"),
+    ("settings", "Ctrl+,"), ("quit", "Ctrl+Q"), ("new-row", "Ctrl+T"), ("reopen-closed-row", "Ctrl+Shift+T"), ("open-address", "Ctrl+L"), ("close-row", "Ctrl+W"),
     ("download-markdown", "Ctrl+S"), ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
     ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
     ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("toggle-preview", "Ctrl+Shift+P"),
@@ -19004,7 +19005,7 @@ SHORTCUT_PAGE_KEYS = [
 # In a terminal on Linux only the way out reaches Mako (G33).
 SHORTCUT_TERMINAL_KEYS = [("next-row", "Ctrl+Page Down"), ("previous-row", "Ctrl+Page Up")]
 # Home is among them (d097dd6): while home is an address it opens it there.
-SHORTCUT_LAUNCHER = ["settings", "new-row", "reopen-closed-row", "open-address", "close-row", "toggle-rows", "show-downloads",
+SHORTCUT_LAUNCHER = ["settings", "quit", "new-row", "reopen-closed-row", "open-address", "close-row", "toggle-rows", "show-downloads",
                      "home", "show-history", "show-favorites", "next-row", "previous-row"]
 
 
@@ -38552,6 +38553,109 @@ def scenario_markdown_unsaved_quit():
           and [e for e in ev if e["event"] == "unsaved-asked"] == [], code)
 
 
+def scenario_quit_command():
+    """W5 task 11: Quit, Ctrl+Q and the ☰ menu's last item on Linux, is
+    closing the window: with unsaved edits it asks about each file
+    (markdown-unsaved-quit's flow), Cancel stops it; with none it quits at
+    once.
+
+    a.md alone in its lane, edited.
+    1. Ctrl+Q in the editor: asked (then quit) over e1; Escape (Cancel):
+       the quit stops, the browser stays (no window-close).
+    2. The ☰ menu's Quit, clicked: asked again; Discard, clicked: the
+       browser saves and ends, status 0; a.md on disk as it was, nothing
+       downloaded.
+    And with no edits: Ctrl+Q ends the browser at once, asking nothing;
+    and so does the ☰ menu's Quit."""
+    home, downloads = unsaved_home("quit-command")
+    folder = WORK / f"quit-command-files-{time.time_ns()}"
+    folder.mkdir()
+    a = folder / "a.md"
+    a.write_text("# A\n")
+    seen = {}
+
+    def gone():
+        return wait_until(lambda: not xdo("search", "--onlyvisible", "--name", "Mako"), "the browser's window gone", x=True)
+
+    def menu_quit(st, wid, what):
+        arr, items = open_menu(st, wid, what)
+        r = (items or {}).get("item-quit", {}).get("rect")
+        key = ((items or {}).get("key-quit") or {}).get("text")
+        return (click_at(wid, r), key) if arr and r else (None, key)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "Q1", "# A\nQ1", "a.md, edited") is None:
+            return
+        t = seen["t1"] = time.time()
+        xdo("key", "ctrl+q")
+        seen["key"] = logged(is_event("command", command="quit"), "Ctrl+Q: the Quit command", after=t)
+        if not unsaved_asked("e1", "quit", t, "Ctrl+Q"):
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        seen["cancel"] = logged(is_event("unsaved-stopped", entry="e1", then="quit"), "Escape: the quit stopped", after=t)
+        time.sleep(0.5)
+        t, seen["menu key"] = menu_quit(st, wid, "the menu, edited")
+        seen["t2"] = t
+        if t is None:
+            return
+        asked = seen["menu"] = unsaved_asked("e1", "quit", t, "the ☰ menu's Quit")
+        if not asked:
+            return
+        seen["proc"] = CURRENT.get("proc")
+        t = unsaved_discard(wid, asked[2])
+        seen["discard"] = logged(is_event("unsaved-answer", entry="e1", answer="Discard"), "Discard clicked", after=t)
+        seen["closed"] = logged(lambda e: e["event"] == "window-close", "the browser saved and ended", after=t)
+        seen["gone"] = gone()
+        seen["end"] = time.time()
+
+    data = unsaved_rows("quit-command", a)
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+    label = "W5 Quit"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    closes = [e["t"] for e in ev if e["event"] == "window-close"]
+    check(f"{label}: Ctrl+Q with unsaved edits asks (quit) over the page; Escape (Cancel) stops the quit, the browser stays",
+          bool(seen.get("key")) and bool(seen.get("cancel")) and all(t >= seen.get("t2", float("inf")) for t in closes), closes)
+    check(f"{label}: the ☰ menu's Quit shows Ctrl+Q and asks too", bool(seen.get("menu")) and seen.get("menu key") == "Ctrl+Q",
+          seen.get("menu key"))
+    code = seen["proc"].returncode if seen.get("proc") else None
+    check(f"{label}: Discard ends the browser: saved, the window gone, status 0",
+          bool(seen.get("discard")) and len(closes) == 1 and seen.get("gone") is True and code == 0, {"closes": closes, "code": code})
+    check(f"{label}: nothing downloaded, a.md on disk as it was",
+          list(downloads.iterdir()) == [] and a.read_text() == "# A\n", [p.name for p in downloads.iterdir()])
+
+    for way in ("key", "menu"):
+        clean = {}
+
+        def drive_clean(st, way=way, clean=clean):
+            wid = window_id()
+            if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+                return
+            if unsaved_type(st, wid, "e1", "", "# A\n", "a.md, unedited") is None:
+                return
+            clean["proc"] = CURRENT.get("proc")
+            if way == "key":
+                t = time.time()
+                xdo("key", "ctrl+q")
+            else:
+                t, _ = menu_quit(st, wid, "the menu, unedited")
+                if t is None:
+                    return
+            clean["closed"] = logged(lambda e: e["event"] == "window-close", "the browser ended", after=t)
+            clean["gone"] = gone()
+
+        data = unsaved_rows(f"quit-command-clean-{way}", a)
+        ev = events(steps_run(None, drive_clean, data_dir=data, extra={"HOME": str(home)}))
+        code = clean["proc"].returncode if clean.get("proc") else None
+        what = "Ctrl+Q" if way == "key" else "the ☰ menu's Quit"
+        check(f"{label}: with no unsaved edits {what} ends the browser at once, asking nothing, status 0",
+              bool(clean.get("closed")) and clean.get("gone") is True and code == 0
+              and [e for e in ev if e["event"] == "unsaved-asked"] == [], code)
+
+
 # ---------------------------------------------------------------- W6: the table grid
 #
 # A CSV, Parquet, JSON or Arrow file typed as a file: address opens in the
@@ -40488,6 +40592,7 @@ SCENARIOS = {
     "markdown-unsaved-download": scenario_markdown_unsaved_download,
     "markdown-unsaved-rules": scenario_markdown_unsaved_rules,
     "markdown-unsaved-quit": scenario_markdown_unsaved_quit,
+    "quit-command": scenario_quit_command,
     "markdown-ways-to-edit": scenario_markdown_ways_to_edit,
     "markdown-new": scenario_markdown_new,
     "markdown-new-unsaved": scenario_markdown_new_unsaved,

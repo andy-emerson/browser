@@ -132,8 +132,9 @@ The browser ends in one way, whatever ended it: the loop's closure holds
 it as an `Option`, and drops it (`take`) in the pass that ends the loop.
 Dropping it is its teardown: its views and shells go, and its `Lists`
 end a compile helper still running and delete the downloaded lists (see
-"Block lists"). It can't be left to the closure's own drop, since a Mac
-app's Quit (`terminate:`, the menu bar's ⌘Q) ends the process with C's
+"Block lists"). It can't be left to the closure's own drop, since
+AppKit's `terminate:` (the Dock's Quit, logging out; the menu bar's ⌘Q
+is the browser's own command, below) ends the process with C's
 `exit` straight after tao's last event, and tao never drops the closure
 then. A pass after the browser has ended (tao's `LoopDestroyed`, after
 the loop has ended any other way) finds nothing to run: the hooks
@@ -142,9 +143,9 @@ aren't run again, so a test run's end is saved and logged once.
 The menu bar (`wrapper::menu_bar`) is made once the event loop and its
 proxy are, since on macOS the loop sets up the application whose menu bar
 it is; on Linux there is none yet, and the call makes nothing. Its
-AppKit items (About, Quit, Edit's) need nothing from the browser; Quit
-ends the loop (see "The event loop"). Its items for the browser's
-commands (D180) send each command through the proxy (`AppEvent::Command`,
+AppKit items (About, Hide, Edit's) need nothing from the browser. Its
+items for the browser's commands (D180), Quit among them (W5 task 10),
+send each command through the proxy (`AppEvent::Command`,
 "The browser's commands"), and the browser tells the menu bar which apply
 (`MenuBar::show`).
 
@@ -1301,10 +1302,12 @@ browser ends:
   system ending the browser (a logout, a `kill`), which can't wait for
   an answer.
 - The loop's end (tao's `LoopDestroyed`), reaching a browser that is
-  still running, does the same. That is the Mac's Quit (⌘Q, AppKit's own
-  item in the menu bar): it ends the application through tao's
-  application delegate, which the browser hears only as the loop's end,
-  just before the process exits. Every other way out has ended the
+  still running, does the same. That is AppKit's `terminate:` from
+  outside the menu bar (the Dock's Quit, logging out): it ends the
+  application through tao's application delegate, which the browser
+  hears only as the loop's end, just before the process exits, too late
+  to ask about unsaved edits. The menu bar's Quit (⌘Q) is the browser's
+  own command, which asks (W5 task 10; "The browser's commands"). Every other way out has ended the
   browser before then (see "The program"), so the event never reaches
   it.
 - A resize rearranges the views (`resized`).
@@ -3742,6 +3745,14 @@ row, D176):
   still the launcher (D169: Home isn't New).
 - **Settings…** opens the Settings window, or brings it to the front
   (D198, "The settings").
+- **Quit** (W5 tasks 10 and 11; ⌘Q in the Mac's app menu, in the place
+  of AppKit's own Quit, and Ctrl+Q or the foot of the ☰ menu on Linux)
+  is closing the window (`close_window`, "Closing with unsaved edits"):
+  each file with unsaved edits is asked about in turn, Cancel on any
+  stops the quit, and with none the browser saves and ends at once. The
+  browser ends as the event that carried the command is handled
+  (`handle_event` returns `closing.ending`), or in the later event that
+  answers the last question.
 
 While the Settings window is open and it, or its folder chooser, has
 the keyboard (`keys`), a command goes by `ui::settings_route`: Close
@@ -3785,8 +3796,8 @@ Close row never comes from Settings, so it still closes a lane.
 While a page is full screen in the main window (Linux, D20), the
 commands that would change what is shown (New, Reopen, Open address, the
 pane and its tabs, the downloads, Home, Next and Previous, Settings…, and the two panels) do nothing: the page has
-the whole window. Close row ends full screen with the page, and Reload,
-Stop, Back and Forward act on it.
+the whole window. Close row ends full screen with the page, Reload,
+Stop, Back and Forward act on it, and Quit quits, as in a browser.
 
 ```rust
 impl Browser {
@@ -3807,7 +3818,7 @@ impl Browser {
     fn act(&mut self, command: ui::Command) {
         use ui::Command as C;
         let full = self.full_screen.as_ref().is_some_and(|p| self.ui.rows.shown().contains(p)) && !wrapper::FULL_SCREEN_OWN_WINDOW;
-        if full && !matches!(command, C::CloseRow | C::Reload | C::Stop | C::Back | C::Forward) {
+        if full && !matches!(command, C::CloseRow | C::Reload | C::Stop | C::Back | C::Forward | C::Quit) {
             return;
         }
         match command {
@@ -3870,6 +3881,9 @@ impl Browser {
                 if let Some(id) = self.focused() {
                     self.open_as_table(&id);
                 }
+            }
+            C::Quit => {
+                self.close_window();
             }
         }
     }
@@ -5578,7 +5592,8 @@ closing the last page that shows a file with unsaved edits asks first
 ("Closing with unsaved edits"), so edits are lost there only once the
 user has said Discard. These lose them without asking:
 
-- the Mac's ⌘Q, and a termination signal (D226; "Closing with unsaved
+- AppKit's `terminate:` from outside the menu bar (the Dock's Quit,
+  logging out), and a termination signal (D226; "Closing with unsaved
   edits" says why);
 - not yet asked (the Human's ruling E, 2026-12-05, that they will ask
   is not built): an address typed over the last page showing the file
@@ -6140,7 +6155,9 @@ What asks, and what follows each answer:
 - **Reload** of a Markdown page (E8; `reload_asked`) asks whenever its
   file has unsaved edits, the last page showing it or not: Discard drops
   the one text every page of that file edits.
-- **Closing the window** (`close_window`) asks about each file with
+- **Closing the window** (`close_window`), and **Quit** (⌘Q in the
+  Mac's app menu, Ctrl+Q or the ☰ menu's foot on Linux, W5 tasks 10 and
+  11; "The browser's commands"), asks about each file with
   unsaved edits in turn (the files in the order of their first pages in
   the rows), one question each, over a page that shows the file: the one
   already held for it, if any, else one whose Markdown view is running,
@@ -6151,10 +6168,10 @@ What asks, and what follows each answer:
   of its own. Cancel on any of them stops the quit, and the browser stays
   as it is. With none left, the browser saves and ends (`closing.ending`,
   which `handle_event` returns). A termination signal asks nothing
-  ("The event loop"), and neither does the Mac's ⌘Q, which AppKit carries
-  out through tao's application delegate, which the browser hears of only
-  as the loop's end, too late to ask (`main.md`, "The program"): edits
-  are lost there, as before this question.
+  ("The event loop"), and neither does AppKit's `terminate:` from outside
+  the menu bar (the Dock's Quit, logging out), which tao's application
+  delegate carries out, which the browser hears of only as the loop's
+  end, too late to ask ("The program"): edits are lost there.
 
 Then:
 

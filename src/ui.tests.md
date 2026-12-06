@@ -11006,7 +11006,9 @@ T16) is ⌘D and Ctrl+D, Safari's, Chrome's and Firefox's. M6 T36's: Show
 History ⌘Y (Safari's) and Ctrl+H (Firefox's and Chrome's), Show
 Favorites ⌥⌘B (Safari's Show Bookmarks) and Ctrl+B (Firefox's bookmarks
 sidebar), Add Lane to Favorites ⇧⌘D and Ctrl+Shift+D (Chrome's and
-Firefox's Bookmark All Tabs). This fails if any key is other than these.
+Firefox's Bookmark All Tabs). Quit (W5 tasks 10 and 11) is ⌘Q, every
+Mac app's, and Ctrl+Q, Firefox's and GNOME's apps'. This fails if any
+key is other than these.
 
 ```rust
 #[test]
@@ -11041,6 +11043,7 @@ fn each_command_has_its_key_on_each_system() {
         (ToggleLaneFavorite, k(c('d'), "ctrl+shift")),
         (TogglePreview, k(c('p'), "ctrl+shift")),
         (DownloadMarkdown, k(c('s'), "ctrl")),
+        (Quit, k(c('q'), "ctrl")),
     ];
     let mac = [
         (NewRow, k(c('t'), "cmd")),
@@ -11071,6 +11074,7 @@ fn each_command_has_its_key_on_each_system() {
         (ToggleLaneFavorite, k(c('d'), "cmd+shift")),
         (TogglePreview, k(c('p'), "cmd+shift")),
         (DownloadMarkdown, k(c('s'), "cmd")),
+        (Quit, k(c('q'), "cmd")),
     ];
     assert_eq!(mac.len(), Command::ALL.len() - 3, "the menus' own two items have no key (T9), nor has Open as Table (W6)");
     assert_eq!(linux.len(), Command::ALL.len() - 4, "nor has Use selection for find on Linux");
@@ -11138,7 +11142,7 @@ fn each_command_has_a_name_of_its_own() {
     for command in Command::ALL {
         assert_eq!(Command::from_name(command.name()), Some(command));
     }
-    assert_eq!(Command::from_name("quit"), None);
+    assert_eq!(Command::from_name("exit"), None);
     assert_eq!(Command::from_name(""), None);
 }
 ```
@@ -11149,8 +11153,7 @@ A web page may take any key but the ones browsers keep for themselves
 (D166). Chrome's list (`IsReservedCommandOrKey`, in Chromium's
 `browser_command_controller.cc`) is new tab, close tab, reopen closed
 tab, next and previous tab, new window, new private window, close window
-and quit; Mako has the first five (it has no windows, and Quit is the
-Mac's menu's). Reload, Back, Forward, Stop and the address field aren't
+and quit; Mako has the first five and quit (it has no windows). Reload, Back, Forward, Stop and the address field aren't
 reserved in Chrome, and a page takes them first there. This fails if the
 set is wider or narrower than that.
 
@@ -11159,7 +11162,7 @@ set is wider or narrower than that.
 fn the_reserved_keys_are_chromes() {
     use Command::*;
     let reserved: Vec<Command> = Command::ALL.into_iter().filter(|c| c.reserved()).collect();
-    assert_eq!(reserved, [NewRow, ReopenClosedRow, CloseRow, NextRow, PreviousRow]);
+    assert_eq!(reserved, [Quit, NewRow, ReopenClosedRow, CloseRow, NextRow, PreviousRow]);
 }
 ```
 
@@ -11459,9 +11462,11 @@ Previous row) and Help (Keyboard Shortcuts); the Mac's Settings… is the
 app menu's (`APP_MENU`, T9b). Linux's ☰ menu (`BUTTON_MENU`, the ☰
 button's) has a submenu for each of those menus, in that order, each
 holding the same items with lines between the same groups, but Use
-Selection for Find, which has no key there; then its own item,
-Settings… (`BUTTON_MENU_ITEMS`, `top_items`; the Human, 2026-12-05,
-replacing one menu of sections). The Mac's ☰ button opens no menu
+Selection for Find, which has no key there; then its own items,
+Settings… and, below a line, Quit (`BUTTON_MENU_ITEMS`, `top_items`; the
+Human, 2026-12-05, replacing one menu of sections; W5 task 11). The
+Mac's app menu holds Settings… and Mako's own Quit (`APP_MENU`, W5 task
+10). The Mac's ☰ button opens no menu
 (`MenuButton`). The items of the Mac's own menus (About, Undo to Select
 All, Minimize and the rest) aren't the browser's commands, and aren't
 here.
@@ -11497,9 +11502,10 @@ fn the_menus_are_d180s_on_each_system() {
             ("Help", vec![KeyboardShortcuts]),
         ]
     );
-    assert_eq!(APP_MENU, [Settings], "the Mac's Settings… is the app menu's (D180: Mako, About, Settings…)");
+    assert_eq!(APP_MENU, [Settings, Quit], "the Mac's Settings… and Quit are the app menu's (D180: Mako, About, Settings…; W5 task 10)");
     assert_eq!(top_items(System::Mac), APP_MENU);
-    assert_eq!(top_items(System::Linux), [Settings], "the ☰ menu's own item, after its submenus");
+    assert_eq!(BUTTON_MENU_ITEMS, [Some(Settings), None, Some(Quit)], "the ☰ menu's own items, Quit below a line (W5 task 11)");
+    assert_eq!(top_items(System::Linux), [Settings, Quit]);
     assert_eq!(menus(System::Linux), BUTTON_MENU, "Linux's menu is the ☰ button's, which the Mac's bar has too");
     let mac_without: Vec<(&str, Vec<Option<Command>>)> = menus(System::Mac)
         .iter()
@@ -11603,13 +11609,13 @@ marked as the shell's:
   order, with its second key too where it has one (Next row is Ctrl+Tab
   or Ctrl+Page Down on Linux, ⇧⌘] or ⌃⇥ on the Mac), each marked where a page may use the key
   first (`page_first`, `Route::AfterPage`);
-- the launcher: the keys that reach the browser there (Settings… first,
-  in `Command::ALL`'s order), but those that act
+- the launcher: the keys that reach the browser there (Settings… and
+  Quit first, in `Command::ALL`'s order), but those that act
   on a web page only (Reload, Stop, Back, Forward, Print, find and zoom);
   Home among them, which opens home there while home is an address;
 - a terminal: the keys that reach the browser while it is active, which on
   Linux is the way out alone, Ctrl+Page Down and Ctrl+Page Up (every
-  other key is the terminal's, D166, G33), and on the Mac all but those
+  other key is the terminal's, D166, G33: Ctrl+Q included), and on the Mac all but those
   acting on a web page, Next and Previous row by ⇧⌘] and ⇧⌘[ alone
   (⌃Tab is the terminal's there);
 - the shell's: Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L, Ctrl+R and Tab at least,
@@ -11641,7 +11647,7 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
         let launcher: Vec<Command> = s.viewers[1].keys.iter().map(|k| k.command).collect();
         assert_eq!(
             launcher,
-            [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, ShowHistory, ShowFavorites, NextRow, PreviousRow],
+            [Settings, Quit, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, ShowHistory, ShowFavorites, NextRow, PreviousRow],
             "{system:?}"
         );
         let terminal: Vec<Command> = s.viewers[2].keys.iter().map(|k| k.command).collect();
@@ -11655,7 +11661,7 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
                 assert_eq!(page, Some("Ctrl+Tab or Ctrl+Page Down"));
             }
             System::Mac => {
-                assert_eq!(terminal, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, ShowHistory, ShowFavorites, NextRow, PreviousRow]);
+                assert_eq!(terminal, [Settings, Quit, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, ShowHistory, ShowFavorites, NextRow, PreviousRow]);
                 let rows: Vec<&str> = s.viewers[2].keys.iter().filter(|k| matches!(k.command, NextRow | PreviousRow)).map(|k| k.key.as_str()).collect();
                 assert_eq!(rows, ["⇧⌘]", "⇧⌘["], "⇧⌘] leaves a terminal, ⌃Tab doesn't");
                 assert!(s.viewers[2].note.contains("⇧⌘]"), "{}", s.viewers[2].note);
@@ -11896,7 +11902,8 @@ fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
 Each level of the ☰ menu is as tall as its rows and lines
 (`menu_box_height`: `MENU_PADDING` above and below, `MENU_ROW` a row,
 `MENU_SEPARATOR` a line). With every item shown (`menu_level_heights`),
-the top level is its six submenus, a line and Settings…: 196 px; File
+the top level is its six submenus, a line, Settings…, a line and Quit:
+230 px; File
 is its header and six items in four groups, 3 lines: 214; Edit 112;
 View and History, the tallest, a header and eight items in four groups
 (View holds nine, but its Edit/Preview toggle and Open as Table are for
@@ -11917,7 +11924,7 @@ fn each_level_of_the_menu_fits_unscrolled() {
     assert_eq!(
         heights,
         [
-            (None, 196),
+            (None, 230),
             (Some("File"), 214),
             (Some("Edit"), 112),
             (Some("View"), 264),
@@ -11932,8 +11939,9 @@ fn each_level_of_the_menu_fits_unscrolled() {
     let mut ui = sample_ui();
     assert!(ui.open_popup(Popup::Menu));
     let (submenus, items) = ui.button_menu(System::Linux);
-    let rows = submenus.len() + items.len();
-    assert_eq!(ui.menu_height(), menu_box_height(rows, 1), "the top level, as shown now");
+    let rows = submenus.len() + items.iter().map(Vec::len).sum::<usize>();
+    assert_eq!(items.len(), 2, "Settings…, then Quit below a line");
+    assert_eq!(ui.menu_height(), menu_box_height(rows, 2), "the top level, as shown now");
     assert!(ui.open_submenu(Some("File")));
     let file = ui.button_menu(System::Linux).0.into_iter().find(|s| s.title == "File").expect("File shown");
     let n: usize = file.groups.iter().map(Vec::len).sum();
@@ -11985,7 +11993,7 @@ fn the_popup_is_sent_the_items_for_the_kind_greyed_by_the_moment() {
         let (level, submenus, own) = menu(&ui, system);
         assert_eq!(level, None, "it opens at the top level");
         let items = items(&ui, system);
-        for entry in submenus.iter().flat_map(|s| s.groups.iter().flatten()).chain(&own) {
+        for entry in submenus.iter().flat_map(|s| s.groups.iter().flatten()).chain(own.iter().flatten()) {
             let command = Command::from_name(entry.command).expect("a command's name");
             assert_eq!(entry.title, items[&command].title, "{system:?} {command:?}");
             assert_eq!(entry.enabled, items[&command].enabled, "{system:?} {command:?}");
@@ -12001,7 +12009,11 @@ fn the_popup_is_sent_the_items_for_the_kind_greyed_by_the_moment() {
         for s in &submenus {
             assert!(!s.groups.is_empty() && s.groups.iter().all(|g| !g.is_empty()), "{system:?} {}: no empty group", s.title);
         }
-        assert_eq!(own.iter().map(|e| e.command).collect::<Vec<_>>(), ["settings"]);
+        let own: Vec<Vec<&str>> = own.iter().map(|g| g.iter().map(|e| e.command).collect()).collect();
+        assert_eq!(own, [vec!["settings"], vec!["quit"]], "{system:?}: Settings…, then Quit below a line");
+        let quit = &items[&Command::Quit];
+        assert!(quit.enabled, "{system:?}: Quit always applies");
+        assert_eq!(quit.title, if system == System::Mac { "Quit Mako" } else { "Quit" }, "{system:?}");
     }
     let (_, submenus, _) = menu(&ui, System::Linux);
     assert_eq!(
@@ -12093,7 +12105,7 @@ fn the_menu_shows_one_level_at_a_time() {
     ui.rows.new_launcher();
     ui.bar(BarPage::default(), false, false);
     assert_eq!(level(&ui), None, "the launcher under it hides Edit: the top level is shown");
-    assert_eq!(ui.menu_height(), menu_box_height(ui.button_menu(System::Linux).0.len() + 1, 1));
+    assert_eq!(ui.menu_height(), menu_box_height(ui.button_menu(System::Linux).0.len() + 2, 2));
     assert!(ui.rows.select("r4"));
     ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
     assert!(ui.button_menu(System::Linux).0.iter().any(|s| s.title == "Edit"), "Edit is shown again");
@@ -12125,7 +12137,8 @@ fn the_popups_messages_are_a_closed_set() {
         parse_popup(r#"{"type":"command","command":"clear-browsing-data"}"#),
         Some(PopupMessage::Command { command: Command::ClearBrowsingData })
     );
-    assert_eq!(parse_popup(r#"{"type":"command","command":"quit"}"#), None, "not a command");
+    assert_eq!(parse_popup(r#"{"type":"command","command":"quit"}"#), Some(PopupMessage::Command { command: Command::Quit }));
+    assert_eq!(parse_popup(r#"{"type":"command","command":"exit"}"#), None, "not a command");
     assert_eq!(parse_popup(r#"{"type":"command","command":3}"#), None);
     assert_eq!(parse_popup(r#"{"type":"command"}"#), None);
     assert_eq!(parse_popup(r#"{"type":"submenu","menu":"File"}"#), Some(PopupMessage::Submenu { menu: Some("File") }));
@@ -12188,7 +12201,7 @@ terminal's included on both systems (on the Mac by ⇧⌘] and ⇧⌘[), though
 there the Mac's second keys, ⌃Tab and ⌃⇧Tab, are greyed (`second_key`:
 their hidden items, so the key goes on to the terminal), and Linux's
 Ctrl+Page Down and Up are not; New row, Open address, the rows pane, the
-downloads and Settings… (T9b) always, and Show History and Show
+downloads, Settings… (T9b) and Quit (W5 tasks 10 and 11) always, and Show History and Show
 Favorites (M6 T36); Add Lane to Favorites only on a lane of two or
 three web pages (under "The favorites"). An item's second key applies only
 where the item does, and only Next and Previous row have one. This
@@ -12200,7 +12213,7 @@ acts, or ⌃Tab is taken from a terminal.
 fn an_item_is_greyed_where_it_does_not_apply() {
     use Command::*;
     let always: HashSet<Command> =
-        [NewRow, OpenAddress, ToggleRows, ShowDownloads, ClearBrowsingData, KeyboardShortcuts, Settings, ShowHistory, ShowFavorites].into();
+        [NewRow, OpenAddress, ToggleRows, ShowDownloads, ClearBrowsingData, KeyboardShortcuts, Settings, Quit, ShowHistory, ShowFavorites].into();
     let mut ui = sample_ui();
     assert_eq!(enabled(&ui, System::Mac), always.iter().copied().chain([NextRow, PreviousRow]).collect(), "nothing shown");
 
