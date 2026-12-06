@@ -3092,10 +3092,19 @@ content world of the browser's own, `mako-full-screen`, whose
 later). With nothing full screen, `exitFullscreen()` rejects, which the
 script's `catch` takes.
 
+`leave_full_screen` takes a page out of full screen the same way, for
+`main.rs`: before it asks about unsaved edits over another page, which
+the full-screen page would hide (W5 task 12's review; unchecked on a
+Mac).
+
 ```rust
 fn exit_full_screen(webview: &WKWebView) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     run_in_world(mtm, webview, "mako-full-screen", "void document.exitFullscreen().catch(() => {})", None);
+}
+
+pub fn leave_full_screen(view: &WebView) {
+    exit_full_screen(&view.webview());
 }
 ```
 

@@ -1926,6 +1926,9 @@ impl Browser {
 
     fn navigate_user(&mut self, input: &str, typed: bool, field: bool) -> Option<String> {
         let slot = self.focused().unwrap_or_default();
+        if !slot.is_empty() && self.unsaved_busy(&slot) {
+            return None;
+        }
         let url = match self.user_address(input, typed) {
             Ok(url) => url,
             Err(why @ ui::Refused::Policy(viewer::Reason::Credentials))
@@ -1950,8 +1953,14 @@ impl Browser {
         };
         let (url, sign_in) = ui::split_sign_in(&url);
         if !slot.is_empty() {
+            let to = Some((url.clone(), false));
+            let mut moves = vec![(slot.clone(), to.clone())];
+            let partner = self.split_partner(&slot).filter(|p| self.ui.rows.page(p).is_some_and(|p| p.url == url) && self.judged.contains_key(p));
+            if let Some(partner) = partner {
+                moves.push((partner, to));
+            }
             let leave = Leave::Address { input: input.to_string(), typed, field };
-            if self.leave_asked(&slot, Some(&(url.clone(), false)), leave) {
+            if self.leave_asked(&moves, leave) {
                 return None;
             }
         }
@@ -3929,7 +3938,7 @@ impl Browser {
         let Some(id) = self.focused() else { return };
         match ui::home_address(&self.ui.settings.home) {
             ui::Home::Launcher => {
-                if self.leave_asked(&id, None, Leave::Home) {
+                if self.leave_asked(&[(id.clone(), None)], Leave::Home) {
                     return;
                 }
                 if self.ui.rows.home(&id) {
@@ -5534,7 +5543,7 @@ impl Browser {
         if self.ui.rows.page(id).is_none() {
             return;
         }
-        if self.leave_asked(id, Some(&(url.clone(), true)), Leave::Link { url: url.clone() }) {
+        if self.leave_asked(&[(id.to_string(), Some((url.clone(), true)))], Leave::Link { url: url.clone() }) {
             return;
         }
         testlog::event!("markdown-here", { "entry": id, "url": url });
@@ -6288,7 +6297,7 @@ struct Writing {
 #[derive(Default)]
 struct Closing {
     held: HashMap<String, (Then, u64)>,
-    leaving: HashMap<String, Leave>,
+    leaving: HashMap<String, (String, Leave)>,
     writing: HashMap<u64, Writing>,
     quitting: bool,
     ending: bool,
@@ -6364,18 +6373,24 @@ impl Browser {
         }
     }
 
-    fn leave_asked(&mut self, id: &str, to: Option<&DocKey>, leave: Leave) -> bool {
-        if self.unsaved_busy(id) {
+    fn leave_asked(&mut self, moves: &[(String, Option<DocKey>)], leave: Leave) -> bool {
+        if moves.iter().any(|(id, _)| self.unsaved_busy(id)) {
             return true;
         }
-        match self.unsaved_doc(id) {
-            Some(key) if to != Some(&key) && self.last_showing(id, &key) => {
-                self.closing.leaving.insert(id.to_string(), leave);
-                self.ask_unsaved(id, Then::Leave);
-                true
-            }
-            _ => false,
-        }
+        let pages: Vec<(String, String)> = self.ui.rows.rows().iter().flat_map(|r| &r.pages).map(|p| (p.id.clone(), p.url.clone())).collect();
+        let kept = |key: &DocKey| {
+            pages.iter().any(|(id, url)| match moves.iter().find(|(m, _)| m == id) {
+                Some((_, to)) => to.as_ref() == Some(key),
+                None => self.page_doc_key(id, url) == *key,
+            })
+        };
+        let lost = moves.iter().find_map(|(id, _)| self.unsaved_doc(id).filter(|key| !kept(key)).map(|key| (id.clone(), key)));
+        let Some((at, key)) = lost else { return false };
+        let slot = moves[0].0.clone();
+        let over = if self.unsaved_doc(&slot).as_ref() == Some(&key) { slot.clone() } else { at };
+        self.closing.leaving.insert(over.clone(), (slot, leave));
+        self.ask_unsaved(&over, Then::Leave);
+        true
     }
 
     fn close_window(&mut self) -> bool {
@@ -6423,6 +6438,8 @@ impl Browser {
             }
             return;
         }
+        self.leave_full_screen(id);
+        self.clear_refusal(id);
         self.show_page(id);
         let Some(Running::Markdown(m)) = self.running.get(id) else {
             return self.unsaved_stopped(id, then);
@@ -6438,6 +6455,14 @@ impl Browser {
         self.closing.held.insert(id.to_string(), (then, gen));
     }
 
+    fn leave_full_screen(&mut self, id: &str) {
+        let Some(page) = self.full_screen.clone().filter(|p| p != id) else { return };
+        if let Some(running) = self.running.get(&page) {
+            wrapper::leave_full_screen(running.view());
+        }
+        self.full_screen = None;
+    }
+
     fn show_page(&mut self, id: &str) {
         let row = self.ui.rows.rows().iter().find(|r| r.pages.iter().any(|p| p.id == id)).map(|r| r.id.clone());
         if let Some(row) = row {
@@ -6451,7 +6476,8 @@ impl Browser {
         match then {
             Then::Quit => self.closing.quitting = false,
             Then::Leave => {
-                if let Some(Leave::Address { input, field: true, .. }) = self.closing.leaving.remove(id) {
+                if let Some((slot, Leave::Address { input, field: true, .. })) = self.closing.leaving.remove(id) {
+                    self.show_page(&slot);
                     self.open_address_with(Some(&input));
                 }
             }
@@ -6514,17 +6540,17 @@ impl Browser {
             Then::Reload => self.reload_asked(id),
             Then::Quit => self.quit_next(),
             Then::Leave => {
-                let Some(leave) = self.closing.leaving.remove(id) else { return };
-                if self.ui.rows.page(id).is_none() {
+                let Some((slot, leave)) = self.closing.leaving.remove(id) else { return };
+                if self.ui.rows.page(&slot).is_none() {
                     return;
                 }
-                self.show_page(id);
+                self.show_page(&slot);
                 match leave {
                     Leave::Address { input, typed, field } => {
                         self.navigate_user(&input, typed, field);
                     }
                     Leave::Home => self.go_home(),
-                    Leave::Link { url } => self.open_markdown_here(id, &url, None),
+                    Leave::Link { url } => self.open_markdown_here(&slot, &url, None),
                 }
             }
         }
@@ -7214,6 +7240,9 @@ impl Browser {
     }
 
     fn show_error_page(&mut self, slot: String, refusal: ui::Refusal, retry: Option<String>) {
+        if self.unsaved_busy(&slot) {
+            return;
+        }
         let gen = self.maker.gen();
         let to = wrapper::ViewSender::new(&slot, gen, self.proxy.clone());
         testlog::event!(
@@ -10345,6 +10374,10 @@ message goes through. The targets are:
   as macOS's watch reports it; Linux never does.
 - `editor-rects` and `editor-text`: a Markdown page's editor's elements
   and its text area's text (`editor_probe`, below).
+- `bar-dropped`: the message's `item` is handled as dropped on the bar
+  from outside the browser's views (`bar_dropped`), as a real drop's
+  first item is, without a drag (W5 task 12's review: the question a
+  drop over an edited Markdown page asks).
 - `clear`: clears what its message names, `history`, `cookies` (with
   site data) or `cache`, as Clear Browsing Data… does (D180, under "Trust"); any other
   message does nothing.
@@ -10395,6 +10428,11 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             let (w, h) = size(&browser.window);
             let at = browser.ui.layout(w, h).popup;
             log_rects(&browser.popup, "popup-rects", message.as_str().unwrap_or("").to_string(), at);
+        }
+        "bar-dropped" => {
+            if let Some(item) = message.get("item").and_then(|i| i.as_str()) {
+                browser.bar_dropped(item, false);
+            }
         }
         "download-cancel" => {
             if let Some(n) = ui::download_id(message.as_str().unwrap_or("")) {

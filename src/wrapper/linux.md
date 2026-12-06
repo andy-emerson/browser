@@ -3088,10 +3088,18 @@ It is run with
 `evaluate_javascript` (WebKitGTK 2.40), which replaced the deprecated
 `run_javascript_in_world`.
 
+`leave_full_screen` takes a page out of full screen the same way, for
+`main.rs`: before it asks about unsaved edits over another page, which
+the full-screen page would hide (W5 task 12's review).
+
 ```rust
 fn exit_full_screen(view: &webkit2gtk::WebView) {
     let exit = "void document.exitFullscreen().catch(() => {})";
     view.evaluate_javascript(exit, Some("mako-full-screen"), None, None::<&gio::Cancellable>, |_| {});
+}
+
+pub fn leave_full_screen(view: &WebView) {
+    exit_full_screen(&view.webview());
 }
 ```
 

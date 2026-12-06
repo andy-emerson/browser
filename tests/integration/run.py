@@ -38743,6 +38743,230 @@ def scenario_markdown_unsaved_leave():
           sorted(p.name for p in downloads.iterdir()) == ["b.md"] and a.read_text() == "# A\n")
 
 
+def unsaved_box_shown(after, what):
+    """Waits for the question's box, drawn at or after `after`, to be
+    inside the window (1200 by 800, under the bar) over a view that is
+    too: the last dialog-box of kind unsaved, read once the views have
+    settled. Returns (ok, the box event's detail)."""
+    time.sleep(0.5)
+    boxes = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "dialog-box" and e["detail"]["kind"] == "unsaved"
+             and e["t"] >= after]
+    d = boxes[-1] if boxes else {}
+    b, v = d.get("box") or [-1, -1, 0, 0], d.get("view") or [-1, -1, 0, 0]
+    inside = lambda r: r[0] >= 0 and r[1] >= 44 and r[0] + r[2] <= 1200 and r[1] + r[3] <= 800 and r[2] > 0 and r[3] > 0
+    ok = bool(boxes) and inside(b) and inside(v)
+    if not ok:
+        check(f"control: {what}: the box drawn inside the window", False, d)
+    return ok, d
+
+
+def scenario_markdown_unsaved_leave_more():
+    """W5 task 12's review: the question about unsaved edits is always
+    asked over a page that is shown, and every way of leaving asks.
+
+    Run 1: lanes e9 (e1 leave-a.md, edited) and e8 (e2 leave-b.md).
+    1. A refused address typed over e1 (javascript:): its error page
+       covers e1, and nothing is asked.
+    2. leave-b.md's address typed then: the error page goes, and the
+       question is asked over e1, inside the window. While it is up, an
+       address sent from the bar and Home do nothing (unsaved-held, e1
+       stays). Escape: Cancel.
+    3. leave-b.md's address dropped on the bar (the bar-dropped hook):
+       asked; Escape: the field is not opened (nothing was typed in it).
+    4. A suggestion chosen under the field (leave-b.md's open lane, by
+       the bar's suggest, suggest-move down and up, and suggest-open):
+       asked; Escape:
+       the field opens holding the row's address.
+    5. The refused address again, then Ctrl+Q: the error page goes and
+       the quit's question is asked over e1, inside the window. Escape.
+    Run 2: c.md, whose link to d.md is followed in its place (judged),
+    Edit, a word typed, Split: d.md's own address typed over the split's
+    preview half asks (it and the editor half would leave the link's
+    text, which holds the edits); Escape: the edits are still there.
+    Run 3 (a window manager granting full screen): e1 leave-a.md edited
+    beside e3, a page that goes full screen on a click. Ctrl+Q there:
+    the page leaves full screen and the quit's question is asked over e1,
+    inside the window."""
+    home, downloads = unsaved_home("leave-more")
+    folder = WORK / f"unsaved-leave-more-{time.time_ns()}"
+    folder.mkdir()
+    a, b = folder / "leave-a.md", folder / "leave-b.md"
+    c, d = folder / "c.md", folder / "d.md"
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    c.write_text("# C\n\n[To D](d.md)\n")
+    d.write_text("# D\n")
+    ua, ub, ud = ("file://" + str(f) for f in (a, b, d))
+    seen = {}
+
+    def no_entry_since(entry, t):
+        return [e for e in events(CURRENT["log"]) if e["event"] == "entry-opened" and e["detail"]["entry"] == entry and e["t"] >= t]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "leave-a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "A1", "# A\nA1", "leave-a.md, edited") is None:
+            return
+        t = seen["t refused"] = time.time()
+        type_address(wid, "javascript:void(0)")
+        seen["refused"] = logged(is_event("error-page", entry="e1"), "the refused address's error page over e1", after=t)
+        time.sleep(0.5)
+        t = seen["t typed"] = time.time()
+        type_address(wid, ub)
+        seen["asked typed"] = unsaved_asked("e1", "leave", t, "a valid address after the refused one")
+        seen["gone"] = logged(is_event("error-page-gone", entry="e1"), "the error page taken away", after=t)
+        if not seen["asked typed"]:
+            return
+        seen["shown typed"] = unsaved_box_shown(t, "the typed address's question")[0]
+        t = seen["t held"] = time.time()
+        handled(st, "bar", {"type": "navigate", "input": ud})
+        handled(st, "bar", {"type": "home"})
+        seen["held"] = len([e for e in events(CURRENT["log"]) if e["event"] == "unsaved-held" and e["t"] >= t])
+        seen["held opened"] = no_entry_since("e1", t)
+        t = time.time()
+        xdo("key", "Escape")
+        if not logged(is_event("unsaved-stopped", entry="e1", then="leave"), "Escape: Cancel", after=t):
+            return
+        time.sleep(0.5)
+        t = time.time()
+        st.send("bar-dropped", {"item": ub})
+        seen["asked drop"] = unsaved_asked("e1", "leave", t, "an address dropped on the bar")
+        if not seen["asked drop"]:
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        logged(is_event("unsaved-stopped", entry="e1", then="leave"), "Escape: Cancel the drop", after=t)
+        time.sleep(0.5)
+        seen["field drop"] = unsaved_field(st, "the field after a drop's Cancel")
+        q = "leave-b"
+        if not (handled(st, "bar", {"type": "suggest", "input": q})
+                and logged(lambda e: e["event"] == "suggest" and e["detail"]["query"] == q and e["detail"]["rows"] >= 1,
+                           "the suggestion list for leave-b")):
+            return
+        t = time.time()
+        # Down then Up: the first row (leave-b.md's lane), chosen; the
+        # second is the search's.
+        handled(st, "bar", {"type": "suggest-move", "by": 1})
+        handled(st, "bar", {"type": "suggest-move", "by": -1})
+        handled(st, "bar", {"type": "suggest-open", "input": q})
+        seen["asked suggestion"] = unsaved_asked("e1", "leave", t, "a chosen suggestion")
+        if not seen["asked suggestion"]:
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        logged(is_event("unsaved-stopped", entry="e1", then="leave"), "Escape: Cancel the suggestion", after=t)
+        seen["field suggestion"] = shows(lambda: unsaved_field(st, "the field after a suggestion's Cancel"),
+                                         lambda f: f == (ub, True), "the field holding the chosen row's address")
+        xdo("key", "Escape")
+        time.sleep(0.5)
+        t = time.time()
+        type_address(wid, "javascript:void(0)")
+        if not logged(is_event("error-page", entry="e1"), "the refused address again", after=t):
+            return
+        time.sleep(0.5)
+        t = seen["t quit"] = time.time()
+        xdo("key", "ctrl+q")
+        seen["asked quit"] = unsaved_asked("e1", "quit", t, "Ctrl+Q over the error page")
+        seen["gone quit"] = logged(is_event("error-page-gone", entry="e1"), "the error page taken away for the quit", after=t)
+        if seen["asked quit"]:
+            seen["shown quit"] = unsaved_box_shown(t, "the quit's question")[0]
+        xdo("key", "Escape")
+        seen["end"] = time.time()
+
+    data = WORK / f"unsaved-leave-more-{time.time_ns()}"
+    write_rows(data, [("e9", ("e1", ua, "page"), None), ("e8", ("e2", ub, "page"), None)])
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+    label = "W5 unsaved: leaving, the review's cases"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    asked_refused = unsaved_events(ev, "unsaved-asked", seen.get("t refused", 0), seen.get("t typed", 0))
+    check(f"{label}: a refused address over an edited page asks nothing (its error page covers it)",
+          bool(seen.get("refused")) and asked_refused == [], asked_refused)
+    check(f"{label}: a valid address then takes the error page away and asks over the page, inside the window",
+          bool(seen.get("asked typed")) and bool(seen.get("gone")) and seen.get("shown typed") is True)
+    check(f"{label}: while the question is up, an address from the bar and Home do nothing",
+          seen.get("held", 0) >= 2 and seen.get("held opened") == [], (seen.get("held"), seen.get("held opened")))
+    check(f"{label}: an address dropped on the bar asks; Cancel doesn't open the field",
+          bool(seen.get("asked drop")) and seen.get("field drop") == (None, None), seen.get("field drop"))
+    check(f"{label}: a suggestion chosen under the field asks; Cancel opens the field holding the chosen row's address",
+          bool(seen.get("asked suggestion")) and seen.get("field suggestion") == (ub, True), seen.get("field suggestion"))
+    check(f"{label}: Ctrl+Q over a page its error page covers takes it away and asks over the page, inside the window",
+          bool(seen.get("asked quit")) and bool(seen.get("gone quit")) and seen.get("shown quit") is True)
+
+    link = {}
+
+    def drive_link(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", c, "c.md")):
+            return
+        t = md_key_link(wid, ["Tab", "Return"], "the link to d.md")
+        if not (logged(is_event("markdown-here", entry="e1", url=ud), "d.md followed in place", after=t)
+                and md_opened("e1", ud, t, "d.md in e1") and logged(is_event("editor-ready", entry="e1"), "its bar", after=t)):
+            return
+        if unsaved_type(st, wid, "e1", "D1", "# D\nD1", "d.md, edited") is None:
+            return
+        t, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        link["preview"] = preview
+        t = time.time()
+        # handled() doesn't match a select naming a page (its Debug form
+        # holds Some("…")), so the focus it gives is waited for instead.
+        st.send("pane", {"type": "select", "row": "e9", "page": preview})
+        if not logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == preview, "the preview half focused", after=t):
+            return
+        t = link["t typed"] = time.time()
+        type_address(wid, ud)
+        link["asked"] = unsaved_asked(preview, "leave", t, "d.md's address over the judged preview half")
+        t = time.time()
+        xdo("key", "Escape")
+        logged(is_event("unsaved-stopped", entry=preview, then="leave"), "Escape: Cancel", after=t)
+        link["text"] = ed_wait_text(st, "e1", "# D\nD1", "the edits still in the editor half")
+        link["end"] = time.time()
+
+    ev = events(steps_run(None, drive_link, data_dir=unsaved_rows("leave-more-link", c), extra={"HOME": str(home)}))
+    check(f"{label}: control: every step of the split was reached", link.get("end") is not None, sorted(link))
+    dropped = [x for x in unsaved_events(ev, "markdown-discarded", link.get("t typed", 0))]
+    check(f"{label}: the same file's address typed over a split half that would drop the link's text with the edits asks; "
+          "Cancel keeps them", bool(link.get("asked")) and link.get("text") == "# D\nD1" and dropped == [], (link.get("text"), dropped))
+
+    fs = {}
+    page = "https://public.test:8443/fs-delayed?n=Q&d=0"
+
+    def drive_fs(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "leave-a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "F1", "# A\nF1", "leave-a.md, edited") is None:
+            return
+        t = click_window(wid, 900, 400)
+        if not wait_server(lambda p: fsd(p) == "/report/fsd-clicked?n=Q", "the page's click", after=t):
+            return
+        fs["full"] = logged(lambda e: e["event"] == "arrange-full-screen", "the page full screen", after=t)
+        if not fs["full"]:
+            return
+        time.sleep(0.5)
+        t = fs["t quit"] = time.time()
+        xdo("key", "ctrl+q")
+        fs["asked"] = unsaved_asked("e1", "quit", t, "Ctrl+Q in full screen")
+        fs["left"] = wait_server(lambda p: fsd(p) == "/report/fsd-state?in=0&n=Q", "the page out of full screen", after=t)
+        if fs["asked"]:
+            fs["shown"] = unsaved_box_shown(t, "the quit's question in full screen")[0]
+        xdo("key", "Escape")
+        fs["end"] = time.time()
+
+    data = WORK / f"unsaved-leave-more-fs-{time.time_ns()}"
+    write_rows(data, [("e9", ("e1", ua, "page"), ("e3", page, "page"))])
+    reset_server_log()
+    with fullscreen_wm():
+        steps_run(None, drive_fs, data_dir=data, extra={"HOME": str(home)})
+    check(f"{label}: control: every full-screen step was reached", fs.get("end") is not None, sorted(fs))
+    check(f"{label}: Ctrl+Q while a page is full screen takes it out and asks over the edited page, inside the window",
+          bool(fs.get("asked")) and bool(fs.get("left")) and fs.get("shown") is True)
+    check(f"{label}: nothing was downloaded; the files on disk are as they were",
+          list(downloads.iterdir()) == [] and a.read_text() == "# A\n" and d.read_text() == "# D\n")
+
+
 def scenario_quit_command():
     """W5 task 11: Quit, Ctrl+Q and the ☰ menu's last item on Linux, is
     closing the window: with unsaved edits it asks about each file
@@ -40784,6 +41008,7 @@ SCENARIOS = {
     "markdown-unsaved-quit": scenario_markdown_unsaved_quit,
     "quit-command": scenario_quit_command,
     "markdown-unsaved-leave": scenario_markdown_unsaved_leave,
+    "markdown-unsaved-leave-more": scenario_markdown_unsaved_leave_more,
     "markdown-ways-to-edit": scenario_markdown_ways_to_edit,
     "markdown-new": scenario_markdown_new,
     "markdown-new-unsaved": scenario_markdown_new_unsaved,
