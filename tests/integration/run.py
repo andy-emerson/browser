@@ -11167,7 +11167,7 @@ def scenario_focused_page():
                   ok and ended is not None and t_typed_r < ended < t_left,
                   (ended, [s for t, s in w.states if t >= t_typed_r][:3]))
             check(f"{label}: ... its view is dropped and a web page's view takes its place",
-                  stopped is not None and {"entry": "e3", "kind": "page"} in opened, (stopped, opened))
+                  stopped is not None and {"entry": "e3", "judged": False, "kind": "page"} in opened, (stopped, opened))
             check(f"{label}: ... in the same place, the right of the pair",
                   arr and arr[-1]["shown"] == ["e1", "e3"], arr[-1:])
             pages = {p.get("id"): p for p in nav_pages(read_nav(r["data"]))}
