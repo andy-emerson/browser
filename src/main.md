@@ -6397,11 +6397,17 @@ impl Browser {
     }
 
     fn unsaved_busy(&mut self, id: &str) -> bool {
-        let held = self.unsaved_held(id);
-        if held {
-            testlog::event!("unsaved-held", { "entry": id });
+        let held = if self.unsaved_held(id) {
+            Some(id.to_string())
+        } else {
+            let overs: Vec<String> =
+                self.closing.leaving.iter().filter(|(over, (slot, _))| slot == id && *over != id).map(|(over, _)| over.clone()).collect();
+            overs.into_iter().find(|over| self.unsaved_held(over))
+        };
+        if let Some(held) = &held {
+            testlog::event!("unsaved-held", { "entry": id, "held": held });
         }
-        held
+        held.is_some()
     }
 }
 ```
@@ -6527,7 +6533,6 @@ impl Browser {
         if let Some(running) = self.running.get(&page) {
             wrapper::leave_full_screen(running.view());
         }
-        self.full_screen = None;
     }
 
     fn show_page(&mut self, id: &str) {
@@ -6596,7 +6601,10 @@ impl Browser {
         let asking = self.running.get(&id).is_some_and(|r| r.gen() == gen);
         match ok {
             true if asking || then == Then::Quit => self.unsaved_then(&id, then),
-            true => testlog::event!("unsaved-gone", { "entry": id, "then": then.name() }),
+            true => {
+                self.closing.leaving.remove(&id);
+                testlog::event!("unsaved-gone", { "entry": id, "then": then.name() });
+            }
             false => self.unsaved_stopped(&id, then),
         }
     }
@@ -6611,6 +6619,10 @@ impl Browser {
         let follows = self.closing.writing.values_mut().find_map(|w| w.follows.as_mut().filter(|f| f.page == id && f.gen == gen));
         match follows {
             Some(follows) => follows.then = then,
+            None if then == Then::Leave => {
+                testlog::event!("unsaved-stopped", { "entry": id, "then": then.name() });
+                self.closing.leaving.remove(id);
+            }
             None => self.unsaved_stopped(id, then),
         }
     }

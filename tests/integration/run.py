@@ -39235,6 +39235,71 @@ def scenario_markdown_unsaved_leave_more():
           list(downloads.iterdir()) == [] and a.read_text() == "# A\n" and d.read_text() == "# D\n")
 
 
+def scenario_markdown_unsaved_leave_flip():
+    """W5's review of tasks 10-12: a view stopped while a leave's
+    question is up answers Cancel for that leave, and nothing navigates
+    while the switch's flip is ending every page's view.
+
+    e1 leave-a.md alone in its lane, edited. leave-b.md's address typed in
+    the field: asked (then leave) over e1. The switch flipped while the
+    question is up: the question goes with e1's view (unsaved-stopped,
+    leave), nothing opens leave-b.md, and the field is not opened again
+    (no open-address). e1's view is built again holding the edits, and
+    the browser still answers: Ctrl+Q asks the quit's question over e1;
+    Escape."""
+    home, downloads = unsaved_home("leave-flip")
+    folder = WORK / f"unsaved-leave-flip-{time.time_ns()}"
+    folder.mkdir()
+    a, b = folder / "leave-a.md", folder / "leave-b.md"
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    ua, ub = ("file://" + str(f) for f in (a, b))
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "leave-a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "A1", "# A\nA1", "leave-a.md, edited") is None:
+            return
+        t = time.time()
+        type_address(wid, ub)
+        if not unsaved_asked("e1", "leave", t, "leave-b.md's address typed over e1"):
+            return
+        t = seen["t flip"] = time.time()
+        seen["flipped"] = flip(st, True)
+        seen["stopped"] = logged(is_event("unsaved-stopped", entry="e1", then="leave"), "the question gone: Cancel", after=t)
+        seen["rebuilt"] = logged(is_event("editor-ready", entry="e1"), "e1's view built again", after=t)
+        if not seen["rebuilt"]:
+            return
+        seen["text"] = ed_wait_text(st, "e1", "# A\nA1", "the edits still in e1")
+        time.sleep(0.5)
+        seen["t settled"] = time.time()
+        t = time.time()
+        xdo("key", "ctrl+q")
+        seen["quit"] = unsaved_asked("e1", "quit", t, "Ctrl+Q after the flip")
+        t = time.time()
+        xdo("key", "Escape")
+        seen["cancel"] = logged(is_event("unsaved-stopped", entry="e1", then="quit"), "Escape: Cancel", after=t)
+        time.sleep(0.5)
+        seen["end"] = time.time()
+
+    ev = events(steps_run(None, drive, data_dir=unsaved_rows("leave-flip", a), extra={"HOME": str(home)}))
+    label = "W5 unsaved: leaving, the switch flipped while asked"
+    since, until = seen.get("t flip", 0), seen.get("t settled", 0)
+    to_b = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["t"] >= since
+            and ub in json.dumps(e["detail"])]
+    field = [e["t"] for e in ev if e["event"] == "open-address" and since <= e["t"] <= until]
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: the flip takes the question away as Cancel, and nothing goes to the typed address",
+          bool(seen.get("flipped")) and bool(seen.get("stopped")) and to_b == [], to_b)
+    check(f"{label}: the field is not opened again by the flip", field == [], field)
+    check(f"{label}: the edits are kept, and the browser still asks: Ctrl+Q asks the quit's question",
+          seen.get("text") == "# A\nA1" and bool(seen.get("quit")) and bool(seen.get("cancel")), seen.get("text"))
+    check(f"{label}: nothing was downloaded; the files on disk are as they were",
+          list(downloads.iterdir()) == [] and a.read_text() == "# A\n" and b.read_text() == "# B\n")
+
+
 def scenario_quit_command():
     """W5 task 11: Quit, Ctrl+Q and the ☰ menu's last item on Linux, is
     closing the window: with unsaved edits it asks about each file
@@ -41280,6 +41345,7 @@ SCENARIOS = {
     "quit-command": scenario_quit_command,
     "markdown-unsaved-leave": scenario_markdown_unsaved_leave,
     "markdown-unsaved-leave-more": scenario_markdown_unsaved_leave_more,
+    "markdown-unsaved-leave-flip": scenario_markdown_unsaved_leave_flip,
     "markdown-ways-to-edit": scenario_markdown_ways_to_edit,
     "markdown-new": scenario_markdown_new,
     "markdown-new-unsaved": scenario_markdown_new_unsaved,
