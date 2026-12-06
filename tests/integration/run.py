@@ -39300,6 +39300,286 @@ def scenario_markdown_unsaved_leave_flip():
           list(downloads.iterdir()) == [] and a.read_text() == "# A\n" and b.read_text() == "# B\n")
 
 
+def unsaved_gate():
+    """A named pipe for MAKO_TEST_DOWNLOAD_GATE: a Markdown download's write
+    waits on it (markdown-download-gate) until `unsaved_let_go`."""
+    gate = WORK / f"download-gate-{time.time_ns()}"
+    os.mkfifo(gate)
+    return gate
+
+
+def unsaved_let_go(gate, after):
+    """Lets the held download's write go on, once it waits at the gate
+    (markdown-download-gate at or after `after`): the pipe opened for
+    writing and closed, so its reader reads to its end. Returns the time
+    before, or None."""
+    if not logged(lambda e: e["event"] == "markdown-download-gate", "the download's write held at the gate", after=after):
+        return None
+    t = time.time()
+    for _ in range(100):
+        try:
+            os.close(os.open(gate, os.O_WRONLY | os.O_NONBLOCK))
+            return t
+        except OSError:
+            time.sleep(0.05)  # the write logged the gate and has yet to open it
+    check("control: the held download's write let go", False)
+    return None
+
+
+def scenario_markdown_unsaved_leave_write():
+    """The review of 4a29f2e: a leave's Download whose view goes while the
+    file is written (MAKO_TEST_DOWNLOAD_GATE holds the write until the
+    test lets it go) ends without its step, and never touches a question
+    asked since over the page's new view.
+
+    Each run: e1 leave-a.md alone in its lane, edited; leave-b.md's
+    address typed over it: asked (then leave); Return (Download): the
+    write held. The switch flipped: e1's view ends and is built again,
+    the edits kept.
+    Run 1: the write let go: it succeeds, the leave's kept step is dropped
+    (unsaved-gone, leave, dropped), and nothing opens leave-b.md.
+    Run 2: leave-c.md's address typed over e1 first: asked again, over
+    the new view. The write let go: it succeeds (unsaved-gone, not
+    dropped: the kept step is the new question's). Discard: leave-c.md
+    opens in e1.
+    Run 3 (MAKO_TEST_DOWNLOAD_FAIL=write too): as run 2, but the write
+    fails: the field is not opened, and Discard still opens leave-c.md."""
+    folder = WORK / f"unsaved-leave-write-{time.time_ns()}"
+    folder.mkdir()
+    a, b, c = (folder / f"leave-{n}.md" for n in "abc")
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    c.write_text("# C\n")
+    ua, ub, uc = ("file://" + str(f) for f in (a, b, c))
+    label = "W5 unsaved: a leave's Download whose view goes"
+    for run, (asks, fails) in enumerate([(False, False), (True, False), (True, True)], 1):
+        home, downloads = unsaved_home(f"leave-write-{run}")
+        gate = unsaved_gate()
+        seen = {}
+
+        def drive(st, asks=asks, seen=seen, gate=gate):
+            wid = window_id()
+            if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "leave-a.md")):
+                return
+            if unsaved_type(st, wid, "e1", "A1", "# A\nA1", "leave-a.md, edited") is None:
+                return
+            t = time.time()
+            type_address(wid, ub)
+            if not unsaved_asked("e1", "leave", t, "leave-b.md's address typed over e1"):
+                return
+            t = seen["t download"] = time.time()
+            xdo("key", "Return")
+            if not logged(is_event("unsaved-answer", entry="e1", answer="Download"), "Return: Download", after=t):
+                return
+            t = seen["t flip"] = time.time()
+            seen["flipped"] = flip(st, True)
+            if not logged(is_event("editor-ready", entry="e1"), "e1's view built again", after=t):
+                return
+            seen["text"] = ed_wait_text(st, "e1", "# A\nA1", "the edits still in e1")
+            asked = None
+            if asks:
+                time.sleep(0.5)
+                t = time.time()
+                type_address(wid, uc)
+                asked = seen["asked"] = unsaved_asked("e1", "leave", t, "leave-c.md's address typed over the new view")
+                if not asked:
+                    return
+            t = seen["t go"] = unsaved_let_go(gate, seen["t download"])
+            if t is None:
+                return
+            seen["wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the write's end told to the text", after=t)
+            seen["gone"] = logged(is_event("unsaved-gone", entry="e1", then="leave"), "the step not taken", after=t)
+            time.sleep(0.5)
+            seen["field"] = unsaved_field(st, "the field after the write")
+            seen["t settled"] = time.time()
+            if asks:
+                t = unsaved_discard(wid, asked[2])
+                seen["c"] = md_opened("e1", uc, t, "Discard: leave-c.md opens in e1")
+            seen["end"] = time.time()
+
+        extra = {"HOME": str(home), "MAKO_TEST_DOWNLOAD_GATE": str(gate)}
+        if fails:
+            extra["MAKO_TEST_DOWNLOAD_FAIL"] = "write"
+        try:
+            ev = events(steps_run(None, drive, data_dir=unsaved_rows(f"leave-write-{run}", a), extra=extra))
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(os.open(gate, os.O_WRONLY | os.O_NONBLOCK))
+        name = f"{label}, run {run}"
+        wrote = (seen.get("wrote") or {}).get("detail") or {}
+        gone = (seen.get("gone") or {}).get("detail") or {}
+        to_b = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["t"] >= seen.get("t flip", 0)
+                and ub in json.dumps(e["detail"])]
+        field = [e["t"] for e in ev if e["event"] == "open-address" and seen.get("t go", 0) <= e["t"] <= seen.get("t settled", 0)]
+        got = (downloads / "leave-a.md").read_text() if (downloads / "leave-a.md").exists() else None
+        check(f"{name}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+        check(f"{name}: control: the flip rebuilt e1 holding the edits", bool(seen.get("flipped")) and seen.get("text") == "# A\nA1",
+              seen.get("text"))
+        if not asks:
+            check(f"{name}: the write succeeds with the view gone: the leave's kept step is dropped (unsaved-gone), nothing opens "
+                  "leave-b.md", wrote.get("ok") is True and gone.get("ok") is True and gone.get("dropped") is True and to_b == [],
+                  {"wrote": wrote, "gone": gone, "to b": to_b})
+            check(f"{name}: the edited text was downloaded", got == "# A\nA1", got)
+        else:
+            check(f"{name}: the old write ends ({'failed' if fails else 'saved'}) without taking the new question's step",
+                  wrote.get("ok") is (not fails) and gone.get("dropped") is False and to_b == [],
+                  {"wrote": wrote, "gone": gone, "to b": to_b})
+            check(f"{name}: the old write doesn't open the field over the new question", field == [] and seen.get("field") == (None, None),
+                  {"open-address": field, "field": seen.get("field")})
+            check(f"{name}: the new question still works: Discard opens leave-c.md in e1", bool(seen.get("c")))
+            check(f"{name}: the downloads folder holds {'nothing' if fails else 'the edited text'}",
+                  (list(downloads.iterdir()) == []) if fails else (got == "# A\nA1"), [p.name for p in downloads.iterdir()])
+        check(f"{name}: the files on disk are as they were", a.read_text() == "# A\n" and c.read_text() == "# C\n")
+
+
+def unsaved_split_rows(tag, f, preview_judged):
+    """A data folder (version 7) whose lane e9 is a split of `f`: e1 its
+    editor half, made from a link (`link = "markdown"`), and e2 its
+    preview half, made from a link too if `preview_judged`."""
+    data = WORK / f"unsaved-{tag}-{time.time_ns()}"
+    data.mkdir(parents=True)
+    url = json.dumps("file://" + str(f))
+    page = lambda pid, mode, link: (f'[[item.page]]\nid = "{pid}"\ntitle = "{f.name}"\nurl = {url}\nkind = "page"\n'
+                                    f'mode = "{mode}"\n' + ('link = "markdown"\n' if link else '') + "\n")
+    (data / "navigator.toml").write_text('version = 7\n\n[[item]]\nkind = "row"\nid = "e9"\n\n'
+                                         + page("e1", "split-edit", True) + page("e2", "split-preview", preview_judged))
+    return data
+
+
+def unsaved_focus(st, page, what):
+    """Selects lane e9 with `page` focused; waits for the arrangement."""
+    t = time.time()
+    # handled() doesn't match a select naming a page (its Debug form holds
+    # Some("…")), so the focus it gives is waited for instead.
+    st.send("pane", {"type": "select", "row": "e9", "page": page})
+    return logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == page, what, after=t)
+
+
+def scenario_markdown_unsaved_leave_split_held():
+    """The review of 4a29f2e: while a leave's question is up, every page
+    the leave would change is held, whichever half of a split it is
+    asked over.
+
+    Each run: lane e9 a split of leave-a.md, e1 its editor half made from
+    a link, edited; then leave-a.md's own address typed over e2, its
+    preview half (it and e1 would leave the link's text).
+    Run 1, e2 not made from a link: e2's text is not the edited one, so
+    the question is over e1, the other half. Home over e2 does nothing
+    (unsaved-held, e2 held by e1's question).
+    Run 2, e2 made from a link too: the question is over e2, the page
+    typed in. Home over e1 does nothing (unsaved-held, e1 held by e2's
+    question)."""
+    folder = WORK / f"unsaved-split-held-{time.time_ns()}"
+    folder.mkdir()
+    a = folder / "leave-a.md"
+    a.write_text("# A\n")
+    ua = "file://" + str(a)
+    label = "W5 unsaved: a leave holds both halves of a split"
+    for run, (preview_judged, over, other) in enumerate([(False, "e1", "e2"), (True, "e2", "e1")], 1):
+        home, downloads = unsaved_home(f"split-held-{run}")
+        seen = {}
+
+        def drive(st, over=over, other=other, seen=seen):
+            wid = window_id()
+            if not (wid and bar_ready() and unsaved_select(st)):
+                return
+            if not (md_opened("e1", ua, 0, "the editor half opened") and logged(is_event("editor-ready", entry="e1"), "its bar ready")
+                    and md_opened("e2", ua, 0, "the preview half opened")):
+                return
+            if not unsaved_focus(st, "e1", "the editor half focused"):
+                return
+            ed_wait_text(st, "e1", "# A\n", "the file's text")
+            xdo("key", "ctrl+End")
+            xdo("type", "A1")
+            if ed_wait_text(st, "e1", "# A\nA1", "the edit typed in e1") != "# A\nA1":
+                return
+            if not unsaved_focus(st, "e2", "the preview half focused"):
+                return
+            t = time.time()
+            type_address(wid, ua)
+            if not unsaved_asked(over, "leave", t, f"leave-a.md's address typed over e2, asked over {over}"):
+                return
+            time.sleep(0.5)
+            if not unsaved_focus(st, other, f"{other} focused while the question is up"):
+                return
+            t = seen["t home"] = time.time()
+            handled(st, "bar", {"type": "home"})
+            seen["held"] = logged(is_event("unsaved-held", entry=other), f"Home over {other}: held", after=t)
+            time.sleep(0.5)
+            seen["t settled"] = time.time()
+            seen["end"] = time.time()
+
+        ev = events(steps_run(None, drive, data_dir=unsaved_split_rows(f"split-held-{run}", a, preview_judged),
+                              extra={"HOME": str(home)}))
+        name = f"{label}, run {run} (asked over {over})"
+        held = (seen.get("held") or {}).get("detail") or {}
+        homed = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["detail"].get("entry") == other
+                 and e["t"] >= seen.get("t home", float("inf"))]
+        check(f"{name}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+        check(f"{name}: Home over {other} while the question is over {over} does nothing: {other} is held by it",
+              held.get("held") == over and homed == [], {"held": held, "opened": homed})
+        check(f"{name}: nothing was downloaded; the file on disk is as it was",
+              list(downloads.iterdir()) == [] and a.read_text() == "# A\n")
+
+
+def scenario_markdown_unsaved_full_screen():
+    """The review of 4a29f2e: a question asked while another page is full
+    screen asks WebKit to take it out, and the browser counts the page
+    full screen until WebKit says it has left (its Left event), then lays
+    the rows out again.
+
+    (A window manager granting full screen.) e1 leave-a.md edited beside
+    e3, a page that goes full screen on a click. Ctrl+Q there: the views
+    are still arranged full screen (arrange-full-screen) until e3's Left;
+    after it, they are arranged in the rows (arrange), and the quit's
+    question is over e1. Escape."""
+    home, downloads = unsaved_home("full-screen")
+    folder = WORK / f"unsaved-full-screen-{time.time_ns()}"
+    folder.mkdir()
+    a = folder / "leave-a.md"
+    a.write_text("# A\n")
+    ua = "file://" + str(a)
+    page = "https://public.test:8443/fs-delayed?n=Q&d=0"
+    fs = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "leave-a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "F1", "# A\nF1", "leave-a.md, edited") is None:
+            return
+        t = click_window(wid, 900, 400)
+        if not wait_server(lambda p: fsd(p) == "/report/fsd-clicked?n=Q", "the page's click", after=t):
+            return
+        if not logged(lambda e: e["event"] == "arrange-full-screen", "the page full screen", after=t):
+            return
+        time.sleep(0.5)
+        t = fs["t quit"] = time.time()
+        xdo("key", "ctrl+q")
+        fs["asked"] = unsaved_asked("e1", "quit", t, "Ctrl+Q in full screen")
+        fs["left"] = logged(is_event("full-screen", entry="e3", change="Left"), "WebKit's Left for e3", after=t)
+        fs["after"] = fs["left"] and logged(lambda e: e["event"] == "arrange" and "e1" in e["detail"]["shown"],
+                                            "the rows arranged after the Left", after=fs["left"]["t"])
+        xdo("key", "Escape")
+        fs["end"] = time.time()
+
+    data = WORK / f"unsaved-full-screen-{time.time_ns()}"
+    write_rows(data, [("e9", ("e1", ua, "page"), ("e3", page, "page"))])
+    reset_server_log()
+    with fullscreen_wm():
+        ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+    label = "W5 unsaved: asked while a page is full screen"
+    left_t = (fs.get("left") or {}).get("t", 0)
+    still = [e["t"] for e in ev if e["event"] == "arrange-full-screen" and fs.get("t quit", float("inf")) <= e["t"] <= left_t]
+    rows_before = [e["t"] for e in ev if e["event"] == "arrange" and fs.get("t quit", float("inf")) <= e["t"] < left_t]
+    check(f"{label}: control: every step was reached", fs.get("end") is not None, sorted(fs))
+    check(f"{label}: Ctrl+Q asks over e1, and e3 leaves full screen", bool(fs.get("asked")) and bool(fs.get("left")))
+    check(f"{label}: until WebKit's Left the browser still counts e3 full screen (arranged full screen, not in the rows)",
+          still != [] and rows_before == [], {"full screen": still, "rows": rows_before})
+    check(f"{label}: the Left clears it: the rows are arranged again after it", bool(fs.get("after")))
+    check(f"{label}: nothing was downloaded; the file on disk is as it was", list(downloads.iterdir()) == [] and a.read_text() == "# A\n")
+
+
 def scenario_quit_command():
     """W5 task 11: Quit, Ctrl+Q and the ☰ menu's last item on Linux, is
     closing the window: with unsaved edits it asks about each file
@@ -41346,6 +41626,9 @@ SCENARIOS = {
     "markdown-unsaved-leave": scenario_markdown_unsaved_leave,
     "markdown-unsaved-leave-more": scenario_markdown_unsaved_leave_more,
     "markdown-unsaved-leave-flip": scenario_markdown_unsaved_leave_flip,
+    "markdown-unsaved-leave-write": scenario_markdown_unsaved_leave_write,
+    "markdown-unsaved-leave-split-held": scenario_markdown_unsaved_leave_split_held,
+    "markdown-unsaved-full-screen": scenario_markdown_unsaved_full_screen,
     "markdown-ways-to-edit": scenario_markdown_ways_to_edit,
     "markdown-new": scenario_markdown_new,
     "markdown-new-unsaved": scenario_markdown_new_unsaved,

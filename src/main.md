@@ -6369,10 +6369,17 @@ struct Follows {
     gen: u64,
 }
 
+struct Leaving {
+    slot: String,
+    pages: Vec<String>,
+    leave: Leave,
+    gen: Option<u64>,
+}
+
 #[derive(Default)]
 struct Closing {
     held: HashMap<String, (Then, u64)>,
-    leaving: HashMap<String, (String, Leave)>,
+    leaving: HashMap<String, Leaving>,
     writing: HashMap<u64, Writing>,
     quitting: bool,
     ending: bool,
@@ -6414,8 +6421,13 @@ impl Browser {
         let held = if self.unsaved_held(id) {
             Some(id.to_string())
         } else {
-            let overs: Vec<String> =
-                self.closing.leaving.iter().filter(|(over, (slot, _))| slot == id && *over != id).map(|(over, _)| over.clone()).collect();
+            let overs: Vec<String> = self
+                .closing
+                .leaving
+                .iter()
+                .filter(|(over, leaving)| *over != id && leaving.pages.iter().any(|p| p == id))
+                .map(|(over, _)| over.clone())
+                .collect();
             overs.into_iter().find(|over| self.unsaved_held(over))
         };
         if let Some(held) = &held {
@@ -6469,7 +6481,8 @@ impl Browser {
         let Some((at, key)) = lost else { return false };
         let slot = moves[0].0.clone();
         let over = if self.unsaved_doc(&slot).as_ref() == Some(&key) { slot.clone() } else { at };
-        self.closing.leaving.insert(over.clone(), (slot, leave));
+        let (pages, gen) = (moves.iter().map(|(id, _)| id.clone()).collect(), self.running.get(&over).map(Running::gen));
+        self.closing.leaving.insert(over.clone(), Leaving { slot, pages, leave, gen });
         self.ask_unsaved(&over, Then::Leave);
         true
     }
@@ -6564,7 +6577,7 @@ impl Browser {
         match then {
             Then::Quit => self.closing.quitting = false,
             Then::Leave => {
-                if let Some((slot, Leave::Address { input, field: true, .. })) = self.closing.leaving.remove(id) {
+                if let Some(Leaving { slot, leave: Leave::Address { input, field: true, .. }, .. }) = self.closing.leaving.remove(id) {
                     self.show_page(&slot);
                     self.open_address_with(Some(&input));
                 }
@@ -6615,12 +6628,14 @@ impl Browser {
             self.closing.held.remove(&id);
         }
         let asking = self.running.get(&id).is_some_and(|r| r.gen() == gen);
+        if !asking && then != Then::Quit {
+            let mine = self.closing.leaving.get(&id).is_some_and(|l| l.gen == Some(gen));
+            let dropped = then == Then::Leave && mine && self.closing.leaving.remove(&id).is_some();
+            testlog::event!("unsaved-gone", { "entry": id, "then": then.name(), "ok": ok, "dropped": dropped });
+            return;
+        }
         match ok {
-            true if asking || then == Then::Quit => self.unsaved_then(&id, then),
-            true => {
-                self.closing.leaving.remove(&id);
-                testlog::event!("unsaved-gone", { "entry": id, "then": then.name() });
-            }
+            true => self.unsaved_then(&id, then),
             false => self.unsaved_stopped(&id, then),
         }
     }
@@ -6654,7 +6669,7 @@ impl Browser {
             Then::Reload => self.reload_asked(id),
             Then::Quit => self.quit_next(),
             Then::Leave => {
-                let Some((slot, leave)) = self.closing.leaving.remove(id) else { return };
+                let Some(Leaving { slot, leave, .. }) = self.closing.leaving.remove(id) else { return };
                 if self.ui.rows.page(&slot).is_none() {
                     return;
                 }

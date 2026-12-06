@@ -211,6 +211,9 @@ const HOOKS: &[&str] = &[
     // The review of 9096025: a Markdown download's move started at its
     // link or its placeholder (wrapper/mod.md, `first_move`).
     "MAKO_TEST_DOWNLOAD_MOVE",
+    // The review of 4a29f2e: a Markdown download's write held until the
+    // test lets it go (wrapper/mod.md, `download_gate_for_test`).
+    "MAKO_TEST_DOWNLOAD_GATE",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {

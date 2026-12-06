@@ -2058,6 +2058,8 @@ as any new file is (0666, narrowed by the mask).
 fn download(folder: Option<&Path>, name: &OsStr, text: DownloadText, reach: &viewer::markdown::Reach) -> Result<(PathBuf, u64, Move), String> {
     use std::os::unix::fs::PermissionsExt as _;
     #[cfg(feature = "test-hooks")]
+    download_gate_for_test();
+    #[cfg(feature = "test-hooks")]
     let failure = download_failure_for_test();
     #[cfg(feature = "test-hooks")]
     if failure.as_deref() == Some("panic") {
@@ -2284,6 +2286,19 @@ with an error, as a full disk would; set to `panic`, the job panics
 #[cfg(feature = "test-hooks")]
 fn download_failure_for_test() -> Option<String> {
     std::env::var("MAKO_TEST_DOWNLOAD_FAIL").ok()
+}
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn download_gate_for_test() {
+    use std::io::Read as _;
+    if let Some(gate) = std::env::var_os("MAKO_TEST_DOWNLOAD_GATE") {
+        testlog::event!("markdown-download-gate", {});
+        if let Ok(mut fifo) = std::fs::File::open(gate) {
+            let _ = fifo.read_to_end(&mut Vec::new());
+        }
+    }
 }
 ```
 
