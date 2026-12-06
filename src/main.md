@@ -1350,11 +1350,17 @@ browser ends:
   names, but only if the view that sent it is still that page's running
   view (`is_current`: the page has one, and it has the key's generation).
   Otherwise the event is stale, and it is logged and dropped.
-  The one exception is a sign-in typed in an address that a view has
-  just sent (`ViewEvent::SignInSent`): it is said in a notice
+  There are two exceptions, each something that happened whatever became
+  of the view. A sign-in typed in an address that a view has just sent
+  (`ViewEvent::SignInSent`) is said in a notice
   (`ui::NoticeKind::SignInSent`; the Human, 2026-12-04 22:36) whether or
   not its view is still running, since the name and password were sent
-  either way, even if the page closed or loaded again right after.
+  either way, even if the page closed or loaded again right after. And a
+  Markdown download's end (`ViewEvent::Saved`, by its number) goes to
+  `markdown_saved` ("Downloading"), since the file was written or not
+  either way: it ends in the downloads list, and tells the file's text
+  it is saved, after its page is closed, typed over, sent Home, replaced
+  by a link, or ended by a flip of the switch.
 
 ```rust
 impl Browser {
@@ -1681,14 +1687,14 @@ page, whether or not the Sidebar is open), and the bar, the menus
   (`ui::right_button_tab`: Notices while any notice is open, otherwise
   the tab shown last), or closes it;
 - Show Downloads (`show_downloads`: its key, ⌘⌥L or Ctrl+J, and the
-  menus' item) opens it at Downloads, or closes it if it is open there,
-  as the downloads panel's key did (D172);
+  menus' item) opens it at Downloads, or closes it if it is open there
+  (D172);
 - a notice at launch opens it at Notices ("Starting the browser").
 
 Opened by the bell or Show Downloads, the user's own act, the pane takes
 the keyboard (logged `notices-focus`), so the keys reach its tabs next,
-and the popup and the suggestion list close, as they did for the
-downloads panel; opened by itself at launch it takes nothing, and
+and the popup and the suggestion list close; opened by itself at
+launch it takes nothing, and
 closes nothing: the user is elsewhere.
 Closed by the bell, the keyboard stays in the bar, where the bell was
 pressed; by Show Downloads, it goes to the page, as an arrangement
@@ -2151,11 +2157,12 @@ above; D172's list, the Human, 2026-12-05). A download's event
 (`ui::DownloadList::apply`), and the pane and the bar are sent it only if
 it changed: the list to the pane (`push_downloads`), and the bar its
 state, whose bell draws the downloads' progress
-(`ui::DownloadList::progress`). A download starting opens nothing (as
-the downloads panel never opened by itself, the Human, 2026-12-05): the
-bell's progress shows it. A download is not a page's: it goes on,
-and stays listed, after the page that started it is closed or
-navigated.
+(`ui::DownloadList::progress`). A download starting opens nothing (the
+Human, 2026-12-05): the bell's progress shows it. A download is not a
+page's: it goes on, stays listed, and ends in the list after the page
+that started it is closed or navigated, or its view is ended by a flip
+of the switch; a Markdown download's end (`ViewEvent::Saved`) is taken
+whatever became of the view that sent it ("The event loop").
 
 ```rust
 impl Browser {
@@ -2233,8 +2240,8 @@ enum Handover {
 The popup (D180, `ui::Popup`) is one view of the browser's own that shows
 Linux's ☰ menu (the Mac's ☰ button opens the settings instead,
 `ui::MenuButton`), or one of the two panels the menus open on both systems,
-Clear Browsing Data… and Keyboard Shortcuts, over the page, as D172's
-downloads panel was: it has the keyboard while open, and closes on a
+Clear Browsing Data… and Keyboard Shortcuts, over the page (D172's
+placing): it has the keyboard while open, and closes on a
 press outside it, the window losing the keyboard, a dialog or full
 screen (`close_panels`, above). Only one of it and the suggestion list
 is open at a time (`ui::Ui::open_popup`); the right pane stays open
@@ -5575,7 +5582,8 @@ line feeds alone and the file's line endings remembered (E9,
 `editor::Buffer::from_file`). Every page of that file edits and previews
 that one text; the pages never talk to each other, and Rust sends each
 editor page the text when another changed it (`edited`). A file's text is
-dropped when no page of the rows shows the file any more (`prune_docs`):
+dropped when no page of the rows shows it any more, by its key, the
+address and whether a link made it (`prune_docs`):
 closing the last page that shows a file with unsaved edits asks first
 ("Closing with unsaved edits"), so edits are lost there only once the
 user has said Discard. These lose them without asking:
@@ -6035,7 +6043,12 @@ file, so a page in Preview goes on rendering the file as it is now, and a
 later Download reads it again. A download asked while the file's text is
 being read for the editor waits for it (`downloads_due`) and starts when
 it comes (`markdown_read`), from the text, or as a failed download if the
-read failed (the editor's bar says why). The bytes are the text with the
+read failed (the editor's bar says why). If the page reading the text,
+or the page that asked, stops first (`stop`), the read's answer would be
+dropped with its view, so the download starts then, from the file
+(`downloads_unwaited`, logged `markdown-download-unwaited`); one whose
+page is no longer running is listed failed. A download asked is always
+listed, and always ends. The bytes are the text with the
 file's line endings put back (E9, `editor::Buffer::bytes`), written on
 the page's reader under the file's own name (a new document's
 `Untitled.md`, `markdown::Reach::new_document`) in the downloads folder,
@@ -6046,13 +6059,15 @@ it is asked, then saved where it went, all its bytes, and finished; or
 failed, if the file couldn't be read, there is no downloads folder (no
 home folder), or the copy couldn't be written (`markdown_saved`).
 
-A download of the text being edited notes the text's revision as it
-starts (`closing.writing`, by its number), and once it has been written
-whole tells the file's text it is saved up to there
+A download of the text being edited notes the text's revision and the
+text's key as it starts (`closing.writing`, by its number), and once it
+has been written whole tells that text it is saved up to there
 (`editor::Buffer::downloaded`), so its edits are no longer unsaved
 ("Closing with unsaved edits"); a failed one changes nothing. A download
 the question about unsaved edits asked for (Download) is followed there
-too. `download_markdown` says the download's number if it started now.
+too, by the page, the step and the view's generation it was asked
+over (`Follows`), not by the view. `download_markdown` says the
+download's number if it started now.
 
 ```rust
 impl Browser {
@@ -6198,15 +6213,20 @@ and the toggle do nothing, as a document with a sheet takes nothing else.
 A second reason to ask about a page already asked takes the first's
 place, so the window closed while a page's close is asked about turns
 that question into the quit's. The page's view may go while it is held
-(a navigation building a new view): the question goes with the view, and
-the hold is dropped once the page's running view is no longer the one
-that asked (by its generation).
+(a navigation building a new view, or a flip of the switch ending it):
+the hold goes with the view (`unsaved_view_gone`, from `stop`). A
+question up goes with it as Cancel: a quit stops. A Download being
+written goes on, and its step is taken when it ends (`wrote`) if the
+view that asked still runs, or if the step is the quit's, which is the
+window's and asks again about whatever is still unsaved; a close or a
+Reload whose view went is not taken (logged `unsaved-gone`).
 
 The test log names each step: `unsaved-asked` (the page, why: `close`,
 `reload` or `quit`, and the file), `unsaved-answer` (the page and its
 answer), `unsaved-wrote` (a download of the text written or not, and
 whether it saved the text's edits), `unsaved-then` (the step taken
-again), `unsaved-held` (a request on a held page dropped),
+again), `unsaved-gone` (a step not taken, its view gone),
+`unsaved-held` (a request on a held page dropped),
 `markdown-discarded`, and `window-close` (the window closed with nothing
 left to ask).
 

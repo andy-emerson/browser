@@ -1840,7 +1840,8 @@ What this costs, stated plainly. A thread stuck in the kernel stays
 there until its read returns, which may be never: closing the view
 doesn't end it. Closing drops the view's channel, so a thread that is
 only waiting for its next job ends at once, and one in the middle of a
-read ends once the read returns; until then it is one thread, holding
+read ends once the read returns and the jobs already sent to it have run;
+until then it is one thread, holding
 nothing of the window's. So the browser's threads grow by one for each
 view whose reader is held at once, never by one per request.
 
@@ -1858,8 +1859,9 @@ How it works:
 - **Ended with the view.** `MarkdownReader` is held by main with the
   view (`main.md`, `MarkdownView`); dropping it closes the reader: its
   channel is dropped, so the thread ends once any read under way
-  returns, and a job that comes after (a request the engine still
-  makes) is answered at once as busy. A local web page's reader is held
+  returns and the jobs already sent have run (a download among them,
+  which so still ends), and a job that comes after (a request the
+  engine still makes) is answered at once as busy. A local web page's reader is held
   by its navigation handler, and closes when the view's handlers are
   dropped with it.
 - **Never waiting on the browser's thread.** Sending a job never blocks
@@ -2012,9 +2014,11 @@ before. It runs on the page's reader, as every file of the page is read
 there, so a stalled disk holds that page alone. It sends the path and the
 bytes written, or why it failed, as `Saved`, whatever happened: with no
 downloads folder (no home folder), with a read or a write that failed, and
-with a job that panicked (`unpanicked`), so a download listed as started
-always ends. Mako writes nothing else of the page: the original is never
-opened for writing.
+with a job that panicked (`unpanicked`). The job runs even if the view
+is gone by then (a closed reader still runs the jobs already sent it),
+and main takes `Saved` whatever became of the view (`main.md`, "The
+event loop"), so a download listed as started always ends. Mako writes
+nothing else of the page: the original is never opened for writing.
 
 ```rust
 pub enum DownloadText {
@@ -2045,8 +2049,9 @@ fn unpanicked<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> 
 `download` is one download's work. The copy is given the original's
 permission bits, as far as the user's file mode mask allows (a new
 file's `mode`, which the mask then narrows), so a private note (0600)
-stays private in the downloads folder; where the original can't be
-looked at (gone, or a link-made page's name leading elsewhere) it is made
+stays private in the downloads folder; where there is no original to
+look at (`original`: a new document has none, and a link-made page whose
+name leads elsewhere is not looked at) or it is gone, the copy is made
 as any new file is (0666, narrowed by the mask).
 
 ```rust

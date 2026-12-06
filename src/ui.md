@@ -12167,9 +12167,8 @@ pub fn shortcuts(system: System) -> Shortcuts {
 Three things show in one view of the browser's own over the page
 (`assets/chrome/popup.html`), one at a time (`Popup`): Linux's ☰ menu
 (D180; the Mac's ☰ button opens no menu, `MenuButton`), and the two panels the menus open on both systems, Clear
-Browsing Data… and Keyboard Shortcuts. The view is built as D172's
-downloads panel was, and for the same reasons: a trusted view, placed over
-the pages, which keep their places; it has the keyboard while open; a
+Browsing Data… and Keyboard Shortcuts. The view is a trusted view of
+the browser's own (D172), placed over the pages, which keep their places; it has the keyboard while open; a
 press anywhere outside it, Escape, the window losing the keyboard, a
 dialog or full screen close it. GTK's own menu (a `GtkMenu` or
 `GtkPopover`, through tao's window) was the other way: it brings the
