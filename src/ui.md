@@ -11006,11 +11006,13 @@ pub enum Command {
     TogglePreview,
     DownloadMarkdown,
     OpenAsTable,
+    Quit,
 }
 
 impl Command {
-    pub const ALL: [Command; 31] = [
+    pub const ALL: [Command; 32] = [
         Command::Settings,
+        Command::Quit,
         Command::NewRow,
         Command::ReopenClosedRow,
         Command::OpenAddress,
@@ -11076,6 +11078,7 @@ impl Command {
             Command::TogglePreview => "toggle-preview",
             Command::DownloadMarkdown => "download-markdown",
             Command::OpenAsTable => "open-as-table",
+            Command::Quit => "quit",
         }
     }
 
@@ -11092,8 +11095,9 @@ A web page may take any key but the ones browsers keep for themselves
 reserves new tab, close tab, reopen closed tab, next and previous tab,
 new window, new private window, close window and quit, and nothing else:
 not reload, back, forward, find or the address bar, which a page takes
-first. Mako has no windows, and Quit is the Mac's own menu item, so its
-set is the first five; find, zoom and print aren't in it, and a page
+first. Mako has no windows, so its set is the first five and quit
+(W5 task 11: on Linux a page can't take Ctrl+Q, as it can't in Firefox
+there); find, zoom and print aren't in it, and a page
 takes their keys first, as in Chrome. Safari publishes no such list; WebKit's discussion
 of it (bug 13031) has pages overriding most ⌘ keys but ⌘W and ⌘Q. On
 the Mac the question doesn't arise as built: the menu takes every one of
@@ -11104,7 +11108,7 @@ impl Command {
     pub fn reserved(self) -> bool {
         matches!(
             self,
-            Command::NewRow | Command::CloseRow | Command::ReopenClosedRow | Command::NextRow | Command::PreviousRow
+            Command::NewRow | Command::CloseRow | Command::ReopenClosedRow | Command::NextRow | Command::PreviousRow | Command::Quit
         )
     }
 }
@@ -11176,7 +11180,11 @@ Ctrl+0). No Linux browser has a key for Use selection for find, so it
 has none there (`None`); nor do Clear Browsing Data… and Keyboard
 Shortcuts, on either system. Settings… (T9b) is ⌘, on the Mac, every Mac
 app's, and Ctrl+, on Linux, where browsers agree on none (Chrome has no
-key for it; Firefox none either), so the Mac's is carried over. Add to /
+key for it; Firefox none either), so the Mac's is carried over. Quit
+(W5 tasks 10 and 11) is ⌘Q on the Mac, every Mac app's, and Ctrl+Q on
+Linux, Firefox's and GNOME's apps' (Chrome there has Ctrl+Shift+Q); no
+other command has Q. In a terminal on Linux Ctrl+Q stays the terminal's,
+as every key but the way out does. Add to /
 Remove from Favorites (M6 T16) is ⌘D on the Mac and Ctrl+D on Linux,
 Safari's, Chrome's and Firefox's bookmark key; no other command has D.
 In a terminal Ctrl+D is the shell's end of input, and stays the
@@ -11248,6 +11256,7 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::ToggleLaneFavorite => (Key::Char('d'), accel(true)),
         Command::TogglePreview => (Key::Char('p'), accel(true)),
         Command::DownloadMarkdown => (Key::Char('s'), accel(false)),
+        Command::Quit => (Key::Char('q'), accel(false)),
     };
     Some(Chord { key, mods })
 }
@@ -11557,16 +11566,19 @@ with its items in order (`None` a separator). On the Mac, the menu bar's
 menus after the app menu: File, Edit, View, History, Window and Help;
 the Mac's wrapper builds each, the Edit menu's items after the Mac's own
 editing items, and adds the Mac's own items to the others (`macos.md`,
-"The menu bar"). The app menu's own command, Settings… (D180: About,
-Settings…, then the Mac's own), is `APP_MENU`, which the wrapper puts
-after About. On
+"The menu bar"). The app menu's own commands, Settings… and Quit (D180:
+About, Settings…, then the Mac's own, then Quit), are `APP_MENU`, which
+the wrapper puts after About and last: Quit is Mako's own item, in the
+place of AppKit's, so that ⌘Q asks about unsaved edits as closing the
+window does (W5 task 10). On
 Linux, the ☰ menu (`BUTTON_MENU`, the ☰ button's): its top level is a
 short list of submenus mirroring the Mac's menu bar, in its order, File,
-Edit, View, History, Window and Help, then a line and Settings…
-(`BUTTON_MENU_ITEMS`), as GNOME's apps put Preferences in their main
-menu; each submenu holds that Mac menu's items, with lines between the
-same groups. Linux differs from the Mac's menus twice: Settings… is on
-the ☰ menu's top level (the Mac's is in its app menu), and there is no
+Edit, View, History, Window and Help, then a line and Settings…, then a
+line and Quit (`BUTTON_MENU_ITEMS`, `None` a line), as GNOME's apps put
+Preferences in their main menu and Quit at its foot (W5 task 11); each
+submenu holds that Mac menu's items, with lines between the
+same groups. Linux differs from the Mac's menus twice: Settings… and
+Quit are on the ☰ menu's top level (the Mac's are in its app menu), and there is no
 Use Selection for Find, which has no key there (no Linux browser has
 the command). The Human ruled so on 2026-12-05,
 reversing one menu of sections with every item one press away (Firefox's
@@ -11588,7 +11600,7 @@ no menu of its own (the least new interface, the Agent's choice,
 flagged).
 
 ```rust
-pub const APP_MENU: &[Command] = &[Command::Settings];
+pub const APP_MENU: &[Command] = &[Command::Settings, Command::Quit];
 
 pub type Menus = &'static [(&'static str, &'static [Option<Command>])];
 
@@ -11698,7 +11710,7 @@ pub const BUTTON_MENU: Menus = &[
     ("Help", &[Some(Command::KeyboardShortcuts)]),
 ];
 
-pub const BUTTON_MENU_ITEMS: &[Command] = &[Command::Settings];
+pub const BUTTON_MENU_ITEMS: &[Option<Command>] = &[Some(Command::Settings), None, Some(Command::Quit)];
 
 pub fn menus(system: System) -> Menus {
     match system {
@@ -11707,10 +11719,10 @@ pub fn menus(system: System) -> Menus {
     }
 }
 
-pub fn top_items(system: System) -> &'static [Command] {
+pub fn top_items(system: System) -> Vec<Command> {
     match system {
-        System::Mac => APP_MENU,
-        System::Linux => BUTTON_MENU_ITEMS,
+        System::Mac => APP_MENU.to_vec(),
+        System::Linux => BUTTON_MENU_ITEMS.iter().flatten().copied().collect(),
     }
 }
 ```
@@ -11813,7 +11825,9 @@ Markdown page, whose view they don't act on);
 Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
 Size not at the default, as Safari greys them; and none applies where it
 can't act on the active viewer's kind (`acts_on`, above). The others always apply,
-Clear Browsing Data…, Keyboard Shortcuts and Settings… among them. The rows pane's
+Clear Browsing Data…, Keyboard Shortcuts, Settings… and Quit among them;
+Quit is titled "Quit Mako" on the Mac, as every Mac app's names it, and
+"Quit" in Linux's ☰ menu, as GNOME's apps title it. The rows pane's
 and the downloads' items say what they will do, Show while closed and
 Hide while open, as the Mac's own Show and Hide items do. Add to Favorites applies where the bar's star does (`starrable`),
 and is Remove from Favorites while the shown page is starred
@@ -11875,6 +11889,7 @@ impl Ui {
                     | Command::ClearBrowsingData
                     | Command::KeyboardShortcuts
                     | Command::Settings
+                    | Command::Quit
                     | Command::ShowHistory
                     | Command::ShowFavorites => true,
                     Command::ReopenClosedRow => self.rows.can_reopen(),
@@ -11902,7 +11917,8 @@ impl Ui {
                 let holder = if viewer == Some(Viewer::Terminal) { Holder::Terminal } else { Holder::Ours };
                 let second = enabled
                     && second_key(system, command).is_some_and(|k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass));
-                MenuItemState { command, title: self.title(command), kind, enabled, second_key: second }
+                let title = if command == Command::Quit && system == System::Mac { "Quit Mako" } else { self.title(command) };
+                MenuItemState { command, title, kind, enabled, second_key: second }
             })
             .collect()
     }
@@ -11963,6 +11979,7 @@ fn title(command: Command) -> &'static str {
         Command::TogglePreview => "Show Preview",
         Command::DownloadMarkdown => "Download Markdown",
         Command::OpenAsTable => "Open as Table",
+        Command::Quit => "Quit",
     }
 }
 ```
@@ -12282,7 +12299,8 @@ it, as GTK 4's popover menus resize to their page. A level is
 `MENU_PADDING` above and below, each row `MENU_ROW`, a `MENU_SEPARATOR`
 for each line (`menu_box_height`; the page's CSS gives the same sizes):
 the top level's rows are its submenus and its own items, with a line
-between the two; a submenu's are its header and its items, with a line
+after the submenus and between its own items' groups (Settings…, then
+Quit); a submenu's are its header and its items, with a line
 between its groups. No line is drawn under a submenu's header: the
 tallest level, View or History with every item one kind of page can
 show (View's Edit/Preview toggle is a Markdown page's and its Open as
@@ -12323,7 +12341,8 @@ pub fn menu_level_heights() -> Vec<(Option<&'static str>, u32)> {
         let groups = kept.split(|i| i.is_none()).filter(|g| !g.is_empty()).count();
         menu_box_height(1 + kept.iter().flatten().count(), groups.saturating_sub(1))
     };
-    let top = menu_box_height(BUTTON_MENU.len() + BUTTON_MENU_ITEMS.len(), 1);
+    let own = BUTTON_MENU_ITEMS.iter().flatten().count();
+    let top = menu_box_height(BUTTON_MENU.len() + own, BUTTON_MENU_ITEMS.split(|i| i.is_none()).count());
     let subs = BUTTON_MENU.iter().map(|(title, items)| (Some(*title), level(items, true).max(level(items, false))));
     std::iter::once((None, top)).chain(subs).collect()
 }
@@ -12350,7 +12369,11 @@ impl Ui {
         let (submenus, items) = self.button_menu(System::Linux);
         match self.shown_level().and_then(|t| submenus.iter().find(|s| s.title == t)) {
             Some(s) => menu_box_height(1 + s.groups.iter().map(Vec::len).sum::<usize>(), s.groups.len().saturating_sub(1)),
-            None => menu_box_height(submenus.len() + items.len(), usize::from(!submenus.is_empty() && !items.is_empty())),
+            None => {
+                let own: usize = items.iter().map(Vec::len).sum();
+                let lines = items.len().saturating_sub(1) + usize::from(!submenus.is_empty() && !items.is_empty());
+                menu_box_height(submenus.len() + own, lines)
+            }
         }
     }
 }
@@ -12361,8 +12384,8 @@ tagged by its `kind`:
 
 - the ☰ menu (`button_menu`): the level shown (`level`, a submenu's
   title, or none for the top level); the submenus shown, each with its
-  title and its groups of items; and the top level's own items
-  (Settings…). Each item has its command's name, its title as
+  title and its groups of items; and the top level's own items, in
+  their groups (Settings…; Quit). Each item has its command's name, its title as
   `menu_items` gives it now, and its key as the system writes it
   (`key_label`; none for an item without one), and whether it applies
   now (`enabled`; greyed where it doesn't). Only the items for the
@@ -12398,13 +12421,13 @@ pub struct Submenu {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum PopupState {
-    Menu { level: Option<&'static str>, submenus: Vec<Submenu>, items: Vec<MenuEntry> },
+    Menu { level: Option<&'static str>, submenus: Vec<Submenu>, items: Vec<Vec<MenuEntry>> },
     ClearData { history: bool, cookies: bool, cache: bool },
     Shortcuts(Shortcuts),
 }
 
 impl Ui {
-    pub fn button_menu(&self, system: System) -> (Vec<Submenu>, Vec<MenuEntry>) {
+    pub fn button_menu(&self, system: System) -> (Vec<Submenu>, Vec<Vec<MenuEntry>>) {
         let items = self.menu_items(system);
         let entry = |command: Command| {
             items.iter().find(|i| i.command == command && i.kind).map(|i| MenuEntry {
@@ -12414,19 +12437,19 @@ impl Ui {
                 enabled: i.enabled,
             })
         };
+        let groups = |entries: &[Option<Command>]| -> Vec<Vec<MenuEntry>> {
+            entries
+                .split(|e| e.is_none())
+                .map(|g| g.iter().flatten().filter_map(|&c| entry(c)).collect::<Vec<_>>())
+                .filter(|g| !g.is_empty())
+                .collect()
+        };
         let submenus = BUTTON_MENU
             .iter()
-            .map(|(title, entries)| Submenu {
-                title,
-                groups: entries
-                    .split(|e| e.is_none())
-                    .map(|g| g.iter().flatten().filter_map(|&c| entry(c)).collect::<Vec<_>>())
-                    .filter(|g| !g.is_empty())
-                    .collect(),
-            })
+            .map(|(title, entries)| Submenu { title, groups: groups(entries) })
             .filter(|s| !s.groups.is_empty())
             .collect();
-        (submenus, BUTTON_MENU_ITEMS.iter().filter_map(|&c| entry(c)).collect())
+        (submenus, groups(BUTTON_MENU_ITEMS))
     }
 
     fn shown_level(&self) -> Option<&'static str> {

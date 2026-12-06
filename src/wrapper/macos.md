@@ -3092,10 +3092,19 @@ content world of the browser's own, `mako-full-screen`, whose
 later). With nothing full screen, `exitFullscreen()` rejects, which the
 script's `catch` takes.
 
+`leave_full_screen` takes a page out of full screen the same way, for
+`main.rs`: before it asks about unsaved edits over another page, which
+the full-screen page would hide (W5 task 12's review; unchecked on a
+Mac).
+
 ```rust
 fn exit_full_screen(webview: &WKWebView) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     run_in_world(mtm, webview, "mako-full-screen", "void document.exitFullscreen().catch(() => {})", None);
+}
+
+pub fn leave_full_screen(view: &WebView) {
+    exit_full_screen(&view.webview());
 }
 ```
 
@@ -7632,21 +7641,33 @@ These predefined items handle their actions
 themselves, so no menu event of theirs reaches the browser; the
 browser's own items, below, send theirs.
 
-Quit sends `terminate:` to the application (⌘Q). AppKit then asks tao's
-application delegate, which ends tao's loop: the browser hears that as
-the loop's end, and saves there (`main.md`, "The event loop"). About
+Quit (⌘Q) is the browser's own item, not muda's predefined one (W5
+task 10): it sends the browser's Quit command, which closes the window as
+its close button does, asking about each file with unsaved edits first
+(`main.md`, "Closing with unsaved edits"), and ends the loop once none is
+left. AppKit's predefined Quit sends `terminate:` to the application,
+which tao's application delegate carries out at once: the browser hears
+of it only as the loop's end, too late to ask. Teaching tao's delegate
+to ask (`applicationShouldTerminate:`) would mean adding a method to
+another library's class, which the browser doesn't do (the Human,
+2026-12-05). `terminate:` still comes from outside the menu (the Dock's
+Quit, logging out): tao's delegate ends the loop, and the browser saves
+there, asking nothing (`main.md`, "The event loop"). About
 opens AppKit's standard About panel (`orderFrontStandardAboutPanelWithOptions:`)
 with the browser's name and the version Cargo gives the package. The
-items are titled with the name ("About Mako", "Quit Mako"), since
+items are titled with the name ("About Mako", "Quit Mako": `show` gives
+Quit the title `ui::Ui::menu_items` does), since
 muda would otherwise take the running program's name, which for a binary
 outside an app bundle is its file's name. The app menu's own title is
 never shown: macOS puts the application's name there.
 
 The app menu is D180's: About, Settings… (below), then Services
 (AppKit's own submenu, `services`), Hide Mako, Hide Others and Show All,
-and Quit, each but Settings… muda's predefined item, AppKit's own action.
-AppKit adds Quit and Keep Windows itself, as the alternate of Quit shown
-with Option (seen on a Mac: the record, 2026-11-22, requests 28 to 30).
+and Quit, each but Settings… and Quit muda's predefined item, AppKit's
+own action. With AppKit's Quit, AppKit added Quit and Keep Windows
+itself, as its alternate shown with Option (seen on a Mac: the record,
+2026-11-22, requests 28 to 30); whether it still adds it beside the
+browser's own Quit is unchecked on a Mac.
 
 The browser's own commands (D166, D180) are items too, in the menus
 D180 lists them in, after the app menu: File, Edit, View, History,
@@ -7696,9 +7717,11 @@ it, with Keyboard Shortcuts below. The two items without a key open
 their panels in the popup view (`main.md`, "The popup"), as on Linux.
 Open file…, Web Inspector and Show History are later (D180), and absent.
 
-Settings… (D180) is the app menu's own item (`ui::APP_MENU`), after
-About and a separator, with ⌘, (`ui::chord`), titled and greyed as the
-others are (`show`); then a separator and AppKit's own items (above).
+Settings… and Quit (D180, W5 task 10) are the app menu's own items
+(`ui::APP_MENU`): Settings… after About and a separator, with ⌘,
+(`ui::chord`), then a separator and AppKit's own items (above), then a
+separator and Quit, with ⌘Q, last, where AppKit's was; each titled and
+greyed as the others are (`show`; Quit always applies).
 
 `muda` is in `Cargo.toml` for macOS only, with none of its features: its
 one default feature is its GTK backend, for Linux, and its AppKit backend
@@ -7734,17 +7757,18 @@ keeps it until the process ends. A failure to build the menus is the
 browser failing to start, as for the window: muda fails only on a key it
 can't parse, and every key here is one its table maps (`accelerator`).
 
-Seen on a Mac: the
-menu's Quit saves and quits, with no crash report (M5's session of
+Seen on a Mac, with AppKit's predefined Quit before W5 task 10: the
+menu's Quit saved and quit, with no crash report (M5's session of
 2026-11-21, step 164: the hop row's changed address was kept); ⌘A, ⌘C,
 ⌘X, ⌘V and ⌘Z work in a prompt's field, and in a sign-in box's password
 field ⌘C copied nothing (2026-11-22, step 162); ⌘A and ⌘V work in
 the address field (2026-11-21, step 106); the keys work in a page's
 field and in the terminal (2026-11-22, steps 159 and 161); and the app
 menu reads "About Mako" and "Quit Mako" (2026-11-22, requests 28 to 30).
-Unchecked on a Mac: the ⌘Q key itself, which step 164 couldn't press
-(the session had no grant for system keys; by reading muda, it is the
-Quit item's key equivalent); and the browser's own items: their
+Unchecked on a Mac: the browser's own Quit item (W5 task 10: written to
+match the other items here, never compiled or run on a Mac), its ⌘Q,
+its question about unsaved edits, Cancel keeping the browser, and
+quitting at once with none; and the browser's own items: their
 accelerators, their greying, their events reaching the loop, and a
 greyed item's key going on to the view (step 217).
 
@@ -7770,10 +7794,14 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         &[&PredefinedMenuItem::about(Some(&format!("About {name}")), Some(about)), &PredefinedMenuItem::separator()],
     )
     .expect("app menu");
-    for command in mako::ui::APP_MENU {
-        let item = MenuItem::with_id(command.name(), command.name(), false, mako::ui::chord(System::Mac, *command).map(accelerator));
+    let quit = mako::ui::Command::Quit;
+    let mut own = |command: mako::ui::Command| {
+        let item = MenuItem::with_id(command.name(), command.name(), false, mako::ui::chord(System::Mac, command).map(accelerator));
         app.append(&item).expect("menu item");
-        items.push((*command, item));
+        items.push((command, item));
+    };
+    for command in mako::ui::APP_MENU.iter().filter(|&&c| c != quit) {
+        own(*command);
     }
     for item in [
         PredefinedMenuItem::separator(),
@@ -7783,9 +7811,11 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         PredefinedMenuItem::hide_others(None),
         PredefinedMenuItem::show_all(None),
         PredefinedMenuItem::separator(),
-        PredefinedMenuItem::quit(Some(&format!("Quit {name}"))),
     ] {
         app.append(&item).expect("app menu item");
+    }
+    if mako::ui::APP_MENU.contains(&quit) {
+        own(quit);
     }
     let edit = Submenu::with_items(
         "Edit",
@@ -7966,6 +7996,7 @@ fn accelerator(chord: mako::ui::Chord) -> muda::accelerator::Accelerator {
         Key::Char('h') => Code::KeyH,
         Key::Char('p') => Code::KeyP,
         Key::Char('s') => Code::KeyS,
+        Key::Char('q') => Code::KeyQ,
         Key::Char('f') => Code::KeyF,
         Key::Char('g') => Code::KeyG,
         Key::Char('e') => Code::KeyE,

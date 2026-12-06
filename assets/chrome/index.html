@@ -389,14 +389,17 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     suggestApplying = false;
   }
 
-  function activate() {
+  function activate(text) {
     display.hidden = true;
     input.hidden = false;
-    // The field opens with the address it displays (a terminal has none).
+    // The field opens with the address it displays (a terminal has none),
+    // or with `text`, an address typed in it that Rust gives back (a
+    // navigation cancelled at the question about unsaved edits).
     // Writing it is not the user typing, so it does not ask for a list.
     if (suggestOpen || suggestLive) endSuggest();
     suggestApplying = true;
-    input.value = state.url;
+    const given = typeof text === "string";
+    input.value = given ? text : state.url;
     suggestApplying = false;
     suggestTyped = input.value;
     suggestDismissed = null;
@@ -405,7 +408,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     suggestLive = false;
     suggestSuffix = "";
     input.focus();
-    input.select();
+    if (given) input.setSelectionRange(text.length, text.length);
+    else input.select();
   }
 
   function deactivate() {
@@ -446,7 +450,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     },
     // Open address (⌘L/Ctrl+L, D166): Rust has given this view the keyboard;
     // the field opens with its address selected, so what is typed replaces it.
-    openAddress() { activate(); },
+    // Given the text typed before a Cancel (W5 task 12), it opens holding
+    // that, the caret at its end, so it can be changed or sent again.
+    openAddress(text) { activate(text); },
     // The list under the field (D216), as Rust ranked it. A stale answer,
     // for text the field no longer holds, is ignored. Nothing was fetched.
     suggest(info) {

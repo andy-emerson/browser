@@ -132,8 +132,9 @@ The browser ends in one way, whatever ended it: the loop's closure holds
 it as an `Option`, and drops it (`take`) in the pass that ends the loop.
 Dropping it is its teardown: its views and shells go, and its `Lists`
 end a compile helper still running and delete the downloaded lists (see
-"Block lists"). It can't be left to the closure's own drop, since a Mac
-app's Quit (`terminate:`, the menu bar's ⌘Q) ends the process with C's
+"Block lists"). It can't be left to the closure's own drop, since
+AppKit's `terminate:` (the Dock's Quit, logging out; the menu bar's ⌘Q
+is the browser's own command, below) ends the process with C's
 `exit` straight after tao's last event, and tao never drops the closure
 then. A pass after the browser has ended (tao's `LoopDestroyed`, after
 the loop has ended any other way) finds nothing to run: the hooks
@@ -142,9 +143,9 @@ aren't run again, so a test run's end is saved and logged once.
 The menu bar (`wrapper::menu_bar`) is made once the event loop and its
 proxy are, since on macOS the loop sets up the application whose menu bar
 it is; on Linux there is none yet, and the call makes nothing. Its
-AppKit items (About, Quit, Edit's) need nothing from the browser; Quit
-ends the loop (see "The event loop"). Its items for the browser's
-commands (D180) send each command through the proxy (`AppEvent::Command`,
+AppKit items (About, Hide, Edit's) need nothing from the browser. Its
+items for the browser's commands (D180), Quit among them (W5 task 10),
+send each command through the proxy (`AppEvent::Command`,
 "The browser's commands"), and the browser tells the menu bar which apply
 (`MenuBar::show`).
 
@@ -1301,10 +1302,12 @@ browser ends:
   system ending the browser (a logout, a `kill`), which can't wait for
   an answer.
 - The loop's end (tao's `LoopDestroyed`), reaching a browser that is
-  still running, does the same. That is the Mac's Quit (⌘Q, AppKit's own
-  item in the menu bar): it ends the application through tao's
-  application delegate, which the browser hears only as the loop's end,
-  just before the process exits. Every other way out has ended the
+  still running, does the same. That is AppKit's `terminate:` from
+  outside the menu bar (the Dock's Quit, logging out): it ends the
+  application through tao's application delegate, which the browser
+  hears only as the loop's end, just before the process exits, too late
+  to ask about unsaved edits. The menu bar's Quit (⌘Q) is the browser's
+  own command, which asks (W5 task 10; "The browser's commands"). Every other way out has ended the
   browser before then (see "The program"), so the event never reaches
   it.
 - A resize rearranges the views (`resized`).
@@ -1564,7 +1567,7 @@ impl Browser {
             ChromeMessage::ClosePopup {} => self.close_panels(Handover::Kept),
             ChromeMessage::ToggleMenu {} => self.toggle_menu(),
             ChromeMessage::ToggleRightPane {} => self.toggle_right(),
-            ChromeMessage::Navigate { input } => self.navigate_typed(&input),
+            ChromeMessage::Navigate { input } => self.navigate_typed(&input, true),
             ChromeMessage::Suggest { input } => self.suggest_typed(&input),
             ChromeMessage::SuggestMove { by } => self.suggest_move(by),
             ChromeMessage::SuggestOpen { input } => self.open_chosen_suggestion(&input),
@@ -1900,6 +1903,14 @@ from that launcher by a favorite or a drop is (`dropped`): Back from its
 failed first load makes its row a launcher row, as for a launcher row's
 page.
 
+An address that passed its checks, over a page whose change would drop
+the last text holding unsaved edits, waits for the question about them
+(`leave_asked`, "Closing with unsaved edits"): nothing is changed until
+the answer, and Download or Discard takes the same step again, from the
+same text, as typed (`field`: from the bar's field, given back to it on
+Cancel), or dropped. While the page is held by such a question nothing
+typed over it is done.
+
 An address typed with a password before its host is a member of the
 trust switch (`ui.md`, "What the trust switch switches"). At its safer
 form it is refused as above, with its error page, and when the looser
@@ -1914,15 +1925,18 @@ loaded, or not, is dropped.
 
 ```rust
 impl Browser {
-    fn navigate_typed(&mut self, input: &str) {
+    fn navigate_typed(&mut self, input: &str, field: bool) {
         if self.ui.close_suggest() {
             self.push_suggest();
         }
-        self.navigate_user(input, true);
+        self.navigate_user(input, true, field);
     }
 
-    fn navigate_user(&mut self, input: &str, typed: bool) -> Option<String> {
+    fn navigate_user(&mut self, input: &str, typed: bool, field: bool) -> Option<String> {
         let slot = self.focused().unwrap_or_default();
+        if !slot.is_empty() && self.unsaved_busy(&slot) {
+            return None;
+        }
         let url = match self.user_address(input, typed) {
             Ok(url) => url,
             Err(why @ ui::Refused::Policy(viewer::Reason::Credentials))
@@ -1946,6 +1960,18 @@ impl Browser {
             }
         };
         let (url, sign_in) = ui::split_sign_in(&url);
+        if !slot.is_empty() {
+            let to = Some((url.clone(), false));
+            let mut moves = vec![(slot.clone(), to.clone())];
+            let partner = self.split_partner(&slot).filter(|p| self.ui.rows.page(p).is_some_and(|p| p.url == url) && self.judged.contains_key(p));
+            if let Some(partner) = partner {
+                moves.push((partner, to));
+            }
+            let leave = Leave::Address { input: input.to_string(), typed, field };
+            if self.leave_asked(&moves, leave) {
+                return None;
+            }
+        }
         self.clear_refusal(&slot);
         let committed = |id: &String| matches!(self.running.get(id), Some(Running::Page(p)) if p.nav.borrow().committed().is_some());
         let over_empty = self.focused().is_none();
@@ -2037,14 +2063,14 @@ impl Browser {
     fn open_chosen_suggestion(&mut self, input: &str) {
         match self.ui.chosen_suggestion(input) {
             Some(row) => self.open_suggestion(row),
-            None => self.navigate_typed(input),
+            None => self.navigate_typed(input, true),
         }
     }
 
     fn accept_completion(&mut self, input: &str) {
         match self.ui.completed_suggestion(input) {
             Some(row) => self.open_suggestion(row),
-            None => self.navigate_typed(input),
+            None => self.navigate_typed(input, true),
         }
     }
 
@@ -2057,7 +2083,7 @@ impl Browser {
         self.push_suggest();
         self.arrange_for(false);
         let _ = self.bar.evaluate_script("window.mako && window.mako.deactivate && window.mako.deactivate();");
-        let url = self.navigate_user(&input, search).unwrap_or_default();
+        let url = self.navigate_user(&input, search, true).unwrap_or_default();
         testlog::event!("suggest-open", { "url": &url, "search": search });
     }
 
@@ -2117,7 +2143,7 @@ impl Browser {
                 self.show_refusal(slot, ui::refusal(item, why));
             }
             None => {
-                self.navigate_user(item, false);
+                self.navigate_user(item, false, false);
             }
         }
     }
@@ -3746,9 +3772,19 @@ row, D176):
   the launcher, whose view stays. An address as home is opened as an
   address typed in the field over the active viewer is
   (`navigate_typed`), with its checks, the launcher included; New is
-  still the launcher (D169: Home isn't New).
+  still the launcher (D169: Home isn't New). Home over the last page
+  showing a file with unsaved edits asks first ("Closing with unsaved
+  edits").
 - **Settings…** opens the Settings window, or brings it to the front
   (D198, "The settings").
+- **Quit** (W5 tasks 10 and 11; ⌘Q in the Mac's app menu, in the place
+  of AppKit's own Quit, and Ctrl+Q or the foot of the ☰ menu on Linux)
+  is closing the window (`close_window`, "Closing with unsaved edits"):
+  each file with unsaved edits is asked about in turn, Cancel on any
+  stops the quit, and with none the browser saves and ends at once. The
+  browser ends as the event that carried the command is handled
+  (`handle_event` returns `closing.ending`), or in the later event that
+  answers the last question.
 
 While the Settings window is open and it, or its folder chooser, has
 the keyboard (`keys`), a command goes by `ui::settings_route`: Close
@@ -3792,8 +3828,8 @@ Close row never comes from Settings, so it still closes a lane.
 While a page is full screen in the main window (Linux, D20), the
 commands that would change what is shown (New, Reopen, Open address, the
 pane and its tabs, the downloads, Home, Next and Previous, Settings…, and the two panels) do nothing: the page has
-the whole window. Close row ends full screen with the page, and Reload,
-Stop, Back and Forward act on it.
+the whole window. Close row ends full screen with the page, Reload,
+Stop, Back and Forward act on it, and Quit quits, as in a browser.
 
 ```rust
 impl Browser {
@@ -3814,7 +3850,7 @@ impl Browser {
     fn act(&mut self, command: ui::Command) {
         use ui::Command as C;
         let full = self.full_screen.as_ref().is_some_and(|p| self.ui.rows.shown().contains(p)) && !wrapper::FULL_SCREEN_OWN_WINDOW;
-        if full && !matches!(command, C::CloseRow | C::Reload | C::Stop | C::Back | C::Forward) {
+        if full && !matches!(command, C::CloseRow | C::Reload | C::Stop | C::Back | C::Forward | C::Quit) {
             return;
         }
         match command {
@@ -3878,6 +3914,9 @@ impl Browser {
                     self.open_as_table(&id);
                 }
             }
+            C::Quit => {
+                self.close_window();
+            }
         }
     }
 
@@ -3907,6 +3946,9 @@ impl Browser {
         let Some(id) = self.focused() else { return };
         match ui::home_address(&self.ui.settings.home) {
             ui::Home::Launcher => {
+                if self.leave_asked(&[(id.clone(), None)], Leave::Home) {
+                    return;
+                }
                 if self.ui.rows.home(&id) {
                     self.clear_refusal(&id);
                     self.stop(&id);
@@ -3915,7 +3957,7 @@ impl Browser {
                     self.apply();
                 }
             }
-            ui::Home::Address(address) => self.navigate_typed(&address),
+            ui::Home::Address(address) => self.navigate_typed(&address, false),
         }
     }
 }
@@ -3924,7 +3966,10 @@ impl Browser {
 `open_address` gives the bar's view the keyboard and has its page open
 the address field with its text selected (`window.mako.openAddress`, in
 `assets/chrome/index.html`), so what the user types replaces it, as
-⌘L/Ctrl+L does in every browser. On the launcher the field is open
+⌘L/Ctrl+L does in every browser. `open_address_with` given a text opens
+the field holding it instead, the caret at its end: an address the user
+typed, given back when leaving a page for it was cancelled ("Closing
+with unsaved edits"). On the launcher the field is open
 already, and is selected again. The next arrangement gives the keyboard
 back to the active viewer, as a click in the bar's field and a typed
 address do. In a test-hooks build with logging on, the script is run with
@@ -3934,9 +3979,14 @@ test types only once the field holds the keyboard.
 ```rust
 impl Browser {
     fn open_address(&mut self) {
+        self.open_address_with(None);
+    }
+
+    fn open_address_with(&mut self, text: Option<&str>) {
         self.ui.find.set_keyboard(false);
         let _ = self.bar.focus();
-        let script = "window.mako && window.mako.openAddress();";
+        let text = text.map_or_else(String::new, |t| serde_json::json!(t).to_string());
+        let script = &format!("window.mako && window.mako.openAddress({text});");
         #[cfg(feature = "test-hooks")]
         if testlog::enabled() {
             let _ = self.bar.evaluate_script_with_callback(script, |_| testlog::event!("open-address", {}));
@@ -5459,7 +5509,9 @@ Markdown page carries none, and is acted on only if the page's view is
 still a Markdown one (its generation, already checked by `is_current`,
 names the one page it shows). Any other is late: it is logged
 (`markdown-late`) and dropped, so it never replaces the page the user
-went to since.
+went to since. A Markdown page that is the last showing a file with
+unsaved edits asks about them first (`leave_asked`, "Closing with
+unsaved edits"), unless the link is to the text it shows already.
 
 `link_refusal` is the refusal a page noted in `judged` gets if its name
 leads elsewhere when it opens, from its address and the kind of link it
@@ -5499,6 +5551,9 @@ impl Browser {
         }
         let Ok(url) = self.user_address(url, false) else { return };
         if self.ui.rows.page(id).is_none() {
+            return;
+        }
+        if self.leave_asked(&[(id.to_string(), Some((url.clone(), true)))], Leave::Link { url: url.clone() }) {
             return;
         }
         testlog::event!("markdown-here", { "entry": id, "url": url });
@@ -5586,17 +5641,13 @@ dropped when no page of the rows shows it any more, by its key, the
 address and whether a link made it (`prune_docs`):
 closing the last page that shows a file with unsaved edits asks first
 ("Closing with unsaved edits"), so edits are lost there only once the
-user has said Discard. These lose them without asking:
+user has said Discard, and so does leaving it in its own place (an
+address typed over it, Home, a link in its preview followed there).
+These lose them without asking:
 
-- the Mac's ⌘Q, and a termination signal (D226; "Closing with unsaved
-  edits" says why);
-- not yet asked (the Human's ruling E, 2026-12-05, that they will ask
-  is not built): an address typed over the last page showing the file
-  (`navigate_typed`), a link in its preview to another Markdown file,
-  followed in the page's own place (`open_markdown_here`), and Home on
-  it, which puts the launcher or the home address in its place
-  (`go_home`). Each takes the page off the file, and the text goes with
-  the next `prune_docs`.
+- AppKit's `terminate:` from outside the menu bar (the Dock's Quit,
+  logging out), and a termination signal (D226; "Closing with unsaved
+  edits" says why).
 
 Back and Forward act only on a web page's view (`user_load`), so on a
 Markdown page they change nothing, and lose nothing. Nothing of the text
@@ -6173,10 +6224,33 @@ What asks, and what follows each answer:
   asks nothing; the other half still shows the text, and holds the
   edits. A half closed by Split (unsplitting) or by a shell's end is not
   the user's close, and never asks.
+- **Leaving a page** (W5 task 12, the Human's ruling E of 2026-12-05;
+  `leave_asked`) asks as closing it does, whenever the change would leave
+  a text with unsaved edits shown by no page. `leave_asked` is given
+  every page the change gives another text: the page left, and, for an
+  address typed over a split half, its other half when that half is a
+  link's page of the same file, which the address takes out of `judged`
+  with it (so both would drop the link's text). It asks over the page
+  typed in if that page holds the text, else over the page that does.
+  The changes: an address typed or dropped in the bar, or a suggestion
+  chosen, over it
+  (`navigate_user`, which asks once the address has passed its checks:
+  a refused address leaves the page under its error page, and asks
+  nothing), Home (`go_home`: the launcher in its place, or the home
+  address, typed as above, `field` false), and a link in its preview to another
+  Markdown file, followed in its place (`open_markdown_here`). A new
+  document (`mako-new:N`) is asked about the same way. Back and Forward
+  never leave a Markdown page: they act only on a web page's view
+  (`user_load`, `focused_view`), and Back from an error page over a
+  Markdown page only takes the error page away (`back_of`). The step
+  is kept (`closing.leaving`, a `Leave`, with the page it acts on) to be
+  taken again.
 - **Reload** of a Markdown page (E8; `reload_asked`) asks whenever its
   file has unsaved edits, the last page showing it or not: Discard drops
   the one text every page of that file edits.
-- **Closing the window** (`close_window`) asks about each file with
+- **Closing the window** (`close_window`), and **Quit** (⌘Q in the
+  Mac's app menu, Ctrl+Q or the ☰ menu's foot on Linux, W5 tasks 10 and
+  11; "The browser's commands"), asks about each file with
   unsaved edits in turn (the files in the order of their first pages in
   the rows), one question each, over a page that shows the file: the one
   already held for it, if any, else one whose Markdown view is running,
@@ -6187,16 +6261,18 @@ What asks, and what follows each answer:
   of its own. Cancel on any of them stops the quit, and the browser stays
   as it is. With none left, the browser saves and ends (`closing.ending`,
   which `handle_event` returns). A termination signal asks nothing
-  ("The event loop"), and neither does the Mac's ⌘Q, which AppKit carries
-  out through tao's application delegate, which the browser hears of only
-  as the loop's end, too late to ask (`main.md`, "The program"): edits
-  are lost there, as before this question.
+  ("The event loop"), and neither does AppKit's `terminate:` from outside
+  the menu bar (the Dock's Quit, logging out), which tao's application
+  delegate carries out, which the browser hears of only as the loop's
+  end, too late to ask ("The program"): edits are lost there.
 
 Then:
 
 - **Download** downloads the text, as the bar's Download does
   ("Downloading"), and waits for it: once it has been written whole, the
-  step that asked is taken again (`unsaved_then`), which asks again only
+  step that asked is taken again (`unsaved_then`; a page left is shown
+  again first, so the step acts on it whatever was selected meanwhile),
+  which asks again only
   if an edit came while the download ran, so the edits it didn't write
   aren't lost unasked. If it fails, nothing follows: the page stays, the
   failure is in the right pane's Downloads as any download's, and a quit stops.
@@ -6205,11 +6281,21 @@ Then:
   again, which now asks nothing. A new document has no file: its text
   is made empty at once, with nothing read, and its pages keep their
   mode, so Reload's Discard leaves the page open in Edit, emptied.
-- **Cancel** does nothing, and stops a quit.
+- **Cancel** does nothing, and stops a quit. Leaving from the bar's
+  field, the field opens again over the page, with the keyboard and the
+  caret at its end (`open_address_with`), holding what the step would
+  have opened: the address typed, or for a suggestion chosen under the
+  field, its row's stored address or its search's query, as a browser's
+  field keeps what was typed when the page's own leave prompt is
+  cancelled. An address dropped on the bar, or Home, leaves the field
+  shut. Nothing else is changed.
 
 While its question is up, or its Download is being written, the page is
 held (`unsaved_busy`): a second close or Reload of it, its bar's buttons
-and the toggle do nothing, as a document with a sheet takes nothing else.
+and the toggle do nothing, and so does a navigation of it (an address
+typed, dropped or chosen, Home, a link followed), and no error page is
+put over it (`show_error_page`), as a document with a sheet takes
+nothing else.
 A second reason to ask about a page already asked takes the first's
 place, so the window closed while a page's close is asked about turns
 that question into the quit's. The page's view may go while it is held
@@ -6222,7 +6308,7 @@ window's and asks again about whatever is still unsaved; a close or a
 Reload whose view went is not taken (logged `unsaved-gone`).
 
 The test log names each step: `unsaved-asked` (the page, why: `close`,
-`reload` or `quit`, and the file), `unsaved-answer` (the page and its
+`reload`, `quit` or `leave`, and the file), `unsaved-answer` (the page and its
 answer), `unsaved-wrote` (a download of the text written or not, and
 whether it saved the text's edits), `unsaved-then` (the step taken
 again), `unsaved-gone` (a step not taken, its view gone),
@@ -6236,6 +6322,7 @@ enum Then {
     Close,
     Reload,
     Quit,
+    Leave,
 }
 
 impl Then {
@@ -6244,8 +6331,16 @@ impl Then {
             Then::Close => "close",
             Then::Reload => "reload",
             Then::Quit => "quit",
+            Then::Leave => "leave",
         }
     }
+}
+
+#[derive(Clone, Debug)]
+enum Leave {
+    Address { input: String, typed: bool, field: bool },
+    Home,
+    Link { url: String },
 }
 
 struct Writing {
@@ -6263,6 +6358,7 @@ struct Follows {
 #[derive(Default)]
 struct Closing {
     held: HashMap<String, (Then, u64)>,
+    leaving: HashMap<String, (String, Leave)>,
     writing: HashMap<u64, Writing>,
     quitting: bool,
     ending: bool,
@@ -6338,6 +6434,26 @@ impl Browser {
         }
     }
 
+    fn leave_asked(&mut self, moves: &[(String, Option<DocKey>)], leave: Leave) -> bool {
+        if moves.iter().any(|(id, _)| self.unsaved_busy(id)) {
+            return true;
+        }
+        let pages: Vec<(String, String)> = self.ui.rows.rows().iter().flat_map(|r| &r.pages).map(|p| (p.id.clone(), p.url.clone())).collect();
+        let kept = |key: &DocKey| {
+            pages.iter().any(|(id, url)| match moves.iter().find(|(m, _)| m == id) {
+                Some((_, to)) => to.as_ref() == Some(key),
+                None => self.page_doc_key(id, url) == *key,
+            })
+        };
+        let lost = moves.iter().find_map(|(id, _)| self.unsaved_doc(id).filter(|key| !kept(key)).map(|key| (id.clone(), key)));
+        let Some((at, key)) = lost else { return false };
+        let slot = moves[0].0.clone();
+        let over = if self.unsaved_doc(&slot).as_ref() == Some(&key) { slot.clone() } else { at };
+        self.closing.leaving.insert(over.clone(), (slot, leave));
+        self.ask_unsaved(&over, Then::Leave);
+        true
+    }
+
     fn close_window(&mut self) -> bool {
         self.closing.quitting = true;
         self.quit_next();
@@ -6367,7 +6483,13 @@ impl Browser {
 }
 ```
 
-`ask_unsaved` shows the page and asks over it. A page already held takes
+`ask_unsaved` shows the page and asks over it, first taking away what
+would hide it, whatever asked (a close, Reload, a quit, leaving): an
+error page over it, as Back would (`clear_refusal`; a refused address
+typed over the page and then a valid one, or Ctrl+Q over the error
+page), and another page's full screen (`leave_full_screen`: the page
+leaves it as by its own `exitFullscreen`, and is laid out in its row
+again). A page already held takes
 the new step in place of its old one, with no second question. A page
 whose view can't be built, or can't ask, is not closed, and a quit stops.
 
@@ -6378,13 +6500,14 @@ impl Browser {
             if let Some(held) = self.closing.held.get_mut(id) {
                 held.0 = then;
             }
+            if then != Then::Leave {
+                self.closing.leaving.remove(id);
+            }
             return;
         }
-        let row = self.ui.rows.rows().iter().find(|r| r.pages.iter().any(|p| p.id == id)).map(|r| r.id.clone());
-        if let Some(row) = row {
-            self.ui.rows.choose(&row, Some(id));
-            self.apply();
-        }
+        self.leave_full_screen(id);
+        self.clear_refusal(id);
+        self.show_page(id);
         let Some(Running::Markdown(m)) = self.running.get(id) else {
             return self.unsaved_stopped(id, then);
         };
@@ -6399,10 +6522,33 @@ impl Browser {
         self.closing.held.insert(id.to_string(), (then, gen));
     }
 
+    fn leave_full_screen(&mut self, id: &str) {
+        let Some(page) = self.full_screen.clone().filter(|p| p != id) else { return };
+        if let Some(running) = self.running.get(&page) {
+            wrapper::leave_full_screen(running.view());
+        }
+        self.full_screen = None;
+    }
+
+    fn show_page(&mut self, id: &str) {
+        let row = self.ui.rows.rows().iter().find(|r| r.pages.iter().any(|p| p.id == id)).map(|r| r.id.clone());
+        if let Some(row) = row {
+            self.ui.rows.choose(&row, Some(id));
+            self.apply();
+        }
+    }
+
     fn unsaved_stopped(&mut self, id: &str, then: Then) {
         testlog::event!("unsaved-stopped", { "entry": id, "then": then.name() });
-        if then == Then::Quit {
-            self.closing.quitting = false;
+        match then {
+            Then::Quit => self.closing.quitting = false,
+            Then::Leave => {
+                if let Some((slot, Leave::Address { input, field: true, .. })) = self.closing.leaving.remove(id) {
+                    self.show_page(&slot);
+                    self.open_address_with(Some(&input));
+                }
+            }
+            Then::Close | Then::Reload => {}
         }
     }
 }
@@ -6479,6 +6625,20 @@ impl Browser {
             }
             Then::Reload => self.reload_asked(id),
             Then::Quit => self.quit_next(),
+            Then::Leave => {
+                let Some((slot, leave)) = self.closing.leaving.remove(id) else { return };
+                if self.ui.rows.page(&slot).is_none() {
+                    return;
+                }
+                self.show_page(&slot);
+                match leave {
+                    Leave::Address { input, typed, field } => {
+                        self.navigate_user(&input, typed, field);
+                    }
+                    Leave::Home => self.go_home(),
+                    Leave::Link { url } => self.open_markdown_here(&slot, &url, None),
+                }
+            }
         }
     }
 
@@ -7166,6 +7326,9 @@ impl Browser {
     }
 
     fn show_error_page(&mut self, slot: String, refusal: ui::Refusal, retry: Option<String>) {
+        if self.unsaved_busy(&slot) {
+            return;
+        }
         let gen = self.maker.gen();
         let to = wrapper::ViewSender::new(&slot, gen, self.proxy.clone());
         testlog::event!(
@@ -10297,6 +10460,10 @@ message goes through. The targets are:
   as macOS's watch reports it; Linux never does.
 - `editor-rects` and `editor-text`: a Markdown page's editor's elements
   and its text area's text (`editor_probe`, below).
+- `bar-dropped`: the message's `item` is handled as dropped on the bar
+  from outside the browser's views (`bar_dropped`), as a real drop's
+  first item is, without a drag (W5 task 12's review: the question a
+  drop over an edited Markdown page asks).
 - `clear`: clears what its message names, `history`, `cookies` (with
   site data) or `cache`, as Clear Browsing Data… does (D180, under "Trust"); any other
   message does nothing.
@@ -10347,6 +10514,11 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             let (w, h) = size(&browser.window);
             let at = browser.ui.layout(w, h).popup;
             log_rects(&browser.popup, "popup-rects", message.as_str().unwrap_or("").to_string(), at);
+        }
+        "bar-dropped" => {
+            if let Some(item) = message.get("item").and_then(|i| i.as_str()) {
+                browser.bar_dropped(item, false);
+            }
         }
         "download-cancel" => {
             if let Some(n) = ui::download_id(message.as_str().unwrap_or("")) {

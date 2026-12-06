@@ -104,7 +104,8 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
   // The menu (`PopupState::Menu`), one level at a time, as Rust says
   // (`level`): the top level is a row per submenu (data-mako
   // "submenu-<title in lower case>", aria-haspopup "menu", a › at its
-  // end), a line, then the menu's own items (Settings…); a submenu is its
+  // end), then the menu's own items in their groups (Settings…; Quit), a
+  // line before each group; a submenu is its
   // header (data-mako "back", "‹ File", which goes back), then its groups
   // of items with a line between each two. Each item is a button naming
   // its command (data-mako "item-<command>"), with its title and its key
@@ -201,8 +202,10 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
           b.addEventListener("click", () => go(s.title, "click"));
         }));
       }
-      if (state.submenus.length && state.items.length) menu.append(separator());
-      for (const entry of state.items) menu.append(command(entry));
+      state.items.forEach((group, i) => {
+        if (i > 0 || state.submenus.length) menu.append(separator());
+        for (const entry of group) menu.append(command(entry));
+      });
     }
     let focus = changed ? null : had;
     if (want && want.level === level) {
