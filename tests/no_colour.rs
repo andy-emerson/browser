@@ -1,6 +1,6 @@
 //! No colour in our interface (VP-P2, D141; the Human's standing rule "no colour", which
 //! D130 states for the shield): every colour our own pages name (every
-//! page the browser builds in: the bar, the rows pane, the downloads panel,
+//! page the browser builds in: the bar, the rows pane, the right pane,
 //! the find bar, the popup, the settings page, the launcher, the terminal
 //! page, a table's grid and the error page) is a grey, its
 //! red, green and blue equal, in both colour schemes, and so is every colour

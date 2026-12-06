@@ -781,6 +781,22 @@ fn a_broken_link_under_the_name_is_numbered_past() {
 }
 ```
 
+A new document has no original: its download is made as any new file
+is, whatever is at the name its reach gives it (`/Untitled.md`). A
+file's page has its file as its original. Fails if a new document's
+download looks at `/Untitled.md` for its permission bits (the W5
+review's finding 4).
+
+```rust
+#[test]
+fn a_new_document_has_no_original() {
+    let notes = Folder::with("original", &["notes.md"]);
+    let file = notes.0.join("notes.md");
+    assert_eq!(original(&reach_of(&file)), Some(file.as_path()));
+    assert_eq!(original(&viewer::markdown::Reach::new_document()), None);
+}
+```
+
 The file's own text, downloaded while it isn't being edited, is read for
 the download: a change to the file shows in the next download. The copy
 has the original's permission bits, a private note's 0600 as its own,

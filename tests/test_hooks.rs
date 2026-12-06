@@ -280,11 +280,12 @@ fn window_mako_screen_is_only_in_a_test_hooks_build() {
 
 // D59's scope (the Human, 2026-11-17, M4 code review MN-P6, ruled B):
 // state that only the test hooks read is in a test-hooks build only. In
-// main, that is whether the bar's, the pane's and the downloads panel's
-// pages have said they are ready (`bar_ready`, `pane_ready`,
-// `panel_ready`, M5 part 2's T3), read only by `ui-rects` and used to
-// time `MAKO_TEST_CHROME_NAV`, the number of the bar's last state
-// (`bar_seq`, for the `address` and `bar-updated` events), and whether the
+// main, that is whether the pages of the bar, the pane, the suggestion
+// list, the Settings window, the popup and the right pane have said they
+// are ready (`bar_ready`, `pane_ready`, `suggest_ready`, `settings_ready`,
+// `popup_ready`, `notices_ready`), read only by `ready_once`, which loads
+// `MAKO_TEST_CHROME_NAV` in each view once, the number of the bar's last
+// state (`bar_seq`, for the `address` and `bar-updated` events), and whether the
 // pane's state is held back and one is waiting (`pane_held`,
 // `pane_waiting`, the `hold-pane` step, M5 part 2's T1). A plain build
 // must hold none of them. The binary is the debug build Cargo makes for
@@ -301,7 +302,8 @@ fn window_mako_screen_is_only_in_a_test_hooks_build() {
 // (`LauncherView::ready`) has a name too common to search for:
 // main.tests.md checks it.
 
-const TEST_ONLY_STATE: &[&str] = &["bar_ready", "pane_ready", "panel_ready", "bar_seq", "pane_held", "pane_waiting"];
+const TEST_ONLY_STATE: &[&str] =
+    &["bar_ready", "pane_ready", "suggest_ready", "settings_ready", "popup_ready", "notices_ready", "bar_seq", "pane_held", "pane_waiting"];
 
 fn names(hay: &[u8], name: &str) -> bool {
     contains(hay, &format!("\0{name}\0"))
