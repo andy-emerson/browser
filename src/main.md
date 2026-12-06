@@ -1896,12 +1896,13 @@ from that launcher by a favorite or a drop is (`dropped`): Back from its
 failed first load makes its row a launcher row, as for a launcher row's
 page.
 
-An address that passed its checks, over the last page showing a file
-with unsaved edits, waits for the question about them (`leave_asked`,
-"Closing with unsaved edits"): nothing is changed until the answer, and
-Download or Discard takes the same step again, from the same text, as
-typed (`field`: from the bar's field, given back to it on Cancel), or
-dropped.
+An address that passed its checks, over a page whose change would drop
+the last text holding unsaved edits, waits for the question about them
+(`leave_asked`, "Closing with unsaved edits"): nothing is changed until
+the answer, and Download or Discard takes the same step again, from the
+same text, as typed (`field`: from the bar's field, given back to it on
+Cancel), or dropped. While the page is held by such a question nothing
+typed over it is done.
 
 An address typed with a password before its host is a member of the
 trust switch (`ui.md`, "What the trust switch switches"). At its safer
@@ -6188,9 +6189,15 @@ What asks, and what follows each answer:
   edits. A half closed by Split (unsplitting) or by a shell's end is not
   the user's close, and never asks.
 - **Leaving a page** (W5 task 12, the Human's ruling E of 2026-12-05;
-  `leave_asked`) asks as closing it does, only when it is the last page
-  showing the file's text and the page would show another text: an
-  address typed or dropped in the bar, or a suggestion chosen, over it
+  `leave_asked`) asks as closing it does, whenever the change would leave
+  a text with unsaved edits shown by no page. `leave_asked` is given
+  every page the change gives another text: the page left, and, for an
+  address typed over a split half, its other half when that half is a
+  link's page of the same file, which the address takes out of `judged`
+  with it (so both would drop the link's text). It asks over the page
+  typed in if that page holds the text, else over the page that does.
+  The changes: an address typed or dropped in the bar, or a suggestion
+  chosen, over it
   (`navigate_user`, which asks once the address has passed its checks:
   a refused address leaves the page under its error page, and asks
   nothing), Home (`go_home`: the launcher in its place, or the home
@@ -6200,7 +6207,8 @@ What asks, and what follows each answer:
   never leave a Markdown page: they act only on a web page's view
   (`user_load`, `focused_view`), and Back from an error page over a
   Markdown page only takes the error page away (`back_of`). The step
-  is kept (`closing.leaving`, a `Leave`) to be taken again.
+  is kept (`closing.leaving`, a `Leave`, with the page it acts on) to be
+  taken again.
 - **Reload** of a Markdown page (E8; `reload_asked`) asks whenever its
   file has unsaved edits, the last page showing it or not: Discard drops
   the one text every page of that file edits.
@@ -6237,15 +6245,21 @@ Then:
   again, which now asks nothing. A new document has no file: its text
   is made empty at once, with nothing read, and its pages keep their
   mode, so Reload's Discard leaves the page open in Edit, emptied.
-- **Cancel** does nothing, and stops a quit. Leaving by an address the
-  user typed in the field (or chose under it), the field opens again
-  holding it, with the keyboard and the caret at its end
-  (`open_address_with`), as a browser's field keeps what was typed when
-  the page's own leave prompt is cancelled; nothing else is changed.
+- **Cancel** does nothing, and stops a quit. Leaving from the bar's
+  field, the field opens again over the page, with the keyboard and the
+  caret at its end (`open_address_with`), holding what the step would
+  have opened: the address typed, or for a suggestion chosen under the
+  field, its row's stored address or its search's query, as a browser's
+  field keeps what was typed when the page's own leave prompt is
+  cancelled. An address dropped on the bar, or Home, leaves the field
+  shut. Nothing else is changed.
 
 While its question is up, or its Download is being written, the page is
 held (`unsaved_busy`): a second close or Reload of it, its bar's buttons
-and the toggle do nothing, as a document with a sheet takes nothing else.
+and the toggle do nothing, and so does a navigation of it (an address
+typed, dropped or chosen, Home, a link followed), and no error page is
+put over it (`show_error_page`), as a document with a sheet takes
+nothing else.
 A second reason to ask about a page already asked takes the first's
 place, so the window closed while a page's close is asked about turns
 that question into the quit's. The page's view may go while it is held
@@ -6422,7 +6436,13 @@ impl Browser {
 }
 ```
 
-`ask_unsaved` shows the page and asks over it. A page already held takes
+`ask_unsaved` shows the page and asks over it, first taking away what
+would hide it, whatever asked (a close, Reload, a quit, leaving): an
+error page over it, as Back would (`clear_refusal`; a refused address
+typed over the page and then a valid one, or Ctrl+Q over the error
+page), and another page's full screen (`leave_full_screen`: the page
+leaves it as by its own `exitFullscreen`, and is laid out in its row
+again). A page already held takes
 the new step in place of its old one, with no second question. A page
 whose view can't be built, or can't ask, is not closed, and a quit stops.
 
