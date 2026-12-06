@@ -6097,16 +6097,21 @@ it comes (`markdown_read`), from the text, or as a failed download if the
 read failed (the editor's bar says why). If the page reading the text,
 or the page that asked, stops first (`stop`), the read's answer would be
 dropped with its view, so the download starts then, from the file
-(`downloads_unwaited`, logged `markdown-download-unwaited`); one whose
-page is no longer running is listed failed. A download asked is always
-listed, and always ends. The bytes are the text with the
+(`downloads_unwaited`, logged `markdown-download-unwaited`). So a
+download is listed when it starts: at once, or, waiting for a read, when
+the read comes or one of those pages stops; a read that stalls keeps it
+waiting, unlisted, for as long. Once started it always ends.
+`start_download` lists a download whose page is no longer running as
+failed (`gone`): no path reaches that today (each waiting page's own
+`stop` starts its download while its view still runs), so it is a safety
+net, not a tested guarantee. The bytes are the text with the
 file's line endings put back (E9, `editor::Buffer::bytes`), written on
 the page's reader under the file's own name (a new document's
 `Untitled.md`, `markdown::Reach::new_document`) in the downloads folder,
 numbered if that name is taken there, all or nothing
 (`wrapper::save_download`). The download is listed with the engine's,
-numbered from the same count (`wrapper::Downloads::number`): started as
-it is asked, then saved where it went, all its bytes, and finished; or
+numbered from the same count (`wrapper::Downloads::number`): started
+when it starts, as above, then saved where it went, all its bytes, and finished; or
 failed, if the file couldn't be read, there is no downloads folder (no
 home folder), or the copy couldn't be written (`markdown_saved`).
 
@@ -6295,17 +6300,26 @@ held (`unsaved_busy`): a second close or Reload of it, its bar's buttons
 and the toggle do nothing, and so does a navigation of it (an address
 typed, dropped or chosen, Home, a link followed), and no error page is
 put over it (`show_error_page`), as a document with a sheet takes
-nothing else.
+nothing else. A leave asked over the split partner of the page typed in
+holds that page too, so nothing typed there can race the kept step. A
+request on a held page is dropped, not queued: an address typed over it
+is not given back to the field, and the drop is logged (`unsaved-held`,
+with the page and the page whose question holds it).
 A second reason to ask about a page already asked takes the first's
 place, so the window closed while a page's close is asked about turns
-that question into the quit's. The page's view may go while it is held
+that question into the quit's, and Quit while a leave is asked replaces
+the leave: the leave's step is dropped, and Cancel then stops the quit
+without opening the field again. The page's view may go while it is held
 (a navigation building a new view, or a flip of the switch ending it):
 the hold goes with the view (`unsaved_view_gone`, from `stop`). A
-question up goes with it as Cancel: a quit stops. A Download being
+question up goes with it as Cancel: a quit stops, and a leave's step is
+dropped without opening the field again or showing a page, so nothing
+navigates while a flip is ending the views. A Download being
 written goes on, and its step is taken when it ends (`wrote`) if the
 view that asked still runs, or if the step is the quit's, which is the
-window's and asks again about whatever is still unsaved; a close or a
-Reload whose view went is not taken (logged `unsaved-gone`).
+window's and asks again about whatever is still unsaved; a close, a
+Reload or a leave whose view went is not taken (logged `unsaved-gone`;
+the leave's kept step is dropped).
 
 The test log names each step: `unsaved-asked` (the page, why: `close`,
 `reload`, `quit` or `leave`, and the file), `unsaved-answer` (the page and its
@@ -6494,8 +6508,10 @@ would hide it, whatever asked (a close, Reload, a quit, leaving): an
 error page over it, as Back would (`clear_refusal`; a refused address
 typed over the page and then a valid one, or Ctrl+Q over the error
 page), and another page's full screen (`leave_full_screen`: the page
-leaves it as by its own `exitFullscreen`, and is laid out in its row
-again). A page already held takes
+is asked to leave it as by its own `exitFullscreen`; the browser counts
+it full screen until WebKit reports it left, and then lays it out in its
+row again, so if WebKit never leaves, the browser still knows the page
+is full screen). A page already held takes
 the new step in place of its old one, with no second question. A page
 whose view can't be built, or can't ask, is not closed, and a quit stops.
 
