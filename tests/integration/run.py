@@ -154,6 +154,13 @@ ART = Path(os.environ.get("MAKO_WORKER_ART") or os.environ.get("MAKO_ARTIFACTS",
 results = []
 
 
+
+def navigated(message, address):
+    """Whether a logged chrome message is the bar's Navigate for exactly this address.
+    The message may carry the field's selection after the address (`, selection: …`)."""
+    head = f'Navigate {{ input: "{address}"'
+    return message == head + " }" or message.startswith(head + ", ")
+
 def check(name, ok, detail=""):
     results.append((name, bool(ok), detail))
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail and not ok else ""))
@@ -3763,7 +3770,7 @@ def scenario_ui():
           k >= 0 and any(u == "http://localhost:8080/typed-two" for u in done[k + 1:]), done[k:])
     sent = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"]
     check("the activated address field holds the whole URL as editable text (End, a suffix, Return)",
-          'Navigate { input: "http://localhost:8080/typed-two?edited" }' in sent, sent[-4:])
+          any(navigated(m, "http://localhost:8080/typed-two?edited") for m in sent), sent[-4:])
     check("a non-address shows the error page (M5 T9, D141), and the field keeps it",
           any(e["event"] == "error-page" and e["detail"]["reason"].startswith("Not an address") for e in ev)
           and any(e["event"] == "address" and e["detail"]["url"] == TYPED_NOT_AN_ADDRESS and e["detail"].get("refused")
@@ -7397,7 +7404,7 @@ def scenario_keys():
     check("keys: Ctrl+R in a page that doesn't take it reloads, the page seeing it first",
           seen.get("reload") and seen.get("q_saw_r"), seen)
     check("keys: Ctrl+L gives the address field the keyboard, its text selected: what is typed replaces it",
-          seen.get("open_address") and seen.get("typed") == 'Navigate { input: "localhost:8080/keys?name=R" }', seen.get("typed"))
+          seen.get("open_address") and navigated(seen.get("typed") or "", "localhost:8080/keys?name=R"), seen.get("typed"))
     check("keys: Alt+Left is Back and Alt+Right Forward", seen.get("back") and seen.get("forward"), seen)
     slow = [e["detail"]["url"] for e in ev if e["event"] == "page-load" and e["detail"]["started"]
             and e["detail"]["url"].endswith("/slow")]
