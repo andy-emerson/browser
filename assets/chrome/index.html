@@ -394,7 +394,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     input.hidden = false;
     // The field opens with the address it displays (a terminal has none),
     // or with `text`, an address typed in it that Rust gives back (a
-    // navigation cancelled at the question about unsaved edits).
+    // navigation cancelled at the question about unsaved edits), and
+    // `selection`, where its caret or selection was at Return.
     // Writing it is not the user typing, so it does not ask for a list.
     if (suggestOpen || suggestLive) endSuggest();
     suggestApplying = true;
@@ -453,7 +454,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     // Open address (⌘L/Ctrl+L, D166): Rust has given this view the keyboard;
     // the field opens with its address selected, so what is typed replaces it.
     // Given the text typed before a Cancel (W5 task 12), it opens holding
-    // that, the caret at its end, so it can be changed or sent again.
+    // that, so it can be changed or sent again: with the selection it had
+    // at Return when Rust gives that back too (the caret where it was), else
+    // the caret at its end (a chosen suggestion's address).
     openAddress(text, selection) { activate(text, selection); },
     // The list under the field (D216), as Rust ranked it. A stale answer,
     // for text the field no longer holds, is ignored. Nothing was fetched.
@@ -553,6 +556,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       else if (suggestOpen && suggestSuffix && input.value === suggestTyped + suggestSuffix) {
         send({ type: "suggest-accept", input: input.value });
       } else {
+        // The selection goes with the text, counted in the trimmed text,
+        // to come back where it was if the leave is cancelled.
         const value = input.value.trim();
         const lead = input.value.length - input.value.trimStart().length;
         const at = (n) => Math.min(Math.max(n - lead, 0), value.length);

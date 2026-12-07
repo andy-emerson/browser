@@ -1908,7 +1908,8 @@ the last text holding unsaved edits, waits for the question about them
 (`leave_asked`, "Closing with unsaved edits"): nothing is changed until
 the answer, and Download or Discard takes the same step again, from the
 same text, as typed (`field`: from the bar's field, given back to it on
-Cancel), or dropped. While the page is held by such a question nothing
+Cancel, with `selection`, the field's caret or selection at Return when
+the bar sent one), or dropped. While the page is held by such a question nothing
 typed over it is done.
 
 An address typed with a password before its host is a member of the
@@ -3967,9 +3968,13 @@ impl Browser {
 the address field with its text selected (`window.mako.openAddress`, in
 `assets/chrome/index.html`), so what the user types replaces it, as
 ⌘L/Ctrl+L does in every browser. `open_address_with` given a text opens
-the field holding it instead, the caret at its end: an address the user
-typed, given back when leaving a page for it was cancelled ("Closing
-with unsaved edits"). On the launcher the field is open
+the field holding it instead: an address the user typed, given back when
+leaving a page for it was cancelled ("Closing with unsaved edits"). Given
+the selection the field had when Return sent it (`ui::FieldSelection`),
+the caret, or the selected span and the end the caret was at, is put
+back where it was; given none (a chosen suggestion's address, which is
+not the text the caret was in), the caret goes to the end. On the
+launcher the field is open
 already, and is selected again. The next arrangement gives the keyboard
 back to the active viewer, as a click in the bar's field and a typed
 address do. In a test-hooks build with logging on, the script is run with
@@ -6293,12 +6298,15 @@ Then:
   is made empty at once, with nothing read, and its pages keep their
   mode, so Reload's Discard leaves the page open in Edit, emptied.
 - **Cancel** does nothing, and stops a quit. Leaving from the bar's
-  field, the field opens again over the page, with the keyboard and the
-  caret at its end (`open_address_with`), holding what the step would
-  have opened: the address typed, or for a suggestion chosen under the
-  field, its row's stored address or its search's query, as a browser's
-  field keeps what was typed when the page's own leave prompt is
-  cancelled. An address dropped on the bar, or Home, leaves the field
+  field, the field opens again over the page, with the keyboard
+  (`open_address_with`), holding what the step would have opened, as a
+  browser's field keeps what was typed when the page's own leave prompt
+  is cancelled. For an address typed, that is the text sent, with the
+  caret, or the selection, exactly where it was when Return was pressed
+  (the Human's ruling, W5 task 12), so nothing moves under the user. For
+  a suggestion chosen under the field, it is the row's stored address or
+  its search's query, a text the caret was never in, so the caret is at
+  its end. An address dropped on the bar, or Home, leaves the field
   shut. Nothing else is changed.
 
 While its question is up, or its Download is being written, the page is
@@ -10777,7 +10785,9 @@ has the page's keyboard focus (`focused`), whether it is a checked box
 (`checked`, Clear Browsing Data…'s choices, D180), and for an element the page
 marks `data-mako-text` (the bell's badge, the bar's live region, a notice's words) its text,
 for a text field its text (`value`, the Settings window's Home field as
-the user types, T9b review round 1),
+the user types, T9b review round 1) and its selection (`sel`, its
+`selectionStart` and `selectionEnd`; `dir`, its `selectionDirection`:
+the bar's field given back on a cancelled leave, W5 task 12),
 and its computed `outline-style` (`ring`), which is `solid` where our
 pages draw the keyboard's focus ring (the engine's own ring is `auto`),
 its `aria-expanded` (`expanded`: the ☰ button's while its menu is open,

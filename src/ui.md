@@ -2943,7 +2943,10 @@ pane (`toggle-pane`, from the rows-pane button), ask for a `new` row (which open
 New is the bar's, left of the address field, D171), ask for `home` (D169,
 from the Home button right after Reload; it names nothing, since Home
 acts on the active viewer), ask to navigate to what the user typed
-(`navigate`, with the typed text as `input`), or flip the trust switch
+(`navigate`, with the typed text as `input`, trimmed, and optionally the
+field's `selection` at Return, its `start` and `end` counted in that
+text's UTF-16 units and whether it is `backward`, which Rust only gives
+back to the field if the leave is cancelled), or flip the trust switch
 (`toggle-trust`, from the shield, D154), which names nothing. What the user
 typed is not yet a URL; turning it into one is `normalize_input`'s job.
 On Linux the ☰ button opens or closes the menu

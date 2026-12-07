@@ -38846,10 +38846,13 @@ def scenario_markdown_unsaved_leave():
     they aren't asked about.
 
     Run 1, a.md alone in its lane, edited:
-    1. b.md's address typed in the field (a real click, typing, Return):
-       asked (then leave) over e1. Escape (Cancel): the page stays on a.md,
-       and the field is open again holding the typed address, with the
-       keyboard.
+    1. b.md's address typed in the field (a real click, typing, the caret
+       moved five characters left, Return): asked (then leave) over e1.
+       Escape (Cancel): the page stays on a.md, and the field is open
+       again holding the typed address, with the keyboard and the caret
+       where it was (selectionStart = selectionEnd = length - 5; the end
+       would mean it moved). Shift+Left three times, Return: asked;
+       Escape: the same backward selection is back.
     2. Return in it: asked again. Discard, clicked: a.md's text is dropped,
        and e1 opens b.md. Nothing downloaded; a.md on disk as it was.
     3. b.md edited, then the bar's Home: asked. Return (Download): b.md's
