@@ -38586,6 +38586,83 @@ def scenario_markdown_unsaved_close():
           list(downloads.iterdir()) == [] and a.read_text() == "# A\n", [p.name for p in downloads.iterdir()])
 
 
+def heading_shown_whole(parts, want):
+    """Whether every layout of the box in `parts` (dialog-parts details)
+    shows its heading whole: the heading's text is `want`, not ellipsized,
+    its drawn lines no wider and no taller than the heading's place, and
+    that place inside the box, which is at most BOX_WIDTH (360) wide.
+    Returns (ok, the first layout that isn't)."""
+    if not parts:
+        return False, None
+    for p in parts:
+        box, heading, drawn = p.get("box"), p.get("heading"), p.get("heading_drawn")
+        if not (box and heading and drawn):
+            return False, p
+        whole = (p.get("heading_text") == want and p.get("heading_ellipsized") is False
+                 and drawn[0] <= heading[2] and drawn[1] <= heading[3]
+                 and box[2] <= 360 and box[0] <= heading[0] and heading[0] + heading[2] <= box[0] + box[2])
+        if not whole:
+            return False, p
+    return True, None
+
+
+def scenario_markdown_unsaved_long_name():
+    """The question about unsaved edits shows a long file name whole: its
+    heading wraps within the box, at word boundaries or, for a run with no
+    space, anywhere (the Human's report on the Mac, build d26ab33: the
+    heading was cut off after the first line's width).
+
+    One lane of two pages, each a file with an 80-character name: e1's
+    name is words, e2's one unbroken run. For each: Edit, a word typed,
+    its × in the Sidebar: asked; every layout of the box (dialog-parts)
+    has the whole question as its heading, drawn within the heading's
+    place, inside a box at most 360 px wide. Escape: Cancel."""
+    home, _ = unsaved_home("long-name")
+    folder = WORK / f"unsaved-long-name-files-{time.time_ns()}"
+    folder.mkdir()
+    spaced = "A note with a rather long name that goes on past the width of the box at last.md"
+    unbroken = "x" * 77 + ".md"
+    a, b = folder / spaced, folder / unbroken
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    data = unsaved_rows("long-name", a, b)
+    seen = {}
+
+    def ask(st, wid, entry, f, typed, want):
+        if unsaved_type(st, wid, entry, typed, want, f"{f.name[:12]}…, edited") is None:
+            return False
+        t = time.time()
+        if not handled(st, "pane", {"type": "close", "page": entry}):
+            return False
+        if not unsaved_asked(entry, "close", t, f"{entry}'s ×"):
+            return False
+        time.sleep(0.3)
+        t_answer = time.time()
+        seen[entry] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "dialog-parts" and t <= e["t"] <= t_answer]
+        screenshot(f"markdown-unsaved-long-name-{entry}")
+        xdo("key", "Escape")
+        return bool(logged(is_event("unsaved-answer", entry=entry, answer="Cancel"), f"{entry}: Escape: Cancel", after=t_answer))
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "e1") and unsaved_ready("e2", b, "e2")):
+            return
+        if not ask(st, wid, "e1", a, "One", "# A\nOne"):
+            return
+        if not ask(st, wid, "e2", b, "Two", "# B\nTwo"):
+            return
+        seen["end"] = time.time()
+
+    steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    label = "W5 unsaved: a long file name"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    for entry, name, what in (("e1", spaced, "of words"), ("e2", unbroken, "with no space")):
+        want = f"Do you want to download the changes made to \u201c{name}\u201d?"
+        ok, bad = heading_shown_whole(seen.get(entry), want)
+        check(f"{label}: an 80-character name {what} is shown whole: the heading wraps within the box", ok,
+              bad if bad is not None else len(seen.get(entry) or []))
+
+
 def scenario_markdown_unsaved_download():
     """W5 task 4: Download, the question's default.
 
@@ -41663,6 +41740,7 @@ SCENARIOS = {
     "markdown-download-waiting": scenario_markdown_download_waiting,
     "markdown-doc-pruned": scenario_markdown_doc_pruned,
     "markdown-unsaved-close": scenario_markdown_unsaved_close,
+    "markdown-unsaved-long-name": scenario_markdown_unsaved_long_name,
     "markdown-unsaved-download": scenario_markdown_unsaved_download,
     "markdown-unsaved-rules": scenario_markdown_unsaved_rules,
     "markdown-unsaved-quit": scenario_markdown_unsaved_quit,

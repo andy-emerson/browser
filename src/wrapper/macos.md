@@ -6882,8 +6882,10 @@ const BUTTON_MIN_WIDTH: f64 = 80.0;
 ```rust
 fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
     let inner = BOX_WIDTH - 2.0 * PADDING;
-    let heading = NSTextField::labelWithString(&asked.heading, mtm);
+    let heading = NSTextField::wrappingLabelWithString(&asked.heading, mtm);
     heading.setFont(Some(&NSFont::boldSystemFontOfSize(NSFont::systemFontSize())));
+    heading.setSelectable(false);
+    heading.setPreferredMaxLayoutWidth(inner);
     let words = (asked.text.length() > 0).then(|| NSTextField::wrappingLabelWithString(&asked.text, mtm));
     if let Some(w) = &words {
         w.setPreferredMaxLayoutWidth(inner);

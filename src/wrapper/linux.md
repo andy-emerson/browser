@@ -4976,7 +4976,7 @@ fn lay_out(me: &Rc<Dialogs>, asked: &Asked) -> Shown {
     }
     dialog.pack_end(&buttons, false, false, 0);
     let (parts, row) = (fields.clone(), buttons.clone());
-    dialog.connect_size_allocate(move |_, _| log_parts(&heading, &parts, &row));
+    dialog.connect_size_allocate(move |d, _| log_parts(d.upcast_ref(), &heading, &parts, &row));
     Shown { dialog, message, fields, buttons }
 }
 ```
@@ -4987,7 +4987,7 @@ buttons are, in the window's coordinates, each time the box is laid out
 handler): the scenarios read the box's own pixels there.
 
 ```rust
-fn log_parts(heading: &gtk::Label, fields: &[gtk::Entry], buttons: &gtk::ButtonBox) {
+fn log_parts(dialog: &gtk::Widget, heading: &gtk::Label, fields: &[gtk::Entry], buttons: &gtk::ButtonBox) {
     if !crate::testlog::enabled() {
         return;
     }
@@ -5002,7 +5002,17 @@ fn log_parts(heading: &gtk::Label, fields: &[gtk::Entry], buttons: &gtk::ButtonB
     let labels: Vec<String> =
         children.iter().map(|b| b.downcast_ref::<gtk::Button>().and_then(|b| b.label()).map_or_else(String::new, |l| l.to_string())).collect();
     let buttons: Vec<[i32; 4]> = children.iter().filter_map(rect).collect();
-    crate::testlog::event!("dialog-parts", { "heading": rect(heading.upcast_ref()), "fields": fields, "buttons": buttons, "labels": labels });
+    let layout = heading.layout();
+    let drawn = layout.as_ref().map(|l| {
+        let (w, h) = l.pixel_size();
+        [w, h]
+    });
+    let ellipsized = layout.as_ref().is_some_and(|l| l.is_ellipsized());
+    crate::testlog::event!("dialog-parts", {
+        "box": rect(dialog), "heading": rect(heading.upcast_ref()), "heading_text": heading.text().to_string(),
+        "heading_drawn": drawn, "heading_ellipsized": ellipsized,
+        "fields": fields, "buttons": buttons, "labels": labels,
+    });
 }
 ```
 
