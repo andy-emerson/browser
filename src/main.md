@@ -1567,7 +1567,7 @@ impl Browser {
             ChromeMessage::ClosePopup {} => self.close_panels(Handover::Kept),
             ChromeMessage::ToggleMenu {} => self.toggle_menu(),
             ChromeMessage::ToggleRightPane {} => self.toggle_right(),
-            ChromeMessage::Navigate { input } => self.navigate_typed(&input, true),
+            ChromeMessage::Navigate { input, selection } => self.navigate_typed(&input, true, selection),
             ChromeMessage::Suggest { input } => self.suggest_typed(&input),
             ChromeMessage::SuggestMove { by } => self.suggest_move(by),
             ChromeMessage::SuggestOpen { input } => self.open_chosen_suggestion(&input),
@@ -1925,14 +1925,14 @@ loaded, or not, is dropped.
 
 ```rust
 impl Browser {
-    fn navigate_typed(&mut self, input: &str, field: bool) {
+    fn navigate_typed(&mut self, input: &str, field: bool, selection: Option<ui::FieldSelection>) {
         if self.ui.close_suggest() {
             self.push_suggest();
         }
-        self.navigate_user(input, true, field);
+        self.navigate_user(input, true, field, selection);
     }
 
-    fn navigate_user(&mut self, input: &str, typed: bool, field: bool) -> Option<String> {
+    fn navigate_user(&mut self, input: &str, typed: bool, field: bool, selection: Option<ui::FieldSelection>) -> Option<String> {
         let slot = self.focused().unwrap_or_default();
         if !slot.is_empty() && self.unsaved_busy(&slot) {
             return None;
@@ -1967,7 +1967,7 @@ impl Browser {
             if let Some(partner) = partner {
                 moves.push((partner, to));
             }
-            let leave = Leave::Address { input: input.to_string(), typed, field };
+            let leave = Leave::Address { input: input.to_string(), typed, field, selection };
             if self.leave_asked(&moves, leave) {
                 return None;
             }
@@ -2063,14 +2063,14 @@ impl Browser {
     fn open_chosen_suggestion(&mut self, input: &str) {
         match self.ui.chosen_suggestion(input) {
             Some(row) => self.open_suggestion(row),
-            None => self.navigate_typed(input, true),
+            None => self.navigate_typed(input, true, None),
         }
     }
 
     fn accept_completion(&mut self, input: &str) {
         match self.ui.completed_suggestion(input) {
             Some(row) => self.open_suggestion(row),
-            None => self.navigate_typed(input, true),
+            None => self.navigate_typed(input, true, None),
         }
     }
 
@@ -2083,7 +2083,7 @@ impl Browser {
         self.push_suggest();
         self.arrange_for(false);
         let _ = self.bar.evaluate_script("window.mako && window.mako.deactivate && window.mako.deactivate();");
-        let url = self.navigate_user(&input, search, true).unwrap_or_default();
+        let url = self.navigate_user(&input, search, true, None).unwrap_or_default();
         testlog::event!("suggest-open", { "url": &url, "search": search });
     }
 
@@ -2143,7 +2143,7 @@ impl Browser {
                 self.show_refusal(slot, ui::refusal(item, why));
             }
             None => {
-                self.navigate_user(item, false, false);
+                self.navigate_user(item, false, false, None);
             }
         }
     }
@@ -3957,7 +3957,7 @@ impl Browser {
                     self.apply();
                 }
             }
-            ui::Home::Address(address) => self.navigate_typed(&address, false),
+            ui::Home::Address(address) => self.navigate_typed(&address, false, None),
         }
     }
 }
@@ -3979,14 +3979,17 @@ test types only once the field holds the keyboard.
 ```rust
 impl Browser {
     fn open_address(&mut self) {
-        self.open_address_with(None);
+        self.open_address_with(None, None);
     }
 
-    fn open_address_with(&mut self, text: Option<&str>) {
+    fn open_address_with(&mut self, text: Option<&str>, selection: Option<ui::FieldSelection>) {
         self.ui.find.set_keyboard(false);
         let _ = self.bar.focus();
-        let text = text.map_or_else(String::new, |t| serde_json::json!(t).to_string());
-        let script = &format!("window.mako && window.mako.openAddress({text});");
+        let args = match text {
+            Some(t) => format!("{}, {}", serde_json::json!(t), serde_json::json!(selection)),
+            None => String::new(),
+        };
+        let script = &format!("window.mako && window.mako.openAddress({args});");
         #[cfg(feature = "test-hooks")]
         if testlog::enabled() {
             let _ = self.bar.evaluate_script_with_callback(script, |_| testlog::event!("open-address", {}));
@@ -6366,7 +6369,7 @@ impl Then {
 
 #[derive(Clone, Debug)]
 enum Leave {
-    Address { input: String, typed: bool, field: bool },
+    Address { input: String, typed: bool, field: bool, selection: Option<ui::FieldSelection> },
     Home,
     Link { url: String },
 }
@@ -6591,9 +6594,9 @@ impl Browser {
         match then {
             Then::Quit => self.closing.quitting = false,
             Then::Leave => {
-                if let Some(Leaving { slot, leave: Leave::Address { input, field: true, .. }, .. }) = self.closing.leaving.remove(id) {
+                if let Some(Leaving { slot, leave: Leave::Address { input, field: true, selection, .. }, .. }) = self.closing.leaving.remove(id) {
                     self.show_page(&slot);
-                    self.open_address_with(Some(&input));
+                    self.open_address_with(Some(&input), selection);
                 }
             }
             Then::Close | Then::Reload => {}
@@ -6689,8 +6692,8 @@ impl Browser {
                 }
                 self.show_page(&slot);
                 match leave {
-                    Leave::Address { input, typed, field } => {
-                        self.navigate_user(&input, typed, field);
+                    Leave::Address { input, typed, field, selection } => {
+                        self.navigate_user(&input, typed, field, selection);
                     }
                     Leave::Home => self.go_home(),
                     Leave::Link { url } => self.open_markdown_here(&slot, &url, None),
@@ -10357,7 +10360,7 @@ launcher would be built, so that is never built for nothing.
 #[cfg(feature = "test-hooks")]
 fn start_address(browser: &mut Browser) {
     if let Ok(start) = std::env::var("MAKO_START_URL") {
-        browser.handle_chrome(ChromeMessage::Navigate { input: start });
+        browser.handle_chrome(ChromeMessage::Navigate { input: start, selection: None });
     }
 }
 ```
@@ -10815,6 +10818,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       focused: el === document.activeElement, \
                       value: el.tagName === 'INPUT' ? el.value : null, \
                       sel: el.tagName === 'INPUT' ? [el.selectionStart, el.selectionEnd] : null, \
+                      dir: el.tagName === 'INPUT' ? el.selectionDirection : null, \
                       ring: getComputedStyle(el).outlineStyle, \
                       expanded: el.getAttribute('aria-expanded'), ground: getComputedStyle(el).backgroundColor, \
                       selected: el.getAttribute('aria-selected'), tabindex: el.getAttribute('tabindex'), \

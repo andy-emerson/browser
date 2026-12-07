@@ -4756,8 +4756,16 @@ fn accepts_each_known_message() {
     assert_eq!(parse(r#"{"type":"new"}"#), Some(ChromeMessage::New {}));
     assert_eq!(
         parse(r#"{"type":"navigate","input":"example.com"}"#),
-        Some(ChromeMessage::Navigate { input: "example.com".into() })
+        Some(ChromeMessage::Navigate { input: "example.com".into(), selection: None })
     );
+    assert_eq!(
+        parse(r#"{"type":"navigate","input":"example.com","selection":{"start":3,"end":7,"backward":true}}"#),
+        Some(ChromeMessage::Navigate {
+            input: "example.com".into(),
+            selection: Some(FieldSelection { start: 3, end: 7, backward: true })
+        })
+    );
+    assert_eq!(parse(r#"{"type":"navigate","input":"example.com","selection":{"start":3,"end":3,"caret":3}}"#), None);
 }
 ```
 
@@ -4826,7 +4834,7 @@ fn drops_wrong_types() {
     assert_eq!(parse(r#"{"type":"navigate"}"#), None);
     assert_eq!(
         parse(r#"{"type":"navigate","input":"   "}"#),
-        Some(ChromeMessage::Navigate { input: "   ".into() })
+        Some(ChromeMessage::Navigate { input: "   ".into(), selection: None })
     );
 }
 ```
@@ -4843,11 +4851,11 @@ notice. This fails if the message's size check is dropped from
 fn drops_oversized_input() {
     let over = "a".repeat(MAX_URL + 1);
     let long_url = format!(r#"{{"type":"navigate","input":"{over}"}}"#);
-    let kept = matches!(parse(&long_url), Some(ChromeMessage::Navigate { input }) if input == over);
+    let kept = matches!(parse(&long_url), Some(ChromeMessage::Navigate { input, .. }) if input == over);
     assert!(kept, "a navigate of MAX_URL + 1 bytes, within the message limit, is kept");
     let at_limit = "a".repeat(MAX_URL);
     let raw = format!(r#"{{"type":"navigate","input":"{at_limit}"}}"#);
-    assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: at_limit }));
+    assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: at_limit, selection: None }));
     let full = format!("{:<1$}", r#"{"type":"back"}"#, MAX_MESSAGE_BYTES);
     assert_eq!(full.len(), MAX_MESSAGE_BYTES);
     assert_eq!(parse(&full), Some(ChromeMessage::Back {}));
@@ -5470,7 +5478,7 @@ set too low for ordinary use. A large paste is the viewer's
 fn realistic_sizes_are_accepted() {
     let url = format!("https://example.com/?q={}", "a".repeat(4000));
     let raw = format!(r#"{{"type":"navigate","input":"{url}"}}"#);
-    assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: url }));
+    assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: url, selection: None }));
 }
 ```
 
@@ -5508,7 +5516,7 @@ For the bar, this fails if `parse_within`'s shape check is removed.
 fn bar_drops_messages_that_are_not_objects_with_a_string_type() {
     // Positive control: the object forms of the same messages parse.
     assert_eq!(parse(r#"{"type":"ready"}"#), Some(ChromeMessage::Ready {}));
-    assert_eq!(parse(r#"{"type":"navigate","input":"example.com"}"#), Some(ChromeMessage::Navigate { input: "example.com".into() }));
+    assert_eq!(parse(r#"{"type":"navigate","input":"example.com"}"#), Some(ChromeMessage::Navigate { input: "example.com".into(), selection: None }));
     for raw in [r#"["ready"]"#, r#"["back"]"#, r#"["toggle-pane"]"#, r#"["navigate","example.com"]"#] {
         assert_eq!(parse(raw), None, "array form must be dropped: {raw}");
     }

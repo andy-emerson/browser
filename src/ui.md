@@ -2996,7 +2996,11 @@ pub enum ChromeMessage {
     TogglePane {},
     New {},
     Home {},
-    Navigate { input: String },
+    Navigate {
+        input: String,
+        #[serde(default)]
+        selection: Option<FieldSelection>,
+    },
     ToggleTrust {},
     OpenSettings {},
     ToggleMenu {},
@@ -3007,6 +3011,15 @@ pub enum ChromeMessage {
     SuggestMove { by: i64 },
     SuggestOpen { input: String },
     SuggestAccept { input: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldSelection {
+    pub start: u32,
+    pub end: u32,
+    #[serde(default)]
+    pub backward: bool,
 }
 ```
 

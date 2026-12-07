@@ -38829,6 +38829,15 @@ def unsaved_field(st, what):
     return (field.get("value"), field.get("focused")) if field else (None, None)
 
 
+def unsaved_field_selection(st, what):
+    """The bar's address field as it is now, with its selection: (value,
+    focused, [selectionStart, selectionEnd], selectionDirection) of its
+    input#input while it is open, or (None, None, None, None)."""
+    items = our_items(st, "bar-rects", what) or []
+    field = next((i for i in items if i.get("mako") == "input#input" and i.get("visible") is True), None)
+    return (field.get("value"), field.get("focused"), field.get("sel"), field.get("dir")) if field else (None,) * 4
+
+
 def scenario_markdown_unsaved_leave():
     """W5 task 12: leaving the last page that shows a file with unsaved
     edits asks first, as closing it does: an address typed over it, Home,
@@ -38870,14 +38879,33 @@ def scenario_markdown_unsaved_leave():
         if unsaved_type(st, wid, "e1", "A1", "# A\nA1", "a.md, edited") is None:
             return
         t = seen["t1"] = time.time()
-        type_address(wid, url["b"])
+        click_field(wid)
+        xdo("type", "--delay", "15", url["b"])  # --delay: input pacing, not a wait
+        xdo("key", "--delay", "15", *["Left"] * 5)
+        xdo("key", "Return")
         if not unsaved_asked("e1", "leave", t, "an address typed over a.md"):
             return
         t = seen["t cancel"] = time.time()
         xdo("key", "Escape")
         seen["cancel"] = logged(is_event("unsaved-stopped", entry="e1", then="leave"), "Escape: Cancel", after=t)
-        seen["field"] = shows(lambda: unsaved_field(st, "the field after Cancel"), lambda f: f == (url["b"], True),
-                              "the field open again with the typed address")
+        caret = len(url["b"]) - 5
+        seen["field"] = shows(lambda: unsaved_field_selection(st, "the field after Cancel"),
+                              lambda f: f[:3] == (url["b"], True, [caret, caret]),
+                              "the field open again with the typed address, the caret where it was")
+        if seen["field"][:2] != (url["b"], True):
+            return
+        t = time.time()
+        xdo("key", "--delay", "15", *["shift+Left"] * 3)
+        xdo("key", "Return")
+        if not unsaved_asked("e1", "leave", t, "Return with part of the address selected"):
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        seen["cancel selected"] = logged(is_event("unsaved-stopped", entry="e1", then="leave"), "Escape: Cancel again",
+                                         after=t)
+        seen["selected"] = shows(lambda: unsaved_field_selection(st, "the field after the second Cancel"),
+                                 lambda f: f == (url["b"], True, [caret - 3, caret], "backward"),
+                                 "the field open again with the same selection")
         t = seen["t2"] = time.time()
         xdo("key", "Return")
         asked = unsaved_asked("e1", "leave", t, "Return in the field again")
@@ -38910,8 +38938,14 @@ def scenario_markdown_unsaved_leave():
             and seen.get("t1", 0) <= e["t"] <= seen.get("t2", 0)]
     check(f"{label}: an address typed over the last page of an edited file asks; Cancel keeps the page",
           bool(seen.get("cancel")) and left == [], left)
+    caret = len(url["b"]) - 5
     check(f"{label}: ... and the field is open again holding the typed address, with the keyboard",
-          seen.get("field") == (url["b"], True), seen.get("field"))
+          (seen.get("field") or (None,))[:2] == (url["b"], True), seen.get("field"))
+    check(f"{label}: ... with the caret where it was when Return was pressed, mid-address",
+          (seen.get("field") or (None,) * 3)[2] == [caret, caret], seen.get("field"))
+    check(f"{label}: a selection made before Return (backward, by Shift+Left) comes back the same on Cancel",
+          bool(seen.get("cancel selected")) and seen.get("selected") == (url["b"], True, [caret - 3, caret], "backward"),
+          seen.get("selected"))
     check(f"{label}: asked again, Discard drops the text and the page goes to the typed address",
           bool(seen.get("discard")) and bool(seen.get("discarded")) and bool(seen.get("b")))
     got = (downloads / "b.md").read_text() if (downloads / "b.md").exists() else None

@@ -389,7 +389,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     suggestApplying = false;
   }
 
-  function activate(text) {
+  function activate(text, selection) {
     display.hidden = true;
     input.hidden = false;
     // The field opens with the address it displays (a terminal has none),
@@ -408,7 +408,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     suggestLive = false;
     suggestSuffix = "";
     input.focus();
-    if (given) input.setSelectionRange(text.length, text.length);
+    if (given && selection) {
+      input.setSelectionRange(selection.start, selection.end, selection.backward ? "backward" : "forward");
+    } else if (given) input.setSelectionRange(text.length, text.length);
     else input.select();
   }
 
@@ -452,7 +454,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     // the field opens with its address selected, so what is typed replaces it.
     // Given the text typed before a Cancel (W5 task 12), it opens holding
     // that, the caret at its end, so it can be changed or sent again.
-    openAddress(text) { activate(text); },
+    openAddress(text, selection) { activate(text, selection); },
     // The list under the field (D216), as Rust ranked it. A stale answer,
     // for text the field no longer holds, is ignored. Nothing was fetched.
     suggest(info) {
@@ -552,7 +554,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
         send({ type: "suggest-accept", input: input.value });
       } else {
         const value = input.value.trim();
-        if (value) send({ type: "navigate", input: value });
+        const lead = input.value.length - input.value.trimStart().length;
+        const at = (n) => Math.min(Math.max(n - lead, 0), value.length);
+        const selection = { start: at(input.selectionStart), end: at(input.selectionEnd),
+                            backward: input.selectionDirection === "backward" };
+        if (value) send({ type: "navigate", input: value, selection });
       }
       endSuggest();
       deactivate();
