@@ -6859,8 +6859,11 @@ The box is a fixed width, as tall as what it holds, and put in the
 middle of the panel by `centre`. From the top: the heading in bold and
 the page's words (left out if there are none), each wrapped to the box's
 width, so the whole of a long heading (the question about unsaved edits
-names its file) is shown, never cut off; AppKit's word wrapping breaks
-at spaces, and a word longer than a line anywhere. The heading can't be
+names its file) is shown within the box's width; AppKit's word wrapping
+breaks at spaces, and a word longer than a line anywhere (seen on the
+Mac at c8c13bf with an 80-character name). A window smaller than the box
+still clips it: `centre` then puts the box at the panel's bottom-left
+corner and does not shrink it. The heading can't be
 selected, as a one-line label's can't. Then the fields, and at the
 bottom right OK, with Cancel to its left, and a third button, if any (the
 question about unsaved edits' Discard), at the bottom left, where the
