@@ -6856,8 +6856,12 @@ pub fn has_keyboard(view: &WebView) -> bool {
 ### The box
 
 The box is a fixed width, as tall as what it holds, and put in the
-middle of the panel by `centre`. From the top: the heading in bold, the page's words wrapped to
-the box's width (left out if there are none), the fields, and at the
+middle of the panel by `centre`. From the top: the heading in bold and
+the page's words (left out if there are none), each wrapped to the box's
+width, so the whole of a long heading (the question about unsaved edits
+names its file) is shown, never cut off; AppKit's word wrapping breaks
+at spaces, and a word longer than a line anywhere. The heading can't be
+selected, as a one-line label's can't. Then the fields, and at the
 bottom right OK, with Cancel to its left, and a third button, if any (the
 question about unsaved edits' Discard), at the bottom left, where the
 Mac's save question puts Don't Save. The heading, the words and the

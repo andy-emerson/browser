@@ -308,8 +308,9 @@ impl Buffer {
 
 The question asked is the Mac's save question (TextEdit's "Do you want to
 save the changes made to the document…?"), with Download for Save, as
-saving is downloading here (D226): the file's name in the heading, and
-under it what Discard does. Its answers (`Unsaved`) are Download, the
+saving is downloading here (D226): the file's name in the heading,
+which wraps in the box, so a long name is shown whole, and under it what
+Discard does. Its answers (`Unsaved`) are Download, the
 default (Return), Discard, and Cancel (Escape); the dialog that asks it
 is a page's dialog box (`wrapper::ask_unsaved`). A box whose view goes
 before it is answered goes with it: on Linux it is never answered (the

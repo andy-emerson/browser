@@ -4981,10 +4981,13 @@ fn lay_out(me: &Rc<Dialogs>, asked: &Asked) -> Shown {
 }
 ```
 
-`log_parts` tells the test log where the box's heading, fields and
+`log_parts` tells the test log where the box, its heading, fields and
 buttons are, in the window's coordinates, each time the box is laid out
 (after GTK has placed them, as `size-allocate` runs after its own
-handler): the scenarios read the box's own pixels there.
+handler): the scenarios read the box's own pixels there. It tells too
+the heading's text and the size its lines are drawn at (its Pango
+layout's), and whether they are ellipsized, so a scenario can see the
+heading is shown whole, inside its place.
 
 ```rust
 fn log_parts(dialog: &gtk::Widget, heading: &gtk::Label, fields: &[gtk::Entry], buttons: &gtk::ButtonBox) {
