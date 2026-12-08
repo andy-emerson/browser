@@ -91,8 +91,6 @@ Where the platforms differ, a question can get a different answer on each platfo
 
 **A lean core: heavy capabilities are optional parts, fetched the first time you use them** (the Human, 2026-12-01). No optional part is built yet. Evidence: D225 (full Pandoc, and drawing Mermaid diagrams, as optional parts later). Reopen trigger: an optional part is needed by most users.
 
-**One state per file, shared by every page showing it** (proposed with E4, D236; **[Human to rule]**; not adopted). Wherever pages of Mako show the same file, they show one state of it, held in Rust: one set of edits, one download, one question about unsaved edits. The pages never talk to each other; each talks to Rust, and Rust tells the others. Scope, as proposed: a local file's working state (the Markdown editor's text today; a table's edits when Table editing comes). The one exception built: a page made from a link keeps a text of its own, read through its own check (D236). Evidence: D236, D240 (Reload's Discard drops the one text), D248 (one question per file). Reopen trigger, as proposed: two independent copies of one file are wanted.
-
 Optimization isn't a principle. It's the one justified exception to Simplicity, and the root itself guides it: being better at the one thing. Evidence: D5, D11, D13, D31, D32, D37, D43, D44.
 
 ### Strategies
@@ -2382,7 +2380,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 ### D236. One set of edits per file, shared by every page showing it (W5, E4)
 - **Question:** When two pages show the same file (a split's two halves, or the same file in two lanes), whose edits are they?
 - **Options:** (a) one set of edits per file, held in Rust and shared by every page showing it. The other options put are not recorded here.
-- **Decision** (the Human, 2026-12-05, E4): (a). The pages never talk to each other: each sends its edits to Rust, and Rust sends the others the text. A page made from a link has a text of its own, read through its own check, so a page the user named never fills a text a link's page then shows (the review of ed2961e). Proposed as a principle (Principles, "One state per file", for the Human to rule).
+- **Decision** (the Human, 2026-12-05, E4): (a). The pages never talk to each other: each sends its edits to Rust, and Rust sends the others the text. A page made from a link has a text of its own, read through its own check, so a page the user named never fills a text a link's page then shows (the review of ed2961e). Proposed as a principle, "one state per file"; declined by the Human (2026-12-07): it is this design decision about a file's content, not a rule for everything a page shows.
 - **Why:** One file is one document: two pages of it can't disagree, a download writes the one text, and the unsaved-edits question is asked once per file. Pages that don't talk keep D7's rule that a page reaches only the browser.
 - **Principles:** Simplicity; Security (D7).
 - **Reopen trigger:** two independent copies of one file are wanted, for example to compare.
