@@ -1917,7 +1917,12 @@ impl Table {
             Source::Parquet(p) => p.whole(),
             Source::Ipc(i) => i.whole(),
         })?;
-        Ok(Whole::new(self.schema.clone(), matches!(self.source, Source::Text(_)), batches)?)
+        let text = matches!(self.source, Source::Text(_));
+        let schema = match batches.first() {
+            Some(batch) if !text => batch.schema(),
+            _ => self.schema.clone(),
+        };
+        Ok(Whole::new(schema, text, batches)?)
     }
 }
 ```
@@ -2026,7 +2031,7 @@ impl ParquetFile {
         if types.len() != columns {
             return Ok(None);
         }
-        let as_dictionary = self.as_dictionary();
+        let as_dictionary = self.as_dictionary()?;
         let groups = metadata.row_groups();
         let pieces = (self.total() / WHOLE_ROWS + groups.len() + 1) as u64;
         let mut total = pieces.saturating_mul(columns as u64).saturating_mul(32);
@@ -2036,13 +2041,11 @@ impl ParquetFile {
                 let levels = 1 + 8 * column.column_descr().max_rep_level().max(0) as u64;
                 let kept = firsts.iter().position(|&f| f == leaf).is_some_and(|field| as_dictionary[field]);
                 let size = if kept {
-                    let Some(dictionary) = self.dictionary_page(column)? else { return Ok(None) };
-                    let pages = column.uncompressed_size().max(0) as u64;
+                    let Some(Pages { dictionary: Some(dictionary), .. }) = self.pages(column)? else { return Ok(None) };
                     values
                         .saturating_mul(4 + levels)
-                        .saturating_add(dictionary.bytes.saturating_mul(2))
+                        .saturating_add(dictionary.bytes)
                         .saturating_add(dictionary.entries.saturating_mul(8))
-                        .saturating_add(pages)
                 } else {
                     match leaf_cost(kind) {
                         None => return Ok(None),
@@ -2068,8 +2071,7 @@ impl ParquetFile {
         (types, firsts)
     }
 
-    fn as_dictionary(&self) -> Vec<bool> {
-        use parquet::basic::Encoding;
+    fn as_dictionary(&self) -> Result<Vec<bool>> {
         let (types, firsts) = self.leaf_types();
         let groups = self.meta.metadata().row_groups();
         self.meta
@@ -2078,22 +2080,24 @@ impl ParquetFile {
             .iter()
             .zip(&firsts)
             .map(|(field, &leaf)| {
-                matches!(field.data_type(), DataType::Utf8 | DataType::LargeUtf8 | DataType::Binary | DataType::LargeBinary)
-                    && types.len() == self.meta.metadata().file_metadata().schema_descr().num_columns()
-                    && !groups.is_empty()
-                    && groups.iter().all(|g| {
-                        g.columns().get(leaf).is_some_and(|c| {
-                            c.dictionary_page_offset().is_some()
-                                && c.encodings().any(|e| matches!(e, Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY))
-                        })
-                    })
+                let text = matches!(field.data_type(), DataType::Utf8 | DataType::LargeUtf8 | DataType::Binary | DataType::LargeBinary);
+                if !text || types.len() != self.meta.metadata().file_metadata().schema_descr().num_columns() || groups.is_empty() {
+                    return Ok(false);
+                }
+                for group in groups {
+                    let Some(column) = group.columns().get(leaf) else { return Ok(false) };
+                    match self.pages(column)? {
+                        Some(Pages { dictionary: Some(_), fell_back: false, .. }) => {}
+                        _ => return Ok(false),
+                    }
+                }
+                Ok(true)
             })
             .collect()
     }
 
-    #[allow(deprecated)]
     fn byte_data(&self, column: &ColumnChunkMetaData) -> Result<Option<u64>> {
-        use parquet::basic::{Encoding, Type};
+        use parquet::basic::Type;
         let values = column.num_values().max(0) as u64;
         if column.column_type() == Type::FIXED_LEN_BYTE_ARRAY {
             let width = column.column_descr().type_length().max(0) as u64;
@@ -2102,30 +2106,53 @@ impl ParquetFile {
         if let Some(bytes) = column.unencoded_byte_array_data_bytes() {
             return Ok(u64::try_from(bytes).ok());
         }
-        let pages = column.uncompressed_size().max(0) as u64;
-        let mut dictionary = false;
-        for encoding in column.encodings() {
-            match encoding {
-                Encoding::PLAIN | Encoding::RLE | Encoding::BIT_PACKED | Encoding::DELTA_LENGTH_BYTE_ARRAY => {}
-                Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY => dictionary = true,
+        let Some(pages) = self.pages(column)? else { return Ok(None) };
+        let looked_up = match (&pages.dictionary, pages.dictionary_values) {
+            (_, 0) => 0,
+            (Some(dictionary), n) => n.saturating_mul(dictionary.longest),
+            (None, _) => return Ok(None),
+        };
+        Ok(Some(looked_up.saturating_add(pages.other_bytes)))
+    }
+
+    fn pages(&self, column: &ColumnChunkMetaData) -> Result<Option<Pages>> {
+        let (start, length) = column.byte_range();
+        let end = start.saturating_add(length).min(self.file.metadata()?.len());
+        let mut found = Pages { dictionary: None, dictionary_values: 0, other_bytes: 0, fell_back: false };
+        let mut at = start;
+        while at < end {
+            let Some((header, size)) = read_page_header(&self.file, at, end)? else { return Ok(None) };
+            let next = at.saturating_add(size).saturating_add(header.stored);
+            match header.kind {
+                PAGE_DICTIONARY if at == start => {
+                    if header.decoded > BUDGET as u64 {
+                        return Ok(None);
+                    }
+                    let Some(dictionary) = self.dictionary_page(column)? else { return Ok(None) };
+                    found.dictionary = Some(dictionary);
+                }
+                PAGE_DATA | PAGE_DATA_V2 => match header.encoding {
+                    ENCODING_PLAIN_DICTIONARY | ENCODING_RLE_DICTIONARY => found.dictionary_values += header.values,
+                    ENCODING_PLAIN | ENCODING_DELTA_LENGTH_BYTE_ARRAY => {
+                        found.fell_back = true;
+                        found.other_bytes = found.other_bytes.saturating_add(header.decoded);
+                    }
+                    _ => return Ok(None),
+                },
+                PAGE_INDEX => {}
                 _ => return Ok(None),
             }
+            if next <= at {
+                return Ok(None);
+            }
+            at = next;
         }
-        if !dictionary {
-            return Ok(Some(pages));
-        }
-        let Some(page) = self.dictionary_page(column)? else { return Ok(None) };
-        Ok(Some(pages.saturating_add(values.saturating_mul(page.longest))))
+        Ok(Some(found))
     }
 
     fn dictionary_page(&self, column: &ColumnChunkMetaData) -> Result<Option<DictionaryPage>> {
         use parquet::column::page::{Page, PageReader};
         use parquet::file::serialized_reader::SerializedPageReader;
-        let Some(at) = column.dictionary_page_offset() else { return Ok(None) };
-        let stored = column.data_page_offset().saturating_sub(at);
-        if stored <= 0 || stored > BUDGET as i64 {
-            return Ok(None);
-        }
         let mut pages = SerializedPageReader::new(Arc::new(self.file.try_clone()?), column, 0, None)?;
         let Some(Page::DictionaryPage { buf, num_values, .. }) = pages.get_next_page()? else { return Ok(None) };
         let mut page = DictionaryPage { entries: u64::from(num_values), bytes: 0, longest: 0 };
@@ -2144,7 +2171,7 @@ impl ParquetFile {
     }
 
     fn whole(&self) -> Result<Vec<RecordBatch>> {
-        let as_dictionary = self.as_dictionary();
+        let as_dictionary = self.as_dictionary()?;
         let meta = if as_dictionary.contains(&true) {
             let fields: Vec<Field> = self
                 .meta
@@ -2166,10 +2193,15 @@ impl ParquetFile {
         } else {
             self.meta.clone()
         };
+        let groups: Vec<Vec<usize>> = if as_dictionary.contains(&true) {
+            (0..self.meta.metadata().num_row_groups()).map(|g| vec![g]).collect()
+        } else {
+            vec![(0..self.meta.metadata().num_row_groups()).collect()]
+        };
         let mut batches = Vec::new();
-        for g in 0..self.meta.metadata().num_row_groups() {
+        for chosen in groups {
             let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(self.file.try_clone()?, meta.clone())
-                .with_row_groups(vec![g])
+                .with_row_groups(chosen)
                 .with_batch_size(WHOLE_ROWS)
                 .build()?;
             for batch in reader {
@@ -2224,6 +2256,162 @@ struct DictionaryPage {
     entries: u64,
     bytes: u64,
     longest: u64,
+}
+
+struct Pages {
+    dictionary: Option<DictionaryPage>,
+    dictionary_values: u64,
+    other_bytes: u64,
+    fell_back: bool,
+}
+```
+
+```rust
+const PAGE_DATA: i64 = 0;
+const PAGE_INDEX: i64 = 1;
+const PAGE_DICTIONARY: i64 = 2;
+const PAGE_DATA_V2: i64 = 3;
+const ENCODING_PLAIN: i64 = 0;
+const ENCODING_PLAIN_DICTIONARY: i64 = 2;
+const ENCODING_DELTA_LENGTH_BYTE_ARRAY: i64 = 6;
+const ENCODING_RLE_DICTIONARY: i64 = 8;
+
+#[derive(Default)]
+struct PageHeader {
+    kind: i64,
+    decoded: u64,
+    stored: u64,
+    values: u64,
+    encoding: i64,
+}
+
+fn read_page_header(file: &File, at: u64, end: u64) -> Result<Option<(PageHeader, u64)>> {
+    for want in [4096u64, 1 << 20] {
+        let n = want.min(end.saturating_sub(at));
+        let mut bytes = vec![0u8; n as usize];
+        let mut f = file;
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(&mut bytes)?;
+        let mut reader = Thrift { bytes: &bytes, at: 0 };
+        if let Some(header) = reader.page_header() {
+            return Ok(Some((header, reader.at as u64)));
+        }
+        if n < want {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+struct Thrift<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Thrift<'_> {
+    fn byte(&mut self) -> Option<u8> {
+        let b = *self.bytes.get(self.at)?;
+        self.at += 1;
+        Some(b)
+    }
+
+    fn varint(&mut self) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = self.byte()?;
+            value |= u64::from(b & 0x7F) << shift;
+            if b & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    fn int(&mut self) -> Option<i64> {
+        let v = self.varint()?;
+        Some((v >> 1) as i64 ^ -((v & 1) as i64))
+    }
+
+    fn fields(&mut self, mut each: impl FnMut(&mut Self, i64, u8) -> Option<()>) -> Option<()> {
+        let mut id = 0i64;
+        loop {
+            let b = self.byte()?;
+            if b == 0 {
+                return Some(());
+            }
+            let (delta, kind) = (b >> 4, b & 0x0F);
+            id = if delta == 0 { self.int()? } else { id + i64::from(delta) };
+            each(self, id, kind)?;
+        }
+    }
+
+    fn skip(&mut self, kind: u8, depth: u32) -> Option<()> {
+        if depth > 32 {
+            return None;
+        }
+        match kind {
+            1 | 2 => Some(()),
+            3 => self.byte().map(|_| ()),
+            4..=6 => self.varint().map(|_| ()),
+            7 => {
+                self.at = self.at.checked_add(8).filter(|&a| a <= self.bytes.len())?;
+                Some(())
+            }
+            8 => {
+                let len = usize::try_from(self.varint()?).ok()?;
+                self.at = self.at.checked_add(len).filter(|&a| a <= self.bytes.len())?;
+                Some(())
+            }
+            9 | 10 => {
+                let head = self.byte()?;
+                let size = if head >> 4 == 15 { self.varint()? } else { u64::from(head >> 4) };
+                for _ in 0..size {
+                    self.element(head & 0x0F, depth)?;
+                }
+                Some(())
+            }
+            11 => {
+                let size = self.varint()?;
+                if size > 0 {
+                    let kinds = self.byte()?;
+                    for _ in 0..size {
+                        self.element(kinds >> 4, depth)?;
+                        self.element(kinds & 0x0F, depth)?;
+                    }
+                }
+                Some(())
+            }
+            12 => self.fields(|r, _, k| r.skip(k, depth + 1)),
+            _ => None,
+        }
+    }
+
+    fn element(&mut self, kind: u8, depth: u32) -> Option<()> {
+        if kind == 1 || kind == 2 {
+            self.byte().map(|_| ())
+        } else {
+            self.skip(kind, depth + 1)
+        }
+    }
+
+    fn page_header(&mut self) -> Option<PageHeader> {
+        let mut h = PageHeader::default();
+        self.fields(|r, id, kind| match (id, kind) {
+            (1, 5) => r.int().map(|v| h.kind = v),
+            (2, 5) => r.int().map(|v| h.decoded = u64::try_from(v).unwrap_or(u64::MAX)),
+            (3, 5) => r.int().map(|v| h.stored = u64::try_from(v).unwrap_or(u64::MAX)),
+            (5 | 7 | 8, 12) => {
+                let (values_field, encoding_field) = if id == 8 { (1, 4) } else { (1, 2) };
+                r.fields(|r, inner, kind| match (inner, kind) {
+                    (i, 5) if i == values_field => r.int().map(|v| h.values = u64::try_from(v).unwrap_or(0)),
+                    (i, 5) if i == encoding_field => r.int().map(|v| h.encoding = v),
+                    (_, k) => r.skip(k, 1),
+                })
+            }
+            (_, k) => r.skip(k, 0),
+        })?;
+        Some(h)
+    }
 }
 
 impl IpcFile {
@@ -2563,6 +2751,9 @@ impl Whole {
     fn key(&self, col: usize) -> Result<ArrayRef> {
         self.check(col)?;
         let parts = (0..self.batches.len()).map(|b| self.compared(b, col)).collect::<Result<Vec<_>>>()?;
+        if parts.iter().all(|p| p.as_any_dictionary_opt().is_some()) {
+            return ranked(&parts);
+        }
         if parts.len() == 1 {
             return Ok(parts[0].clone());
         }
@@ -2663,6 +2854,52 @@ impl Whole {
             }
         })
     }
+}
+
+fn ranked(parts: &[ArrayRef]) -> Result<ArrayRef> {
+    let mut distinct: Vec<ArrayRef> = Vec::new();
+    let mut start_of = Vec::new();
+    let mut starts = vec![0usize];
+    for part in parts {
+        let Some(dictionary) = part.as_any_dictionary_opt() else { return error("a sort key mixes dictionaries and plain values") };
+        let values = dictionary.values();
+        let at = match distinct.iter().position(|d| Arc::ptr_eq(d, values)) {
+            Some(at) => at,
+            None => {
+                distinct.push(values.clone());
+                starts.push(starts[starts.len() - 1] + values.len());
+                distinct.len() - 1
+            }
+        };
+        start_of.push(starts[at]);
+    }
+    let refs: Vec<&dyn Array> = distinct.iter().map(|d| d.as_ref()).collect();
+    let all = arrow_select::concat::concat(&refs)?;
+    drop(distinct);
+    let options = arrow_schema::SortOptions { descending: false, nulls_first: false };
+    let order = arrow_ord::sort::sort_to_indices(&all, Some(options), None)?;
+    let same = arrow_ord::ord::make_comparator(all.as_ref(), all.as_ref(), options)?;
+    let mut rank = vec![0u32; all.len()];
+    let (mut r, mut previous) = (0u32, None);
+    for i in order.values().iter().map(|&i| i as usize) {
+        if previous.is_some_and(|p| same(p, i) != std::cmp::Ordering::Equal) {
+            r += 1;
+        }
+        rank[i] = r;
+        previous = Some(i);
+    }
+    let mut ranks = arrow_array::builder::UInt32Builder::with_capacity(parts.iter().map(|p| p.len()).sum());
+    for (part, &start) in parts.iter().zip(&start_of) {
+        let Some(dictionary) = part.as_any_dictionary_opt() else { return error("a sort key mixes dictionaries and plain values") };
+        let keys = dictionary.normalized_keys();
+        let nulls = dictionary.keys().logical_nulls();
+        for (row, key) in keys.into_iter().enumerate() {
+            let at = start + key;
+            let empty = nulls.as_ref().is_some_and(|n| n.is_null(row)) || all.is_null(at);
+            ranks.append_option(if empty { None } else { rank.get(at).copied() });
+        }
+    }
+    Ok(Arc::new(ranks.finish()))
 }
 
 fn validity(nulls: Option<&NullBuffer>, len: usize) -> BooleanBuffer {

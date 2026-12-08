@@ -1418,6 +1418,7 @@ fn parquet_dictionary_text_is_held_as_a_dictionary() {
     let (estimate, held) = (t.estimate().unwrap().unwrap(), held_bytes(&whole.batches).unwrap());
     println!("1M short values and one of 10 KB: file {}, estimate {estimate}, held {held}", std::fs::metadata(&path).unwrap().len());
     assert!(matches!(whole.batches[0].column(0).data_type(), DataType::Dictionary(..)), "control: held as a dictionary");
+    assert!(matches!(whole.schema().field(0).data_type(), DataType::Dictionary(..)), "the schema says what is held");
     assert!(estimate >= held && estimate < 20 << 20, "estimate {estimate}, held {held}");
     assert_eq!(whole.rows(&[(n / 2) as u32]).unwrap()[0][0], "x".repeat(10_000), "shown as text");
     assert_eq!(whole.filtered(&cmp(0, Op::Eq, "w3")).unwrap().len(), n / 10);
@@ -1435,9 +1436,64 @@ fn parquet_dictionary_text_is_held_as_a_dictionary() {
     let meta = ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap()).unwrap().metadata().clone();
     let chunk = meta.row_group(0).column(0).clone();
     assert!(chunk.uncompressed_size() > BUDGET as i64 && chunk.dictionary_page_offset().is_some(), "control: a dictionary chunk over the budget");
+    let (_, whole) = held_whole(&path);
+    assert_eq!(whole.batches[0].column(0).data_type(), &DataType::Utf8, "a chunk that fell back is read as plain text");
     let (estimate, held) = estimate_and_held(&path);
     println!("a dictionary that fell back to plain pages, chunk {} bytes: estimate {estimate}, held {held}", chunk.uncompressed_size());
     assert!(estimate >= held, "fallback: estimate {estimate}, held {held}");
+}
+
+#[test]
+fn a_dictionary_sorts_by_its_values_across_row_groups() {
+    use parquet::file::properties::WriterProperties;
+    let dir = folder("dictionary-sort");
+    let n = 9_000;
+    let words: Vec<Option<String>> =
+        (0..n).map(|i| if i % 11 == 0 { None } else { Some(format!("v{:02}", (i * 7 + i / 3000 * 5) % 13)) }).collect();
+    let batch = RecordBatch::try_from_iter([("w", Arc::new(StringArray::from(words)) as ArrayRef)]).unwrap();
+    let path = dir.join("groups.parquet");
+    write_parquet(&path, &batch, WriterProperties::builder().set_max_row_group_row_count(Some(3_000)).build());
+    let (_, whole) = held_whole(&path);
+    let dictionaries: Vec<_> = whole.batches.iter().map(|b| b.column(0).as_any_dictionary().values().clone()).collect();
+    assert!(dictionaries.len() >= 3 && !Arc::ptr_eq(&dictionaries[0], &dictionaries[2]), "control: a dictionary per row group");
+    let first = dictionaries[0].as_string::<i32>();
+    assert!(first.iter().zip(first.iter().skip(1)).any(|(a, b)| a > b), "control: a dictionary not in value order");
+    let plain = Whole::new(batch.schema(), false, vec![batch.clone()]).unwrap();
+    for descending in [false, true] {
+        let keys = [SortKey { column: 0, descending }];
+        assert_eq!(whole.sorted(&keys, None).unwrap(), plain.sorted(&keys, None).unwrap(), "descending {descending}");
+        let kept: Vec<u32> = (0..n as u32).filter(|i| i % 3 != 0).collect();
+        assert_eq!(whole.sorted(&keys, Some(&kept)).unwrap(), plain.sorted(&keys, Some(&kept)).unwrap(), "over a filter's rows");
+    }
+}
+
+#[test]
+fn a_dictionary_page_too_large_once_decompressed_is_not_read() {
+    use parquet::basic::{Compression, ZstdLevel};
+    use parquet::file::properties::{EnabledStatistics, WriterProperties};
+    let dir = folder("dictionary-bomb");
+    let words: Vec<String> = (0..700).map(|i| format!("{i:06}{}", "x".repeat(100_000))).collect();
+    let batch = RecordBatch::try_from_iter([("w", Arc::new(StringArray::from(words)) as ArrayRef)]).unwrap();
+    let path = dir.join("bomb.parquet");
+    let props = WriterProperties::builder()
+        .set_statistics_enabled(EnabledStatistics::None)
+        .set_compression(Compression::ZSTD(ZstdLevel::default()))
+        .set_dictionary_page_size_limit(usize::MAX)
+        .build();
+    write_parquet(&path, &batch, props);
+    let meta = ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap()).unwrap().metadata().clone();
+    let chunk = meta.row_group(0).column(0).clone();
+    let stored = chunk.data_page_offset() - chunk.dictionary_page_offset().unwrap();
+    let (header, _) = read_page_header(&File::open(&path).unwrap(), chunk.dictionary_page_offset().unwrap() as u64, u64::MAX).unwrap().unwrap();
+    assert!(stored < (BUDGET / 16) as i64 && header.decoded > BUDGET as u64, "control: {stored} stored, {} decoded", header.decoded);
+    assert_eq!(header.kind, PAGE_DICTIONARY);
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.estimate().unwrap(), None);
+    assert!(Thrift { bytes: &[0x15], at: 0 }.page_header().is_none(), "a cut header is no header");
+    for seed in 0..200u32 {
+        let junk: Vec<u8> = (0..64).map(|i| (seed.wrapping_mul(2_654_435_761).wrapping_add(i * 40_503) >> 13) as u8).collect();
+        let _ = Thrift { bytes: &junk, at: 0 }.page_header();
+    }
 }
 
 #[test]
@@ -1538,6 +1594,91 @@ fn json_held_as_text_compares_as_its_types_too() {
     assert_eq!(whole.filtered(&cmp(0, Op::Lt, "3")).unwrap(), [n - 2, n - 1]);
     assert_eq!(whole.filtered(&cmp(1, Op::Eq, "false")).unwrap().len(), SAMPLE / 2 + 10);
     assert_eq!(whole.filtered(&Filter::IsNull { column: 0 }).unwrap(), [n]);
+}
+```
+
+## Peak memory over the estimate
+
+Not a pass or fail check, and not run by default: the process's peak
+resident memory, above where it started, over the estimate, for a whole
+read, a sort by a text column, a filter on it and a sort of the filter's
+rows. `peak_fixtures` writes the files into `MAKO_PEAK_DIR`;
+`peak_measure` measures the one `MAKO_PEAK_FILE` names, each in a
+process of its own, as task 1's probe did. Run them in a release build:
+
+```text
+export MAKO_PEAK_DIR=/tmp/mako-peak
+cargo test --release --lib table::tests::peak_fixtures -- --ignored
+for f in $MAKO_PEAK_DIR/*; do MAKO_PEAK_FILE=$f cargo test --release --lib table::tests::peak_measure -- --ignored --nocapture | grep peak; done
+```
+
+```rust
+fn dictionary_batch(from: usize, to: usize) -> RecordBatch {
+    let words: Vec<String> = (from..to).map(|i| format!("w{:03}{}", (i * 37) % 500, "x".repeat(1000))).collect();
+    let columns: Vec<(&str, ArrayRef)> =
+        vec![("id", Arc::new(Int64Array::from_iter_values(from as i64..to as i64))), ("word", Arc::new(StringArray::from(words)))];
+    RecordBatch::try_from_iter(columns).unwrap()
+}
+
+#[test]
+#[ignore]
+fn peak_fixtures() {
+    use parquet::file::properties::WriterProperties;
+    let dir = PathBuf::from(std::env::var("MAKO_PEAK_DIR").expect("MAKO_PEAK_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let n = 1_000_000;
+    for (format, ext) in [(Format::Csv, "csv"), (Format::Ndjson, "ndjson"), (Format::Parquet, "parquet"), (Format::Ipc, "arrow")] {
+        write_rule(format, &dir.join(format!("rule.{ext}")), n, None);
+    }
+    for (name, rows, group) in [("dictionary-1-group", n, n), ("dictionary-2-groups", 2 * n, n)] {
+        let props = WriterProperties::builder().set_max_row_group_row_count(Some(group)).build();
+        let file = File::create(dir.join(format!("{name}.parquet"))).unwrap();
+        let mut w = parquet::arrow::ArrowWriter::try_new(file, dictionary_batch(0, 1).schema(), Some(props)).unwrap();
+        for from in (0..rows).step_by(65_536) {
+            w.write(&dictionary_batch(from, (from + 65_536).min(rows))).unwrap();
+        }
+        w.close().unwrap();
+    }
+    let distinct: Vec<String> = (0..150_000).map(|i| format!("{i:0500}")).collect();
+    let batch = RecordBatch::try_from_iter([
+        ("id", Arc::new(Int64Array::from_iter_values(0..150_000)) as ArrayRef),
+        ("word", Arc::new(StringArray::from(distinct)) as ArrayRef),
+    ])
+    .unwrap();
+    write_parquet(&dir.join("fallback.parquet"), &batch, WriterProperties::builder().build());
+}
+
+fn resident_peak() -> u64 {
+    // VmHWM, the most this process's memory has been resident: getrusage's
+    // ru_maxrss would carry over the peak of the process that started it
+    // (Linux keeps it across exec), here Cargo's.
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+    line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() * 1024
+}
+
+#[test]
+#[ignore]
+fn peak_measure() {
+    let path = PathBuf::from(std::env::var("MAKO_PEAK_FILE").expect("MAKO_PEAK_FILE"));
+    let base = resident_peak();
+    let mut t = Table::open(&path).unwrap();
+    let estimate = t.estimate().unwrap().unwrap();
+    let whole = t.whole_within(u64::MAX).unwrap();
+    let read = resident_peak() - base;
+    let held = held_bytes(&whole.batches).unwrap();
+    let column = whole.schema().index_of(if whole.schema().index_of("word").is_ok() { "word" } else { "name" }).unwrap();
+    let order = whole.sorted(&[SortKey { column, descending: true }], None).unwrap();
+    let sort = resident_peak() - base;
+    let kept = whole.filtered(&cmp(column, Op::Lt, if column == 1 && whole.schema().field(1).name() == "word" { "w250" } else { "name 5" })).unwrap();
+    let again = whole.sorted(&[SortKey { column, descending: false }], Some(&kept)).unwrap();
+    let all = resident_peak() - base;
+    let name = path.file_name().unwrap().to_string_lossy();
+    let r = |b: u64| b as f64 / estimate as f64;
+    println!(
+        "peak {name}: estimate {estimate}, in use {held} ({:.2}), peak / estimate: read {:.2}, sort {:.2}, filter and sort {:.2} ({} rows, {} kept)",
+        r(held), r(read), r(sort), r(all), order.len(), again.len()
+    );
 }
 ```
 
