@@ -1751,15 +1751,16 @@ column, a filter on it and a sort of the rows it kept:
 
 | File | Read | Sort | Filter and sort |
 |---|---|---|---|
-| Parquet, 500 values of 1 KB as a dictionary, 1 row group | 1.41 | 2.38 | 2.56 |
-| the same, 2,000,000 rows in 2 row groups | 1.19 | 2.08 | 2.25 |
-| Parquet, 150,000 distinct values of 500 bytes (fell back to plain) | 1.19 | 2.17 | 2.18 |
-| Parquet, the rule table | 1.28 | 1.80 | 1.86 |
-| Arrow IPC, the rule table | 1.07 | 1.66 | 1.97 |
-| CSV, the rule table | 1.28 | 1.66 | 1.73 |
-| JSON, the rule table | 0.91 | 1.13 | 1.17 |
+| Parquet, 500 values of 1 KB as a dictionary, 1 row group | 1.44 | 2.39 | 2.57 |
+| the same, 2,000,000 rows in 2 row groups | 1.20 | 2.09 | 2.25 |
+| Parquet, 150,000 distinct values of 500 bytes (fell back to plain) | 1.19 | 2.18 | 2.18 |
+| Parquet, the rule table | 1.31 | 1.84 | 1.90 |
+| Arrow IPC, the rule table | 1.08 | 1.69 | 2.00 |
+| CSV, the rule table | 1.30 | 1.67 | 1.75 |
+| JSON, the rule table | 0.73 | 0.97 | 1.02 |
 
-The worst is 2.56, under 4.5. These are seven files on one machine
+The worst is 2.57, under 4.5 (an earlier run of the same files gave
+2.56; JSON's ran 1.17 then). These are seven files on one machine
 (Linux), not a proof: a table whose sort keys are many text columns, or
 a file shaped unlike these, can go higher, and nothing here has run on
 a Mac.
@@ -1888,7 +1889,8 @@ doesn't say enough to bound it:
   dictionary filled and whose later pages fell back to plain (both list
   `PLAIN` and `RLE_DICTIONARY`), so each data page's own header is read
   for its encoding (`read_page_header`, a parser of just the fields
-  needed in Parquet's Thrift encoding, walking the chunk page by page). A
+  needed in Parquet's Thrift encoding, walking the chunk page by page;
+  see "Reading page headers"). A
   chunk that fell back is read as plain text: as a dictionary, the batch
   at the switch would expand its rows to text and every later batch would
   build a dictionary of its own. Every other column chunk costs its
@@ -1901,9 +1903,13 @@ doesn't say enough to bound it:
   their data: the decoded size, when the writer recorded it; else, from
   the pages' headers, the dictionary-encoded pages' values times the
   dictionary's longest value, and the plain and `DELTA_LENGTH_BYTE_ARRAY`
-  pages' decoded size (they hold every value's bytes). A dictionary page
-  is read, for its size and longest value, only when its header says it
-  decodes to at most the budget. A page written as `DELTA_BYTE_ARRAY`,
+  pages' decoded size (they hold every value's bytes), counting the
+  dictionary-encoded values as the more of the pages' count and the
+  footer's. A dictionary page is read, for its size and longest value,
+  only when its header gives its decoded size, as the format requires,
+  and that is at most the budget; it is read once per chunk, and what the
+  chunk's headers said is kept for the table's life (`pages_read`), so a
+  sort after an estimate doesn't read them again. A page written as `DELTA_BYTE_ARRAY`,
   which stores each value as a change from the one before, so that its
   size bounds nothing, or in any other encoding, a header that can't be
   read, a dictionary page too large or unreadable, or a schema whose
@@ -2328,6 +2334,30 @@ struct Pages {
     fell_back: bool,
 }
 ```
+
+### Reading page headers
+
+A Parquet file is data from anywhere, and its page headers are read here
+by hand (Arrow's own parser is private to its crate), so the parser
+takes nothing on trust. A header is a Thrift compact struct; `Thrift`
+reads its fields, skipping those it doesn't need of any type, at most 32
+structs deep, with every length checked against the bytes and every
+field id kept to an `i16`, as Thrift's are, so no input can make it read
+past its bytes, overflow or recurse without end. `page_header` keeps a
+header only when the fields the format requires are there with the
+types it gives them: the page's type and its decoded and stored sizes,
+each an `i32` and not below zero, and for a data or dictionary page its
+own header's count of values and encoding. Anything less is no header,
+and the estimate can't be told: a size given in another type can't
+stand in for a missing one (it would read as 0, and let a page of any
+size through the budget), and a run of zero bytes is not a run of empty
+pages.
+
+Walking a chunk, `read_pages` stops, as "can't tell", past one page per
+`MIN_PAGE` bytes of the chunk (no real header is that short), past one
+data page per value the footer counts for the chunk, or at a data page
+holding no values; so a damaged chunk costs a few reads, not one for
+each of its bytes.
 
 ```rust
 const MIN_PAGE: u64 = 8;

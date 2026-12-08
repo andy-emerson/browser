@@ -1324,8 +1324,17 @@ the values' order and hold empty cells, sorts as the same text held
 plainly does, either way and over a filter's rows. A chunk that fell back
 to plain pages is held as plain text. A dictionary page that is small
 stored but decodes past the budget (Zstd) is not read, and the estimate
-can't be told; a cut header and junk bytes parse to no header, without a
-panic.
+can't be told; the chunk's headers are read once and kept.
+
+The page-header parser against inputs made to break it: a whole header
+parses; field 2 sent as an `i64`, a lone stop byte, a header without its
+stored size, a negative size, a data page without its own header, the
+14-byte input whose field id passes an `i16`, and a cut header are each
+no header. Then 200,000 inputs, random or mutated from a dictionary and
+a data page header (bytes changed, bits flipped, cut, inserted), seeded
+so a failure repeats: none panics, and each that parses has every field
+its kind requires. A Parquet chunk of over 4 MB, zeroed, is "can't tell"
+at its first header, in well under 2 seconds.
 
 Filter values for the types beyond the ones the readers give CSV and
 JSON: times, small decimals, half floats, durations and binary, each
