@@ -3736,6 +3736,21 @@ once it has written the shell's output into its screen, after which a
 `screen` step reads it. And so is each new size the page reports
 (`terminal-resize`), which the shell is told next.
 
+Two more kinds of text reach a terminal to be pasted, each handed to its
+page (`paste_into_terminal`, `ToPage::Paste`), which pastes it as it
+pastes the clipboard, so it meets the paste guard: what a drop from
+outside onto it types (`TerminalDrop`, D221; `wrapper::build_terminal`),
+logged as `terminal-drop`, and the primary selection a middle-click
+asked for (D222), logged as `terminal-selection`, each with the length
+of its text in bytes. A middle-click's `paste-selection` message is
+taken before the session sees it (`handle_view`): main reads the
+primary selection (`wrapper::read_selection`, which on Linux has GTK
+read it, and calls back when the text comes) and sends the text back to
+itself as `TerminalSelection`, by the terminal's view key, so text that
+comes after the terminal was closed or replaced is a stale event, and
+dropped (`is_current`). An empty selection, or none (the Mac's), pastes
+nothing.
+
 ```rust
 impl Browser {
     fn handle_terminal(&mut self, id: &str, message: TerminalMessage) {

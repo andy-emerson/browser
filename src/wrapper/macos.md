@@ -505,8 +505,9 @@ the usual case, the panel open while the focus moves, nothing is moved,
 and main's giving the panel the keyboard again after the raise finds it
 where it was; only the outline, our own view, moves. A raise that does
 move a view may take its first responder, which main gives back. The
-drop targets laid over the bar and a launcher (`Over`, under "Dialogs";
-"Taking drops on the launcher and the bar") are left where they are,
+drop targets laid over the bar, a launcher and a terminal (`Over`, under
+"Dialogs"; "Taking drops on the launcher, the bar and the terminals") are
+left where they are,
 over their own views. Unchecked on a Mac: that a move keeps the view's
 first responder and its page, and that the right pane, the find bar,
 the suggestion list and the popup stay over the outline and
@@ -1119,8 +1120,8 @@ AppKit's own hit-test of the window's content view at the press
 coordinates) finds this view or a view inside it (a dialog's panel). A
 press inside the view's bounds that lands on a view over it (the
 right pane, the popup or a divider) is that view's, not the page's; the
-drop targets over a launcher and the bar answer no hit (`Over`), so a
-press there still finds the view under them. The event goes on
+drop targets over a launcher, the bar and a terminal answer no hit
+(`Over`), so a press there still finds the view under them. The event goes on
 unchanged. The monitor holds the view weakly, so a view
 that is gone is never reported. The first press after the view is gone
 removes the monitor, which then releases its handler; until then the
@@ -1799,11 +1800,12 @@ impl Container {
 Refusing a drag by where it started needs the view's own dragging
 methods, which wry's view class decides, so on a view that takes no drop
 `guard_drags` does nothing on macOS: wry's drag handler (`wrapper/mod.md`)
-is expected to block dropped files on the terminals, but not text, and
-not on the pane; that is unchecked on a Mac. A view given `takes` (the
-launcher and the bar) is given a drop target of its own over it, which
-takes what is dropped natively (`take_natively`, under "Taking drops on
-the launcher and the bar"). Every one of the browser's own views is given
+is expected to block dropped files on the views whose handler returns
+`true`, but not text, and not on the pane; that is unchecked on a Mac. A
+view given `takes` (the launcher, the bar and the terminals) is given a
+drop target of its own over it, which takes what is dropped natively
+(`take_natively`, under "Taking drops on the launcher, the bar and the
+terminals"). Every one of the browser's own views is given
 the right-click menu's hook here, as it is built (`hook_link_menu`, under
 "Downloading from the link menu"), so the bar's menu is the browser's
 from the start.
@@ -1894,10 +1896,10 @@ fn watch_drop(
 }
 ```
 
-## Taking drops on the launcher and the bar
+## Taking drops on the launcher, the bar and the terminals
 
-A view given `takes` (the launcher, D118, D143; the bar, M5 T12) takes a
-drop from outside itself natively, never showing it to its page, as on
+A view given `takes` (the launcher, D118, D143; the bar, M5 T12; a
+terminal, D221) takes a drop from outside itself natively, never showing it to its page, as on
 Linux. wry's drag-and-drop handler gives no more than the paths of the
 files dropped, and nothing of where the drag started, so a link or text
 dropped there was never taken, and a link dropped on the address field
@@ -1958,6 +1960,13 @@ text and links from another app on the bar, and a page's `file:` link
 Q14, which named the bar: the target is given to every view with
 `takes`, so on macOS a link or text dropped on the launcher now opens
 there too, as D143 says and Linux does (to the Human, M5 T20).
+
+A terminal (W1, D221) has the same target, so on macOS a file from
+Finder dropped on a terminal comes as its `file:` URL, and becomes its
+quoted path, and text from another app comes as text; a terminal answers
+"copy" as the drag moves, for anything it carries, and refuses at the
+drop only a drop of nothing but white space (`viewer::dropped_text`).
+Unchecked on a Mac, all of it: not built or run there yet (W1 task 5).
 
 wry's handler, still given to the view as it is built, returns `true` to
 keep any drag the target doesn't take from WebKit and the page.

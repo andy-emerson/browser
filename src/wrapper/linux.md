@@ -2289,15 +2289,16 @@ can tell a drag has reached the view before they release it (GTK sends a
 view a drag's motions late under load, and a release drops where the last
 one sent was: B45, T19).
 
-A view given `takes` (the launcher, D118, D143; the bar, M5 T12) takes a
-drop from outside itself, here, natively, and still never shows it to its page: a drag
+A view given `takes` (the launcher, D118, D143; the bar, M5 T12; a
+terminal, D221) takes a drop from outside itself, here, natively, and still never shows it to its page: a drag
 offering addresses (`text/uri-list`: files, folders and links) or text is
 told at every motion that it may copy, so the cursor shows the drop would
 be taken, and its drop asks the source for its data here, as addresses if
-it offers them and otherwise as text. Both views take a file as anything
+it offers them and otherwise as text. These views take a file as anything
 else with an address (on the bar M5 Q10, the Human, which ended Q18's
-refusal of a file at motion), so nothing in the data changes the answer,
-and the motion never asks for it. GTK delivers the data in
+refusal of a file at motion), so nothing in the data changes the answer
+at motion, and the motion never asks for it; only `takes`, at the drop,
+can still refuse what came (a terminal, a drop of only white space). GTK delivers the data in
 `drag-data-received`, which this handler takes only for the drop it asked
 for, by its drag, and then ends, so WebKit's own handler, which would pass
 the data to the page, never runs; nothing else of WebKit's asks for data
@@ -2482,9 +2483,9 @@ fn watch_drops(view: &WebView, nav: Rc<RefCell<mako::ui::ViewNavigator>>) {
 }
 ```
 
-## Taking drops on the launcher and the bar
+## Taking drops on the launcher, the bar and the terminals
 
-`take_drops` is how a view given `takes` (the launcher, the bar) is built: on Linux with no
+`take_drops` is how a view given `takes` (the launcher, the bar, a terminal) is built: on Linux with no
 drag-and-drop handler of wry's. The guard above takes its drops, and
 wry's handler would only get in the way: it keeps the paths of any
 `text/uri-list` the view receives, the guard's own request included, and

@@ -48,10 +48,11 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 
   // The one notice is for a paste larger than Rust takes (below). It stays
   // until the user's next action in this view: a click, a key (typing, or
-  // Escape to dismiss it) or a paste. No timer hides it. These are listened
-  // for in the capture phase, before the action itself runs, so a paste
-  // that is too large again shows its notice afresh. They are added before
-  // the paste handler below, which stops the event there.
+  // Escape to dismiss it) or a paste, a drop or a middle-click's included.
+  // No timer hides it. A click and a key are listened for in the capture
+  // phase, before the action itself runs; a paste hides it as it starts
+  // (paste, below), so a paste that is too large again shows its notice
+  // afresh.
   const showNotice = (text) => {
     notice.textContent = text;
     notice.hidden = false;
@@ -76,6 +77,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // term.modes, from the output written to it so far. With the mode off, a
   // paste's lines run. Rust gives the size limit (window.makoLimits) before
   // this page runs, and a larger paste is refused here, with a notice.
+  // Every paste takes this one path (paste, below): the clipboard's paste
+  // event, a drop (D221) and a middle-click's primary selection (D222),
+  // the last two given by Rust through window.mako.paste.
   //
   // A page's string can hold a lone surrogate (half of a UTF-16 pair, with
   // no other half), which no Rust string can: JSON carries it as "\ud800",
@@ -116,7 +120,10 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     send({ type: "paste-selection" });
   }, true);
 
-  // A drop reaches the page only from Rust (window.mako.paste, below).
+  // A drop from outside never reaches the page: Rust takes it natively and
+  // gives the page its text (window.mako.paste, below). A drag that starts
+  // in the page itself does reach it on Linux, and is stopped here, so nothing is
+  // dropped into xterm.js's text area.
   for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
 
   const decoder = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));

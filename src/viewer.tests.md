@@ -643,7 +643,8 @@ fn safari_user_agent_is_safaris() {
 ### The messages
 
 A terminal's messages parse, and sizes, extra fields, negative numbers and
-other views' messages are dropped. Typed text and a paste have one limit,
+other views' messages are dropped; `paste-selection` (D222) carries
+nothing, and with a field is dropped too. Typed text and a paste have one limit,
 `MAX_PASTE_BYTES` (VP-P8, ruled B: one 1 MiB text limit): typed text of
 exactly the limit is kept and one byte more is dropped, and escapes in a
 paste don't count against its size. This fails if typed text has a limit
@@ -1011,7 +1012,8 @@ fn a_paste_cannot_end_bracketed_paste_early() {
 
 ### Drops
 
-A dropped file is its path in single quotes, with a quote inside closed,
+What a drop types (D221; `viewer.md`, "Drops"). A dropped file is its
+path in single quotes, with a quote inside closed,
 escaped and reopened; `$`, backticks, `"` and spaces are literal inside
 them. Several are separated by spaces, with a space after the last, and a
 `file:` URL's escapes are decoded first.
@@ -2881,7 +2883,8 @@ fn a_session_holds_output_until_its_page_is_ready() {
 A session whose shell couldn't start drops every message but the page's
 being ready, a paste included, and tells the page nothing (VP-P7): not that
 a paste went to the shell, since nothing took it. Control: the same pastes
-to a session with a shell are answered. This fails if a paste with no shell
+to a session with a shell are answered, and a `paste-selection`, which
+main answers, isn't. This fails if a paste with no shell
 is answered, or the arm for no shell comes after the paste's.
 
 ```rust

@@ -255,13 +255,13 @@ pub struct LoadFailed {
 ```
 
 `Drops` is called with what a drag from outside dropped on a view that
-takes drops (the launcher, D118, D143; the bar, M5 T12) carried
+takes drops (the launcher, D118, D143; the bar, M5 T12; a terminal, D221) carried
 (`Carried`), as the platform's native drop gave it, never the page: each
 address it dropped (`file:` URLs for files and folders, and links), in the
 source's order, or the text it dropped as one item; and whether the drag
 came from one of the browser's own views, which is a web page dragging a
 link (D147). Nothing in it is checked yet. It returns whether the view
-took the drop, which the drag's source is told. Both views take anything
+took the drop, which the drag's source is told. These views take anything
 that offers addresses or text, so the cursor shows a drop would be taken
 for any such drag, a file's included (M5 Q10, the Human, which ended
 Q18's refusal of a file dragged over the bar).
@@ -392,6 +392,11 @@ pub enum ListsEvent {
 What a page's view or shell reports:
 
 - `Terminal`: a validated message from a terminal view's page.
+- `TerminalDrop`: the text a drop from outside onto a terminal types
+  (`terminal_drops`, below; D221), for its page to paste.
+- `TerminalSelection`: the primary selection's text, read for a
+  terminal's middle-click (`read_selection`, by platform; D222), for its
+  page to paste.
 - `Launcher`: a validated message from a launcher view's page (D118).
 - `Grid`: a validated message from a table's grid page (W6; `grid.md`).
 - `TableReply`: a table's reader answered, or opened its file or counted
@@ -569,8 +574,8 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   to Rust, and every message it sends is validated (by `ui.md` for every
   one but a terminal and a grid, by `viewer.md` for a terminal, by
   `grid.md` for a grid) and dropped if it isn't valid. They never navigate away from that page, never show
-  their page a drag from outside (D45; the launcher and the bar take one
-  natively, D118, M5 T12), open no windows, have no developer tools, and keep no data on
+  their page a drag from outside (D45; the launcher, the bar and the
+  terminals take one natively, D118, M5 T12, D221), open no windows, have no developer tools, and keep no data on
   disk (D28). The Markdown editor's page (W5) is one too, one per Markdown
   page that shows it.
 - **Content views** show web pages, and are untrusted. They have no message
@@ -655,9 +660,7 @@ the trusted view's contract (D7):
 - **Drags.** A drag that starts outside the view is refused before the
   page sees it (`wrapper::guard_drags`), and logged with `name`, once for
   each refused pointer motion over the view and once for a refused drop.
-  wry's drag-and-drop handler returns `true` on the terminals,
-  which blocks the system's handling of anything dropped from inside, too.
-  On the pane it returns `false`, so drags that start in the pane reach its
+  On the pane wry's drag-and-drop handler returns `false`, so drags that start in the pane reach its
   page (D45; spike T1), and so it does on the Markdown editor, so text
   dragged within its text area moves there (the Human, 2026-12-05). A
   drag from outside the editor is refused before the page sees it on
@@ -665,14 +668,16 @@ the trusted view's contract (D7):
   view without `takes`, the editor's page refuses it itself: it takes a
   drop only from a drag that started in the page (its `dragstart`), so
   text or a file from outside never lands in the text area (unchecked on
-  a Mac). A view given `takes` (the launcher and the bar)
+  a Mac). The other views without `takes` have the handler return `true`,
+  which blocks the system's handling of anything dropped from inside them,
+  too. A view given `takes` (the launcher, the bar and the terminals)
   has no such handler on Linux, and on macOS has wry's handler, which
   returns `true` (`wrapper::take_drops`); it
   takes a drop from outside natively instead (on macOS a drop target of
   ours over the view), still out of its page's sight, and hands
   what it carried to `takes` (`wrapper::guard_drags` and
   `wrapper::take_drops`, which set up wry's handler for it by platform;
-  D118, D143).
+  D118, D143, D221).
 - **New windows** are denied.
 
 Every trusted view is built in the browser's window (its `Container`)
@@ -1017,8 +1022,8 @@ pub fn build_card(container: &Container, proxy: EventLoopProxy<AppEvent>, place:
 }
 ```
 
-In a test-hooks build the setup script of each view that takes drops (the
-launcher and the bar) holds a drag listener, the tests' evidence that a
+In a test-hooks build the setup script of the launcher and the bar, two
+of the views that take drops, holds a drag listener, the tests' evidence that a
 drop on it never reaches its page: it sends `{"type":"test-saw-drag"}` on
 any `dragenter`, `dragover` or `drop` the page sees, before the page's own
 listeners, and `{"type":"test-drag-hook"}` once, as the control that it is
@@ -1051,6 +1056,14 @@ defines a frozen `window.makoLimits` before the page runs. The page then
 refuses an oversized paste itself, with the same limit the viewer holds the
 messages to (`viewer::MAX_PASTE_BYTES`), so the two can't disagree.
 
+A terminal takes drops from outside (D221), as the launcher and the bar
+do: natively, never shown to its page, through `takes`, which tells the
+drag it may copy (`over` does nothing: a terminal shows no drop card).
+What the drop carried becomes text (`terminal_drops`), which goes to main
+as `TerminalDrop`, and from there to the page, which pastes it as it
+pastes the clipboard (`main.md`, "Terminal messages"): the paste guard
+stands between a drop and the shell as between a paste and the shell.
+
 ```rust
 pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
     let limits = format!("window.makoLimits = Object.freeze({{ maxPaste: {} }});", viewer::MAX_PASTE_BYTES);
@@ -1066,9 +1079,11 @@ pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<Web
 }
 ```
 
-`terminal_drops` is what a terminal does with a drag from outside (D221):
-it takes a drop that makes text (`viewer::dropped_text`) and sends that
-text on, for the page to paste.
+`terminal_drops` is what a terminal does with a drag from outside, given
+where to send the text it types: it takes a drop that makes text
+(`viewer::dropped_text`: a file's quoted path, or the text itself),
+sends that text and says it took it, and refuses a drop that makes none,
+so its source is told nothing was dropped.
 
 ```rust
 fn terminal_drops(send: impl Fn(String) + 'static) -> Drops {

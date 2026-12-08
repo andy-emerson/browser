@@ -6947,6 +6947,11 @@ def scenario_test_hooks():
 #   main-load-failed {entry, url, domain, code, before_commit}   url: the address whose
 #                                 load failed; domain, code: WebKit's error (O7, D174)
 #   screen {entry, text}; paste {entry, accepted, ...}
+#   terminal-drop {entry, bytes}; terminal-selection {entry, bytes}   W1
+#                                 (D221, D222): the text a drop onto a
+#                                 terminal types, or the primary selection a
+#                                 middle-click asked for, handed to its page
+#                                 to paste (its paste event follows)
 #   address        {url, domain, notice, terminal}   for the focused page
 #   layout         {width, height, bar, content}     content: the applied
 #                                 bounds of the selected row's first (left,
@@ -9990,10 +9995,10 @@ def drag(x1, y1, x2, y2, start=DRAG_START):
 
 
 def drag_onto(view, x1, y1, x2, y2, start=DRAG_START, told="drag-over"):
-    """`drag`, onto a view that takes drops from outside it (`view`: "bar"
-    or "launcher"), released only once that view has been told of the
-    drag's motion over it (drag-over). With `told` "drag-refused", onto one
-    of our views that refuses drags (the terminal, the pane), released
+    """`drag`, onto a view that takes drops from outside it (`view`: "bar",
+    "launcher" or, D221, "terminal"), released only once that view has been
+    told of the drag's motion over it (drag-over). With `told` "drag-refused", onto one
+    of our views that refuses drags (the pane), released
     once it has refused the drag's motion over it. Given `told` as a
     function of the drag's start time returning what shows it (such as a
     page's report of the drag over it), once that shows it. GTK sends a view a drag's motions
@@ -10133,9 +10138,13 @@ def scenario_outside_drops():
     """T8, D7, D45, B15: a text, a file URI and a link dragged in from
     another program, and (M4 T4) a file dragged natively, as a file manager
     does, reach no trusted view's page: the address field (then Return,
-    which would send what was dropped), a terminal, and the pane.
+    which would send what was dropped), a terminal, and the pane. The pane
+    refuses them. W1 (D221): the terminal takes each (drag-over, never
+    drag-refused; the source told copy), and each reaches it as the text it
+    types (terminal-drop: the text, the file URI's and the native file's
+    quoted paths, the link's address); terminal-drops has the rest.
     The drag source is the T1 spike's source window (a second process), and
-    the source is told no drop happened. Each drag is matched to the item
+    the source is told no drop happened on the pane. Each drag is matched to the item
     the source reports it ended, so a moved layout can't swap them.
     M5 T12: the address field now takes a link or text natively (still
     never its page): with e1 focused, the link opens in e1, the text (not
@@ -10259,9 +10268,10 @@ def scenario_outside_drops():
                     # page under the bar, so a drop missed its view. (Under
                     # load, before these waits, the bar's and the page's
                     # drops missed their views in runs of 0ae37b5 too.)
-                    # Onto the terminal or the pane, released once it has
-                    # refused the drag (B45: the pane logged no refusal of
-                    # the native file's drag).
+                    # Onto the terminal, released once it has the drag's
+                    # motion (it takes drops, D221), as the bar; onto the
+                    # pane, once it has refused the drag (B45: the pane
+                    # logged no refusal of the native file's drag).
                     if view == "bar" or view.startswith("launcher"):
                         drag_onto("launcher" if view.startswith("launcher") else "bar", *at, *to(x, y))
                     elif view.startswith("page"):

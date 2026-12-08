@@ -9,8 +9,8 @@ halves.
   the local-network guard's content rules, which WebKit enforces on a page's
   own requests.
 - **The terminal** is ours: its page's messages, the paste guard at its
-  door, the session between the page and the shell, and the user's shell in
-  a pseudo-terminal.
+  door, what a drop onto it types, the session between the page and the
+  shell, and the user's shell in a pseudo-terminal.
 
 Everything here is plain Rust with no view or window, so it is tested
 directly; the tests are in `viewer.tests.md`, in the same order, except
@@ -565,7 +565,13 @@ accepted (D7). A terminal view may say it is ready, and send:
 - `paste`: text the user pasted, and whether the shell has bracketed
   paste on (`bracketed`, as the page's xterm.js tracks it), which the
   paste guard (below) cleans, and wraps while the mode is on, before it
-  reaches the shell;
+  reaches the shell. A paste from the clipboard, a drop (D221) and a
+  middle-click's primary selection (D222) all come as this one message;
+- `paste-selection`: the user middle-clicked, asking for the primary
+  selection to be pasted (D222). It carries no text: the page can't read
+  the selection, so main does (`main.md`, "Terminal messages") and hands
+  its text back to the page to paste, as a `paste`; the session ignores
+  it;
 - `ack`: how many bytes of output the view has drawn. The shell's output is
   paused while too much of it is sent but not yet drawn (below), and
   these acknowledgements let it continue.
@@ -833,8 +839,32 @@ fn is_noncharacter(c: char) -> bool {
 
 ### Drops
 
-What a drop onto a terminal types (D221): `dropped_text` turns what the
-drop carried into the text the page then pastes, through the paste guard.
+A terminal takes what is dropped on it from outside (D221): the drop is
+read natively, out of the page's sight (`wrapper::build_terminal`), and
+`dropped_text` turns what it carried into text, which the page then
+pastes as it pastes the clipboard, so a drop meets the same paste guard
+as a paste, bracketed or not as the shell has it. There is no second
+path for drops.
+
+What it carried is a list of items, each an address (a file or folder
+as its `file:` URL, a link) or one text (`wrapper::Carried`). A local
+`file:` URL (no host, or `localhost`) becomes its path quoted for the
+shell (`shell_quote`); anything else, a link or text, is itself, as it
+is, and the paste guard cleans it. The items are joined by single
+spaces, and a path at the end is followed by one, so the cursor waits
+after it, ready for the next argument. A drop whose text is only white
+space types nothing, and is refused, so its source is told nothing was
+dropped. Where the drag started doesn't matter here, unlike on the bar
+and the launcher (D147): a `file:` link dragged from one of our pages
+becomes a path at the prompt, which runs nothing until the user presses
+Enter.
+
+A `file:` URL is read as a path only when it is plainly one: no white
+space or control character in it, which the URL parser would quietly
+remove (text such as `file:///a` + line break + `b` is text, not the path
+`/ab`), and no query, fragment or broken `%` escape. Its escapes are
+decoded to bytes, not to a string, since a file's name on Linux is bytes
+and need not be UTF-8.
 
 ```rust
 pub fn dropped_text(items: &[String]) -> Option<String> {
@@ -857,6 +887,9 @@ pub fn dropped_text(items: &[String]) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 ```
+
+`local_file` is that test, giving the path's bytes; `percent_decode`
+decodes the escapes, refusing a `%` not followed by two hex digits.
 
 ```rust
 fn local_file(item: &str) -> Option<Vec<u8>> {
@@ -887,6 +920,30 @@ fn percent_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 ```
+
+`shell_quote` quotes a path so the shell reads it as one word, exactly
+the name it is, and so that it passes the paste guard unchanged: what the
+guard removed or changed would name another file, or none.
+
+- A name the guard leaves alone goes in single quotes, inside which the
+  shell gives nothing a meaning: spaces, `$`, backticks, `"`, `\`, `*`
+  and `!` are themselves. A single quote can't be written inside them, so
+  it closes the quotes, is escaped, and opens them again (`'\''`).
+- A name holding anything the guard would remove or change (a line
+  break, a tab, another control character, a hidden character, a space
+  other than the plain one; `survives_paste`) or bytes that aren't UTF-8
+  goes in `$'…'`, in which `\xHH` is the byte HH: each such byte is
+  written so, every one of them two hex digits, and a backslash and a
+  quote are escaped. So nothing in it is a line break, and nothing the
+  guard touches: a name with a line break can't end the line and run
+  what follows, and reaches the shell as the name it is.
+
+`$'…'` is read by bash, zsh (the Mac's default shell) and ksh; not by
+fish or an older POSIX `sh`, which would read the `$` as text. Only the
+names the guard would change use it. Single quotes mean the same in
+every one of these shells, but that fish reads two backslashes inside
+them as one, so a name holding `\\` is one backslash short there.
+Neither limit is tested.
 
 ```rust
 pub fn shell_quote(name: &[u8]) -> String {
@@ -959,7 +1016,12 @@ each as the page's own call: output goes as base64 text to
 script's string, whatever bytes the shell writes. `Pasted` carries how
 many bytes went to the shell, markers included, for the tests' log
 (`main.md`, "Terminal messages"). The font goes as JSON, which is a
-JavaScript object literal, so no family's name can end the call.
+JavaScript object literal, so no family's name can end the call. `Paste`
+is text for the page to paste as it pastes the clipboard, through the
+paste guard: what a drop typed (`dropped_text`, D221) or the primary
+selection a middle-click asked for (D222), sent by main
+(`main.md`, "Terminal messages"); it goes as a JSON string, so no text
+can end the call.
 
 ```rust
 use base64::Engine as _;
@@ -1000,7 +1062,8 @@ acknowledgements of the output the page has written. A paste goes to the
 shell as the paste guard prepares it (`prepare_paste`), and the page is
 told it went. A session whose shell couldn't start has nothing to send
 keystrokes, pastes, resizes or acknowledgements to, and drops them,
-telling the page nothing. Shell output (`output`) is held until the page
+telling the page nothing. A middle-click's `paste-selection` is main's
+to answer, so the session does nothing with it. Shell output (`output`) is held until the page
 is ready, and written straight to the page after that.
 
 ```rust

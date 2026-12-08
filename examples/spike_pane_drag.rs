@@ -33,10 +33,12 @@
 //! `s-native-folder` drags the folder `SPIKE_FOLDER` (default `/tmp`), each
 //! as the first does. A fourth, `s-native-file-text` (M5 Q10), drags the
 //! first file's `file://` URI as text only (`text/plain`), as an editor
-//! drags a selection, and prints its end the same way. The window
-//! is 400x160, or with `SPIKE_TEXT` set 400x200: a fifth item,
-//! `s-native-text` (W1, D221), then drags that text the same way. The page has two more items under its link: text
-//! that is an address, `localhost:8080/red` (`s-address`), and a link to
+//! drags a selection, and prints its end the same way. The window is
+//! 400x160, or with `SPIKE_TEXT` set 400x200: a fifth item,
+//! `s-native-text` (W1, D221), then drags that text the same way.
+//!
+//! The page has two more items under its link: text that is an address,
+//! `localhost:8080/red` (`s-address`), and a link to
 //! `http://localhost:8080/bright` (`s-served-link`); and two a page offers
 //! as links (`text/uri-list` and `text/plain`): a `javascript:` URL
 //! (`s-js`) and a URL over 8 KiB (`s-long`).
