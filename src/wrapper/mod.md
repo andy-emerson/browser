@@ -513,6 +513,7 @@ What a page's view or shell reports:
 pub enum ViewEvent {
     Terminal(TerminalMessage),
     TerminalDrop(String),
+    TerminalSelection(String),
     Launcher(LauncherMessage),
     Grid(grid::GridMessage),
     TableReply(grid::Reply),

@@ -104,7 +104,19 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     paste(e.clipboardData ? e.clipboardData.getData("text/plain") : "");
   }, true);
 
-  // A drop reaches the page only from Rust (window.mako.drop, below).
+  // A middle-click pastes the primary selection (D222), which only Rust
+  // can read: WebKit's own middle-click paste gives the paste event the
+  // clipboard's text instead. So it is stopped here, at the button's
+  // release, and Rust asked for the selection, which comes back through
+  // window.mako.paste. Not while a program has the mouse: xterm.js sends
+  // it the click.
+  document.addEventListener("mouseup", (e) => {
+    if (e.button !== 1 || term.modes.mouseTrackingMode !== "none") return;
+    e.preventDefault();
+    send({ type: "paste-selection" });
+  }, true);
+
+  // A drop reaches the page only from Rust (window.mako.paste, below).
   for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
 
   const decoder = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -118,8 +130,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
       term.write(bytes, () => send({ type: "ack", bytes: bytes.length }));
     },
     pasted() { term.scrollToBottom(); },
-    // What a drop onto the terminal types (D221): pasted as a paste is.
-    drop(text) { if (typeof text === "string") paste(text); },
+    // What a drop onto the terminal types (D221), and the primary
+    // selection a middle-click pastes (D222): pasted as a paste is.
+    paste(text) { if (typeof text === "string") paste(text); },
     focus() { term.focus(); },
     // The setting Terminal: Option as Meta (D180, D166): xterm.js reads it
     // on the Mac only, where Option otherwise types characters.

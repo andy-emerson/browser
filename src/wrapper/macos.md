@@ -1822,6 +1822,17 @@ pub fn guard_drags(
 }
 ```
 
+## The primary selection
+
+The Mac has no primary selection (D222): `read_selection` has nothing to
+read.
+
+```rust
+pub fn read_selection(done: impl FnOnce(Option<String>) + 'static) {
+    done(None);
+}
+```
+
 ## Watching drops on a page
 
 A drop on a web page works only on an element that takes it (D97, D144):

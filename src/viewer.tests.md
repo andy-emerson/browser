@@ -654,6 +654,8 @@ than the text, or if it is off by one.
 #[test]
 fn terminal_messages_are_a_closed_set_with_limits() {
     assert_eq!(parse_terminal(r#"{"type":"input","data":"ls\r"}"#), Some(TerminalMessage::Input { data: "ls\r".into() }));
+    assert_eq!(parse_terminal(r#"{"type":"paste-selection"}"#), Some(TerminalMessage::PasteSelection {}));
+    assert_eq!(parse_terminal(r#"{"type":"paste-selection","data":"x"}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":24}"#), Some(TerminalMessage::Resize { cols: 80, rows: 24 }));
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":0,"rows":24}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":-1,"rows":24}"#), None);
@@ -2897,6 +2899,7 @@ fn a_session_with_no_shell_drops_pastes_and_tells_the_page_nothing() {
     let mut t = Terminal::new(Some(pty));
     assert_eq!(t.message(paste("ok", false)).len(), 1, "control: a paste is answered");
     assert_eq!(t.message(paste("a\nb", true)).len(), 1, "control: a bracketed one too");
+    assert!(t.message(TerminalMessage::PasteSelection {}).is_empty(), "main reads the selection, not the session");
 }
 ```
 

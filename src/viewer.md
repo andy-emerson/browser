@@ -586,6 +586,7 @@ pub enum TerminalMessage {
     Input { data: String },
     Resize { cols: u16, rows: u16 },
     Paste { data: String, bracketed: bool },
+    PasteSelection {},
     Ack { bytes: u32 },
 }
 ```
@@ -969,7 +970,7 @@ pub enum ToPage {
     Pasted { bytes: usize },
     OptionAsMeta(bool),
     Font { family: String, size: u32 },
-    Drop(String),
+    Paste(String),
 }
 
 impl ToPage {
@@ -983,7 +984,7 @@ impl ToPage {
                 let font = serde_json::json!({ "family": family, "size": size });
                 format!("window.mako && window.mako.font({font});")
             }
-            ToPage::Drop(text) => format!("window.mako && window.mako.drop({});", serde_json::Value::from(text.as_str())),
+            ToPage::Paste(text) => format!("window.mako && window.mako.paste({});", serde_json::Value::from(text.as_str())),
         }
     }
 }
@@ -1026,6 +1027,7 @@ impl Terminal {
             (TerminalMessage::Input { data }, Some(pty)) => pty.write(data.as_bytes()),
             (TerminalMessage::Resize { cols, rows }, Some(pty)) => pty.resize(cols, rows),
             (TerminalMessage::Ack { bytes }, Some(pty)) => pty.ack(bytes as usize),
+            (TerminalMessage::PasteSelection {}, Some(_)) => {}
         }
         Vec::new()
     }

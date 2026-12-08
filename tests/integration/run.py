@@ -5165,6 +5165,68 @@ def scenario_terminal_drops():
           g("text", "after")[-400:])
 
 
+def scenario_middle_click_paste():
+    """W1 task 3 (D222, Linux): a middle-click into a terminal pastes the
+    primary selection through the paste guard, as any paste. The primary
+    selection is seeded by xclip (from outside the browser) with two lines,
+    once a click has focused the terminal at bash's prompt (bracketed paste
+    on, its default), and the system clipboard with another line; then a
+    real middle-click on the terminal. The selection's paste reaches the
+    guard (paste: bracketed, its markers' 12 bytes more than the cleaned
+    text), once, and the clipboard's line never (WebKit's own middle-click
+    paste gives the page the clipboard's text: what the code before task
+    3 pasted); none of it reaches the shell as typed input (no
+    terminal-input between the click and Enter); and it waits at the
+    prompt: neither line runs before Enter; both run after it."""
+    TEXT = "echo one-$((5+5))\necho two-$((1+1))"
+    primary = Clipboard(primary=True)
+    clip = Clipboard()
+    seeded = {}
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and new_terminal(st) and screen_until(st, lambda t: t.strip(), "the shell's prompt")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+        if not logged(is_event("focus", page="e1"), "the click to focus the terminal", after=t):
+            return
+        seeded["two lines"] = primary.seed(TEXT)
+        seeded["clipboard"] = clip.seed("echo clip-$((3+3))")
+        t = seen["click"] = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "2")
+        e = logged(lambda e: e["event"] == "paste", "the middle-click's paste to reach the guard", after=t)
+        seen["paste"] = e
+        if e and screen_until(st, lambda t: "echo two-$((1+1))" in t, "the pasted lines"):
+            seen["before"] = screen_after(st, e["t"], 1.0, "1 s after the paste")
+        seen["enter"] = time.time()
+        st.send("type", "\r")
+        seen["after"] = screen_until(st, lambda t: "one-10" in t and "two-2" in t, "both lines' output")
+    try:
+        log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": BASH})
+    finally:
+        primary.stop()
+        clip.stop()
+    ev = events(log) if log else []
+    cleaned = len(TEXT.replace("\n", "\r").encode())
+    p = seen.get("paste")
+    before, after = seen.get("before") or "", seen.get("after") or ""
+    typed = [e for e in ev if e["event"] == "terminal-input" and seen.get("click", 0) <= e["t"] < seen.get("enter", 0)]
+    pastes = [e["detail"] for e in ev if e["event"] == "paste" and seen.get("click", 0) <= e["t"] < seen.get("enter", 0)]
+    check("middle-click: control: the primary selection was seeded with the two lines, the clipboard with another",
+          seeded == {"two lines": True, "clipboard": True}, seeded)
+    check("D222: a middle-click into the terminal pastes the primary selection through the paste guard, bracketed "
+          "(its markers' 12 bytes more)", bool(p) and p["detail"].get("bytes") == cleaned + 12, p and p["detail"])
+    check("D222: ... once, and the clipboard's text never (one paste between the click and Enter; no clip- line)",
+          len(pastes) == 1 and "clip-" not in before + after, (pastes, before[-300:]))
+    check("D222: ... and none of it reaches the shell as typed input (no terminal-input between the click and Enter)",
+          not typed, typed[:3])
+    check("D222: the middle-clicked two lines wait at the prompt: neither runs before Enter",
+          "echo two-$((1+1))" in before and "one-10" not in before and "two-2" not in before, before[-300:])
+    check("D222: ... and both run after Enter", "one-10" in after and "two-2" in after, after[-300:])
+
+
 def scenario_pane_and_navigator():
     """M2 and M3: the rows-pane button opens and closes the pane, which leaves
     nothing on screen when closed; New; a refused typed address makes no
@@ -17612,31 +17674,34 @@ XENV = {"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}
 
 
 class Clipboard:
-    """The display's system clipboard (CLIPBOARD selection), seen with
-    xclip from outside the browser. `seed` makes xclip own it with a text,
-    so that "unchanged" means something; `read` returns what its owner
-    gives now, or None when nothing owns it."""
-    def __init__(self):
+    """The display's system clipboard (CLIPBOARD selection), or with
+    `primary` its primary selection (PRIMARY, what a middle-click pastes),
+    seen with xclip from outside the browser. `seed` makes xclip own it
+    with a text, so that "unchanged" means something; `read` returns what
+    its owner gives now, or None when nothing owns it."""
+    def __init__(self, primary=False):
         self.owner = None
+        self.primary = primary
+        self.name = "primary" if primary else "clipboard"
 
     def seed(self, text):
         """Seeds the clipboard: xclip is given the text and, once the X
         server reports the clipboard's owner changed to another window
         (XFixes), a read must give the text back; returns whether it did."""
         self.stop()
-        old = XCONN.clipboard_owner()
-        self.owner = subprocess.Popen(["xclip", "-selection", "clipboard", "-quiet", "-i"], env=XENV,
+        old = XCONN.clipboard_owner(self.primary)
+        self.owner = subprocess.Popen(["xclip", "-selection", self.name, "-quiet", "-i"], env=XENV,
                                       stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL)
         self.owner.stdin.write(text.encode())
         self.owner.stdin.close()
-        owned = wait_until(lambda: XCONN.clipboard_owner() not in (0, old), "xclip to own the clipboard",
+        owned = wait_until(lambda: XCONN.clipboard_owner(self.primary) not in (0, old), f"xclip to own the {self.name}",
                            x=True, pids=[self.owner.pid])
         return bool(owned) and self.read() == text
 
     def read(self):
         try:
-            r = subprocess.run(["xclip", "-selection", "clipboard", "-o"], env=XENV,
+            r = subprocess.run(["xclip", "-selection", self.name, "-o"], env=XENV,
                                capture_output=True, text=True, timeout=5)
         except subprocess.TimeoutExpired:
             return None
@@ -42153,6 +42218,7 @@ SCENARIOS = {
     "address-after-last-terminal": scenario_address_after_last_terminal,
     "paste": scenario_paste,
     "terminal-drops": scenario_terminal_drops,
+    "middle-click-paste": scenario_middle_click_paste,
     "pane-navigator": scenario_pane_and_navigator,
     "navigator-writes": scenario_navigator_writes,
     "page-changes": scenario_page_changes_wait_for_the_user,

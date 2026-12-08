@@ -2402,6 +2402,17 @@ pub fn guard_drags(
 }
 ```
 
+## The primary selection
+
+`read_selection` reads the primary selection, what a middle-click pastes
+(D222), and hands its text to `done` when GTK has it.
+
+```rust
+pub fn read_selection(done: impl FnOnce(Option<String>) + 'static) {
+    gtk::Clipboard::get(&gdk::SELECTION_PRIMARY).request_text(move |_, text| done(text.map(str::to_string)));
+}
+```
+
 ## Watching drops on a page
 
 A drop on a web page works only on an element that takes it (D97, D144);

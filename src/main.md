@@ -3088,8 +3088,10 @@ impl Browser {
     fn handle_view(&mut self, key: &wrapper::ViewKey, event: ViewEvent) {
         let id = key.page.as_str();
         match event {
+            ViewEvent::Terminal(TerminalMessage::PasteSelection {}) => self.paste_selection(key),
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
-            ViewEvent::TerminalDrop(text) => self.terminal_drop(id, text),
+            ViewEvent::TerminalDrop(text) => self.paste_into_terminal(id, "terminal-drop", text),
+            ViewEvent::TerminalSelection(text) => self.paste_into_terminal(id, "terminal-selection", text),
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
             ViewEvent::Grid(message) => self.handle_grid(id, message),
             ViewEvent::TableReply(reply) => self.table_reply(id, reply),
@@ -3760,10 +3762,19 @@ impl Browser {
         }
     }
 
-    fn terminal_drop(&mut self, id: &str, text: String) {
+    fn paste_into_terminal(&mut self, id: &str, what: &str, text: String) {
         let Some(Running::Terminal(t)) = self.running.get(id) else { return };
-        testlog::event!("terminal-drop", { "entry": id, "bytes": text.len() });
-        let _ = t.view.evaluate_script(&ToPage::Drop(text).script());
+        testlog::event!(what, { "entry": id, "bytes": text.len() });
+        let _ = t.view.evaluate_script(&ToPage::Paste(text).script());
+    }
+
+    fn paste_selection(&self, key: &wrapper::ViewKey) {
+        let to = wrapper::ViewSender::new(&key.page, key.gen, self.proxy.clone());
+        wrapper::read_selection(move |text| {
+            if let Some(text) = text.filter(|t| !t.is_empty()) {
+                to.send(ViewEvent::TerminalSelection(text));
+            }
+        });
     }
 
     fn focus_ready_terminal(&self, id: &str) {
