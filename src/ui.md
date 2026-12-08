@@ -3830,11 +3830,12 @@ Today's kinds:
   member of the trust switch, which its version required (`Missing`,
   under "The file's text"), or a damaged `ask` couldn't say which were
   open, so Mako took the safe value. It says Mako needs the user's
-  choice for that setting, as an earlier `settings.toml` didn't say,
-  and what holds until they choose (untrusted at launch, or the
-  member's safer form): words true at every launch it is asked at,
-  whether the file still lacks the setting or already holds the safe
-  value with the question open. It asks with the setting's own two choices, its labels
+  choice for that setting, and what holds until they choose (untrusted
+  at launch, or the member's safer form), and nothing of why: words
+  true whatever raised the question (an older file, or a damaged
+  `ask`) and at every launch it is asked at, whether the file still
+  lacks the setting or already holds the safe value with the question
+  open. It asks with the setting's own two choices, its labels
   the kind's (`label`): for At launch, **Keep untrusted at launch**
   (`KeepSafe`: Always untrusted) or **Use "as it was at quit"**
   (`UseDefault`: As quit); for a member, **Keep** its safer form, in the
@@ -9004,15 +9005,15 @@ found, one line each, naming its key:
   can't be used is (At launch's among them, `launch`). In an older file
   that its version required, it is asked (`missing`, a list of
   `Missing`) if it is At launch or a member, and otherwise damage, as
-  in a current file.
+  in a current file. A key the format doesn't have is reported, and
+  changes nothing.
 - `ask`, the questions still open, is read entry by entry, each asked
   once however often it is listed: an entry that isn't
   `trust-at-launch` or `trust.<member>` is reported, and the valid ones
   are asked. One that can't say which were open (not a list, an empty
   one, or none of its entries valid) is reported too, and every trust
   setting is asked, At launch and each member, the safer way: the
-  launch is untrusted whatever the file says. A key the format doesn't
-  have is reported, and changes nothing.
+  launch is untrusted whatever the file says.
 - `[trust]` is read line by line in the same way (`read_trust`): a
   member's setting that isn't one of the three is "follow-trust", and a
   key that isn't a member is reported, each as `trust.<key>`; a member
@@ -9483,8 +9484,10 @@ nothing is written until a setting changes. A file read with no problem
 is its settings. A file with problems (or one that can't be read) is
 handled as the navigator's damaged file is, so nothing the user had is
 lost (D31), but value by value: the settings are what could be read,
-each other at its default, and the pane's notice names what couldn't
-be. The file itself is left as it is, for the user to see or mend by
+each other at its default (but a trust setting still to choose, at its
+safer value, `ask`), and the pane's notice names what couldn't be, and
+says so: "They are at their defaults", with "; trust settings still to
+choose are at their safer values" while a question is open. The file itself is left as it is, for the user to see or mend by
 hand: nothing is written at launch (but for an older file's update,
 below, which keeps every value as written), and a relaunch reads it the
 same way. Only the first change of a setting sets it aside, kept as

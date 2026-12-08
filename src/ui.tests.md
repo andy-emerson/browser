@@ -7606,7 +7606,10 @@ the launch is untrusted though the file says as-quit; a partly bad
 list asks its valid entries and reports the rest. The notice's words
 are true at every launch. This fails if a question open at a save is
 lost, one answered comes back, or a damaged `ask` lets the file's
-looser value through.
+looser value through. The Sidebar's notice for a damaged `ask` says
+the trust settings still to choose are at their safer values, and
+without a question says only defaults; the question's own words say
+nothing of why it was asked, so they hold for a damaged `ask` too.
 
 ```rust
 #[test]
