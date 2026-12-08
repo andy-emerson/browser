@@ -930,8 +930,7 @@ impl Browser {
             testlog::event!("trust-at-launch-unread", {});
             ui.notices.add(ui::NoticeKind::TrustAtLaunch, notice_time());
         }
-        ui.missing_settings = settings_file.missing().to_vec();
-        for &missing in settings_file.missing() {
+        for &missing in &ui.settings.ask.clone() {
             ui.notices.add(ui::NoticeKind::SettingMissing(missing), notice_time());
         }
         extra_notice(&mut ui);
@@ -1671,7 +1670,7 @@ impl Browser {
             launch_unread: self.ui.launch_unread,
             unopened,
             passwords_open: self.maker.looser(ui::Member::AddressPasswords),
-            missing: self.ui.missing_settings.clone(),
+            missing: self.ui.settings.ask.clone(),
         }
     }
 
@@ -1807,8 +1806,10 @@ impl Browser {
     fn push_notices(&mut self) {
         let Some(state) = self.ui.notices_state() else { return };
         let ids: Vec<u64> = state.items.iter().map(|i| i.id).collect();
-        let buttons: Vec<(u64, Vec<&str>)> = state.items.iter().map(|i| (i.id, i.buttons.iter().map(|b| b.label).collect())).collect();
-        testlog::event!("notices", { "ids": ids, "newest": state.newest, "acknowledgeable": state.acknowledgeable, "buttons": buttons });
+        testlog::event!("notices", {
+            "ids": ids, "newest": state.newest, "acknowledgeable": state.acknowledgeable,
+            "buttons": state.items.iter().map(|i| (i.id, i.buttons.iter().map(|b| b.label).collect::<Vec<_>>())).collect::<Vec<_>>(),
+        });
         let json = serde_json::to_string(&state).expect("the notices' state serializes");
         let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.update({json});"));
     }
@@ -1845,8 +1846,8 @@ impl Browser {
                     ui::NoticeAction::KeepSafe | ui::NoticeAction::UseDefault => {
                         let Some(ui::NoticeKind::SettingMissing(missing)) = kind else { return };
                         let safe = action == ui::NoticeAction::KeepSafe;
-                        self.ui.missing_settings.retain(|&m| m != missing);
-                        let s = self.ui.settings.clone();
+                        let mut s = self.ui.settings.clone();
+                        s.ask.retain(|&m| m != missing);
                         let new = match missing {
                             ui::Missing::TrustAtLaunch => ui::Settings {
                                 trust_at_launch: if safe { ui::TrustAtLaunch::AlwaysUntrusted } else { ui::TrustAtLaunch::AsQuit },
@@ -4693,12 +4694,12 @@ impl Browser {
             M::Appearance { appearance } => self.change_settings(ui::Settings { appearance, ..self.ui.settings.clone() }),
             M::OptionAsMeta { on } => self.change_settings(ui::Settings { option_as_meta: on, ..self.ui.settings.clone() }),
             M::Shell { path } => {
-                let full = ui::shell_setting(&path).map_err(|why| format!("{path:?} is {why}"));
+                let full = ui::shell_setting(&path).map_err(|why| format!("{path:?} {why}"));
                 let checked = full.and_then(|shell| match shell.as_str() {
                     "" => Ok(shell),
                     p => match viewer::runnable_shell(Path::new(p)) {
                         Ok(()) => Ok(shell),
-                        Err(why) => Err(format!("{p} {why}")),
+                        Err(why) => Err(format!("{p:?} {why}")),
                     },
                 });
                 match checked {
@@ -4725,15 +4726,17 @@ impl Browser {
                 false
             }
             M::Trust { member, link } => {
-                self.ui.missing_settings.retain(|&m| m != ui::Missing::Member(member));
-                self.change_settings(ui::Settings { trust: self.ui.settings.trust.with(member, link), ..self.ui.settings.clone() })
+                let mut ask = self.ui.settings.ask.clone();
+                ask.retain(|&m| m != ui::Missing::Member(member));
+                self.change_settings(ui::Settings { trust: self.ui.settings.trust.with(member, link), ask, ..self.ui.settings.clone() })
             }
             M::TrustAtLaunch { value } => {
                 // Set by the user: the launch's unread value is settled, so
                 // its notice's condition ends ("The notices").
                 self.ui.launch_unread = false;
-                self.ui.missing_settings.retain(|&m| m != ui::Missing::TrustAtLaunch);
-                self.change_settings(ui::Settings { trust_at_launch: value, ..self.ui.settings.clone() })
+                let mut ask = self.ui.settings.ask.clone();
+                ask.retain(|&m| m != ui::Missing::TrustAtLaunch);
+                self.change_settings(ui::Settings { trust_at_launch: value, ask, ..self.ui.settings.clone() })
             }
         };
         // A change that ended every web page applied already (`end_web_pages`),

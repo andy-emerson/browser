@@ -7564,26 +7564,58 @@ fn an_older_file_missing_a_trust_setting_it_required_asks_and_starts_safe() {
     let r = Settings::read(&no_zoom, false);
     assert_eq!((r.problems.clone(), r.missing.clone()), (vec!["zoom (missing)".to_string()], vec![]), "another required key missing is damage: {r:?}");
 
-    // The file: left as it is while asked, so the next launch asks again;
-    // the first save (the answer) writes version 4, and then nothing is asked.
+    // The file: left as it is while asked, so the next launch asks again.
+    // Another change saved before an answer keeps the question open in
+    // version 4 (`ask`), so a launch after it asks again; only the answer
+    // takes it out.
     let dir = settings_folder("older-asks");
     std::fs::write(dir.join(SETTINGS_FILE), &no_launch).unwrap();
     let (mut file, s, notice) = SettingsFile::read(&dir, false);
-    assert_eq!((file.missing(), notice), (&[Missing::TrustAtLaunch][..], None));
+    assert_eq!((s.ask.clone(), notice), (vec![Missing::TrustAtLaunch], None));
     assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), no_launch, "not rewritten while asked");
-    let (again, _, _) = SettingsFile::read(&dir, false);
-    assert_eq!(again.missing(), &[Missing::TrustAtLaunch], "asked again at the next launch");
-    assert!(matches!(file.save(&s), Saved::Written), "the safe answer, though the settings didn't change, is written");
+    let (_, again, _) = SettingsFile::read(&dir, false);
+    assert_eq!(again.ask, vec![Missing::TrustAtLaunch], "asked again at the next launch");
+    assert!(matches!(file.save(&Settings { zoom: 1.5, ..s.clone() }), Saved::Written), "another setting changed first");
     let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
-    assert!(written.starts_with("version = 4\n") && written.contains("trust-at-launch = \"always-untrusted\"\n"), "{written}");
-    let (after, _, notice) = SettingsFile::read(&dir, false);
-    assert!(after.missing().is_empty() && notice.is_none());
+    assert!(written.starts_with("version = 4\n") && written.contains("ask = [\"trust-at-launch\"]\n"), "{written}");
+    let (_, after, notice) = SettingsFile::read(&dir, false);
+    assert_eq!((after.ask.clone(), after.trust_at_launch, after.zoom, notice), (vec![Missing::TrustAtLaunch], TrustAtLaunch::AlwaysUntrusted, 1.5, None), "still asked, safe meanwhile");
+    assert!(matches!(file.save(&Settings { zoom: 1.5, ask: vec![], ..s }), Saved::Written), "the safe answer");
+    let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+    assert!(!written.contains("ask") && written.contains("trust-at-launch = \"always-untrusted\"\n"), "{written}");
+    let (_, after, notice) = SettingsFile::read(&dir, false);
+    assert!(after.ask.is_empty() && notice.is_none(), "answered: asked no more");
     std::fs::write(dir.join(SETTINGS_FILE), &no_launch).unwrap();
     let (mut file, s, _) = SettingsFile::read(&dir, false);
-    assert!(matches!(file.save(&Settings { trust_at_launch: TrustAtLaunch::AsQuit, ..s }), Saved::Written));
-    let (after, s, _) = SettingsFile::read(&dir, false);
-    assert!(after.missing().is_empty() && s.trust_at_launch == TrustAtLaunch::AsQuit, "the other answer kept");
+    assert!(matches!(file.save(&Settings { trust_at_launch: TrustAtLaunch::AsQuit, ask: vec![], ..s }), Saved::Written));
+    let (_, s, _) = SettingsFile::read(&dir, false);
+    assert!(s.ask.is_empty() && s.trust_at_launch == TrustAtLaunch::AsQuit, "the other answer kept");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_question_still_open_is_kept_in_the_file_and_asked_again() {
+    let asked = Settings { ask: vec![Missing::TrustAtLaunch, Missing::Member(Member::History)], ..Settings::default() };
+    let text = asked.to_toml();
+    assert!(text.contains("ask = [\"trust-at-launch\", \"trust.history\"]\n"), "{text}");
+    assert!(!Settings::default().to_toml().contains("ask"), "written only while a question is open");
+    let r = Settings::read(&text, false);
+    assert!(r.problems.is_empty() && !r.older, "{r:?}");
+    assert_eq!(r.missing, asked.ask, "each asked again");
+    assert_eq!((r.settings.trust_at_launch, r.settings.trust.history), (TrustAtLaunch::AlwaysUntrusted, Link::Safer), "the safe values in effect, whatever the file says");
+    // One of two answered (set in Settings): the other is still asked.
+    let one = Settings { ask: vec![Missing::Member(Member::History)], trust_at_launch: TrustAtLaunch::AsQuit, ..asked.clone() };
+    let r = Settings::read(&one.to_toml(), false);
+    assert_eq!((r.missing, r.settings.trust_at_launch, r.settings.trust.history), (vec![Missing::Member(Member::History)], TrustAtLaunch::AsQuit, Link::Safer));
+    for (bad, why) in [("ask = [\"zoom\"]", "isn't trust-at-launch"), ("ask = [7]", "isn't trust-at-launch"), ("ask = \"trust-at-launch\"", "not a list")] {
+        let text = Settings::default().to_toml().replace("\n[trust]", &format!("{bad}\n\n[trust]"));
+        let r = Settings::read(&text, false);
+        assert!(r.problems.len() == 1 && r.problems[0].starts_with("ask (") && r.problems[0].contains(why) && r.missing.is_empty(), "{bad}: {r:?}");
+    }
+    for m in [Missing::TrustAtLaunch, Missing::Member(Member::AddressPasswords)] {
+        assert_eq!(Missing::from_key(&m.key()), Some(m));
+    }
+    assert_eq!(Missing::from_key("trust.nothing"), None);
 }
 
 ```
@@ -13004,6 +13036,7 @@ fn the_settings_default_and_survive_their_file() {
             address_passwords: Link::Looser,
         },
         trust_at_launch: TrustAtLaunch::AlwaysUntrusted,
+        ask: vec![],
     };
     let text = set.to_toml();
     for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "shell", "terminal-font", "terminal-font-size"] {
@@ -13389,10 +13422,10 @@ fn a_shell_is_a_full_path_and_a_font_one_line_of_text() {
     assert_eq!(shell_setting("/bin/zsh"), Ok("/bin/zsh".to_string()));
     assert_eq!(shell_setting("/Users/a b/fish "), Ok("/Users/a b/fish ".to_string()), "kept whole: spaces are part of the path");
     for bad in ["zsh", "bin/zsh", "./zsh", "~/bin/fish", " /bin/zsh"] {
-        assert_eq!(shell_setting(bad), Err("not a full path".to_string()), "{bad}");
+        assert_eq!(shell_setting(bad), Err("isn't a full path".to_string()), "{bad}");
     }
-    for bad in ["/bin/zsh\n", "/bin/\tzsh", "/bin/zsh\u{7f}"] {
-        assert_eq!(shell_setting(bad), Err("not a path a program can have".to_string()), "{bad:?}");
+    for bad in ["/bin/zsh\n", "/bin/\tzsh", "/bin/zsh\u{7f}", "\t", " \n "] {
+        assert_eq!(shell_setting(bad), Err("holds a control character, which Mako refuses in a Shell".to_string()), "{bad:?}: refused, not blank");
     }
     assert_eq!(font_family_setting(" "), Ok(String::new()), "blank: the system's monospace");
     assert_eq!(font_family_setting("Fira \"Code\""), Ok("Fira \"Code\"".to_string()), "quotes are the page's to escape");

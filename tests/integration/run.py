@@ -31867,16 +31867,21 @@ def scenario_older_settings():
           'trust-at-launch = "as-quit"\n\n[trust]\naddress-passwords = "follow-trust"\nblocking = "follow-trust"\n'
           'history = "follow-trust"\nsite-data = "follow-trust"\n')
 
-    def launch(data, what, answer=None):
+    def launch(data, what, answer=None, setting=None):
         """One launch on `data`; presses `answer` on the setting-missing
-        notice if one comes. Returns (trust at launch, notices added, the
-        notice's buttons, the action logged)."""
+        notice if one comes, or else sends the Settings window's message
+        `setting` and waits for it to be saved. Returns (trust at launch,
+        notices added, what the run saw)."""
         run = {}
 
         def drive(st):
             if not bar_ready():
                 return
             run["address"] = logged(lambda e: e["event"] == "address", f"the bar's first state ({what})")
+            if setting is not None:
+                t = st.send("settings", setting)
+                run["saved"] = logged(is_event("settings-saved"), f"the setting saved ({what})", after=t)
+                return
             if answer is None:
                 watch_on(time.time(), 0.5)  # the subject: whether a notice comes
                 return
@@ -31927,6 +31932,34 @@ def scenario_older_settings():
     written = settings_file(data) or ""
     check(f"{label}: ... Follow saves it following the switch, as version 4",
           written.startswith("version = 4\n") and 'history = "follow-trust"\n' in written, written)
+
+    # 2b. No answer: another setting changed first keeps the question.
+    data = WORK / f"older-unanswered-{time.time_ns()}"
+    write_unread_launch(data, v3.replace('trust-at-launch = "as-quit"\n', ""))
+    trust, added, run = launch(data, "unanswered, Zoom changed", setting={"type": "zoom", "level": 1.25})
+    written = settings_file(data) or ""
+    check(f"{label}: unanswered, a Zoom change saves version 4 with the question still open (ask), untrusted at launch",
+          bool(run.get("saved")) and written.startswith("version = 4\n") and 'ask = ["trust-at-launch"]\n' in written
+          and 'trust-at-launch = "always-untrusted"\n' in written and "zoom = 1.25\n" in written, written)
+    write_unread_launch(data, None)  # trusted at quit again
+    trust2, added2, _ = launch(data, "relaunched unanswered")
+    check(f"{label}: ... relaunched, still untrusted at launch, and the notice is back",
+          trust2 == "untrusted" and added2 == ["setting-missing"], (trust2, added2))
+
+    # 2c. Two missing: one set in Settings leaves the other asked.
+    data = WORK / f"older-two-{time.time_ns()}"
+    write_unread_launch(data, v3.replace('trust-at-launch = "as-quit"\n', "").replace('history = "follow-trust"\n', ""))
+    trust, added, run = launch(data, "two missing, History set in Settings",
+                               setting={"type": "trust", "member": "history", "link": "always-looser"})
+    written = settings_file(data) or ""
+    check(f"{label}: two missing ask twice; History set in Settings settles it alone",
+          added == ["setting-missing", "setting-missing"] and 'ask = ["trust-at-launch"]\n' in written
+          and 'history = "always-looser"\n' in written and 'trust-at-launch = "always-untrusted"\n' in written,
+          (added, written))
+    write_unread_launch(data, None)
+    trust2, added2, _ = launch(data, "relaunched after History set")
+    check(f"{label}: ... relaunched, At launch is still asked (untrusted, one notice)",
+          trust2 == "untrusted" and added2 == ["setting-missing"], (trust2, added2))
 
     # 3. A whole version-3 file.
     data = WORK / f"older-whole-{time.time_ns()}"
@@ -32063,7 +32096,7 @@ def scenario_terminal_settings():
     check(f"{label}: ... and so does a family: DejaVu Sans Mono, the size kept",
           bool(seen.get("family told")) and str(f.get("fontFamily", "")).startswith('"DejaVu Sans Mono", ')
           and f.get("fontSize") == 28, f)
-    for name, why in (("plain", "isn't a program this account can run"), ("relative", "is not a full path")):
+    for name, why in (("plain", "isn't a program this account can run"), ("relative", "isn't a full path")):
         st_ = seen.get(f"shell {name}") or {}
         check(f"{label}: the Settings window refuses a Shell that {why}, says so, and keeps the old one",
               "This can't be the shell" in (st_.get("notice") or "") and why in (st_.get("notice") or "")
@@ -32104,7 +32137,7 @@ def scenario_terminal_settings():
           len(argv) == 1 and argv[0] != "/no/such/shell" and "fallback-5" in (gone.get("screen") or ""),
           (argv, (gone.get("screen") or "")[-200:]))
     check(f"{label}: ... with a notice naming the setting, why, and the shell run instead",
-          notice.get("acknowledge") is True and "/no/such/shell isn't there" in (notice.get("detail") or "")
+          notice.get("acknowledge") is True and "\"/no/such/shell\" isn't there" in (notice.get("detail") or "")
           and bool(argv) and argv[0] in (notice.get("detail") or ""), notice)
     o3 = gone.get("options") or {}
     check(f"{label}: ... and at the defaults the terminal has the system's monospace fonts at 13 points",

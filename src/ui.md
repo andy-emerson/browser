@@ -3910,6 +3910,22 @@ pub enum Missing {
     TrustAtLaunch,
     Member(Member),
 }
+
+impl Missing {
+    pub fn key(self) -> String {
+        match self {
+            Missing::TrustAtLaunch => "trust-at-launch".to_string(),
+            Missing::Member(m) => format!("trust.{}", m.key()),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Missing> {
+        match key {
+            "trust-at-launch" => Some(Missing::TrustAtLaunch),
+            _ => MEMBERS.into_iter().find(|m| key.strip_prefix("trust.") == Some(m.key())).map(Missing::Member),
+        }
+    }
+}
 ```
 
 What a kind's condition is read from (`NoticeConditions`), which main
@@ -3957,7 +3973,7 @@ impl NoticeKind {
             NoticeKind::PasswordRefused => "An address typed with a password before its host isn't opened. Passwords in addresses, in Settings, chooses when it is.".to_string(),
             NoticeKind::SignInSent { site, name } => format!("Sent your sign-in to {site} as {name}"),
             NoticeKind::ShellFellBack { shell, why, fallback } => format!(
-                "{shell} {why}, so the new terminal runs your account's shell, {fallback}. Shell is in Settings, General."
+                "{shell:?} {why}, so the new terminal runs your account's shell, {fallback}. Shell is in Settings, General."
             ),
             NoticeKind::SettingMissing(Missing::TrustAtLaunch) => "settings.toml, from an earlier Mako, has no At launch \
                 setting, so Mako started untrusted. Keep starting untrusted, or start as it was at quit?"
@@ -5517,7 +5533,6 @@ pub struct Ui {
     right_tab: RightTab,
     last_notices: Option<NoticesState>,
     pub launch_unread: bool,
-    pub missing_settings: Vec<Missing>,
     pub find: FindBar,
     icons: std::collections::HashMap<String, String>,
     errors: std::collections::HashMap<String, ErrorPill>,
@@ -5553,7 +5568,6 @@ impl Ui {
             right_tab: RightTab::Notices,
             last_notices: None,
             launch_unread: false,
-            missing_settings: Vec::new(),
             find: FindBar::default(),
             icons: std::collections::HashMap::new(),
             errors: std::collections::HashMap::new(),
@@ -8575,6 +8589,7 @@ pub struct Settings {
     pub terminal_font_size: u32,
     pub trust: TrustLinks,
     pub trust_at_launch: TrustAtLaunch,
+    pub ask: Vec<Missing>,
 }
 
 pub const TERMINAL_FONT_SIZES: std::ops::RangeInclusive<u32> = 9..=32;
@@ -8593,6 +8608,7 @@ impl Default for Settings {
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             trust: TrustLinks::default(),
             trust_at_launch: TrustAtLaunch::default(),
+            ask: Vec::new(),
         }
     }
 }
@@ -8909,6 +8925,8 @@ struct SettingsText<'a> {
     terminal_font_size: u32,
     #[serde(rename = "trust-at-launch")]
     trust_at_launch: TrustAtLaunch,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ask: Vec<String>,
     trust: std::collections::BTreeMap<&'static str, Link>,
 }
 
@@ -8927,9 +8945,10 @@ impl Settings {
             terminal_font: &self.terminal_font,
             terminal_font_size: self.terminal_font_size,
             trust_at_launch: self.trust_at_launch,
+            ask: self.ask.iter().map(|m| m.key()).collect(),
             trust,
         };
-        toml::to_string(&text).expect("the settings are strings, numbers, a flag and a table of strings")
+        toml::to_string(&text).expect("the settings are strings, numbers, a flag, a list of strings and a table of strings")
     }
 }
 ```
@@ -9154,6 +9173,8 @@ impl Settings {
                 }
                 ("home" | "downloads" | "shell" | "terminal-font", _) => Some("not text".to_string()),
                 ("option-as-meta", _) => Some("not true or false".to_string()),
+                ("ask", toml::Value::Array(_)) => None,
+                ("ask", _) => Some("not a list".to_string()),
                 _ => Some("not a setting this browser has".to_string()),
             };
             if let Some(why) = why {
@@ -9161,23 +9182,35 @@ impl Settings {
             }
         }
         let mut missing = Vec::new();
+        if let Some(toml::Value::Array(keys)) = table.get("ask") {
+            for key in keys {
+                match key.as_str().and_then(Missing::from_key) {
+                    Some(m) if !missing.contains(&m) => missing.push(m),
+                    Some(_) => {}
+                    None => problems.push(format!("ask ({key} isn't trust-at-launch or trust.<member>)")),
+                }
+            }
+        }
         let (keys, members) = required_in(version);
         for key in keys.iter().filter(|k| older && !table.contains_key(**k)) {
             match *key {
-                "trust-at-launch" => {
-                    s.trust_at_launch = TrustAtLaunch::AlwaysUntrusted;
-                    missing.push(Missing::TrustAtLaunch);
-                }
+                "trust-at-launch" => missing.push(Missing::TrustAtLaunch),
                 "trust" => {}
                 _ => problems.push(format!("{key} (missing)")),
             }
         }
         if let Some(trust) = table.get("trust").map_or(Some(None), |t| t.as_table().map(Some)) {
             for &m in members.iter().filter(|m| older && trust.is_none_or(|t| !t.contains_key(m.key()))) {
-                s.trust = s.trust.with(m, Link::Safer);
                 missing.push(Missing::Member(m));
             }
         }
+        for &m in &missing {
+            match m {
+                Missing::TrustAtLaunch => s.trust_at_launch = TrustAtLaunch::AlwaysUntrusted,
+                Missing::Member(m) => s.trust = s.trust.with(m, Link::Safer),
+            }
+        }
+        s.ask = missing.clone();
         let launch_unread = launch.is_some();
         SettingsRead { settings: s, problems, launch, launch_unread, older, missing }
     }
@@ -9272,14 +9305,14 @@ a shell on a disk not mounted at launch is kept.
 
 ```rust
 pub fn shell_setting(input: &str) -> Result<String, String> {
+    if input.chars().any(char::is_control) {
+        return Err("holds a control character, which Mako refuses in a Shell".to_string());
+    }
     if input.trim().is_empty() {
         return Ok(String::new());
     }
-    if input.chars().any(char::is_control) {
-        return Err("not a path a program can have".to_string());
-    }
     if !Path::new(input).is_absolute() {
-        return Err("not a full path".to_string());
+        return Err("isn't a full path".to_string());
     }
     Ok(input.to_string())
 }
@@ -9400,7 +9433,6 @@ pub struct SettingsFile {
     aside: bool,
     failure_reported: bool,
     launch_unread: bool,
-    missing: Vec<Missing>,
 }
 
 const SETTINGS_FILE: &str = "settings.toml";
@@ -9478,11 +9510,10 @@ impl SettingsFile {
         let asking = !missing.is_empty();
         let mut file = SettingsFile {
             dir: dir.to_path_buf(),
-            saved: (!asking).then(|| settings.to_toml()),
+            saved: Some(settings.to_toml()),
             aside: launch_unread || !problems.is_empty(),
             failure_reported: false,
             launch_unread,
-            missing,
         };
         let rewrite = text.filter(|_| older && !asking).map(|t| file.write_text(&migrate(&t)));
         let failed = match &rewrite {
@@ -9509,9 +9540,6 @@ impl SettingsFile {
         self.launch_unread
     }
 
-    pub fn missing(&self) -> &[Missing] {
-        &self.missing
-    }
 }
 ```
 
