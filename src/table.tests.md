@@ -980,14 +980,17 @@ fn parquet_dictionary_text_reads_from_the_row_asked_within_the_budget() {
 ## The whole table
 
 `held_whole` opens a file and reads it whole whatever the memory
-available. Each format's estimate is checked against what the table
-holds once read, over the rule table (20,000 rows, Parquet in row groups
-of 6,000): CSV and JSON within 10% for rows that look alike throughout,
-Parquet and Arrow at or above it, within half again; a compressed Arrow
-file at its decoded size. A CSV whose later rows differ from its first is
-estimated over when they are longer and under when they are shorter, by
-less than five times in that test (`table.md`, `held_bytes`, has the
-limit).
+available; `held_bytes` counts what it holds, the values' bytes
+(`get_slice_memory_size`), as W7's measure counted them. Each format's
+estimate is at or above what the table holds once read, over the rule
+table (20,000 rows, Parquet in row groups of 6,000), and within twice it
+(three times for JSON, whose keys are in the file but not held); a
+compressed Arrow file is estimated at its decoded size. The CSV and JSON
+bound holds where a sample's scaling fell far under: rows padded with
+nulls or of commas only after 1,000 full rows, over 2, 10 and 100
+columns; JSON objects with 1 of 50 keys after 1,000 with all 50; long
+records then short ones, and short then long; and bytes that aren't
+UTF-8, whose count is checked too.
 
 ```rust
 fn held_bytes(batches: &[RecordBatch]) -> Result<u64> {
@@ -1096,8 +1099,10 @@ fn the_text_estimate_is_never_under_what_is_held() {
 
 A table is read whole only when its estimate times `HEADROOM` fits the
 memory given; otherwise it is refused with the estimate and the figure,
-and its notice names the file. The test hook sets the figure (test-hooks
-builds only), and the system's own figure is some memory.
+and its notice names the file. The row cap is `u32::MAX`. The test hook's
+value is read as bytes (test-hooks builds only; tested through
+`hooked_memory`, so no test changes the process's environment), and the
+system's own figure is some memory.
 
 ```rust
 #[test]
@@ -1277,6 +1282,17 @@ fn a_filter_is_row_numbers_in_three_valued_logic() {
 }
 ```
 
+A Parquet file of 20,000 values of 500 bytes, written with statistics
+off so that no decoded size is recorded: as a dictionary, the estimate
+is at or above what is held (Decimal128 and Decimal256 dictionary columns
+beside it); with statistics, too; as `DELTA_BYTE_ARRAY`, it can't be told
+and the table is refused with its own message.
+
+Filter values for the types beyond the ones the readers give CSV and
+JSON: times, small decimals, half floats, durations and binary, each
+parsed, a fixed-size binary only at its width; a list column refused;
+and an unparsable value refused on a table with no rows.
+
 ```rust
 #[test]
 fn a_parquet_file_without_decoded_sizes_is_bounded_or_refused() {
@@ -1430,8 +1446,9 @@ fn json_held_as_text_compares_as_its_types_too() {
 Not a pass or fail check, and not run by default: the time to open a
 1,000,000-row CSV, Parquet and Arrow IPC file and read its first screen
 (50 rows), to count its rows, and to read its last screen, then the last
-screen again a screen up (inside the window); then to read it whole, sort
-it by a text column and filter it by a number. Run it in a release build:
+screen again a screen up (inside the window); then to estimate it (opened
+afresh, so a CSV or JSON file is walked again), read it whole, sort it by
+a text column and filter it by a number. Run it in a release build:
 
 ```text
 cargo test --release --lib table::tests::timing -- --ignored --nocapture
