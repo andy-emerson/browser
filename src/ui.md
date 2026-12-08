@@ -3870,6 +3870,7 @@ pub enum NoticeKind {
     PasswordRefused,
     SignInSent { site: String, name: String },
     ShellFellBack { shell: String, why: String, fallback: String },
+    SettingMissing(Missing),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3877,6 +3878,8 @@ pub enum NoticeKind {
 pub enum NoticeAction {
     TrustNow,
     Settings,
+    KeepSafe,
+    UseDefault,
 }
 
 impl NoticeAction {
@@ -3884,8 +3887,16 @@ impl NoticeAction {
         match self {
             NoticeAction::TrustNow => "Trust now",
             NoticeAction::Settings => "Settings",
+            NoticeAction::KeepSafe => "Keep the safer setting",
+            NoticeAction::UseDefault => "Use the default",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    TrustAtLaunch,
+    Member(Member),
 }
 ```
 
@@ -3905,6 +3916,7 @@ pub struct NoticeConditions {
     pub launch_unread: bool,
     pub unopened: Vec<String>,
     pub passwords_open: bool,
+    pub missing: Vec<Missing>,
 }
 
 impl NoticeKind {
@@ -3918,6 +3930,7 @@ impl NoticeKind {
             NoticeKind::PasswordRefused => "A password in an address was refused",
             NoticeKind::SignInSent { .. } => "Sent a sign-in typed in an address",
             NoticeKind::ShellFellBack { .. } => "The Shell setting couldn't be run",
+            NoticeKind::SettingMissing(_) => "A setting was missing",
         }
     }
 
@@ -3933,6 +3946,15 @@ impl NoticeKind {
             NoticeKind::ShellFellBack { shell, why, fallback } => format!(
                 "{shell} {why}, so the new terminal runs your account's shell, {fallback}. Shell is in Settings, General."
             ),
+            NoticeKind::SettingMissing(Missing::TrustAtLaunch) => "settings.toml, from an earlier Mako, has no At launch \
+                setting, so Mako started untrusted. Keep starting untrusted, or start as it was at quit?"
+                .to_string(),
+            NoticeKind::SettingMissing(Missing::Member(m)) => format!(
+                "settings.toml, from an earlier Mako, has no Trust setting for {}, so it is set to \u{201c}{}\u{201d}. \
+                 Keep that, or follow the trust switch?",
+                m.name(),
+                m.safer_label()
+            ),
         }
     }
 
@@ -3940,7 +3962,18 @@ impl NoticeKind {
         match self {
             NoticeKind::TrustAtLaunch => &[NoticeAction::TrustNow, NoticeAction::Settings],
             NoticeKind::PasswordRefused => &[NoticeAction::Settings],
+            NoticeKind::SettingMissing(_) => &[NoticeAction::KeepSafe, NoticeAction::UseDefault],
             _ => &[],
+        }
+    }
+
+    pub fn label(&self, action: NoticeAction) -> &'static str {
+        match (self, action) {
+            (NoticeKind::SettingMissing(Missing::TrustAtLaunch), NoticeAction::KeepSafe) => "Keep untrusted at launch",
+            (NoticeKind::SettingMissing(Missing::TrustAtLaunch), NoticeAction::UseDefault) => "Use \u{201c}as it was at quit\u{201d}",
+            (NoticeKind::SettingMissing(Missing::Member(m)), NoticeAction::KeepSafe) => m.keep_label(),
+            (NoticeKind::SettingMissing(Missing::Member(_)), NoticeAction::UseDefault) => "Follow the trust switch",
+            _ => action.label(),
         }
     }
 
@@ -3953,7 +3986,7 @@ impl NoticeKind {
             // Each kind chooses, so a new one must: At launch and
             // Passwords in addresses are Trust's; the kinds with no
             // Settings answer never open the window, and name General.
-            NoticeKind::TrustAtLaunch | NoticeKind::PasswordRefused => SettingsTab::Trust,
+            NoticeKind::TrustAtLaunch | NoticeKind::PasswordRefused | NoticeKind::SettingMissing(_) => SettingsTab::Trust,
             NoticeKind::PageNotOpened { .. }
             | NoticeKind::Refused(_)
             | NoticeKind::ShellEnded(_)
@@ -3964,7 +3997,10 @@ impl NoticeKind {
     }
 
     pub fn has_condition(&self) -> bool {
-        matches!(self, NoticeKind::TrustAtLaunch | NoticeKind::PageNotOpened { .. } | NoticeKind::PasswordRefused)
+        matches!(
+            self,
+            NoticeKind::TrustAtLaunch | NoticeKind::PageNotOpened { .. } | NoticeKind::PasswordRefused | NoticeKind::SettingMissing(_)
+        )
     }
 
     pub fn same_state(&self, other: &NoticeKind) -> bool {
@@ -3979,6 +4015,7 @@ impl NoticeKind {
             NoticeKind::TrustAtLaunch => !now.trusted && now.launch_unread,
             NoticeKind::PageNotOpened { page, .. } => now.unopened.contains(page),
             NoticeKind::PasswordRefused => !now.passwords_open,
+            NoticeKind::SettingMissing(m) => now.missing.contains(m),
             _ => true,
         }
     }
@@ -3993,6 +4030,7 @@ impl NoticeKind {
             NoticeKind::PasswordRefused => "password-refused",
             NoticeKind::SignInSent { .. } => "sign-in-sent",
             NoticeKind::ShellFellBack { .. } => "shell-fell-back",
+            NoticeKind::SettingMissing(_) => "setting-missing",
         }
     }
 }
@@ -4173,7 +4211,7 @@ impl Notices {
             when: n.when.clone(),
             count: n.count,
             acknowledge: n.kind.acknowledge_only(),
-            buttons: n.kind.actions().iter().map(|&action| NoticeButtonState { action, label: action.label() }).collect(),
+            buttons: n.kind.actions().iter().map(|&action| NoticeButtonState { action, label: n.kind.label(action) }).collect(),
         };
         NoticesState { items: self.sorted().into_iter().map(item).collect(), newest: self.newest_first(), acknowledgeable: self.acknowledgeable() }
     }
@@ -5464,6 +5502,7 @@ pub struct Ui {
     right_tab: RightTab,
     last_notices: Option<NoticesState>,
     pub launch_unread: bool,
+    pub missing_settings: Vec<Missing>,
     pub find: FindBar,
     icons: std::collections::HashMap<String, String>,
     errors: std::collections::HashMap<String, ErrorPill>,
@@ -5499,6 +5538,7 @@ impl Ui {
             right_tab: RightTab::Notices,
             last_notices: None,
             launch_unread: false,
+            missing_settings: Vec::new(),
             find: FindBar::default(),
             icons: std::collections::HashMap::new(),
             errors: std::collections::HashMap::new(),
@@ -8729,6 +8769,33 @@ impl Member {
         }
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            Member::Blocking => "Blocking",
+            Member::SiteData => "Site data",
+            Member::History => "History",
+            Member::AddressPasswords => "Passwords in addresses",
+        }
+    }
+
+    pub fn safer_label(self) -> &'static str {
+        match self {
+            Member::Blocking => "Always block",
+            Member::SiteData => "Never keep",
+            Member::History => "Never record",
+            Member::AddressPasswords => "Never open",
+        }
+    }
+
+    pub fn keep_label(self) -> &'static str {
+        match self {
+            Member::Blocking => "Keep \u{201c}Always block\u{201d}",
+            Member::SiteData => "Keep \u{201c}Never keep\u{201d}",
+            Member::History => "Keep \u{201c}Never record\u{201d}",
+            Member::AddressPasswords => "Keep \u{201c}Never open\u{201d}",
+        }
+    }
+
     pub fn applies_live(self) -> bool {
         matches!(self, Member::History | Member::AddressPasswords)
     }
@@ -8912,6 +8979,17 @@ pub struct SettingsRead {
     pub launch: Option<String>,
     pub launch_unread: bool,
     pub older: bool,
+    pub missing: Vec<Missing>,
+}
+
+const REQUIRED_SINCE_2: [&str; 7] = ["home", "downloads", "zoom", "appearance", "option-as-meta", "trust-at-launch", "trust"];
+
+fn required_in(version: i64) -> (&'static [&'static str], &'static [Member]) {
+    match version {
+        2 => (&REQUIRED_SINCE_2, &[Member::Blocking, Member::SiteData, Member::History]),
+        3 => (&REQUIRED_SINCE_2, &MEMBERS),
+        _ => (&[], &[]),
+    }
 }
 
 const SETTINGS_KEYS: [&str; 10] = [
@@ -8937,17 +9015,25 @@ impl Settings {
     pub fn read(text: &str, loads_folders: bool) -> SettingsRead {
         let mut s = Settings::default();
         let whole =
-            |s: Settings, why: String| SettingsRead { settings: s, problems: vec![why], launch: None, launch_unread: true, older: false };
+            |s: Settings, why: String| SettingsRead {
+                settings: s,
+                problems: vec![why],
+                launch: None,
+                launch_unread: true,
+                older: false,
+                missing: Vec::new(),
+            };
         let table = match text.parse::<toml::Table>() {
             Ok(table) => table,
             Err(e) => return whole(s, format!("the file isn't TOML ({})", e.message())),
         };
-        let older = match table.get("version") {
-            Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => false,
-            Some(toml::Value::Integer(1..=3)) => true,
+        let version = match table.get("version") {
+            Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => *v,
+            Some(toml::Value::Integer(v @ 1..=3)) => *v,
             Some(toml::Value::Integer(v)) => return whole(s, format!("format version {v} isn't one this browser knows")),
             _ => return whole(s, "the file has no format version".to_string()),
         };
+        let older = version != i64::from(SETTINGS_VERSION);
         let mut problems = Vec::new();
         let mut launch = None;
         for key in SETTINGS_KEYS.into_iter().filter(|k| !older && !table.contains_key(*k)) {
@@ -9044,8 +9130,26 @@ impl Settings {
                 problems.push(format!("{key} ({why})"));
             }
         }
+        let mut missing = Vec::new();
+        let (keys, members) = required_in(version);
+        for key in keys.iter().filter(|k| older && !table.contains_key(**k)) {
+            match *key {
+                "trust-at-launch" => {
+                    s.trust_at_launch = TrustAtLaunch::AlwaysUntrusted;
+                    missing.push(Missing::TrustAtLaunch);
+                }
+                "trust" => {}
+                _ => problems.push(format!("{key} (missing)")),
+            }
+        }
+        if let Some(trust) = table.get("trust").map_or(Some(None), |t| t.as_table().map(Some)) {
+            for &m in members.iter().filter(|m| older && trust.is_none_or(|t| !t.contains_key(m.key()))) {
+                s.trust = s.trust.with(m, Link::Safer);
+                missing.push(Missing::Member(m));
+            }
+        }
         let launch_unread = launch.is_some();
-        SettingsRead { settings: s, problems, launch, launch_unread, older }
+        SettingsRead { settings: s, problems, launch, launch_unread, older, missing }
     }
 }
 ```
@@ -9137,9 +9241,11 @@ a shell on a disk not mounted at launch is kept.
 
 ```rust
 pub fn shell_setting(input: &str) -> Result<String, String> {
-    let input = input.trim();
-    if input.is_empty() {
+    if input.trim().is_empty() {
         return Ok(String::new());
+    }
+    if input.chars().any(char::is_control) {
+        return Err("not a path a program can have".to_string());
     }
     if !Path::new(input).is_absolute() {
         return Err("not a full path".to_string());
@@ -9263,6 +9369,7 @@ pub struct SettingsFile {
     aside: bool,
     failure_reported: bool,
     launch_unread: bool,
+    missing: Vec<Missing>,
 }
 
 const SETTINGS_FILE: &str = "settings.toml";
@@ -9313,6 +9420,7 @@ impl SettingsFile {
                     launch: None,
                     launch_unread: false,
                     older: false,
+                    missing: Vec::new(),
                 },
                 None,
             ),
@@ -9323,20 +9431,23 @@ impl SettingsFile {
                     launch: None,
                     launch_unread: true,
                     older: false,
+                    missing: Vec::new(),
                 },
                 None,
             ),
             Ok(text) => (Settings::read(&text, loads_folders), Some(text)),
         };
-        let SettingsRead { settings, problems, launch_unread, older, .. } = read;
+        let SettingsRead { settings, problems, launch_unread, older, missing, .. } = read;
+        let asking = !missing.is_empty();
         let mut file = SettingsFile {
             dir: dir.to_path_buf(),
-            saved: Some(settings.to_toml()),
+            saved: (!asking).then(|| settings.to_toml()),
             aside: launch_unread || !problems.is_empty(),
             failure_reported: false,
             launch_unread,
+            missing,
         };
-        let rewrite = text.filter(|_| older).map(|t| file.write_text(&migrate(&t)));
+        let rewrite = text.filter(|_| older && !asking).map(|t| file.write_text(&migrate(&t)));
         let failed = match &rewrite {
             Some(Err(e)) => Some(format!("{SETTINGS_FILE} couldn't be updated to this version ({e}); it is read as it was.")),
             _ => None,
@@ -9359,6 +9470,10 @@ impl SettingsFile {
 
     pub fn launch_unread(&self) -> bool {
         self.launch_unread
+    }
+
+    pub fn missing(&self) -> &[Missing] {
+        &self.missing
     }
 }
 ```

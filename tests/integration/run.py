@@ -31797,13 +31797,15 @@ def scenario_notice_launch_reads():
     check(f"{label}: ... and the Sidebar still says the file couldn't be read",
           any("Some settings couldn't be read" in (n or "") and "trust-at-launch" not in (n or "") for n in panes), panes)
 
-    for version, name in [(1, "older"), (4, "current")]:
+    v3 = 'version = 3\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n\n[trust]\n' \
+         'address-passwords = "follow-trust"\nblocking = "follow-trust"\nhistory = "follow-trust"\n' \
+         'site-data = "follow-trust"\n'
+    v4 = v3.replace("version = 3\n", "version = 4\n").replace(
+        'option-as-meta = false\n', 'option-as-meta = false\nshell = ""\nterminal-font = ""\nterminal-font-size = 13\n')
+    for version, name in [(1, "older"), (3, "version-3"), (4, "current")]:
         run = {}
         data = WORK / f"notice-{name}-{time.time_ns()}"
-        text = 'version = 4\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n' \
-               'shell = ""\nterminal-font = ""\nterminal-font-size = 13\n\n[trust]\n' \
-               'address-passwords = "follow-trust"\nblocking = "follow-trust"\nhistory = "follow-trust"\n' \
-               'site-data = "follow-trust"\n' if version == 4 else 'version = 1\nzoom = 1.5\n'
+        text = {1: 'version = 1\nzoom = 1.5\n', 3: v3, 4: v4}[version]
         write_unread_launch(data, text)
 
         def run3(st, run=run):
@@ -31823,11 +31825,113 @@ def scenario_notice_launch_reads():
             check(f"{label}: ... and is written again at once as version 4, its zoom kept, trust-at-launch as-quit",
                   written.startswith("version = 4\n") and 'trust-at-launch = "as-quit"' in written and "zoom = 1.5" in written,
                   written)
+        elif version == 3:
+            # Version 3 required trust-at-launch (D230): its lack asks (the
+            # Human's ruling on W1's review): untrusted, and a notice with
+            # the setting's two choices (older-settings presses them).
+            check(f"{label}: a version-3 file without trust-at-launch launches untrusted, with the notice that asks",
+                  addr.get("trust") == "untrusted" and added == ["setting-missing"], (addr.get("trust"), added))
+            check(f"{label}: ... and is left as it is until answered", written == text, written)
         else:
             check(f"{label}: a version-4 file without trust-at-launch is damaged: untrusted, with the notice",
                   addr.get("trust") == "untrusted" and added == ["trust-at-launch"], (addr.get("trust"), added))
             check(f"{label}: ... and is left as it is", written == text, written)
 
+
+
+def scenario_older_settings():
+    """The Human's ruling on W1 task 1's review: a settings.toml of an
+    earlier version that lacks a key its version required (D230's rule:
+    for version 3, trust-at-launch and each [trust] member) launches the
+    safe way, and a notice says what was missing, with the setting's own
+    choices; the answer is saved as version 4, and the next launch asks
+    nothing. A whole version-3 file is moved to version 4 silently.
+
+    1. Version 3 without trust-at-launch, trusted at quit: untrusted, the
+       notice "A setting was missing" with Keep untrusted at launch and Use
+       "as it was at quit". Each button, in a run of its own: the file is
+       written as version 4 with its answer; relaunched trusted at quit,
+       no notice, untrusted (Keep) or trusted (as it was at quit).
+    2. Version 3 without the history member: it is "always-safer" and
+       its notice offers Keep "Never record" and Follow the trust switch;
+       Follow saves follow-trust.
+    3. A whole version-3 file: trusted, as at quit, no notice, written
+       again as version 4."""
+    label = "older-settings"
+    v3 = ('version = 3\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
+          'trust-at-launch = "as-quit"\n\n[trust]\naddress-passwords = "follow-trust"\nblocking = "follow-trust"\n'
+          'history = "follow-trust"\nsite-data = "follow-trust"\n')
+
+    def launch(data, what, answer=None):
+        """One launch on `data`; presses `answer` on the setting-missing
+        notice if one comes. Returns (trust at launch, notices added, the
+        notice's buttons, the action logged)."""
+        run = {}
+
+        def drive(st):
+            if not bar_ready():
+                return
+            run["address"] = logged(lambda e: e["event"] == "address", f"the bar's first state ({what})")
+            if answer is None:
+                watch_on(time.time(), 0.5)  # the subject: whether a notice comes
+                return
+            n = logged(is_event("notice-added", kind="setting-missing"), f"the notice that asks ({what})")
+            run["notice"] = n and n["detail"]
+            state = n and logged(lambda e: e["event"] == "notices" and n["detail"]["id"] in e["detail"]["ids"],
+                                 f"the pane's notices ({what})")
+            run["buttons"] = state and dict((i, b) for i, b in state["detail"]["buttons"]).get(n["detail"]["id"])
+            t = n and st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": answer})
+            run["acted"] = t and logged(lambda e: e["event"] == "notice-action", f"the answer taken ({what})", after=t)
+            run["saved"] = t and logged(is_event("settings-saved"), f"the answer saved ({what})", after=t)
+
+        steps_run(None, drive, data_dir=data)
+        ev = events(CURRENT["log"])
+        addr = (run.get("address") or {}).get("detail") or {}
+        return addr.get("trust"), [e["detail"]["kind"] for e in ev if e["event"] == "notice-added"], run
+
+    # 1. trust-at-launch missing, each answer.
+    for answer, value, then in (("keep-safe", "always-untrusted", "untrusted"), ("use-default", "as-quit", "trusted")):
+        data = WORK / f"older-launch-{answer}-{time.time_ns()}"
+        text = v3.replace('trust-at-launch = "as-quit"\n', "")
+        write_unread_launch(data, text)
+        trust, added, run = launch(data, f"no trust-at-launch, {answer}", answer)
+        check(f"{label}: a version-3 file without trust-at-launch launches untrusted, though trusted at quit, with the "
+              "notice that asks", trust == "untrusted" and added == ["setting-missing"], (trust, added))
+        if answer == "keep-safe":
+            check(f"{label}: ... its buttons are the setting's own: Keep untrusted at launch, Use “as it was at quit”",
+                  run.get("buttons") == ["Keep untrusted at launch", "Use “as it was at quit”"], run.get("buttons"))
+            check(f"{label}: ... it says what was missing", "no At launch setting" in ((run.get("notice") or {}).get("detail") or ""),
+                  run.get("notice"))
+        written = settings_file(data) or ""
+        check(f"{label}: {answer}: the answer is saved as version 4, trust-at-launch = \"{value}\"",
+              bool(run.get("saved")) and written.startswith("version = 4\n") and f'trust-at-launch = "{value}"\n' in written,
+              written)
+        write_unread_launch(data, None)  # trusted at quit again
+        trust2, added2, _ = launch(data, f"relaunched after {answer}")
+        check(f"{label}: {answer}: the next launch asks nothing, and starts {then}", trust2 == then and added2 == [],
+              (trust2, added2))
+
+    # 2. A member missing.
+    data = WORK / f"older-member-{time.time_ns()}"
+    write_unread_launch(data, v3.replace('history = "follow-trust"\n', ""))
+    trust, added, run = launch(data, "no history member", "use-default")
+    check(f"{label}: a version-3 file without the history member asks, the launch as at quit (trusted)",
+          trust == "trusted" and added == ["setting-missing"], (trust, added))
+    check(f"{label}: ... its buttons are the setting's own: Keep “Never record”, Follow the trust switch",
+          run.get("buttons") == ["Keep “Never record”", "Follow the trust switch"], run.get("buttons"))
+    written = settings_file(data) or ""
+    check(f"{label}: ... Follow saves it following the switch, as version 4",
+          written.startswith("version = 4\n") and 'history = "follow-trust"\n' in written, written)
+
+    # 3. A whole version-3 file.
+    data = WORK / f"older-whole-{time.time_ns()}"
+    write_unread_launch(data, v3)
+    trust, added, _ = launch(data, "a whole version-3 file")
+    written = settings_file(data) or ""
+    check(f"{label}: a whole version-3 file launches as at quit (trusted), with no notice",
+          trust == "trusted" and added == [], (trust, added))
+    check(f"{label}: ... and is written again at once as version 4, the terminal's settings at their defaults",
+          written.startswith("version = 4\n") and 'shell = ""\n' in written and "terminal-font-size = 13\n" in written, written)
 
 
 def terminal_options(st, what):
@@ -31844,10 +31948,12 @@ def scenario_terminal_settings():
     """W1 task 1 (W1-b, W1-c, W1-d): Settings › General › Terminal's Shell,
     Font and its size, in settings.toml version 4.
 
-    1. A settings.toml (version 4) naming a script as the Shell, Liberation
-       Mono and 20 points: Settings lists the installed monospace families
-       (fontconfig's, through pango); a new terminal runs the script (its
-       marker on screen, and $SHELL naming it), and xterm.js has the font
+    1. A settings.toml (version 4) naming a copy of /bin/sh, under a name
+       of its own with a space in it, as the Shell, Liberation Mono and 20
+       points: Settings lists the installed monospace families
+       (fontconfig's, through pango); a new terminal runs that copy as a
+       login shell, as the account's shell is run ($0 is "-" and its name;
+       $SHELL names its path), and xterm.js has the font
        and its size. Then, with the terminal running, the size and the
        family are changed in Settings: the running terminal takes both
        (xterm.js's options, and fewer columns at the larger size), and the
@@ -31861,8 +31967,12 @@ def scenario_terminal_settings():
     label = "terminal-settings"
     data = WORK / f"terminal-settings-{time.time_ns()}"
     data.mkdir()
-    script = data / "w1 shell.sh"  # a space in its path: the path is one argument
-    script.write_text('#!/bin/sh\necho "w1-configured-$((40+2))"\necho "w1-shell=[$SHELL]"\nexec /bin/sh\n')
+    # A program of its own name, not a script: a script's interpreter is
+    # given the script's path, not the name it was started under, so only
+    # a program shows the login shell's "-". A space in its path: the path
+    # is one argument.
+    script = data / "w1 shell"
+    shutil.copy("/bin/sh", script)
     script.chmod(0o755)
     plain = data / "not-a-program.sh"
     plain.write_text("#!/bin/sh\necho no\n")
@@ -31894,7 +32004,8 @@ def scenario_terminal_settings():
             return
         seen["started"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "shell-started"), None)
         seen["ready font"] = logged(is_event("terminal-font", entry="e1"), "the font told as the page is ready")
-        seen["screen"] = screen_until(st, lambda t: "w1-configured-42" in t and "w1-shell=[" in t, "the script's marker")
+        st.send("type", 'echo "w1-zero=[$0] w1-shell=[$SHELL] w1-$((40+2))"\r')
+        seen["screen"] = screen_until(st, lambda t: "w1-42" in t, "the shell's answer")
         seen["options"] = seen["ready font"] and terminal_options(st, "as started")
         # A change while the terminal runs: the size first, then the family.
         t = time.time()
@@ -31928,8 +32039,10 @@ def scenario_terminal_settings():
     check(f"{label}: a new terminal starts the Shell setting's program, as one argument (a space in its path)",
           (seen.get("started") or {}).get("argv") == [str(script)], seen.get("started"))
     sc = seen.get("screen") or ""
-    check(f"{label}: ... which runs: its marker is on screen, and $SHELL names it",
-          "w1-configured-42" in sc and f"w1-shell=[{script}]" in sc, sc[-400:])
+    flat = sc.replace("\n", "")  # the answer as one line: the terminal wraps it at its width
+    check(f"{label}: ... which runs as a login shell: $0 is -w1 shell, and $SHELL names its path",
+          "w1-42" in flat and "w1-zero=[-w1 shell]" in flat and f"w1-shell=[{script}]" in flat, sc[-400:])
+    check(f"{label}: ... logged as a login shell", (seen.get("started") or {}).get("login") is True, seen.get("started"))
     ready = (seen.get("ready font") or {}).get("detail") or {}
     check(f"{label}: the terminal's page is told the font as it is ready",
           (ready.get("family"), ready.get("size")) == ("Liberation Mono", 20), ready)
@@ -31945,7 +32058,7 @@ def scenario_terminal_settings():
     check(f"{label}: ... and so does a family: DejaVu Sans Mono, the size kept",
           bool(seen.get("family told")) and str(f.get("fontFamily", "")).startswith('"DejaVu Sans Mono", ')
           and f.get("fontSize") == 28, f)
-    for name, why in (("plain", "isn't a program this account can run"), ("relative", "isn't a full path")):
+    for name, why in (("plain", "isn't a program this account can run"), ("relative", "is not a full path")):
         st_ = seen.get(f"shell {name}") or {}
         check(f"{label}: the Settings window refuses a Shell that {why}, says so, and keeps the old one",
               "This can't be the shell" in (st_.get("notice") or "") and why in (st_.get("notice") or "")
@@ -41776,6 +41889,7 @@ SCENARIOS = {
     "out-of-range-ids": scenario_out_of_range_ids,
     "terminal": scenario_terminal,
     "terminal-settings": scenario_terminal_settings,
+    "older-settings": scenario_older_settings,
     "shell-end": scenario_shell_end,
     "address-after-last-terminal": scenario_address_after_last_terminal,
     "paste": scenario_paste,

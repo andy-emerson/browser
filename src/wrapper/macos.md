@@ -7587,17 +7587,21 @@ font panel, is among them).
 
 ```rust
 pub fn monospace_families() -> Vec<String> {
-    use objc2_app_kit::{NSFont, NSFontManager, NSFontTraitMask};
+    use objc2_app_kit::{NSFontManager, NSFontTraitMask};
+    use objc2_foundation::NSString;
     let Some(mtm) = MainThreadMarker::new() else { return Vec::new() };
-    let names = NSFontManager::sharedFontManager(mtm).availableFontNamesWithTraits(NSFontTraitMask::FixedPitchFontMask);
-    names
-        .map(|names| names.to_vec())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|name| NSFont::fontWithName_size(name, 0.0))
-        .filter_map(|font| font.familyName())
-        .map(|family| family.to_string())
-        .collect()
+    let manager = NSFontManager::sharedFontManager(mtm);
+    let fixed_pitch = |family: &NSString| {
+        manager.availableMembersOfFontFamily(family).is_some_and(|members| {
+            members.iter().any(|member| {
+                member
+                    .firstObject()
+                    .and_then(|name| name.downcast::<NSString>().ok())
+                    .is_some_and(|name| manager.fontNamed_hasTraits(&name, NSFontTraitMask::FixedPitchFontMask))
+            })
+        })
+    };
+    manager.availableFontFamilies().iter().filter(|family| fixed_pitch(family)).map(|family| family.to_string()).collect()
 }
 ```
 

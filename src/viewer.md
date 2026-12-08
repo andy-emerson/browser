@@ -1042,9 +1042,16 @@ portable-pty's errors are `anyhow` errors, which become `std::io::Error`s
 carrying the same message.
 
 ```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Program<'a> {
+    Account,
+    Shell(&'a str),
+    Run(&'a [&'a str]),
+}
+
 impl Pty {
     pub fn spawn(
-        program: Option<&[&str]>,
+        program: Program,
         cols: u16,
         rows: u16,
         on_output: impl Fn(Vec<u8>) + Send + 'static,
@@ -1081,15 +1088,17 @@ shows that folder for the terminal (D176): where the shell started, not
 where it is now, which the browser isn't told.
 
 ```rust
-fn shell_command(program: Option<&[&str]>) -> CommandBuilder {
+fn shell_command(program: Program) -> CommandBuilder {
     let mut cmd = match program {
-        None => CommandBuilder::new_default_prog(),
-        Some(argv) => {
+        Program::Account => CommandBuilder::new_default_prog(),
+        Program::Shell(shell) => {
+            let mut c = CommandBuilder::new_default_prog();
+            c.env("SHELL", shell);
+            c
+        }
+        Program::Run(argv) => {
             let mut c = CommandBuilder::new(argv[0]);
             c.args(&argv[1..]);
-            if let [shell] = argv {
-                c.env("SHELL", shell);
-            }
             c
         }
     };

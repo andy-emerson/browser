@@ -925,6 +925,10 @@ impl Browser {
             testlog::event!("trust-at-launch-unread", {});
             ui.notices.add(ui::NoticeKind::TrustAtLaunch, notice_time());
         }
+        ui.missing_settings = settings_file.missing().to_vec();
+        for &missing in settings_file.missing() {
+            ui.notices.add(ui::NoticeKind::SettingMissing(missing), notice_time());
+        }
         extra_notice(&mut ui);
         for n in ui.notices.sorted().into_iter().rev() {
             let k = &n.kind;
@@ -1662,6 +1666,7 @@ impl Browser {
             launch_unread: self.ui.launch_unread,
             unopened,
             passwords_open: self.maker.looser(ui::Member::AddressPasswords),
+            missing: self.ui.missing_settings.clone(),
         }
     }
 
@@ -1791,7 +1796,8 @@ impl Browser {
     fn push_notices(&mut self) {
         let Some(state) = self.ui.notices_state() else { return };
         let ids: Vec<u64> = state.items.iter().map(|i| i.id).collect();
-        testlog::event!("notices", { "ids": ids, "newest": state.newest, "acknowledgeable": state.acknowledgeable });
+        let buttons: Vec<(u64, Vec<&str>)> = state.items.iter().map(|i| (i.id, i.buttons.iter().map(|b| b.label).collect())).collect();
+        testlog::event!("notices", { "ids": ids, "newest": state.newest, "acknowledgeable": state.acknowledgeable, "buttons": buttons });
         let json = serde_json::to_string(&state).expect("the notices' state serializes");
         let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.update({json});"));
     }
@@ -1809,8 +1815,9 @@ impl Browser {
                 let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.tab({tab:?});"));
             }
             ui::NoticesMessage::Act { id, action } => {
-                // The tab its setting lives on, read while it is open.
+                // The tab its setting lives on, and its kind, read while it is open.
                 let tab = self.ui.notices.get(id).map(|n| n.kind.settings_tab());
+                let kind = self.ui.notices.get(id).map(|n| n.kind.clone());
                 let Some(action) = self.ui.notices.act(id, action) else {
                     testlog::event!("notice-refused", { "id": id, "action": action });
                     return;
@@ -1824,6 +1831,23 @@ impl Browser {
                         }
                     }
                     ui::NoticeAction::Settings => self.open_settings(tab),
+                    ui::NoticeAction::KeepSafe | ui::NoticeAction::UseDefault => {
+                        let Some(ui::NoticeKind::SettingMissing(missing)) = kind else { return };
+                        let safe = action == ui::NoticeAction::KeepSafe;
+                        self.ui.missing_settings.retain(|&m| m != missing);
+                        let s = self.ui.settings.clone();
+                        let new = match missing {
+                            ui::Missing::TrustAtLaunch => ui::Settings {
+                                trust_at_launch: if safe { ui::TrustAtLaunch::AlwaysUntrusted } else { ui::TrustAtLaunch::AsQuit },
+                                ..s
+                            },
+                            ui::Missing::Member(m) => {
+                                ui::Settings { trust: s.trust.with(m, if safe { ui::Link::Safer } else { ui::Link::Follows }), ..s }
+                            }
+                        };
+                        self.change_settings(new);
+                        self.push_settings();
+                    }
                 }
             }
             ui::NoticesMessage::Acknowledge { id } => {
@@ -4657,7 +4681,7 @@ impl Browser {
             M::Appearance { appearance } => self.change_settings(ui::Settings { appearance, ..self.ui.settings.clone() }),
             M::OptionAsMeta { on } => self.change_settings(ui::Settings { option_as_meta: on, ..self.ui.settings.clone() }),
             M::Shell { path } => {
-                let full = ui::shell_setting(&path).map_err(|_| format!("{} isn't a full path", path.trim()));
+                let full = ui::shell_setting(&path).map_err(|why| format!("{path:?} is {why}"));
                 let checked = full.and_then(|shell| match shell.as_str() {
                     "" => Ok(shell),
                     p => match viewer::runnable_shell(Path::new(p)) {
@@ -4689,12 +4713,14 @@ impl Browser {
                 false
             }
             M::Trust { member, link } => {
+                self.ui.missing_settings.retain(|&m| m != ui::Missing::Member(member));
                 self.change_settings(ui::Settings { trust: self.ui.settings.trust.with(member, link), ..self.ui.settings.clone() })
             }
             M::TrustAtLaunch { value } => {
                 // Set by the user: the launch's unread value is settled, so
                 // its notice's condition ends ("The notices").
                 self.ui.launch_unread = false;
+                self.ui.missing_settings.retain(|&m| m != ui::Missing::TrustAtLaunch);
                 self.change_settings(ui::Settings { trust_at_launch: value, ..self.ui.settings.clone() })
             }
         };
@@ -7131,11 +7157,13 @@ impl Browser {
             p => viewer::runnable_shell(Path::new(p)).err(),
         };
         let test = test_shell();
-        let argv = match &test {
-            Some(test) => Some(test.split(' ').map(str::to_string).collect()),
-            None => (!shell.is_empty() && fell_back.is_none()).then(|| vec![shell.clone()]),
+        let test_argv: Option<Vec<&str>> = test.as_deref().map(|t| t.split(' ').collect());
+        let program = match &test_argv {
+            Some(argv) => viewer::Program::Run(argv),
+            None if !shell.is_empty() && fell_back.is_none() => viewer::Program::Shell(&shell),
+            None => viewer::Program::Account,
         };
-        let pty = spawn_shell(id, argv, to);
+        let pty = spawn_shell(id, program, to);
         if let (Some(why), None) = (fell_back, test) {
             testlog::event!("shell-fell-back", { "entry": id, "shell": shell, "why": why });
             self.notify(ui::NoticeKind::ShellFellBack { shell, why, fallback: viewer::default_shell() });
@@ -7152,12 +7180,19 @@ impl Browser {
 account's shell, with the view's sender for its output and its end.
 
 ```rust
-fn spawn_shell(id: &str, argv: Option<Vec<String>>, to: &wrapper::ViewSender) -> Option<Pty> {
+fn spawn_shell(id: &str, program: viewer::Program, to: &wrapper::ViewSender) -> Option<Pty> {
     let (out, exit) = (to.clone(), to.clone());
-    testlog::event!("shell-started", { "entry": id, "argv": argv.clone().unwrap_or_else(|| vec![viewer::default_shell()]) });
-    let argv: Option<Vec<&str>> = argv.as_ref().map(|a| a.iter().map(String::as_str).collect());
+    testlog::event!("shell-started", {
+        "entry": id,
+        "argv": match program {
+            viewer::Program::Account => vec![viewer::default_shell()],
+            viewer::Program::Shell(shell) => vec![shell.to_string()],
+            viewer::Program::Run(argv) => argv.iter().map(|a| a.to_string()).collect(),
+        },
+        "login": !matches!(program, viewer::Program::Run(_)),
+    });
     let pty = Pty::spawn(
-        argv.as_deref(),
+        program,
         80,
         24,
         move |bytes| out.send(ViewEvent::PtyOutput(bytes)),

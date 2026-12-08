@@ -1044,7 +1044,7 @@ output stays well under `MAX_IN_FLIGHT`.
 ```rust
 fn spawn(argv: &[&str]) -> (Pty, mpsc::Receiver<Vec<u8>>) {
     let (tx, rx) = mpsc::channel();
-    let pty = Pty::spawn(Some(argv), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let pty = Pty::spawn(Program::Run(argv), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     (pty, rx)
 }
 ```
@@ -1087,7 +1087,7 @@ fn shell_exit_is_reported_after_its_output() {
     let (tx, rx) = mpsc::channel();
     let (exit_tx, exit_rx) = mpsc::channel();
     let _pty = Pty::spawn(
-        Some(&["/bin/sh", "-c", "echo bye; exit 3"]),
+        Program::Run(&["/bin/sh", "-c", "echo bye; exit 3"]),
         80,
         24,
         move |b| { let _ = tx.send(b); },
@@ -2470,7 +2470,7 @@ sending its output to a channel.
 ```rust
 fn spawn_default() -> (Pty, mpsc::Receiver<Vec<u8>>) {
     let (tx, rx) = mpsc::channel();
-    (Pty::spawn(None, 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap(), rx)
+    (Pty::spawn(Program::Account, 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap(), rx)
 }
 ```
 
@@ -2528,7 +2528,7 @@ fn output_pauses_until_acknowledged() {
         MAX_IN_FLIGHT + 1,
         wrote.display()
     );
-    let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, move |e| {
+    let pty = Pty::spawn(Program::Run(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, move |e| {
         let _ = exit_tx.send(e);
     })
     .unwrap();
@@ -2848,7 +2848,7 @@ on its way to the shell, or the page isn't told the paste went.
 fn a_session_carries_the_pages_messages_to_the_shell() {
     let script = format!("read line; echo \"got:$line\"; stty size; head -c {} /dev/zero | tr '\\0' a; printf end", 2 * MAX_IN_FLIGHT);
     let (tx, rx) = mpsc::channel();
-    let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let pty = Pty::spawn(Program::Run(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     let mut t = Terminal::new(Some(pty));
     let mut send = |m| t.message(m).iter().map(ToPage::script).collect::<Vec<_>>();
     assert!(send(TerminalMessage::Resize { cols: 101, rows: 37 }).is_empty());
@@ -2888,7 +2888,7 @@ but `prepare_paste`'s text.
 fn a_session_writes_the_guarded_paste() {
     let script = "stty raw -echo; echo READY; head -c 18 | od -An -tx1 -v | tr -d ' \\n'; printf ' end'";
     let (tx, rx) = mpsc::channel();
-    let pty = Pty::spawn(Some(&["/bin/sh", "-c", script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let pty = Pty::spawn(Program::Run(&["/bin/sh", "-c", script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     let mut t = Terminal::new(Some(pty));
     assert!(collect(&rx, "READY").contains("READY"));
     let pasted = t.message(TerminalMessage::Paste { data: "a\nb\u{1B}x\u{A0}y".into(), bracketed: true });
@@ -2914,7 +2914,7 @@ the reader's count overflows or doesn't saturate at zero.
 fn an_acknowledgement_of_4_gib_empties_the_count_and_the_shell_continues() {
     let script = format!("head -c {} /dev/zero | tr '\\0' a; printf end", 2 * MAX_IN_FLIGHT);
     let (tx, rx) = mpsc::channel();
-    let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let pty = Pty::spawn(Program::Run(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     let mut t = Terminal::new(Some(pty));
     let ack = parse_terminal(&format!(r#"{{"type":"ack","bytes":{}}}"#, u32::MAX)).expect("an acknowledgement of u32::MAX parses");
     assert_eq!(ack, TerminalMessage::Ack { bytes: u32::MAX });
@@ -3003,9 +3003,11 @@ terminal"). This fails if `$SHELL` still names the account's shell.
 
 ```rust
 #[test]
-fn a_shell_given_alone_is_the_terminals_shell() {
-    let (pty, rx) = spawn(&["/bin/sh"]);
-    pty.write(b"echo \"shell=[$SHELL]\"\n");
-    assert!(collect(&rx, "shell=[/bin/sh]").contains("shell=[/bin/sh]"));
+fn a_shell_setting_runs_as_a_login_shell_named_by_shell() {
+    let (tx, rx) = mpsc::channel();
+    let pty = Pty::spawn(Program::Shell("/bin/sh"), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    pty.write(b"echo \"zero=[$0] shell=[$SHELL]\"\n");
+    let out = collect(&rx, "zero=[-sh] shell=[/bin/sh]");
+    assert!(out.contains("zero=[-sh] shell=[/bin/sh]"), "a login shell, as the account's own is started: {out}");
 }
 ```
