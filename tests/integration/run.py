@@ -6835,6 +6835,15 @@ def scenario_test_hooks():
 #   terminal-resize {entry, cols, rows}  a terminal's page reported its new
 #            size (and the shell is told it).
 #
+# Added for the terminal's settings (W1 task 1):
+#   shell-started {entry, argv}  the program a terminal runs, with its
+#            arguments (the account's shell's path alone when none is set).
+#   shell-fell-back {entry, shell, why}  the Shell setting couldn't be run
+#            as a terminal started; it runs the account's shell.
+#   terminal-font {entry, family, size}  a terminal's page told its font.
+#   terminal-options {entry, options}  the `terminal-options` step's answer:
+#            {fontFamily, fontSize, cols, rows} as xterm.js holds them.
+#
 # Live steps (MAKO_TEST_STEPS, the Steps class): the same targets as the
 # script's, sent by the harness when it has seen what each must follow,
 # plus "exit", which ends the run as MAKO_EXIT_AFTER_MS would (saving,
@@ -29434,11 +29443,13 @@ def scenario_favicons():
 # It holds D180's settings, kept in settings.toml in the data folder
 # beside navigator.toml: the Home address (empty for the launcher), the
 # Downloads folder (with Choose…, the system's folder chooser), the
-# Default zoom (T5's steps), Terminal: Option as Meta (the Mac's only) and
+# Default zoom (T5's steps), Terminal: Shell, Font and its size (W1) and
+# Option as Meta (the Mac's only) and
 # the block lists' Check for updates now with when they last updated. The
 # browser window's minimum width is 600 (D198). The events the scenarios
 # read:
 #   settings {open, home, downloads, zoom, option_as_meta, lists_updated,
+#             shell, terminal_font, terminal_fonts, terminal_font_size,
 #             checking, notice, trust}  the state sent to the window's page,
 #                                       and whether the window is open;
 #                                       trust: [[member, setting]] (M6 T28)
@@ -31746,7 +31757,7 @@ def scenario_notice_launch_reads():
     3. A version-1 settings.toml without trust-at-launch, kept trusted at
        quit: trusted (as at quit), no notice, and the file is written again
        at once as version 3, trust-at-launch = "as-quit".
-    4. A version-3 settings.toml without trust-at-launch, kept trusted at
+    4. A version-4 settings.toml without trust-at-launch, kept trusted at
        quit: damage, so untrusted with the notice."""
     reset_server_log()
     label = "notice launch reads"

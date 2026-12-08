@@ -5562,7 +5562,21 @@ pub fn system_appearance_changed(window: &Window, dark: bool, appearance: mako::
 pub fn appearance_is_dark(_window: &Window) -> bool {
     gtk::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
 }
+```
 
+## The installed monospace fonts
+
+`monospace_families` lists the installed font families pango marks
+monospace, for the Settings window's Terminal font (`ui::font_families`,
+W1-c). Pango's families on Linux are fontconfig's, so these are the
+families fontconfig gives a mono spacing, the ones `fc-list
+:spacing=mono` lists; a family named for its emoji may be among them,
+as fontconfig marks it. A label's pango context reaches the default font
+map, which GTK set up; it is asked on the main thread, as the window
+opens, and no cache is kept, so a font installed since the last opening
+is listed.
+
+```rust
 pub fn monospace_families() -> Vec<String> {
     use gtk::pango::prelude::FontFamilyExt;
     let context = gtk::Label::new(None).pango_context();

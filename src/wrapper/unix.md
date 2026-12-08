@@ -95,7 +95,13 @@ pub(super) fn open_pty_handles(master: &dyn MasterPty) -> std::io::Result<(PtyHa
     };
     Ok((handle()?, handle()?, PtyClosing(closer)))
 }
+```
 
+`can_execute` asks the system whether this account may run the file at
+`path` (`access` with `X_OK`), for the viewer's `runnable_shell`. A path
+with a NUL byte in it can name no file, and can't be run.
+
+```rust
 pub(super) fn can_execute(path: &std::path::Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };

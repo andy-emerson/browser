@@ -2947,7 +2947,17 @@ fn the_terminal_is_told_whether_option_is_meta() {
     assert_eq!(ToPage::OptionAsMeta(true).script(), "window.mako && window.mako.optionAsMeta(true);");
     assert_eq!(ToPage::OptionAsMeta(false).script(), "window.mako && window.mako.optionAsMeta(false);");
 }
+```
 
+## The terminal's font, and its shell (W1 task 1)
+
+The page is told its font (W1-c) by its own call, the family and the
+size as one JSON object, empty for the system's monospace font; a name
+with quotes, a `</script>` or a line separator reaches the page as it
+is, and can't end the call. This fails if the page is told another
+family or size, or a name can break out of the call.
+
+```rust
 #[test]
 fn the_terminal_is_told_its_font() {
     assert_eq!(
@@ -2960,7 +2970,15 @@ fn the_terminal_is_told_its_font() {
     let back: serde_json::Value = serde_json::from_str(arg).expect("its argument is JSON");
     assert_eq!(back["family"], "a'b\"c</script>\u{2028}", "the name reaches the page as it is");
 }
+```
 
+A Shell setting's path (W1-b) is a program this account can run, or
+says why not: a bare name, a path with nothing there, a folder, and a
+file without its execute bit are each refused in their own words, and
+the same file made executable is taken. This fails if a shell that
+can't be run passes, or the words given aren't the reason.
+
+```rust
 #[test]
 fn a_shell_must_be_a_program_this_account_can_run() {
     assert_eq!(runnable_shell(std::path::Path::new("/bin/sh")), Ok(()));
@@ -2977,7 +2995,13 @@ fn a_shell_must_be_a_program_this_account_can_run() {
     assert_eq!(runnable_shell(&plain), Ok(()), "control: the same file, executable");
     let _ = std::fs::remove_dir_all(&dir);
 }
+```
 
+A program given alone is the terminal's shell: it runs, and `$SHELL`
+names it, as the Shell setting's program is started (`main.md`, "A
+terminal"). This fails if `$SHELL` still names the account's shell.
+
+```rust
 #[test]
 fn a_shell_given_alone_is_the_terminals_shell() {
     let (pty, rx) = spawn(&["/bin/sh"]);

@@ -124,7 +124,9 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
       <option value="dark">Dark</option></select></div>
   </div>
   </div>
-  <!-- The Mac's only: the whole group is hidden elsewhere. -->
+  <!-- The terminal's (W1-b, W1-c): its Shell, as a full path, and its
+       Font, the family's list and the size's on one row; Option as Meta
+       is the Mac's only, its row hidden elsewhere. -->
   <div class="group" role="group" aria-labelledby="terminal-head">
   <div class="group-head" id="terminal-head">Terminal</div>
   <div class="setting">
@@ -228,6 +230,10 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   zoom.addEventListener("change", () => send({ type: "zoom", level: Number(zoom.value) }));
   appearance.addEventListener("change", () => send({ type: "appearance", appearance: appearance.value }));
   meta.addEventListener("change", () => send({ type: "option-as-meta", on: meta.checked }));
+  // The Shell goes to Rust as the Home address does, when the user is done
+  // with it, where it is checked as a program this account can run; a
+  // family or a size chosen goes at once. The family's list is the
+  // installed monospace fonts Rust lists, never typed here.
   const sendShell = () => { if (state && shell.value !== state.shell) send({ type: "shell", path: shell.value }); };
   shell.addEventListener("change", sendShell);
   shell.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendShell(); } });
@@ -331,9 +337,15 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
       // since it took it, so its change sends nothing, then or later.
       if (document.activeElement !== home || next.home !== was || !next.open) home.value = next.home;
       if (!next.open && document.activeElement === home) home.blur();
+      // The Shell field keeps what the user is typing as the Home field
+      // does, and is put back as the window closes.
       if (document.activeElement !== shell || next.shell !== wasShell || !next.open) shell.value = next.shell;
       if (!next.open && document.activeElement === shell) shell.blur();
       showNotice($("shell-notice"), next.noticeFor === "shell" ? next.notice : "");
+      // The Font list: the system's monospace font first (the setting
+      // empty), then the installed families; a family set but not
+      // installed now is kept as the choice and shown so. The list is
+      // remade only when it changes, so an open list isn't taken away.
       const families = ["", ...next.terminalFonts];
       if (next.terminalFont && !families.includes(next.terminalFont)) families.push(next.terminalFont);
       const listed = JSON.stringify(families);

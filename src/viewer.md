@@ -852,16 +852,20 @@ pub struct Terminal {
 ```
 
 What the session tells the page: output to write, to give the keyboard to
-the terminal inside it, that a paste went to the shell, or whether the
+the terminal inside it, that a paste went to the shell, whether the
 Mac's Option key is Meta (`OptionAsMeta`, the setting Terminal: Option as
-Meta, D180, D166; main sends it, not the session: `main.md`, "Terminal
-messages"), which the page gives xterm.js as its own option,
-`macOptionIsMeta`, read on the Mac only. `script` is
+Meta, D180, D166), which the page gives xterm.js as its own option,
+`macOptionIsMeta`, read on the Mac only, or its font (`Font`, the
+settings Terminal: Font and its size, W1-c: a family, empty for the
+system's monospace font, and a size in points), which the page gives
+xterm.js as `fontFamily` and `fontSize`. Main sends those two, not the
+session (`main.md`, "Terminal messages"). `script` is
 each as the page's own call: output goes as base64 text to
 `window.mako.write`, since base64 has no character that could end the
 script's string, whatever bytes the shell writes. `Pasted` carries how
 many bytes went to the shell, markers included, for the tests' log
-(`main.md`, "Terminal messages").
+(`main.md`, "Terminal messages"). The font goes as JSON, which is a
+JavaScript object literal, so no family's name can end the call.
 
 ```rust
 use base64::Engine as _;
@@ -1017,8 +1021,9 @@ pub struct Pty {
 
 `spawn` starts a shell in a new terminal of `cols` by `rows`. `program` is
 `None` for the user's default shell, which portable-pty starts as a login
-shell, or a program and its arguments, which the tests use (and `main.md`
-too, when a test run names a shell in `MAKO_TEST_SHELL`).
+shell, or a program and its arguments: the Shell setting's program alone
+(`main.md`, "A terminal"), or what the tests run (here, and in `main.md`
+when a test run names a shell in `MAKO_TEST_SHELL`).
 
 `on_output` receives everything the shell writes while the terminal is open,
 in chunks; each chunk counts as in flight until it is acknowledged with
@@ -1060,7 +1065,13 @@ impl Pty {
 ```
 
 `shell_command` says what to run: the default shell or the given program.
-The shell is told it runs in an xterm-compatible terminal with 256 colours
+A program given alone, with no arguments, is the terminal's shell (the
+Shell setting, W1-b), so `$SHELL` names it, as it names the default
+shell for that one (portable-pty sets it to the account's shell for
+every program, and the program's own value is put over it), and
+programs that start "the user's shell" start it. It is started as it
+is, not as a login shell: portable-pty gives a program no `-` before
+its name, which is how the default shell is made one. The shell is told it runs in an xterm-compatible terminal with 256 colours
 and 24-bit colour, which is what the terminal view (xterm.js) draws, and it
 starts in `start_folder`: the user's home folder when there is one, and
 otherwise the browser's own working folder (the shell would inherit it
@@ -1106,7 +1117,20 @@ it on its Terminal card (`main.md`, `push_launcher`).
 pub fn default_shell() -> String {
     CommandBuilder::new_default_prog().get_shell()
 }
+```
 
+`runnable_shell` says whether a Shell setting's path is a program this
+account can run, or why not, in words that follow the path in a
+sentence: not a full path, not there, not reached (with the system's
+error), not a file (a folder), or not executable by this account. It is
+asked of the system (`access`, `can_execute` in `wrapper/unix.md`), not
+read from the file's mode bits, which say nothing of the account's
+groups or of root. Main asks it as the Settings window sets the Shell
+and as each terminal starts (`main.md`). A file that passes can still
+fail to start (a script whose interpreter is missing); that is a shell
+that couldn't start, as for any program (`Ended::CouldntStart`).
+
+```rust
 pub fn runnable_shell(path: &std::path::Path) -> Result<(), String> {
     if !path.is_absolute() {
         return Err("isn't a full path".to_string());

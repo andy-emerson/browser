@@ -7568,7 +7568,24 @@ pub fn system_appearance_changed(_window: &Window, _dark: bool, _appearance: mak
 pub fn appearance_is_dark(window: &Window) -> bool {
     window.theme() == tao::window::Theme::Dark
 }
+```
 
+## The installed monospace fonts
+
+`monospace_families` lists the families of the fonts `NSFontManager`
+gives as fixed-pitch (`availableFontNamesWithTraits` with
+`NSFixedPitchFontMask`), for the Settings window's Terminal font
+(`ui::font_families`, W1-c, which puts each family once and in order).
+Each font's name is a face's (`Menlo-Bold`), so its family is read from
+the font itself (`familyName`). The font manager is the main thread's,
+where the Settings window opens. The binding is `objc2-app-kit`'s
+`NSFontManager` feature (Cargo.toml).
+
+Unchecked on a Mac (not built here): that this compiles, and which
+families it lists (whether SF Mono, which the system keeps out of the
+font panel, is among them).
+
+```rust
 pub fn monospace_families() -> Vec<String> {
     use objc2_app_kit::{NSFont, NSFontManager, NSFontTraitMask};
     let Some(mtm) = MainThreadMarker::new() else { return Vec::new() };

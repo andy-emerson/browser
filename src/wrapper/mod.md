@@ -83,6 +83,9 @@ platform (D49). Each platform's document takes these in this order:
   whole application, its windows and every view in them
   (`set_appearance`): GTK's `gtk-application-prefer-dark-theme` on
   Linux, the application's `NSAppearance` on macOS.
+- the **installed monospace fonts** (W1-c), for the terminal's Font
+  setting (`monospace_families`): pango's monospace families on Linux,
+  `NSFontManager`'s fixed-pitch fonts on macOS.
 - the **browser's keys** (D166): on Linux read by the container itself,
   ahead of the page for the keys a page may not take, and after it for
   the others, by what has GTK's focus (`on_command`, `mark_keyboard`); on
@@ -127,7 +130,7 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `watch_questions`, `ask_unsaved`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
 and `mock_capture`, and
 `catch_termination` (with its `Termination`), `set_appearance`,
-`system_appearance_changed` and `appearance_is_dark`, `watch_wake`, `menu_bar`
+`system_appearance_changed` and `appearance_is_dark`, `monospace_families`, `watch_wake`, `menu_bar`
 (with its `MenuBar` and its `show`), and `ViewWindow` (with its `new`,
 `build`, `window`, `show` and `choose_folder`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the

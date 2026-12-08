@@ -2,7 +2,9 @@
 // (src/wrapper/mod.md, build_terminal). It runs as part of the page's setup script,
 // before the page's own scripts, and gives the page a window.mako.screen()
 // that returns the terminal's text (every line of its buffer, scrollback
-// included), for the integration tests to read. It also tells the browser
+// included), and a window.mako.options() that returns xterm.js's font
+// family and size and its columns and rows, for the integration tests to
+// read. It also tells the browser
 // when the page's notice comes on screen, with a message that isn't a
 // terminal message ({"type":"test-notice"}), so the browser drops it and
 // logs it as ipc-dropped, with the page and its length: the page's one
@@ -11,8 +13,8 @@
 // The page keeps its terminal to itself, so this reaches it by watching two
 // globals being set. xterm.js defines window.Terminal when it loads; it is
 // replaced with a subclass that remembers the terminal the page makes.
-// The page then sets window.mako; screen is added to that object as it is
-// set. Both are accessor properties on window, so the page's own plain
+// The page then sets window.mako; screen and options are added to that
+// object as it is set. Both are accessor properties on window, so the page's own plain
 // assignments go through them unchanged.
 "use strict";
 (() => {

@@ -7381,12 +7381,14 @@ fn an_unread_trust_at_launch_is_told_apart() {
 }
 ```
 
-The version (the Human, 2026-12-04, Q1, D230): an older file, version 1
-or 2, is read with each key it lacks at its default (At launch as it
-was at quit, a member following the switch, unreported) and is written
-again at once as version 3, the settings it held kept. A version-2 file
-as the browser before passwords in addresses wrote it, every key but
-`address-passwords`, is no damage. A version-3 file lacking a key is
+The version (the Human, 2026-12-04, Q1, D230; W1-d): an older file,
+version 1, 2 or 3, is read with each key it lacks at its default (At
+launch as it was at quit, a member following the switch, the account's
+shell, the system's monospace font at 13 points, unreported) and is
+written again at once as version 4, the settings it held kept. A
+version-2 file as the browser before passwords in addresses wrote it,
+and a version-3 file as the browser before the terminal's settings
+wrote it, are no damage. A version-4 file lacking a key is
 damaged: that key, a `[trust]` member, or the table, each reported as
 missing and at its default, the file left as it is until the first
 change. This fails if an old file were left old, lost a setting it
@@ -12796,11 +12798,13 @@ their code (M5 part 2, T9 part b), against this shape:
   or an address as the address field writes it), `downloads` (`None` for
   the system's Downloads folder, D94, or a folder), `zoom` (one of T5's
   `ZOOM_LEVELS`), `appearance` (light, dark or the system's, the
-  default; M6 T34) and `option_as_meta` (the terminal's Option key as Meta,
-  the Mac's only, off by default, D166). `Settings::default()` is all of
-  those defaults.
+  default; M6 T34), `option_as_meta` (the terminal's Option key as Meta,
+  the Mac's only, off by default, D166), and the terminal's `shell`,
+  `terminal_font` and `terminal_font_size` (W1-b, W1-c: the account's
+  shell, the system's monospace font, 13 points). `Settings::default()`
+  is all of those defaults.
 - `Settings::to_toml` writes `settings.toml`'s text, version first
-  (`SETTINGS_VERSION`, 1); `Settings::from_toml(text, loads_folders)`
+  (`SETTINGS_VERSION`, 1 when these tests were written, 4 now); `Settings::from_toml(text, loads_folders)`
   reads it back value by value, giving the settings and the problems
   found, one line each naming its key: a value that can't be used falls
   back to its default alone, and a file that can't be read at all (not
@@ -12844,10 +12848,11 @@ fn settings_folder(tag: &str) -> std::path::PathBuf {
 ### The defaults and the file's text
 
 With no file every setting is its default: home is the launcher, the
-system's Downloads folder, actual size, Option as Option. The text
-written holds the version first, then every setting, and reads back as
-what was written, with nothing to report. This fails if a default is
-other than D180's, the version isn't first, or a value doesn't survive
+system's Downloads folder, actual size, Option as Option, the account's
+shell, the system's monospace font at 13 points. The text written holds
+the version first, then every setting, and reads back as what was
+written, with nothing to report. This fails if a default is other than
+D180's and W1's, the version isn't first, or a value doesn't survive
 being written and read.
 
 ```rust
@@ -13193,7 +13198,19 @@ fn each_damaged_value_falls_back_to_its_default_alone() {
     let (s, problems) = Settings::from_toml("version = 1\nzoom = 2\n", false);
     assert_eq!((s.zoom, problems), (2.0, vec![]), "an integer level; missing keys are their defaults, unreported");
 }
+```
 
+The terminal's settings (W1-b, W1-c) are read each on its own too: a
+Shell that isn't a full path or isn't text, a Font that isn't text or
+holds a control character, and a Font size that isn't a whole number
+from 9 to 32 each falls back to its default alone, reported by its key,
+the other two and the zoom kept. A Shell that is a full path with
+nothing there is no bad value here: it is kept, and checked as a
+terminal starts. This fails if a bad terminal setting is kept, costs
+another setting, or goes unreported, or the sizes' bounds or default
+move.
+
+```rust
 #[test]
 fn each_terminal_setting_falls_back_to_its_default_alone() {
     let good = Settings {
@@ -13237,7 +13254,18 @@ fn each_terminal_setting_falls_back_to_its_default_alone() {
     assert_eq!(*TERMINAL_FONT_SIZES.end(), 32);
     assert_eq!(DEFAULT_TERMINAL_FONT_SIZE, 13, "as the terminal's page drew it before the setting");
 }
+```
 
+A Shell is a full path, trimmed, kept whole with its spaces, and blank
+for the account's shell; a Font is one line of text no longer than
+`MAX_FONT_FAMILY`, blank for the system's monospace font, quotes and
+all (the page escapes them). The Settings window's list is the
+installed families each once, in alphabetical order whatever the case,
+none blank or unusable. This fails if a relative path or a bare name is
+taken as a Shell, a space splits one, a family's name with a control
+character is kept, or the list repeats, drops or misorders a family.
+
+```rust
 #[test]
 fn a_shell_is_a_full_path_and_a_font_one_line_of_text() {
     assert_eq!(shell_setting("  "), Ok(String::new()), "blank: the account's shell");
@@ -13658,11 +13686,11 @@ of 2026-11-25) is `SETTINGS_WIDTH` wide, with no heading of its own
 2026-12-05), so choosing a tab never resizes it. A panel is
 `SETTINGS_PADDING` above and below its groups, each group a
 `SETTINGS_HEADING` for its label and its rows. General's panel is
-General's four rows, and on the Mac Terminal's heading and Option as
-Meta's row too; Trust's is the Trust group, a row for its note, one for
-At launch and one for each member, and Block lists' heading and row.
-Trust's is the taller on both systems, the Mac's Terminal group
-included, so the window is one size on both. It is no panel of
+General's four rows, then Terminal's heading, its Shell and Font rows,
+and on the Mac Option as Meta's row too; Trust's is the Trust group, a
+row for its note, one for At launch and one for each member, and Block
+lists' heading and row. Trust's is the taller on both systems, the
+Mac's Option as Meta included, so the window is one size on both. It is no panel of
 the main window: the layout gives it no place, and the panels closing
 (`close_panels`) or the popup opening leave the panels' rule as it
 was, one panel at a time. This fails if the window is shorter
@@ -13914,12 +13942,14 @@ The Settings window's messages are its own, of a closed set: it is
 ready, a key that may close it (Escape or W, with all four modifiers
 given), a Home address typed (any text: Rust checks it), a default zoom
 (one of the steps only), an appearance (one of the three only), Option
-as Meta on or off, Choose… for the
+as Meta on or off, a Shell typed (any text), a terminal font family
+(any text) and a font size (a whole number from 9 to 32 only), Choose… for the
 downloads folder, Check for updates now, and a member of the trust
 switch with its setting, each only one this browser has. This fails if
 another view's message, an unknown field or key, a zoom that isn't a
-step, an appearance that isn't one, or a member or setting that isn't
-one is taken.
+step, an appearance that isn't one, a font size that isn't one, a Shell
+with arguments of its own, or a member or setting that isn't one is
+taken.
 
 ```rust
 #[test]

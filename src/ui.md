@@ -48,7 +48,7 @@ what it means:
 9. **The settings** are `settings.toml`, what the user set in the
    Settings window (`Settings`, `SettingsFile`, D180, D198), the trust
    switch's members among them (`TrustLinks`), the appearance
-   (`Appearance`), and the window's size and
+   (`Appearance`), the terminal's shell and font, and the window's size and
    keys (`settings_size`, `closes_settings`).
 10. **The favorites** are `favorites.toml`, the pages the user starred
    with the bar's star and the lanes starred whole, in named sections or
@@ -2556,8 +2556,10 @@ a row of tabs at its top, `SETTINGS_TABS` tall, General and Trust, and
 under it the shown tab's panel, `SETTINGS_PADDING` above and below its
 groups, each group a `SETTINGS_HEADING` for its small label and its
 rows. General's panel holds General, a `SETTINGS_ROW` for each of Home
-address, Downloads folder, Default zoom and Appearance, and on the Mac
-only, Terminal, one for Option as Meta. Trust's holds Trust, one for its
+address, Downloads folder, Default zoom and Appearance, and Terminal,
+one for Shell, one for Font (the family's list and the size's beside
+it, on one row, so General's panel stays shorter than Trust's and the
+window keeps its size), and on the Mac only one for Option as Meta. Trust's holds Trust, one for its
 note, one for At launch and one for each member of the trust switch
 (`MEMBERS`), then Block lists, `SETTINGS_LISTS_ROW` for their check,
 whose time goes under its button. The window is `SETTINGS_WIDTH` wide
@@ -2573,7 +2575,7 @@ size. The window isn't
 resizable, as Safari's Settings isn't: its size is its content's, and a
 bigger window would only show empty ground. It has no heading inside:
 its title bar says Settings, as Safari's does. A notice (a Home address
-refused, a folder that can't take downloads) makes its row taller, and
+refused, a folder that can't take downloads, a Shell refused) makes its row taller, and
 the panel then scrolls inside.
 
 ```rust
@@ -3817,6 +3819,13 @@ Today's kinds:
   a user name dressed as a site can't pass for where the password went;
   the password is never shown. One per sending, merging as other
   events' notices do. Acknowledge-only.
+- **`ShellFellBack`**: a new terminal's Shell setting isn't a program
+  the account can run (`viewer::runnable_shell`: not there, not a file,
+  not executable), so the terminal runs the account's shell instead (W1-b).
+  It names the setting's path, why, and the shell run, and where the
+  setting is. Acknowledge-only: it tells of the terminal that started,
+  and each terminal started so tells again, merging as identical
+  notices do.
 - **`PasswordRefused`**: an address typed with a password before its
   host was refused, the passwords-in-addresses member being at its safer
   form (the Human, 2026-12-04, b1). The error page says so in the page's
@@ -8449,6 +8458,22 @@ What the user sets in the Settings window (D180, D198), kept in
   characters as Mac terminals' convention has it (D166). It is the Mac's
   only: read and kept on Linux too, so one file means the same anywhere,
   but shown and applied only on the Mac.
+- **Terminal: Shell** (`shell`, W1-b): the program a new terminal runs,
+  as a full path, or empty (the default) for the account's shell. It is
+  started with no arguments, and `$SHELL` names it, as the account's
+  shell's own does. A path that isn't a program the account can run when
+  a terminal starts falls back to the account's shell for that terminal,
+  with a notice (`NoticeKind::ShellFellBack`; `main.md`, "A terminal").
+  A change applies to new terminals; one already running keeps its
+  shell.
+- **Terminal: Font** (`terminal-font`, W1-c): a family from the installed
+  monospace fonts, or empty (the default) for the system's monospace
+  font, as the terminal's page drew it before the setting.
+- **Terminal: Font size** (`terminal-font-size`, W1-c): a whole number
+  of points from `TERMINAL_FONT_SIZES`, 9 to 32, 13 by default (the size
+  the page drew before the setting). The font and its size apply to the
+  terminals already running as well as new ones (`main.md`,
+  `tell_terminal_font`).
 - **Trust** (`trust`): what the trust switch switches, each behaviour
   with its own setting (`TrustLinks`, below).
 - **At launch** (`trust-at-launch`, D227): whether the switch starts as
@@ -8748,7 +8773,9 @@ The file is TOML, as `navigator.toml` is, with its format's version first
 (D31's way), then every setting, each as one line a user can read and
 edit by hand: `home` and `downloads` as text (empty for the default),
 `zoom` as a number, `appearance` as `"system"`, `"light"` or `"dark"`,
-`option-as-meta` as `true` or `false`, `trust-at-launch` as
+`option-as-meta` as `true` or `false`, `shell` and `terminal-font` as
+text (empty for the default), `terminal-font-size` as a whole number,
+`trust-at-launch` as
 `"as-quit"` or `"always-untrusted"`, then a table,
 `[trust]`, with a line for each member, by its key (`blocking`,
 `site-data`, `history`, `address-passwords`), whose value is its setting: `"follow-trust"`,
@@ -8756,14 +8783,16 @@ edit by hand: `home` and `downloads` as text (empty for the default),
 written as its path's text; one whose path isn't valid UTF-8 is never
 chosen (`main.md`, "The settings"), so none is lost here.
 
-The version is 3 (the Human, 2026-12-04, Q1, D230): every key above is
-in every current file, since this browser writes them all, so one
-missing is damage, not a file from before the setting. An older file
-came before a setting: version 1 before the rule, written as its
-settings were added, and version 2 before passwords in addresses
-(`address-passwords`). A key an older file lacks is its default
-(`trust-at-launch` as it was at quit, a member following the switch),
-and the file is written again at once as the current version
+The version is 4 (W1-d, by D230's rule, the Human, 2026-12-04, Q1):
+every key above is in every current file, since this browser writes
+them all, so one missing is damage, not a file from before the setting.
+An older file came before a setting: version 1 before the rule, written
+as its settings were added, version 2 before passwords in addresses
+(`address-passwords`), and version 3 before the terminal's Shell, Font
+and Font size. A key an older file lacks is its default
+(`trust-at-launch` as it was at quit, a member following the switch,
+the account's shell, the system's monospace font at 13 points), and the
+file is written again at once as the current version
 (`SettingsFile::read`). A setting added later comes with the next
 version, read the same way.
 
@@ -8820,7 +8849,7 @@ found, one line each, naming its key:
 
 - A file that isn't TOML, has no version, or has one this browser doesn't
   know (one a later browser wrote) can't be read at all: every setting is
-  its default, and nothing of it is taken. Versions 1 and 2 are read as
+  its default, and nothing of it is taken. Versions 1 to 3 are read as
   the current version is, but for what a missing key means (below), and
   are marked `older`.
 - Otherwise each key is read on its own, and a value that can't be used
@@ -8830,9 +8859,14 @@ found, one line each, naming its key:
   Choose… would refuse (`downloads_choice`: not a folder, not writable,
   or an I/O error reaching it, such as a path through a file or one the
   user may not look in), a zoom that isn't one of the levels, an
-  appearance that isn't `system`, `light` or `dark`, an At launch value
-  that isn't `as-quit` or `always-untrusted`, or a value of the
-  wrong type. A key missing is its default: unreported in an older
+  appearance that isn't `system`, `light` or `dark`, a Shell that isn't
+  a full path (`shell_setting`), a Font that isn't one line of text
+  (`font_family_setting`), a Font size that isn't a whole number from 9
+  to 32, an At launch value that isn't `as-quit` or `always-untrusted`,
+  or a value of the wrong type. A Shell that is a full path is kept
+  whether or not a program is there now, as a downloads folder not
+  found is: it is checked as each terminal starts. So is a Font that
+  isn't installed now. A key missing is its default: unreported in an older
   file, which may come from before the setting existed; in a current
   file it is damage, reported as `missing`, as a value that can't be
   used is (At launch's among them, `launch`). A key the format doesn't
@@ -9056,7 +9090,13 @@ fn zoom_level(value: &toml::Value) -> Option<f64> {
 fn zoom_step(level: f64) -> Option<f64> {
     ZOOM_LEVELS.into_iter().find(|l| (l - level).abs() < 1e-9)
 }
+```
 
+A terminal's font size read is a whole number of points from
+`TERMINAL_FONT_SIZES`: an integer, not a float, so `13.5` is no size.
+`font_size_step` is the same for the Settings window's number.
+
+```rust
 fn terminal_font_size(value: &toml::Value) -> Option<u32> {
     match value {
         toml::Value::Integer(i) => u32::try_from(*i).ok().and_then(font_size_step),
@@ -9085,7 +9125,17 @@ pub fn home_setting(input: &str, loads_folders: bool) -> Result<String, Refused>
     }
     address_only(input, loads_folders)
 }
+```
 
+`shell_setting` is a Shell as the user typed it or the file holds it,
+trimmed: blank is the account's shell, and anything else must be a full
+path, kept whole (a space is part of it, never a break between
+arguments: W1-b has no arguments). Whether the path is a program that
+can be run is asked of the system (`viewer::runnable_shell`) by main,
+as the Settings window sets it and as each terminal starts, not here:
+a shell on a disk not mounted at launch is kept.
+
+```rust
 pub fn shell_setting(input: &str) -> Result<String, String> {
     let input = input.trim();
     if input.is_empty() {
@@ -9096,7 +9146,18 @@ pub fn shell_setting(input: &str) -> Result<String, String> {
     }
     Ok(input.to_string())
 }
+```
 
+`font_family_setting` is a terminal font family's name as the file
+holds it or the Settings window sends it, trimmed: blank is the system's
+monospace font, and a name is one line of text with no control
+character, no longer than `MAX_FONT_FAMILY` bytes. Whether that family
+is installed isn't asked here: one uninstalled since is kept, as the
+user's choice, shown in the Settings window as not installed, and the
+terminal's page draws in the system's monospace font while it is
+missing (`assets/terminal/terminal.html`).
+
+```rust
 pub const MAX_FONT_FAMILY: usize = 200;
 
 pub fn font_family_setting(input: &str) -> Result<String, String> {
@@ -9109,7 +9170,16 @@ pub fn font_family_setting(input: &str) -> Result<String, String> {
     }
     Ok(input.to_string())
 }
+```
 
+`font_families` is the list the Settings window offers: the installed
+monospace families as the platform lists them
+(`wrapper::monospace_families`: pango's on Linux, which are
+fontconfig's; AppKit's fixed-pitch fonts on the Mac), each once, in
+alphabetical order whatever the case, leaving out any name the setting
+couldn't hold.
+
+```rust
 pub fn font_families(names: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut names: Vec<String> = names.into_iter().filter(|n| font_family_setting(n).is_ok_and(|f| !f.is_empty() && f == *n)).collect();
     names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
@@ -9218,7 +9288,7 @@ given only when another setting had one. The file is set aside at the
 first change either way. No file at all is a first launch: nothing is
 unread.
 
-An older file (`older`: version 1 or 2) is written again at once as
+An older file (`older`: version 1, 2 or 3) is written again at once as
 the current version (the Human, 2026-12-04, Q1, D230), so the next
 launch reads a current file.
 The rewrite only fills in (`migrate`): each key the file lacked is
@@ -9432,7 +9502,11 @@ address typed (any text: main checks it, `home_setting`), a default zoom
 chosen (one of the levels only: another is dropped as the message is
 read, `zoom_step`), an appearance chosen (one of `Appearance`'s three
 only, or the message is dropped as it is read), Option as Meta turned on
-or off, Choose… pressed for
+or off, a Shell typed (any text: main checks it, `shell_setting` and
+`viewer::runnable_shell`), a terminal font family chosen (any text:
+main checks it, `font_family_setting`), a terminal font size chosen
+(one of `TERMINAL_FONT_SIZES` only: another is dropped as the message
+is read, `font_size_step`), Choose… pressed for
 the downloads folder (the folder comes from the system's chooser, never
 from the page), Check for updates now, and a member of the trust
 switch set (`trust`: a member and its setting, each only one of those
@@ -9517,10 +9591,14 @@ pub fn closes_settings(system: System, key: Chord) -> bool {
 What the Settings window's page is sent and shows: the settings (the downloads
 folder as the folder downloads go to now, the system's when none is
 chosen), the zoom's levels for its list, the appearance, whether Option as Meta is shown
-(the Mac only), when the block lists last updated (milliseconds since
+(the Mac only), the Shell, the terminal's font family and the installed
+monospace families for its list (`terminal_fonts`, `font_families`;
+empty until the window first opens, and read again at each opening,
+so a font installed since is offered), the font size and the sizes
+for its list, when the block lists last updated (milliseconds since
 the Unix epoch, which the page writes in the user's own way, or none
 before a first download) and whether a check is under way, and a notice,
-with the setting it is about (`home` or `downloads`): why what the user
+with the setting it is about (`home`, `downloads` or `shell`): why what the user
 set was refused; whether the window is open (`open`), so that it puts
 an unfinished Home address back as it closes, whatever closed it; and
 each member of the trust switch with its setting (`trust`, in `MEMBERS`'

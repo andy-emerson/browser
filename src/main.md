@@ -373,7 +373,8 @@ once the loop has ended, when there is no one left to tell.
 - `settings`, the settings' file (`ui::SettingsFile`, D180), described
   under "The settings"; the settings themselves are the UI's
   (`ui.settings`); `settings_notice`, the notice the Settings window
-  shows (under "The settings");
+  shows, and `terminal_fonts`, the installed monospace families its Font
+  list offers, read as it opens (both under "The settings");
 - `favorites`, the favorites' file (`ui::FavoritesFile`, M6 T16),
   described under "The favorites"; the list itself is the UI's
   (`ui.favorites`);
@@ -3670,7 +3671,9 @@ bytes more than its cleaned text), and so is
 the page saying it is ready (`terminal-ready`): from then on it takes
 input and draws the shell's output, and nothing else tells the tests so.
 A terminal's page, once ready, is told whether the Mac's Option key is
-Meta (`tell_option_as_meta`, "The settings"). A terminal that is the
+Meta (`tell_option_as_meta`, "The settings"), and its font and size
+(`tell_terminal_font`, the same), before the output held for it is
+written, so its first lines are drawn in the setting's font. A terminal that is the
 active viewer when its page says it is ready is given the keyboard then (`focus_ready_terminal`, O16): the keyboard was
 given to its view as it was arranged, before its page had loaded, and a
 terminal chosen on the launcher must take the keys typed next with no
@@ -4480,8 +4483,12 @@ frame extents, which are empty with no window manager (seen under
 Xvfb: 0 by 0, which centred Settings on the browser's corner); `close_settings` hides it. Each is logged as
 `settings-window`, with whether it is open (and on opening, whether it
 was), and the page is sent its state (`push_settings`), so it puts back
-a half-typed Home address as it closes; the menus follow, for Close
-row's item (`show_menus`). Its own window events
+a half-typed Home address or Shell as it closes; the menus follow, for Close
+row's item (`show_menus`). As it opens (not when it is open already)
+the installed monospace families are listed again for its Font list
+(`wrapper::monospace_families`, `ui::font_families`), so a font
+installed while the browser runs is offered at the next opening; the
+list is asked for then and not at launch, which never needs it. Its own window events
 (`settings_window_event`): its close button closes it, unless its folder
 chooser is up (`ui::settings_window_close`), and its gaining
 or losing the keyboard is kept (`keys`) and logged
@@ -4585,6 +4592,16 @@ its state after (`push_settings`):
 - **Appearance**: light, dark or the system's (`change_settings`, which
   applies it).
 - **Option as Meta**: on or off.
+- **Shell** (W1-b): the path typed, checked as a full path
+  (`ui::shell_setting`) and as a program this account can run
+  (`viewer::runnable_shell`), and taken, or refused with why ("This
+  can't be the shell: /bin/fsh isn't there."), the old value kept and
+  nothing saved, as a Home address is. Blank is taken: the account's
+  shell. It applies to new terminals.
+- **Font** and **Font size** (W1-c): a family (checked as the file's is,
+  `ui::font_family_setting`; the page offers only the installed ones)
+  or a size (the parser refused any other); every terminal running is
+  told (`change_settings`).
 - **Choose…**: the system's folder chooser (`choose_downloads`).
 - **Check for updates now**: the block lists' updater asks about both
   lists at once, as a trigger asks about the lists that are due, but
@@ -4705,7 +4722,7 @@ new folder (`wrapper::set_downloads_folder`), the platform a new
 appearance (`wrapper::set_appearance`, logged as `appearance`, with
 whether it is dark now: every page of ours and the windows follow it
 live, "The settings" in `ui.md`), the terminals are told a new
-Option key, and the file is written (`ui::SettingsFile::save`, logged as
+Option key, and a new font or size (`tell_terminal_font`), and the file is written (`ui::SettingsFile::save`, logged as
 `settings-saved`, or `settings-save-failed` with the pane told once, as a
 failed save of the navigator is). The bar and the menus follow, since
 Home and Actual Size depend on the settings (`push_bar`). It returns
@@ -4814,6 +4831,14 @@ is told it (`ToPage::OptionAsMeta`, which xterm.js takes as
 terminal's when it changes (`id` none). On Linux every terminal is told
 it is off, whatever the file says: Option is the Mac's key, and xterm.js
 reads the option on the Mac only besides.
+
+`tell_terminal_font` is the same for the settings Terminal: Font and
+Font size (W1-c), on both systems: each terminal's page is told the
+family and the size (`ToPage::Font`), as it is ready, and every
+running terminal's when either changes, so a font change reaches the
+terminals already open; the page fits the terminal to its new cells,
+and the shell is told its new size as for any resize. Each is logged
+(`terminal-font`).
 
 ```rust
 impl Browser {
@@ -4943,7 +4968,9 @@ impl Browser {
 (`ui::SettingsState`), open or closed, as the right pane is sent
 the downloads list, so it is current when it opens: the settings, the folder downloads go to now
 (`wrapper::downloads_folder`), the zoom's levels, the appearance, whether Option as Meta
-is shown (the Mac only), when the block lists last updated (the older of
+is shown (the Mac only), the Shell, the terminal's font family with the
+families listed as the window last opened (`terminal_fonts`), its size
+with the sizes (`ui::TERMINAL_FONT_SIZES`), when the block lists last updated (the older of
 the two lists' last good checks, a download or a 304, so the time both
 were known current; none until both have one) and whether a round is
 under way, the window's notice, and each member of the trust switch with
@@ -7066,9 +7093,19 @@ impl Browser {
 
 A terminal gets a terminal view and a shell, in a session
 (`viewer::Terminal`), which holds its output until the page is ready. The shell (`spawn_shell`) is the
-user's own, unless a test hook names another program (`test_shell`, under
-"Test hooks"), which the integration tests use to run a known shell or a
-test program. It starts at 80 by 24, which is also xterm.js's own size
+Shell setting's program (W1-b), started with no arguments, its path
+one argument whatever spaces it holds; with the setting empty, the
+account's own (`viewer::default_shell`). The setting is checked as each
+terminal starts (`viewer::runnable_shell`), since a program there when
+it was set may have gone since: one that isn't a program the account
+can run falls back to the account's shell for this terminal, with a
+notice (`ui::NoticeKind::ShellFellBack`, naming the path, why, and the
+shell run instead), logged as `shell-fell-back`; the setting is kept,
+for a disk mounted later. A test hook naming another program
+(`test_shell`, under "Test hooks") comes before either: the integration
+tests use it to run a known shell or a test program, and no setting is
+checked then. What is started is logged (`shell-started`, its program
+and arguments). It starts at 80 by 24, which is also xterm.js's own size
 before the page fits it; the page reports its size whenever that changes,
 once it has loaded too (`assets/terminal/terminal.html`). The shell's output
 and its end are sent as events with the view's key. A shell that couldn't
@@ -7111,8 +7148,8 @@ impl Browser {
 }
 ```
 
-`spawn_shell` starts the shell, with the view's sender for its output and
-its end.
+`spawn_shell` starts the shell, the program and arguments given or the
+account's shell, with the view's sender for its output and its end.
 
 ```rust
 fn spawn_shell(id: &str, argv: Option<Vec<String>>, to: &wrapper::ViewSender) -> Option<Pty> {
@@ -10548,8 +10585,8 @@ message goes through. The targets are:
 - `focus-probe`: logs which view has the keyboard, and what each view's
   page says of its own focus (`log_focus_probe`), so the tests can check
   that only the active viewer has the keyboard and a live caret (D176).
-- `paste`, `type` and `screen`: act on the focused terminal
-  (`drive_terminal`).
+- `paste`, `type`, `screen` and `terminal-options`: act on the focused
+  terminal (`drive_terminal`).
 - `grid`: logs what the focused table's grid shows (`log_grid`), with the
   message as a label.
 - `blocklists-fetch`: both block lists are asked about now, whatever
@@ -11175,6 +11212,10 @@ focused page isn't a terminal:
   of a pair with no other half), which a JavaScript string can.
 - `type`: keystrokes, sent through its page as the page sends typed input.
 - `screen`: logs its text, as the page reports it.
+- `terminal-options`: logs xterm.js's font family and size, and its
+  columns and rows (`terminal-options`), as the page's test hook reads
+  them (`assets/terminal/test-hooks.js`): the font the settings gave
+  it, as xterm.js holds it.
 
 `drive_terminal` takes the text as a JavaScript expression, made by the
 step (`run_script_step`): a string as its JSON, which is a JavaScript
