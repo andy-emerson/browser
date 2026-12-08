@@ -53,6 +53,23 @@
 # 3. Available memory. Asks the OS 1000 times each way (sysinfo, direct)
 #    and prints the value and the time per call, and the cgroup's limit.
 #
+# What the runs show and don't (2026-12-07 runs 3 and 4, and ROWS=100000):
+# - The worst peak over the estimate was 3.85 at 1M rows and 3.96 at 100k
+#   (a 64Ki-batch IPC file). W7-d's factor, x4.5, is headroom chosen above
+#   that, not a result of the data. The probe keeps the joined batch, the
+#   sorted copy and the filtered copy alive at once; a filter computed while
+#   an earlier result is still held would need about one copy more.
+# - The Parquet estimate is over only for files that record their decoded
+#   text size (all fixtures here, written by arrow-rs); table.md names the
+#   case where it can be under. CSV and NDJSON's sample estimate is this
+#   probe's, not table.md's, and was checked only on files whose rows look
+#   alike throughout.
+# - Typed values from text are shown for sort keys only: a filter compares
+#   a text-held column as text ("num_text < 5" kept 445 rows, not 5), so
+#   W7's filter must parse a column to its type before comparing.
+# - The cgroup limit is read from cgroup v1 only; v2 and parent cgroups are
+#   unchecked. Nothing here has run on a Mac.
+#
 # Needs cargo, strip, git and awk; Linux or macOS.
 set -euf
 repo=$(cd "$(dirname "$0")/../.." && pwd)
