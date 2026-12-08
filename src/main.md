@@ -1849,6 +1849,10 @@ impl Browser {
                         let safe = action == ui::NoticeAction::KeepSafe;
                         let mut s = self.ui.settings.clone();
                         s.ask.retain(|&m| m != missing);
+                        if missing == ui::Missing::TrustAtLaunch {
+                            // Set by the user, as in Settings: the launch's unread value is settled too.
+                            self.ui.launch_unread = false;
+                        }
                         let new = match missing {
                             ui::Missing::TrustAtLaunch => ui::Settings {
                                 trust_at_launch: if safe { ui::TrustAtLaunch::AlwaysUntrusted } else { ui::TrustAtLaunch::AsQuit },
@@ -4695,7 +4699,7 @@ impl Browser {
             M::Appearance { appearance } => self.change_settings(ui::Settings { appearance, ..self.ui.settings.clone() }),
             M::OptionAsMeta { on } => self.change_settings(ui::Settings { option_as_meta: on, ..self.ui.settings.clone() }),
             M::Shell { path } => {
-                let full = ui::shell_setting(&path).map_err(|why| format!("{path:?} {why}"));
+                let full = ui::shell_setting(&path).map_err(|why| format!("{path:?} is {why}"));
                 let checked = full.and_then(|shell| match shell.as_str() {
                     "" => Ok(shell),
                     p => match viewer::runnable_shell(Path::new(p)) {

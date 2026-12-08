@@ -7618,11 +7618,30 @@ fn a_question_still_open_is_kept_in_the_file_and_asked_again() {
     let one = Settings { ask: vec![Missing::Member(Member::History)], trust_at_launch: TrustAtLaunch::AsQuit, ..asked.clone() };
     let r = Settings::read(&one.to_toml(), false);
     assert_eq!((r.missing, r.settings.trust_at_launch, r.settings.trust.history), (vec![Missing::Member(Member::History)], TrustAtLaunch::AsQuit, Link::Safer));
-    for (bad, why) in [("ask = [\"zoom\"]", "isn't trust-at-launch"), ("ask = [7]", "isn't trust-at-launch"), ("ask = \"trust-at-launch\"", "not a list")] {
+    // A damaged ask can't say which questions were open: every trust
+    // setting is asked, the safer way, with the damage reported.
+    let every: Vec<Missing> = std::iter::once(Missing::TrustAtLaunch).chain(MEMBERS.map(Missing::Member)).collect();
+    for (bad, why) in [
+        ("ask = [\"zoom\"]", "isn't trust-at-launch"),
+        ("ask = [7]", "isn't trust-at-launch"),
+        ("ask = \"trust-at-launch\"", "not a list"),
+        ("ask = []", "no setting to ask about"),
+    ] {
         let text = Settings::default().to_toml().replace("\n[trust]", &format!("{bad}\n\n[trust]"));
+        assert!(text.contains("trust-at-launch = \"as-quit\""), "control: the file says as-quit");
         let r = Settings::read(&text, false);
-        assert!(r.problems.len() == 1 && r.problems[0].starts_with("ask (") && r.problems[0].contains(why) && r.missing.is_empty(), "{bad}: {r:?}");
+        assert!(r.problems.len() == 1 && r.problems[0].starts_with("ask (") && r.problems[0].contains(why), "{bad}: {r:?}");
+        assert_eq!(r.missing, every, "{bad}: every trust setting asked");
+        assert_eq!(r.settings.trust_at_launch, TrustAtLaunch::AlwaysUntrusted, "{bad}: so the launch is untrusted");
+        assert!(MEMBERS.iter().all(|&m| r.settings.trust.get(m) == Link::Safer), "{bad}: every member at its safer form");
     }
+    // Partly bad: its valid entries asked, the rest reported; repeats once.
+    let text = Settings::default().to_toml().replace("\n[trust]", "ask = [\"trust.history\", \"zoom\", \"trust.history\"]\n\n[trust]");
+    let r = Settings::read(&text, false);
+    assert_eq!((r.missing.clone(), r.problems.len()), (vec![Missing::Member(Member::History)], 1), "{r:?}");
+    assert_eq!(r.settings.trust_at_launch, TrustAtLaunch::AsQuit, "a valid list asks only what it names");
+    let twice = Settings { ask: vec![Missing::TrustAtLaunch, Missing::TrustAtLaunch], ..Settings::default() };
+    assert!(twice.to_toml().contains("ask = [\"trust-at-launch\"]\n"), "written once: {}", twice.to_toml());
     for m in [Missing::TrustAtLaunch, Missing::Member(Member::AddressPasswords)] {
         assert_eq!(Missing::from_key(&m.key()), Some(m));
     }
@@ -7645,11 +7664,18 @@ fn a_missing_settings_notice_offers_the_settings_own_choices() {
     assert_eq!(launch.actions(), &[NoticeAction::KeepSafe, NoticeAction::UseDefault]);
     assert_eq!(launch.label(NoticeAction::KeepSafe), "Keep untrusted at launch");
     assert_eq!(launch.label(NoticeAction::UseDefault), "Use \u{201c}as it was at quit\u{201d}");
-    assert!(launch.detail().contains("no At launch setting") && launch.detail().contains("started untrusted"));
+    assert_eq!(
+        launch.detail(),
+        "Mako needs your choice for At launch: an earlier version of settings.toml didn't say. Until you choose, Mako starts untrusted.",
+        "true at every launch, the file holding the safe value or not"
+    );
     let member = NoticeKind::SettingMissing(Missing::Member(Member::History));
     assert_eq!(member.label(NoticeAction::KeepSafe), "Keep \u{201c}Never record\u{201d}", "the Settings window's own words");
     assert_eq!(member.label(NoticeAction::UseDefault), "Follow the trust switch");
-    assert!(member.detail().contains("History"));
+    assert_eq!(
+        member.detail(),
+        "Mako needs your choice for History in Trust: an earlier version of settings.toml didn't say. Until you choose, it is \u{201c}Never record\u{201d}."
+    );
     let page = include_str!("../assets/chrome/settings.html");
     for m in MEMBERS {
         assert!(page.contains(&format!(">{}</option>", m.safer_label())), "{m:?}'s safer label is the page's");
@@ -13433,10 +13459,10 @@ fn a_shell_is_a_full_path_and_a_font_one_line_of_text() {
     assert_eq!(shell_setting("/bin/zsh"), Ok("/bin/zsh".to_string()));
     assert_eq!(shell_setting("/Users/a b/fish "), Ok("/Users/a b/fish ".to_string()), "kept whole: spaces are part of the path");
     for bad in ["zsh", "bin/zsh", "./zsh", "~/bin/fish", " /bin/zsh"] {
-        assert_eq!(shell_setting(bad), Err("isn't a full path".to_string()), "{bad}");
+        assert_eq!(shell_setting(bad), Err("not a full path".to_string()), "{bad}");
     }
     for bad in ["/bin/zsh\n", "/bin/\tzsh", "/bin/zsh\u{7f}", "\t", " \n "] {
-        assert_eq!(shell_setting(bad), Err("holds a control character, which Mako refuses in a Shell".to_string()), "{bad:?}: refused, not blank");
+        assert_eq!(shell_setting(bad), Err("a path with a control character, which Mako refuses in a Shell".to_string()), "{bad:?}: refused, not blank");
     }
     assert_eq!(font_family_setting(" "), Ok(String::new()), "blank: the system's monospace");
     assert_eq!(font_family_setting("Fira \"Code\""), Ok("Fira \"Code\"".to_string()), "quotes are the page's to escape");

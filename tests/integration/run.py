@@ -31914,7 +31914,7 @@ def scenario_older_settings():
         if answer == "keep-safe":
             check(f"{label}: ... its buttons are the setting's own: Keep untrusted at launch, Use “as it was at quit”",
                   run.get("buttons") == ["Keep untrusted at launch", "Use “as it was at quit”"], run.get("buttons"))
-            check(f"{label}: ... it says what was missing", "no At launch setting" in ((run.get("notice") or {}).get("detail") or ""),
+            check(f"{label}: ... it says what it needs", "needs your choice for At launch" in ((run.get("notice") or {}).get("detail") or ""),
                   run.get("notice"))
         written = settings_file(data) or ""
         check(f"{label}: {answer}: the answer is saved as version 4, trust-at-launch = \"{value}\"",
@@ -31964,6 +31964,43 @@ def scenario_older_settings():
     trust2, added2, _ = launch(data, "relaunched after History set")
     check(f"{label}: ... relaunched, At launch is still asked (untrusted, one notice)",
           trust2 == "untrusted" and added2 == ["setting-missing"], (trust2, added2))
+
+    # 2d. A damaged ask (a string, not a list) beside a file saying as-quit:
+    # every trust setting asked, untrusted, and the damage said.
+    v4 = (v3.replace("version = 3\n", "version = 4\n")
+          .replace('option-as-meta = false\n', 'option-as-meta = false\nshell = ""\nterminal-font = ""\nterminal-font-size = 13\n')
+          .replace('trust-at-launch = "as-quit"\n', 'trust-at-launch = "as-quit"\nask = "trust-at-launch"\n'))
+    data = WORK / f"older-damaged-ask-{time.time_ns()}"
+    write_unread_launch(data, v4)
+    trust, added, _ = launch(data, "a damaged ask")
+    panes = [e["detail"].get("notice") or "" for e in events(CURRENT["log"]) if e["event"] == "pane"]
+    check(f"{label}: a damaged ask asks every trust setting (At launch and the four members), untrusted, though the "
+          "file says as-quit and the switch was trusted at quit",
+          trust == "untrusted" and added == ["setting-missing"] * 5, (trust, added))
+    check(f"{label}: ... and the Sidebar says the ask couldn't be read", any("ask (not a list)" in n for n in panes), panes)
+
+    # 2e. A bad At launch too (hand-edited): both notices; the question's
+    # answer settles the launch's unread notice as well.
+    data = WORK / f"older-two-notices-{time.time_ns()}"
+    write_unread_launch(data, v4.replace('ask = "trust-at-launch"', 'ask = ["trust-at-launch"]')
+                        .replace('trust-at-launch = "as-quit"', 'trust-at-launch = "sometimes"'))
+    both = {}
+
+    def answer_both(st):
+        if not bar_ready():
+            return
+        tal = logged(is_event("notice-added", kind="trust-at-launch"), "the unread At launch notice")
+        ask = logged(is_event("notice-added", kind="setting-missing"), "the question")
+        both["seen"] = bool(tal and ask)
+        if not (tal and ask):
+            return
+        t = st.send("notices", {"type": "act", "id": ask["detail"]["id"], "action": "keep-safe"})
+        both["gone"] = logged(lambda e: e["event"] == "notice-gone" and e["detail"].get("id") == tal["detail"]["id"],
+                              "the unread At launch notice gone with the answer", after=t)
+
+    steps_run(None, answer_both, data_dir=data)
+    check(f"{label}: a bad At launch and its question give both notices; answering the question takes the other away",
+          both.get("seen") is True and bool(both.get("gone")), both)
 
     # 3. A whole version-3 file.
     data = WORK / f"older-whole-{time.time_ns()}"
@@ -32100,7 +32137,7 @@ def scenario_terminal_settings():
     check(f"{label}: ... and so does a family: DejaVu Sans Mono, the size kept",
           bool(seen.get("family told")) and str(f.get("fontFamily", "")).startswith('"DejaVu Sans Mono", ')
           and f.get("fontSize") == 28, f)
-    for name, why in (("plain", "isn't a program this account can run"), ("relative", "isn't a full path")):
+    for name, why in (("plain", "isn't a program this account can run"), ("relative", "is not a full path")):
         st_ = seen.get(f"shell {name}") or {}
         check(f"{label}: the Settings window refuses a Shell that {why}, says so, and keeps the old one",
               "This can't be the shell" in (st_.get("notice") or "") and why in (st_.get("notice") or "")

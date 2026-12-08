@@ -3975,12 +3975,12 @@ impl NoticeKind {
             NoticeKind::ShellFellBack { shell, why, fallback } => format!(
                 "{shell:?} {why}, so the new terminal runs your account's shell, {fallback}. Shell is in Settings, General."
             ),
-            NoticeKind::SettingMissing(Missing::TrustAtLaunch) => "settings.toml, from an earlier Mako, has no At launch \
-                setting, so Mako started untrusted. Keep starting untrusted, or start as it was at quit?"
+            NoticeKind::SettingMissing(Missing::TrustAtLaunch) => "Mako needs your choice for At launch: an earlier \
+                version of settings.toml didn't say. Until you choose, Mako starts untrusted."
                 .to_string(),
             NoticeKind::SettingMissing(Missing::Member(m)) => format!(
-                "settings.toml, from an earlier Mako, has no Trust setting for {}, so it is set to \u{201c}{}\u{201d}. \
-                 Keep that, or follow the trust switch?",
+                "Mako needs your choice for {} in Trust: an earlier version of settings.toml didn't say. Until you \
+                 choose, it is \u{201c}{}\u{201d}.",
                 m.name(),
                 m.safer_label()
             ),
@@ -8954,7 +8954,7 @@ impl Settings {
             terminal_font: &self.terminal_font,
             terminal_font_size: self.terminal_font_size,
             trust_at_launch: self.trust_at_launch,
-            ask: self.ask.iter().map(|m| m.key()).collect(),
+            ask: self.ask.iter().enumerate().filter(|(i, m)| !self.ask[..*i].contains(m)).map(|(_, m)| m.key()).collect(),
             trust,
         };
         toml::to_string(&text).expect("the settings are strings, numbers, a flag, a list of strings and a table of strings")
@@ -9190,27 +9190,39 @@ impl Settings {
                 problems.push(format!("{key} ({why})"));
             }
         }
-        let mut missing = Vec::new();
-        if let Some(toml::Value::Array(keys)) = table.get("ask") {
-            for key in keys {
-                match key.as_str().and_then(Missing::from_key) {
-                    Some(m) if !missing.contains(&m) => missing.push(m),
-                    Some(_) => {}
-                    None => problems.push(format!("ask ({key} isn't trust-at-launch or trust.<member>)")),
-                }
+        let mut missing: Vec<Missing> = Vec::new();
+        let mut ask = |m: Missing| {
+            if !missing.contains(&m) {
+                missing.push(m);
             }
+        };
+        if let Some(value) = table.get("ask") {
+            let keys = value.as_array().map(Vec::as_slice).unwrap_or_default();
+            for key in keys.iter().filter(|k| k.as_str().and_then(Missing::from_key).is_none()) {
+                problems.push(format!("ask ({key} isn't trust-at-launch or trust.<member>)"));
+            }
+            let valid: Vec<Missing> = keys.iter().filter_map(|k| k.as_str().and_then(Missing::from_key)).collect();
+            if value.is_array() && keys.is_empty() {
+                problems.push("ask (no setting to ask about)".to_string());
+            }
+            if valid.is_empty() {
+                // Damaged, it can't say which questions were open: every
+                // trust setting is asked, the safer way.
+                std::iter::once(Missing::TrustAtLaunch).chain(MEMBERS.map(Missing::Member)).for_each(&mut ask);
+            }
+            valid.into_iter().for_each(&mut ask);
         }
         let (keys, members) = required_in(version);
         for key in keys.iter().filter(|k| older && !table.contains_key(**k)) {
             match *key {
-                "trust-at-launch" => missing.push(Missing::TrustAtLaunch),
+                "trust-at-launch" => ask(Missing::TrustAtLaunch),
                 "trust" => {}
                 _ => problems.push(format!("{key} (missing)")),
             }
         }
         if let Some(trust) = table.get("trust").map_or(Some(None), |t| t.as_table().map(Some)) {
             for &m in members.iter().filter(|m| older && trust.is_none_or(|t| !t.contains_key(m.key()))) {
-                missing.push(Missing::Member(m));
+                ask(Missing::Member(m));
             }
         }
         for &m in &missing {
@@ -9317,13 +9329,13 @@ a shell on a disk not mounted at launch is kept.
 ```rust
 pub fn shell_setting(input: &str) -> Result<String, String> {
     if input.chars().any(char::is_control) {
-        return Err("holds a control character, which Mako refuses in a Shell".to_string());
+        return Err("a path with a control character, which Mako refuses in a Shell".to_string());
     }
     if input.trim().is_empty() {
         return Ok(String::new());
     }
     if !Path::new(input).is_absolute() {
-        return Err("isn't a full path".to_string());
+        return Err("not a full path".to_string());
     }
     Ok(input.to_string())
 }
