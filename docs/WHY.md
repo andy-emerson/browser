@@ -63,11 +63,11 @@ Where the platforms differ, a question can get a different answer on each platfo
 
 | Principle | Comes from | What it means | Guides | Evidence |
 |---|---|---|---|---|
-| **Simplicity** | The root: only the things | Focusing on the one thing keeps the code small, with fewer bugs, and easier to build and maintain. | The Simplicity tree | Through Minimalism and Familiarity, and directly D3, D5, D13, D27, D28, D31, D52, D55, D57, D58, D61, D62, D63, D71, D72, D73, D74, D80, D81, D84, D85, D86, D91, D93, D94, D98, D103, D105, D106, D107, D108, D109, D110, D111, D115, D116, D117, D119, D120, D121, D124, D125, D129, D132, D134, D135, D137, D138, D140, D144, D146, D149, D150, D158, D163, D164, D166, D168, D173, D175, D179, D180, D181, D182, D185, D186, D188, D192, D193, D195 |
+| **Simplicity** | The root: only the things | Focusing on the one thing keeps the code small, with fewer bugs, and easier to build and maintain. | The Simplicity tree | Through Minimalism and Familiarity, and directly D3, D5, D13, D27, D28, D31, D52, D55, D57, D58, D61, D62, D63, D71, D72, D73, D74, D80, D81, D84, D85, D86, D91, D93, D94, D98, D103, D105, D106, D107, D108, D109, D110, D111, D115, D116, D117, D119, D120, D121, D124, D125, D129, D132, D134, D135, D137, D138, D140, D144, D146, D149, D150, D158, D163, D164, D166, D168, D173, D175, D179, D180, D181, D182, D185, D186, D188, D192, D193, D195, D236, D238, D243, D244 |
 | **Security** | The root: all of the things | Keep the trusted from being corrupted by the untrusted. | The Security tree | Through Trust |
-| **Minimalism** | Simplicity | Build less: nothing the project doesn't need, and nothing before the milestone that needs it. | Drop it, Defer it | D6, D15, D16, D18, D19, D20, D22, D36, D42, D43, D47, D49, D50, D51, D54, D59, D64, D65, D72, D75, D79, D80, D89, D104, D109, D118, D126, D130, D131, D142, D172, D181, D188 |
-| **Familiarity** | Simplicity | Do what people expect. Developers don't invent anything new, and users don't learn anything new. | Meet expectations | D12, D17, D20, D27, D30, D32, D35, D38, D39, D40, D41, D45, D53, D56, D66, D76, D77, D78, D83, D87, D88, D90, D94, D95, D96, D97, D98, D99, D100, D101, D102, D104, D105, D112, D113, D114, D118, D121, D122, D123, D126, D128, D131, D136, D139, D141, D142, D143, D144, D145, D158, D159, D160, D161, D164, D166, D167, D168, D169, D170, D171, D172, D174, D176, D177, D178, D179, D180, D183, D188, D190, D192, D193, D194, D198. Made against it: D42, D127, D189, D199, D201, D202, D203, D204, D205, D206, D207, D209, D211, D212 |
-| **Trust** | Simplicity and Security | Rely on trusted parts to do their job, without rebuilding or second-guessing them. Where we must do the job ourselves, we're asking the user to trust our code instead, so we earn that trust and say plainly what remains. | Let it do its job, Leave it alone, Keep it apart, Harden it | D1, D2, D3, D7, D8, D9, D11, D12, D18, D19, D20, D21, D28, D30, D36, D44, D45, D46, D47, D48, D49, D50, D58, D60, D65, D66, D67, D68, D69, D70, D75, D76, D77, D82, D86, D87, D88, D93, D97, D102, D103, D106, D107, D110, D111, D158, D160, D162, D167, D170, D182, D183, D191, D195. Made against it: D92; D184 (an exception to D7, to be revisited after its test) |
+| **Minimalism** | Simplicity | Build less: nothing the project doesn't need, and nothing before the milestone that needs it. | Drop it, Defer it | D6, D15, D16, D18, D19, D20, D22, D36, D42, D43, D47, D49, D50, D51, D54, D59, D64, D65, D72, D75, D79, D80, D89, D104, D109, D118, D126, D130, D131, D142, D172, D181, D188, D233 |
+| **Familiarity** | Simplicity | Do what people expect. Developers don't invent anything new, and users don't learn anything new. | Meet expectations | D12, D17, D20, D27, D30, D32, D35, D38, D39, D40, D41, D45, D53, D56, D66, D76, D77, D78, D83, D87, D88, D90, D94, D95, D96, D97, D98, D99, D100, D101, D102, D104, D105, D112, D113, D114, D118, D121, D122, D123, D126, D128, D131, D136, D139, D141, D142, D143, D144, D145, D158, D159, D160, D161, D164, D166, D167, D168, D169, D170, D171, D172, D174, D176, D177, D178, D179, D180, D183, D188, D190, D192, D193, D194, D198, D234, D235, D237, D239, D240, D241, D242, D243, D244, D245, D246, D247, D248. Made against it: D42, D127, D189, D199, D201, D202, D203, D204, D205, D206, D207, D209, D211, D212 |
+| **Trust** | Simplicity and Security | Rely on trusted parts to do their job, without rebuilding or second-guessing them. Where we must do the job ourselves, we're asking the user to trust our code instead, so we earn that trust and say plainly what remains. | Let it do its job, Leave it alone, Keep it apart, Harden it | D1, D2, D3, D7, D8, D9, D11, D12, D18, D19, D20, D21, D28, D30, D36, D44, D45, D46, D47, D48, D49, D50, D58, D60, D65, D66, D67, D68, D69, D70, D75, D76, D77, D82, D86, D87, D88, D93, D97, D102, D103, D106, D107, D110, D111, D158, D160, D162, D167, D170, D182, D183, D191, D195, D233, D237, D241. Made against it: D92; D184 (an exception to D7, to be revisited after its test) |
 
 **Familiarity applied to the engine** (the Human, 2026-11-10): the engine's own behaviour is what people expect, because the browsers built on it behave that way. So it's where every feature starts. We depart from it only to optimize for the niche, which the engine isn't built for, or where it proves insufficient, and say why. Evidence: D20's list of what is left to WebKit, D45, D66, D76, D87, D95, D96, D99, D100, D101, D102, D159, D174, D189, D197. Made against it, for loaded pages: D97; for our dialogs on Linux: D114 as changed (one rule on both systems, over WebKitGTK's own box).
 
@@ -87,9 +87,11 @@ Where the platforms differ, a question can get a different answer on each platfo
 
 **A debug build may add logging, never behaviour** (the Human, 2026-11-28 09:00–09:07): a debug or test build differs from the release build only in what it records. It opens no port, takes no extra command, and loosens no check. Tests drive the app from outside, as a person would. It applies to both tracks, this repository and `mako-browser`. Evidence: the removal of the Chromium track's test-only remote debugging port (2026-11-28). **Scope** (the Human, 2026-11-28 09:15): it governs every build a person runs, debug or release. The `test-hooks` build (WHAT, "Test hooks") is outside it: it is never shipped or handed to anyone and exists only for the automated suite, which drives it with stand-in servers, exit timers and the pane's drag driver. Rejected: rewriting the suite to drive only from outside (weeks of work for no user-facing gain).
 
-**Take the safer path, and say so once** (the Human, 2026-12-01; worded 2026-12-04): when Mako can't honour a saved choice, or changes one on its own, it takes the safer path, says so once in the notice pane, and offers one click to what you chose. Never a dialog. Not at quit, where you are present and asked directly (D226). Evidence: D227 (trust at launch); D31 (a damaged lanes file set aside and said once); D230; the deferred Appearance notice. Reopen trigger: notices pile up at launch often enough to be noise.
+**Take the safer path, and say so once** (the Human, 2026-12-01; worded 2026-12-04): when Mako can't honour a saved choice, or changes one on its own, it takes the safer path, says so once in the right pane's Notices tab, and offers one click to what you chose. Never a dialog. Not at quit, where you are present and asked directly (D226). Evidence: D227 (trust at launch); D31 (a damaged lanes file set aside and said once); D230; the deferred Appearance notice. Reopen trigger: notices pile up at launch often enough to be noise.
 
 **A lean core: heavy capabilities are optional parts, fetched the first time you use them** (the Human, 2026-12-01). No optional part is built yet. Evidence: D225 (full Pandoc, and drawing Mermaid diagrams, as optional parts later). Reopen trigger: an optional part is needed by most users.
+
+**One state per file, shared by every page showing it** (proposed with E4, D236; **[Human to rule]**; not adopted). Wherever pages of Mako show the same file, they show one state of it, held in Rust: one set of edits, one download, one question about unsaved edits. The pages never talk to each other; each talks to Rust, and Rust tells the others. Scope, as proposed: a local file's working state (the Markdown editor's text today; a table's edits when Table editing comes). The one exception built: a page made from a link keeps a text of its own, read through its own check (D236). Evidence: D236, D240 (Reload's Discard drops the one text), D248 (one question per file). Reopen trigger, as proposed: two independent copies of one file are wanted.
 
 Optimization isn't a principle. It's the one justified exception to Simplicity, and the root itself guides it: being better at the one thing. Evidence: D5, D11, D13, D31, D32, D37, D43, D44.
 
@@ -1154,7 +1156,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** Every browser has one. Kept in memory, it keeps D50 (no history).
 - **Principles:** Familiarity, Minimalism.
 - **Changes:** D94.
-- **Changed by:** D172 (the list is a panel dropping from its button, over the page).
+- **Changed by:** D172 (the list is a panel dropping from its button, over the page); D244 (the list is the right pane's Downloads tab, opened by the bell; the Downloads button is gone).
 
 ### D105. Pop-ups, by how much is asked for
 - **Question:** How does a pop-up open?
@@ -1674,6 +1676,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
   - **Home's keys:** ⇧⌘H on the Mac (Safari), Alt+Home on Linux (Firefox).
 - **Reopen trigger reached:** on Linux a terminal takes every key, Ctrl+Tab included, so there is no keyboard way out of a terminal (the Agent's question, 2026-11-23; G33 in HOW).
 - **Changed by:** D202 (the way out of a terminal: Ctrl+Page Up/Down on Linux, ⇧⌘] and ⇧⌘[ on the Mac).
+- **Changed by:** D239 (the Markdown page's keys: ⇧⌘P / Ctrl+Shift+P, ⌘S / Ctrl+S); D246 (Quit, Ctrl+Q on Linux, joins the reserved set).
 
 ### D167. What the trust switch keeps: cookies (G28)
 - **Question:** Where do trusted pages keep cookies and site data, and when are an untrusted page's new cookies cleared?
@@ -1729,11 +1732,13 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Familiarity.
 - **Changes:** D131 (one side for every control; the shield inside the field).
 - **As built (approved by the Human, 2026-11-23):** left to right, Lanes (the lanes-pane button, a sidebar icon), Back, Forward, Reload, Home, New, the field, the shield and Downloads; on Linux, the ☰ menu last. Home sits right after Reload (Chrome's place); D171 didn't place it. The keyboard's order is the order seen.
+- **Changed by:** D244 (the Downloads button is gone; the bell, last, opens the right pane).
 
 ### D172. The downloads panel
 - **Decision** (the Human, 2026-11-22, the mockup "Bar and downloads panel"): the list drops from its button as a small panel, about 380 px wide, over the page rather than pushing it down; each download shows its name, progress and Pause, Resume and Cancel (greyed when they don't apply). The button never goes away.
 - **Principles:** Familiarity.
 - **Changes:** D104's look.
+- **Changed by:** D244 (the panel is replaced by the right pane's Downloads tab; a download starting opens nothing).
 
 ### D173. No system bus on Linux (G30)
 - **Decision** (the Human, 2026-11-22): accepted as built: with no system bus, or once it's lost, the browser runs on with wake checks off; launch checks and page-load checks still keep the lists current.
@@ -1798,6 +1803,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Familiarity, Simplicity.
 - **Settings and Keyboard Shortcuts as built:** see D188. Clear Browsing Data's semantics: see D188.
 - **Changed by:** D215 (searching from the address field is no longer excluded).
+- **Changed by:** D243 (Linux's ☰ menu is a short top level of submenus, with items hidden by the page's kind); D245 (the Mako menu's Quit is Mako's own item, "Quit Mako", which asks about unsaved edits); D246 (Linux gets Quit, Ctrl+Q, at the ☰ menu's foot); D239 (File's Download Markdown and View's Show Editor or Show Preview).
 
 ### D181. The Sidebar's width
 - **Question:** With lanes of up to three pages, how wide is the Sidebar?
@@ -1891,7 +1897,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Decision** (the Agent, 2026-11-23, T9a and T9b, approved by the Human, 2026-11-23; Simplicity: one window; Familiarity: Chrome, Firefox):
   - **The settings page** shows in a lane of its own. There is at most one at a time, and it is never saved in `navigator.toml`, which stays at version 4.
   - **Keyboard Shortcuts and Clear Browsing Data…** are panels over the page: they are read and dismissed. A lane's page would be a new viewer kind saved in the navigator's format, which outlives the change.
-  - **Linux's ☰ menu** is a trusted view of ours, not GTK's menu or popover, which would draw in the theme's blue and be out of the tests' reach. It uses sections, not submenus.
+  - **Linux's ☰ menu** is a trusted view of ours, not GTK's menu or popover, which would draw in the theme's blue and be out of the tests' reach. It used sections, not submenus, until D243 (a short top level of submenus).
   - **Clear Browsing Data…** starts with all three choices checked (Chrome), and Clear is greyed with none checked.
     - "Cookies" clears all site data, not the cache.
     - HSTS is never cleared, on either system, because macOS has no public type for it.
@@ -1911,6 +1917,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Changes:** D180.
 - **Changed by:** D198 (Settings becomes a panel from a bar button, built in M6).
 - **Changed by:** D206: Settings is a window of its own; an old file's settings page is dropped on reading (D200).
+- **Changed by:** D243 (the ☰ menu's sections become submenus).
 
 ### D189. The find bar's count
 - **Question:** Chrome, Firefox and Epiphany show "2 of 3". WebKitGTK's found-text gives a count only, and WebKit moves the page's selection itself, so a position we count can disagree with where the engine is (it did, in tests). macOS's find gives no count.
@@ -2022,6 +2029,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** Nothing loads or reaches the network until the user chooses, and the user who quit trusted is not signed out by a surprise untrusted load (draft 1's C21). The arrangement the user made is kept. Over (b): a launch would load a page untrusted with no action of the user's. Over (a): the user's arrangement would be lost.
 - **Principles:** The shield's one rule; Security; Familiarity (the arrangement kept). **Changes:** D54, D39 (kept until a restart).
 - **Reopen trigger:** Users expect the last lane to come back loaded.
+- **Confirmed** (the Human, 2026-12-07, at W5's review): the launcher shown at launch is this decision's design, not a fault.
 
 ### D202. The way out of a terminal (G33)
 - **Question:** On Linux a terminal takes every key, so only a click left it (D166's reopen trigger). On the Mac, ⌃Tab reaches the terminal.
@@ -2057,6 +2065,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Kept since** (the Human, 2026-12-04): Linux's Settings window takes Escape and Ctrl+W, as GNOME dialogs do. Each system's bar carries only its own icon (☰ on Linux, the gear on the Mac), placed by Rust when the page is served, so neither ships the other's unused icon.
 - **Principles:** Familiarity. **Changes:** D198 (panel → window), D188.
 - **Reopen trigger:** None.
+- **Changed by:** D242 (the groups are in two tabs, General and Trust).
 
 ### D207. The Sidebar's tabs: Open, History, Favorites
 - **Decision** (the Human, 2026-11-25 10:58–11:04; N1, 2026-11-26 12:52): three tabs, alike in look and behaviour. History and Favorites are complete lists with a filter. Clicking an item opens it as a new lane in Open. History's foot has Clear History, with a confirmation in place.
@@ -2245,6 +2254,8 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Familiarity (GitHub's toggle); Trust (Mako writes only downloads); Minimalism.
 - **Closes:** G36.
 - **Reopen trigger:** Downloading to save proves too slow in use (many small edits to one file).
+- **Built in W5** (the Human, 2026-12-07): D233–D241 settle the editor's design; a download with no downloads folder is listed as failed (the Human, 2026-12-05 09:25, L4); a new, empty document comes from the launcher's New Markdown card, titled "Untitled" and downloaded as `Untitled.md`.
+- **Changed by:** D240 and D247 (Reload and leaving a page ask too, not only closing and quitting); D245 (quitting asks through Mako's own Quit; the Dock's Quit, logging out and a termination signal still can't ask, and lose unsaved edits).
 
 ### D227. Trust at launch: as it was at quit, by a setting (changes D154)
 - **Question:** D154 starts every launch untrusted. The Human found it annoying. Should the switch be remembered?
@@ -2301,6 +2312,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Intended uses, not built:** a developer feed behind the Develop toggle (W11); a summary of what blocking caught.
 - **Changes:** D141, D190 (the notice icon and its panel).
 - **Reopen trigger:** the floating pane feels crowded beside the Sidebar.
+- **Changed by:** D244 (the notice pane is the right pane's Notices tab, beside Downloads; the bell opens it at the tab most relevant).
 
 ### D230. Settings files carry a version, and migration fills only what's missing
 - **Question:** What does a settings file from before a setting existed mean, and how is it brought up to date?
@@ -2341,4 +2353,136 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** Most JSON isn't a table (only newline-delimited JSON is), and opening it in the grid showed an error where the browser used to show text.
 - **Rejected:** JSON opening in the grid by itself, as W6's third task first built it.
 - **Principles:** Familiarity (a JSON file looks as it does in other browsers).
+- **Reopen trigger:** None.
+
+### D233. The Markdown editor is a plain text area in a page of ours (W5, E1)
+- **Question:** What does the Markdown editor edit in?
+- **Options:** (a) a plain text area in a trusted page of our own. The other options put in W5's planning are not recorded here.
+- **Decision** (the Human, 2026-12-04, E1): (a). Monospace, Tab inserts a tab, the engine's own undo, and dragging text within the editor allowed (the Human's small rulings). The page is a trusted view, as the terminal's is: bundled, with a message channel whose every message is read into a closed set before Rust acts on it (D7).
+- **Why:** The text area is the engine's own control: typing, selection, undo, input methods and accessibility come with it, with no package added. A trusted page of ours keeps the file's text out of any web page.
+- **Principles:** Trust (Let it do its job: the engine's control); Minimalism (no editor package); Security (the text in a level-1 view).
+- **Reopen trigger:** syntax colours are wanted (left out of W5).
+
+### D234. A split's preview redraws on every change, one render at a time (W5, E2)
+- **Question:** When does the preview beside the editor redraw?
+- **Options:** (a) on every change, with at most one render running and exactly one more for changes made during it, no timer. The other options put are not recorded here; a pause or debounce would need a timer, which D57 rules out.
+- **Decision** (the Human, 2026-12-04, E2; kept for the split only, 2026-12-05): (a), in a split only. An unsplit preview renders when the user switches to it, never as the text changes. The engine's reload keeps the preview's scroll.
+- **Why:** The preview keeps up as fast as rendering allows and never falls more than one render behind, with no number anyone picked. Live preview is what the split is for; an unsplit preview isn't seen while editing.
+- **Principles:** no timers (D57); Familiarity (a live preview).
+- **Reopen trigger:** rendering a large file makes typing lag.
+
+### D235. The Markdown page's bar (W5, E3)
+- **Question:** Where do a Markdown page's Edit · Preview, Split and Download controls go?
+- **Options:** (a) a small bar at the top of the Markdown page. The other options put are not recorded here.
+- **Decision** (the Human, 2026-12-04, E3): (a). Edit · Preview as one toggle, then Split and Download, in greys. In Preview the editor's page is cut to its bar over the rendered page.
+- **Why:** GitHub's file view puts its Preview and Code toggle at the top of the file; the controls sit with the page they act on, not on the browser's bar.
+- **Principles:** Familiarity (GitHub); the colour rule.
+- **Reopen trigger:** None.
+
+### D236. One set of edits per file, shared by every page showing it (W5, E4)
+- **Question:** When two pages show the same file (a split's two halves, or the same file in two lanes), whose edits are they?
+- **Options:** (a) one set of edits per file, held in Rust and shared by every page showing it. The other options put are not recorded here.
+- **Decision** (the Human, 2026-12-05, E4): (a). The pages never talk to each other: each sends its edits to Rust, and Rust sends the others the text. A page made from a link has a text of its own, read through its own check, so a page the user named never fills a text a link's page then shows (the review of ed2961e). Proposed as a principle (Principles, "One state per file", for the Human to rule).
+- **Why:** One file is one document: two pages of it can't disagree, a download writes the one text, and the unsaved-edits question is asked once per file. Pages that don't talk keep D7's rule that a page reaches only the browser.
+- **Principles:** Simplicity; Security (D7).
+- **Reopen trigger:** two independent copies of one file are wanted, for example to compare.
+
+### D237. A split is kept over a restart; unsaved edits are not (W5, E5)
+- **Question:** What of a Markdown page's mode and edits outlives a restart?
+- **Options:** (a) the layout kept, each half with its mode, and the edits lost (D226). The other options put are not recorded here.
+- **Decision** (the Human, 2026-12-05, E5): (a). `navigator.toml` version 7 adds a page's `mode` (`edit`, `split-edit`, `split-preview`; none is Preview); version 6 files read with no modes. A new document isn't saved at all.
+- **Why:** The arrangement is the user's and is kept, as lanes and sections are (D201). Edits kept by Mako would be a write Mako makes on its own, which D226 rules out: saving is downloading.
+- **Principles:** Familiarity (the arrangement kept); Trust (Mako writes only downloads, D226).
+- **Changes:** `navigator.toml` (version 7, after D231's version 6).
+- **Reopen trigger:** users lose edits to a restart they didn't choose.
+
+### D238. The split: the editor keeps the bar, the preview has none (W5, E6 and the split design)
+- **Question:** In a split, which half has the bar, and what does each button do there?
+- **Decision** (the Human, 2026-12-05 06:22–06:41, E6 settled by the split's design): the editor, on the left, keeps its bar, with Edit and Preview greyed, Split active (it unsplits, closing the preview and leaving the editor in Edit) and Download active. The preview, on the right, has no bar. Split is greyed when the lane already holds three pages (D177). Closing either half, or dragging it away, leaves the other in its own mode.
+- **Why:** One bar per split, on the half that edits, so nothing is shown twice; the preview is read, not driven.
+- **Principles:** Simplicity.
+- **Reopen trigger:** None.
+
+### D239. The editor's keys (W5, E7)
+- **Question:** Which keys toggle Edit and Preview and download?
+- **Decision** (the Human, 2026-12-05, E7, by D166): ⇧⌘P on the Mac and Ctrl+Shift+P on Linux toggle Edit and Preview (GitHub's key), as View's Show Editor or Show Preview. ⌘S and Ctrl+S download, as File's Download Markdown.
+- **Why:** D166: a key that exists in one place keeps its meaning there. GitHub's toggle key is the one its users know, and Save's key is Download here, as saving is downloading (D226).
+- **Principles:** Familiarity. **Changes:** D166 (two keys added for the Markdown viewer).
+- **Reopen trigger:** None.
+
+### D240. Reload with unsaved edits asks first (W5, E8)
+- **Question:** What does Reload do to a Markdown page whose file has unsaved edits?
+- **Options:** (a) ask, as closing does. The other options put are not recorded here.
+- **Decision** (the Human, 2026-12-05, E8): (a). Reload asks whenever the file has unsaved edits, the last page showing it or not, since Discard drops the one text every page of the file edits (D236). Without edits, Reload renders the preview again from the text being edited, or reads the file.
+- **Why:** Reload is where a browser user expects to lose a page's state, and an editor asks before losing a document's edits; asking meets both.
+- **Principles:** Familiarity.
+- **Reopen trigger:** None.
+
+### D241. Edited with line feeds, downloaded with the file's own line endings (W5, E9)
+- **Question:** A file of carriage-return line feeds: what does the editor hold, and what does a download write?
+- **Options:** (a) edit with line feeds alone; download with the file's own line endings. The other options put are not recorded here. Holding the carriage returns in the editor isn't one: the engine's text area turns every carriage return and line feed into a line feed, so the page's copy and Rust's would differ at every line.
+- **Decision** (the Human, 2026-12-05, E9): (a). A file read with `\r\n` lines is downloaded with them; one with none is downloaded with line feeds. What reading changed for good stays changed: a bad byte is U+FFFD, a lone carriage return a line feed, and a file of mixed endings comes back with `\r\n` throughout.
+- **Why:** An unedited download of a Windows file is the same bytes again, and the editor works on the text as the engine holds it.
+- **Principles:** Familiarity (editors keep a file's line endings); Trust (the engine's text area as it is).
+- **Reopen trigger:** a file of mixed endings needs them kept.
+
+### D242. Settings in tabs: General and Trust (W5 amendment)
+- **Question:** The Settings window's groups had grown taller than the window. How are they arranged?
+- **Decision** (the Human, 2026-12-05 09:25): a row of tabs at the window's top, showing one panel at a time. **General** holds the General group (Home address, Downloads folder, Default zoom, Appearance) and, on the Mac, the Terminal group (Option as Meta). **Trust** holds the Trust group (At launch and the members) and the Block lists group. An Extensions tab comes with the Extensions milestone, and Develop later (W11). As built: the window opens at General, and a notice's Settings button opens it at the tab its setting is on; the window is as tall as the taller panel, so choosing a tab never changes its size (the Agent's choice, not checked against any one app); the tab is never saved.
+- **Why:** Tabs are the familiar form of an app's settings window (Safari's), and they leave room for the tabs to come.
+- **Principles:** Familiarity.
+- **Changes:** D206 (groups in one window become tabs); M6's T35 (the window's layout).
+- **Reopen trigger:** a tab's panel needs to scroll at the window's size.
+
+### D243. Linux's ☰ menu: a short top level of submenus (W5 amendment; reverses D188's "sections, not submenus")
+- **Question:** With every command in it, Linux's ☰ menu of sections was taller than an 800 px window, so it scrolled under the bar, and it grew with every command. How should it be arranged?
+- **Options:** (a) keep one menu of sections, every item one press away (Firefox's and Chrome's ☰ menus); (b) a short top level of submenus mirroring the Mac's menu bar, then Settings…; (c) hide what never applies to the page's kind and grey what doesn't apply now.
+- **Decision** (the Human, 2026-12-05 09:25): (b) and (c). The top level is File, Edit, View, History, Window and Help, then Settings…, then Quit (D246). A submenu opens in place, in the same box, with a "‹ File" header row that goes back (GNOME's popover menus). An item that can never apply to the active viewer's kind is hidden, and one that applies but not now is greyed. The Mac's menu bar is unchanged, and greys only. **Done differently:** the plan had submenus slide in; as built nothing slides, because GTK's slide is an animation and the page has no timers (the Agent's choice, flagged).
+- **Why:** The menu stays one screen tall at the window's minimum size and doesn't grow with each command; it mirrors the Mac's menus, so the two systems keep one arrangement; hiding by kind keeps a submenu to what can ever act there.
+- **Rejected:** (a), for its height.
+- **Principles:** Familiarity (GNOME's apps' main menu); Simplicity (one arrangement on both systems); no timers (D57).
+- **Changes:** D188 (its "sections, not submenus"); D180 (Linux's menu).
+- **Reopen trigger:** a submenu grows too tall for the minimum window.
+
+### D244. The right pane: Notices and Downloads, one bell (W5 amendment)
+- **Question:** The bar had a Downloads button with its panel and a bell with the notice pane. Should they stay apart?
+- **Options:** (a) keep them apart, as before; (b) one pane on the right with two tabs, Notices and Downloads, opened by one button.
+- **Decision** (the Human, 2026-12-05 10:31): (b). The pane floats over the page area's right edge as the notice pane did (D229), with tabs in the Sidebar's style. The bell is its one button: it counts open notices on its badge and draws the downloads under way as one thin progress track. A download starting opens nothing. As built: the bell opens the pane at Notices while any notice is open, else at the tab shown last; Show Downloads opens it at Downloads; a notice at launch at Notices; the last tab is kept in memory only.
+- **Why:** One place on the right for what the browser has to tell, and one fewer button on the bar. A download that opens a pane by itself takes the user's eye from the page; the bell's track says it is under way.
+- **Rejected:** (a).
+- **Principles:** Simplicity; Familiarity (Safari's toolbar shows downloads' progress on its button).
+- **Changes:** D104, D171 and D172 (the Downloads button and its panel); D229 (the notice pane becomes the right pane's Notices tab).
+- **Reopen trigger:** users miss a download because nothing opened.
+
+### D245. Quit asks about unsaved edits: Mako's own Quit on the Mac (W5 amendment)
+- **Question:** The Mac's predefined Quit (AppKit's `terminate:`) ends the app with no word to the browser before its loop ends, so it can't ask about unsaved edits (D226). How does ⌘Q ask?
+- **Options:** (a) keep AppKit's predefined Quit, losing edits at ⌘Q; (b) Mako's own Quit item in its place, running the same questions as closing the window.
+- **Decision** (the Human, 2026-12-05 12:00): (b). ⌘Q and Quit Mako ask about each file with unsaved edits in turn, one question per file over a page showing it, as a Mac document app does when it quits; Cancel on any stops the quit. The item is titled "Quit Mako", as every Mac app's is (confirmed during the review, 2026-12-06/07). AppKit's quit from outside the menu bar (the Dock's Quit, logging out) and a termination signal still don't ask: the browser hears of them too late, and edits are lost there.
+- **Why:** D226 says quitting with edits not downloaded asks first; only an item of Mako's own can.
+- **Rejected:** (a), against D226.
+- **Principles:** Familiarity (TextEdit's quit); D226.
+- **Changes:** D180 (the Mako menu's Quit is Mako's own item).
+- **Reopen trigger:** a public way to hear AppKit's terminate in time, so the Dock's Quit can ask too.
+
+### D246. Quit on Linux: Ctrl+Q, at the foot of ☰ (W5 amendment)
+- **Question:** Linux had no Quit item or key. Where does it go?
+- **Decision** (the Human, 2026-12-05 12:00): Quit, Ctrl+Q, at the foot of the ☰ menu (D243), titled "Quit" as GNOME's apps title it (confirmed during the review). It asks as the Mac's does (D245). Ctrl+Q is reserved: a page can't take it, as in Firefox there.
+- **Why:** GNOME's apps and Linux browsers have Quit at the foot of their main menu with Ctrl+Q; reserving it keeps a page from stopping the quit.
+- **Principles:** Familiarity.
+- **Changes:** D166 (Ctrl+Q added to the reserved set); D180 (Linux's menu).
+- **Reopen trigger:** None.
+
+### D247. Leaving a page with unsaved edits asks first (W5 amendment)
+- **Question:** An address typed over a Markdown page with unsaved edits replaced it and lost them with no word. Should leaving ask?
+- **Decision** (the Human, 2026-12-05 12:03, task 12; widened and refined during the review, 2026-12-06/07): leaving a page in its own place asks as closing it does, whenever the change would leave a text with unsaved edits shown by no page: an address typed or dropped in the bar, a suggestion chosen under the field (both confirmed during the review), Home, and a link in its preview to another Markdown file. A refused address asks nothing. Back and Forward never leave a Markdown page. **Cancel** gives the address field back with the text typed and the caret or selection exactly as it was at Return (the Human, 1c); a chosen suggestion's text comes back with the caret at its end. A Download that fails over a page whose view has since gone doesn't reopen the field (accepted).
+- **Why:** Whatever loses the edits, the user is asked first, as a browser asks before a page with a leave handler is left.
+- **Principles:** Familiarity; D226.
+- **Changes:** D226 (leaving asks, not only closing and quitting).
+- **Reopen trigger:** None.
+
+### D248. The unsaved-edits question as built (W5)
+- **Question:** What exactly is asked, and what do its answers do?
+- **Decision** (W5 task 4; the rulings during the build and the review, 2026-12-06/07): the Mac's save question, as TextEdit asks it, with Download for Save: the file's name in the heading and, under it, what Discard does; **Download** (the default, Return), **Discard**, **Cancel** (Escape), in the page's dialog box. The heading wraps within the box, so a long name is shown whole (the Human's look, 2026-12-07). Download waits for its download and takes the step again; if it fails the step isn't taken. Discard drops the text, and every page of the file reads it again; on a never-saved new document it empties the text with nothing read, and the step goes on: a close closes it (confirmed), and Reload's Discard leaves it open in Edit, emptied. A text has unsaved edits while an edit has been applied since it was read or since the last download of it that succeeded; undoing every edit is more edits.
+- **Why:** The familiar question for losing a document's edits; one question per file can say which file it means.
+- **Principles:** Familiarity (TextEdit); D226.
 - **Reopen trigger:** None.
