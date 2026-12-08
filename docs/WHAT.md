@@ -862,8 +862,7 @@ The dialogs refactor (D186), permission prompts and saved passwords moved to the
 
 These are not mapped and not assigned to a milestone:
 
-- More settings, each approved case by case (D22, D180): which block lists, the terminal's shell and font size, the secrets manager's own.
-- A branching history (D50, D168).
+- More settings, each approved case by case (D22, D180): which block lists, the secrets manager's own.
 - Bookmarks, until G31 places them.
 
 Excluded from v1 by decision:
