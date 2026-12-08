@@ -3826,6 +3826,18 @@ Today's kinds:
   setting is. Acknowledge-only: it tells of the terminal that started,
   and each terminal started so tells again, merging as identical
   notices do.
+- **`SettingMissing`**: an older `settings.toml` lacked At launch or a
+  member of the trust switch, which its version required (`Missing`,
+  under "The file's text"), so Mako took the safe value. It says what
+  was missing, and asks with the setting's own two choices, its labels
+  the kind's (`label`): for At launch, **Keep untrusted at launch**
+  (`KeepSafe`: Always untrusted) or **Use "as it was at quit"**
+  (`UseDefault`: As quit); for a member, **Keep** its safer form, in the
+  Settings window's words (`Member::keep_label`, "Never record"), or
+  **Follow the trust switch**. Main saves the answer. Its condition: the
+  question still unanswered (`NoticeConditions`' `missing`), so setting
+  At launch or the member in Settings takes it away too. One per
+  question.
 - **`PasswordRefused`**: an address typed with a password before its
   host was refused, the passwords-in-addresses member being at its safer
   form (the Human, 2026-12-04, b1). The error page says so in the page's
@@ -3907,7 +3919,8 @@ and the user hasn't set it since, `Ui::launch_unread`), whether a
 page has no view: the ids of the navigator's pages, in any lane, with
 neither a view nor an error page in their place, and whether a typed
 address's password opens now (`passwords_open`: the passwords-in-addresses
-member's looser form).
+member's looser form), and which older file's questions are still
+unanswered (`missing`, `Ui::missing_settings`).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -5398,7 +5411,9 @@ bar's state are computed with:
   last state sent to the right pane's notices, so an unchanged one isn't sent
   again; and `launch_unread`, whether At launch couldn't be read at
   launch and hasn't been set since, the trust-at-launch notice's
-  condition;
+  condition, and `missing_settings`, the older settings file's questions
+  (`Missing`) not yet answered, in the notice or by setting it in
+  Settings, the setting-missing notices' condition;
 - `downloads`, the downloads list (below), which main changes directly;
   the right pane's Downloads tab shows it.
 - `icons`, each page's icon (D170) as the pane is sent it, by page id: in
@@ -8500,8 +8515,8 @@ What the user sets in the Settings window (D180, D198), kept in
   but shown and applied only on the Mac.
 - **Terminal: Shell** (`shell`, W1-b): the program a new terminal runs,
   as a full path, or empty (the default) for the account's shell. It is
-  started with no arguments, and `$SHELL` names it, as the account's
-  shell's own does. A path that isn't a program the account can run when
+  started as the account's shell is, as a login shell with no arguments,
+  and `$SHELL` names it. A path that isn't a program the account can run when
   a terminal starts falls back to the account's shell for that terminal,
   with a notice (`NoticeKind::ShellFellBack`; `main.md`, "A terminal").
   A change applies to new terminals; one already running keeps its
@@ -8856,12 +8871,24 @@ them all, so one missing is damage, not a file from before the setting.
 An older file came before a setting: version 1 before the rule, written
 as its settings were added, version 2 before passwords in addresses
 (`address-passwords`), and version 3 before the terminal's Shell, Font
-and Font size. A key an older file lacks is its default
-(`trust-at-launch` as it was at quit, a member following the switch,
-the account's shell, the system's monospace font at 13 points), and the
-file is written again at once as the current version
-(`SettingsFile::read`). A setting added later comes with the next
-version, read the same way.
+and Font size. What each version required (`required_in`) is what this
+browser wrote in it: version 1 nothing; version 2 the seven keys it had
+(`REQUIRED_SINCE_2`) and the members blocking, site data and history;
+version 3 those and passwords in addresses. A key an older file lacks
+that its version didn't require came after it, and is its default (the
+account's shell, the system's monospace font at 13 points, and in a
+version-1 file `trust-at-launch` as it was at quit and a member
+following the switch), and the file is written again at once as the
+current version (`SettingsFile::read`), silently. A key its version
+required is missing by damage, not age (the Human's ruling on W1's
+review, 2026-12-08). `trust-at-launch` or a `[trust]` member so missing
+is a question (`Missing`): the setting takes its safe value meanwhile
+(Always untrusted, so Mako launches untrusted; a member always at its
+safer form), the notice pane asks with the setting's own choices
+(`NoticeKind::SettingMissing`), and the file is left as it is until
+answered, so a relaunch asks again. Any other key so missing is damage,
+reported as `missing` as in a current file. A setting added later comes
+with the next version, read the same way.
 
 ```rust
 pub const SETTINGS_VERSION: u32 = 4;
@@ -8927,16 +8954,19 @@ found, one line each, naming its key:
   or an I/O error reaching it, such as a path through a file or one the
   user may not look in), a zoom that isn't one of the levels, an
   appearance that isn't `system`, `light` or `dark`, a Shell that isn't
-  a full path (`shell_setting`), a Font that isn't one line of text
+  a full path or holds a control character (`shell_setting`), a Font that isn't one line of text
   (`font_family_setting`), a Font size that isn't a whole number from 9
   to 32, an At launch value that isn't `as-quit` or `always-untrusted`,
   or a value of the wrong type. A Shell that is a full path is kept
   whether or not a program is there now, as a downloads folder not
   found is: it is checked as each terminal starts. So is a Font that
   isn't installed now. A key missing is its default: unreported in an older
-  file, which may come from before the setting existed; in a current
-  file it is damage, reported as `missing`, as a value that can't be
-  used is (At launch's among them, `launch`). A key the format doesn't
+  file that came before the setting (above, "The file's text"); in a
+  current file it is damage, reported as `missing`, as a value that
+  can't be used is (At launch's among them, `launch`). In an older file
+  that its version required, it is asked (`missing`, a list of
+  `Missing`) if it is At launch or a member, and otherwise damage, as
+  in a current file. A key the format doesn't
   have is reported, and changes nothing.
 - `[trust]` is read line by line in the same way (`read_trust`): a
   member's setting that isn't one of the three is "follow-trust", and a
@@ -9231,10 +9261,11 @@ pub fn home_setting(input: &str, loads_folders: bool) -> Result<String, Refused>
 }
 ```
 
-`shell_setting` is a Shell as the user typed it or the file holds it,
-trimmed: blank is the account's shell, and anything else must be a full
-path, kept whole (a space is part of it, never a break between
-arguments: W1-b has no arguments). Whether the path is a program that
+`shell_setting` is a Shell as the user typed it or the file holds it:
+blank (spaces only, or nothing) is the account's shell, and anything
+else is kept whole, not trimmed, and must be a full path with no control
+character (a space, at either end too, is part of the path, never a
+break between arguments: W1-b has no arguments). Whether the path is a program that
 can be run is asked of the system (`viewer::runnable_shell`) by main,
 as the Settings window sets it and as each terminal starts, not here:
 a shell on a disk not mounted at launch is kept.
@@ -9397,7 +9428,13 @@ unread.
 
 An older file (`older`: version 1, 2 or 3) is written again at once as
 the current version (the Human, 2026-12-04, Q1, D230), so the next
-launch reads a current file.
+launch reads a current file, unless it asks a question (`missing`):
+it is then left as it is, so the next launch asks again, and the
+settings it gives hold the safe values (`saved` none, so the first
+save writes them, even unchanged). That first save is the answer, as
+the notice's button sets it, or the safe value the user saw, if they
+changed another setting first; either way the file is version 4 and
+complete, and asks nothing again.
 The rewrite only fills in (`migrate`): each key the file lacked is
 added at its default, and every value it held is kept as written, a bad
 one too (the Human, 2026-12-04), so a bad value is still damage at the

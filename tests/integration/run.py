@@ -6836,8 +6836,11 @@ def scenario_test_hooks():
 #            size (and the shell is told it).
 #
 # Added for the terminal's settings (W1 task 1):
-#   shell-started {entry, argv}  the program a terminal runs, with its
-#            arguments (the account's shell's path alone when none is set).
+#   notices gains {buttons}: [[id, [label, ...]], ...], each notice's
+#            button labels (the older-settings questions).
+#   shell-started {entry, argv, login}  the program a terminal runs, with
+#            its arguments (the account's shell's path alone when none is
+#            set), and whether it is started as a login shell.
 #   shell-fell-back {entry, shell, why}  the Shell setting couldn't be run
 #            as a terminal started; it runs the account's shell.
 #   terminal-font {entry, family, size}  a terminal's page told its font.
@@ -31758,7 +31761,9 @@ def scenario_notice_launch_reads():
        quit: trusted (as at quit), no notice, and the file is written again
        at once as version 3, trust-at-launch = "as-quit".
     4. A version-4 settings.toml without trust-at-launch, kept trusted at
-       quit: damage, so untrusted with the notice."""
+       quit: damage, so untrusted with the notice. A version-3 one, which
+       required it too: untrusted, with the notice that asks (its buttons
+       are older-settings')."""
     reset_server_log()
     label = "notice launch reads"
     first = {}

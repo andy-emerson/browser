@@ -7508,6 +7508,21 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
 }
 ```
 
+An older file lacking a setting its version required (the Human's
+ruling on W1's review): a version-3 file without `trust-at-launch` asks
+(`Missing::TrustAtLaunch`), is no damage, and holds Always untrusted
+meanwhile, so it launches untrusted though trusted at quit; without
+members, each is asked and at its safer form. Each version's own set
+counts: version 2 never held passwords in addresses, version 1 required
+nothing, a version-3 file with no `[trust]` asks every member, and
+another required key missing is damage. The file is left as it is
+while asked, so the next launch asks again; the first save writes
+version 4 with the answer, even the unchanged safe one, and then
+nothing is asked. A whole version-3 file asks nothing. This fails if a
+required trust setting missing is taken at its looser default, a key a
+version never had is asked, or an unanswered question is lost by a
+rewrite at launch.
+
 ```rust
 fn v3_settings() -> String {
     Settings::default()
@@ -7571,6 +7586,16 @@ fn an_older_file_missing_a_trust_setting_it_required_asks_and_starts_safe() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+```
+
+Its notice asks with the setting's own choices, in the Settings window's
+words: for At launch, Keep untrusted at launch or Use "as it was at
+quit"; for a member, Keep its safer form or Follow the trust switch. It
+is no acknowledge-only notice, one per question, and lasts while its
+question stands. This fails if the buttons aren't the setting's own
+words, or the notice outlives its answer.
+
+```rust
 #[test]
 fn a_missing_settings_notice_offers_the_settings_own_choices() {
     let launch = NoticeKind::SettingMissing(Missing::TrustAtLaunch);
@@ -13347,8 +13372,9 @@ fn each_terminal_setting_falls_back_to_its_default_alone() {
 }
 ```
 
-A Shell is a full path, trimmed, kept whole with its spaces, and blank
-for the account's shell; a Font is one line of text no longer than
+A Shell is a full path, kept whole with its spaces (at its ends too,
+untrimmed), with no control character, and blank for the account's
+shell; a Font is one line of text no longer than
 `MAX_FONT_FAMILY`, blank for the system's monospace font, quotes and
 all (the page escapes them). The Settings window's list is the
 installed families each once, in alphabetical order whatever the case,

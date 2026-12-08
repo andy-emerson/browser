@@ -786,7 +786,12 @@ it starts untrusted, never as at quit (the Human, 2026-12-01), and is
 given the notice that says so (`ui::NoticeKind::TrustAtLaunch`, logged
 as `trust-at-launch-unread`; "The notices"), which lasts while the
 switch stays untrusted and At launch is not set (`ui::Ui::launch_unread`);
-the Sidebar's notice leaves it out. A first launch, with no
+the Sidebar's notice leaves it out. An older settings file that lacks At
+launch or a member of the trust switch its version required asks
+instead (`ui::SettingsFile::missing`, kept as `ui::Ui::missing_settings`):
+the setting is at its safe value, so At launch missing starts
+untrusted, and each question is a notice (`ui::NoticeKind::SettingMissing`),
+answered by its buttons (`handle_notices`). A first launch, with no
 settings file, has nothing unread and no notice. In a test-hooks build
 acknowledge-only notices may be added too (`extra_notice`, under "Test
 hooks"), for the right pane's tests. Each is logged as `notify`'s are
@@ -1782,11 +1787,17 @@ and does nothing. An answer (`act`, logged `notice-action`) removes the
 notice and then runs: Trust now flips the switch as the shield does
 (`toggle_trust`), only from untrusted, so a user who has trusted since
 isn't untrusted by it; Settings opens the Settings window
-(`open_settings`), on both systems. ✓ removes one acknowledge-only notice
+(`open_settings`), on both systems; a setting-missing notice's two
+answers (`KeepSafe`, `UseDefault`) set its setting to the safe value
+or the default (`change_settings`, which writes `settings.toml` as
+version 4), and its question is settled (`ui::Ui::missing_settings`).
+Setting At launch or a member in the Settings window settles its
+question too. ✓ removes one acknowledge-only notice
 (`notice-acknowledged`); Acknowledge All every one, leaving those that
 need an answer (`notices-acknowledged`, with how many). The order is the
 pane's Sort button (`notices-sort`). After each, the bar and the pane are
-sent their states. The Downloads tab's controls cancel, pause or resume
+sent their states, the notices' logged as `notices` with their ids and
+each one's button labels. The Downloads tab's controls cancel, pause or resume
 a download, named by the number of the id the list gave it (the message
 holds the number `ui::parse_notices` read); the platform does it
 (`wrapper::Downloads`).
@@ -4619,7 +4630,8 @@ its state after (`push_settings`):
 - **Shell** (W1-b): the path typed, checked as a full path
   (`ui::shell_setting`) and as a program this account can run
   (`viewer::runnable_shell`), and taken, or refused with why ("This
-  can't be the shell: /bin/fsh isn't there."), the old value kept and
+  can't be the shell: /bin/fsh isn't there.", or `"zsh" is not a full
+  path`), the old value kept and
   nothing saved, as a Home address is. Blank is taken: the account's
   shell. It applies to new terminals.
 - **Font** and **Font size** (W1-c): a family (checked as the file's is,
@@ -7119,9 +7131,9 @@ impl Browser {
 
 A terminal gets a terminal view and a shell, in a session
 (`viewer::Terminal`), which holds its output until the page is ready. The shell (`spawn_shell`) is the
-Shell setting's program (W1-b), started with no arguments, its path
-one argument whatever spaces it holds; with the setting empty, the
-account's own (`viewer::default_shell`). The setting is checked as each
+Shell setting's program (W1-b), started as a login shell with no
+arguments, as the account's is (`viewer::Program::Shell`); with the
+setting empty, the account's own (`viewer::default_shell`). The setting is checked as each
 terminal starts (`viewer::runnable_shell`), since a program there when
 it was set may have gone since: one that isn't a program the account
 can run falls back to the account's shell for this terminal, with a
@@ -7131,7 +7143,7 @@ for a disk mounted later. A test hook naming another program
 (`test_shell`, under "Test hooks") comes before either: the integration
 tests use it to run a known shell or a test program, and no setting is
 checked then. What is started is logged (`shell-started`, its program
-and arguments). It starts at 80 by 24, which is also xterm.js's own size
+and arguments, and whether it is a login shell). It starts at 80 by 24, which is also xterm.js's own size
 before the page fits it; the page reports its size whenever that changes,
 once it has loaded too (`assets/terminal/terminal.html`). The shell's output
 and its end are sent as events with the view's key. A shell that couldn't

@@ -1091,7 +1091,8 @@ pub fn build_editor(container: &Container, to: &ViewSender) -> wry::Result<WebVi
 In a test-hooks build the setup script also carries the terminal's test
 hook, `assets/terminal/test-hooks.js`, which gives the page a
 `window.mako.screen()` for the integration tests to read the terminal's text
-with. The shipped page has no such function, and a plain build doesn't
+with, and a `window.mako.options()` to read xterm.js's font, size, columns
+and rows. The shipped page has neither function, and a plain build doesn't
 include the file. That file's own comments say how it reaches the
 terminal from outside the page.
 

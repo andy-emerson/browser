@@ -1019,11 +1019,12 @@ pub struct Pty {
 
 #### Starting a shell
 
-`spawn` starts a shell in a new terminal of `cols` by `rows`. `program` is
-`None` for the user's default shell, which portable-pty starts as a login
-shell, or a program and its arguments: the Shell setting's program alone
-(`main.md`, "A terminal"), or what the tests run (here, and in `main.md`
-when a test run names a shell in `MAKO_TEST_SHELL`).
+`spawn` starts a shell in a new terminal of `cols` by `rows`. What it
+starts (`Program`) is the account's shell (`Account`), which portable-pty
+starts as a login shell; a shell by its path (`Shell`), the Shell
+setting's program (`main.md`, "A terminal"), started the same way; or a
+program and its arguments as they are (`Run`), which the tests use (here,
+and in `main.md` when a test run names a shell in `MAKO_TEST_SHELL`).
 
 `on_output` receives everything the shell writes while the terminal is open,
 in chunks; each chunk counts as in flight until it is acknowledged with
@@ -1071,14 +1072,18 @@ impl Pty {
 }
 ```
 
-`shell_command` says what to run: the default shell or the given program.
-A program given alone, with no arguments, is the terminal's shell (the
-Shell setting, W1-b), so `$SHELL` names it, as it names the default
-shell for that one (portable-pty sets it to the account's shell for
-every program, and the program's own value is put over it), and
-programs that start "the user's shell" start it. It is started as it
-is, not as a login shell: portable-pty gives a program no `-` before
-its name, which is how the default shell is made one. The shell is told it runs in an xterm-compatible terminal with 256 colours
+`shell_command` says what to run. The account's shell and a shell by its
+path are both portable-pty's default program, which is `$SHELL` as the
+command holds it, started as a login shell: with no arguments and `-`
+and its file's name as its name (`-zsh`), as `login` starts a shell. For
+a shell by its path (W1-b) the command's `$SHELL` is that path, so
+portable-pty starts it, and the shell and the programs it starts (those
+that start "the user's shell") see it as `$SHELL`. portable-pty takes
+`$SHELL` only if it can be run, and falls back to the password
+database's shell without a word otherwise, so main checks the path first
+(`runnable_shell`), and gives the account's shell itself, with a
+notice, when the path can't be run. A program with arguments (`Run`) is
+started as it is, by its own name. The shell is told it runs in an xterm-compatible terminal with 256 colours
 and 24-bit colour, which is what the terminal view (xterm.js) draws, and it
 starts in `start_folder`: the user's home folder when there is one, and
 otherwise the browser's own working folder (the shell would inherit it

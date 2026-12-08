@@ -2997,9 +2997,10 @@ fn a_shell_must_be_a_program_this_account_can_run() {
 }
 ```
 
-A program given alone is the terminal's shell: it runs, and `$SHELL`
-names it, as the Shell setting's program is started (`main.md`, "A
-terminal"). This fails if `$SHELL` still names the account's shell.
+A shell by its path (`Program::Shell`, the Shell setting's) is started
+as the account's shell is, as a login shell: its `$0` is `-sh`, and
+`$SHELL` names it. This fails if it is started by its plain name, or
+`$SHELL` still names the account's shell.
 
 ```rust
 #[test]

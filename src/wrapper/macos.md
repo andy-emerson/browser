@@ -7572,18 +7572,18 @@ pub fn appearance_is_dark(window: &Window) -> bool {
 
 ## The installed monospace fonts
 
-`monospace_families` lists the families of the fonts `NSFontManager`
-gives as fixed-pitch (`availableFontNamesWithTraits` with
-`NSFixedPitchFontMask`), for the Settings window's Terminal font
-(`ui::font_families`, W1-c, which puts each family once and in order).
-Each font's name is a face's (`Menlo-Bold`), so its family is read from
-the font itself (`familyName`). The font manager is the main thread's,
-where the Settings window opens. The binding is `objc2-app-kit`'s
-`NSFontManager` feature (Cargo.toml).
+`monospace_families` lists the font families `NSFontManager` has
+(`availableFontFamilies`) of which a face is fixed-pitch
+(`availableMembersOfFontFamily`, each member's first item its face's
+name, asked `fontNamed:hasTraits:` with `NSFixedPitchFontMask`), for the
+Settings window's Terminal font (`ui::font_families`, W1-c, which puts
+the families in order). The font manager answers from its own lists,
+so no font is made to ask. It is the main thread's, where the Settings
+window opens. The binding is `objc2-app-kit`'s `NSFontManager` feature
+(Cargo.toml).
 
-Unchecked on a Mac (not built here): that this compiles, and which
-families it lists (whether SF Mono, which the system keeps out of the
-font panel, is among them).
+Unchecked on a Mac: which families it lists (whether SF Mono, which the
+system keeps out of the font panel, is among them).
 
 ```rust
 pub fn monospace_families() -> Vec<String> {
