@@ -31759,7 +31759,7 @@ def scenario_notice_launch_reads():
        couldn't be read (the other settings' problem).
     3. A version-1 settings.toml without trust-at-launch, kept trusted at
        quit: trusted (as at quit), no notice, and the file is written again
-       at once as version 3, trust-at-launch = "as-quit".
+       at once as version 4, trust-at-launch = "as-quit".
     4. A version-4 settings.toml without trust-at-launch, kept trusted at
        quit: damage, so untrusted with the notice. A version-3 one, which
        required it too: untrusted, with the notice that asks (its buttons
@@ -31860,6 +31860,10 @@ def scenario_older_settings():
     2. Version 3 without the history member: it is "always-safer" and
        its notice offers Keep "Never record" and Follow the trust switch;
        Follow saves follow-trust.
+    2b. Unanswered, Zoom changed: version 4 is written with the question
+       open (ask), and the next launch is untrusted with the notice again.
+    2c. Two missing, History set in Settings: History is settled, At
+       launch still asked at the next launch.
     3. A whole version-3 file: trusted, as at quit, no notice, written
        again as version 4."""
     label = "older-settings"

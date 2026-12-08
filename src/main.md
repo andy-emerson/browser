@@ -788,8 +788,8 @@ as `trust-at-launch-unread`; "The notices"), which lasts while the
 switch stays untrusted and At launch is not set (`ui::Ui::launch_unread`);
 the Sidebar's notice leaves it out. An older settings file that lacks At
 launch or a member of the trust switch its version required asks
-instead (`ui::SettingsFile::missing`, kept as `ui::Ui::missing_settings`):
-the setting is at its safe value, so At launch missing starts
+instead (the settings' `ask`, read from the older file or kept open in
+version 4's): the setting is at its safe value, so At launch missing starts
 untrusted, and each question is a notice (`ui::NoticeKind::SettingMissing`),
 answered by its buttons (`handle_notices`). A first launch, with no
 settings file, has nothing unread and no notice. In a test-hooks build
@@ -1789,14 +1789,15 @@ isn't untrusted by it; Settings opens the Settings window
 (`open_settings`), on both systems; a setting-missing notice's two
 answers (`KeepSafe`, `UseDefault`) set its setting to the safe value
 or the default (`change_settings`, which writes `settings.toml` as
-version 4), and its question is settled (`ui::Ui::missing_settings`).
+version 4) with its question taken out of the settings' `ask`.
 Setting At launch or a member in the Settings window settles its
-question too. ✓ removes one acknowledge-only notice
+question the same way, and only its own: any other change keeps every
+question open. ✓ removes one acknowledge-only notice
 (`notice-acknowledged`); Acknowledge All every one, leaving those that
 need an answer (`notices-acknowledged`, with how many). The order is the
 pane's Sort button (`notices-sort`). After each, the bar and the pane are
 sent their states, the notices' logged as `notices` with their ids and
-each one's button labels. The Downloads tab's controls cancel, pause or resume
+each one's button labels (made only while the test log is on). The Downloads tab's controls cancel, pause or resume
 a download, named by the number of the id the list gave it (the message
 holds the number `ui::parse_notices` read); the platform does it
 (`wrapper::Downloads`).
@@ -4628,11 +4629,11 @@ its state after (`push_settings`):
 - **Appearance**: light, dark or the system's (`change_settings`, which
   applies it).
 - **Option as Meta**: on or off.
-- **Shell** (W1-b): the path typed, checked as a full path
-  (`ui::shell_setting`) and as a program this account can run
-  (`viewer::runnable_shell`), and taken, or refused with why ("This
-  can't be the shell: /bin/fsh isn't there.", or `"zsh" is not a full
-  path`), the old value kept and
+- **Shell** (W1-b): the path typed, checked as a full path with no
+  control character (`ui::shell_setting`) and as a program this account
+  can run (`viewer::runnable_shell`), and taken, or refused with why,
+  the path quoted the same way in each (`This can't be the shell:
+  "/bin/fsh" isn't there.`, `"zsh" isn't a full path`), the old value kept and
   nothing saved, as a Home address is. Blank is taken: the account's
   shell. It applies to new terminals.
 - **Font** and **Font size** (W1-c): a family (checked as the file's is,

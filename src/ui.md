@@ -3936,7 +3936,7 @@ page has no view: the ids of the navigator's pages, in any lane, with
 neither a view nor an error page in their place, and whether a typed
 address's password opens now (`passwords_open`: the passwords-in-addresses
 member's looser form), and which older file's questions are still
-unanswered (`missing`, `Ui::missing_settings`).
+unanswered (`missing`, the settings' `ask`).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -5427,9 +5427,8 @@ bar's state are computed with:
   last state sent to the right pane's notices, so an unchanged one isn't sent
   again; and `launch_unread`, whether At launch couldn't be read at
   launch and hasn't been set since, the trust-at-launch notice's
-  condition, and `missing_settings`, the older settings file's questions
-  (`Missing`) not yet answered, in the notice or by setting it in
-  Settings, the setting-missing notices' condition;
+  condition (the older settings file's open questions are the
+  settings' own, `Settings::ask`);
 - `downloads`, the downloads list (below), which main changes directly;
   the right pane's Downloads tab shows it.
 - `icons`, each page's icon (D170) as the pane is sent it, by page id: in
@@ -8549,6 +8548,10 @@ What the user sets in the Settings window (D180, D198), kept in
   it was at quit (`as-quit`, the default) or always untrusted
   (`always-untrusted`). The switch itself is kept in `navigator.toml`
   (`trusted`), not here.
+- **Still to ask** (`ask`): the settings an older file lacked that its
+  version required, not yet answered (`Missing`, under "The file's
+  text"). Not a setting the Settings window shows: a question kept
+  open, each at its safe value, until the user answers it.
 
 The block lists' "Check for updates now", and when they last updated, are
 in the panel too, but are the lists' own state (`main.md`, "Block lists"),
@@ -8874,7 +8877,9 @@ edit by hand: `home` and `downloads` as text (empty for the default),
 `option-as-meta` as `true` or `false`, `shell` and `terminal-font` as
 text (empty for the default), `terminal-font-size` as a whole number,
 `trust-at-launch` as
-`"as-quit"` or `"always-untrusted"`, then a table,
+`"as-quit"` or `"always-untrusted"`, then, only while a question is
+open, `ask`, a list of the settings still to ask about, each by its
+key (`"trust-at-launch"`, `"trust.history"`), then a table,
 `[trust]`, with a line for each member, by its key (`blocking`,
 `site-data`, `history`, `address-passwords`), whose value is its setting: `"follow-trust"`,
 `"always-safer"` or `"always-looser"`. A folder is
@@ -8901,8 +8906,12 @@ review, 2026-12-08). `trust-at-launch` or a `[trust]` member so missing
 is a question (`Missing`): the setting takes its safe value meanwhile
 (Always untrusted, so Mako launches untrusted; a member always at its
 safer form), the notice pane asks with the setting's own choices
-(`NoticeKind::SettingMissing`), and the file is left as it is until
-answered, so a relaunch asks again. Any other key so missing is damage,
+(`NoticeKind::SettingMissing`), and only an answer settles it: the
+notice's button, or that setting set in the Settings window. Until then
+a relaunch asks again: the older file is left as it is, and once
+another change is saved, version 4 keeps the question open (`ask`, read
+again at each launch, its settings at their safe values whatever the
+file says). One question answered leaves the others open. Any other key so missing is damage,
 reported as `missing` as in a current file. A setting added later comes
 with the next version, read the same way.
 
@@ -9294,10 +9303,12 @@ pub fn home_setting(input: &str, loads_folders: bool) -> Result<String, Refused>
 }
 ```
 
-`shell_setting` is a Shell as the user typed it or the file holds it:
-blank (spaces only, or nothing) is the account's shell, and anything
-else is kept whole, not trimmed, and must be a full path with no control
-character (a space, at either end too, is part of the path, never a
+`shell_setting` is a Shell as the user typed it or the file holds it.
+A control character anywhere is refused first, so a tab alone is no
+blank: Unix allows one in a path, but Mako refuses it in a Shell, as
+in a Font. Then blank (spaces only, or nothing) is the account's
+shell, and anything else is kept whole, not trimmed, and must be a
+full path (a space, at either end too, is part of the path, never a
 break between arguments: W1-b has no arguments). Whether the path is a program that
 can be run is asked of the system (`viewer::runnable_shell`) by main,
 as the Settings window sets it and as each terminal starts, not here:
@@ -9462,11 +9473,10 @@ An older file (`older`: version 1, 2 or 3) is written again at once as
 the current version (the Human, 2026-12-04, Q1, D230), so the next
 launch reads a current file, unless it asks a question (`missing`):
 it is then left as it is, so the next launch asks again, and the
-settings it gives hold the safe values (`saved` none, so the first
-save writes them, even unchanged). That first save is the answer, as
-the notice's button sets it, or the safe value the user saw, if they
-changed another setting first; either way the file is version 4 and
-complete, and asks nothing again.
+settings it gives hold the safe values and the questions (`ask`). The
+first save, an answer or any other change, writes version 4 with the
+questions still open in `ask`, so the next launch asks them again too;
+an answer takes its own out.
 The rewrite only fills in (`migrate`): each key the file lacked is
 added at its default, and every value it held is kept as written, a bad
 one too (the Human, 2026-12-04), so a bad value is still damage at the

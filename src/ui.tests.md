@@ -7516,12 +7516,13 @@ members, each is asked and at its safer form. Each version's own set
 counts: version 2 never held passwords in addresses, version 1 required
 nothing, a version-3 file with no `[trust]` asks every member, and
 another required key missing is damage. The file is left as it is
-while asked, so the next launch asks again; the first save writes
-version 4 with the answer, even the unchanged safe one, and then
-nothing is asked. A whole version-3 file asks nothing. This fails if a
-required trust setting missing is taken at its looser default, a key a
-version never had is asked, or an unanswered question is lost by a
-rewrite at launch.
+while asked, so the next launch asks again; another change saved first
+writes version 4 with the question still open (`ask`), still asked at
+the next launch; the answer takes it out, and then nothing is asked. A
+whole version-3 file asks nothing. This fails if a required trust
+setting missing is taken at its looser default, a key a version never
+had is asked, or an unanswered question is lost by a rewrite at launch
+or by another change.
 
 ```rust
 fn v3_settings() -> String {
@@ -7593,6 +7594,16 @@ fn an_older_file_missing_a_trust_setting_it_required_asks_and_starts_safe() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+```
+
+A question still open is kept in version 4 (`ask`, each by its key),
+written only while one is open, and read again: each is asked, its
+setting at its safe value whatever the file says. One of two answered
+leaves the other. An `ask` that isn't a list of the questions' keys is
+damage, asking nothing. This fails if a question open at a save is lost,
+or one answered comes back.
+
+```rust
 #[test]
 fn a_question_still_open_is_kept_in_the_file_and_asked_again() {
     let asked = Settings { ask: vec![Missing::TrustAtLaunch, Missing::Member(Member::History)], ..Settings::default() };
@@ -13406,8 +13417,8 @@ fn each_terminal_setting_falls_back_to_its_default_alone() {
 ```
 
 A Shell is a full path, kept whole with its spaces (at its ends too,
-untrimmed), with no control character, and blank for the account's
-shell; a Font is one line of text no longer than
+untrimmed), with no control character (a tab alone is refused, not
+taken for blank), and blank for the account's shell; a Font is one line of text no longer than
 `MAX_FONT_FAMILY`, blank for the system's monospace font, quotes and
 all (the page escapes them). The Settings window's list is the
 installed families each once, in alphabetical order whatever the case,
