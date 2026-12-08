@@ -3982,12 +3982,11 @@ impl NoticeKind {
             NoticeKind::ShellFellBack { shell, why, fallback } => format!(
                 "{shell:?} {why}, so the new terminal runs your account's shell, {fallback}. Shell is in Settings, General."
             ),
-            NoticeKind::SettingMissing(Missing::TrustAtLaunch) => "Mako needs your choice for At launch: an earlier \
-                version of settings.toml didn't say. Until you choose, Mako starts untrusted."
-                .to_string(),
+            NoticeKind::SettingMissing(Missing::TrustAtLaunch) => {
+                "Mako needs your choice for At launch. Until you choose, Mako starts untrusted.".to_string()
+            }
             NoticeKind::SettingMissing(Missing::Member(m)) => format!(
-                "Mako needs your choice for {} in Trust: an earlier version of settings.toml didn't say. Until you \
-                 choose, it is \u{201c}{}\u{201d}.",
+                "Mako needs your choice for {} in Trust. Until you choose, it is \u{201c}{}\u{201d}.",
                 m.name(),
                 m.safer_label()
             ),
@@ -9572,7 +9571,8 @@ impl SettingsFile {
             ),
             _ => format!("{SETTINGS_FILE} is left as it is until a setting is changed, and then kept beside it as {SETTINGS_FILE}.damaged-…."),
         };
-        let notice = format!("Some settings couldn't be read: {}. They are at their defaults. {kept}", problems.join("; "));
+        let safer = if settings.ask.is_empty() { "" } else { "; trust settings still to choose are at their safer values" };
+        let notice = format!("Some settings couldn't be read: {}. They are at their defaults{safer}. {kept}", problems.join("; "));
         (file, settings, Some(notice))
     }
 

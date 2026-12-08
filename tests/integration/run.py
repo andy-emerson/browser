@@ -31982,7 +31982,9 @@ def scenario_older_settings():
     check(f"{label}: a damaged ask asks every trust setting (At launch and the four members), untrusted, though the "
           "file says as-quit and the switch was trusted at quit",
           trust == "untrusted" and added == ["setting-missing"] * 5, (trust, added))
-    check(f"{label}: ... and the Sidebar says the ask couldn't be read", any("ask (not a list)" in n for n in panes), panes)
+    check(f"{label}: ... and the Sidebar says the ask couldn't be read, the trust settings still to choose at their "
+          "safer values", any("ask (not a list)" in n and "trust settings still to choose are at their safer values" in n
+                              for n in panes), panes)
 
     # 2e. A bad At launch too (hand-edited): both notices; the question's
     # answer settles the launch's unread notice as well.

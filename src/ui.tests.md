@@ -7645,6 +7645,17 @@ fn a_question_still_open_is_kept_in_the_file_and_asked_again() {
     let r = Settings::read(&text, false);
     assert_eq!((r.missing.clone(), r.problems.len()), (vec![Missing::Member(Member::History)], 1), "{r:?}");
     assert_eq!(r.settings.trust_at_launch, TrustAtLaunch::AsQuit, "a valid list asks only what it names");
+    // The Sidebar's notice says where the settings are: at their
+    // defaults, and the trust settings still to choose at their safer values.
+    let dir = settings_folder("damaged-ask");
+    std::fs::write(dir.join(SETTINGS_FILE), Settings::default().to_toml().replace("\n[trust]", "ask = 3\n\n[trust]")).unwrap();
+    let (_, _, notice) = SettingsFile::read(&dir, false);
+    let notice = notice.expect("the damage is said");
+    assert!(notice.contains("They are at their defaults; trust settings still to choose are at their safer values."), "{notice}");
+    std::fs::write(dir.join(SETTINGS_FILE), Settings::default().to_toml().replace("zoom = 1.0", "zoom = 7")).unwrap();
+    let (_, _, notice) = SettingsFile::read(&dir, false);
+    assert!(notice.is_some_and(|n| n.contains("They are at their defaults. ")), "nothing asked: defaults alone");
+    let _ = std::fs::remove_dir_all(&dir);
     let twice = Settings { ask: vec![Missing::TrustAtLaunch, Missing::TrustAtLaunch], ..Settings::default() };
     assert!(twice.to_toml().contains("ask = [\"trust-at-launch\"]\n"), "written once: {}", twice.to_toml());
     for m in [Missing::TrustAtLaunch, Missing::Member(Member::AddressPasswords)] {
@@ -7671,7 +7682,7 @@ fn a_missing_settings_notice_offers_the_settings_own_choices() {
     assert_eq!(launch.label(NoticeAction::UseDefault), "Use \u{201c}as it was at quit\u{201d}");
     assert_eq!(
         launch.detail(),
-        "Mako needs your choice for At launch: an earlier version of settings.toml didn't say. Until you choose, Mako starts untrusted.",
+        "Mako needs your choice for At launch. Until you choose, Mako starts untrusted.",
         "true at every launch, the file holding the safe value or not"
     );
     let member = NoticeKind::SettingMissing(Missing::Member(Member::History));
@@ -7679,7 +7690,7 @@ fn a_missing_settings_notice_offers_the_settings_own_choices() {
     assert_eq!(member.label(NoticeAction::UseDefault), "Follow the trust switch");
     assert_eq!(
         member.detail(),
-        "Mako needs your choice for History in Trust: an earlier version of settings.toml didn't say. Until you choose, it is \u{201c}Never record\u{201d}."
+        "Mako needs your choice for History in Trust. Until you choose, it is \u{201c}Never record\u{201d}."
     );
     let page = include_str!("../assets/chrome/settings.html");
     for m in MEMBERS {
