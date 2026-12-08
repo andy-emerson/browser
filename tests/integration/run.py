@@ -31864,6 +31864,11 @@ def scenario_older_settings():
        open (ask), and the next launch is untrusted with the notice again.
     2c. Two missing, History set in Settings: History is settled, At
        launch still asked at the next launch.
+    2d. A version-4 file whose ask is a string, not a list, beside
+       trust-at-launch = "as-quit": every trust setting asked (five
+       notices), untrusted, and the Sidebar says ask couldn't be read.
+    2e. A bad At launch and its open question: both notices; answering
+       the question takes the unread At launch notice away too.
     3. A whole version-3 file: trusted, as at quit, no notice, written
        again as version 4."""
     label = "older-settings"

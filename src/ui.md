@@ -3828,16 +3828,23 @@ Today's kinds:
   notices do.
 - **`SettingMissing`**: an older `settings.toml` lacked At launch or a
   member of the trust switch, which its version required (`Missing`,
-  under "The file's text"), so Mako took the safe value. It says what
-  was missing, and asks with the setting's own two choices, its labels
+  under "The file's text"), or a damaged `ask` couldn't say which were
+  open, so Mako took the safe value. It says Mako needs the user's
+  choice for that setting, as an earlier `settings.toml` didn't say,
+  and what holds until they choose (untrusted at launch, or the
+  member's safer form): words true at every launch it is asked at,
+  whether the file still lacks the setting or already holds the safe
+  value with the question open. It asks with the setting's own two choices, its labels
   the kind's (`label`): for At launch, **Keep untrusted at launch**
   (`KeepSafe`: Always untrusted) or **Use "as it was at quit"**
   (`UseDefault`: As quit); for a member, **Keep** its safer form, in the
   Settings window's words (`Member::keep_label`, "Never record"), or
   **Follow the trust switch**. Main saves the answer. Its condition: the
   question still unanswered (`NoticeConditions`' `missing`), so setting
-  At launch or the member in Settings takes it away too. One per
-  question.
+  At launch or the member in Settings takes it away too. Answering At
+  launch's settles an unread At launch too (`Ui::launch_unread`), as
+  setting it in Settings does, so a hand-edited file never leaves two
+  At launch notices. One per question.
 - **`PasswordRefused`**: an address typed with a password before its
   host was refused, the passwords-in-addresses member being at its safer
   form (the Human, 2026-12-04, b1). The error page says so in the page's
@@ -8551,7 +8558,10 @@ What the user sets in the Settings window (D180, D198), kept in
 - **Still to ask** (`ask`): the settings an older file lacked that its
   version required, not yet answered (`Missing`, under "The file's
   text"). Not a setting the Settings window shows: a question kept
-  open, each at its safe value, until the user answers it.
+  open, each at its safe value, until the user answers it. A value
+  edited by hand for a setting still asked is overridden by the safe
+  value at launch, and written over at the next save, until the
+  question is answered.
 
 The block lists' "Check for updates now", and when they last updated, are
 in the panel too, but are the lists' own state (`main.md`, "Block lists"),
@@ -8982,7 +8992,8 @@ found, one line each, naming its key:
   or an I/O error reaching it, such as a path through a file or one the
   user may not look in), a zoom that isn't one of the levels, an
   appearance that isn't `system`, `light` or `dark`, a Shell that isn't
-  a full path or holds a control character (`shell_setting`), a Font that isn't one line of text
+  a full path or holds a control character (`shell_setting`, reported
+  as `not a full path` as a downloads folder's is), a Font that isn't one line of text
   (`font_family_setting`), a Font size that isn't a whole number from 9
   to 32, an At launch value that isn't `as-quit` or `always-untrusted`,
   or a value of the wrong type. A Shell that is a full path is kept
@@ -8994,7 +9005,14 @@ found, one line each, naming its key:
   can't be used is (At launch's among them, `launch`). In an older file
   that its version required, it is asked (`missing`, a list of
   `Missing`) if it is At launch or a member, and otherwise damage, as
-  in a current file. A key the format doesn't
+  in a current file.
+- `ask`, the questions still open, is read entry by entry, each asked
+  once however often it is listed: an entry that isn't
+  `trust-at-launch` or `trust.<member>` is reported, and the valid ones
+  are asked. One that can't say which were open (not a list, an empty
+  one, or none of its entries valid) is reported too, and every trust
+  setting is asked, At launch and each member, the safer way: the
+  launch is untrusted whatever the file says. A key the format doesn't
   have is reported, and changes nothing.
 - `[trust]` is read line by line in the same way (`read_trust`): a
   member's setting that isn't one of the three is "follow-trust", and a

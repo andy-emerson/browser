@@ -7599,9 +7599,14 @@ fn an_older_file_missing_a_trust_setting_it_required_asks_and_starts_safe() {
 A question still open is kept in version 4 (`ask`, each by its key),
 written only while one is open, and read again: each is asked, its
 setting at its safe value whatever the file says. One of two answered
-leaves the other. An `ask` that isn't a list of the questions' keys is
-damage, asking nothing. This fails if a question open at a save is lost,
-or one answered comes back.
+leaves the other, and a question listed twice is written once. An `ask`
+that can't say which were open (not a list, empty, or none of its
+entries valid) is damage, reported, and asks every trust setting, so
+the launch is untrusted though the file says as-quit; a partly bad
+list asks its valid entries and reports the rest. The notice's words
+are true at every launch. This fails if a question open at a save is
+lost, one answered comes back, or a damaged `ask` lets the file's
+looser value through.
 
 ```rust
 #[test]

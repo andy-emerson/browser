@@ -1789,7 +1789,9 @@ isn't untrusted by it; Settings opens the Settings window
 (`open_settings`), on both systems; a setting-missing notice's two
 answers (`KeepSafe`, `UseDefault`) set its setting to the safe value
 or the default (`change_settings`, which writes `settings.toml` as
-version 4) with its question taken out of the settings' `ask`.
+version 4) with its question taken out of the settings' `ask`; At
+launch's answer also settles an unread At launch
+(`ui::Ui::launch_unread`), as Settings does, so its notice goes too.
 Setting At launch or a member in the Settings window settles its
 question the same way, and only its own: any other change keeps every
 question open. ✓ removes one acknowledge-only notice
@@ -4637,7 +4639,7 @@ its state after (`push_settings`):
   control character (`ui::shell_setting`) and as a program this account
   can run (`viewer::runnable_shell`), and taken, or refused with why,
   the path quoted the same way in each (`This can't be the shell:
-  "/bin/fsh" isn't there.`, `"zsh" isn't a full path`), the old value kept and
+  "/bin/fsh" isn't there.`, `"zsh" is not a full path`), the old value kept and
   nothing saved, as a Home address is. Blank is taken: the account's
   shell. It applies to new terminals.
 - **Font** and **Font size** (W1-c): a family (checked as the file's is,
