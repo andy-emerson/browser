@@ -22,13 +22,13 @@ what it means:
    (`arrange`), and turns a drag of a divider into its new place
    (`edge_at`).
 4. **The messages** from the browser's own views (the navigation bar, the
-   rows pane, the launcher, the downloads panel, the Settings window, the
-   popup, the find bar and the error page) are parsed into a closed set
-   before main acts on them (`parse`, `parse_pane`, `parse_launcher`,
-   `parse_downloads`, `parse_popup`, `parse_find`, `parse_settings`,
-   `parse_error_page`). A terminal's messages are the viewer's
-   (`viewer.md`), and a table's grid's the grid's (`grid.md`), read the
-   same way.
+   rows pane, the launcher, the right pane of notices and downloads, the
+   Settings window, the popup, the find bar and the error page) are
+   parsed into a closed set before main acts on them (`parse`,
+   `parse_pane`, `parse_launcher`, `parse_notices`, `parse_popup`,
+   `parse_find`, `parse_settings`, `parse_error_page`). A terminal's
+   messages are the viewer's (`viewer.md`), and a table's grid's the
+   grid's (`grid.md`), read the same way.
 5. **The state sent back** to the bar and the pane is what they display
    (`ChromeState`, `PaneState`). `Ui` holds the rows with the rest of what
    the user controls (the pane, the pane's notice, the downloads list) and computes the layout and that state from it.
@@ -242,7 +242,8 @@ table, which macOS lets through only from the page's folder or below
 (`Refused::PageFileLink`; `wrapper/mod.md`, `judge`), and whose lane is
 checked again as it loads (main's `open_page`). A table file's page gets
 the table link's refusal from any (main's `link_refusal`). `file` is new
-in version 6's files as this build writes them. This build reads a
+in version 6's files as W6's builds write them, and version 7 keeps it
+(W5's `mode` is version 7's change). This build reads a
 value it doesn't know as a mark checked as the page opens, whatever its
 address (`lenient_link`, `unknown_link`); a build before `file` reads it
 as `markdown`, which it checks only on a Markdown or table address, so
@@ -264,6 +265,108 @@ impl LinkFrom {
             LinkFrom::Page => Refused::PageMarkdownLink(LinkWhy::Moved),
             LinkFrom::File => Refused::PageFileLink(LinkWhy::Moved),
         }
+    }
+}
+```
+
+A Markdown page (W4) shows its file one of four ways, its `Mode` (W5,
+the Human's rulings E3, E6, E7, 2026-12-05):
+
+- `preview`, the viewer's page under the Markdown bar: what a Markdown
+  page has always been, and what one with no mode is;
+- `edit`, the editor: the bar, and the file's text in a text area;
+- `split-edit` and `split-preview`, a split's two halves: two pages side
+  by side in one lane, the editor (its bar's Edit and Preview greyed) on
+  the left and the preview, with no bar, right beside it on its right.
+
+Like a page's link mark, the mode is not the page's: main holds it, by
+page id with the address it was set at (`Modes`), and the file writes it
+beside the page (E5: a split's layout is kept over a restart, each half
+with its mode). A page that has gone to another address has no mode
+there, so it is a preview again.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    #[default]
+    Preview,
+    Edit,
+    SplitEdit,
+    SplitPreview,
+}
+
+pub type Modes = std::collections::HashMap<String, (String, Mode)>;
+
+pub fn mode_of(modes: &Modes, page: &Page) -> Mode {
+    modes.get(&page.id).filter(|(at, _)| *at == page.url).map_or(Mode::Preview, |&(_, mode)| mode)
+}
+```
+
+A split is a `split-edit` page with its `split-preview` page right after
+it in the same lane, at the same address. Anything that breaks the pair
+leaves each half as itself, alone (the Human, 2026-12-05: closing the
+preview leaves the editor page, in Edit; closing the editor leaves the
+preview page, in Preview): `unsplit` turns a `split-edit` page with no
+preview beside it into `edit`, and a `split-preview` page with no editor
+beside it into `preview`, and forgets the modes of pages that are gone or
+at another address. Closing a half is one way to break a pair; moving one
+half to another lane, or a page between them, breaks it the same way, by
+the same rule (the Agent's reading of the ruling: the rule names closing,
+and a split's halves are only a split side by side). Main then brings
+every Markdown page's views to its mode (`main.md`, `sync_all_markdown`).
+
+```rust
+impl Navigator {
+    pub fn unsplit(&self, modes: &mut Modes) {
+        let mut kept = Modes::new();
+        for row in self.all() {
+            for (at, page) in row.pages.iter().enumerate() {
+                let mode = mode_of(modes, page);
+                let beside = |at: Option<usize>, want: Mode| {
+                    at.and_then(|at| row.pages.get(at)).is_some_and(|p| p.url == page.url && mode_of(modes, p) == want)
+                };
+                let now = match mode {
+                    Mode::SplitEdit if !beside(Some(at + 1), Mode::SplitPreview) => Mode::Edit,
+                    Mode::SplitPreview if !beside(at.checked_sub(1), Mode::SplitEdit) => Mode::Preview,
+                    other => other,
+                };
+                if now != Mode::Preview {
+                    kept.insert(page.id.clone(), (page.url.clone(), now));
+                }
+            }
+        }
+        *modes = kept;
+    }
+}
+```
+
+`split_beside` makes a split's preview: a new page right after `id` in
+its lane, at its address and with its title, if the lane has room (D177:
+at most `MAX_PAGES`), and gives its id. Its row stays selected, with the
+editor focused. The modes are main's to set.
+
+```rust
+impl Navigator {
+    pub fn split_beside(&mut self, id: &str) -> Option<String> {
+        let s = self.spot_of(id)?;
+        let at = self.row(s).place_of(id)?;
+        if self.row(s).pages.len() >= MAX_PAGES {
+            return None;
+        }
+        let editor = self.row(s).pages[at].clone();
+        let page = Page { id: self.new_id(), title: editor.title, url: editor.url, kind: Kind::Page, zoom: None };
+        let new = page.id.clone();
+        self.row_mut(s).insert_page(at + 1, page);
+        let row = self.row(s).id.clone();
+        if self.selected.as_ref().is_some_and(|(r, _)| *r == row) {
+            self.selected = Some((row, at));
+        }
+        Some(new)
+    }
+
+    pub fn lane_has_room(&self, id: &str) -> bool {
+        self.spot_of(id).is_some_and(|s| self.row(s).pages.len() < MAX_PAGES)
     }
 }
 ```
@@ -1538,7 +1641,9 @@ a page that closed itself wasn't closed by the user) is kept in `reopenable`:
 the page, the row it was in, its place there, that row's section (if it
 was in one) and the row's place there or in the list. Terminals and
 launchers aren't kept: a terminal's shell can't come back, and a launcher
-holds nothing. Only the last `REOPEN_DEPTH` are kept, in memory only, as
+holds nothing. Nor is a new document (W5, `markdown::new_document`): its
+text goes with its last page (`main.md`, `prune_docs`), and reopening it
+would show an empty page where the user had written. Only the last `REOPEN_DEPTH` are kept, in memory only, as
 browsers keep a short list of closed tabs; they are never saved.
 
 ```rust
@@ -1607,7 +1712,7 @@ impl Navigator {
         let row = self.row(s);
         let Some(at) = row.place_of(page) else { return };
         let p = &row.pages[at];
-        if p.kind != Kind::Page || p.url.is_empty() {
+        if p.kind != Kind::Page || p.url.is_empty() || crate::viewer::markdown::is_new_document(&p.url) {
             return;
         }
         let kept = ClosedPage { page: p.clone(), row: row.id.clone(), at, section: self.section_id(s), place: s.at };
@@ -1966,13 +2071,17 @@ A link dragged from one of the browser's web pages onto the launcher, or
 onto the address field (M5 T12), may
 not be a `file:`, `data:` or `blob:` address (D147): a page mustn't steer
 the user into opening their own files, or content it made, with a typed
-address's standing. `page_may_hand` says whether a page may hand the launcher or the bar an
+address's standing. Nor may it be a new document's (`mako-new:`, W5),
+which only the browser's New Markdown makes: so a page's link to one
+opened behind (`main.md`, `open_behind`), or dragged (`main.md`,
+`refused_from_page`, which asks of the text as the page gave it, before
+`mako-new:1` could become `http://mako-new:1/`), opens nothing. `page_may_hand` says whether a page may hand the launcher or the bar an
 address (one `normalize_input` gave, so its scheme is in lower case).
 Drops from outside the browser and typed addresses aren't asked.
 
 ```rust
 pub fn page_may_hand(url: &str) -> bool {
-    !["file:", "data:", "blob:"].iter().any(|s| url.starts_with(s))
+    !["file:", "data:", "blob:", "mako-new:"].iter().any(|s| url.starts_with(s))
 }
 ```
 
@@ -2291,24 +2400,20 @@ An arrangement is a rectangle for every view on screen:
   their order, and the dividers between them, left to right, one fewer: one
   page and no divider for a single page, and none for no row. Pages not
   shown are not laid out here; main moves them off the window.
-- `downloads`: the downloads panel (D172), a trusted view of its own, or
-  `None` while it is closed. It lies over the others: it drops from the
-  bar's Downloads button over the pages (and the pane), which keep their
-  places (`downloads_panel`).
 - `find`: the find bar (D139), a trusted view of its own over the top
-  right of the page it finds in, left of the notice pane where that would
+  right of the page it finds in, left of the right pane where that would
   cover it, or `None` while it is closed (`find_bar_beside`, under "Find,
-  zoom and printing"). The downloads panel lies over it.
+  zoom and printing").
 - `popup`: the ☰ menu, Clear Browsing Data… or Keyboard Shortcuts
   (D180), whichever is open, in a trusted view of its own over the
-  others, or `None` while none is (`popup_panel`, under "The keys"). It
-  is never open with the downloads panel.
+  others, or `None` while none is (`popup_panel`, under "The keys").
 - `suggest`: the list under the address field (D216), a trusted view of
   its own over the page, or `None` while the field has no typed text.
   It is placed under the field (`suggest_panel`) and never takes the
   keyboard: the keys stay in the field.
-- `notices`: the notice pane (the Human, 2026-12-04), a trusted view of
-  its own at the window's right edge, from the bar's bottom to the
+- `notices`: the right pane, its tabs Notices and Downloads (the Human,
+  2026-12-04 and 2026-12-05), a trusted view of its own at the window's
+  right edge, from the bar's bottom to the
   window's, or `None` while it is closed. It floats over the right edge
   of the page area, as the panels do (`notices_panel`): it never pushes
   or narrows the pages, whether or not the Sidebar is open.
@@ -2321,7 +2426,6 @@ pub struct Arrangement {
     pub area: Rect,
     pub pages: Vec<Rect>,
     pub dividers: Vec<Rect>,
-    pub downloads: Option<Rect>,
     pub find: Option<Rect>,
     pub popup: Option<Rect>,
     pub suggest: Option<Rect>,
@@ -2336,7 +2440,7 @@ overlap, and together they cover the window exactly: the bar's height plus
 the area's height is the window's height, and the pane's width plus the
 area's width is the window's width. Then the views are placed in the area:
 a single page fills it, and a split is divided by `split_area`. The panels
-and the notice pane are the exception, over the others, and `arrange`
+and the right pane are the exception, over the others, and `arrange`
 gives them no place: the UI's `layout` does, while one is open.
 
 A window smaller than the minimum is laid out as if it were the minimum. The
@@ -2361,7 +2465,7 @@ pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: 
     };
     let pane = pane_open.then_some(Rect { x: 0, y: BAR_HEIGHT, width: PANE_WIDTH, height: below });
     let bar = Rect { x: 0, y: 0, width, height: BAR_HEIGHT };
-    Arrangement { bar, pane, area, pages, dividers, downloads: None, find: None, popup: None, suggest: None, notices: None }
+    Arrangement { bar, pane, area, pages, dividers, find: None, popup: None, suggest: None, notices: None }
 }
 ```
 
@@ -2376,49 +2480,33 @@ bar's view either clips the bar or shows a strip of empty view below it.
 pub const BAR_HEIGHT: u32 = 44;
 ```
 
-The downloads panel (D172) drops from the bar's Downloads button, over
-the page rather than pushing it down, as other browsers' downloads
-panels do: a view of its own (`assets/chrome/downloads.html`), its top
-at the bar's bottom, `DOWNLOADS_WIDTH` wide and `DOWNLOADS_HEIGHT` tall,
-its right edge under the button's. Two buttons come after Downloads on
-both systems: ☰ on Linux (D180) and the gear on the Mac (the Human,
-2026-11-24, where it opens the settings, `MenuButton`), then the bell, the
-last control (the Human, 2026-12-04, "The notices"). So the panel's edge
-is two buttons (`BUTTON_STEP` each: a 34 px button and the 4 px gap
-before the next) in from the bar's end, which is `DOWNLOADS_INSET` (the bar's own padding, the
-`nav` rule in `index.html`) from the window's right edge. Nothing else
-moves while it is open. It is placed by the window's width alone, laid out as the minimum
-for a smaller window, like everything else; it fits below the bar at the
-minimum size, so it is never cut. Its height is fixed, not its list's:
-a view can't be shorter than what it would grow to without a message
-from its page first, and a list longer than it scrolls inside it.
+The bar's buttons are 34 px wide with a 4 px gap between two
+(`BUTTON_STEP`, a button and the gap before the next), inside the bar's
+own padding, `BAR_INSET` at each end (the `nav` rule in
+`assets/chrome/index.html`). The ☰ menu drops from a button by these
+(`popup_panel`, under "The keys").
 
 ```rust
-pub const DOWNLOADS_WIDTH: u32 = 380;
-pub const DOWNLOADS_HEIGHT: u32 = 240;
-pub const DOWNLOADS_INSET: u32 = 8;
+pub const BAR_INSET: u32 = 8;
 pub const BUTTON_STEP: u32 = 38;
-
-pub fn downloads_panel(window_width: u32) -> Rect {
-    let width = window_width.max(MIN_WIDTH);
-    Rect { x: width - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT }
-}
 ```
 
-The suggestion list (D216) is the same kind of view, placed under the
-address field rather than under a button, and only while the user is
-typing. The field's left edge is the bar's padding, six buttons and the
-gaps before it, plus the field's own margin (`assets/chrome/index.html`:
-padding 8, button 34, gap 4, margin 4): `FIELD_X`. Four buttons follow
-it (the shield, Downloads, ☰ or the gear, and the bell), so `FIELD_RIGHT`
-is the inset on its right. The list is that wide,
-its top the bar's bottom, and `SUGGEST_HEIGHT` tall, which is eight rows
-and still fits below the bar at the minimum height. Its height is fixed,
-as the downloads panel's is. Nothing is fetched to fill it.
+The suggestion list (D216) is a view of the browser's own over the page
+(as the ☰ menu is), placed under the address field, and only while the
+user is typing. The field's left edge is the bar's padding, six buttons
+and the gaps before it, plus the field's own margin
+(`assets/chrome/index.html`: padding 8, button 34, gap 4, margin 4):
+`FIELD_X`. Three buttons follow it (the shield, ☰ or the gear, and the
+right pane's button), so `FIELD_RIGHT` is the inset on its right. The
+list is that wide, its top the bar's bottom, and `SUGGEST_HEIGHT` tall,
+which is eight rows and still fits below the bar at the minimum height.
+Its height is fixed, not its rows': a view can't be shorter than what
+it would grow to without a message from its page first. Nothing is
+fetched to fill it.
 
 ```rust
 pub const FIELD_X: u32 = 240;
-pub const FIELD_RIGHT: u32 = 164;
+pub const FIELD_RIGHT: u32 = 126;
 pub const SUGGEST_HEIGHT: u32 = 256;
 pub const SUGGEST_LIMIT: usize = 8;
 
@@ -2437,14 +2525,16 @@ of a row of three have room.
 pub const PANE_WIDTH: u32 = 300;
 ```
 
-The notice pane on the right is the Sidebar's width (the Human,
-2026-12-04), at the window's right edge, below the bar and as tall as
-the Sidebar (`notices_panel`). It floats over the page area as the
-panels do (the Human, 2026-12-04): the pages keep their places whether it
-is open or not, so opening it moves no page, and a page under it is
-covered, not narrowed. At the minimum
-width with the Sidebar open (D198: 600 pixels), it covers all of the
-page area; the bell, or Escape, closes it again. It is placed by the
+The right pane (the Human, 2026-12-04, as the notice pane; 2026-12-05,
+with Downloads as its second tab) is the Sidebar's width, at the
+window's right edge, below the bar and as tall as the Sidebar
+(`notices_panel`). It floats over the page area as the panels do (the
+Human, 2026-12-04): the pages keep their places whether it is open or
+not, so opening it moves no page, and a page under it is covered, not
+narrowed. Its size is the same on either tab; a downloads list longer
+than it scrolls inside it. At the minimum width with the Sidebar open
+(D198: 600 pixels), it covers all of the page area; its button, or
+Escape, closes it again. It is placed by the
 window's size alone, laid out as the minimum for a smaller window, like
 everything else.
 
@@ -2461,24 +2551,30 @@ pub fn notices_panel(window_width: u32, window_height: u32) -> Rect {
 The Settings window (D198 as the Human amended it, 2026-11-25: a window
 of its own, as Safari's, in place of a panel under the bar) is one view
 filling a window (`assets/chrome/settings.html`), which is sized here
-(`settings_size`): `SETTINGS_WIDTH` wide, and as tall as its groups
-(the Human, 2026-11-25), `SETTINGS_PADDING` above and below, each group
-a `SETTINGS_HEADING` for its small label and its rows: General, a
-`SETTINGS_ROW` for each of Home address, Downloads folder, Default zoom
-and Appearance; on the Mac only, Terminal, one for Option as Meta;
-Trust, one for its note, one for At launch and one for each member of the trust switch
-(`MEMBERS`); then Block lists, `SETTINGS_LISTS_ROW` for their check,
-whose time goes under its button. The page's CSS gives the same sizes.
-So the settings fit without scrolling. The window is this size on
-every screen: the Mac's, the taller, is 668 high, its title bar
-besides, and a screen with less room than that cuts its bottom off,
+(`settings_size`). Its settings are in two tabs (the Human, 2026-12-05):
+a row of tabs at its top, `SETTINGS_TABS` tall, General and Trust, and
+under it the shown tab's panel, `SETTINGS_PADDING` above and below its
+groups, each group a `SETTINGS_HEADING` for its small label and its
+rows. General's panel holds General, a `SETTINGS_ROW` for each of Home
+address, Downloads folder, Default zoom and Appearance, and on the Mac
+only, Terminal, one for Option as Meta. Trust's holds Trust, one for its
+note, one for At launch and one for each member of the trust switch
+(`MEMBERS`), then Block lists, `SETTINGS_LISTS_ROW` for their check,
+whose time goes under its button. The window is `SETTINGS_WIDTH` wide
+and as tall as the tab row and the taller panel (Trust's, on both
+systems: 430 high, the Mac's title bar besides), so either panel fits
+without scrolling and choosing a tab never changes the window's size
+(a settings window that keeps its size from tab to tab is the familiar
+kind; the Agent's choice, not checked against any one app). The
+page's CSS gives the same sizes. The window is this size on every
+screen, and a screen with less room than that cuts its bottom off,
 since only its place is put on a screen (`settings_frame`), not its
 size. The window isn't
 resizable, as Safari's Settings isn't: its size is its content's, and a
 bigger window would only show empty ground. It has no heading inside:
 its title bar says Settings, as Safari's does. A notice (a Home address
 refused, a folder that can't take downloads) makes its row taller, and
-the page then scrolls inside.
+the panel then scrolls inside.
 
 ```rust
 pub const SETTINGS_WIDTH: u32 = 400;
@@ -2486,15 +2582,16 @@ pub const SETTINGS_ROW: u32 = 44;
 pub const SETTINGS_LISTS_ROW: u32 = 56;
 pub const SETTINGS_PADDING: u32 = 8;
 pub const SETTINGS_HEADING: u32 = 28;
+pub const SETTINGS_TABS: u32 = 38;
 
 pub fn settings_size(system: System) -> (u32, u32) {
-    let mac = system == System::Mac;
-    let general = 4;
-    let terminal = u32::from(mac);
-    let trust = 2 + MEMBERS.len() as u32;
-    let groups = 3 + terminal;
-    let rows = general + terminal + trust;
-    (SETTINGS_WIDTH, SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING)
+    let terminal = u32::from(system == System::Mac);
+    let panel = |groups: u32, rows: u32, lists: u32| {
+        SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + lists * SETTINGS_LISTS_ROW + SETTINGS_PADDING
+    };
+    let general = panel(1 + terminal, 4 + terminal, 0);
+    let trust = panel(2, 2 + MEMBERS.len() as u32, 1);
+    (SETTINGS_WIDTH, SETTINGS_TABS + general.max(trust))
 }
 ```
 
@@ -2657,10 +2754,10 @@ pub fn with_settings_key(mut items: Vec<MenuItemState>, settings_key: bool) -> V
 The layout is designed for windows no smaller than 600 by 320 (D198,
 which made it 600 from D181's 500 for the Settings button): with the pane
 open (300 wide, D181) the content keeps at least 300 pixels. At 600 the
-bar's address field is narrowest: by the bar's CSS (ten 34-pixel
-buttons on both systems, the bell last, 4-pixel gaps,
+bar's address field is narrowest: by the bar's CSS (nine 34-pixel
+buttons on both systems, the right pane's button last, 4-pixel gaps,
 8 pixels of padding each side and the field's own 4-pixel margins) it is
-196 pixels wide, computed (the `settings` integration scenario checks
+234 pixels wide, computed (the `settings` integration scenario checks
 at least 190 and reports the width it measures). Main gives
 the window this as its minimum size, but a minimum size is only a request
 to the window system (on X11 a hint a window manager may ignore), so
@@ -2670,6 +2767,35 @@ on it.
 ```rust
 pub const MIN_WIDTH: u32 = 600;
 pub const MIN_HEIGHT: u32 = 320;
+```
+
+### A Markdown page's two views
+
+A Markdown page (W5) has up to two views in its place, by its mode
+(`Mode`): the editor's page, whose top is the Markdown bar (Edit ·
+Preview, Split, Download; E3, E6), and the viewer's page, the preview.
+`markdown_places` is where each goes in the page's place, or `None` for
+one not shown: in Edit and in a split's editor, the editor fills it; in
+Preview, the editor's page is cut to its bar, `MARKDOWN_BAR_HEIGHT` tall
+at the top (the page then shows its bar alone, `assets/editor/editor.html`),
+and the preview fills the rest; a split's preview fills it, with no bar
+(E7). A place shorter than the bar gives the bar all of it. The bar's
+height must agree with the page's own (`#bar`, 40 px).
+
+```rust
+pub const MARKDOWN_BAR_HEIGHT: u32 = 40;
+
+pub fn markdown_places(place: Rect, mode: Mode) -> (Option<Rect>, Option<Rect>) {
+    match mode {
+        Mode::Edit | Mode::SplitEdit => (Some(place), None),
+        Mode::SplitPreview => (None, Some(place)),
+        Mode::Preview => {
+            let bar = MARKDOWN_BAR_HEIGHT.min(place.height);
+            let rest = Rect { y: place.y + bar, height: place.height - bar, ..place };
+            (Some(Rect { height: bar, ..place }), Some(rest))
+        }
+    }
+}
 ```
 
 ### A split and its dividers
@@ -2780,9 +2906,9 @@ fn edge_in(area: Rect, edges: &[f64], divider: usize, x: f64) -> f64 {
 ## The messages from the trusted views
 
 The browser's own interface is made of web views: the navigation bar, the
-rows pane, the launcher (D118), each terminal, the downloads panel, the
+rows pane, the launcher (D118), each terminal, the
 Settings window's page, the popup (the ☰ menu, Clear Browsing Data… and Keyboard
-Shortcuts), the find bar, the notice pane, the error page and the placeholder cards. These trusted views talk to
+Shortcuts), the find bar, the right pane (notices and downloads), the suggestion list, the error page and the placeholder cards. These trusted views talk to
 Rust by posting JSON strings. This section defines the messages the bar,
 the pane and the launcher may send and how they are parsed, and the first
 step every view's parser takes, the terminal's included (`viewer.md`); the
@@ -2817,14 +2943,13 @@ pane (`toggle-pane`, from the rows-pane button), ask for a `new` row (which open
 New is the bar's, left of the address field, D171), ask for `home` (D169,
 from the Home button right after Reload; it names nothing, since Home
 acts on the active viewer), ask to navigate to what the user typed
-(`navigate`, with the typed text as `input`), or flip the trust switch
+(`navigate`, with the typed text as `input`, trimmed, and optionally the
+field's `selection` at Return, its `start` and `end` counted in that
+text's UTF-16 units and whether it is `backward`, which Rust only gives
+back to the field if the leave is cancelled), or flip the trust switch
 (`toggle-trust`, from the shield, D154), which names nothing. What the user
 typed is not yet a URL; turning it into one is `normalize_input`'s job.
-It may also open or close the
-downloads panel with its button (`toggle-downloads`), and close it
-(`close-downloads`), which a press anywhere in the bar but on that
-button does while it is open (D172). The panel's own controls are the
-panel's messages, below. On Linux the ☰ button opens or closes the menu
+On Linux the ☰ button opens or closes the menu
 (`toggle-menu`, D180), and a press anywhere else in the bar while the
 menu, or a panel it opened, is open closes it (`close-popup`). On the
 Mac the ☰ button opens the Settings window (`open-settings`), as
@@ -2832,10 +2957,11 @@ Settings… does, or brings it to the front if it is open; it has no menu
 there (`MenuButton`, under "The state sent to the views"). The Settings
 window's controls are its own messages ("The settings"). The
 menu's items are the popup's messages, below: the bar can't choose one.
-The bell at the bar's right end (the Human, 2026-12-04, under "The
-notices") opens or closes the notice pane (`toggle-notices`), which names
-nothing; the notices themselves are the notice pane's messages, below,
-so the bar can't act on one. The star at the field's right end (M6 T16) stars or unstars the shown page
+The button at the bar's right end (the Human, 2026-12-05, under "The
+right pane") opens or closes the right pane (`toggle-right-pane`), which
+names nothing, not even a tab: Rust chooses it (`right_button_tab`). The
+notices and the downloads themselves are the right pane's messages,
+below, so the bar can't act on one. The star at the field's right end (M6 T16) stars or unstars the shown page
 (`toggle-favorite`), which names nothing: it acts on the active viewer,
 as Home does, and only where the bar's state says the star applies
 (`Ui::toggle_favorite`). While the user types in the field (D216), each
@@ -2873,47 +2999,30 @@ pub enum ChromeMessage {
     TogglePane {},
     New {},
     Home {},
-    Navigate { input: String },
+    Navigate {
+        input: String,
+        #[serde(default)]
+        selection: Option<FieldSelection>,
+    },
     ToggleTrust {},
-    ToggleDownloads {},
-    CloseDownloads {},
     OpenSettings {},
     ToggleMenu {},
     ClosePopup {},
-    ToggleNotices {},
+    ToggleRightPane {},
     ToggleFavorite {},
     Suggest { input: String },
     SuggestMove { by: i64 },
     SuggestOpen { input: String },
     SuggestAccept { input: String },
 }
-```
 
-The downloads panel (D172, `assets/chrome/downloads.html`) may say it has
-loaded (`ready`), ask to close (`close`, its Escape), and cancel, pause or
-resume a download by its id in the list (`cancel-download`,
-`pause-download`, `resume-download`, D101; pausing is macOS's). Such a
-message holds the id's number, read as it is parsed (`download_number`,
-below), so main gets only a number the list could have given.
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum DownloadsMessage {
-    Ready {},
-    Close {},
-    CancelDownload {
-        #[serde(deserialize_with = "download_number")]
-        id: u64,
-    },
-    PauseDownload {
-        #[serde(deserialize_with = "download_number")]
-        id: u64,
-    },
-    ResumeDownload {
-        #[serde(deserialize_with = "download_number")]
-        id: u64,
-    },
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldSelection {
+    pub start: u32,
+    pub end: u32,
+    #[serde(default)]
+    pub backward: bool,
 }
 ```
 
@@ -3111,7 +3220,9 @@ which names every favorite by `urls`. Main acts on either only if that
 favorite is in the list. Its drop card (W4) may ask for the system's file
 picker (`open-file`), and its Table card (W6) for the picker showing
 table files only (`open-table`); like `terminal` neither names anything,
-and the file comes from the picker, never from the page.
+and the file comes from the picker, never from the page. Its New
+Markdown card (W5) asks for a new document (`new-markdown`), which names
+nothing either: main makes the document and its address.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -3120,6 +3231,7 @@ pub enum LauncherMessage {
     Ready {},
     Terminal {},
     OpenFile {},
+    NewMarkdown {},
     OpenTable {},
     OpenFavorite { url: String },
     RemoveFavorite { url: String },
@@ -3128,14 +3240,19 @@ pub enum LauncherMessage {
 }
 ```
 
-The notice pane (`assets/chrome/notices.html`, under "The notices") may
-say it has loaded (`ready`); answer a notice with one of its kind's
+The right pane (`assets/chrome/notices.html`, under "The right pane")
+may say it has loaded (`ready`); show one of its tabs (`show-tab`, `tab`
+`notices` or `downloads`, as the user chose it there); answer a notice with one of its kind's
 actions (`act`, the notice's `id` and the action's name, one of those
 `NoticeAction` has: any other makes the message fail to parse);
 acknowledge one (`acknowledge`, its `id`), or every acknowledge-only one
 at once (`acknowledge-all`); choose the order (`sort`, `newest`
-first or not); and close the pane (`close`, Escape while it has the
-keyboard). An id is a number only; whether it names a notice still
+first or not); cancel, pause or resume a download by its id in the list
+(`cancel-download`, `pause-download`, `resume-download`, D101; pausing
+is macOS's); and close the pane (`close`, Escape while it has the
+keyboard). A download's message holds the id's number, read as it is
+parsed (`download_number`, under "The downloads list"), so main gets
+only a number the list could have given. A notice's id is a number only; whether it names a notice still
 open, and one of a kind that takes that answer, is the notices' to say
 (`Notices::act`, `Notices::acknowledge`), so a message for a notice
 already gone does nothing.
@@ -3149,6 +3266,19 @@ pub enum NoticesMessage {
     Acknowledge { id: u64 },
     AcknowledgeAll {},
     Sort { newest: bool },
+    ShowTab { tab: RightTab },
+    CancelDownload {
+        #[serde(deserialize_with = "download_number")]
+        id: u64,
+    },
+    PauseDownload {
+        #[serde(deserialize_with = "download_number")]
+        id: u64,
+    },
+    ResumeDownload {
+        #[serde(deserialize_with = "download_number")]
+        id: u64,
+    },
     Close {},
 }
 ```
@@ -3210,19 +3340,7 @@ pub fn parse(raw: &str) -> Option<ChromeMessage> {
 }
 ```
 
-The downloads panel's one field, a download's id, is read as its number
-while the message is parsed (`download_number`), so a message naming a
-download was refused by `parse_within` unless its id has the form the
-list gives ids; its parser adds no check.
-
-```rust
-pub fn parse_downloads(raw: &str) -> Option<DownloadsMessage> {
-    parse_within(raw, MAX_MESSAGE_BYTES)
-}
-```
-
-The suggestion list (D216) has its own messages, as the downloads panel
-does: it may say it has loaded (`ready`), and a press on a row names
+The suggestion list (D216) has its own messages, as every view does: it may say it has loaded (`ready`), and a press on a row names
 that row's place (`pick`, `index`, counted from the top, within the
 eight the list holds). The bar's keys never come from this view. A
 `pick` past the list's limit is dropped here; a place the list does not
@@ -3399,7 +3517,7 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
         LauncherMessage::OpenLane { urls } | LauncherMessage::RemoveLane { urls } => {
             (favorite_urls(urls) && urls.len() >= 2).then_some(message)
         }
-        LauncherMessage::Ready {} | LauncherMessage::Terminal {} | LauncherMessage::OpenFile {} | LauncherMessage::OpenTable {} => {
+        LauncherMessage::Ready {} | LauncherMessage::Terminal {} | LauncherMessage::OpenFile {} | LauncherMessage::OpenTable {} | LauncherMessage::NewMarkdown {} => {
             Some(message)
         }
     }
@@ -3407,7 +3525,8 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
 ```
 
 The error page's one message is read the same way, and so is a card's,
-and the notice pane's, whose fields serde checks as they are read.
+and the right pane's, whose fields serde checks as they are read (a
+download's id by `download_number`).
 
 ```rust
 pub fn parse_notices(raw: &str) -> Option<NoticesMessage> {
@@ -3463,10 +3582,11 @@ page reads (`assets/chrome/index.html`).
   (D35; the split is made by `display`). Its `before`, `domain` and `after`
   are sent as fields of the bar's state itself.
 - `loading`, `can_go_back` and `can_go_forward` set the bar's buttons.
-- `bell` is what the bell at the bar's right end shows (`BellState`,
-  under "The notices"): how many notices are open, which its badge
-  counts and its name says, whether the notice pane is open, and the
-  newest notice, which the bar's live region reads out once as it comes.
+- `bell` is what the bell at the bar's right end, the right pane's
+  button, shows (`BellState`, under "The notices"): how many notices are
+  open, which its badge counts and its name says, whether the right pane
+  is open, the newest notice, which the bar's live region reads out once
+  as it comes, and the downloads' progress (under "The right pane").
   No notice is ever in the address field (D141).
 - `pane_open` is whether the menu pane is open.
 - `terminal` is set when the focused page is a terminal, so there is no
@@ -3546,6 +3666,8 @@ pub struct ChromeState {
     pub menu_button: MenuButtonState,
     #[serde(skip)]
     pub markdown: bool,
+    #[serde(skip)]
+    pub markdown_mode: Option<Mode>,
 }
 ```
 
@@ -3632,10 +3754,11 @@ impl MenuButton {
 A notice tells the user something happened that they didn't see happen:
 an address refused where no error page shows, a shell that ended with an
 error, a launch that started untrusted because its setting couldn't be
-read. Every notice is in the notice pane (the Human, 2026-12-04), our own
-trusted view floating over the right edge of the page area, which the
-bell at the bar's right end opens and closes (`assets/chrome/notices.html`,
-`index.html`; its place is `notices_panel`).
+read. Every notice is in the right pane's Notices tab (the Human,
+2026-12-04 and 2026-12-05), our own trusted view floating over the right
+edge of the page area, which the bell at the bar's right end opens and
+closes (`assets/chrome/notices.html`, `index.html`; its place is
+`notices_panel`; "The right pane", below).
 Nothing is ever shown in the address field (D141), and nothing hides by
 itself: there are no timers (D57). A notice stays until one of three
 things:
@@ -3655,7 +3778,7 @@ The pane is sent each notice's id, its text, its time and its buttons,
 and sends back only an id, with an action's name (`act`) or none
 (`acknowledge`), or nothing at all (`acknowledge-all`, `sort`, `close`); Rust acts
 only on a notice still open, and only with an action its kind has. The
-messages come only from the notice pane's own view, whose page is ours
+messages come only from the right pane's own view, whose page is ours
 (level 1, D106), so neither a web page nor another of our views can send
 them.
 
@@ -3811,6 +3934,20 @@ impl NoticeKind {
         self.actions().is_empty()
     }
 
+    pub fn settings_tab(&self) -> SettingsTab {
+        match self {
+            // Each kind chooses, so a new one must: At launch and
+            // Passwords in addresses are Trust's; the kinds with no
+            // Settings answer never open the window, and name General.
+            NoticeKind::TrustAtLaunch | NoticeKind::PasswordRefused => SettingsTab::Trust,
+            NoticeKind::PageNotOpened { .. }
+            | NoticeKind::Refused(_)
+            | NoticeKind::ShellEnded(_)
+            | NoticeKind::ErrorPageUnshown { .. }
+            | NoticeKind::SignInSent { .. } => SettingsTab::General,
+        }
+    }
+
     pub fn has_condition(&self) -> bool {
         matches!(self, NoticeKind::TrustAtLaunch | NoticeKind::PageNotOpened { .. } | NoticeKind::PasswordRefused)
     }
@@ -3959,16 +4096,18 @@ A notice's time is written as the History tab writes a visit's
 minutes on the 24-hour clock, local. The pane's page can't write it
 itself: our pages read no clock (`tests/no_timers.rs`).
 
-The notice pane is sent the notices in the order chosen, each its id, its
+The right pane is sent the notices in the order chosen, each its id, its
 title, its details, its time, its count, whether it is acknowledge-only
 (a ✓ on its line) and its buttons (each its action's name and label,
 shown once its line is expanded); the order (`newest`), and how many are
 acknowledge-only, so the pane greys out Acknowledge All while none is
 open. The bar is sent the bell's state (`BellState`): the count of
-notices open (a merged one counts once), whether the pane is open, and
+notices open (a merged one counts once), whether the right pane is open,
 the newest notice's id and words, which the bar's live region reads out
 when a newer one comes: one with a higher id than any read before, so a
-notice merged again is not read out again.
+notice merged again is not read out again; and the downloads' progress
+(`progress`, `DownloadList::progress`, which the `Ui` puts in; `bell`
+leaves it `None`).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -4006,6 +4145,7 @@ pub struct BellState {
     pub count: usize,
     pub open: bool,
     pub latest: Option<LatestNotice>,
+    pub progress: Option<u32>,
 }
 
 impl Notices {
@@ -4024,7 +4164,55 @@ impl Notices {
 
     pub fn bell(&self, open: bool) -> BellState {
         let latest = self.latest().map(|n| LatestNotice { id: n.id, text: format!("{}. {}", n.kind.title(), n.kind.detail()) });
-        BellState { count: self.count(), open, latest }
+        BellState { count: self.count(), open, latest, progress: None }
+    }
+}
+```
+
+### The right pane
+
+The notices and the downloads list share one pane (the Human,
+2026-12-05): a trusted view floating over the right edge of the page
+area (`notices_panel`), with two tabs, **Notices** and **Downloads**, in
+the Sidebar's tab style and keys (`assets/chrome/pane.html`), and one
+button at the bar's right end, the bell, in place of the bell and the
+Downloads button the two had before. Which tab it shows is a
+`RightTab`, sent to its page and back as `notices` or `downloads`.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RightTab {
+    Notices,
+    Downloads,
+}
+
+impl RightTab {
+    pub fn name(self) -> &'static str {
+        match self {
+            RightTab::Notices => "notices",
+            RightTab::Downloads => "downloads",
+        }
+    }
+}
+```
+
+What opens it says at which tab. Whatever told of a notice opens it at
+Notices (a notice at launch); Show Downloads (its key, the menus) opens
+it at Downloads. A download starting opens nothing: the bell's progress
+shows it (the Human, 2026-12-05). The bell opens it at the tab
+most relevant (`right_button_tab`): Notices while any notice is open,
+which its badge counts, since a notice waits for the user and a
+download doesn't; otherwise the tab shown last, which the user chose
+there or something opened it at. The last tab is kept in memory only
+(`Ui::right_tab`): Notices at every launch, and nothing of it saved.
+
+```rust
+pub fn right_button_tab(notices_open: usize, last: RightTab) -> RightTab {
+    if notices_open > 0 {
+        RightTab::Notices
+    } else {
+        last
     }
 }
 ```
@@ -4163,6 +4351,7 @@ impl crate::viewer::Reason {
             Reason::Unparseable => "Not a valid address",
             Reason::Credentials => "Refused: address contains a username or password",
             Reason::Script => "Refused: a typed address can't run a script",
+            Reason::NewDocument => "Refused: a new document is opened only from New Markdown",
             Reason::PlainHttp => "Refused: plain HTTP is only allowed on your local network",
         }
     }
@@ -4948,7 +5137,9 @@ only history or only open. A page with no visit is the oldest. The same
 address is listed once, in the form a favorite stores it when it has one
 (`favorite_address`), at most `limit` rows. The last row is
 `Search Brave for "<query>"` when the query is a search by D215, and it
-counts toward the limit. Empty text suggests nothing.
+counts toward the limit. Empty text suggests nothing. A page with no
+address, or a new document's (`markdown::is_new_document`, whose address
+opens nothing), is never suggested.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5016,7 +5207,7 @@ pub fn suggest(input: &str, history: &History, favorites: &Favorites, open_lanes
 }
 
 fn remember(found: &mut std::collections::HashMap<String, Found>, url: &str, title: &str, at: u64, favorite: bool) {
-    if url.is_empty() {
+    if url.is_empty() || crate::viewer::markdown::is_new_document(url) {
         return;
     }
     let url = favorite_address(url).unwrap_or_else(|| url.to_string());
@@ -5146,20 +5337,24 @@ bar's state are computed with:
 - `last_bar`, the last state sent to the bar, so an unchanged state isn't
   sent again;
 - `notices`, the notices still open and their order (`Notices`, under
-  "The notices"), which main changes directly; `notices_open`, whether
-  the notice pane is open, closed at every launch; `last_notices`, the
-  last state sent to the notice pane, so an unchanged one isn't sent
+  "The notices"), which main changes directly; `right_open`, whether
+  the right pane is open, closed at every launch, and `right_tab`, the
+  tab it shows, or showed last, Notices at every launch (both in memory
+  only, under "The right pane"); `last_notices`, the
+  last state sent to the right pane's notices, so an unchanged one isn't sent
   again; and `launch_unread`, whether At launch couldn't be read at
   launch and hasn't been set since, the trust-at-launch notice's
   condition;
 - `downloads`, the downloads list (below), which main changes directly;
-  while it is open, the downloads panel shows it (`downloads_panel`).
+  the right pane's Downloads tab shows it.
 - `icons`, each page's icon (D170) as the pane is sent it, by page id: in
   memory only, for as long as the page's view keeps it (`set_icon`).
 - `errors`, the pill of each page shown under an error page (`ErrorPill`),
   by page id, for as long as main shows the error page (`set_error`).
 - `popup`, which of the ☰ menu, Clear Browsing Data… and Keyboard
-  Shortcuts is open, if one is (D180; `open_popup`, under "The keys").
+  Shortcuts is open, if one is (D180; `open_popup`, under "The keys"),
+  and `menu_level`, the ☰ menu's submenu shown, by its title, or `None`
+  for its top level (`open_submenu`).
 - `settings`, what the user set in the Settings window (D180, D198,
   under "The settings"), which main reads from `settings.toml` at launch
   (`start_with`) and changes there (`set_settings`); its zoom is the
@@ -5196,11 +5391,12 @@ fields only through the methods below: `toggle_pane` opens or closes the
 pane; `set_pane_notice` sets the pane's
 notice, or drops it when given an empty one; `set_pane_handled` sets the
 number of the last numbered pane message handled, for the pane's state;
-`set_notices_open` opens or closes the notice pane and says whether that
-changed, and `notices_open` says whether it is open; `forget_bar` and
+`open_right` opens the right pane at a tab and `close_right` closes it,
+each saying whether that changed anything, and `right_open` and
+`right_tab` say whether it is open and at which tab; `forget_bar` and
 `forget_notices` forget the last state sent to the bar or to the notice
 pane, when its page has just loaded and has to be sent its state whatever
-it is; and `notices_state` is the notice pane's state, `None` when it is
+it is; and `notices_state` is the right pane's notices' state, `None` when it is
 the one last sent.
 
 What the suggestion list holds while it is open (D216), and the two
@@ -5248,13 +5444,15 @@ pub struct Ui {
     pane_handled: u64,
     last_bar: Option<ChromeState>,
     pub notices: Notices,
-    notices_open: bool,
+    right_open: bool,
+    right_tab: RightTab,
     last_notices: Option<NoticesState>,
     pub launch_unread: bool,
     pub find: FindBar,
     icons: std::collections::HashMap<String, String>,
     errors: std::collections::HashMap<String, ErrorPill>,
     popup: Option<Popup>,
+    menu_level: std::cell::Cell<Option<&'static str>>,
     pub settings: Settings,
     pub favorites: Favorites,
     titled: std::collections::HashMap<String, String>,
@@ -5281,13 +5479,15 @@ impl Ui {
             pane_handled: 0,
             last_bar: None,
             notices: Notices::default(),
-            notices_open: false,
+            right_open: false,
+            right_tab: RightTab::Notices,
             last_notices: None,
             launch_unread: false,
             find: FindBar::default(),
             icons: std::collections::HashMap::new(),
             errors: std::collections::HashMap::new(),
             popup: None,
+            menu_level: std::cell::Cell::new(None),
             settings: Settings::default(),
             favorites: Favorites::default(),
             titled: std::collections::HashMap::new(),
@@ -5319,14 +5519,23 @@ impl Ui {
         self.pane_handled = handled;
     }
 
-    pub fn set_notices_open(&mut self, open: bool) -> bool {
-        let changed = self.notices_open != open;
-        self.notices_open = open;
+    pub fn open_right(&mut self, tab: RightTab) -> bool {
+        let changed = !self.right_open || self.right_tab != tab;
+        self.right_open = true;
+        self.right_tab = tab;
         changed
     }
 
-    pub fn notices_open(&self) -> bool {
-        self.notices_open
+    pub fn close_right(&mut self) -> bool {
+        std::mem::replace(&mut self.right_open, false)
+    }
+
+    pub fn right_open(&self) -> bool {
+        self.right_open
+    }
+
+    pub fn right_tab(&self) -> RightTab {
+        self.right_tab
     }
 
     pub fn forget_bar(&mut self) {
@@ -5457,10 +5666,9 @@ impl Ui {
 ```
 
 `layout` is the arrangement (`arrange`) for a window of this size:
-the bar, the downloads panel over the rest while it is open
-(`downloads_panel`), the popup's open menu or panel over everything
-(`popup_panel`, for this system), the pane if open, the notice pane over
-the pages' right edge if open (`notices_open`, `notices_panel`), and the selected
+the bar, the popup's open menu or panel over everything
+(`popup_panel`, for this system), the pane if open, the right pane over
+the pages' right edge if open (`right_open`, `notices_panel`), and the selected
 row's page (the one a drag's drop would select, while the pane previews
 it: "What the viewers show during a drag", below), full width, or its pages
 side by side at the row's split (`Navigator::split`), the find bar over
@@ -5491,14 +5699,13 @@ impl Ui {
             1 => Content::Single,
             _ => Content::Split { edges: rows.split() },
         };
-        let downloads = self.downloads.is_open().then(|| downloads_panel(window_width));
-        let popup = self.popup.map(|p| popup_panel(p, window_width, window_height));
+        let popup = self.popup_place(window_width, window_height);
         let suggest = self.suggest_open().then(|| suggest_panel(window_width));
-        let notices = self.notices_open.then(|| notices_panel(window_width, window_height));
+        let notices = self.right_open.then(|| notices_panel(window_width, window_height));
         let a = arrange(window_width, window_height, self.pane_open(), content);
         let focused = rows.focused_page().map(|p| p.id.as_str());
         let find = self.find.page().filter(|&p| Some(p) == focused).and_then(|_| rows.focus_at()).and_then(|(_, at)| a.pages.get(at)).map(|&r| find_bar_beside(r, notices));
-        Arrangement { downloads, find, popup, suggest, notices, ..a }
+        Arrangement { find, popup, suggest, notices, ..a }
     }
 
     pub fn drag_divider(&mut self, window_width: u32, divider: usize, x: f64) -> bool {
@@ -5785,6 +5992,7 @@ pub struct BarPage {
     pub refused: bool,
     pub can_reload: bool,
     pub markdown: bool,
+    pub markdown_mode: Option<Mode>,
 }
 ```
 
@@ -5904,7 +6112,7 @@ impl Ui {
             loading: page.loading,
             can_go_back: page.can_go_back,
             can_go_forward: page.can_go_forward,
-            bell: self.notices.bell(self.notices_open),
+            bell: BellState { progress: self.downloads.progress(), ..self.notices.bell(self.right_open) },
             pane_open: self.pane_open(),
             terminal,
             folder: if terminal { page.folder } else { String::new() },
@@ -5916,6 +6124,7 @@ impl Ui {
             can_reload: page.can_reload,
             menu_button: menu_button_state(SYSTEM),
             markdown: ours && page.markdown,
+            markdown_mode: page.markdown_mode.filter(|_| ours && page.markdown),
         };
         if !forced && self.last_bar.as_ref() == Some(&state) {
             return None;
@@ -5992,7 +6201,9 @@ loaded (D201), so its title is whatever was known without a visit: the
 link text, or the history or favorite title (D218), and its pill's
 tooltip is its full address (`unloaded_address`; the Human, 2026-12-04:
 the second line is the site's name, as for any page, and the address
-shows on hover). A page's placeholder card has the same line.
+shows on hover). A new document's page (W5, `markdown::new_document`)
+has "Markdown" for its line and no tooltip: its address is the run's
+own, never shown. A page's placeholder card has the same line.
 
 ```rust
 fn pill_title(p: &Page) -> String {
@@ -6003,7 +6214,8 @@ fn pill_title(p: &Page) -> String {
 }
 
 fn unloaded_address(p: &Page, running: bool) -> Option<&str> {
-    (!running && p.kind == Kind::Page && !p.url.is_empty()).then_some(p.url.as_str())
+    let shown = !p.url.is_empty() && !crate::viewer::markdown::is_new_document(&p.url);
+    (!running && p.kind == Kind::Page && shown).then_some(p.url.as_str())
 }
 
 fn pill_detail(p: &Page) -> String {
@@ -6012,6 +6224,7 @@ fn pill_detail(p: &Page) -> String {
         Kind::Launcher => "Launcher".to_string(),
         Kind::Page => match Url::parse(&p.url) {
             Ok(u) if u.scheme() == "file" => "Local file".to_string(),
+            Ok(u) if u.scheme() == crate::viewer::markdown::NEW_DOCUMENT => "Markdown".to_string(),
             Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
             Err(_) => "Empty".to_string(),
         },
@@ -6055,8 +6268,9 @@ The downloads list is this run's downloads, newest first, each as the
 engine last reported it: where it is saved, how much has arrived of how
 much, and whether it is running, finished, failed or cancelled (D101,
 D104). The engine decides all of that; the list only keeps what it was
-told, and is shown in the downloads panel (`assets/chrome/downloads.html`,
-D172), which drops from a button on the bar that never hides. It is kept in memory only, so quitting clears it, and
+told, and is shown in the right pane's Downloads tab
+(`assets/chrome/notices.html`; "The right pane"), which the bell at the
+bar's right end, a button that never hides, opens. It is kept in memory only, so quitting clears it, and
 nothing of it is saved (D50: no history).
 
 The wrapper reports each download by a number it gives it, unique in the
@@ -6118,12 +6332,12 @@ pub struct DownloadItem {
 }
 ```
 
-What the downloads panel is sent: whether a download can be
+What the Downloads tab is sent: whether a download can be
 paused and resumed here (`pause`), which the platform says, and the
 items, newest first. A download can be cancelled on every platform, so
-that isn't sent; nor is whether the panel is open, which is the
-browser's to act on (main shows or hides the panel) and the bar's
-button's to show, and which the panel's page has no use for.
+that isn't sent; nor is whether the pane is open, which is the
+browser's to act on (main shows or hides the pane) and the bar's
+button's to show.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -6133,12 +6347,11 @@ pub struct DownloadsState {
 }
 ```
 
-The list itself: whether it is open, and its items, newest first.
+The list itself: its items, newest first.
 
 ```rust
 #[derive(Debug, Default)]
 pub struct DownloadList {
-    open: bool,
     items: Vec<DownloadItem>,
 }
 ```
@@ -6184,34 +6397,43 @@ impl DownloadList {
 }
 ```
 
-The list opens and closes with the bar's button (`toggle`, which says
-whether it is now open), and closes on its own (`close`, which says
-whether it was open, so only a change is acted on): Escape in the panel,
-or a press outside it (D172). `state` is what the panel is sent, with
-whether the platform can pause and resume a download.
+`state` is what the Downloads tab is sent, with whether the platform
+can pause and resume a download.
+
+`progress` is what the bell draws of the downloads (the Human,
+2026-12-05: the one button shows a download's progress): `None` while
+no download is going on (running or paused), so nothing is drawn;
+otherwise how much has arrived of the downloads going on, in
+thousandths, drawn as the Downloads tab draws one download's (a thin
+track filled as the bytes arrive). The whole is the sum of the totals
+the servers gave, and only those downloads count towards the part
+arrived, so a download whose size is unknown neither fills nor empties
+it; with no total known, it is 0, a track with nothing filled, which
+still shows that something is downloading. Several downloads at once
+show as one, as Safari's toolbar button shows them.
 
 ```rust
 impl DownloadList {
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    pub fn toggle(&mut self) -> bool {
-        self.open = !self.open;
-        self.open
-    }
-
-    pub fn close(&mut self) -> bool {
-        std::mem::replace(&mut self.open, false)
-    }
-
     pub fn state(&self, pause: bool) -> DownloadsState {
         DownloadsState { pause, items: self.items.clone() }
+    }
+
+    pub fn progress(&self) -> Option<u32> {
+        let going: Vec<&DownloadItem> =
+            self.items.iter().filter(|i| matches!(i.state, DownloadState::Running | DownloadState::Paused)).collect();
+        if going.is_empty() {
+            return None;
+        }
+        let (got, whole) = going
+            .iter()
+            .filter_map(|i| i.total.filter(|&t| t > 0).map(|t| (i.received.min(t), t)))
+            .fold((0u128, 0u128), |(g, w), (r, t)| (g + u128::from(r), w + u128::from(t)));
+        Some((got * 1000).checked_div(whole).unwrap_or(0) as u32)
     }
 }
 ```
 
-A download's id in a message from the panel is `d` followed by 1 to 19
+A download's id in a message from the Downloads tab is `d` followed by 1 to 19
 decimal digits, without a leading zero, the form `apply` gives ids;
 `download_id` gives its number, or `None` for any other text, so a message
 can't name anything else.
@@ -6224,7 +6446,7 @@ pub fn download_id(id: &str) -> Option<u64> {
 }
 ```
 
-`download_number` reads a panel message's download id as its number
+`download_number` reads a right pane message's download id as its number
 (`download_id`); any other text makes the message fail to parse.
 
 ```rust
@@ -6585,12 +6807,13 @@ impl ViewNavigator {
 
 ## The file
 
-The navigator is saved as `navigator.toml`, version 6 (M6, as the Human
+The navigator is saved as `navigator.toml`, version 7 (M6, as the Human
 ruled it on 2026-11-24: the rows, their sections and the window are kept
 over a restart; every launch starts at the launcher, with nothing
-selected and nothing loaded, D54; and W4, as the Human ruled it on
-2026-12-04: a lane made from a link stays checked over a restart). It
-holds:
+selected and nothing loaded, D54; W4, as the Human ruled it on
+2026-12-04: a lane made from a link stays checked over a restart; and W5,
+E5, as the Human ruled it on 2026-12-05: a split's layout is kept over a
+restart, each half with its mode). It holds:
 
 - `version`, first;
 - `pane`, whether the menu pane is open, left out while it is closed;
@@ -6606,15 +6829,17 @@ holds:
   and its pages, one to three, as one `[[item.page]]` table each, in order, the first on the
   left; a page is an `id`, a `title`, a `url` and a `kind` (`page`,
   `terminal` or `launcher`), and a web page zoomed away from the default
-  has its `zoom`, the level (under "Zoom"), and one made from a link to
-  the Markdown file at its address its `link`, `markdown` or `page`
-  (`LinkFrom`, under "Pages, rows and sections"). A section has its `id`, its `name`, whether
+  has its `zoom`, the level (under "Zoom"), one made from a link to
+  the file at its address its `link`, `markdown`, `page` or `file`
+  (`LinkFrom`, under "Pages, rows and sections"), and a Markdown page in
+  a mode other than Preview its `mode`, `edit`, `split-edit` or
+  `split-preview` (`Mode`, there). A section has its `id`, its `name`, whether
   it is `collapsed`, and its rows, none or more, as one `[[item.row]]`
   table each, in order, shaped as a loose row is but for the `kind`, with
   their pages as `[[item.row.page]]` tables.
 
 ```toml
-version = 6
+version = 7
 pane = true
 tab = "history"
 
@@ -6671,7 +6896,7 @@ is where it was (the Human's ruling of 2026-11-24). The selection and
 the focus aren't saved (D54: nothing records where the user was), nor is
 a row's split (D39: kept until a restart, not over it); nor are the
 openers and the pages Reopen closed row can bring back, which are runtime
-state, nor what is open over the pages (the downloads panel, the find
+state, nor what is open over the pages (the right pane, the find
 bar, a dialog), nor whether the Settings window is open.
 
 A version-5 file written before that ruling may hold `selected` and
@@ -6681,6 +6906,16 @@ split even, and the next save that writes anything writes it without
 them. The version stayed 5: no reader takes a file without them for
 anything but what it is, since each was optional.
 
+A page's `mode` is version 7's one change from version 6, made the way
+`link` was: a build before it would read a mode as a key it doesn't know
+and set the file aside, so the version is new. A version-6 file is read
+as version 7 with no modes: every Markdown page in it opens in Preview,
+as it did when it was saved, and a `mode` in it, whatever its value, is
+ignored. In a version-7 file a `mode` that isn't one of the three is no
+mode (`lenient_mode`), and the rest of the file reads; a mode on a page
+that isn't a Markdown page is dropped, and a split's half whose other
+half isn't beside it is itself (`unsplit`).
+
 A page's `link` is version 6's one change from version 5. A build before
 it would read a mark as a key it doesn't know and set the file aside,
 and one that read past it would open the lane unchecked; so the version
@@ -6688,7 +6923,7 @@ is new, and a build before it sets a version-6 file aside as a version
 it doesn't know (D31). A version-5 file is read as version 6 with no
 marks: every page in it was saved before a mark could be, and opens as
 one the user named; a `link` in it, whatever its value, is ignored. In
-a version-6 file, a `link` that isn't `markdown`, `page` or `file`
+a version-6 or version-7 file, a `link` that isn't `markdown`, `page` or `file`
 (another word, a number, a list) can't be honoured as written, so it is read as
 the safer choice: the page is checked as it opens, as a Markdown page's
 link on a Markdown or table address and as a file link on any other
@@ -6707,7 +6942,7 @@ holding it as a key it doesn't know (D31), and keeps the file aside. A
 looking, not the user's work.
 
 The versions before 5 are read and converted, and the next save that
-writes anything writes version 6; a browser built before version 5
+writes anything writes version 7; a browser built before version 5
 refuses a version-5 file as a format version it doesn't know, and keeps
 it aside (D31). Each version before 5 gave each row a `folder`, a name or
 empty, which was never shown as one: a row in a folder becomes a row of
@@ -6741,10 +6976,10 @@ below, keeps it aside (D31).
 pub struct Damaged(pub String);
 ```
 
-The version written. Versions 1 to 5 are read too.
+The version written. Versions 1 to 6 are read too.
 
 ```rust
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
 ```
 
 `Marks` are the pages made from a link: by page id, the address the
@@ -6756,13 +6991,19 @@ own, so there is one place a mark is kept.
 pub type Marks = std::collections::HashMap<String, (String, LinkFrom)>;
 ```
 
-`to_toml_marked` writes version 6, version first: the pane, its tab and
+`to_toml_saved` writes version 7, version first: the pane, its tab and
 the frame, and the items, without their splits, through the writing
 types (`WriteItem` and the rest, under "The formats"), each web page
 with its mark from `marks` while its address is the one noted: a page
 that has gone elsewhere is written with none, as `judged` checks it only
 at that address, and a page that isn't a web page never has one, since
-it could never be checked. `to_toml` is the same with no marks. The data
+it could never be checked; and each Markdown page with its mode from
+`modes` while its address is the one the mode was set at, Preview
+written as none. A new document's page (W5, `markdown::new_document`)
+is left out, and a row it leaves with no page is too: its address is
+the run's own and opens nothing after it, so it isn't restored (E5: its
+edits are lost at quit), and no file holds such an address. `to_toml_marked` is the same with no modes, and
+`to_toml` with no marks either. The data
 is strings, numbers, booleans and enums, so the `expect` treats a
 failure as a bug.
 
@@ -6773,17 +7014,21 @@ impl Navigator {
     }
 
     pub fn to_toml_marked(&self, marks: &Marks) -> String {
+        self.to_toml_saved(marks, &Modes::new())
+    }
+
+    pub fn to_toml_saved(&self, marks: &Marks, modes: &Modes) -> String {
         let items = self
             .items
             .iter()
-            .map(|item| match item {
-                Item::Row(r) => WriteItem::Row(WriteRow::of(r, marks)),
-                Item::Section(s) => WriteItem::Section(WriteSection {
+            .filter_map(|item| match item {
+                Item::Row(r) => WriteRow::of(r, marks, modes).map(WriteItem::Row),
+                Item::Section(s) => Some(WriteItem::Section(WriteSection {
                     id: &s.id,
                     name: &s.name,
                     collapsed: s.collapsed,
-                    rows: s.rows.iter().map(|r| WriteRow::of(r, marks)).collect(),
-                }),
+                    rows: s.rows.iter().filter_map(|r| WriteRow::of(r, marks, modes)).collect(),
+                })),
             })
             .collect();
         let file = File { version: FORMAT_VERSION, pane: self.pane, tab: self.tab, window: self.frame, trusted: self.trusted, items };
@@ -6792,10 +7037,13 @@ impl Navigator {
 }
 
 impl<'a> WriteRow<'a> {
-    fn of(r: &'a Row, marks: &Marks) -> WriteRow<'a> {
+    fn of(r: &'a Row, marks: &Marks, modes: &Modes) -> Option<WriteRow<'a>> {
         let link = |p: &Page| marks.get(&p.id).filter(|(at, _)| *at == p.url && p.kind == Kind::Page).map(|&(_, l)| l);
-        let page = |p: &'a Page| WritePage { id: &p.id, title: &p.title, url: &p.url, kind: p.kind, zoom: p.zoom, link: link(p) };
-        WriteRow { id: &r.id, pages: r.pages.iter().map(page).collect() }
+        let mode = |p: &Page| Some(mode_of(modes, p)).filter(|&m| m != Mode::Preview && markdown_page(p));
+        let page = |p: &'a Page| WritePage { id: &p.id, title: &p.title, url: &p.url, kind: p.kind, zoom: p.zoom, link: link(p), mode: mode(p) };
+        let kept = |p: &&Page| !(p.kind == Kind::Page && crate::viewer::markdown::is_new_document(&p.url));
+        let pages: Vec<WritePage> = r.pages.iter().filter(kept).map(page).collect();
+        (!pages.is_empty()).then_some(WriteRow { id: &r.id, pages })
     }
 }
 ```
@@ -6831,11 +7079,12 @@ fn without_settings(items: Vec<ReadItem>) -> Vec<Item> {
 }
 ```
 
-`read_toml` reads the version first, ignoring the rest, to choose the
-format, and refuses any version it doesn't know. It gives the navigator
-and the marks the file holds; `from_toml` is the navigator alone.
+`read_toml_saved` reads the version first, ignoring the rest, to choose the
+format, and refuses any version it doesn't know. It gives the navigator,
+the marks and the modes the file holds; `read_toml` is the navigator and
+the marks, and `from_toml` the navigator alone.
 
-A version-6 or version-5 file (`from_items_file`) is read as written, without a page
+A version-7, -6 or -5 file (`from_items_file`) is read as written, without a page
 of the old kind `settings` (`without_settings`). Every id must be one `valid_id` accepts, and every row
 must hold one to three pages (`check_rows`), or the file is damaged. What
 can be put right is, rather than the file refused: an id that repeats one
@@ -6872,21 +7121,27 @@ impl Navigator {
     }
 
     pub fn read_toml(text: &str) -> Result<(Navigator, Marks), Damaged> {
-        let unmarked = |n: Result<Navigator, Damaged>| n.map(|n| (n, Marks::new()));
+        Navigator::read_toml_saved(text).map(|(n, marks, _)| (n, marks))
+    }
+
+    pub fn read_toml_saved(text: &str) -> Result<(Navigator, Marks, Modes), Damaged> {
+        let unmarked = |n: Result<Navigator, Damaged>| n.map(|n| (n, Marks::new(), Modes::new()));
         match toml::from_str::<Version>(text).map_err(damaged)?.version {
             1 => unmarked(Navigator::from_old(version_1(text)?, true, false)),
             2 => unmarked(Navigator::from_old(converted(text)?, true, true)),
             3 => unmarked(Navigator::from_old(converted(text)?, false, true)),
             4 => unmarked(Navigator::from_old(version_4(text)?, false, true)),
-            5 => Navigator::from_items_file(text, false),
-            FORMAT_VERSION => Navigator::from_items_file(text, true),
+            5 => Navigator::from_items_file(text, false, false),
+            6 => Navigator::from_items_file(text, true, false),
+            FORMAT_VERSION => Navigator::from_items_file(text, true, true),
             v => Err(Damaged(format!("unknown format version {v}"))),
         }
     }
 
-    fn from_items_file(text: &str, marked: bool) -> Result<(Navigator, Marks), Damaged> {
+    fn from_items_file(text: &str, marked: bool, moded: bool) -> Result<(Navigator, Marks, Modes), Damaged> {
         let file: FileRead = toml::from_str(text).map_err(damaged)?;
         let links = if marked { read_links(&file.items) } else { Vec::new() };
+        let read_modes = if moded { read_page_modes(&file.items) } else { Vec::new() };
         let items = without_settings(file.items);
         if let Some(id) = items.iter().flat_map(Item::ids).find(|id| !valid_id(id)) {
             return Err(Damaged(format!("bad id {id:?}")));
@@ -6907,7 +7162,9 @@ impl Navigator {
         n.frame = file.window;
         n.trusted = file.trusted;
         let marks = marks_of(&n, links);
-        Ok((continues(n)?, marks))
+        let mut modes = modes_of(&n, read_modes);
+        n.unsplit(&mut modes);
+        Ok((continues(n)?, marks, modes))
     }
 
     fn from_old(rows: Vec<(String, ReadRow)>, launchers: bool, row_ids: bool) -> Result<Navigator, Damaged> {
@@ -6947,6 +7204,27 @@ fn read_links(items: &[ReadItem]) -> Vec<Option<ReadLink>> {
         ReadItem::Section(s) => s.rows.as_slice(),
     });
     rows.flat_map(|r| &r.pages).filter(|p| !matches!(p.kind, ReadKind::Settings)).map(|p| p.link).collect()
+}
+
+fn read_page_modes(items: &[ReadItem]) -> Vec<Option<Mode>> {
+    let rows = items.iter().flat_map(|item| match item {
+        ReadItem::Row(r) => std::slice::from_ref(r),
+        ReadItem::Section(s) => s.rows.as_slice(),
+    });
+    rows.flat_map(|r| &r.pages).filter(|p| !matches!(p.kind, ReadKind::Settings)).map(|p| p.mode).collect()
+}
+
+fn modes_of(n: &Navigator, read: Vec<Option<Mode>>) -> Modes {
+    let pages = n.all().flat_map(|r| &r.pages);
+    pages
+        .zip(read)
+        .filter(|(p, _)| markdown_page(p))
+        .filter_map(|(p, mode)| Some((p.id.clone(), (p.url.clone(), mode.filter(|&m| m != Mode::Preview)?))))
+        .collect()
+}
+
+fn markdown_page(p: &Page) -> bool {
+    p.kind == Kind::Page && crate::viewer::markdown::is_markdown(&p.url)
 }
 
 fn marks_of(n: &Navigator, links: Vec<Option<ReadLink>>) -> Marks {
@@ -7024,15 +7302,15 @@ struct Version {
 }
 ```
 
-A version-6 or version-5 file is the version, the pane, its tab, the window's frame, the
+A version-7, -6 or -5 file is the version, the pane, its tab, the window's frame, the
 trust switch, and the
 items, each written as an `[[item]]` table, with its rows and pages,
-each page with its mark (`File`, `WriteItem`, `WriteSection`,
+each page with its mark and mode (`File`, `WriteItem`, `WriteSection`,
 `WriteRow`, `WritePage`, borrowing the navigator's items and taking the
 marks beside them); read, it is the same tables (`FileRead`, `ReadItem`,
 `ReadSection`, `ReadRow`, `ReadPage`), but that a page's kind may also
 be `settings` (`ReadKind`), which `without_settings` leaves out, that a
-page's `link` is read leniently (`lenient_link`), and that the keys no
+page's `link` and `mode` are read leniently (`lenient_link`, `lenient_mode`), and that the keys no
 longer written, `selected` and `focused` at the top and `dividers` in a
 row, are taken as any value and ignored (`serde::de::IgnoredAny`). Other
 unknown keys are refused, at the top and in an item, a section, a row or
@@ -7087,6 +7365,8 @@ struct WritePage<'a> {
     zoom: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<LinkFrom>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<Mode>,
 }
 
 #[derive(Deserialize)]
@@ -7149,6 +7429,8 @@ struct ReadPage {
     zoom: Option<f64>,
     #[serde(default, deserialize_with = "lenient_link")]
     link: Option<ReadLink>,
+    #[serde(default, deserialize_with = "lenient_mode")]
+    mode: Option<Mode>,
 }
 
 #[derive(Deserialize)]
@@ -7240,6 +7522,19 @@ fn lenient_link<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ReadLin
 
 fn unknown_link(url: &str) -> LinkFrom {
     if crate::viewer::markdown::is_markdown(url) || crate::grid::is_table(url) { LinkFrom::Markdown } else { LinkFrom::File }
+}
+```
+
+`lenient_mode` reads a page's `mode` the same way, and what it can't read
+is no mode: the page opens as a preview, as every Markdown page did
+before W5, which reads its file and nothing else; a split's other half
+is then alone, and `unsplit` makes it itself. A version-6 or older file's
+`mode` is dropped whatever it held.
+
+```rust
+fn lenient_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Mode>, D::Error> {
+    let value = toml::Value::deserialize(d)?;
+    Ok(Mode::deserialize(value).ok())
 }
 ```
 
@@ -7349,7 +7644,7 @@ struct Entry {
 
 fn version_1(text: &str) -> Result<Vec<(String, ReadRow)>, Damaged> {
     let file: Version1 = toml::from_str(text).map_err(damaged)?;
-    let page = |e: Entry| ReadPage { id: e.id, title: e.title, url: e.url, kind: e.kind, zoom: None, link: None };
+    let page = |e: Entry| ReadPage { id: e.id, title: e.title, url: e.url, kind: e.kind, zoom: None, link: None, mode: None };
     let row = |e: Entry| (e.folder.clone(), ReadRow::new(String::new(), vec![page(e)]));
     Ok(file.entries.into_iter().map(row).collect())
 }
@@ -7537,12 +7832,12 @@ pub struct SetAside {
 }
 ```
 
-`read` reads the navigator from `navigator.toml` (`from_toml`, which also
-reads versions 1 to 5). A file of an older version is read, not rewritten:
-the text kept as saved is the navigator as version 6 writes it, so the
-file is written, in version 6, at the first save after what it holds
-changes. It gives the marks the file holds too (`read_toml`), which main
-takes as its `judged`. No file is an empty navigator, and nothing saved yet. A
+`read` reads the navigator from `navigator.toml` (`read_toml_saved`, which also
+reads versions 1 to 6). A file of an older version is read, not rewritten:
+the text kept as saved is the navigator as version 7 writes it, so the
+file is written, in version 7, at the first save after what it holds
+changes. It gives the marks and the modes the file holds too, which main
+takes as its `judged` and its `modes`. No file is an empty navigator, and nothing saved yet. A
 file that can't be read, or can't be parsed, is damaged, and `set_aside`
 keeps it aside, not lost (D31): it is renamed with a timestamp, the
 navigator starts empty, and the pane says so. If it can't even be moved
@@ -7550,16 +7845,20 @@ aside, saving is off, so the file is never written over.
 
 ```rust
 impl NavigatorFile {
-    pub fn read(dir: &Path) -> (NavigatorFile, Navigator, Marks, Option<SetAside>) {
+    pub fn read(dir: &Path) -> (NavigatorFile, Navigator, Marks, Modes, Option<SetAside>) {
         let file = |saved, saving: bool| NavigatorFile { dir: saving.then(|| dir.to_path_buf()), saved, failure_reported: false };
-        let why = match std::fs::read_to_string(dir.join(NAVIGATOR_FILE)).map(|text| Navigator::read_toml(&text)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(None, true), Navigator::new(), Marks::new(), None),
+        let why = match std::fs::read_to_string(dir.join(NAVIGATOR_FILE)).map(|text| Navigator::read_toml_saved(&text)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return (file(None, true), Navigator::new(), Marks::new(), Modes::new(), None);
+            }
             Err(e) => e.to_string(),
             Ok(Err(damaged)) => damaged.0,
-            Ok(Ok((rows, marks))) => return (file(Some(rows.to_toml_marked(&marks)), true), rows, marks, None),
+            Ok(Ok((rows, marks, modes))) => {
+                return (file(Some(rows.to_toml_saved(&marks, &modes)), true), rows, marks, modes, None);
+            }
         };
         let aside = set_aside(dir, &why);
-        (file(None, aside.saving), Navigator::new(), Marks::new(), Some(aside))
+        (file(None, aside.saving), Navigator::new(), Marks::new(), Modes::new(), Some(aside))
     }
 }
 ```
@@ -7603,14 +7902,14 @@ pub enum Saved {
 }
 ```
 
-`save` writes the navigator, with main's marks (`to_toml_marked`), only
+`save` writes the navigator, with main's marks and modes (`to_toml_saved`), only
 when what the file holds changed: its text is compared with `saved`. A write that fails leaves the change unsaved in memory, and
 the next save tries again.
 
 ```rust
 impl NavigatorFile {
-    pub fn save(&mut self, rows: &Navigator, marks: &Marks) -> Saved {
-        let text = rows.to_toml_marked(marks);
+    pub fn save(&mut self, rows: &Navigator, marks: &Marks, modes: &Modes) -> Saved {
+        let text = rows.to_toml_saved(marks, modes);
         let Some(dir) = &self.dir else { return Saved::Unchanged };
         if self.saved.as_ref() == Some(&text) {
             return Saved::Unchanged;
@@ -8214,7 +8513,7 @@ for the system's), on Linux GTK's `gtk-application-prefer-dark-theme`.
 Every page of ours already follows the engine's light or dark preference
 by its style sheet (`prefers-color-scheme`), as it follows the
 system's, so none of them is told the choice: the bar, the pane, the
-launcher, the Settings window, the downloads panel, the popup, the error
+launcher, the Settings window, the right pane, the popup, the error
 page, the find bar and the placeholder cards turn as the engine's
 preference does, live, with no reload. Two things drawn from a page
 keep the old scheme on the Mac until that page's next load, as they do
@@ -8540,7 +8839,7 @@ At launch is read apart from the rest (`read`, giving a `SettingsRead`),
 since the switch at launch depends on it (the Human, 2026-12-01): a file
 that can't be read at all, or an At launch value that can't be used, is
 `launch_unread`, and Mako then starts untrusted, never as at quit, and
-says so with a notice in the notice pane ("The notices"), not in the
+says so with a notice in the right pane ("The notices"), not in the
 Sidebar: At launch's own problem is `launch`, kept out of `problems`,
 which the Sidebar's notice lists. At launch missing from a current
 file is such a value; missing from an older file, or no file at all
@@ -9119,8 +9418,15 @@ with the setting it is about (`home` or `downloads`): why what the user
 set was refused; whether the window is open (`open`), so that it puts
 an unfinished Home address back as it closes, whatever closed it; and
 each member of the trust switch with its setting (`trust`, in `MEMBERS`'
-order, each a pair of keys), and At launch (`trustAtLaunch`). Every field is a string, a number, a flag
-or a list of them, so it always serializes.
+order, each a pair of keys), and At launch (`trustAtLaunch`); and the
+tab to show (`tab`, `general` or `trust`), given only with the state
+sent as a notice's Settings opens the window, at the tab its setting
+lives on (`NoticeKind::settings_tab`: At launch and Passwords in
+addresses are Trust's), the familiar way to a setting from where it is
+mentioned; with any other state none, and the page keeps the tab it
+shows (General when the window opens from the menu or ☰, as it is put
+back there on closing). The tab is never saved. Every field is a string,
+a number, a flag or a list of them, so it always serializes.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -9140,6 +9446,47 @@ pub struct SettingsState {
     pub notice_for: String,
     pub trust: Vec<(Member, Link)>,
     pub trust_at_launch: TrustAtLaunch,
+    pub tab: Option<SettingsTab>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SettingsTab {
+    General,
+    Trust,
+}
+```
+
+A notice's Settings can come before the Settings page has said it is
+ready (it loads hidden at launch): a state sent then never reaches it,
+and the state sent once it is ready would name no tab. So the tab asked
+for waits for the page (`SettingsTabAsk`): `open` gives the tab to send
+with the state sent as the window opens, and keeps it, while the page
+isn't ready, for `ready` to give with the state sent then, once; any
+later opening asks again (the menu's, none, in place of a notice's), and
+closing the window drops it, as the page goes back to General then.
+
+```rust
+#[derive(Debug, Default)]
+pub struct SettingsTabAsk {
+    ready: bool,
+    waiting: Option<SettingsTab>,
+}
+
+impl SettingsTabAsk {
+    pub fn open(&mut self, tab: Option<SettingsTab>) -> Option<SettingsTab> {
+        self.waiting = if self.ready { None } else { tab };
+        tab
+    }
+
+    pub fn ready(&mut self) -> Option<SettingsTab> {
+        self.ready = true;
+        self.waiting.take()
+    }
+
+    pub fn close(&mut self) {
+        self.waiting = None;
+    }
 }
 ```
 
@@ -10672,16 +11019,21 @@ pub enum Command {
     ShowHistory,
     ShowFavorites,
     ToggleLaneFavorite,
+    TogglePreview,
+    DownloadMarkdown,
     OpenAsTable,
+    Quit,
 }
 
 impl Command {
-    pub const ALL: [Command; 29] = [
+    pub const ALL: [Command; 32] = [
         Command::Settings,
+        Command::Quit,
         Command::NewRow,
         Command::ReopenClosedRow,
         Command::OpenAddress,
         Command::CloseRow,
+        Command::DownloadMarkdown,
         Command::Print,
         Command::Find,
         Command::FindNext,
@@ -10694,6 +11046,7 @@ impl Command {
         Command::ZoomIn,
         Command::ZoomOut,
         Command::ActualSize,
+        Command::TogglePreview,
         Command::OpenAsTable,
         Command::Back,
         Command::Forward,
@@ -10738,7 +11091,10 @@ impl Command {
             Command::ShowHistory => "show-history",
             Command::ShowFavorites => "show-favorites",
             Command::ToggleLaneFavorite => "toggle-lane-favorite",
+            Command::TogglePreview => "toggle-preview",
+            Command::DownloadMarkdown => "download-markdown",
             Command::OpenAsTable => "open-as-table",
+            Command::Quit => "quit",
         }
     }
 
@@ -10755,8 +11111,9 @@ A web page may take any key but the ones browsers keep for themselves
 reserves new tab, close tab, reopen closed tab, next and previous tab,
 new window, new private window, close window and quit, and nothing else:
 not reload, back, forward, find or the address bar, which a page takes
-first. Mako has no windows, and Quit is the Mac's own menu item, so its
-set is the first five; find, zoom and print aren't in it, and a page
+first. Mako has no windows, so its set is the first five and quit
+(W5 task 11: on Linux a page can't take Ctrl+Q, as it can't in Firefox
+there); find, zoom and print aren't in it, and a page
 takes their keys first, as in Chrome. Safari publishes no such list; WebKit's discussion
 of it (bug 13031) has pages overriding most ⌘ keys but ⌘W and ⌘Q. On
 the Mac the question doesn't arise as built: the menu takes every one of
@@ -10767,7 +11124,7 @@ impl Command {
     pub fn reserved(self) -> bool {
         matches!(
             self,
-            Command::NewRow | Command::CloseRow | Command::ReopenClosedRow | Command::NextRow | Command::PreviousRow
+            Command::NewRow | Command::CloseRow | Command::ReopenClosedRow | Command::NextRow | Command::PreviousRow | Command::Quit
         )
     }
 }
@@ -10839,7 +11196,11 @@ Ctrl+0). No Linux browser has a key for Use selection for find, so it
 has none there (`None`); nor do Clear Browsing Data… and Keyboard
 Shortcuts, on either system. Settings… (T9b) is ⌘, on the Mac, every Mac
 app's, and Ctrl+, on Linux, where browsers agree on none (Chrome has no
-key for it; Firefox none either), so the Mac's is carried over. Add to /
+key for it; Firefox none either), so the Mac's is carried over. Quit
+(W5 tasks 10 and 11) is ⌘Q on the Mac, every Mac app's, and Ctrl+Q on
+Linux, Firefox's and GNOME's apps' (Chrome there has Ctrl+Shift+Q); no
+other command has Q. In a terminal on Linux Ctrl+Q stays the terminal's,
+as every key but the way out does. Add to /
 Remove from Favorites (M6 T16) is ⌘D on the Mac and Ctrl+D on Linux,
 Safari's, Chrome's and Firefox's bookmark key; no other command has D.
 In a terminal Ctrl+D is the shell's end of input, and stays the
@@ -10851,7 +11212,14 @@ Show Bookmarks, beside its ⌘Y) and Ctrl+B on Linux (Firefox's
 bookmarks sidebar, the form the tab takes; Chrome there has none for
 its bookmarks but its manager's Ctrl+Shift+O); Add Lane to Favorites is
 ⇧⌘D and Ctrl+Shift+D, Chrome's and Firefox's Bookmark All Tabs, beside
-the star's ⌘D. No other command has Y or B, nor D with Shift. In a
+the star's ⌘D. No other command has Y or B, nor D with Shift. W5's
+Edit/Preview toggle on a Markdown page is ⇧⌘P on the Mac and
+Ctrl+Shift+P on Linux, GitHub's key for its own Edit/Preview toggle
+(the Human, 2026-12-05, by D166: the habits of the active viewer's
+users); no other command has P with Shift (Print is P without it).
+W5's Download of a Markdown page's text (task 3) is ⌘S and Ctrl+S, the
+Save key everywhere, since saving is downloading (D226); no other
+command has S. In a
 terminal on Linux Ctrl+H is the shell's erase and stays the
 terminal's, as every key but the way out does. `command` is the command a key is, if any:
 exactly that key and those modifiers, or the command's second key
@@ -10902,6 +11270,9 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::ShowFavorites if mac => (Key::Char('b'), mods(false, false, true, true)),
         Command::ShowFavorites => (Key::Char('b'), accel(false)),
         Command::ToggleLaneFavorite => (Key::Char('d'), accel(true)),
+        Command::TogglePreview => (Key::Char('p'), accel(true)),
+        Command::DownloadMarkdown => (Key::Char('s'), accel(false)),
+        Command::Quit => (Key::Char('q'), accel(false)),
     };
     Some(Chord { key, mods })
 }
@@ -11211,33 +11582,41 @@ with its items in order (`None` a separator). On the Mac, the menu bar's
 menus after the app menu: File, Edit, View, History, Window and Help;
 the Mac's wrapper builds each, the Edit menu's items after the Mac's own
 editing items, and adds the Mac's own items to the others (`macos.md`,
-"The menu bar"). The app menu's own command, Settings… (D180: About,
-Settings…, then the Mac's own), is `APP_MENU`, which the wrapper puts
-after About. On
-Linux, the ☰ menu: one menu holding the same items in the same groups,
-each group a section, with a line between sections and none inside one,
-as GNOME's menus and Firefox's and Chrome's ☰ menus on Linux group their
-items (sections of one menu, not submenus: every item one press away),
-and without Use Selection for Find, which has no key there (no Linux
-browser has the command); Settings… is first in its last section, before
-Keyboard Shortcuts, as GNOME's menus put Preferences beside Keyboard
-Shortcuts. It is `BUTTON_MENU`, the ☰ button's: the Mac's bar has that
-button too, but there it opens the Settings window, not a menu
-(`MenuButton`; the Human, 2026-11-24), since the menu bar holds the
-menus. Every command with a key has one item there (D180); the two
+"The menu bar"). The app menu's own commands, Settings… and Quit (D180:
+About, Settings…, then the Mac's own, then Quit), are `APP_MENU`, which
+the wrapper puts after About and last: Quit is Mako's own item, in the
+place of AppKit's, so that ⌘Q asks about unsaved edits as closing the
+window does (W5 task 10). On
+Linux, the ☰ menu (`BUTTON_MENU`, the ☰ button's): its top level is a
+short list of submenus mirroring the Mac's menu bar, in its order, File,
+Edit, View, History, Window and Help, then a line and Settings…, then a
+line and Quit (`BUTTON_MENU_ITEMS`, `None` a line), as GNOME's apps put
+Preferences in their main menu and Quit at its foot (W5 task 11); each
+submenu holds that Mac menu's items, with lines between the
+same groups. Linux differs from the Mac's menus twice: Settings… and
+Quit are on the ☰ menu's top level (the Mac's are in its app menu), and there is no
+Use Selection for Find, which has no key there (no Linux browser has
+the command). The Human ruled so on 2026-12-05,
+reversing one menu of sections with every item one press away (Firefox's
+and Chrome's ☰ menus there): with every command in it, that menu was
+taller than a window of the first size, 800 px, so it scrolled under
+the bar there, and it grew with every command added. The Mac's bar has the ☰ button
+too, but there it opens the Settings window, not a menu (`MenuButton`;
+the Human, 2026-11-24), since the menu bar holds the menus. Every command
+with a key has one item (D180), on each system, in a menu or among
+`top_items` (the Mac's app menu's, Linux's ☰ menu's own); the two
 without one open their panels. Add to / Remove from Favorites (M6 T16)
 is in History, after Home, on both: the menus have no Bookmarks menu
 (Safari's) while the favorites are one list. M6 T36's Show History and
 Show Favorites, and Add Lane to Favorites beside Add to Favorites, are
-there too, on both: the Mac's History after Home with a line between
-each group, as Safari's History puts Show All History in its own group;
-Linux's in the same order in its one History section. Add Lane to
+there too, on both, in History after Home with a line between each
+group, as Safari's History puts Show All History in its own group. Add Lane to
 Favorites is a menu item, not a new control in the pane: the pane has
 no menu of its own (the least new interface, the Agent's choice,
 flagged).
 
 ```rust
-pub const APP_MENU: &[Command] = &[Command::Settings];
+pub const APP_MENU: &[Command] = &[Command::Settings, Command::Quit];
 
 pub type Menus = &'static [(&'static str, &'static [Option<Command>])];
 
@@ -11252,6 +11631,7 @@ const MAC_MENUS: Menus = &[
             None,
             Some(Command::CloseRow),
             None,
+            Some(Command::DownloadMarkdown),
             Some(Command::Print),
         ],
     ),
@@ -11269,6 +11649,7 @@ const MAC_MENUS: Menus = &[
             Some(Command::ZoomOut),
             Some(Command::ActualSize),
             None,
+            Some(Command::TogglePreview),
             Some(Command::OpenAsTable),
         ],
     ),
@@ -11293,18 +11674,35 @@ const MAC_MENUS: Menus = &[
 ];
 
 pub const BUTTON_MENU: Menus = &[
-    ("File", &[Some(Command::NewRow), Some(Command::ReopenClosedRow), Some(Command::OpenAddress), Some(Command::CloseRow), Some(Command::Print)]),
+    (
+        "File",
+        &[
+            Some(Command::NewRow),
+            Some(Command::ReopenClosedRow),
+            None,
+            Some(Command::OpenAddress),
+            None,
+            Some(Command::CloseRow),
+            None,
+            Some(Command::DownloadMarkdown),
+            Some(Command::Print),
+        ],
+    ),
     ("Edit", &[Some(Command::Find), Some(Command::FindNext), Some(Command::FindPrevious)]),
     (
         "View",
         &[
             Some(Command::ToggleRows),
             Some(Command::ShowDownloads),
+            None,
             Some(Command::Reload),
             Some(Command::Stop),
+            None,
             Some(Command::ZoomIn),
             Some(Command::ZoomOut),
             Some(Command::ActualSize),
+            None,
+            Some(Command::TogglePreview),
             Some(Command::OpenAsTable),
         ],
     ),
@@ -11314,21 +11712,33 @@ pub const BUTTON_MENU: Menus = &[
             Some(Command::Back),
             Some(Command::Forward),
             Some(Command::Home),
+            None,
             Some(Command::ShowHistory),
             Some(Command::ShowFavorites),
+            None,
             Some(Command::ToggleFavorite),
             Some(Command::ToggleLaneFavorite),
+            None,
             Some(Command::ClearBrowsingData),
         ],
     ),
     ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
-    ("Help", &[Some(Command::Settings), Some(Command::KeyboardShortcuts)]),
+    ("Help", &[Some(Command::KeyboardShortcuts)]),
 ];
+
+pub const BUTTON_MENU_ITEMS: &[Option<Command>] = &[Some(Command::Settings), None, Some(Command::Quit)];
 
 pub fn menus(system: System) -> Menus {
     match system {
         System::Mac => MAC_MENUS,
         System::Linux => BUTTON_MENU,
+    }
+}
+
+pub fn top_items(system: System) -> Vec<Command> {
+    match system {
+        System::Mac => APP_MENU.to_vec(),
+        System::Linux => BUTTON_MENU_ITEMS.iter().flatten().copied().collect(),
     }
 }
 ```
@@ -11374,6 +11784,8 @@ impl Command {
                 | C::ActualSize
                 | C::ToggleFavorite
                 | C::ToggleLaneFavorite
+                | C::TogglePreview
+                | C::DownloadMarkdown
                 | C::OpenAsTable
         );
         match viewer {
@@ -11382,11 +11794,37 @@ impl Command {
             Viewer::Terminal => !web_only,
         }
     }
+
+    pub fn on_markdown(self) -> Option<bool> {
+        match self {
+            Command::TogglePreview | Command::DownloadMarkdown => Some(true),
+            Command::OpenAsTable => Some(false),
+            _ => None,
+        }
+    }
 }
 ```
 
-`menu_items` is each command's item as it is now: its title, and whether
-it applies to the active viewer, greyed where it doesn't (D180). What the
+`menu_items` is each command's item as it is now: its title, whether it
+is for the active viewer's kind at all (`kind`), and whether it applies
+now (`enabled`, never without `kind`). The two are one rule: `kind`
+is what the command is for (`on_markdown`, `acts_on`), and `enabled`
+its arm's state within that, so they can't drift apart. The Mac's menu bar
+greys an item that doesn't apply now, whatever the reason (D180); Linux's
+☰ menu leaves out an item not for this kind of viewer, and greys one that
+is but doesn't apply now (the Human, 2026-12-05: hidden by the page's
+kind, as the Edit/Preview toggle and Download Markdown only on Markdown
+pages; greyed by the moment, as menus keep Back, Zoom Out, Actual Size
+and Stop and grey them; `popup_state`, under "The ☰ menu and the
+panels"). An item is hidden only where its feature can never apply: on
+a terminal and the launcher, what `acts_on` rules out (with nothing
+selected the empty view shows a launcher, D54, so it is judged as one);
+and on a web page or an error page, the Edit/Preview toggle and Download
+Markdown, which are a Markdown page's; and on a Markdown page, Open as
+Table (W6), which is a JSON page's (`on_markdown`: which of the two kinds
+of page an item is only for, if either). Everything else is for every
+kind, and its state decides: find, zoom and printing are greyed on a
+Markdown page, as they aren't built for its view yet (D139), not hidden. What the
 active viewer is and can do is read from the bar's state last sent
 (`last_bar`), which says it: a web page (with an address shown, not a
 terminal, the launcher, the empty view or an error page) can reload, and
@@ -11398,11 +11836,14 @@ button is (`can_go_home`, below). Reopen needs a page kept
 (`can_reopen`). Next and Previous need a row to go to, among the rows
 they walk (`walkable`: the rows the pane draws, a collapsed section's
 not counted but for the selected row). Find, zoom and print apply to a web page
-only (D139: with an address shown, not its error page, nor a Markdown page, whose view they don't act on);
+only (D139: with an address shown, not its error page, nor yet a
+Markdown page, whose view they don't act on);
 Zoom In not at the last zoom level, Zoom Out not at the first, and Actual
 Size not at the default, as Safari greys them; and none applies where it
 can't act on the active viewer's kind (`acts_on`, above). The others always apply,
-Clear Browsing Data…, Keyboard Shortcuts and Settings… among them. The rows pane's
+Clear Browsing Data…, Keyboard Shortcuts, Settings… and Quit among them;
+Quit is titled "Quit Mako" on the Mac, as every Mac app's names it, and
+"Quit" in Linux's ☰ menu, as GNOME's apps title it. The rows pane's
 and the downloads' items say what they will do, Show while closed and
 Hide while open, as the Mac's own Show and Hide items do. Add to Favorites applies where the bar's star does (`starrable`),
 and is Remove from Favorites while the shown page is starred
@@ -11414,10 +11855,10 @@ is a web page whose address is a local JSON file's and isn't in the grid
 already (`open_as_table`, above); a table's own view has no use for it.
 
 `menu_applies` says whether a command's item is in this system's menus
-(the Mac's app menu's included) and applies now: what main asks before
+(`top_items` included) and applies now: what main asks before
 it runs an item the ☰ menu's page names (`main.md`, "The popup"), so a
-message can't run what the menu greys or doesn't hold (Use Selection for
-Find isn't in Linux's). The Mac has no ☰ menu (`MenuButton`), so its
+message can't run what the menus grey, hide or don't hold (Use Selection
+for Find isn't in Linux's). The Mac has no ☰ menu (`MenuButton`), so its
 answer is its menu bar's.
 
 `second_key` says whether the item's second key (`second_key`, above)
@@ -11432,6 +11873,7 @@ its keys itself (`routed`), and its ☰ menu shows first keys only.
 pub struct MenuItemState {
     pub command: Command,
     pub title: &'static str,
+    pub kind: bool,
     pub enabled: bool,
     pub second_key: bool,
 }
@@ -11440,12 +11882,14 @@ impl Ui {
     pub fn menu_items(&self, system: System) -> Vec<MenuItemState> {
         let bar = self.last_bar.as_ref();
         let web = bar.is_some_and(|b| !b.refused && !b.terminal && !b.empty_page && !b.nothing_shown && !b.url.is_empty());
-        let view = web && !bar.is_some_and(|b| b.markdown);
+        let markdown = bar.is_some_and(|b| b.markdown || b.markdown_mode.is_some());
+        let view = web && !markdown;
         let focused = self.rows.focused_page();
         let viewer = match focused {
             _ if bar.is_some_and(|b| b.refused) => None,
             Some(p) if p.kind == Kind::Terminal => Some(Viewer::Terminal),
             Some(p) if p.is_launcher() => Some(Viewer::Launcher),
+            None => Some(Viewer::Launcher),
             _ => None,
         };
         let rows = self.rows.walkable(self.rows.selected()).len();
@@ -11453,7 +11897,7 @@ impl Ui {
         Command::ALL
             .into_iter()
             .map(|command| {
-                let enabled = match command {
+                let now = match command {
                     Command::NewRow
                     | Command::OpenAddress
                     | Command::ToggleRows
@@ -11461,6 +11905,7 @@ impl Ui {
                     | Command::ClearBrowsingData
                     | Command::KeyboardShortcuts
                     | Command::Settings
+                    | Command::Quit
                     | Command::ShowHistory
                     | Command::ShowFavorites => true,
                     Command::ReopenClosedRow => self.rows.can_reopen(),
@@ -11474,6 +11919,8 @@ impl Ui {
                     Command::Print | Command::Find | Command::FindNext | Command::FindPrevious | Command::UseSelectionForFind => view,
                     Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
                     Command::ToggleLaneFavorite => self.lane_target().is_some(),
+                    Command::TogglePreview => bar.is_some_and(|b| matches!(b.markdown_mode, Some(Mode::Edit | Mode::Preview))),
+                    Command::DownloadMarkdown => bar.is_some_and(|b| b.markdown_mode.is_some()),
                     Command::OpenAsTable => {
                         web && focused.is_some_and(|p| p.kind == Kind::Page && crate::grid::is_json(&p.url) && !self.shows_as_table(p))
                     }
@@ -11481,27 +11928,29 @@ impl Ui {
                         view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
                 };
-                let enabled = enabled && viewer.is_none_or(|v| command.acts_on(v));
+                let kind = command.on_markdown().is_none_or(|m| m == markdown) && viewer.is_none_or(|v| command.acts_on(v));
+                let enabled = kind && now;
                 let holder = if viewer == Some(Viewer::Terminal) { Holder::Terminal } else { Holder::Ours };
                 let second = enabled
                     && second_key(system, command).is_some_and(|k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass));
-                MenuItemState { command, title: self.title(command), enabled, second_key: second }
+                let title = if command == Command::Quit && system == System::Mac { "Quit Mako" } else { self.title(command) };
+                MenuItemState { command, title, kind, enabled, second_key: second }
             })
             .collect()
     }
 
     pub fn menu_applies(&self, system: System, command: Command) -> bool {
-        let app = system == System::Mac && APP_MENU.contains(&command);
-        let shown = app || menus(system).iter().any(|(_, items)| items.contains(&Some(command)));
+        let shown = top_items(system).contains(&command) || menus(system).iter().any(|(_, items)| items.contains(&Some(command)));
         shown && self.menu_items(system).iter().any(|i| i.command == command && i.enabled)
     }
 
     fn title(&self, command: Command) -> &'static str {
         match command {
             Command::ToggleRows if self.pane_open() => "Hide Sidebar",
-            Command::ShowDownloads if self.downloads.is_open() => "Hide Downloads",
+            Command::ShowDownloads if self.right_open && self.right_tab == RightTab::Downloads => "Hide Downloads",
             Command::ToggleFavorite if self.last_bar.as_ref().is_some_and(|b| b.starred) => "Remove from Favorites",
             Command::ToggleLaneFavorite if self.lane_starred() => "Remove Lane from Favorites",
+            Command::TogglePreview if self.last_bar.as_ref().is_some_and(|b| b.markdown_mode != Some(Mode::Edit)) => "Show Editor",
             _ => title(command),
         }
     }
@@ -11543,7 +11992,10 @@ fn title(command: Command) -> &'static str {
         Command::ShowHistory => "Show History",
         Command::ShowFavorites => "Show Favorites",
         Command::ToggleLaneFavorite => "Add Lane to Favorites",
+        Command::TogglePreview => "Show Preview",
+        Command::DownloadMarkdown => "Download Markdown",
         Command::OpenAsTable => "Open as Table",
+        Command::Quit => "Quit",
     }
 }
 ```
@@ -11699,6 +12151,7 @@ pub fn shortcuts(system: System) -> Shortcuts {
                         Command::ShowDownloads => "Show or Hide Downloads",
                         Command::ToggleFavorite => "Add to or Remove from Favorites",
                         Command::ToggleLaneFavorite => "Add Lane to or Remove Lane from Favorites",
+                        Command::TogglePreview => "Show Markdown's Editor or Preview",
                         _ => title(c),
                     },
                     key: reach.join(" or "),
@@ -11747,18 +12200,23 @@ pub fn shortcuts(system: System) -> Shortcuts {
 Three things show in one view of the browser's own over the page
 (`assets/chrome/popup.html`), one at a time (`Popup`): Linux's ☰ menu
 (D180; the Mac's ☰ button opens no menu, `MenuButton`), and the two panels the menus open on both systems, Clear
-Browsing Data… and Keyboard Shortcuts. The view is built as the downloads
-panel's is, and for the same reasons (D172): a trusted view, placed over
-the pages, which keep their places; it has the keyboard while open; a
+Browsing Data… and Keyboard Shortcuts. The view is a trusted view of
+the browser's own (D172), placed over the pages, which keep their places; it has the keyboard while open; a
 press anywhere outside it, Escape, the window losing the keyboard, a
 dialog or full screen close it. GTK's own menu (a `GtkMenu` or
 `GtkPopover`, through tao's window) was the other way: it brings the
 menu's keys with it, but draws in the theme's accent colour (Adwaita's
 blue), not greys, would be placed over a web view from outside it, and
 can't be read by the tests' hooks, which read our views' elements
-(T9a's choice). The menu's keys are written in the view's page instead:
-Down and Up move among the items that apply, Home and End to the ends,
-Return or Space chooses, Escape closes, as in GTK's menus.
+(T9a's choice). The menu's keys are written in the view's page instead,
+as in GTK 4's popover menus (GNOME's ☰ menus): Down and Up move among the
+rows not greyed, Home and End to the ends, Return or Space chooses, Escape closes.
+A submenu opens in place, in the same box, by a click on its row, or by
+Right, Return or Space while its row has the keyboard; its first row is a
+header, "‹ File", which goes back to the top level, as do Left and
+Escape there (Escape at the top level closes the menu). The pointer over
+a row gives it the keyboard. No transition slides it: GTK's is an
+animation, and the page has no timers (the Agent's choice).
 
 The panels are panels, not pages in a row of their own (as Chrome and
 Firefox show their settings and help in a tab): a row's page would be a
@@ -11766,14 +12224,24 @@ new kind of viewer, saved in `navigator.toml`, a format that outlives
 the change, for a list read for a moment and closed with Escape (T9a's
 choice).
 
-`Ui::open_popup` opens one, closing the downloads panel, the suggestion
-list (D216) (only one panel is open at a time; the notice pane is no
+`Ui::open_popup` opens one, closing the suggestion
+list (D216) (only one panel is open at a time; the right pane is no
 panel: it floats as they do, but stays, closed only by the bell or by
 Escape in it), and
 says whether anything changed; `close_popup` closes it and says which
-was open; `close_panels` closes whichever of the popup, the downloads
-panel and the suggestion list is open, and says whether one was. The
-Settings window is no panel: none of these close it.
+was open; `close_panels` closes whichever of the popup and the
+suggestion list is open, and says whether one was. The
+Settings window is no panel: none of these close it. The ☰ menu
+opens at its top level, and closing it forgets the submenu it showed.
+
+`open_submenu` shows a submenu of the ☰ menu, by its title, or the top
+level for `None`, and says whether that changed what is shown: only
+while the menu is open and the submenu is shown there now (one with no
+item for the active viewer's kind is hidden, `popup_state`; asked while
+it is hidden, `shown_level` forgets it, so it doesn't open again when
+the submenu comes back). Rust holds the level,
+not the page alone, because the box is as tall as the level shown
+(`menu_height`): main places the view anew when it changes.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11800,20 +12268,38 @@ impl Ui {
 
     pub fn open_popup(&mut self, popup: Popup) -> bool {
         let changed = self.popup != Some(popup);
-        let downloads = self.downloads.close();
+        if changed {
+            self.menu_level.set(None);
+        }
         let suggest = self.close_suggest();
         self.popup = Some(popup);
-        changed || downloads || suggest
+        changed || suggest
     }
 
     pub fn close_popup(&mut self) -> Option<Popup> {
+        self.menu_level.set(None);
         self.popup.take()
     }
 
+    pub fn open_submenu(&mut self, title: Option<&str>) -> bool {
+        if self.popup != Some(Popup::Menu) {
+            return false;
+        }
+        let level = match title {
+            None => None,
+            Some(t) => match self.button_menu(System::Linux).0.into_iter().find(|s| s.title == t) {
+                Some(s) => Some(s.title),
+                None => return false,
+            },
+        };
+        let changed = self.shown_level() != level;
+        self.menu_level.set(level);
+        changed
+    }
+
     pub fn close_panels(&mut self) -> bool {
-        let downloads = self.downloads.close();
         let suggest = self.close_suggest();
-        self.close_popup().is_some() || downloads || suggest
+        self.close_popup().is_some() || suggest
     }
 }
 ```
@@ -11821,26 +12307,37 @@ impl Ui {
 Where each goes (`popup_panel`), for a window of this size, laid out as
 the minimum for a smaller one, as everything else is. The ☰ menu drops
 from its button, the one before the bell, the bar's last (the Human,
-2026-12-04), as the downloads panel does from its own: `MENU_WIDTH`
-wide, its right edge one button (`BUTTON_STEP`) and `DOWNLOADS_INSET`
-from the window's, its top the bar's bottom, and as
-tall as its items (`menu_height`: `MENU_PADDING` above and below, each
-item `MENU_ROW`, a `MENU_SEPARATOR` between two sections; the page's CSS
-gives the same sizes), or as fits below the bar, the inset kept, when it
-scrolls. An item is 24 px tall, so the menu's 28 items fit a window of
-the first size, 800 px tall, unscrolled (it was 28 px with 24 items, and
-25 px with 27; M6 T36's three items, and W6's Open as Table, would each
-have made it scroll there, which every item one press away rules out:
-the Agent's choice, flagged). Clear Browsing Data… and Keyboard Shortcuts are panels centred
+2026-12-04): `MENU_WIDTH`
+wide, its right edge one button (`BUTTON_STEP`) and `BAR_INSET`
+from the window's, its top the bar's bottom, and as tall as the level it
+shows (`Ui::menu_height`), so a short submenu leaves no empty box below
+it, as GTK 4's popover menus resize to their page. A level is
+`MENU_PADDING` above and below, each row `MENU_ROW`, a `MENU_SEPARATOR`
+for each line (`menu_box_height`; the page's CSS gives the same sizes):
+the top level's rows are its submenus and its own items, with a line
+after the submenus and between its own items' groups (Settings…, then
+Quit); a submenu's are its header and its items, with a line
+between its groups. No line is drawn under a submenu's header: the
+tallest level, View or History with every item one kind of page can
+show (View's Edit/Preview toggle is a Markdown page's and its Open as
+Table never is, `on_markdown`, so the two are never shown together),
+header included, is then 264 px (`menu_level_heights`), which fits under the bar,
+`BAR_INSET` kept below it, even at the minimum height, 320 px, so
+the menu never scrolls (with a line, 273 px would not fit there; the
+Agent's choice, flagged). The ☰ menu is Linux's, so its levels are
+measured with Linux's items; whether an item applies is the same on both
+systems. Clear Browsing
+Data… and Keyboard Shortcuts are panels centred
 across the window, `PANEL_GAP` below the bar, as a Mac sheet drops from
 the top of its window: Clear `CLEAR_WIDTH` by `CLEAR_HEIGHT`, which fit
 at the minimum size, and Shortcuts `SHORTCUTS_WIDTH` wide (narrower in a
 narrow window, `PANEL_GAP` kept each side) and as tall as fits, up to
-`SHORTCUTS_HEIGHT`, scrolling inside.
+`SHORTCUTS_HEIGHT`, scrolling inside. `Ui::popup_place` is the open
+one's place, if one is open.
 
 ```rust
 pub const MENU_WIDTH: u32 = 300;
-pub const MENU_ROW: u32 = 24;
+pub const MENU_ROW: u32 = 25;
 pub const MENU_SEPARATOR: u32 = 9;
 pub const MENU_PADDING: u32 = 6;
 pub const PANEL_GAP: u32 = 12;
@@ -11849,26 +12346,50 @@ pub const CLEAR_HEIGHT: u32 = 240;
 pub const SHORTCUTS_WIDTH: u32 = 640;
 pub const SHORTCUTS_HEIGHT: u32 = 720;
 
-pub fn menu_height() -> u32 {
-    let menus = BUTTON_MENU;
-    let rows: usize = menus.iter().map(|(_, items)| items.iter().flatten().count()).sum();
-    2 * MENU_PADDING + rows as u32 * MENU_ROW + (menus.len() as u32).saturating_sub(1) * MENU_SEPARATOR
+pub fn menu_box_height(rows: usize, separators: usize) -> u32 {
+    2 * MENU_PADDING + rows as u32 * MENU_ROW + separators as u32 * MENU_SEPARATOR
 }
 
-pub fn popup_panel(popup: Popup, window_width: u32, window_height: u32) -> Rect {
+pub fn menu_level_heights() -> Vec<(Option<&'static str>, u32)> {
+    let level = |items: &[Option<Command>], markdown: bool| {
+        let shown = |i: &Option<Command>| i.is_none_or(|c| c.on_markdown().is_none_or(|m| m == markdown));
+        let kept: Vec<Option<Command>> = items.iter().copied().filter(shown).collect();
+        let groups = kept.split(|i| i.is_none()).filter(|g| !g.is_empty()).count();
+        menu_box_height(1 + kept.iter().flatten().count(), groups.saturating_sub(1))
+    };
+    let own = BUTTON_MENU_ITEMS.iter().flatten().count();
+    let top = menu_box_height(BUTTON_MENU.len() + own, BUTTON_MENU_ITEMS.split(|i| i.is_none()).count());
+    let subs = BUTTON_MENU.iter().map(|(title, items)| (Some(*title), level(items, true).max(level(items, false))));
+    std::iter::once((None, top)).chain(subs).collect()
+}
+
+pub fn popup_panel(popup: Popup, menu_height: u32, window_width: u32, window_height: u32) -> Rect {
     let (w, h) = (window_width.max(MIN_WIDTH), window_height.max(MIN_HEIGHT));
     let top = BAR_HEIGHT + PANEL_GAP;
     match popup {
-        Popup::Menu => Rect {
-            x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH,
-            y: BAR_HEIGHT,
-            width: MENU_WIDTH,
-            height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
-        },
+        Popup::Menu => Rect { x: w - BAR_INSET - BUTTON_STEP - MENU_WIDTH, y: BAR_HEIGHT, width: MENU_WIDTH, height: menu_height },
         Popup::ClearData => Rect { x: (w - CLEAR_WIDTH) / 2, y: top, width: CLEAR_WIDTH, height: CLEAR_HEIGHT },
         Popup::Shortcuts => {
             let width = SHORTCUTS_WIDTH.min(w - 2 * PANEL_GAP);
             Rect { x: (w - width) / 2, y: top, width, height: SHORTCUTS_HEIGHT.min(h - BAR_HEIGHT - 2 * PANEL_GAP) }
+        }
+    }
+}
+
+impl Ui {
+    pub fn popup_place(&self, window_width: u32, window_height: u32) -> Option<Rect> {
+        self.popup.map(|p| popup_panel(p, self.menu_height(), window_width, window_height))
+    }
+
+    pub fn menu_height(&self) -> u32 {
+        let (submenus, items) = self.button_menu(System::Linux);
+        match self.shown_level().and_then(|t| submenus.iter().find(|s| s.title == t)) {
+            Some(s) => menu_box_height(1 + s.groups.iter().map(Vec::len).sum::<usize>(), s.groups.len().saturating_sub(1)),
+            None => {
+                let own: usize = items.iter().map(Vec::len).sum();
+                let lines = items.len().saturating_sub(1) + usize::from(!submenus.is_empty() && !items.is_empty());
+                menu_box_height(submenus.len() + own, lines)
+            }
         }
     }
 }
@@ -11877,12 +12398,22 @@ pub fn popup_panel(popup: Popup, window_width: u32, window_height: u32) -> Rect 
 What the view is sent (`Ui::popup_state`), nothing while none is open,
 tagged by its `kind`:
 
-- the menu: its sections, as `menus` gives them for the system, each
-  item with its command's name, its title and whether it applies now,
-  as `menu_items` gives them (so it greys as the Mac's menu bar does),
-  and its key as the system writes it (`key_label`; none for an item
-  without one). Main sends it again whenever the items' state changes
-  while it is open;
+- the ☰ menu (`button_menu`): the level shown (`level`, a submenu's
+  title, or none for the top level); the submenus shown, each with its
+  title and its groups of items; and the top level's own items, in
+  their groups (Settings…; Quit). Each item has its command's name, its title as
+  `menu_items` gives it now, and its key as the system writes it
+  (`key_label`; none for an item without one), and whether it applies
+  now (`enabled`; greyed where it doesn't). Only the items for the
+  active viewer's kind are sent (`MenuItemState::kind`, the Human,
+  2026-12-05), from `menu_items`, the rule the Mac's menu bar greys by,
+  so the two can't disagree. A group left with no item is dropped, so no
+  line is doubled or left at an end; a submenu left with none is
+  hidden, and a level naming a hidden submenu gives way to the top
+  level, which is then as tall, and is forgotten (`shown_level`;
+  `menu_level` is a `Cell` so this read can forget it).
+  Main sends it again whenever the items' state changes while it is
+  open, and places the view anew where its height changes;
 - Clear Browsing Data…: which of history, cookies and cache start
   checked: all three, as Chrome's dialog starts (Firefox's starts with
   history and cache; Safari clears all three with no choice);
@@ -11898,29 +12429,59 @@ pub struct MenuEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Submenu {
+    pub title: &'static str,
+    pub groups: Vec<Vec<MenuEntry>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum PopupState {
-    Menu { sections: Vec<Vec<MenuEntry>> },
+    Menu { level: Option<&'static str>, submenus: Vec<Submenu>, items: Vec<Vec<MenuEntry>> },
     ClearData { history: bool, cookies: bool, cache: bool },
     Shortcuts(Shortcuts),
 }
 
 impl Ui {
+    pub fn button_menu(&self, system: System) -> (Vec<Submenu>, Vec<Vec<MenuEntry>>) {
+        let items = self.menu_items(system);
+        let entry = |command: Command| {
+            items.iter().find(|i| i.command == command && i.kind).map(|i| MenuEntry {
+                command: command.name(),
+                title: i.title,
+                key: chord(system, command).map(|k| key_label(system, k)).unwrap_or_default(),
+                enabled: i.enabled,
+            })
+        };
+        let groups = |entries: &[Option<Command>]| -> Vec<Vec<MenuEntry>> {
+            entries
+                .split(|e| e.is_none())
+                .map(|g| g.iter().flatten().filter_map(|&c| entry(c)).collect::<Vec<_>>())
+                .filter(|g| !g.is_empty())
+                .collect()
+        };
+        let submenus = BUTTON_MENU
+            .iter()
+            .map(|(title, entries)| Submenu { title, groups: groups(entries) })
+            .filter(|s| !s.groups.is_empty())
+            .collect();
+        (submenus, groups(BUTTON_MENU_ITEMS))
+    }
+
+    fn shown_level(&self) -> Option<&'static str> {
+        let level = self.menu_level.get()?;
+        let shown = self.button_menu(System::Linux).0.iter().any(|s| s.title == level);
+        if !shown {
+            self.menu_level.set(None);
+        }
+        shown.then_some(level)
+    }
+
     pub fn popup_state(&self, system: System) -> Option<PopupState> {
         Some(match self.popup? {
             Popup::Menu => {
-                let items = self.menu_items(system);
-                let entry = |command: Command| {
-                    let item = items.iter().find(|i| i.command == command);
-                    MenuEntry {
-                        command: command.name(),
-                        title: item.map_or(title(command), |i| i.title),
-                        key: chord(system, command).map(|k| key_label(system, k)).unwrap_or_default(),
-                        enabled: item.is_some_and(|i| i.enabled),
-                    }
-                };
-                let sections = BUTTON_MENU.iter().map(|(_, entries)| entries.iter().flatten().map(|&c| entry(c)).collect()).collect();
-                PopupState::Menu { sections }
+                let (submenus, items) = self.button_menu(system);
+                PopupState::Menu { level: self.shown_level(), submenus, items }
             }
             Popup::ClearData => PopupState::ClearData { history: true, cookies: true, cache: true },
             Popup::Shortcuts => PopupState::Shortcuts(shortcuts(system)),
@@ -11931,15 +12492,22 @@ impl Ui {
 
 The view's messages are its own (`PopupMessage`), parsed as every
 trusted view's are (D7): it may say its page is `ready`, ask to `close`
-(Escape, Cancel, the shortcuts' Close), choose a menu item (`command`,
-naming a command by its name, read back as the command while the
-message is parsed, so main gets only a command there is), or ask to
+(Escape at the menu's top level, Cancel, the shortcuts' Close), choose a
+menu item (`command`, naming a command by its name, read back as the
+command while the message is parsed, so main gets only a command there
+is), ask to show a level of the ☰ menu (`submenu`, naming a submenu of
+`BUTTON_MENU` by its title, read back as that title, or `null` for the
+top level; the field is required: `SubmenuTitle` names the title's
+type, `&'static str`, so that serde doesn't take the field as borrowed
+from the message), or ask to
 `clear` the choices checked (`history`, `cookies` and `cache`, each
 given), or say it is laid out for the state it was sent last, at the
 size it was told (`laid-out`, with that state's number, `seq`), so main
 shows the view only then (`main.md`, "The popup"). Main acts on a
 `command` only where its item is in the menu and applies
-(`menu_applies`), so a message can't do what the menu greys.
+(`menu_applies`), so a message can't do what the menu greys or hides,
+and on a `submenu` only through `open_submenu`, which shows only a
+submenu shown now.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -11951,6 +12519,10 @@ pub enum PopupMessage {
         #[serde(deserialize_with = "command_by_name")]
         command: Command,
     },
+    Submenu {
+        #[serde(deserialize_with = "submenu_by_title")]
+        menu: Option<SubmenuTitle>,
+    },
     Clear { history: bool, cookies: bool, cache: bool },
     LaidOut { seq: u64 },
 }
@@ -11958,6 +12530,18 @@ pub enum PopupMessage {
 fn command_by_name<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Command, D::Error> {
     let name = String::deserialize(de)?;
     Command::from_name(&name).ok_or_else(|| serde::de::Error::custom("not a command"))
+}
+
+pub type SubmenuTitle = &'static str;
+
+fn submenu_by_title<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<SubmenuTitle>, D::Error> {
+    match Option::<String>::deserialize(de)? {
+        None => Ok(None),
+        Some(title) => match BUTTON_MENU.iter().find(|(t, _)| *t == title) {
+            Some((t, _)) => Ok(Some(t)),
+            None => Err(serde::de::Error::custom("not a submenu")),
+        },
+    }
 }
 
 pub fn parse_popup(raw: &str) -> Option<PopupMessage> {
@@ -12047,8 +12631,8 @@ impl Navigator {
 The find bar is the browsers' find bar (Chrome's, Firefox's, Epiphany's
 on Linux): a field, what was found, Previous, Next and Close, in a
 trusted view of its own (`assets/chrome/find.html`), over the top right
-of the page it finds in, hanging from the bar as the downloads panel
-does, so the page isn't moved. It is `FIND_WIDTH` wide, less on a page
+of the page it finds in, hanging from the bar as the ☰ menu does,
+so the page isn't moved. It is `FIND_WIDTH` wide, less on a page
 too narrow for it, keeping `FIND_INSET` from the page's right edge (and
 its left), and `FIND_HEIGHT` tall; on a page too narrow for any, it has
 no width, `FIND_INSET` left of the page's right edge, or at the window's
@@ -12067,7 +12651,7 @@ pub fn find_bar(page: Rect) -> Rect {
 }
 ```
 
-The notice pane floats over the right edge of the page area (the
+The right pane floats over the right edge of the page area (the
 Human, 2026-12-04), where the find bar of the page under it would be.
 So while the pane is open and would cover the bar (`notices`, the
 pane's place), the bar is placed by the same rule over the part of the

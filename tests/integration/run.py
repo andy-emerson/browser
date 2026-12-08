@@ -154,6 +154,13 @@ ART = Path(os.environ.get("MAKO_WORKER_ART") or os.environ.get("MAKO_ARTIFACTS",
 results = []
 
 
+
+def navigated(message, address):
+    """Whether a logged chrome message is the bar's Navigate for exactly this address.
+    The message may carry the field's selection after the address (`, selection: …`)."""
+    head = f'Navigate {{ input: "{address}"'
+    return message == head + " }" or message.startswith(head + ", ")
+
 def check(name, ok, detail=""):
     results.append((name, bool(ok), detail))
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail and not ok else ""))
@@ -3205,6 +3212,12 @@ def scenario_typed_password():
         s["action"] = t and logged(is_event("notice-action", id=nid, action="settings"), "Settings acted on", after=t)
         s["window"] = t and logged(is_event("settings-window", open=True), "the Settings window", after=t)
         s["gone"] = t and bell_at(t, 0, "the notice answered")
+        # At the Trust tab, where Passwords in addresses is (the
+        # coordinator, 2026-12-05).
+        s["tab state"] = t and settings_state(t, lambda d: d.get("open") is True, "the window's state, by the notice")
+        reads = iter(range(10 ** 6))
+        s["tab items"] = t and shows(lambda: settings_items(st, f"password notice's Settings {next(reads)}"),
+                                     lambda v: settings_tab_shown(v, "trust"), "the Trust tab shown")
         f = flip(st, True)
         if not f:
             return
@@ -3270,6 +3283,10 @@ def scenario_typed_password():
     check(f"{label}: the notice's Settings opens the Settings window, and answers it",
           bool(s.get("action")) and bool(s.get("window")) and bool(s.get("gone")),
           (s.get("action"), s.get("window"), s.get("gone")))
+    pw = (s.get("tab items") or {}).get("select#trust-address-passwords") or {}
+    check(f"{label}: ... at the Trust tab, Passwords in addresses shown, Rust naming it (tab: trust)",
+          (s.get("tab state") or {}).get("tab") == "trust" and settings_tab_shown(s.get("tab items"), "trust")
+          and pw.get("visible") is True, ((s.get("tab state") or {}).get("tab"), pw))
     auths = [e.get("auth") for e in (s.get("trusted asked") or [])]
     check(f"{label}: trusted, the address opens, and the server gets the typed name and password",
           bool(s.get("loaded")) and want_auth in auths, (s.get("loaded"), auths))
@@ -3544,8 +3561,8 @@ def read_nav(data):
 # it are read and converted. The scenarios' own files are written in
 # version 2 (write_rows) or 5 (write_items), which the browser reads too.
 # ITEM_VERSIONS are the versions whose list is items.
-NAV_VERSION = 6
-ITEM_VERSIONS = (5, NAV_VERSION)
+NAV_VERSION = 7
+ITEM_VERSIONS = (5, 6, NAV_VERSION)
 
 
 def nav_row_tables(nav):
@@ -3636,7 +3653,7 @@ def pane_pages(detail):
 
 
 def scenario_chrome_lock():
-    """D7: our own views (the bar, the pane, the downloads panel (D172), the
+    """D7: our own views (the bar, the pane, the right pane, the
     launcher New opens (D118), and a terminal made by its Terminal button)
     each refuse to leave their bundled page. The launcher's page is the
     build's to name: its refusal is the one from a page other than the
@@ -3647,7 +3664,7 @@ def scenario_chrome_lock():
     def three_refusals(st):
         # The exit once each of the three views has refused the navigation.
         made["terminal"] = make_terminal(st)  # D118: New, then the launcher's Terminal button
-        for page in ["/index.html", "/pane.html", "/downloads.html", "/terminal.html"]:
+        for page in ["/index.html", "/pane.html", "/notices.html", "/terminal.html"]:
             logged(lambda e: e["event"] == "trusted-navigation-refused" and "chrome-hijack" in e["detail"]["url"]
                    and e["detail"].get("page") == page, f"the {page} view to refuse the navigation")
         logged(lambda e: e["event"] == "trusted-navigation-refused" and "chrome-hijack" in e["detail"]["url"]
@@ -3655,7 +3672,7 @@ def scenario_chrome_lock():
         # The target must never be requested: watched 3 s after the
         # refusals (54ff932: the whole 3 s run, from launch).
         watch_on(time.time(), 3.0)
-    OTHER_VIEWS = ("/index.html", "/pane.html", "/downloads.html", "/terminal.html")
+    OTHER_VIEWS = ("/index.html", "/pane.html", "/notices.html", "/terminal.html")
     log = steps_run(None, three_refusals, extra={"MAKO_TEST_CHROME_NAV": "https://public.test:8443/chrome-hijack"})
     ev = events(log)
     check("control: New, then the launcher's Terminal button, made a terminal (D118)",
@@ -3663,7 +3680,7 @@ def scenario_chrome_lock():
     check("the hijack target was never requested", "/chrome-hijack" not in paths(), paths())
     refused = {e["detail"].get("page") for e in ev
                if e["event"] == "trusted-navigation-refused" and "chrome-hijack" in e["detail"]["url"]}
-    for name, page in [("bar", "/index.html"), ("pane", "/pane.html"), ("downloads panel", "/downloads.html"),
+    for name, page in [("bar", "/index.html"), ("pane", "/pane.html"), ("right pane", "/notices.html"),
                        ("terminal", "/terminal.html")]:
         check(f"the {name}'s view refused the navigation", page in refused, sorted(refused))
     check("the launcher's view refused the navigation (D118: it is one of our own views)",
@@ -3753,7 +3770,7 @@ def scenario_ui():
           k >= 0 and any(u == "http://localhost:8080/typed-two" for u in done[k + 1:]), done[k:])
     sent = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"]
     check("the activated address field holds the whole URL as editable text (End, a suffix, Return)",
-          'Navigate { input: "http://localhost:8080/typed-two?edited" }' in sent, sent[-4:])
+          any(navigated(m, "http://localhost:8080/typed-two?edited") for m in sent), sent[-4:])
     check("a non-address shows the error page (M5 T9, D141), and the field keeps it",
           any(e["event"] == "error-page" and e["detail"]["reason"].startswith("Not an address") for e in ev)
           and any(e["event"] == "address" and e["detail"]["url"] == TYPED_NOT_AN_ADDRESS and e["detail"].get("refused")
@@ -5947,7 +5964,7 @@ def scenario_notice_icon():
     the notice icon in the address field (D141's icon, gone: it served
     notices alone). A shell that ends with an error gives an
     acknowledge-only notice; the notice pane, closed, stays closed (only a
-    launch's notices open it), and the bell counts it: Notifications, 1
+    launch's notices open it), and the bell counts it: Notices and Downloads, 1 notice
     open, badge 1. A real click on the bell opens the pane down the right
     side, over the content (the area keeps the window's width, the Human,
     2026-12-04), and gives it the keyboard; the notice is there with its ✓. A click on
@@ -6013,12 +6030,12 @@ def scenario_notice_icon():
           added.get("acknowledge") is True and bool(ERROR_NOTICE.search(added.get("detail") or ""))
           and added.get("title") == "A shell ended with an error", added)
     b0, b1 = seen.get("before") or {}, seen.get("lit") or {}
-    check(f"{label}: with none, the bell is named Notifications, 0 open, with no badge; the old icon is gone",
-          (b0.get("button#bell") or {}).get("label") == "Notifications, 0 open"
+    check(f"{label}: with none, the bell is named Notices and Downloads, 0 notices open, with no badge; the old icon is gone",
+          (b0.get("button#bell") or {}).get("label") == "Notices and Downloads, 0 notices open"
           and (b0.get("span#bell-badge") or {}).get("visible") is False and "button#notice" not in b0,
           (b0.get("button#bell"), b0.get("span#bell-badge")))
-    check(f"{label}: with the notice, Notifications, 1 open, badge 1; the pane stays closed",
-          (b1.get("button#bell") or {}).get("label") == "Notifications, 1 open"
+    check(f"{label}: with the notice, Notices and Downloads, 1 notice open, badge 1; the pane stays closed",
+          (b1.get("button#bell") or {}).get("label") == "Notices and Downloads, 1 notice open"
           and (b1.get("span#bell-badge") or {}).get("text") == "1" and (b1.get("span#bell-badge") or {}).get("visible") is True
           and (b1.get("button#bell") or {}).get("expanded") == "false" and bool(seen.get("t_click0"))
           and not any(e["event"] == "notices-pane" and e["t"] < seen["t_click0"] for e in ev),
@@ -6043,9 +6060,9 @@ def scenario_notice_icon():
           a1.get("notices") is None and isinstance(a1.get("area"), list) and a1["area"][0] + a1["area"][2] == 1200
           and bool(seen.get("click2")), a1.get("area"))
     af = seen.get("after") or {}
-    check(f"{label}: its ✓ removes the notice: Notifications, 0 open, no badge",
+    check(f"{label}: its ✓ removes the notice: Notices and Downloads, 0 notices open, no badge",
           bool(seen.get("acked")) and bool(seen.get("none")) and (af.get("span#bell-badge") or {}).get("visible") is False
-          and (af.get("button#bell") or {}).get("label") == "Notifications, 0 open", (af.get("button#bell"), af.get("span#bell-badge")))
+          and (af.get("button#bell") or {}).get("label") == "Notices and Downloads, 0 notices open", (af.get("button#bell"), af.get("span#bell-badge")))
     held = [e["detail"] for e in ev if e["event"] == "address" and seen.get("added") and e["t"] >= seen["added"]["t"]]
     check(f"{label}: the field holds no notice and no address throughout (the empty view's state)",
           bool(held) and all(d["url"] == "" and d.get("refused") is False for d in held), held[-1:])
@@ -6069,8 +6086,9 @@ def scenario_notice_keyboard():
     keyboard: the launcher's field keeps it. Each notice is read out once
     by the bar's live region. Tab from the field reaches the bell; Enter
     closes the pane, Enter again opens it with the keyboard. In the pane,
-    Tab goes Sort, Acknowledge All, then each notice's line and its ✓, in
-    the order shown. Enter on the first ✓ acknowledges it, and the
+    Tab goes to the Notices tab (the right pane's tablist, the Human,
+    2026-12-05), then Sort, Acknowledge All, then each notice's line and
+    its ✓, in the order shown. Enter on the first ✓ acknowledges it, and the
     keyboard lands on the line now in its place; Enter on that line
     expands it; Tab to its ✓ and Enter: none left, and the keyboard lands
     on Sort (Acknowledge All, greyed out, can't take it)."""
@@ -6100,9 +6118,12 @@ def scenario_notice_keyboard():
         seen["opened"] = logged(is_event("notices-pane", open=True, launch=False), "Enter again to open it", after=t)
         seen["focus"] = logged(is_event("notices-focus"), "the pane to take the keyboard", after=t)
         seen["order"] = []
-        for n in range(4):
+        for n in range(5):
+            was = seen["order"][-1] if seen["order"] else None
             xdo("key", "Tab")
-            items = notices_until(st, f"kb pane {n}", lambda i: focused(i) is not None, tries=10)
+            # Read until the keyboard has moved from where it was: a read can
+            # come before the page has handled the key.
+            items = notices_until(st, f"kb pane {n}", lambda i: focused(i) not in (None, was), tries=10)
             seen["order"].append(focused(items))
         first, second = seen["ids"]
         seen["on ack"] = focused(notices_until(st, "kb on ack", lambda i: focused(i) == f"notice-ack-{first}", tries=10))
@@ -6129,11 +6150,11 @@ def scenario_notice_keyboard():
     check(f"{label}: the newest notice is read out by the bar's live region",
           live.get("text") == f"This isn't an address. {NOT_AN_ADDRESS_SENTENCE}", live)
     check(f"{label}: Tab from the field reaches the bell ({seen.get('at')} Tabs), named with its count",
-          bool(seen.get("at")) and (seen.get("bar", {}).get("button#bell") or {}).get("label") == "Notifications, 2 open", seen.get("at"))
+          bool(seen.get("at")) and (seen.get("bar", {}).get("button#bell") or {}).get("label") == "Notices and Downloads, 2 notices open", seen.get("at"))
     check(f"{label}: Enter on the bell closes the pane, Enter again opens it with the keyboard",
           bool(seen.get("closed")) and bool(seen.get("opened")) and bool(seen.get("focus")), [])
-    want = ["button#sort", "button#ack-all", f"notice-line-{ids[0]}", f"notice-ack-{ids[0]}"]
-    check(f"{label}: Tab in the pane: Sort, Acknowledge All, then the first notice's line and its ✓",
+    want = ["button#tab-notices", "button#sort", "button#ack-all", f"notice-line-{ids[0]}", f"notice-ack-{ids[0]}"]
+    check(f"{label}: Tab in the pane: the Notices tab, Sort, Acknowledge All, then the first notice's line and its ✓",
           seen.get("order") == want, (seen.get("order"), want))
     check(f"{label}: Enter on a ✓ acknowledges it, and the keyboard lands on the line now in its place",
           seen.get("on ack") == f"notice-ack-{ids[0]}" and bool(seen.get("acked")) and seen.get("landed") == f"notice-line-{ids[1]}",
@@ -7350,15 +7371,14 @@ def scenario_keys():
                                             "the downloads list open", after=t))
         seen["menus_open"] = menu_title(logged(lambda e: e["event"] == "menus" and menu_title(e, "show-downloads") == "Hide Downloads",
                                                "the menus to say Hide Downloads", after=t), "show-downloads")
-        # A press in the bar closes the downloads panel (close-downloads):
-        # the menus follow (review round 3: they stayed at Hide Downloads
-        # when another panel closed it; the notice panel that did is gone,
-        # the Human, 2026-12-04).
+        # The bell closes the right pane, which showed the downloads: the
+        # menus follow (review round 3: they stayed at Hide Downloads when
+        # another way closed the list).
         t = time.time()
-        if handled(st, "bar", {"type": "close-downloads"}):
+        if handled(st, "bar", {"type": "toggle-right-pane"}):
             seen["menus_closed"] = menu_title(logged(
                 lambda e: e["event"] == "menus" and menu_title(e, "show-downloads") == "Show Downloads",
-                "the menus to say Show Downloads once a press in the bar closed the downloads", after=t), "show-downloads")
+                "the menus to say Show Downloads once the bell closed the downloads", after=t), "show-downloads")
         # Alt+Home: R becomes the launcher in its place.
         t = press("r alt+Home", "alt+Home")
         seen["home"] = bool(logged(is_command("home"), "Home", after=t)
@@ -7384,7 +7404,7 @@ def scenario_keys():
     check("keys: Ctrl+R in a page that doesn't take it reloads, the page seeing it first",
           seen.get("reload") and seen.get("q_saw_r"), seen)
     check("keys: Ctrl+L gives the address field the keyboard, its text selected: what is typed replaces it",
-          seen.get("open_address") and seen.get("typed") == 'Navigate { input: "localhost:8080/keys?name=R" }', seen.get("typed"))
+          seen.get("open_address") and navigated(seen.get("typed") or "", "localhost:8080/keys?name=R"), seen.get("typed"))
     check("keys: Alt+Left is Back and Alt+Right Forward", seen.get("back") and seen.get("forward"), seen)
     slow = [e["detail"]["url"] for e in ev if e["event"] == "page-load" and e["detail"]["started"]
             and e["detail"]["url"].endswith("/slow")]
@@ -7411,8 +7431,8 @@ def scenario_keys():
           and not [c for c in commands if c["detail"]["command"] == "open-address" and a <= c["t"] <= b], seen.get("p_took_l"))
     check("keys: Ctrl+Shift+L opens the rows pane", seen.get("rows"), seen)
     check("keys: Ctrl+J opens the downloads list", seen.get("downloads"), seen)
-    check("keys: the menus' item says Hide Downloads while the panel is open, and Show Downloads once a press in the "
-          "bar has closed it", seen.get("menus_open") == "Hide Downloads" and seen.get("menus_closed") == "Show Downloads",
+    check("keys: the menus' item says Hide Downloads while the right pane shows the downloads, and Show Downloads once "
+          "the bell has closed it", seen.get("menus_open") == "Hide Downloads" and seen.get("menus_closed") == "Show Downloads",
           (seen.get("menus_open"), seen.get("menus_closed")))
     check("keys: Alt+Home makes the active page the launcher in its place", seen.get("home"), seen)
     p_keys = keys("P", start, end)
@@ -7485,10 +7505,10 @@ def scenario_terminal_ready_panel():
     """M5's review (B4): a terminal's page saying it is ready gives it the
     keyboard (O16) only if nothing of ours over it has the keyboard. New,
     then the launcher's Terminal button; as soon as the terminal's view is
-    built, before its page has loaded, the downloads panel is opened (the
-    bar's toggle-downloads), taking the keyboard. Then the terminal's page
-    says it is ready: the panel keeps the keyboard, so a real Escape closes
-    it, and the terminal isn't handed the keyboard while it is open. The
+    built, before its page has loaded, the right pane is opened (the
+    bar's toggle-right-pane, the bell), taking the keyboard. Then the
+    terminal's page says it is ready: the pane keeps the keyboard, so a
+    real Escape closes it, and the terminal isn't handed the keyboard while it is open. The
     order (the panel open before the page ready) is a control: the run
     can't choose it, and says so if it came the other way. Fails on the
     code before the fix: the ready terminal took the keyboard, and Escape
@@ -7502,17 +7522,16 @@ def scenario_terminal_ready_panel():
         if not opened:
             return
         t = time.time()
-        if not handled(st, "bar", {"type": "toggle-downloads"}):
+        if not handled(st, "bar", {"type": "toggle-right-pane"}):
             return
-        o["panel"] = logged(lambda e: e["event"] == "downloads-focus", "the panel to have the keyboard", after=t)
+        o["panel"] = logged(lambda e: e["event"] == "notices-focus", "the pane to have the keyboard", after=t)
         o["ready"] = logged(is_event("terminal-ready", entry="e1"), "the terminal ready", after=opened["t"])
         if not (o["panel"] and o["ready"]):
             return
         # The ready is handled (the keyboard given or not) as it is logged.
         te = o["t escape"] = time.time()
         xdo("key", "Escape")
-        o["closed"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is False,
-                             "the panel closed by Escape", after=te)
+        o["closed"] = logged(is_event("notices-pane", open=False), "the pane closed by Escape", after=te)
     steps_run(None, drive)
     label = "terminal ready, the panel open"
     panel, ready = o.get("panel"), o.get("ready")
@@ -8344,18 +8363,21 @@ def scenario_find():
     round 1, A, E). Where the page saw the engine's selection is printed,
     not checked: WebKit may put back a caret the page had right after the
     engine selects (seen under --jobs 2). One more letter finds nothing ("No
-    matches"); Backspace finds the three again. With the downloads panel
-    open (Ctrl+J), a press in the find bar closes the panel (H). Escape closes the bar and
-    ends the find (the engine is told: `find-cleared`), and the keyboard
-    is back in the page (a key typed reaches it). Ctrl+F again opens the
+    matches"); Backspace finds the three again. With the right pane open
+    at Downloads (Ctrl+J), which takes the keyboard, a press in the find
+    bar gives the bar the keyboard back and leaves the pane open: it stays
+    open until the bell or Escape in it (the Human's ruling of
+    2026-12-05), here to the end (H). Escape, in the bar, closes the bar,
+    not the pane, and ends the find (the engine is told: `find-cleared`),
+    and the keyboard is back in the page (a key typed reaches it). Ctrl+F again opens the
     bar with the text kept, found again, and Return then moves the engine
     (E). An arrangement while the bar has the
     keyboard (the window resized) leaves its field as typed, not selected
     to be replaced (D). A click in the address field takes the keyboard
     from the find bar, and an arrangement then doesn't hand it back (L).
     A click in the page gives the page the
-    keyboard, the bar staying open (L); a click in B, another viewer,
-    closes it (L). In the launcher, Ctrl+F opens nothing. (The engine's
+    keyboard, the bar staying open (L); a click in B, another viewer, in
+    the part of B left of the pane, closes it (L). In the launcher, Ctrl+F opens nothing. (The engine's
     highlighting of the other matches, a page overlay, isn't drawn under
     this setup's Xvfb, so it isn't checked here.)"""
     reset_server_log()
@@ -8406,23 +8428,25 @@ def scenario_find():
         t = time.time()
         xdo("key", "BackSpace")
         seen["again"] = bool(find_says("apple", "3 matches", t))
-        # H: the downloads panel open, a press in the find bar closes it.
+        # H: the right pane open at Downloads, with the keyboard; a press in
+        # the find bar gives the bar the keyboard back, the pane left open.
         t = time.time()
         xdo("key", "ctrl+j")
-        if not logged(lambda e: e["event"] == "downloads" and e["detail"]["open"], "the downloads panel open", after=t):
+        if not (logged(is_event("notices-pane", open=True, tab="downloads"), "the right pane open at Downloads", after=t)
+                and logged(is_event("notices-focus"), "the right pane given the keyboard", after=t)):
             return
+        seen["pane_t"] = t
         bar = find_bar_now()
         seen["bar"] = bar
         in_bar = (bar[0] + 40, bar[1] + bar[3] // 2) if bar else (300, 64)
-        t = time.time()
         xdo("mousemove", "--window", wid, *map(str, in_bar), "click", "1")
-        seen["panel_closed"] = bool(logged(lambda e: e["event"] == "downloads" and not e["detail"]["open"],
-                                           "the downloads panel closed by the press in the find bar", after=t))
         t = time.time()
         xdo("key", "Escape")
         seen["closed"] = bool(logged(lambda e: e["event"] == "find" and e["detail"]["open"] is False, "the find bar closed", after=t)
                               and logged(is_event("find-cleared", entry="e1"), "the find ended", after=t)
                               and logged(lambda e: e["event"] == "arrange" and e["detail"].get("find") is None, "the bar gone", after=t))
+        gone = next((e for e in reversed(events(CURRENT["log"])) if e["event"] == "arrange" and e["t"] >= t), None)
+        seen["pane_after_escape"] = gone and gone["detail"].get("notices")
         t = time.time()
         xdo("type", "--delay", "60", "k")  # --delay: input pacing, not a wait
         seen["key_in_page"] = find_report("A", "key", "k", "the key typed after Escape to reach the page", t)
@@ -8465,13 +8489,21 @@ def scenario_find():
         seen["click_page"] = find_report("A", "key", "q", "a key typed after the click to reach the page", t)
         seen["still_open"] = find_bar_now() is not None and not [
             e for e in events(CURRENT["log"]) if e["event"] == "find-message" and e["t"] >= t and "Search" in e["detail"]["message"]]
-        # L: a click in B, another viewer, closes the bar.
+        # L: a click in B, another viewer, closes the bar: in B left of the
+        # right pane, still open over B's right part.
+        now = next((e["detail"] for e in reversed(events(CURRENT["log"])) if e["event"] == "arrange"), None)
+        seen["b_and_pane"] = now and (now["pages"][1], now.get("notices"))
+        if not (now and now.get("notices") and len(now["pages"]) == 2):
+            return
+        in_b = ((now["pages"][1][0] + now["notices"][0]) // 2, R_PAIR[1])
         t = time.time()
-        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        xdo("mousemove", "--window", wid, *map(str, in_b), "click", "1")
         seen["other_viewer"] = bool(logged(lambda e: e["event"] == "find" and e["detail"]["open"] is False, "the bar closed for B", after=t)
                                     and logged(is_event("find-cleared", entry="e1"), "A's find ended", after=t)
                                     and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e3"
                                                and e["detail"].get("find") is None, "B focused, no find bar", after=t))
+        seen["pane_closes"] = [e["t"] for e in events(CURRENT["log"])
+                               if e["event"] == "notices-pane" and not e["detail"]["open"] and e["t"] >= seen["pane_t"]]
         # The launcher: Ctrl+F opens nothing.
         t = time.time()
         xdo("key", "ctrl+t")
@@ -8507,7 +8539,11 @@ def scenario_find():
     check("find: a search started at another match finds again, the bar saying 3 matches", seen.get("return2") and seen.get("shorter"), steps)
     check("find: text that isn't on the page says No matches", seen.get("none"), seen)
     check("find: back to text that is, found again", seen.get("again"), seen)
-    check("find: a press in the find bar closes the downloads panel", seen.get("panel_closed"), seen.get("bar"))
+    check("find: with the right pane open (Ctrl+J), a press in the find bar gives the bar the keyboard: Escape then closes the bar",
+          seen.get("closed"), (seen.get("bar"), seen.get("closed")))
+    check("find: and the right pane stays open through the press, Escape in the bar, and the clicks after",
+          seen.get("pane_after_escape") and "pane_closes" in seen and seen["pane_closes"] == [],
+          (seen.get("pane_after_escape"), seen.get("pane_closes")))
     check("find: an arrangement while the bar has the keyboard keeps the field's text (a letter typed is added)",
           seen.get("typed_on"), seen.get("typed_on"))
     check("find: after a click in the address field, an arrangement doesn't give the find bar the keyboard",
@@ -8593,10 +8629,13 @@ def scenario_find_late_key():
     answered the Ctrl, and once the panel closed, the Escape for the find
     bar was lost. Here the page is late by force: every web process is
     stopped (SIGSTOP) while Ctrl+J is pressed in the find bar, and
-    continued once the panel is open; once the bar's page has answered
-    (the `find-probe` step, run after the keys), a press in the bar closes
-    the panel, and Escape then closes the find bar. Then a letter typed
-    reaches the page, as after any Escape."""
+    continued once the right pane (opened at Downloads by Ctrl+J since
+    the Human's ruling of 2026-12-05, its page `notices.html`) is open and
+    has the keyboard; once the bar's page has answered (the `find-probe`
+    step, run after the keys), a press in the bar gives it the keyboard
+    back, the pane left open (it stays open until the bell or Escape in
+    it), and Escape then closes the find bar, the pane still open. Then a
+    letter typed reaches the page, as after any Escape."""
     reset_server_log()
     data = WORK / f"find-late-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", FIND_A, "page"), ("e3", FIND_B, "page"))])
@@ -8619,8 +8658,8 @@ def scenario_find_late_key():
         xdo("type", "--delay", "60", "apple")  # --delay: input pacing, not a wait
         if not find_says("apple", "3 matches", t):
             return
-        t = st.send("watch-keys", {"view": "downloads", "read": False})
-        if not logged(lambda e: e["event"] == "keys-watched" and e["detail"]["view"] == "downloads", "the panel's keys watched", after=t):
+        t = st.send("watch-keys", {"view": "notices", "read": False})
+        if not logged(lambda e: e["event"] == "keys-watched" and e["detail"]["view"] == "notices", "the right pane's keys watched", after=t):
             return
         procs = web_processes(CURRENT["proc"].pid)
         seen["procs"] = len(procs)
@@ -8628,7 +8667,9 @@ def scenario_find_late_key():
             os.kill(p, signal.SIGSTOP)
         t = time.time()
         xdo("key", "ctrl+j")
-        seen["open"] = bool(logged(lambda e: e["event"] == "downloads" and e["detail"]["open"], "the downloads panel open", after=t))
+        seen["open"] = bool(logged(is_event("notices-pane", open=True, tab="downloads"), "the right pane open at Downloads", after=t)
+                            and logged(is_event("notices-focus"), "the right pane given the keyboard", after=t))
+        pane_t = t
         for p in procs:
             os.kill(p, signal.SIGCONT)
         t = st.send("find-probe", "late")
@@ -8636,32 +8677,35 @@ def scenario_find_late_key():
         bar = next((e["detail"]["find"] for e in reversed(events(CURRENT["log"])) if e["event"] == "arrange"), None)
         if not (seen["open"] and seen["answered"] and bar):
             return
-        t = time.time()
         xdo("mousemove", "--window", wid, str(bar[0] + 40), str(bar[1] + bar[3] // 2), "click", "1")
-        seen["panel_closed"] = bool(logged(lambda e: e["event"] == "downloads" and not e["detail"]["open"],
-                                           "the downloads panel closed by the press in the find bar", after=t))
         t = time.time()
         xdo("key", "Escape")
         seen["closed"] = bool(logged(lambda e: e["event"] == "find" and e["detail"]["open"] is False, "the find bar closed", after=t))
+        gone = logged(lambda e: e["event"] == "arrange" and e["detail"].get("find") is None, "the bar gone", after=t)
+        seen["pane_after_escape"] = gone and gone["detail"].get("notices")
         seen["handed_back"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "key-handed-back"]
         t = time.time()
         xdo("type", "--delay", "60", "k")  # --delay: input pacing, not a wait
         seen["key_in_page"] = find_report("A", "key", "k", "the key typed after Escape to reach the page", t)
-        t = st.send("watch-keys", {"view": "downloads", "read": True})
-        read = logged(lambda e: e["event"] == "keys-watched" and e["detail"]["view"] == "downloads"
-                      and e["detail"]["keys"] is not None, "the panel's keys read", after=t)
+        t = st.send("watch-keys", {"view": "notices", "read": True})
+        read = logged(lambda e: e["event"] == "keys-watched" and e["detail"]["view"] == "notices"
+                      and e["detail"]["keys"] is not None, "the right pane's keys read", after=t)
         seen["panel_keys"] = read and read["detail"]["keys"]
+        seen["pane_closes"] = [e["t"] for e in events(CURRENT["log"])
+                               if e["event"] == "notices-pane" and not e["detail"]["open"] and e["t"] >= pane_t]
         seen["end"] = True
 
     steps_run(None, with_setup([("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
-    check("find-late-key: control: the web processes stopped across Ctrl+J, the panel opened, the bar's page answered after",
-          seen.get("end") is True and seen.get("procs") and seen.get("open") and seen.get("answered") and seen.get("panel_closed"), seen)
+    check("find-late-key: control: the web processes stopped across Ctrl+J, the right pane opened with the keyboard, the bar's page answered after",
+          seen.get("end") is True and seen.get("procs") and seen.get("open") and seen.get("answered"), seen)
+    check("find-late-key: control: the right pane stayed open through the press in the bar and Escape (the race's other side kept)",
+          seen.get("pane_after_escape") and seen.get("pane_closes") == [], (seen.get("pane_after_escape"), seen.get("pane_closes")))
     start = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "keys-hand-back"]
     check("find-late-key: on X11 (Xvfb) the hand-back is on, as the display's type says",
           start == [{"display": "GdkX11Display", "on": True}], start)
-    check("find-late-key: the race was had: Ctrl's press came round after the panel took the keyboard, and was handed back",
+    check("find-late-key: the race was had: Ctrl's press came round after the right pane took the keyboard, and was handed back",
           {"key": "Control_L", "release": False} in (seen.get("handed_back") or []), seen.get("handed_back"))
-    check("find-late-key: the panel's page never got the bar's Ctrl", seen.get("panel_keys") == [], seen.get("panel_keys"))
+    check("find-late-key: the right pane's page (notices.html) never got the bar's Ctrl", seen.get("panel_keys") == [], seen.get("panel_keys"))
     check("find-late-key: Escape then closes the find bar", seen.get("closed"), seen)
     check("find-late-key: and a letter typed after reaches the page", seen.get("key_in_page") == "k", seen.get("key_in_page"))
 
@@ -11130,7 +11174,7 @@ def scenario_focused_page():
                   ok and ended is not None and t_typed_r < ended < t_left,
                   (ended, [s for t, s in w.states if t >= t_typed_r][:3]))
             check(f"{label}: ... its view is dropped and a web page's view takes its place",
-                  stopped is not None and {"entry": "e3", "kind": "page"} in opened, (stopped, opened))
+                  stopped is not None and {"entry": "e3", "judged": False, "kind": "page"} in opened, (stopped, opened))
             check(f"{label}: ... in the same place, the right of the pair",
                   arr and arr[-1]["shown"] == ["e1", "e3"], arr[-1:])
             pages = {p.get("id"): p for p in nav_pages(read_nav(r["data"]))}
@@ -17845,12 +17889,14 @@ def shield_shown(items):
 # Linux the ☰ menu (M5 part 2 T9a, D180: at the bar's right end, after
 # Downloads). The shield is a button of
 # the bar outside the field, right of it, first; the bell is the bar's
-# last button, after ☰ (the Human, 2026-12-04). The
+# last button, after ☰ (the Human, 2026-12-04), and since 2026-12-05 the
+# one button of the right pane, Notices and Downloads: there is no
+# Downloads button. The
 # rows-pane button is button#rows; its icon is a sidebar (D180), not ☰.
 # The bar has no Settings button (M6 T20; the Human, 2026-11-24): the ☰
 # menu's Settings… is the way there, and ☰ is last on the Mac's bar too.
 BAR_ORDER = ["button#rows", "button#back", "button#forward", "button#reload", "button#home", "button#new", "field",
-             "shield", "button#downloads", "button#menu", "button#bell"]
+             "shield", "button#menu", "button#bell"]
 
 
 def bar_field(items):
@@ -17894,7 +17940,7 @@ def bar_order(items):
 def shield_placed(items):
     """D171 in a bar-rects answer: one visible shield, outside the address
     field (their rects don't meet) and right of it, the first control right
-    of the field (no button between them), and Downloads right of the
+    of the field (no button between them), and the bell right of the
     shield. Returns (ok, what was seen)."""
     field = bar_field(items)
     shields = [r for name, (r, v) in (items or {}).items()
@@ -17906,9 +17952,9 @@ def shield_placed(items):
     between = [name for name, (r, v) in items.items()
                if v is True and isinstance(name, str) and name.startswith("button#") and name != "button#star"
                and isinstance(r, list) and fx + fw - 0.5 <= r[0] < s[0]]
-    dl = items.get("button#downloads", (None, None))[0]
-    after = isinstance(dl, list) and dl[0] >= s[0] + s[2] - 0.5
-    return outside_right and not between and after, {"field": field, "shield": s, "between": between, "downloads": dl}
+    bell = items.get("button#bell", (None, None))[0]
+    after = isinstance(bell, list) and bell[0] >= s[0] + s[2] - 0.5
+    return outside_right and not between and after, {"field": field, "shield": s, "between": between, "bell": bell}
 
 
 def rows_button_icon():
@@ -18035,51 +18081,120 @@ def scenario_bar_order():
 # D180's menus on Linux: a ☰ menu button at the bar's right end, after
 # Downloads (button#menu), opening the menu in a view of the browser's own
 # over the page (the popup view, as the downloads panel is one, D172):
-# section#menu, its items button[data-mako=item-<command>], each with its
-# key in span[data-mako=key-<command>] (data-mako-text), greyed (disabled)
-# where it doesn't apply to the active viewer. The same view shows Clear
-# Browsing Data… (section#clear: input#clear-history, #clear-cookies,
-# #clear-cache, button#clear-go and #clear-cancel) and Keyboard Shortcuts
+# section#menu, showing one level at a time (the Human, 2026-12-05): the
+# top level's rows, a submenu's row each (data-mako submenu-<title in lower
+# case>, aria-haspopup menu), then a line and Settings… (item-settings),
+# then a line and Quit (item-quit, W5 task 11); a
+# submenu's rows, its header (data-mako back, which goes back), then its
+# items, button[data-mako=item-<command>], each with its key in
+# span[data-mako=key-<command>] (data-mako-text): only the items for the
+# active viewer's kind, greyed (disabled) where they don't apply now. The `popup` event names the level shown (`level`) and
+# the view's place (`place`). The same view shows Clear Browsing Data…
+# (section#clear: input#clear-history, #clear-cookies, #clear-cache,
+# button#clear-go and #clear-cancel) and Keyboard Shortcuts
 # (section#shortcuts: a row data-mako=shortcut-<viewer>-<command> per key,
 # its key in shortcut-key-<viewer>-<command>; the shell's keys as
 # shell-<n>, their keys in shell-key-<n>, under h2#shell-title). The
 # popup-rects step reads its elements in the window's coordinates.
 
 MENU_BUTTON = "button#menu"
-# The ☰ menu's sections on Linux (D180, the Mac's menus in order; T9a:
-# sections of one menu, as GNOME's and Firefox's and Chrome's menus there).
-MENU_SECTIONS = [
-    ["new-row", "reopen-closed-row", "open-address", "close-row", "print"],
-    ["find", "find-next", "find-previous"],
-    ["toggle-rows", "show-downloads", "reload", "stop", "zoom-in", "zoom-out", "actual-size", "open-as-table"],
-    ["back", "forward", "home", "show-history", "show-favorites", "toggle-favorite", "toggle-lane-favorite", "clear-browsing-data"],
-    ["next-row", "previous-row"],
-    ["settings", "keyboard-shortcuts"],
-]
+# The ☰ menu's submenus on Linux, in order (the Mac's menus, ui.md
+# BUTTON_MENU), each with every item it can hold, in its groups (lines
+# between them); Use Selection for Find isn't Linux's.
+MENU_SUBMENUS = {
+    "File": [["new-row", "reopen-closed-row"], ["open-address"], ["close-row"], ["download-markdown", "print"]],
+    "Edit": [["find", "find-next", "find-previous"]],
+    "View": [["toggle-rows", "show-downloads"], ["reload", "stop"], ["zoom-in", "zoom-out", "actual-size"], ["toggle-preview", "open-as-table"]],
+    "History": [["back", "forward", "home"], ["show-history", "show-favorites"], ["toggle-favorite", "toggle-lane-favorite"],
+                ["clear-browsing-data"]],
+    "Window": [["next-row", "previous-row"]],
+    "Help": [["keyboard-shortcuts"]],
+}
 # Each item's key on Linux, as the menu writes it (G16's keys, D166; none
 # for the two items that open a panel).
 MENU_KEYS = {
     "new-row": "Ctrl+T", "reopen-closed-row": "Ctrl+Shift+T", "open-address": "Ctrl+L", "close-row": "Ctrl+W",
-    "print": "Ctrl+P", "find": "Ctrl+F", "find-next": "Ctrl+G", "find-previous": "Ctrl+Shift+G",
-    "toggle-rows": "Ctrl+Shift+L", "show-downloads": "Ctrl+J", "reload": "Ctrl+R", "stop": "Esc",
-    "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "back": "Alt+Left", "forward": "Alt+Right",
-    "home": "Alt+Home", "show-history": "Ctrl+H", "show-favorites": "Ctrl+B", "toggle-favorite": "Ctrl+D",
-    "toggle-lane-favorite": "Ctrl+Shift+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab", "previous-row": "Ctrl+Shift+Tab",
-    "settings": "Ctrl+,", "keyboard-shortcuts": "", "open-as-table": "",
+    "download-markdown": "Ctrl+S", "print": "Ctrl+P", "find": "Ctrl+F", "find-next": "Ctrl+G",
+    "find-previous": "Ctrl+Shift+G", "toggle-rows": "Ctrl+Shift+L", "show-downloads": "Ctrl+J", "reload": "Ctrl+R",
+    "stop": "Esc", "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "toggle-preview": "Ctrl+Shift+P",
+    "back": "Alt+Left", "forward": "Alt+Right", "home": "Alt+Home", "show-history": "Ctrl+H", "show-favorites": "Ctrl+B",
+    "toggle-favorite": "Ctrl+D", "toggle-lane-favorite": "Ctrl+Shift+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab",
+    "previous-row": "Ctrl+Shift+Tab", "settings": "Ctrl+,", "keyboard-shortcuts": "", "open-as-table": "", "quit": "Ctrl+Q",
 }
-# 300 px wide under the ☰ button, one button (the bell's, the Human,
-# 2026-12-04) in from the bar's end, as tall as its 28 items (24 px; M6 T16
-# added Add to Favorites, T36 Show History, Show Favorites and Add Lane to
-# Favorites, W6 Open as Table, and the items were made 24 px so they fit
-# 800 px unscrolled), 5 separators (9 px) and 6 px above and below: 729
-# (ui.md, menu_height).
-MENU_PANEL = [1200 - 8 - 38 - 300, 44, 300, 729]
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
 SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
-# Greyed with nothing shown (the empty view): what acts on a viewer.
-MENU_EMPTY_GREYED = {"reopen-closed-row", "close-row", "print", "find", "find-next", "find-previous", "reload", "stop",
-                     "zoom-in", "zoom-out", "actual-size", "back", "forward", "home", "toggle-favorite",
-                     "toggle-lane-favorite", "next-row", "previous-row", "open-as-table"}
+# The top level with nothing selected (the empty view's launcher): Edit,
+# none of whose items is for the launcher, is hidden.
+MENU_EMPTY_TOP = ["submenu-file", "submenu-view", "submenu-history", "submenu-window", "submenu-help", "item-settings", "item-quit"]
+
+
+def menu_height(rows, lines):
+    """A level's height (ui.md, menu_box_height): 6 px above and below,
+    25 px a row, 9 px a line."""
+    return 12 + 25 * rows + 9 * lines
+
+
+def menu_place(height):
+    """300 px wide under the ☰ button, one button (the bell's, the Human,
+    2026-12-04) in from the bar's end, at the bar's bottom, as tall as the
+    level shown."""
+    return [1200 - 8 - 38 - 300, 44, 300, height]
+
+
+def menu_expected(title, applies):
+    """The rows a level should show, given the commands for the active
+    viewer's kind (`applies`): (row names in order, groups by name). The
+    top level is the submenus with such an item, then Settings…, then
+    Quit, a line before each; a submenu is its header, then its groups'
+    such items, empty groups dropped."""
+    if title is None:
+        subs = [f"submenu-{t.lower()}" for t, gs in MENU_SUBMENUS.items() if any(c in applies for g in gs for c in g)]
+        own = [["item-settings"], ["item-quit"]]
+        return subs + ["item-settings", "item-quit"], ([subs] if subs else []) + own
+    groups = [[f"item-{c}" for c in g if c in applies] for g in MENU_SUBMENUS[title]]
+    groups = [g for g in groups if g]
+    if groups:
+        groups[0] = ["back"] + groups[0]
+    return [r for g in groups for r in g], groups
+
+
+def menu_rows(items):
+    """The menu's rows in a popup-rects answer (header, submenu rows,
+    items), top to bottom, and their groups: rows 25 px apart are in one
+    group, a line (9 px) between groups. Returns (names, groups, rects)."""
+    rows = sorted(((k, i["rect"]) for k, i in (items or {}).items() if isinstance(k, str)
+                   and (k == "back" or k.startswith("submenu-") or k.startswith("item-"))
+                   and i.get("visible") is True and isinstance(i.get("rect"), list)), key=lambda r: r[1][1])
+    groups = []
+    for n, (k, r) in enumerate(rows):
+        if n == 0 or r[1] - rows[n - 1][1][1] > 25.5:
+            groups.append([])
+        groups[-1].append(k)
+    return [k for k, _ in rows], groups, [r for _, r in rows]
+
+
+def menu_level_ok(items, place, title, state):
+    """Whether a popup-rects answer shows level `title` (None for the
+    top) as it should with `state` (menus_state_now: the commands for the
+    viewer's kind, and those enabled): its rows and groups, the items
+    greyed exactly where not enabled, the view at menu_place of the
+    level's height, every row inside it, the last ending 6 px above its
+    bottom, and the menu not scrolling. Returns (ok, what was seen)."""
+    kind, enabled = state
+    names, groups, rects = menu_rows(items)
+    want, want_groups = menu_expected(title, kind)
+    greyed = sorted(n for n in names if n.startswith("item-") and (items[n].get("disabled") is True))
+    want_greyed = sorted(n for n in want if n.startswith("item-") and n[5:] not in enabled)
+    height = menu_height(len(want), len(want_groups) - 1)
+    menu = (items or {}).get("section#menu") or {}
+    ok = (names == want and groups == want_groups and greyed == want_greyed and place == menu_place(height)
+          and all(inside_rect(r, place) for r in rects) and bool(rects)
+          and abs(rects[-1][1] + rects[-1][3] + 6 - (place[1] + place[3])) <= 0.5
+          and menu.get("scrolls") is False)
+    return ok, {"names": names, "groups": groups, "greyed": greyed, "want greyed": want_greyed, "place": place,
+                "want": want, "want place": menu_place(height),
+                "scrolls": menu.get("scrolls")}
+
 
 POPUP_READS = {"n": 0}
 
@@ -18130,6 +18245,60 @@ def open_menu(st, wid, what):
     return (arr, popup_rects(st, what)) if arr else (None, None)
 
 
+def menu_level_shown(level, after, what):
+    """Waits for the popup to be sent the ☰ menu at `level` (a submenu's
+    title, or None for the top level) at or after `after`; returns the
+    `popup` event's detail (its `place` the view's), or None."""
+    e = logged(lambda e: e["event"] == "popup" and e["detail"]["open"] == "menu" and e["detail"].get("level") == level,
+               f"the menu at {level or 'its top level'} ({what})", after=after)
+    return e and e["detail"]
+
+
+def menu_go(st, wid, items, row, level, what):
+    """A real click on the menu's row `row` (a submenu's row, or the
+    header, back), then waits for the menu at `level`. Returns (the
+    view's place, the popup's items), or (None, None)."""
+    r = ((items or {}).get(row) or {}).get("rect")
+    if not r:
+        return None, None
+    shown = menu_level_shown(level, click_at(wid, r), what)
+    return (shown["place"], popup_rects(st, what)) if shown else (None, None)
+
+
+def menu_key_go(st, key, level, what):
+    """Presses `key` in the open menu, then waits for the menu at
+    `level`. Returns (the view's place, the popup's items), or (None, None)."""
+    t = time.time()
+    xdo("key", key)
+    shown = menu_level_shown(level, t, what)
+    return (shown["place"], popup_rects(st, what)) if shown else (None, None)
+
+
+def menu_focused(items):
+    """The name of the menu's row with the keyboard in a popup-rects answer."""
+    return next((k for k, i in (items or {}).items() if i.get("focused") is True), None)
+
+
+def menus_state_now():
+    """The commands for the active viewer's kind, and those that apply
+    now, as the last `menus` event logged gives them (the menus' state,
+    ui::Ui::menu_items, logged each time it is shown): what the ☰ menu
+    should show, and what it should grey."""
+    last = [i for e in [e for e in events(CURRENT.get("log")) if e["event"] == "menus"][-1:] for i in e["detail"]["items"]]
+    return {i["command"] for i in last if i.get("kind")}, {i["command"] for i in last if i["enabled"]}
+
+
+def open_menu_at(st, wid, title, what):
+    """Opens the ☰ menu by a real click on its button, then its submenu
+    `title` by a real click on its row. Returns (the arrangement's detail
+    as the menu opened, the submenu's items), or (None, None)."""
+    arr, items = open_menu(st, wid, what)
+    if not arr:
+        return None, None
+    _, sub = menu_go(st, wid, items, f"submenu-{title.lower()}", title, what)
+    return (arr, sub) if sub else (None, None)
+
+
 def laid_out_for(items, section, place):
     """Whether a popup-rects answer has the page laid out for its place:
     `section` (section#menu, #clear or #shortcuts) at the place's left and
@@ -18138,11 +18307,6 @@ def laid_out_for(items, section, place):
     r = (items or {}).get(section, {}).get("rect")
     ok = isinstance(r, list) and abs(r[0] - place[0]) <= 0.5 and abs(r[2] - place[2]) <= 0.5
     return ok, r
-
-
-def menu_greyed(items):
-    """The menu's items greyed (disabled) in a popup-rects answer, by command."""
-    return {k[5:] for k, i in (items or {}).items() if isinstance(k, str) and k.startswith("item-") and i.get("disabled")}
 
 
 def menu_button_icon(html):
@@ -18184,33 +18348,44 @@ def menu_button_icon(html):
 
 
 def scenario_menu():
-    """M5 part 2 T9a (D180, D166, D121), on Linux: the ☰ menu.
+    """M5 part 2 T9a (D180, D166, D121), on Linux: the ☰ menu, in levels
+    (the Human, 2026-12-05).
 
     The bar's last control is the ☰ button, right of Downloads, named
     "Menu", its icon three lines drawn as the other icons are. A real click
-    on it opens the menu under it, over the page (the popup view, placed
-    MENU_PANEL), with the keyboard; its items are D180's, in the Mac's
-    menus' groups as sections (MENU_SECTIONS, top to bottom), each showing
-    its key (MENU_KEYS), and greyed where it doesn't apply to the active
-    viewer: with nothing shown everything acting on a viewer is greyed
-    (MENU_EMPTY_GREYED); on a web page Reload, Close row, Print, Find,
-    Zoom In and Home apply, Back doesn't (nothing before it); on a terminal
-    Reload, Print, Find and Zoom In are greyed, Close row and Home apply,
-    and Next and Previous row too (two rows). The downloads panel's right
-    edge stays under the Downloads button (no longer the last control).
+    on it opens the menu under it, over the page, with the keyboard, at its
+    top level: a row per submenu that has an item for the active viewer's
+    kind, in the Mac's menus' order, then a line and Settings…, then a
+    line and Quit (menu_level_ok; with nothing selected, the empty view's launcher, Edit
+    is hidden). Each level shows only the items for the viewer's kind, in
+    its groups, greyed where they don't apply now (the menus' logged
+    state), with their keys (MENU_KEYS), and the view is as tall as the
+    level, never scrolling, every row inside it (a window of the first
+    size, 1200 by 800).
 
-    The menu's keys are a menu's: Down from the button's open moves to the
-    first item that applies, and on past greyed ones; Up moves back;
-    Return chooses the item that has the keyboard (New row: a launcher in
-    a new row, its `command` logged); Escape closes it, and the keyboard
-    goes back to the ☰ button. A real click on an item runs its command
-    (Show Rows opens the pane) and closes the menu; a click outside it
-    (on the page) closes it; and the button again closes it.
+    The keys are GTK 4's popover menus': Down, Up, End and Home move among
+    the rows; Right on a submenu's row opens it, its first item given the
+    keyboard; Left goes back, the keyboard on the row it came from; Return
+    and Space open a submenu too, and Escape in a submenu goes back
+    without closing; a click on the header goes back; Escape at the top
+    closes the menu, the keyboard back on the ☰ button. Return on an item
+    runs it (New row: a launcher in a new row) and closes the menu. A
+    message naming a hidden or greyed item runs nothing, nor one naming Use
+    Selection for Find (not Linux's), and one asking for a hidden submenu
+    shows nothing.
+
+    On a web page Edit is shown; each submenu shown opens by a real click,
+    and goes back by its header; History holds Back, greyed, which applies
+    once a second page loads while it is open. A click outside closes the menu, so does the button; a
+    click on an item runs it (Show Sidebar opens the pane). On a terminal
+    (a second row) Edit is hidden, View holds no Reload or zoom, File
+    holds Close Lane, and Window Next and Previous Lane. The popup's web
+    process ending closes the menu, as before.
 
     Fails on the code before T9a: there is no ☰ button, no popup view and
-    no popup-rects step."""
-    seen = {"greyed": {}, "keys": {}}
-    out = {}
+    no popup-rects step; and on the code before the levels, whose menu was
+    one list of sections, scrolling at 800 px."""
+    seen = {"keys": {}, "page levels": {}, "terminal levels": {}}
 
     def drive(st):
         wid = window_id()
@@ -18222,31 +18397,57 @@ def scenario_menu():
         arr, items = open_menu(st, wid, "empty")
         if not arr:
             return
-        seen["arr"], seen["empty"] = arr, items
-        # The keys: Down, Down, Up from the open menu, reading what has the keyboard.
-        for name, key in (("down", "Down"), ("down 2", "Down"), ("up", "Up"), ("end", "End"), ("home", "Home")):
+        seen["arr"], seen["empty"], seen["empty state"] = arr, items, menus_state_now()
+        k = seen["keys"]
+        # Each key's effect is read until it shows (`shows`): the page may
+        # not have handled a key yet when its read is answered.
+        for name, key, want in (("down", "Down", "submenu-file"), ("down 2", "Down", "submenu-view"),
+                                ("up", "Up", "submenu-file"), ("end", "End", "item-quit"),
+                                ("home", "Home", "submenu-file")):
             xdo("key", key)
-            seen["keys"][name] = next((k for k, i in (popup_rects(st, f"key {name}") or {}).items()
-                                       if i.get("focused") is True), None)
-        # A popup message naming a greyed item (the test hooks' popup
-        # step, as if the page sent it): nothing runs, and the menu stays.
+            k[name] = shows(lambda: menu_focused(popup_rects(st, f"key {name}")), lambda f, want=want: f == want,
+                            f"menu key {name}")
+        # Right opens File (its row has the keyboard), Left goes back.
+        seen["right"] = menu_key_go(st, "Right", "File", "Right on File")
+        k["right"] = menu_focused(seen["right"][1])
+        seen["left"] = menu_key_go(st, "Left", None, "Left in File")
+        k["left"] = menu_focused(seen["left"][1])
+        # Down to View, Return opens it; Escape goes back, the menu open.
+        xdo("key", "Down")
+        seen["return"] = menu_key_go(st, "Return", "View", "Return on View")
+        k["return"] = menu_focused(seen["return"][1])
+        t = time.time()
+        seen["escape back"] = menu_key_go(st, "Escape", None, "Escape in View")
+        k["escape back"] = menu_focused(seen["escape back"][1])
+        seen["escape back open"] = not any(e["event"] == "popup" and e["detail"]["open"] is None and e["t"] >= t
+                                           for e in events(CURRENT.get("log")))
+        # Down to History, Space opens it; a click on its header goes back.
+        xdo("key", "Down")
+        seen["space"] = menu_key_go(st, "space", "History", "Space on History")
+        seen["header"] = menu_go(st, wid, seen["space"][1], "back", None, "the header, History")
+        # Messages naming hidden items or submenus (the test hooks' popup
+        # step, as if the page sent them): nothing runs or shows.
         for c, variant in (("reload", "Reload"), ("close-row", "CloseRow")):
             t = st.send("popup", {"type": "command", "command": c})
             seen[f"direct {c}"] = logged(lambda e: e["event"] == "popup-message"
                                          and f"command: {variant}" in e["detail"]["message"],
                                          f"the popup's {c} handled", after=t)
+        t = seen["t hidden sub"] = time.time()
+        st.send("popup", {"type": "submenu", "menu": "Edit"})
+        seen["direct edit"] = logged(lambda e: e["event"] == "popup-message" and "Submenu" in e["detail"]["message"]
+                                     and "Edit" in e["detail"]["message"], "the popup's submenu Edit handled", after=t)
+        seen["after hidden sub"] = popup_rects(st, "after asking for Edit")
         t = time.time()
         xdo("key", "Escape")
-        seen["escape"] = popup_closed(t, "by Escape")
+        seen["escape"] = popup_closed(t, "by Escape at the top level")
         fb = our_items(st, "bar-rects", "the bar's focus after Escape")
         seen["focus after escape"] = next((i.get("mako") for i in fb or [] if i.get("focused") is True), None)
-        # Return chooses: New row.
+        # Return chooses: File's New row.
         arr, items = open_menu(st, wid, "for Return")
         if arr:
             xdo("key", "Down")
-            focused = next((k for k, i in (popup_rects(st, "Return's item") or {}).items() if i.get("focused") is True),
-                           None)
-            seen["return item"] = focused
+            _, f = menu_key_go(st, "Return", "File", "Return on File, for New row")
+            seen["return item"] = menu_focused(f)
             t = time.time()
             xdo("key", "Return")
             seen["return command"] = logged(is_event("command", command="new-row"), "Return's New row", after=t)
@@ -18258,18 +18459,35 @@ def scenario_menu():
                 and finished(BO_PAGE, after=t) and bar_shows(BO_PAGE, after=t)):
             return
         arr, items = open_menu(st, wid, "page")
-        seen["page"] = items
+        seen["page applies"] = menus_state_now()
+        seen["page"], seen["page place"] = items, arr and arr.get("popup")
         if not arr:
             return
+        for title in MENU_SUBMENUS:
+            row = f"submenu-{title.lower()}"
+            if row not in (items or {}):
+                continue
+            place, sub = menu_go(st, wid, items, row, title, f"{title} on the page")
+            seen["page levels"][title] = (place, sub)
+            if not sub:
+                return
+            place, items = menu_go(st, wid, sub, "back", None, f"back from {title} on the page")
+            if not items:
+                return
         # Use Selection for Find isn't in Linux's menu: sent anyway, it doesn't run.
         t = st.send("popup", {"type": "command", "command": "use-selection-for-find"})
         seen["direct find"] = logged(lambda e: e["event"] == "popup-message"
                                      and "command: UseSelectionForFind" in e["detail"]["message"],
                                      "the popup's use-selection-for-find handled", after=t)
-        # Live: a second page typed while the menu is open (the bar's step;
-        # a click would close the menu): Back applies now, unopened again.
+        # Live: History open while a second page is typed (the bar's step;
+        # a click would close the menu): Back joins it, the menu still open.
+        _, hist = menu_go(st, wid, items, "submenu-history", "History", "History, before bb-two")
+        seen["live before"] = hist
         t = time.time()
-        if handled(st, "bar", {"type": "navigate", "input": "localhost:8080/bb-two"}) and finished(BB_TWO, after=t) \
+        if hist and handled(st, "bar", {"type": "navigate", "input": "localhost:8080/bb-two"}) \
+                and finished(BB_TWO, after=t) \
+                and logged(lambda e: e["event"] == "popup" and e["detail"]["open"] == "menu"
+                           and e["detail"].get("level") == "History", "the menu sent again, History", after=t) \
                 and logged(lambda e: e["event"] == "menus" and any(i["command"] == "back" and i["enabled"]
                                                                   for i in e["detail"]["items"]),
                            "the menus with Back enabled", after=t):
@@ -18285,28 +18503,34 @@ def scenario_menu():
             r, v = (bar_rects(st, "the button, open") or {}).get(MENU_BUTTON, (None, None))
             if v is True:
                 seen["button again"] = popup_closed(click_at(wid, r), "by the button")
-        # A real click on Show Rows runs it.
-        arr, items = open_menu(st, wid, "for a click")
+        # A real click on View's Show Sidebar runs it.
+        arr, items = open_menu_at(st, wid, "View", "for a click")
         r = (items or {}).get("item-toggle-rows", {}).get("rect")
         if arr and r:
             t = click_at(wid, r)
-            seen["click command"] = logged(is_event("command", command="toggle-rows"), "the click's Show Rows", after=t)
+            seen["click command"] = logged(is_event("command", command="toggle-rows"), "the click's Show Sidebar", after=t)
             seen["click pane"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["pane"] is True,
                                         "the pane open", after=t)
             seen["click closed"] = popup_closed(t, "by the click on an item")
-        # The downloads panel's place, under its button, no longer the last control.
+        # The right pane's place, at the window's right edge under the bell.
         if handled(st, "bar", {"type": "toggle-pane"}):
             t = time.time()
-            dl = handled(st, "bar", {"type": "toggle-downloads"})
-            a = dl and logged(lambda e: e["event"] == "arrange" and e["detail"].get("downloads") is not None,
-                              "the downloads panel arranged", after=t)
-            seen["downloads"] = a and a["detail"]["downloads"]
-            seen["dl button"] = (bar_rects(st, "Downloads, open") or {}).get("button#downloads", (None, None))[0]
-            handled(st, "bar", {"type": "toggle-downloads"})
+            dl = handled(st, "bar", {"type": "toggle-right-pane"})
+            a = dl and logged(lambda e: e["event"] == "arrange" and e["detail"].get("notices") is not None,
+                              "the right pane arranged", after=t)
+            seen["downloads"] = a and a["detail"]["notices"]
+            seen["dl button"] = (bar_rects(st, "the right pane, open") or {}).get("button#bell", (None, None))[0]
+            handled(st, "bar", {"type": "toggle-right-pane"})
         # A terminal, in a second row.
         if new_terminal(st, "e3"):
             arr, items = open_menu(st, wid, "terminal")
             seen["terminal"] = items
+            for title in ("File", "View", "Window"):
+                if not items:
+                    break
+                place, sub = menu_go(st, wid, items, f"submenu-{title.lower()}", title, f"{title} on a terminal")
+                seen["terminal levels"][title] = sub
+                _, items = menu_go(st, wid, sub, "back", None, f"back from {title} on a terminal")
             if arr:
                 t = time.time()
                 xdo("key", "Escape")
@@ -18329,26 +18553,26 @@ def scenario_menu():
             seen["ended ready"] = logged(lambda e: e["event"] == "popup-message" and e["detail"]["message"] == "Ready",
                                          "the popup's page loaded again at the next open", after=t)
             seen["ended again"] = arr and items
-        # With no popup open, the Downloads panel open: the popup's process
-        # ending leaves the Downloads panel as it is.
+        # With no popup open, the right pane open: the popup's process
+        # ending leaves the pane as it is.
         t = time.time()
-        if handled(st, "bar", {"type": "toggle-downloads"}) and logged(
-                lambda e: e["event"] == "downloads" and e["detail"]["open"] is True, "the downloads panel open", after=t):
+        if handled(st, "bar", {"type": "toggle-right-pane"}) and logged(
+                is_event("notices-pane", open=True), "the right pane open", after=t):
             t = st.send("end-popup", "")
             seen["dl ended"] = logged(lambda e: e["event"] == "popup-ended", "the popup's process ended, Downloads open",
                                       after=t)
             seen["dl after"] = seen["dl ended"] and (bar_rects(st, "after the popup ended, Downloads open") or {})
-            seen["dl closed"] = any(e["event"] == "downloads" and e["detail"]["open"] is False and e["t"] >= t
+            seen["dl closed"] = any(e["event"] == "notices-pane" and e["detail"]["open"] is False and e["t"] >= t
                                     for e in events(CURRENT.get("log")))
     log = steps_run(None, drive)
     label = "T9a menu"
     bar = seen.get("bar") or {}
     ok, what = bar_order(bar)
-    check(f"{label}: the bar's controls, left to right, end with Downloads then ☰ (D180)", ok, what)
-    m, d = bar.get(MENU_BUTTON, (None, None))[0], bar.get("button#downloads", (None, None))[0]
-    check(f"{label}: the ☰ button is right of Downloads, the last control but the bell (the Human, 2026-12-04), "
+    check(f"{label}: the bar's controls, left to right, end with the shield, ☰ then the bell (D180)", ok, what)
+    m, d = bar.get(MENU_BUTTON, (None, None))[0], bar.get("button#bell", (None, None))[0]
+    check(f"{label}: the ☰ button is the last control but the bell (the Human, 2026-12-04), "
           "a button and 8 px from the window's right",
-          isinstance(m, list) and isinstance(d, list) and m[0] >= d[0] + d[2] and abs(m[0] + m[2] - (1200 - 8 - 38)) <= 1,
+          isinstance(m, list) and isinstance(d, list) and d[0] >= m[0] + m[2] and abs(m[0] + m[2] - (1200 - 8 - 38)) <= 1,
           (m, d))
     source = ((seen.get("source") or {}).get("detail") or {}).get("html") or ""
     name, icon, shapes = menu_button_icon(source)
@@ -18363,77 +18587,122 @@ def scenario_menu():
     check(f"{label}: as shown, the button holds that one icon, and no gear, hidden or not (the Human, 2026-12-04)",
           drawn[0] is not None and drawn[1] is True and "svg#menu-gear" not in bar, (drawn, sorted(k for k in bar if "menu" in str(k))))
     arr = seen.get("arr") or {}
-    ok, r = laid_out_for(seen.get("empty"), "section#menu", MENU_PANEL)
+    empty_place = arr.get("popup")
+    ok, r = laid_out_for(seen.get("empty"), "section#menu", menu_place(0))
     check(f"{label}: once on screen the menu is already laid out for its place (no stale or blank frame first)",
           ok, r)
-    check(f"{label}: a real click on ☰ opens the menu under it, over the page (MENU_PANEL), the page unmoved",
-          arr.get("popup") == MENU_PANEL and arr.get("area") == [0, 44, 1200, 756], (arr.get("popup"), arr.get("area")))
+    check(f"{label}: a real click on ☰ opens the menu under it, over the page, the page unmoved",
+          isinstance(empty_place, list) and empty_place[:3] == menu_place(0)[:3] and arr.get("area") == [0, 44, 1200, 756],
+          (empty_place, arr.get("area")))
     items = seen.get("empty") or {}
-    ys = []
-    for section in MENU_SECTIONS:
-        for c in section:
-            i = items.get(f"item-{c}") or {}
-            ys.append((c, (i.get("rect") or [0, 0])[1], i.get("visible")))
-    check(f"{label}: its items are D180's, in the Mac's menus' groups, top to bottom, each shown",
-          bool(items) and all(v is True for _, _, v in ys) and [y for _, y, _ in ys] == sorted(y for _, y, _ in ys)
-          and len({y for _, y, _ in ys}) == len(ys), ys)
-    extra = sorted(k for k in items if isinstance(k, str) and k.startswith("item-")
-                   and k[5:] not in {c for s in MENU_SECTIONS for c in s})
-    check(f"{label}: and no other item", bool(items) and extra == [], extra)
-    inside = [c for c, *_ in ys if not inside_rect((items.get(f"item-{c}") or {}).get("rect"), MENU_PANEL)]
-    check(f"{label}: the items are inside the menu's place", bool(items) and inside == [], inside)
-    keys = {c: (items.get(f"key-{c}") or {}).get("text") for s in MENU_SECTIONS for c in s}
-    check(f"{label}: each item shows its key (Linux's, as G16; none for the two that open a panel)",
-          keys == {c: MENU_KEYS[c] for c in keys}, keys)
-    check(f"{label}: nothing shown: what acts on a viewer is greyed, the rest applies",
-          menu_greyed(items) == MENU_EMPTY_GREYED, sorted(menu_greyed(items) ^ MENU_EMPTY_GREYED))
+    ok, what = menu_level_ok(items, empty_place, None, seen.get("empty state") or (set(), set()))
+    check(f"{label}: nothing selected, its top level is File, View, History, Window and Help, a line, Settings…, a line, Quit "
+          "(Edit, none of whose items is for the launcher, hidden), the view as tall as the level, unscrolled",
+          ok and what["names"] == MENU_EMPTY_TOP, what)
+    subs = {k: i.get("haspopup") for k, i in items.items() if isinstance(k, str) and k.startswith("submenu-")}
+    roles = {k: i.get("role") for k, i in items.items() if isinstance(k, str) and (k.startswith("submenu-") or k.startswith("item-"))}
+    check(f"{label}: each submenu's row is a menu item that opens a menu (role menuitem, aria-haspopup menu)",
+          bool(subs) and set(subs.values()) == {"menu"} and set(roles.values()) == {"menuitem"}, (subs, roles))
+    check(f"{label}: Settings… shows its key", (items.get("key-settings") or {}).get("text") == "Ctrl+,",
+          items.get("key-settings"))
     k = seen["keys"]
-    check(f"{label}: Down moves to the first item that applies (New row), and on past a greyed one (Open address)",
-          k.get("down") == "item-new-row" and k.get("down 2") == "item-open-address", k)
-    check(f"{label}: Up moves back", k.get("up") == "item-new-row", k)
-    check(f"{label}: End moves to the last item, Home to the first",
-          k.get("end") == "item-keyboard-shortcuts" and k.get("home") == "item-new-row", k)
+    check(f"{label}: Down moves to the first row (File), and on (View); Up moves back",
+          (k.get("down"), k.get("down 2"), k.get("up")) == ("submenu-file", "submenu-view", "submenu-file"), k)
+    check(f"{label}: End moves to the last row (Quit), Home to the first",
+          k.get("end") == "item-quit" and k.get("home") == "submenu-file", k)
+    levels = [("right", "File"), ("return", "View"), ("space", "History")]
+    for key, title in levels:
+        place, sub = seen.get(key) or (None, None)
+        ok, what = menu_level_ok(sub, place, title, seen.get("empty state") or (set(), set()))
+        check(f"{label}: {key.capitalize()} on {title}'s row opens it in place: its header, then the items for the "
+              "launcher in its groups, greyed where they don't apply now, the view as tall as the level, unscrolled", ok, what)
+        keys = {n[5:]: (sub or {}).get(f"key-{n[5:]}", {}).get("text") for n in menu_rows(sub)[0] if n.startswith("item-")}
+        check(f"{label}: ... each item showing its key ({title})", bool(keys) and keys == {c: MENU_KEYS[c] for c in keys},
+              keys)
+    hdr = ((seen.get("right") or (None, None))[1] or {}).get("back") or {}
+    check(f"{label}: a submenu's header is a menu item that goes back (\"Back from File\")",
+          hdr.get("role") == "menuitem" and hdr.get("label") == "Back from File", hdr)
+    check(f"{label}: Right gives File's first item the keyboard (New Lane)", k.get("right") == "item-new-row", k.get("right"))
+    fg = sorted(n for n, i in ((seen.get("right") or (None, None))[1] or {}).items()
+                if isinstance(n, str) and n.startswith("item-") and i.get("disabled") is True)
+    check(f"{label}: ... Reopen Closed Lane and Close Lane are there, greyed (nothing to reopen or close)",
+          fg == ["item-close-row", "item-reopen-closed-row"], fg)
+    check(f"{label}: Return opening View gives its first item the keyboard (Show Sidebar)",
+          k.get("return") == "item-toggle-rows", k.get("return"))
+    place, top = seen.get("left") or (None, None)
+    ok, what = menu_level_ok(top, place, None, seen.get("empty state") or (set(), set()))
+    check(f"{label}: Left goes back to the top level, as tall as before", ok and place == empty_place, what)
+    check(f"{label}: ... the keyboard on the row it came from (File)", k.get("left") == "submenu-file", k.get("left"))
+    place, top = seen.get("escape back") or (None, None)
+    check(f"{label}: Escape in a submenu goes back to the top level, the keyboard on View's row, the menu still open",
+          bool(top) and place == empty_place and k.get("escape back") == "submenu-view" and seen.get("escape back open") is True,
+          (place, k.get("escape back"), seen.get("escape back open")))
+    place, top = seen.get("header") or (None, None)
+    ok, what = menu_level_ok(top, place, None, seen.get("empty state") or (set(), set()))
+    check(f"{label}: a click on a submenu's header goes back to the top level", ok, what)
     ev = events(log)
     ran = [e["detail"]["command"] for e in ev if e["event"] == "command"]
     for c in ("reload", "close-row"):
         d = seen.get(f"direct {c}")
         after = [e["detail"]["command"] for e in ev if e["event"] == "command" and d and d["t"] <= e["t"] < d["t"] + 0.5]
-        check(f"{label}: a popup message naming a greyed item ({c}) runs nothing", bool(d) and c not in after
+        check(f"{label}: a popup message naming a hidden or greyed item ({c}) runs nothing", bool(d) and c not in after
               and c not in ran, (d and d["detail"], after))
+    th, tc = seen.get("t hidden sub"), (seen.get("escape") or {}).get("t")
+    edit = [e for e in ev if th and tc and e["event"] == "popup" and th <= e["t"] <= tc and e["detail"].get("level") == "Edit"]
+    check(f"{label}: a popup message asking for a hidden submenu (Edit) shows nothing",
+          bool(seen.get("direct edit")) and bool(tc) and edit == [] and "back" not in (seen.get("after hidden sub") or {"back": 1}),
+          (bool(seen.get("direct edit")), edit))
     d = seen.get("direct find")
     check(f"{label}: nor one naming what Linux's menu doesn't hold (Use Selection for Find), on a web page",
           bool(d) and "use-selection-for-find" not in ran, ran)
-    live = seen.get("live") or {}
-    check(f"{label}: the greying follows live while the menu is open: Back applies once there is a page before",
-          bool(live) and seen.get("live open") is True and "back" not in menu_greyed(live), sorted(menu_greyed(live)))
-    check(f"{label}: Escape closes it", bool(seen.get("escape")))
+    check(f"{label}: Escape at the top level closes it", bool(seen.get("escape")))
     check(f"{label}: ... and the keyboard is back on the ☰ button", seen.get("focus after escape") == MENU_BUTTON,
           seen.get("focus after escape"))
-    check(f"{label}: Return chooses the item with the keyboard: New row runs, a launcher in a new row",
+    check(f"{label}: Return chooses the item with the keyboard: File's New row runs, a launcher in a new row",
           seen.get("return item") == "item-new-row" and bool(seen.get("return command")) and bool(seen.get("launcher")),
           seen.get("return item"))
     check(f"{label}: ... and the menu closes", bool(seen.get("return closed")))
+    applies = seen.get("page applies") or (set(), set())
     page = seen.get("page") or {}
-    g = menu_greyed(page)
-    applies = {"reload", "close-row", "print", "find", "zoom-in", "home", "new-row", "clear-browsing-data"}
-    check(f"{label}: on a web page, Reload, Close row, Print, Find, Zoom In and Home apply; Back is greyed",
-          bool(page) and not (applies & g) and "back" in g and "actual-size" in g, sorted(g))
+    ok, what = menu_level_ok(page, seen.get("page place"), None, applies)
+    check(f"{label}: on a web page the top level shows Edit too, as tall as its rows", ok and "submenu-edit" in page, what)
+    opened = seen["page levels"]
+    for title, (place, sub) in opened.items():
+        ok, what = menu_level_ok(sub, place, title, applies)
+        check(f"{label}: on a web page, a click opens {title}, showing the items for a web page, greyed where they "
+              "don't apply now, unscrolled", ok, what)
+    shown_subs = [n[len("submenu-"):] for n in menu_rows(page)[0] if n.startswith("submenu-")]
+    check(f"{label}: ... every submenu shown was opened", bool(shown_subs) and [t.lower() for t in opened] == shown_subs,
+          (list(opened), shown_subs))
+    view = menu_rows((opened.get("View") or (None, None))[1])[0]
+    check(f"{label}: ... View holds Reload and Zoom In there, but not the Edit/Preview toggle (not a Markdown page)",
+          "item-reload" in view and "item-zoom-in" in view and "item-toggle-preview" not in view, view)
+    hist = (opened.get("History") or (None, None))[1] or {}
+    check(f"{label}: ... History holds Back, greyed (nothing before)", (hist.get("item-back") or {}).get("disabled") is True,
+          hist.get("item-back"))
+    before, live = (seen.get("live before") or {}).get("item-back") or {}, (seen.get("live") or {}).get("item-back") or {}
+    check(f"{label}: the greying follows live while the menu is open: History's Back applies once there is a page before",
+          before.get("disabled") is True and live.get("disabled") is False and seen.get("live open") is True,
+          (before.get("disabled"), live.get("disabled")))
     check(f"{label}: a click outside it, on the page, closes it", bool(seen.get("outside")))
     check(f"{label}: the button again closes it", bool(seen.get("button again")))
-    check(f"{label}: a real click on an item runs its command (Show Rows opens the pane)",
+    check(f"{label}: a real click on an item runs its command (View's Show Sidebar opens the pane)",
           bool(seen.get("click command")) and bool(seen.get("click pane")))
     check(f"{label}: ... and closes the menu", bool(seen.get("click closed")))
     dl, b = seen.get("downloads"), seen.get("dl button")
-    check(f"{label}: the downloads panel's right edge stays under the Downloads button's (DL_PANEL)",
-          dl == DL_PANEL and isinstance(b, list) and abs(dl[0] + dl[2] - (b[0] + b[2])) <= 1, (dl, b))
-    term = seen.get("terminal") or {}
-    g = menu_greyed(term)
-    check(f"{label}: on a terminal, Reload, Print, Find and Zoom In are greyed; Close row, Home and Next row apply",
-          bool(term) and {"reload", "print", "find", "zoom-in"} <= g and not ({"close-row", "home", "next-row"} & g),
-          sorted(g))
+    check(f"{label}: the right pane's right edge is the window's, under the bell (RIGHT_PANE)",
+          dl == RIGHT_PANE and isinstance(b, list) and abs(dl[0] + dl[2] - (b[0] + b[2])) <= 8 + 0.5, (dl, b))
+    term = menu_rows(seen.get("terminal"))[0]
+    tl = {t: menu_rows(sub)[0] for t, sub in seen["terminal levels"].items()}
+    check(f"{label}: on a terminal Edit is hidden (find doesn't act there); File, View and Window are shown",
+          bool(term) and "submenu-edit" not in term and {"submenu-file", "submenu-view", "submenu-window"} <= set(term), term)
+    check(f"{label}: ... View holds no Reload, Print or zoom; File holds Close Lane and no Print; Window Next Lane",
+          not ({"item-reload", "item-zoom-in"} & set(tl.get("View") or ["item-reload"]))
+          and "item-close-row" in (tl.get("File") or []) and "item-print" not in (tl.get("File") or ["item-print"])
+          and "item-next-row" in (tl.get("Window") or []), tl)
     pressed = [e["detail"] for e in events(log) if e["event"] == "popup" and seen.get("ended closed")
                and e["t"] >= seen["ended closed"]["t"]]
-    check(f"{label}: with no popup open, its web process ending leaves the Downloads panel open",
+    check(f"{label}: with no popup open, its web process ending leaves the right pane open",
           bool(seen.get("dl ended")) and seen.get("dl closed") is False, seen.get("dl closed"))
     check(f"{label}: the popup's web process ending closes the open menu (none left open off the window)",
           bool(seen.get("ended closed")), pressed[:2])
@@ -18446,8 +18715,82 @@ def scenario_menu():
           bool(te and to) and early == [], early)
     check(f"{label}: ... it is loaded again at the next open, which shows the menu",
           bool(seen.get("ended ready")) and bool(seen.get("ended again"))
-          and "item-new-row" in (seen.get("ended again") or {}), bool(seen.get("ended again")))
+          and "submenu-file" in (seen.get("ended again") or {}), bool(seen.get("ended again")))
 
+
+def scenario_menu_markdown():
+    """The ☰ menu shows only the items for the active page's kind (the
+    Human, 2026-12-05), by the rule the Mac's menu bar greys by
+    (ui::Ui::menu_items, its kind half): a Markdown page (notes/a.md, typed) and then an
+    ordinary web page (bb-one, typed) differ. On the Markdown page, File
+    holds Download Markdown and View the Edit/Preview toggle; Print, the
+    zoom and Edit's find are there, greyed (not built for a Markdown view
+    yet); on the web page File holds Print and no Download Markdown, View
+    holds Zoom In, enabled, and no Edit/Preview toggle. Each level is as tall as its rows, unscrolled, at 1200 by 800."""
+    root = markdown_tree("menu")
+    a_url = "file://" + str(root / "notes" / "a.md")
+    seen = {}
+
+    def read(st, wid, what):
+        arr, items = open_menu(st, wid, what)
+        out = {"top": (arr and arr.get("popup"), items)}
+        for title in ("File", "View"):
+            place, sub = menu_go(st, wid, items, f"submenu-{title.lower()}", title, f"{title}, {what}")
+            out[title] = (place, sub)
+            _, items = menu_go(st, wid, sub, "back", None, f"back from {title}, {what}")
+        out["applies"] = menus_state_now()
+        t = time.time()
+        xdo("key", "Escape")
+        popup_closed(t, f"by Escape, {what}")
+        return out
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": a_url}):
+            return
+        if not (md_opened("e1", a_url, t, "a.md in the viewer")
+                and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == a_url, "the bar at a.md", after=t)):
+            return
+        if not logged(lambda e: e["event"] == "menus" and any(i["command"] == "toggle-preview" and i["enabled"]
+                                                             for i in e["detail"]["items"]), "the menus on a.md", after=t):
+            return
+        seen["md"] = read(st, wid, "Markdown")
+        seen["md applies"] = seen["md"]["applies"]
+        t = time.time()
+        if not (handled(st, "bar", {"type": "navigate", "input": "localhost:8080/bb-one"})
+                and finished(BO_PAGE, after=t) and bar_shows(BO_PAGE, after=t)):
+            return
+        seen["web"] = read(st, wid, "web page")
+        seen["web applies"] = seen["web"]["applies"]
+
+    steps_run(None, drive)
+    label = "W5 menu, Markdown"
+    for page in ("md", "web"):
+        got, applies = seen.get(page) or {}, seen.get(f"{page} applies") or (set(), set())
+        for level in ("top", "File", "View"):
+            place, items = got.get(level) or (None, None)
+            ok, what = menu_level_ok(items, place, None if level == "top" else level, applies)
+            check(f"{label}: {page}: {level} shows the items for its kind, greyed by the moment, as tall as its rows, "
+                  "unscrolled", bool(applies[0]) and ok, what)
+    rows = lambda page, level: menu_rows(((seen.get(page) or {}).get(level) or (None, None))[1])[0]
+    md_file, md_view, md_top = rows("md", "File"), rows("md", "View"), rows("md", "top")
+    check(f"{label}: on the Markdown page File holds Download Markdown, View the Edit/Preview toggle",
+          "item-download-markdown" in md_file and "item-toggle-preview" in md_view, (md_file, md_view))
+    grey = lambda page, level: {n for n, i in ((((seen.get(page) or {}).get(level) or (None, None))[1]) or {}).items()
+                                if isinstance(n, str) and n.startswith("item-") and i.get("disabled") is True}
+    check(f"{label}: ... and Print and the zoom are there, greyed (not built for it yet)",
+          {"item-print"} <= grey("md", "File") and {"item-zoom-in", "item-zoom-out", "item-actual-size"} <= grey("md", "View"),
+          (grey("md", "File"), grey("md", "View")))
+    check(f"{label}: ... and Edit is shown", "submenu-edit" in md_top, md_top)
+    web_file, web_view, web_top = rows("web", "File"), rows("web", "View"), rows("web", "top")
+    check(f"{label}: on the web page File holds Print, not Download Markdown; View Zoom In, enabled, not the "
+          "Edit/Preview toggle", "item-print" in web_file and "item-download-markdown" not in web_file
+          and "item-zoom-in" in web_view and "item-zoom-in" not in grey("web", "View")
+          and "item-toggle-preview" not in web_view, (web_file, web_view))
+    check(f"{label}: ... and Edit is shown", "submenu-edit" in web_top, web_top)
 
 
 def popup_hidden(st, label):
@@ -18528,8 +18871,8 @@ def clear_choose(st, wid, keep, what):
 
 
 def scenario_clear_browsing_data():
-    """M5 part 2 T9a (D180, D167, D168): Clear Browsing Data…, one item of
-    the ☰ menu, opening a panel over the page (CLEAR_PANEL) with three
+    """M5 part 2 T9a (D180, D167, D168): Clear Browsing Data…, an item of
+    the ☰ menu's History, opening a panel over the page (CLEAR_PANEL) with three
     choices, history, cookies and cache, all checked to start with (as
     Chrome's dialog starts), and Clear and Cancel. It clears what is checked,
     and only that, with T6's clearing (cleared events: clear_history,
@@ -18548,7 +18891,7 @@ def scenario_clear_browsing_data():
     s = {}
 
     def open_clear(st, wid, what):
-        arr, items = open_menu(st, wid, f"clear, {what}")
+        arr, items = open_menu_at(st, wid, "History", f"clear, {what}")
         r = (items or {}).get("item-clear-browsing-data", {}).get("rect")
         if not (arr and r):
             return None
@@ -18657,10 +19000,11 @@ def scenario_clear_browsing_data():
 # lists them, in the commands' order (D166, G16): the bindings' own keys,
 # checked here against the keys the D166 table gives.
 SHORTCUT_PAGE_KEYS = [
-    ("settings", "Ctrl+,"), ("new-row", "Ctrl+T"), ("reopen-closed-row", "Ctrl+Shift+T"), ("open-address", "Ctrl+L"), ("close-row", "Ctrl+W"),
-    ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
+    ("settings", "Ctrl+,"), ("quit", "Ctrl+Q"), ("new-row", "Ctrl+T"), ("reopen-closed-row", "Ctrl+Shift+T"), ("open-address", "Ctrl+L"), ("close-row", "Ctrl+W"),
+    ("download-markdown", "Ctrl+S"), ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
     ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
-    ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("back", "Alt+Left"),
+    ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("toggle-preview", "Ctrl+Shift+P"),
+    ("back", "Alt+Left"),
     ("forward", "Alt+Right"), ("home", "Alt+Home"), ("show-history", "Ctrl+H"), ("show-favorites", "Ctrl+B"),
     ("toggle-favorite", "Ctrl+D"), ("toggle-lane-favorite", "Ctrl+Shift+D"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
     ("previous-row", "Ctrl+Shift+Tab or Ctrl+Page Up"),
@@ -18668,12 +19012,12 @@ SHORTCUT_PAGE_KEYS = [
 # In a terminal on Linux only the way out reaches Mako (G33).
 SHORTCUT_TERMINAL_KEYS = [("next-row", "Ctrl+Page Down"), ("previous-row", "Ctrl+Page Up")]
 # Home is among them (d097dd6): while home is an address it opens it there.
-SHORTCUT_LAUNCHER = ["settings", "new-row", "reopen-closed-row", "open-address", "close-row", "toggle-rows", "show-downloads",
+SHORTCUT_LAUNCHER = ["settings", "quit", "new-row", "reopen-closed-row", "open-address", "close-row", "toggle-rows", "show-downloads",
                      "home", "show-history", "show-favorites", "next-row", "previous-row"]
 
 
 def scenario_shortcuts():
-    """M5 part 2 T9a (D180, D166): Keyboard Shortcuts, the ☰ menu's last
+    """M5 part 2 T9a (D180, D166): Keyboard Shortcuts, the ☰ menu's Help
     item, opens a panel over the page (SHORTCUTS_PANEL; a panel, not a row:
     T9a's choice, so no viewer kind joins navigator.toml) listing Mako's
     keys per viewer, from the bindings: for web pages and PDFs every bound
@@ -18692,7 +19036,7 @@ def scenario_shortcuts():
         wid = window_id()
         if not (wid and bar_ready()):
             return
-        arr, items = open_menu(st, wid, "shortcuts")
+        arr, items = open_menu_at(st, wid, "Help", "shortcuts")
         r = (items or {}).get("item-keyboard-shortcuts", {}).get("rect")
         if not (arr and r):
             return
@@ -18738,8 +19082,7 @@ def scenario_shortcuts():
 
 
 # The bar's buttons that carry a data-mako of their own (the rest are listed
-# as button#<id>): none since M5 T6 (MN-P6), the Downloads button being
-# button#downloads. The address field is the page's div#display.
+# as button#<id>): none since M5 T6 (MN-P6), the bell being button#bell. The address field is the page's div#display.
 BAR_MAKO_BUTTONS = set()
 BAR_FIELD = "div#display"
 
@@ -19646,7 +19989,8 @@ def scenario_logind_wake():
 #            logged in answer to the step ["bar-rects", label]: pane-rects'
 #            script (main.md, "Live steps") run in the bar's view, so items
 #            are the bar's elements it names, each {mako, rect, visible}. The
-#            Downloads button is button#downloads (its id; M5 T6, MN-P6).
+#            right pane's button, the bell, is button#bell (its id; the
+#            Human, 2026-12-05: one button for Notices and Downloads).
 #            The bar's view is at the window's top left,
 #            so its CSS pixels are window coordinates (BAR_BUTTONS).
 #
@@ -19654,10 +19998,11 @@ def scenario_logind_wake():
 #   ["download-cancel", id]  cancels the running download `id` (the
 #            engine's cancel), as the list's own cancel control does.
 #
-# The list is opened by a real click on the Downloads button. Where the
-# list shows is the code's choice: the scenario reads only its state.
+# The list is opened by a real click on the bell, then, if the right pane
+# opened at Notices, a real click on its Downloads tab (open_list). Where
+# the list shows is the code's choice: the scenario reads only its state.
 
-DL_BUTTON = "button#downloads"  # the Downloads button, by its id
+DL_BUTTON = "button#bell"  # the right pane's one button, by its id
 
 
 def downloads_home(folder="Fetched"):
@@ -19726,7 +20071,7 @@ def bar_items_live(st, label):
 
 def button_seen(st, label, width, seen):
     """Reads the bar's elements and records in `seen[label]` whether the
-    Downloads button is there, visible, and wholly inside the bar (width
+    bell (the right pane's button) is there, visible, and wholly inside the bar (width
     `width`, its top 44 px): (ok, rect). Returns the rect, or None."""
     items = bar_items_live(st, label)
     item = (items or {}).get(DL_BUTTON)
@@ -19745,13 +20090,31 @@ def click_rect(wid, r):
 
 
 def open_list(st, wid, label, seen):
-    """Opens the list by a real click on the Downloads button; returns the
-    first `downloads` state logged open after the click, or None."""
+    """Opens the list as a user does: a real click on the bell (the right
+    pane's button), and, if the pane opened at Notices, a real click on its
+    Downloads tab. Returns the first `downloads` state logged open after
+    that, or None."""
     r = button_seen(st, label, 1200, seen)
     if not r:
         return None
     t = time.time()
     click_rect(wid, r)
+    pane = logged(lambda e: e["event"] == "notices-pane" and e["detail"]["open"] is True,
+                  f"the bell to open the right pane ({label})", after=t)
+    if not pane:
+        return None
+    if pane["detail"].get("tab") != "downloads":
+        # Read until the pane's page is laid out at its own width: a view
+        # just shown can keep the width it had off screen for a frame or
+        # two (WebKitGTK takes a view's size at a frame it draws).
+        tab = notices_until(st, f"the Downloads tab ({label})",
+                            lambda i: (i.get("button#tab-downloads") or {}).get("visible") is True
+                            and inside_rect((i.get("button#tab-downloads") or {}).get("rect"), RIGHT_PANE), tries=40)
+        t = click_item(wid, tab.get("button#tab-downloads"))
+        if t is None:
+            return None
+        if not logged(is_event("notices-tab", tab="downloads"), f"the Downloads tab chosen ({label})", after=t):
+            return None
     e = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
                f"the downloads list to open ({label})", after=t)
     return e["detail"] if e else None
@@ -19800,7 +20163,8 @@ SLOW_FIRST = 1 << 18  # what it sends before its gate
 def scenario_downloads():
     """M4 T2, D94, D101, D104 on Linux: a download goes to the system's
     Downloads folder (the XDG setting, here $HOME/Fetched), never to the
-    working folder or a guessed ~/Downloads. The Downloads button is on the
+    working folder or a guessed ~/Downloads. The bell (the right pane's
+    button, Notices and Downloads, the Human, 2026-12-05) is on the
     bar, visible and inside it in every state reached (the empty view, a
     page, the list open, the pane open, a terminal focused, a narrow
     window). A real click opens the list: this run's downloads, newest
@@ -19997,7 +20361,7 @@ def scenario_downloads():
     for state in ["the empty view", "a page shown, after a download", "the list open", "a download running",
                   "the pane open", "a terminal focused", "a narrow window (600 wide, the minimum)"]:
         ok, r = out["button"].get(state, (False, "not read"))
-        check(f"{label}: the Downloads button is on the bar and visible: {state}", ok, r)
+        check(f"{label}: the bell (the right pane's button) is on the bar and visible: {state}", ok, r)
 
     # The list.
     opened = out.get("opened")
@@ -20218,7 +20582,7 @@ def scenario_download_buttons():
     Three downloads, the list open (a real click): A and B held part way
     (/dl/slow with their own gates), C cut off (failed). The bar's elements
     are read with A and B running, and again once A has finished (in the
-    downloads panel's view since M5 part 2's T3, D172). Then A's
+    right pane's Downloads tab since the Human's ruling of 2026-12-05). Then A's
     Cancel and C's are clicked, and then B's, which is enabled: the panel's
     messages reach the browser in the order they are sent, so B's
     cancel-download arriving with none for A or C before it shows that the
@@ -20264,7 +20628,7 @@ def scenario_download_buttons():
                 click_rect(wid, shown[k][0])
                 out["ended-clicked"].append(k)
         click_rect(wid, shown["b"][0])
-        out["b-msg"] = logged(lambda e: e["event"] == "downloads-message"
+        out["b-msg"] = logged(lambda e: e["event"] == "notices-message"
                               and step_message({"type": "cancel-download", "id": int(ids["b"][1:])})(e["detail"]["message"]),
                               "B's cancel-download, from its Cancel clicked last", after=t)
         out["b-end"] = dl_latest(lambda i: i.get("id") == ids["b"] and i.get("state") == "cancelled",
@@ -20296,7 +20660,7 @@ def scenario_download_buttons():
         r = end.get(f"cancel-{ids.get(k)}")
         check(f"{label}: {what}, still has its Cancel, shown (it doesn't disappear)", bool(r) and r[1] is True, r)
     clicked = out.get("clicked")
-    sent = [e["detail"]["message"] for e in ev if clicked and e["t"] >= clicked and e["event"] == "downloads-message"
+    sent = [e["detail"]["message"] for e in ev if clicked and e["t"] >= clicked and e["event"] == "notices-message"
             and e["detail"]["message"].startswith("CancelDownload")]
     b_msg = out.get("b-msg")
     check(f"{label}: control: a real click on B's Cancel (enabled) sends its cancel-download, and B is cancelled",
@@ -20311,33 +20675,33 @@ def scenario_download_buttons():
 
 # ------------------------------------------- M5 part 2, T3: the downloads panel
 #
-# D172: the downloads list drops from its button as a small panel, about
-# 380 px wide, over the page rather than pushing it down. The panel is a
-# view of its own (assets/chrome/downloads.html), over the content views.
+# D172's list, since the Human's ruling of 2026-12-05 the right pane's
+# Downloads tab: a view of its own (assets/chrome/notices.html) floating
+# over the right edge of the pages, which keep their places.
 # What these scenarios read, beyond what is specified above:
-#   arrange {downloads}  the panel's place in the window, [x, y, w, h], or
-#            null while it is closed.
-#   downloads-rects {label, items}  the panel's elements (a `downloads-rects`
+#   arrange {notices}  the right pane's place in the window, [x, y, w, h],
+#            or null while it is closed.
+#   notices-rects {label, items}  the pane's elements (a `notices-rects`
 #            step, as bar-rects), each rect in the window's coordinates (the
-#            panel's place added), so a real click can go straight to it.
-#   downloads-message {message}  a message from the panel's page, as its
+#            pane's place added), so a real click can go straight to it.
+#   notices-message {message}  a message from the pane's page, as its
 #            Debug form (Ready, Close, CancelDownload { id: n }, ...).
-#   downloads-focus {}  the panel has been given the keyboard, as it is
-#            each time the views are arranged while it is open.
+#   notices-pane {open, launch, tab}  the pane opened or closed, and at
+#            which tab; notices-tab {tab}  a tab chosen in the pane;
+#            notices-focus {}  the pane given the keyboard.
 
 DL_UNDER = "http://localhost:8080/dl-under"
-# Where the panel is in a 1200-wide window (ui.md): its right edge under
-# the Downloads button's, two buttons (34 px and the 4 px gap each) in
-# from the bar's end, where the ☰ menu's (M5 part 2 T9a, D180) and the
-# bell's are (the Human, 2026-12-04).
-DL_PANEL = [1200 - 8 - 2 * 38 - 380, 44, 380, 240]
+# Where the right pane is in a 1200-wide, 800-tall window (ui.md,
+# notices_panel): the Sidebar's width at the window's right edge, from the
+# bar's bottom to the window's (the Human, 2026-12-04 and 2026-12-05).
+RIGHT_PANE = [1200 - 300, 44, 300, 800 - 44]
 
 
 def panel_items_live(st, label):
-    """Sends ["downloads-rects", label] and waits for its answer: {mako:
+    """Sends ["notices-rects", label] and waits for its answer: {mako:
     (rect in the window, visible)}, or None with a failed check."""
-    t = st.send("downloads-rects", label)
-    e = logged(lambda e: e["event"] == "downloads-rects" and e["detail"]["label"] == label,
+    t = st.send("notices-rects", label)
+    e = logged(lambda e: e["event"] == "notices-rects" and e["detail"]["label"] == label,
                f"the panel's elements ({label})", after=t)
     if not e:
         return None
@@ -20346,33 +20710,30 @@ def panel_items_live(st, label):
             if isinstance(i, dict)}
 
 
-def scenario_downloads_panel():
-    """M5 part 2, T3 (D172, D121, D104), on Linux. A page (/dl-under, all
-    #0c0) is shown and a download is held part way. A real click on the
-    Downloads button opens the panel: it is placed under the button, its
-    right edge the button's, its top the bar's bottom, 380 px wide, and
-    over the page: the bar's view keeps its height, and the page's area
-    and place are the same as with it closed (the arrangement's area and
-    pages, and the page's own viewport, as the page reports it from a
-    press). On screen the panel's grey shows inside its place, and the
-    page's green beside it, in the band the old list took. The item shows
-    its name and its Cancel, inside the panel; Linux makes no Pause or
-    Resume (D101). The button never goes away. The panel closes on a real
-    click on the page outside it, which the page itself gets (reported
-    where it was pressed); on Escape, the panel having the keyboard; on
-    the button again; on a click in the bar outside the button (the
-    address field); and on a click in the rows pane. A real click on its
-    Cancel cancels the download, and leaves the panel open. On screen the
-    panel is drawn down to its last row, at 1200 by 800 and, opened again
-    after a resize, at 600 by 400 over the page (M6 T18: before it, the
-    page's view, put in the container after the panel, was drawn over the
-    panel's lower rows there).
+def scenario_right_pane_downloads():
+    """M5 part 2, T3 (D172, D121, D104), as the right pane's Downloads tab
+    (the Human, 2026-12-05), on Linux. A page (/dl-under, all #0c0) is
+    shown and a download is held part way. A real click on the bell opens
+    the right pane (at Notices, the tab shown last at launch), and a real
+    click on its Downloads tab shows the list: the pane is placed at the
+    window's right edge, the Sidebar's width, from the bar's bottom down,
+    and over the page: the bar's view keeps its height, and the page's
+    area and place are the same as with it closed (the arrangement's area
+    and pages, and the page's own viewport, as the page reports it from a
+    press). On screen the pane's grey shows inside its place, and the
+    page's green beside it. The item shows its name and its Cancel, inside
+    the pane; Linux makes no Pause or Resume (D101). The bell never goes
+    away. The pane stays open on a real click on the page outside it
+    (which the page itself gets), on a click in the bar's address field
+    and on a click in the rows pane (the notice pane's rule, the Human,
+    2026-12-05); it closes on Escape, the pane having the keyboard, and on
+    the bell again. A real click on its Cancel cancels the download, and
+    leaves it open. On screen the pane is drawn down to its last row, at
+    1200 by 800 and, opened again by the bell after a resize, at its
+    Downloads tab (the tab shown last), at 600 by 400 over the page.
 
-    Fails on the code before T3: the list is in the bar's view, which grows
-    by 240 px and pushes the page down; there is no panel of its own.
-
-    Then the review's round 2: downloads_panel_keys_and_closing and
-    downloads_panel_full_screen, below."""
+    Then right_pane_downloads_keys_and_closing and right_pane_downloads_full_screen,
+    below."""
     reset_server_log()
     DL_SEEN.clear()
     home, folder = downloads_home()
@@ -20383,19 +20744,18 @@ def scenario_downloads_panel():
         return e["detail"] if e else None
 
     def closed(after, what):
-        return logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is False, f"the panel closed {what}",
-                      after=after)
+        return logged(is_event("notices-pane", open=False), f"the pane closed {what}", after=after)
 
     def opened(label):
-        """Opens the panel by a real click on the button and waits for the
-        views to be arranged for it (the first arrangement after the list
-        says it is open) and for the panel to have the keyboard
-        (out["focus"][label]). Returns that arrangement, or None."""
+        """Opens the pane at Downloads by real clicks (open_list) and waits
+        for the views to be arranged with it open and for it to have the
+        keyboard (out["focus"][label]). Returns that arrangement, or None."""
         t = time.time()
         state = open_list(st_box[0], wid_box[0], label, out["button"])
-        arr = state and arranged(t, f"the views arranged with the panel open ({label})", lambda d: True)
-        out["focus"][label] = arr and logged(lambda e: e["event"] == "downloads-focus",
-                                             f"the panel to have the keyboard ({label})", after=t)
+        arr = state and arranged(t, f"the views arranged with the pane open ({label})",
+                                 lambda d: isinstance(d.get("notices"), list))
+        out["focus"][label] = arr and logged(is_event("notices-focus"), f"the pane to have the keyboard ({label})",
+                                             after=t)
         return arr or None
 
     def click(x, y):
@@ -20404,6 +20764,14 @@ def scenario_downloads_panel():
         xdo("mousemove", "--window", wid_box[0], "600", "700")
         return t
 
+    def still_open(t0, what):
+        """Whether the pane stayed open from t0 to now: no close logged,
+        and a state read back from its page after."""
+        sync = panel_items_live(st_box[0], f"still open: {what}")
+        shut = [e for e in events(CURRENT.get("log")) if e["event"] == "notices-pane" and e["t"] >= t0
+                and e["detail"]["open"] is False]
+        return bool(sync) and not shut
+
     st_box, wid_box = [None], [None]
 
     def drive(st):
@@ -20411,8 +20779,8 @@ def scenario_downloads_panel():
         st_box[0], wid_box[0] = st, wid
         if not (wid and bar_ready()):
             return
-        out["ready"] = logged(lambda e: e["event"] == "downloads-message" and e["detail"]["message"] == "Ready",
-                              "the panel's page to be ready")
+        out["ready"] = logged(lambda e: e["event"] == "notices-message" and e["detail"]["message"] == "Ready",
+                              "the right pane's page to be ready")
         t = time.time()
         if not (handled(st, "bar", {"type": "navigate", "input": DL_UNDER}) and finished(DL_UNDER, after=t)):
             return
@@ -20423,6 +20791,7 @@ def scenario_downloads_panel():
                                        and (i.get("received") or 0) > 0, "the held download running", after=t)
         if not item:
             return
+        out["unopened"] = not any(e["event"] == "notices-pane" for e in events(CURRENT.get("log")))
         button_seen(st, "closed", 1200, out["button"])
         # 1. Open: where it is, and that it is over the page.
         out["open"] = opened("open")
@@ -20430,90 +20799,86 @@ def scenario_downloads_panel():
             return
         button_seen(st, "open", 1200, out["button"])
         out["items"] = panel_items_live(st, "open")
-        px, py, pw, ph = DL_PANEL
+        px, py, pw, ph = RIGHT_PANE
         inside, beside = (px + pw // 2, py + ph - 20), (px - 60, py + 100)
         out["pixels"] = shows(lambda: rgb_at(wid, [inside, beside]),
                               lambda v: bool(v[0] and v[1]) and hue_green(v[1]) and not hue_green(v[0]),
-                              "the panel's grey over the page, the page's green beside it")
+                              "the pane's grey over the page, the page's green beside it")
         # The active viewer's outline (D176) runs along the page's top,
-        # 2 px from y 44; the panel is drawn above it (the coordinator's
-        # ruling, T3): inside the panel's place that band shows the panel's
-        # own ground, beside it the outline's grey.
+        # 2 px from y 44; the pane is drawn above it: inside its place that
+        # band shows the pane's own ground, beside it the outline's grey.
         top_in, top_out = (px + pw // 2, py + 1), (px - 60, py + 1)
         out["top"] = shows(lambda: rgb_at(wid, [top_in, top_out]),
                            lambda v: bool(v[0] and v[1]) and is_panel_ground(v[0]) and is_outline_grey(v[1]),
-                           "the panel's top edge over the outline, the outline beside it")
-        # 2. A click on the page outside the panel: the page gets it, the panel closes.
+                           "the pane's top edge over the outline, the outline beside it")
+        # 2. A click on the page outside the pane: the page gets it, the pane stays.
         t = out["t_page"] = click(300, 160)
         out["page-press"] = wait_server(lambda p: p.startswith("/report/dlu-press?"), "the page's press report",
                                         after=t)
-        out["closed-page"] = closed(t, "by a click on the page")
-        # Closed, the outline runs along the page's top again where the
-        # panel was: no hole is left in it.
-        out["top-after"] = out["closed-page"] and shows(lambda: rgb_at(wid, [top_in]),
-                                                        lambda v: bool(v[0]) and is_outline_grey(v[0]),
-                                                        "the outline whole again where the panel was")
-        button_seen(st, "closed by a click on the page", 1200, out["button"])
-        # 3. Escape, the panel having the keyboard.
-        if opened("for Escape") and out["focus"]["for Escape"]:
+        out["stays-page"] = still_open(t, "a click on the page")
+        button_seen(st, "open after a click on the page", 1200, out["button"])
+        # 3. A click in the bar's address field: it stays.
+        f = (bar_items_live(st, "the field, pane open") or {}).get(BAR_FIELD)
+        if f and f[1] is True:
+            t = click(int(f[0][0] + 60), int(f[0][1] + f[0][3] / 2))
+            xdo("key", "Escape")
+            out["stays-bar"] = still_open(t, "a click in the bar")
+        # 4. A click in the rows pane: it stays.
+        t = time.time()
+        if handled(st, "bar", {"type": "toggle-pane"}):
+            out["pane-open"] = arranged(t, "the views arranged with the rows pane open",
+                                        lambda d: d.get("pane") is True)
+            t = click(130, 600)
+            out["stays-pane"] = still_open(t, "a click in the rows pane")
+        # 5. Escape, the pane having the keyboard (a click on its tab gives it).
+        tab = (notices_items(st, "the tab, for Escape") or {}).get("button#tab-downloads")
+        t = click_item(wid, tab)
+        if t:
+            focused = shows(lambda: focused_in(st, "notices-rects", "the tab focused"),
+                            lambda v: v == "button#tab-downloads", "the click to give the tab the keyboard")
             t = time.time()
             xdo("key", "Escape")
             out["closed-escape"] = closed(t, "by Escape")
-            out["escape-msg"] = logged(lambda e: e["event"] == "downloads-message" and e["detail"]["message"] == "Close",
-                                       "the panel's close, from Escape", after=t)
-        # 4. The button again.
-        if opened("for the button"):
-            r = button_seen(st, "open, for the button", 1200, out["button"])
+            out["escape-msg"] = logged(lambda e: e["event"] == "notices-message" and e["detail"]["message"] == "Close",
+                                       "the pane's close, from Escape", after=t)
+        # 6. The bell again.
+        if opened("for the bell"):
+            r = button_seen(st, "open, for the bell", 1200, out["button"])
             if r:
                 t = click(int(r[0] + r[2] / 2), int(r[1] + r[3] / 2))
-                out["closed-button"] = closed(t, "by the button")
-        # 5. A click in the bar outside the button: the address field.
-        if opened("for the bar"):
-            f = (bar_items_live(st, "the field, panel open") or {}).get(BAR_FIELD)
-            if f and f[1] is True:
-                t = click(int(f[0][0] + 60), int(f[0][1] + f[0][3] / 2))
-                out["closed-bar"] = closed(t, "by a click in the bar")
-                out["bar-msg"] = logged(lambda e: e["event"] == "chrome-message"
-                                        and e["detail"]["message"] == "CloseDownloads",
-                                        "the bar's close-downloads", after=t)
-        # 6. A click in the rows pane.
-        if handled(st, "bar", {"type": "toggle-pane"}) and opened("for the pane"):
-            out["pane-open"] = [e["detail"] for e in events(CURRENT.get("log")) if e["event"] == "arrange"][-1]
-            t = click(130, 600)
-            out["closed-pane"] = closed(t, "by a click in the pane")
-        # 7. Cancel by a real click in the panel, which stays open.
+                out["closed-button"] = closed(t, "by the bell")
+        # 7. Cancel by a real click in the pane, which stays open.
         if opened("for Cancel"):
             items = out["cancel-items"] = panel_items_live(st, "for Cancel")
             r = (items or {}).get(f"cancel-{item.get('id')}")
             if r and r[1] is True:
                 t = out["t_cancel"] = click(int(r[0][0] + r[0][2] / 2), int(r[0][1] + r[0][3] / 2))
-                out["cancel-msg"] = logged(lambda e: e["event"] == "downloads-message"
-                                           and step_message({"type": "cancel-download",
-                                                             "id": int(item["id"][1:])})(e["detail"]["message"]),
-                                           "the panel's cancel-download", after=t)
+                out["cancel-msg"] = logged(lambda e: e["event"] == "notices-message"
+                                           and e["detail"]["message"] == f"CancelDownload {{ id: {int(item['id'][1:])} }}",
+                                           "the pane's cancel-download", after=t)
                 out["cancelled"] = logged(lambda e: e["event"] == "downloads" and any(
                     i.get("id") == item.get("id") and i.get("state") == "cancelled" for i in dl_items(e["detail"])),
                     "the download cancelled", after=t)
+                out["stays-cancel"] = still_open(t, "a click on Cancel")
         # 8. On screen, drawn whole: at 1200 by 800 (open since 7), and at
-        # 600 by 400, opened after the resize, over the page.
-        out["t_resize"] = time.time()
+        # 600 by 400, opened by the bell after the resize, over the page.
         if out.get("cancelled"):
-            out["drawn 1200"] = panel_bottom_drawn(wid, DL_PANEL, "at 1200 by 800", "downloads")
+            out["drawn 1200"] = panel_bottom_drawn(wid, RIGHT_PANE, "at 1200 by 800", "downloads")
         t = time.time()
-        if handled(st, "bar", {"type": "toggle-downloads"}) and closed(t, "before the resize"):
-            # The pane, open since 6, is closed, so the panel lies over the page.
+        if handled(st, "bar", {"type": "toggle-right-pane"}) and closed(t, "before the resize"):
             t = time.time()
             if handled(st, "bar", {"type": "toggle-pane"}):
-                arranged(t, "the views arranged with the pane closed", lambda d: d.get("pane") is False)
+                arranged(t, "the views arranged with the rows pane closed", lambda d: d.get("pane") is False)
             t = time.time()
             xdo("windowsize", wid, "600", "400")
             if logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 600,
                       "the views laid out at 600 wide", after=t):
                 t = time.time()
-                if handled(st, "bar", {"type": "toggle-downloads"}):
-                    arr = out["open 600"] = arranged(t, "the views arranged with the panel open at 600",
-                                                     lambda d: isinstance(d.get("downloads"), list))
-                    out["drawn 600"] = arr and panel_bottom_drawn(wid, arr["downloads"], "at 600 by 400",
+                if handled(st, "bar", {"type": "toggle-right-pane"}):
+                    out["tab 600"] = logged(is_event("notices-pane", open=True), "the bell to open the pane", after=t)
+                    arr = out["open 600"] = arranged(t, "the views arranged with the pane open at 600",
+                                                     lambda d: isinstance(d.get("notices"), list))
+                    out["drawn 600"] = arr and panel_bottom_drawn(wid, arr["notices"], "at 600 by 400",
                                                                   "downloads")
 
     try:
@@ -20523,84 +20888,73 @@ def scenario_downloads_panel():
             direct_get("https://public.test:8443/dl/release?gate=dlp")
         except Exception:
             pass
-    ev = events(log)
     label = "downloads panel"
     item = out.get("item") or {}
-    check(f"{label}: control: the panel's page said it is ready", bool(out.get("ready")))
+    check(f"{label}: control: the right pane's page said it is ready", bool(out.get("ready")))
     check(f"{label}: control: the page shown, arranged, and a download held part way",
           bool(out.get("before")) and bool(item), (out.get("before"), item))
+    check(f"{label}: a download starting opens nothing (the bell shows it)", out.get("unopened") is True)
     before, opn = out.get("before") or {}, out.get("open") or {}
-    check(f"{label}: control: a real click on the button opened the panel, and it took the keyboard",
+    check(f"{label}: control: real clicks on the bell and the Downloads tab opened the list, with the keyboard",
           bool(opn) and bool(out["focus"].get("open")), (opn, out["focus"].get("open")))
-    check(f"{label}: the panel is placed under the button at the bar's right end, 380 px wide (D172)",
-          opn.get("downloads") == DL_PANEL, opn.get("downloads"))
-    b = (out["button"].get("open") or (False, None))[1]
-    d = opn.get("downloads")
-    check(f"{label}: its right edge is the Downloads button's, and its top the bar's bottom, below the button",
-          isinstance(b, list) and len(b) == 4 and isinstance(d, list) and abs((d[0] + d[2]) - (b[0] + b[2])) <= 1
-          and d[1] == 44 and b[1] + b[3] <= d[1], (b, d))
-    check(f"{label}: the page isn't pushed down: its area and its place are the same open as closed",
+    check(f"{label}: the pane is placed at the window's right edge, the Sidebar's width, below the bar",
+          opn.get("notices") == RIGHT_PANE, opn.get("notices"))
+    check(f"{label}: the page isn't pushed or narrowed: its area and its place are the same open as closed",
           bool(opn) and opn.get("area") == before.get("area") and opn.get("pages") == before.get("pages")
           and before.get("area") == [0, 44, 1200, 756], (before.get("area"), opn.get("area"), opn.get("pages")))
     from urllib.parse import parse_qsl
     press = (out.get("page-press") or {}).get("path") or ""
     q = dict(parse_qsl(press.split("?", 1)[1])) if "?" in press else {}
-    check(f"{label}: the page's own viewport is unchanged while it was open (1200 by 756, from its press)",
+    check(f"{label}: the page's own viewport is unchanged while it is open (1200 by 756, from its press)",
           q.get("w") == "1200" and q.get("h") == "756", press)
     px = out.get("pixels") or [None, None]
-    check(f"{label}: it is over the page: its grey shows in its place, the page's green beside it (the band the "
-          f"old list took)", bool(px[0] and px[1]) and hue_green(px[1]) and not hue_green(px[0]), px)
+    check(f"{label}: it is over the page: its grey shows in its place, the page's green beside it",
+          bool(px[0] and px[1]) and hue_green(px[1]) and not hue_green(px[0]), px)
     top = out.get("top") or [None, None]
-    check(f"{label}: control: the active viewer's outline runs along the page's top beside the panel",
+    check(f"{label}: control: the active viewer's outline runs along the page's top beside the pane",
           bool(top[1]) and is_outline_grey(top[1]), top)
-    check(f"{label}: the panel is drawn above the outline: its top edge isn't crossed by the outline's band",
+    check(f"{label}: the pane is drawn above the outline: its top edge isn't crossed by the outline's band",
           bool(top[0]) and is_panel_ground(top[0]), top)
-    after = (out.get("top-after") or [None])[0]
-    check(f"{label}: once it has closed, the outline's grey shows again at its top edge (no hole left)",
-          bool(after) and is_outline_grey(after), after)
     items = out.get("items") or {}
+    d = opn.get("notices")
     row_in = {k: v for k, v in items.items() if isinstance(k, str) and k.endswith(f"-{item.get('id')}")}
     cancel = items.get(f"cancel-{item.get('id')}")
-    check(f"{label}: the item has its Cancel, shown, inside the panel", bool(cancel) and cancel[1] is True
+    check(f"{label}: the item has its Cancel, shown, inside the pane", bool(cancel) and cancel[1] is True
           and isinstance(d, list) and inside_rect(cancel[0], d), (cancel, d))
     check(f"{label}: Linux makes no Pause or Resume (D101)", bool(items) and sorted(
         k for k in row_in if k.startswith(("pause-", "resume-"))) == [], sorted(row_in))
-    names = [i for i in items.items() if isinstance(i[0], str) and i[1][1] is True]
-    check(f"{label}: control: the panel's elements were read", bool(names), sorted(items)[:20])
-    for state in ("closed", "open", "closed by a click on the page", "open, for the button"):
+    for state in ("closed", "open", "open after a click on the page", "open, for the bell"):
         ok, r = out["button"].get(state, (False, "not read"))
-        check(f"{label}: the Downloads button is on the bar and visible (it never goes away): {state}", ok, r)
-    check(f"{label}: a click on the page outside the panel reaches the page, where it was pressed",
+        check(f"{label}: the bell is on the bar and visible (it never goes away): {state}", ok, r)
+    check(f"{label}: a click on the page outside the pane reaches the page, where it was pressed",
           q.get("x") == "300" and q.get("y") == str(160 - 44), press)
-    check(f"{label}: ... and closes the panel", bool(out.get("closed-page")))
-    check(f"{label}: on screen, the panel is drawn down to its last row at 1200 by 800",
+    check(f"{label}: ... and leaves the pane open", bool(out.get("stays-page")))
+    check(f"{label}: a click in the bar's address field leaves it open", bool(out.get("stays-bar")))
+    pane = out.get("pane-open") or {}
+    check(f"{label}: with the rows pane open, the pane is placed the same", pane.get("notices") == RIGHT_PANE
+          and pane.get("pane") is True, pane.get("notices"))
+    check(f"{label}: a click in the rows pane leaves it open", bool(out.get("stays-pane")))
+    check(f"{label}: Escape closes it (the pane's close)", bool(out.get("closed-escape")) and bool(out.get("escape-msg")))
+    check(f"{label}: the bell again closes it", bool(out.get("closed-button")))
+    check(f"{label}: a real click on its Cancel sends the pane's cancel-download, and the download is cancelled",
+          bool(out.get("cancel-msg")) and bool(out.get("cancelled")), (out.get("cancel-msg"), out.get("cancelled")))
+    check(f"{label}: ... and leaves it open", bool(out.get("stays-cancel")))
+    check(f"{label}: on screen, the pane is drawn down to its last row at 1200 by 800",
           is_panel_ground(out.get("drawn 1200")), out.get("drawn 1200"))
-    o600 = (out.get("open 600") or {}).get("downloads")
+    o600 = (out.get("open 600") or {}).get("notices")
     a600 = out.get("open 600") or {}
     p600 = (a600.get("pages") or [None])[0]
-    check(f"{label}: control: at 600 by 400 the panel opens inside the window, its last row over the page",
+    check(f"{label}: the bell opens it again at the tab shown last, Downloads",
+          ((out.get("tab 600") or {}).get("detail") or {}).get("tab") == "downloads", out.get("tab 600"))
+    check(f"{label}: control: at 600 by 400 the pane opens inside the window, its last row over the page",
           isinstance(o600, list) and o600[0] >= 0 and o600[0] + o600[2] <= 600 and o600[1] + o600[3] <= 400
           and a600.get("shown") == ["e1"] and a600.get("pane") is False and isinstance(p600, list)
           and inside_rect([o600[0] + 6, o600[1] + o600[3] - 6, 1, 1], p600), a600)
-    check(f"{label}: on screen, the panel is drawn down to its last row at 600 by 400",
+    check(f"{label}: on screen, the pane is drawn down to its last row at 600 by 400",
           is_panel_ground(out.get("drawn 600")), out.get("drawn 600"))
-    check(f"{label}: Escape closes it (the panel's close)", bool(out.get("closed-escape")) and bool(out.get("escape-msg")))
-    check(f"{label}: the button again closes it", bool(out.get("closed-button")))
-    check(f"{label}: a click in the bar outside the button closes it (the bar's close-downloads)",
-          bool(out.get("closed-bar")) and bool(out.get("bar-msg")))
-    pane = out.get("pane-open") or {}
-    check(f"{label}: with the pane open, the panel is placed the same", pane.get("downloads") == DL_PANEL
-          and pane.get("pane") is True, pane.get("downloads"))
-    check(f"{label}: a click in the rows pane closes it", bool(out.get("closed-pane")))
-    check(f"{label}: a real click on its Cancel sends the panel's cancel-download, and the download is cancelled",
-          bool(out.get("cancel-msg")) and bool(out.get("cancelled")), (out.get("cancel-msg"), out.get("cancelled")))
-    t = out.get("t_cancel")
-    end = out.get("t_resize") or float("inf")
-    after = [e["detail"]["open"] for e in ev if e["event"] == "downloads" and t and t <= e["t"] < end]
-    check(f"{label}: a click inside the panel leaves it open", bool(after) and all(after), after)
 
-    downloads_panel_keys_and_closing()
-    downloads_panel_full_screen()
+    right_pane_downloads_keys_and_closing()
+    right_pane_downloads_full_screen()
 
 
 PANEL_READS = {"n": 0}
@@ -20624,21 +20978,27 @@ def focused_in(st, target, label):
 
 
 def panel_open(st, wid, label, o):
-    """Opens the downloads panel by a real click on the button; waits for the
-    views to be arranged for it and for the panel to have the keyboard.
-    Returns that arrangement, or None. o["button"] records the button."""
+    """Opens the right pane at Downloads by real clicks (open_list); waits
+    for the views to be arranged for it and for the pane to have the
+    keyboard. Returns that arrangement, or None. o["button"] records the
+    bell."""
     t = time.time()
     state = open_list(st, wid, label, o["button"])
-    arr = state and logged(lambda e: e["event"] == "arrange", f"the views arranged with the panel open ({label})",
-                           after=t)
-    focus = arr and logged(lambda e: e["event"] == "downloads-focus", f"the panel to have the keyboard ({label})",
+    arr = state and logged(lambda e: e["event"] == "arrange" and isinstance(e["detail"].get("notices"), list),
+                           f"the views arranged with the pane open ({label})", after=t)
+    focus = arr and logged(lambda e: e["event"] == "notices-focus", f"the panel to have the keyboard ({label})",
                            after=t)
     return arr["detail"] if arr and focus else None
 
 
 def panel_closed(after, what):
-    return logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is False, f"the panel closed {what}",
-                  after=after)
+    return logged(is_event("notices-pane", open=False), f"the pane closed {what}", after=after)
+
+
+def pane_shut(ev, t0, t1):
+    """The right pane's closes logged from t0 to t1."""
+    return [e for e in ev if e["event"] == "notices-pane" and e["detail"]["open"] is False and t0 and t1
+            and t0 <= e["t"] <= t1]
 
 
 def click_window(wid, x, y):
@@ -20648,30 +21008,30 @@ def click_window(wid, x, y):
     return t
 
 
-def downloads_panel_keys_and_closing():
-    """T3's review, round 2 (the coordinator's rulings), on Linux. A row of
-    two pages (/dl-under twice) and two downloads held a quarter of the way
-    (/dl/slow, its first quarter sent). With the panel open:
-    - each item has a progress bar, 4 px tall, in the panel, its fill a
+def right_pane_downloads_keys_and_closing():
+    """T3's review, round 2, as the right pane's Downloads tab (the Human,
+    2026-12-05: the pane floats and stays, closed only by the bell or
+    Escape), on Linux. A row of two pages (/dl-under twice) and three
+    downloads held a quarter of the way (/dl/slow, its first quarter
+    sent). With the pane open at Downloads:
+    - each item has a progress bar, 4 px tall, in the pane, its fill a
       quarter of its track, as much as has arrived (the approved mockup);
-    - Tab moves the keyboard among the panel's buttons and stays in the
-      panel, round from the last to the first; Shift+Tab goes back round,
-      and back (three downloads, so Shift+Tab from the last's first is told
-      from Tab: round 3);
+      the bell draws their progress too (a quarter, the three as one);
+    - Tab from the Downloads tab goes into its panel, to the newest
+      item's Cancel, then the next's;
     - a dialog from a page in a row not shown (/alert-later, in row e5,
-      let go once the panel is open) leaves it open (round 3);
-    - a right-click inside it (WebKit's own menu) leaves it open, though
-      the menu's grab is reported as the window losing the keyboard
-      (round 3);
-    - Escape closes it and leaves the keyboard on the Downloads button,
-      its focus ring drawn, our grey solid outline (rounds 3 and 4): a
-      Space then (real keys) opens it again;
-    - a click on a page closes it and hands that page the keyboard once
-      (one `focus`, not two);
-    - a press on the divider between the pages closes it;
-    - the window losing the keyboard (another window focused) closes it;
+      let go once the pane is open) leaves it open;
+    - a right-click inside it (WebKit's own menu) leaves it open;
+    - Escape closes it and leaves the keyboard on the bell, its focus
+      ring drawn, our grey solid outline: a Space then (real keys) opens
+      it again, at Downloads, the tab shown last, with the keyboard;
+    - a click on a page leaves it open, the page getting the press and
+      the keyboard once (one `focus`, not two);
+    - a press on the divider between the pages leaves it open;
+    - the window losing the keyboard (another window focused) leaves it
+      open;
     - a page's dialog (an alert as the page loads, in the focused page)
-      closes it."""
+      leaves it open."""
     reset_server_log()
     DL_SEEN.clear()
     home, folder = downloads_home()
@@ -20708,36 +21068,45 @@ def downloads_panel_keys_and_closing():
         o["open"] = panel_open(st, wid, "keys", o)
         if not o["open"]:
             return
-        # A hidden row's dialog: the panel stays open.
+        # A hidden row's dialog: the pane stays open.
         t = o["t_hidden"] = time.time()
         direct_get("https://public.test:8443/dl/release?gate=dlp2-alert")
         o["hidden-asked"] = logged(lambda e: e["event"] == "dialog-asked", "the hidden page's alert", after=t)
-        o["hidden-sync"] = o["hidden-asked"] and our_items(st, "downloads-rects", "after the hidden alert")
+        o["hidden-sync"] = o["hidden-asked"] and our_items(st, "notices-rects", "after the hidden alert")
         o["t_hidden_end"] = time.time()
-        # Progress bars, and Tab.
-        o["bars"] = {k: v for k, v in ((i.get("mako"), i) for i in our_items(st, "downloads-rects", "bars") or [])
+        # Progress bars, the bell's, and Tab.
+        o["bars"] = {k: v for k, v in ((i.get("mako"), i) for i in our_items(st, "notices-rects", "bars") or [])
                      if isinstance(k, str) and k.startswith(("progress-", "fill-"))}
+        o["bell"] = {k: v for k, v in ((i.get("mako"), i) for i in our_items(st, "bar-rects", "bell bars") or [])
+                     if k in ("span#bell-progress", "span#bell-fill", DL_BUTTON)}
         cancels = [f"cancel-{i}" for i in ids]
         o["tabs"] = []
-        for key, want in (("Tab", cancels[0]), ("Tab", cancels[1]), ("Tab", cancels[2]), ("Tab", cancels[0]),
-                          ("shift+Tab", cancels[2]), ("shift+Tab", cancels[1])):
+        tab = (notices_items(st, "the tab, for Tab") or {}).get("button#tab-downloads")
+        click_item(wid, tab)
+        shows(lambda: focused_in(st, "notices-rects", "on the tab"), lambda v: v == "button#tab-downloads",
+              "the Downloads tab to have the keyboard")
+        for key, want in (("Tab", cancels[0]), ("Tab", cancels[1])):
             xdo("key", key)
-            o["tabs"].append((key, want, shows(lambda: focused_in(st, "downloads-rects", "tab"), lambda v: v == want,
+            o["tabs"].append((key, want, shows(lambda: focused_in(st, "notices-rects", "tab"), lambda v: v == want,
                                                f"{key} to move the keyboard to {want}")))
         # A right-click inside the panel: WebKit's menu, the panel left open.
         before = set(top_windows())
-        px, py, pw, ph = DL_PANEL
+        px, py, pw, ph = RIGHT_PANE
         t = o["t_right"] = time.time()
         xdo("mousemove", "--window", wid, str(px + pw // 2), str(py + ph - 20), "click", "3")
-        o["menu"] = wait_until(lambda: set(top_windows()) - before, "the panel's right-click menu on screen", x=True)
-        o["right-sync"] = our_items(st, "downloads-rects", "after the right-click")
+        o["menu"] = wait_until(lambda: set(top_windows()) - before, "the pane's right-click menu on screen", x=True)
+        o["right-sync"] = our_items(st, "notices-rects", "after the right-click")
         o["t_right_end"] = time.time()
         xdo("key", "Escape")  # the menu's: it closes
         if o["menu"]:
             wait_until(lambda: not (set(top_windows()) - before), "the menu gone", x=True)
         xdo("mousemove", "--window", wid, "600", "700")
-        # Escape: closed, the keyboard on the Downloads button, its ring
-        # drawn; Space opens it again.
+        # Escape (the pane given the keyboard by a click on its tab):
+        # closed, the keyboard on the bell, its ring drawn; Space opens it
+        # again.
+        click_item(wid, (notices_items(st, "the tab, for Escape") or {}).get("button#tab-downloads"))
+        shows(lambda: focused_in(st, "notices-rects", "on the tab for Escape"), lambda v: v == "button#tab-downloads",
+              "the Downloads tab to have the keyboard, for Escape")
         t = time.time()
         xdo("key", "Escape")
         o["esc-closed"] = panel_closed(t, "by Escape")
@@ -20747,28 +21116,30 @@ def downloads_panel_keys_and_closing():
             b = next((i for i in items if i.get("mako") == DL_BUTTON), {})
             return (b.get("focused"), b.get("ring"))
         o["esc-focus"] = o["esc-closed"] and shows(ring, lambda v: v == (True, "solid"),
-                                                   "the keyboard on the Downloads button, its ring drawn")
+                                                   "the keyboard on the bell, its ring drawn")
         t = time.time()
         xdo("key", "space")
-        o["space"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
-                            "Space on the button to open the panel", after=t)
-        o["space-focus"] = o["space"] and logged(lambda e: e["event"] == "downloads-focus",
-                                                 "the panel to have the keyboard again", after=t)
-        # A click on the page: one hand-over of the keyboard.
+        o["space"] = logged(is_event("notices-pane", open=True, tab="downloads"),
+                            "Space on the bell to open the pane at Downloads", after=t)
+        o["space-focus"] = o["space"] and logged(lambda e: e["event"] == "notices-focus",
+                                                 "the pane to have the keyboard again", after=t)
+        # A click on the page: one hand-over of the keyboard, the pane open.
         if o["space-focus"]:
             t = o["t_page"] = click_window(wid, 200, 400)
-            o["page-closed"] = panel_closed(t, "by a click on the page")
             o["page-press"] = wait_server(lambda p: p.startswith("/report/dlu-press?"), "e1's press report", after=t)
             sync = our_items(st, "bar-rects", "after the page click")
             o["t_sync"] = time.time() if sync is not None else None
-        # The divider.
-        arr = panel_open(st, wid, "divider", o)
-        d = arr and (arr.get("dividers") or [None])[0]
+        # The divider, the pane still open.
+        arr = [e["detail"] for e in events(CURRENT.get("log")) if e["event"] == "arrange"]
+        d = arr and (arr[-1].get("dividers") or [None])[0]
+        o["t_divider"] = time.time()
         if isinstance(d, list):
             t = click_window(wid, d[0] + d[2] / 2, 600)
-            o["divider-closed"] = panel_closed(t, "by a press on the divider")
+            o["divider-sync"] = our_items(st, "notices-rects", "after the divider")
+        o["t_divider_end"] = time.time()
         # The window losing the keyboard.
-        if panel_open(st, wid, "focus", o):
+        o["t_focus"] = time.time()
+        if True:
             rec = subprocess.Popen(["dbus-run-session", "--", str(DROP_RECEIVER)],
                                    env=clean_env({"RECEIVER_SECONDS": "60"}), cwd=str(WORK), stdout=open(out, "w"),
                                    stderr=subprocess.DEVNULL, start_new_session=True)
@@ -20778,16 +21149,20 @@ def downloads_panel_keys_and_closing():
                 if rid:
                     t = time.time()
                     xdo("windowfocus", "--sync", rid[0])
-                    o["focus-closed"] = panel_closed(t, "by the window losing the keyboard")
+                    o["focus-lost"] = logged(is_event("window-focused", focused=False), "the window to lose the keyboard",
+                                             after=t)
+                    o["focus-sync"] = our_items(st, "notices-rects", "after the focus left")
+                    o["t_focus_end"] = time.time()
                     xdo("windowfocus", "--sync", wid)
             finally:
                 os.killpg(rec.pid, signal.SIGTERM)
                 rec.wait()
         # A page's dialog.
-        if panel_open(st, wid, "dialog", o):
-            t = st.send("bar", {"type": "navigate", "input": "http://localhost:8080/dialogs?kind=alert&on=load"})
-            o["asked"] = logged(lambda e: e["event"] == "dialog-asked", "the page's alert", after=t)
-            o["dialog-closed"] = panel_closed(t, "by the page's dialog")
+        t = o["t_dialog"] = time.time()
+        st.send("bar", {"type": "navigate", "input": "http://localhost:8080/dialogs?kind=alert&on=load"})
+        o["asked"] = logged(lambda e: e["event"] == "dialog-asked", "the page's alert", after=t)
+        o["dialog-sync"] = o["asked"] and our_items(st, "notices-rects", "after the dialog")
+        o["t_dialog_end"] = time.time()
 
     try:
         log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
@@ -20801,57 +21176,64 @@ def downloads_panel_keys_and_closing():
     label = "downloads panel, round 2"
     check(f"{label}: control: a row of two pages, e1 focused, and two downloads held a quarter of the way",
           bool(o.get("pair")) and bool(o.get("ids")), o.get("ids"))
-    check(f"{label}: control: the panel opened, with the keyboard", bool(o.get("open")))
-    d = (o.get("open") or {}).get("downloads")
+    check(f"{label}: control: the pane opened at Downloads, with the keyboard", bool(o.get("open")))
+    d = (o.get("open") or {}).get("notices")
     for i in o.get("ids") or ():
         track, fill = (o.get("bars") or {}).get(f"progress-{i}"), (o.get("bars") or {}).get(f"fill-{i}")
         tr, fr = (track or {}).get("rect"), (fill or {}).get("rect")
         ok = bool(track and fill) and track.get("visible") is True and fill.get("visible") is True \
             and isinstance(d, list) and inside_rect(tr, d) and round(tr[3]) == 4 and abs(fr[2] - tr[2] / 4) <= 2 \
             and abs(fr[0] - tr[0]) <= 0.5
-        check(f"{label}: {i} has a progress bar 4 px tall in the panel, its fill a quarter of its track (as received)",
+        check(f"{label}: {i} has a progress bar 4 px tall in the pane, its fill a quarter of its track (as received)",
               ok, (tr, fr))
+    bell = o.get("bell") or {}
+    btrack, bfill = (bell.get("span#bell-progress") or {}), (bell.get("span#bell-fill") or {})
+    btr, bfr = btrack.get("rect"), bfill.get("rect")
+    check(f"{label}: the bell draws the downloads' progress inside it: a quarter, the three as one, and its name says so",
+          btrack.get("visible") is True and isinstance(btr, list) and isinstance(bfr, list)
+          and inside_rect(btr, (bell.get(DL_BUTTON) or {}).get("rect") or [0, 0, 0, 0]) and abs(bfr[2] - btr[2] / 4) <= 1
+          and "downloading, 25%" in ((bell.get(DL_BUTTON) or {}).get("label") or ""),
+          (btr, bfr, (bell.get(DL_BUTTON) or {}).get("label")))
     for key, want, got in o.get("tabs") or [("Tab", "?", None)]:
-        check(f"{label}: {key} moves the keyboard to {want}, staying in the panel", got == want, got)
-    check(f"{label}: control: six keys were tried", len(o.get("tabs") or []) == 6, o.get("tabs"))
-    t0, t1 = o.get("t_hidden"), o.get("t_hidden_end")
-    shut = [e for e in ev if e["event"] == "downloads" and e["detail"]["open"] is False and t0 and t1
-            and t0 <= e["t"] <= t1]
+        check(f"{label}: {key} moves the keyboard to {want}, from the Downloads tab into its panel", got == want, got)
+    check(f"{label}: control: two keys were tried", len(o.get("tabs") or []) == 2, o.get("tabs"))
+    shut = pane_shut(ev, o.get("t_hidden"), o.get("t_hidden_end"))
     check(f"{label}: control: the hidden row's page asked its alert", bool(o.get("hidden-asked")))
-    check(f"{label}: a dialog from a row not shown leaves the panel open", bool(o.get("hidden-sync")) and not shut,
+    check(f"{label}: a dialog from a row not shown leaves the pane open", bool(o.get("hidden-sync")) and not shut,
           shut)
     t0, t1 = o.get("t_right"), o.get("t_right_end")
-    shut = [e for e in ev if e["event"] == "downloads" and e["detail"]["open"] is False and t0 and t1
-            and t0 <= e["t"] <= t1]
-    lost = [e["detail"] for e in ev if e["event"] == "window-focused" and e["detail"]["focused"] is False
-            and t0 and t1 and t0 <= e["t"] <= t1]
-    check(f"{label}: control: a right-click inside the panel showed a menu", bool(o.get("menu")), o.get("menu"))
-    check(f"{label}: control: the right-click's menu took the window's keyboard (GTK's grab, reported as "
-          f"a focus loss): the case the panel must ride out", bool(lost), lost)
-    check(f"{label}: a right-click inside the panel leaves it open", bool(o.get("right-sync")) and not shut, shut)
+    shut = pane_shut(ev, t0, t1)
+    check(f"{label}: control: a right-click inside the pane showed a menu", bool(o.get("menu")), o.get("menu"))
+    check(f"{label}: a right-click inside the pane leaves it open", bool(o.get("right-sync")) and not shut, shut)
     gone = [e["detail"] for e in ev if e["event"] == "menu-dismissed" and t0 and e["t"] >= t0]
     print(f"     (reported, not checked) the menu's dismissal, the window active then or not: {gone[:2]}")
     check(f"{label}: Escape closes it", bool(o.get("esc-closed")))
-    check(f"{label}: ... and leaves the keyboard on the Downloads button, its focus ring drawn (read once it "
+    check(f"{label}: ... and leaves the keyboard on the bell, its focus ring drawn (read once it "
           f"has closed)", bool(o.get("esc-closed")) and o.get("esc-focus") == (True, "solid"), o.get("esc-focus"))
-    check(f"{label}: ... where Space opens it again, the panel taking the keyboard",
+    check(f"{label}: ... where Space opens it again at Downloads, the tab shown last, the pane taking the keyboard",
           bool(o.get("space")) and bool(o.get("space-focus")))
     t, ts = o.get("t_page"), o.get("t_sync")
     handed = [e["detail"].get("page") for e in ev if e["event"] == "focus" and t and ts and t <= e["t"] <= ts]
-    check(f"{label}: a click on a page closes it, the page getting the press",
-          bool(o.get("page-closed")) and bool(o.get("page-press")))
+    check(f"{label}: a click on a page leaves it open, the page getting the press",
+          bool(o.get("page-press")) and bool(ts) and not pane_shut(ev, t, ts))
     check(f"{label}: ... and hands that page the keyboard once", handed == ["e1"], handed)
-    check(f"{label}: a press on the divider closes it", bool(o.get("divider-closed")))
-    check(f"{label}: the window losing the keyboard closes it", bool(o.get("focus-closed")))
+    check(f"{label}: a press on the divider leaves it open",
+          bool(o.get("divider-sync")) and not pane_shut(ev, o.get("t_divider"), o.get("t_divider_end")))
+    check(f"{label}: control: the window lost the keyboard", bool(o.get("focus-lost")))
+    check(f"{label}: the window losing the keyboard leaves it open",
+          bool(o.get("focus-sync")) and not pane_shut(ev, o.get("t_focus"), o.get("t_focus_end")))
     check(f"{label}: control: the page's alert was asked", bool(o.get("asked")))
-    check(f"{label}: a page's dialog closes it", bool(o.get("dialog-closed")))
+    check(f"{label}: a page's dialog leaves it open",
+          bool(o.get("dialog-sync")) and not pane_shut(ev, o.get("t_dialog"), o.get("t_dialog_end")))
 
 
-def downloads_panel_full_screen():
-    """T3's review, round 2: a page going full screen closes the panel. The
-    page (/fs-delayed) asks for full screen 1.5 s after a click on it;
-    the panel is opened (a real click on its button) in between, and is
-    closed once the page is full screen."""
+def right_pane_downloads_full_screen():
+    """T3's review, round 2, as the right pane (the Human, 2026-12-05: it
+    stays until the bell or Escape closes it): a page going full screen
+    hides the pane, which stays open, and it shows again where it was once
+    the page leaves full screen. The page (/fs-delayed) asks for full
+    screen 1.5 s after a click on it; the pane is opened at Downloads (real
+    clicks on the bell and its tab) before that click."""
     reset_server_log()
     data = WORK / f"dlp-fs-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "https://public.test:8443/fs-delayed?n=A", "page"), None)])
@@ -20862,28 +21244,34 @@ def downloads_panel_full_screen():
         if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
                 and logged(loaded("e1"), "e1 to load")):
             return
+        # The pane first: a click on the page leaves it open.
+        t_open = time.time()
+        o["open"] = panel_open(st, wid, "before full screen", o)
+        o["opened"] = logged(is_event("notices-pane", open=True), "the pane open", after=t_open)
         t = click_window(wid, 300, 300)
         if not wait_server(lambda p: fsd(p) == "/report/fsd-clicked?n=A", "the page's click", after=t):
             return
-        t_open = time.time()
-        o["open"] = panel_open(st, wid, "before full screen", o)
-        o["opened"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True, "the panel open",
-                             after=t_open)
         o["granted"] = wait_server(lambda p: fsd(p) == "/report/fsd-granted?n=A", "full screen granted", after=t)
         o["full"] = logged(lambda e: e["event"] == "arrange-full-screen", "the page arranged full screen", after=t)
-        o["closed"] = o["opened"] and panel_closed(o["opened"]["t"], "by full screen")
+        t_out = time.time()
         xdo("key", "Escape")
-        wait_server(lambda p: fsd(p) == "/report/fsd-state?in=0&n=A", "the page out of full screen", after=t)
+        o["out"] = wait_server(lambda p: fsd(p) == "/report/fsd-state?in=0&n=A", "the page out of full screen", after=t)
+        o["back"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("notices") == RIGHT_PANE,
+                           "the pane shown again where it was", after=t_out)
+        o["t_end"] = time.time()
 
     with fullscreen_wm():
-        steps_run(None, drive, data_dir=data)
+        log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
     label = "downloads panel, full screen"
-    full, opened, closed = o.get("full"), o.get("opened"), o.get("closed")
-    check(f"{label}: control: the panel was open, with the keyboard, before the page went full screen",
+    full, opened = o.get("full"), o.get("opened")
+    check(f"{label}: control: the pane was open, with the keyboard, before the page went full screen",
           bool(o.get("open")) and bool(opened) and bool(full) and opened["t"] <= full["t"], (opened, full))
-    check(f"{label}: control: full screen granted", bool(o.get("granted")))
-    check(f"{label}: the page going full screen closes the panel", bool(closed) and bool(full)
-          and closed["t"] >= full["t"], (closed, full))
+    check(f"{label}: control: full screen granted, and left", bool(o.get("granted")) and bool(o.get("out")))
+    shut = pane_shut(ev, opened and opened["t"], o.get("t_end"))
+    check(f"{label}: the page going full screen hides the pane without closing it", bool(full) and not shut, shut)
+    check(f"{label}: ... and it shows again where it was once the page leaves full screen", bool(o.get("back")))
+
 
 def is_panel_ground(rgb):
     """Whether a point shows the downloads panel's ground (#f4f4f4, its light
@@ -29054,6 +29442,9 @@ def scenario_favicons():
 #             checking, notice, trust}  the state sent to the window's page,
 #                                       and whether the window is open;
 #                                       trust: [[member, setting]] (M6 T28)
+#                                       tab: the tab the page is told to
+#                                       show ("trust" from a notice's
+#                                       Settings), else null
 #   trust-links {members, ends_pages}   a member of the trust switch set
 #                                       (members: {key: {link, looser}});
 #                                       ends_pages: every web page ended
@@ -29078,13 +29469,19 @@ def scenario_favicons():
 SETTINGS_HOME = "http://localhost:8080/settings-home"
 # The alternative kept (M6 T20): a Settings gear, not on the bar.
 GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
-# The Settings window's size on Linux (ui.md, settings_size): 8 px above
-# and below its three groups, each under a 28 px heading (M6 T35):
-# General's four settings' rows, Trust's note, At launch and its three
-# members' rows, and the block lists' (Terminal's group is the Mac's only).
-SETTINGS_SIZE = (400, 8 + 3 * 28 + 10 * 44 + 56 + 8)
-# Its groups (M6 T35): each a role=group labelled by its heading's id.
-SETTINGS_GROUPS = (("general-head", "General"), ("trust-head", "Trust"), ("lists-head", "Block lists"))
+# The Settings window's size (ui.md, settings_size): its row of tabs (38
+# px, the Human, 2026-12-05), then the taller of its two panels, Trust's:
+# 8 px above and below its two groups, each under a 28 px heading (M6
+# T35), Trust's note, At launch and its four members' rows, and the block
+# lists'. General's panel (General's four rows; Terminal's group is the
+# Mac's only) is shorter, so it shows empty ground under it.
+SETTINGS_SIZE = (400, 38 + 8 + 2 * 28 + 6 * 44 + 56 + 8)
+# Its tabs, in order, and the groups each one's panel holds on Linux (M6
+# T35): each a role=group labelled by its heading's id.
+SETTINGS_TABS = ("general", "trust")
+SETTINGS_TAB_GROUPS = {"general": (("general-head", "General"),),
+                       "trust": (("trust-head", "Trust"), ("lists-head", "Block lists"))}
+SETTINGS_GROUPS = SETTINGS_TAB_GROUPS["general"] + SETTINGS_TAB_GROUPS["trust"]
 # Which group each of the window's elements sits in on Linux (M6 T35), by
 # the id of the heading that labels it (settings-rects' `group`, its
 # nearest role=group as the page is laid out, not as its text reads).
@@ -29098,6 +29495,9 @@ SETTINGS_MEMBERSHIP = {
     "select#trust-address-passwords": "trust-head", "select#trust-at-launch": "trust-head",
     "div#lists-head": "lists-head", "button#check-lists": "lists-head", "span#lists-updated": "lists-head",
     "div#general-head": "general-head",
+    # The tabs and their panels sit in no group.
+    "div#tabs": None, "button#tab-general": None, "button#tab-trust": None, "div#panel-general": None,
+    "div#panel-trust": None,
 }
 SETTINGS_PLACE = [0, 0, *SETTINGS_SIZE]  # its page's place, in its own window
 
@@ -29236,7 +29636,8 @@ def panel_bottom_drawn(wid, place, what, panel="settings"):
     the page's rects had them inside its view): the ground just inside
     the bottom-left corner of `place` in the window `wid`, in its last
     row (for the downloads panel, its list's; for the Settings window,
-    under the block lists' name). Returns the pixel read last, or None. A
+    under the block lists' name on its Trust tab, empty ground on its
+    General tab). Returns the pixel read last, or None. A
     page's view put in the container after the downloads panel was drawn
     over its lower rows at 600 by 400 (M6 T18; `draw_stacked`,
     wrapper/linux.md)."""
@@ -29282,10 +29683,46 @@ def inside_all(items, names, place):
     return out
 
 
-SETTINGS_CONTROLS = ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance",
-                     "span#trust-note", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
-                     "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists",
-                     "span#lists-updated")
+# The window's controls and lines on Linux, by the tab whose panel holds
+# them (the Human, 2026-12-05).
+SETTINGS_TAB_CONTROLS = {
+    "general": ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance"),
+    "trust": ("span#trust-note", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
+              "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists", "span#lists-updated"),
+}
+# What Tab goes round on each tab, from the shown tab, on Linux: the tab,
+# then its panel's controls that take the keyboard, in the page's order.
+SETTINGS_TAB_ORDER = {
+    "general": ("button#tab-general", "input#home", "button#choose-downloads", "select#zoom", "select#appearance"),
+    "trust": ("button#tab-trust", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
+              "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists"),
+}
+
+
+def settings_tab_shown(items, tab):
+    """Whether a settings-rects answer shows the tab `tab` chosen: it
+    selected and in the Tab order, its panel shown, and every other tab
+    not selected, out of the Tab order, its panel hidden."""
+    def one(t, on):
+        b = (items or {}).get(f"button#tab-{t}") or {}
+        p = (items or {}).get(f"div#panel-{t}") or {}
+        return (b.get("selected") == str(on).lower() and b.get("tabindex") == ("0" if on else "-1")
+                and p.get("visible") is on)
+    return all(one(t, t == tab) for t in SETTINGS_TABS)
+
+
+def settings_tab(st, sid, tab, what):
+    """A real click on the Settings window's tab `tab` (`general`,
+    `trust`) in the window `sid`; then reads its elements until that tab
+    is shown (settings_tab_shown). Returns them then, or None."""
+    r = (((settings_items(st, f"the tabs, for {tab} ({what})") or {}).get(f"button#tab-{tab}")) or {}).get("rect")
+    if not (sid and isinstance(r, list) and r[2] > 0):
+        return None
+    click_rect(sid, r)
+    reads = iter(range(10 ** 6))
+    got = shows(lambda: settings_items(st, f"the {tab} tab, {what} {next(reads)}"),
+                lambda v: settings_tab_shown(v, tab), f"the {tab} tab shown ({what})")
+    return got if settings_tab_shown(got, tab) else None
 # The trust switch's members (ui.md, MEMBERS), by their keys, and each
 # one's three settings as the file and the page's lists write them.
 TRUST_MEMBERS = ("blocking", "site-data", "history", "address-passwords")
@@ -29304,8 +29741,11 @@ def scenario_settings():
        resizable (its size hints' minimum and maximum its size),
        transient for the browser's window, in the middle of it, with the
        keyboard; the browser's window loses the keyboard to it, and
-       nothing of it moves (no arrangement). Its controls are inside it,
-       drawn to its last row, and it starts at the defaults: home empty
+       nothing of it moves (no arrangement). It opens at its General
+       tab; a click on its Trust tab shows Trust's (the Human,
+       2026-12-05), the window the same size. Each tab's controls are
+       inside it, under the tabs, drawn to its last row, and it starts
+       at the defaults: home empty
        (the launcher), the system's Downloads folder, zoom 1, Option as
        Meta not shown (the Mac's only). The ☰ button shows nothing of it
        (no expanded, no ground), and pressed while the window is open it
@@ -29316,8 +29756,8 @@ def scenario_settings():
     3. Closing, as Linux's windows close: Escape (the page's key, judged
        by Rust), Ctrl+W (no row closed) and its close button (the
        window manager's WM_DELETE_WINDOW): each hides it and gives the
-       browser's window the keyboard back. Tab goes round its controls,
-       staying in it. A click in the browser's window leaves it open (a
+       browser's window the keyboard back. Tab goes round the General
+       tab and its controls, staying in it. A click in the browser's window leaves it open (a
        window, not a panel). The downloads panel closes as it opens (the
        browser's window losing the keyboard), and opens over the page
        while it is up, leaving it open. Moved, closed and opened again,
@@ -29389,6 +29829,10 @@ def scenario_settings():
         seen["transient"] = xprop(sid, "WM_TRANSIENT_FOR")
         seen["drawn"] = panel_bottom_drawn(sid, SETTINGS_PLACE, "at its size", "Settings window")
         seen["items"] = settings_items(st, "open")
+        # Its Trust tab, by a real click (the Human, 2026-12-05).
+        seen["trust items"] = settings_tab(st, sid, "trust", "in the first opening")
+        seen["trust geometry"] = window_geometry(sid)
+        seen["trust drawn"] = panel_bottom_drawn(sid, SETTINGS_PLACE, "on the Trust tab", "Settings window")
         b = next((i for i in our_items(st, "bar-rects", "☰, Settings open") or [] if i.get("mako") == MENU_BUTTON), {})
         seen["button"] = (b.get("expanded"), b.get("ground"))
         t = menu_button_click(st, wid, "with Settings open")
@@ -29441,11 +29885,10 @@ def scenario_settings():
             t = close_button(sid)
             seen["button closed"] = t and settings_closed(t, "by its close button")
             seen["button back"] = t and keyboard_back(t, "after its close button")
-        # Tab goes round its controls and stays in it.
+        # Tab goes round the General tab and its controls and stays in it
+        # (the Trust tab's own round is the settings-tabs scenario's).
         sid = seen["for tabs"] = settings_by_key("for Tab")
-        names = ["input#home", "button#choose-downloads", "select#zoom", "select#appearance", "select#trust-blocking",
-                 "select#trust-site-data", "select#trust-history", "select#trust-address-passwords",
-                 "select#trust-at-launch", "button#check-lists"]
+        names = list(SETTINGS_TAB_ORDER["general"])
         for key, want in [("Tab", n) for n in names] + [("Tab", names[0]), ("shift+Tab", names[-1])]:
             xdo("key", key)
             got = shows(lambda: focused_in(st, "settings-rects", "tab"), lambda v: v == want,
@@ -29457,22 +29900,24 @@ def scenario_settings():
         watch_on(t, 0.5)  # the subject: no close on a click in the browser's window
         seen["click kept"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "settings-window" and e["t"] >= t]
         seen["click shown"] = settings_windows()
-        # The downloads panel: it opens over the page with Settings up,
-        # which stays, and closes as Settings opens.
+        # The right pane (the bell): it opens over the page with Settings
+        # up, which stays, and stays open as Settings comes back (it is no
+        # panel: only the bell or Escape closes it, the Human, 2026-12-05).
         dl = (bar_items_live(st, "Downloads, Settings open") or {}).get(DL_BUTTON)
         if dl and dl[1] is True:
             t = time.time()
             click_rect(wid, dl[0])
-            seen["dl opened"] = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
-                                       "the downloads panel open", after=t)
+            seen["dl opened"] = logged(is_event("notices-pane", open=True), "the right pane open", after=t)
             watch_on(t, 0.5)  # the subject: the Settings window stays
             seen["dl kept"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "settings-window"
                                and e["t"] >= t]
             xdo("windowfocus", "--sync", wid)  # no window manager: the click gave it no keyboard
             t = open_settings_key("over Downloads")
             seen["settings over dl"] = t and settings_opened(t, "by Ctrl+,, Downloads open")
-            seen["dl closed"] = t and logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is False,
-                                             "the downloads panel closed as the window lost the keyboard", after=t)
+            if t:
+                watch_on(t, 0.5)  # the subject: the pane stays as the window loses the keyboard
+            seen["dl closed"] = t and [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "notices-pane"
+                                       and e["t"] >= t and e["detail"]["open"] is False]
         # Moved, closed and opened again: where it was.
         sid = settings_windows()
         if sid:
@@ -29693,9 +30138,17 @@ def scenario_settings():
           wid_hex in (seen.get("transient") or ""), (seen.get("transient"), wid_hex))
     check(f"{label}: on screen, the window is drawn down to its last row",
           is_panel_ground(seen.get("drawn")), seen.get("drawn"))
-    for n, ok, r in inside_all(seen.get("items"), SETTINGS_CONTROLS, SETTINGS_PLACE):
-        check(f"{label}: the window has {n}, shown, inside it", ok, r)
+    check(f"{label}: ... and on the Trust tab, at the same size",
+          is_panel_ground(seen.get("trust drawn")) and bool(geo) and seen.get("trust geometry") == geo,
+          (seen.get("trust drawn"), seen.get("trust geometry"), geo))
     items = seen.get("items") or {}
+    trust_items = seen.get("trust items") or {}
+    check(f"{label}: it opens at the General tab", settings_tab_shown(items, "general"),
+          {n: items.get(n) for n in ("button#tab-general", "button#tab-trust")})
+    check(f"{label}: control: a click on the Trust tab shows it", settings_tab_shown(trust_items, "trust"))
+    for tab, shown in (("general", items), ("trust", trust_items)):
+        for n, ok, r in inside_all(shown, SETTINGS_TAB_CONTROLS[tab], SETTINGS_PLACE):
+            check(f"{label}: the window has {n}, shown, inside it, on the {tab.capitalize()} tab", ok, r)
     check(f"{label}: Option as Meta isn't shown on Linux (the Mac's only)",
           (items.get("div#option-row") or {}).get("visible") is False, items.get("div#option-row"))
     page = (ROOT / "assets" / "chrome" / "settings.html").read_text()
@@ -29705,15 +30158,19 @@ def scenario_settings():
     labelled = re.findall(r'role="group" aria-labelledby="([\w-]+)"', page)
     check(f"{label}: its rows are in labelled groups (role=group, aria-labelledby): General, Terminal, Trust, Block lists",
           labelled == ["general-head", "terminal-head", "trust-head", "lists-head"], labelled)
-    for n, ok, r in inside_all(items, [f"div#{h}" for h, _ in SETTINGS_GROUPS], SETTINGS_PLACE):
-        check(f"{label}: the group heading {n} is shown, inside the window", ok, r)
-    top = lambda n: ((items.get(n) or {}).get("rect") or [None, None])[1]  # noqa: E731
-    order = ["div#general-head", "input#home", "select#appearance", "div#trust-head", "span#trust-note",
-             "select#trust-history", "select#trust-at-launch", "div#lists-head", "button#check-lists"]
-    tops = [top(n) for n in order]
-    check(f"{label}: ... each above its own rows, the groups in the Human's order",
-          all(isinstance(t, (int, float)) for t in tops) and tops == sorted(tops) and len(set(tops)) == len(tops),
-          list(zip(order, tops)))
+    for tab, shown in (("general", items), ("trust", trust_items)):
+        heads = [f"div#{h}" for h, _ in SETTINGS_TAB_GROUPS[tab]]
+        for n, ok, r in inside_all(shown, heads, SETTINGS_PLACE):
+            check(f"{label}: the group heading {n} is shown, inside the window, on the {tab.capitalize()} tab", ok, r)
+    orders = {"general": ["div#tabs", "div#general-head", "input#home", "select#appearance"],
+              "trust": ["div#tabs", "div#trust-head", "span#trust-note", "select#trust-history",
+                        "select#trust-at-launch", "div#lists-head", "button#check-lists"]}
+    for tab, shown in (("general", items), ("trust", trust_items)):
+        tops = [((shown.get(n) or {}).get("rect") or [None, None])[1] for n in orders[tab]]
+        check(f"{label}: ... on the {tab.capitalize()} tab, under the tabs, each above its own rows, the groups in "
+              "the Human's order",
+              all(isinstance(t, (int, float)) for t in tops) and tops == sorted(tops) and len(set(tops)) == len(tops),
+              list(zip(orders[tab], tops)))
     groups = {n: (items.get(n) or {}).get("group", "missing") for n in sorted(items)}
     check(f"{label}: ... each control and line sits in its own group, as laid out (settings-rects' group)",
           groups == SETTINGS_MEMBERSHIP,
@@ -29755,10 +30212,10 @@ def scenario_settings():
         check(f"{label}: {key} moves the keyboard to {want}, staying in the window", got == want, got)
     check(f"{label}: a click in the browser's window leaves it open (a window, not a panel)",
           seen.get("click kept") == [] and bool(seen.get("click shown")), (seen.get("click kept"), seen.get("click shown")))
-    check(f"{label}: the downloads panel opens with the window up, which stays",
+    check(f"{label}: the right pane opens with the window up, which stays",
           bool(seen.get("dl opened")) and seen.get("dl kept") == [], seen.get("dl kept"))
-    check(f"{label}: ... and Ctrl+, brings Settings back, the downloads panel closing as the browser's window loses "
-          "the keyboard", bool(seen.get("settings over dl")) and bool(seen.get("dl closed")))
+    check(f"{label}: ... and Ctrl+, brings Settings back, the right pane staying open as the browser's window loses "
+          "the keyboard", bool(seen.get("settings over dl")) and seen.get("dl closed") == [], seen.get("dl closed"))
     moved, back = seen.get("moved"), seen.get("moved back")
     check(f"{label}: moved, closed and opened again, it comes back where it was (for the run)",
           bool(moved) and moved[:2] == (60, 70) and bool(back) and back[:2] == moved[:2], (moved, back))
@@ -29969,16 +30426,17 @@ def scenario_settings_controls():
     2. Default zoom: a click on the select opens its list; Down and Return
        choose the next level, 110%: the page sends it, and it is taken; the
        list's own menu leaves the window open.
-    3. Check for updates now: a click: the page sends it, and the lists'
-       check runs for the settings (blocklist-update).
-    4. Choose…: a click: the page sends it, and the folder the test hook's
+    3. Choose…: a click: the page sends it, and the folder the test hook's
        chooser answers (MAKO_TEST_FOLDER_CHOICE) is taken.
-    5. The Trust group's history list (M6 T28): a click opens it; Down
-       and Return choose "Never record": the page sends it, and it is
-       taken and saved.
-    6. Appearance (M6 T34): a click opens its list; Down and Return
+    4. Appearance (M6 T34): a click opens its list; Down and Return
        choose Light, after Follow the system: the page sends it, and it
        is applied and saved.
+    Then the Trust tab, by a click on it (the Human, 2026-12-05):
+    5. Check for updates now: a click: the page sends it, and the lists'
+       check runs for the settings (blocklist-update).
+    6. The Trust group's history list (M6 T28): a click opens it; Down
+       and Return choose "Never record": the page sends it, and it is
+       taken and saved.
 
     Fails if a control's handler in settings.html is gone or sends what
     Rust doesn't read."""
@@ -30009,8 +30467,7 @@ def scenario_settings_controls():
         if not items:
             return
         rect = lambda name: (items.get(name) or {}).get("rect")  # noqa: E731
-        if not all(rect(n) for n in ("input#home", "select#zoom", "button#check-lists", "button#choose-downloads",
-                                     "select#trust-history", "select#appearance")):
+        if not all(rect(n) for n in ("input#home", "select#zoom", "button#choose-downloads", "select#appearance")):
             s["missing"] = sorted(items)
             return
         # 1. Home. The click reaches the page a little after xdotool
@@ -30044,18 +30501,32 @@ def scenario_settings_controls():
         s["zoom"] = message("Zoom", t)
         s["zoom state"] = settings_state(t, lambda d: d.get("zoom") == 1.1, "the default zoom taken")
         s["t_zoom_end"] = time.time()
-        # 3. Check for updates now.
+        # 3. Choose…, answered by the test hook's chooser.
+        t = time.time()
+        click_rect(wid, rect("button#choose-downloads"))
+        s["choose"] = message("ChooseDownloads", t)
+        s["chosen"] = settings_state(t, lambda d: d.get("downloads") == str(chosen), "the chosen folder taken")
+        # 4. The appearance (M6 T34): Down and Return choose Light.
+        t = time.time()
+        click_rect(wid, rect("select#appearance"))
+        s["appearance focused"] = focused_on(st, "select#appearance")
+        xdo("key", "Down")
+        xdo("key", "Return")
+        s["appearance"] = message("Appearance", t)
+        s["appearance applied"] = logged(is_event("appearance", appearance="light"), "Light applied", after=t)
+        s["appearance saved"] = logged(is_event("settings-saved"), "settings.toml written for the appearance", after=t)
+        # The Trust tab's controls, its tab clicked first (the Human,
+        # 2026-12-05): their places are read again, as shown.
+        items = s["trust tab"] = settings_tab(st, wid, "trust", "for its controls")
+        if not items:
+            return
+        # 5. Check for updates now.
         t = time.time()
         click_rect(wid, rect("button#check-lists"))
         s["check"] = message("CheckLists", t)
         s["round"] = logged(is_event("blocklist-update", trigger="settings"), "the lists' check for the settings",
                             after=t)
-        # 4. Choose…, answered by the test hook's chooser.
-        t = time.time()
-        click_rect(wid, rect("button#choose-downloads"))
-        s["choose"] = message("ChooseDownloads", t)
-        s["chosen"] = settings_state(t, lambda d: d.get("downloads") == str(chosen), "the chosen folder taken")
-        # 5. A member of the trust switch (M6 T28): the history's list,
+        # 6. A member of the trust switch (M6 T28): the history's list,
         # Down and Return choose its next setting, never recording.
         t = time.time()
         click_rect(wid, rect("select#trust-history"))
@@ -30066,15 +30537,6 @@ def scenario_settings_controls():
         s["trust state"] = settings_state(t, lambda d: ["history", "always-safer"] in (d.get("trust") or []),
                                           "the history fixed at never recording")
         s["trust saved"] = logged(is_event("settings-saved"), "settings.toml written for the member", after=t)
-        # 6. The appearance (M6 T34): Down and Return choose Light.
-        t = time.time()
-        click_rect(wid, rect("select#appearance"))
-        s["appearance focused"] = focused_on(st, "select#appearance")
-        xdo("key", "Down")
-        xdo("key", "Return")
-        s["appearance"] = message("Appearance", t)
-        s["appearance applied"] = logged(is_event("appearance", appearance="light"), "Light applied", after=t)
-        s["appearance saved"] = logged(is_event("settings-saved"), "settings.toml written for the appearance", after=t)
 
     log = steps_run(None, drive, extra={"HOME": str(home_dir), "MAKO_TEST_FOLDER_CHOICE": json.dumps([str(chosen)])})
     ev = events(log)
@@ -30093,6 +30555,7 @@ def scenario_settings_controls():
     shut = [e["detail"] for e in ev if e["event"] == "settings-window" and e["detail"].get("open") is False
             and t0 and t1 and t0 <= e["t"] <= t1]
     check(f"{label}: the zoom's list leaves the window open", bool(t1) and shut == [], shut)
+    check(f"{label}: control: the Trust tab was shown by a click on it", bool(s.get("trust tab")))
     check(f"{label}: Check for updates now clicked: the page sends it, and the lists' check runs",
           bool(s.get("check")) and bool(s.get("round")))
     check(f"{label}: Choose… clicked: the page sends it, and the chooser's folder is taken",
@@ -30104,6 +30567,133 @@ def scenario_settings_controls():
     check(f"{label}: the appearance's list, its next choice taken: the page sends Light, which is applied and saved",
           s.get("appearance focused") is True and bool(s.get("appearance")) and bool(s.get("appearance applied"))
           and bool(s.get("appearance saved")), s.get("appearance") and s["appearance"]["detail"])
+
+
+def scenario_settings_tabs():
+    """The Settings window's tabs (the Human, 2026-12-05), on Linux,
+    driven by real input. Ctrl+, opens the window; then:
+
+    1. Its tabs: a tablist of two, General then Trust, each a tab, each
+       panel a tabpanel; it opens at General, selected and the only tab
+       in the Tab order, General's panel shown and Trust's hidden, the
+       General tab's controls shown inside the window and Trust's not.
+    2. A click on Trust shows Trust's panel, its controls inside the
+       window; a click on General shows General's again.
+    3. The keyboard, as a tablist takes it: Shift+Tab from the panel's
+       first control goes to the shown tab; Right and Left (round) and Home and End move between
+       the tabs, each showing its panel and keeping the keyboard on the
+       tab; Tab goes from the tab into its panel and round the panel's
+       controls back to the tab, never into the hidden panel; Shift+Tab
+       goes back.
+    4. The window's size never changes as the tabs change (X's geometry
+       after each), and is its size, SETTINGS_SIZE.
+    5. Choosing tabs sends Rust nothing (no settings-message).
+    6. Closed (Escape) on the Trust tab, the keyboard on one of its
+       controls, and opened again: it is at General, and Tab goes to the
+       General tab.
+
+    Fails on the code before the tabs: there is no tablist, and every
+    control is shown at once in a taller window."""
+    label = "settings tabs"
+    s = {"keys": [], "geos": []}
+
+    def focused_name(items):
+        return next((n for n, i in (items or {}).items() if i.get("focused") is True), None)
+
+    def press(st, sid, key, focus, tab):
+        xdo("key", key)
+        reads = iter(range(10 ** 6))
+        got = shows(lambda: settings_items(st, f"{key} to {focus} {next(reads)}"),
+                    lambda v: focused_name(v) == focus and settings_tab_shown(v, tab),
+                    f"{key}: the keyboard on {focus}, the {tab} tab shown")
+        s["keys"].append((key, focus, tab, focused_name(got), settings_tab_shown(got, tab)))
+        s["geos"].append((key, window_geometry(sid)))
+        return focused_name(got) == focus and settings_tab_shown(got, tab)
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        sid = s["sid"] = settings_by_key("for its tabs")
+        if not sid:
+            return
+        s["t0"] = time.time()
+        s["geo"] = window_geometry(sid)
+        s["open"] = settings_items(st, "opened")
+        # 2. Clicks.
+        s["click trust"] = settings_tab(st, sid, "trust", "by a click")
+        s["geos"].append(("click on Trust", window_geometry(sid)))
+        s["click general"] = settings_tab(st, sid, "general", "by a click back")
+        s["geos"].append(("click on General", window_geometry(sid)))
+        # 3. The keyboard, from the Home field (a click in it): Shift+Tab
+        # goes back to the shown tab.
+        gen, tru = SETTINGS_TAB_ORDER["general"], SETTINGS_TAB_ORDER["trust"]
+        home = ((s.get("click general") or {}).get("input#home") or {}).get("rect")
+        if not home:
+            return
+        click_rect(sid, home)
+        reads = iter(range(10 ** 6))
+        s["home focused"] = shows(lambda: focused_name(settings_items(st, f"home focused? {next(reads)}")),
+                                  lambda v: v == "input#home", "the Home field to have the keyboard")
+        steps = [("shift+Tab", gen[0], "general"), ("Right", tru[0], "trust")]
+        steps += [("Tab", n, "trust") for n in tru[1:]] + [("Tab", tru[0], "trust"), ("shift+Tab", tru[-1], "trust"),
+                                                           ("Tab", tru[0], "trust"), ("Left", gen[0], "general")]
+        steps += [("Tab", n, "general") for n in gen[1:]] + [("Tab", gen[0], "general")]
+        steps += [("End", tru[0], "trust"), ("Home", gen[0], "general"), ("Left", tru[0], "trust"),
+                  ("Right", gen[0], "general"), ("Right", tru[0], "trust"), ("Tab", tru[1], "trust")]
+        for key, focus, tab in steps:
+            if not press(st, sid, key, focus, tab):
+                return  # the rest would only wait in turn
+        watch_on(time.time(), 0.3)  # the subject: no message from any of it
+        s["messages"] = [e["detail"]["message"] for e in events(CURRENT["log"])
+                         if e["event"] == "settings-message" and e["t"] >= s["t0"]]
+        # 6. Closed on Trust, the keyboard on its first control; opened again.
+        t = s["t_close"] = time.time()
+        xdo("key", "Escape")
+        s["closed"] = settings_closed(t, "on the Trust tab")
+        s["again"] = s["closed"] and settings_by_key("again")
+        if s["again"]:
+            s["again items"] = settings_items(st, "opened again")
+            s["geos"].append(("opened again", window_geometry(sid)))
+            press(st, sid, "Tab", gen[0], "general")
+
+    steps_run(None, drive)
+    check(f"{label}: control: every step was reached, a click in the Home field giving it the keyboard",
+          bool(s.get("again")) and s.get("home focused") == "input#home", sorted(s))
+    page = (ROOT / "assets" / "chrome" / "settings.html").read_text()
+    names = re.findall(r'role="tab" [^>]*>([^<]+)</button>', page)
+    check(f"{label}: two tabs, named General and Trust, in that order", names == ["General", "Trust"], names)
+    items = s.get("open") or {}
+    roles = {n: (items.get(n) or {}).get("role") for n in ("div#tabs", "button#tab-general", "button#tab-trust",
+                                                          "div#panel-general", "div#panel-trust")}
+    check(f"{label}: ... a tablist of tabs, each panel a tabpanel",
+          roles == {"div#tabs": "tablist", "button#tab-general": "tab", "button#tab-trust": "tab",
+                    "div#panel-general": "tabpanel", "div#panel-trust": "tabpanel"}, roles)
+    for n, ok, r in inside_all(items, ("div#tabs", "button#tab-general", "button#tab-trust"), SETTINGS_PLACE):
+        check(f"{label}: ... {n} shown, inside the window", ok, r)
+    check(f"{label}: it opens at General: selected, in the Tab order, its panel shown, Trust's hidden",
+          settings_tab_shown(items, "general"),
+          {n: items.get(n) for n in ("button#tab-general", "button#tab-trust")})
+    for tab, shown in (("general", s.get("click general")), ("trust", s.get("click trust"))):
+        check(f"{label}: a click on the {tab.capitalize()} tab shows it", settings_tab_shown(shown, tab))
+        for n, ok, r in inside_all(shown, SETTINGS_TAB_CONTROLS[tab], SETTINGS_PLACE):
+            check(f"{label}: ... {n} shown, inside the window", ok, r)
+        other = [n for t, ns in SETTINGS_TAB_CONTROLS.items() if t != tab for n in ns]
+        seen = [n for n in other if ((shown or {}).get(n) or {}).get("visible") is not False]
+        check(f"{label}: ... and none of the other tab's", bool(shown) and seen == [], seen)
+    for key, focus, tab, got, on in s.get("keys") or [("?", "?", "?", None, False)]:
+        check(f"{label}: {key}: the keyboard on {focus}, the {tab.capitalize()} tab shown", got == focus and on,
+              (got, on))
+    geo = s.get("geo")
+    check(f"{label}: the window is its size, SETTINGS_SIZE", bool(geo) and tuple(geo[2:]) == SETTINGS_SIZE, geo)
+    changed = [(k, g) for k, g in s.get("geos") or [] if g != geo]
+    check(f"{label}: ... and it neither moves nor changes size as the tabs change ({len(s.get('geos') or [])} read)",
+          bool(geo) and len(s.get("geos") or []) > 10 and changed == [], changed)
+    check(f"{label}: choosing tabs sends Rust nothing", s.get("messages") == [], s.get("messages"))
+    again = s.get("again items") or {}
+    check(f"{label}: closed on Trust and opened again, it is at General, Trust's controls hidden",
+          bool(s.get("closed")) and settings_tab_shown(again, "general")
+          and all((again.get(n) or {}).get("visible") is False for n in SETTINGS_TAB_CONTROLS["trust"]),
+          {n: again.get(n) for n in ("button#tab-general", "button#tab-trust")})
 
 
 def scenario_settings_lists():
@@ -30145,7 +30735,8 @@ def scenario_settings_lists():
             r["after"] = settings_state(t, lambda d: d.get("checking") is False
                                         and (d.get("lists_updated") or 0) > r["before"]["lists_updated"],
                                         "the new time shown")
-            r["items"] = settings_items(st, "settings lists")
+            # The lists' line is on the Trust tab (the Human, 2026-12-05).
+            r["items"] = settings_tab(st, r["open"], "trust", "for the lists' time")
         steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
     check(f"{label}: control: the lists were installed at launch", bool(r.get("installed")))
     check(f"{label}: the window shows when the lists last updated", bool(r.get("before")), r.get("before"))
@@ -30273,7 +30864,8 @@ def scenario_trust_settings():
         t = time.time()
         s["open"] = settings_by_key("for the Trust group")
         s["first"] = s["open"] and settings_state(t, lambda d: d.get("open") is True, "the window's first state")
-        s["items"] = s["open"] and settings_items(st, "trust")
+        # The Trust group is on the Trust tab (the Human, 2026-12-05).
+        s["items"] = s["open"] and settings_tab(st, s["open"], "trust", "for the Trust group")
         s["shield before"] = shield_words(st, "the shield, every member following")
         for name, member, link in (("history", "history", "always-safer"), ("site data", "site-data", "always-safer")):
             m = trust_step(st, member, link)
@@ -30607,6 +31199,182 @@ def notice_launch(st, seen, count=1):
     return wid if seen["state"] and seen["bell"] and seen["ready"] else None
 
 
+def scenario_right_pane():
+    """The Human's ruling of 2026-12-05: the notice pane and the downloads
+    panel are one floating right pane, tabs Notices and Downloads (the
+    Sidebar's tab look, ARIA tablist and keys), opened by one bar button,
+    the bell, which shows the notices' badge and the downloads' progress.
+    One acknowledge-only notice at launch (MAKO_TEST_EXTRA_NOTICE=1) opens
+    the pane by itself at Notices. The bar has the bell and no Downloads
+    button; the bell is named "Notices and Downloads, 1 notice open", its
+    badge 1. The pane's tablist holds Notices (selected) and Downloads. A
+    click on the Notices tab gives it the keyboard; Right shows Downloads,
+    Left Notices again, End Downloads, Home Notices (each `notices-tab`,
+    the shown panel switching). Then on Downloads, Escape closes the pane,
+    the keyboard back on the bell. A real click on the bell opens it at
+    Notices, though Downloads was shown last: a notice is open. Its ✓
+    acknowledges it; the bell closes the pane, and opens it again at
+    Downloads, chosen there just before (the tab shown last, no notice
+    open). Ctrl+J (Show Downloads) closes it, as it shows Downloads, and
+    opens it again at Downloads from Notices' last tab too. A download
+    starting opens nothing: the bell draws its progress (a track under
+    its badge, its name saying "downloading")."""
+    reset_server_log()
+    DL_SEEN.clear()
+    home, folder = downloads_home()
+    seen = {}
+
+    def focused(items):
+        return next((k for k, v in items.items() if v.get("focused")), None)
+
+    def tab_shown(items):
+        return [t for t in ("notices", "downloads") if (items.get(f"button#tab-{t}") or {}).get("selected") == "true"]
+
+    def drive(st):
+        wid = notice_launch(st, seen, count=1)
+        if not wid:
+            return
+        seen["launch tab"] = (seen.get("pane") or {}).get("detail", {}).get("tab")
+        seen["bar"] = bell_bar(st, "rp bar")
+        seen["pane0"] = notices_until(st, "rp tabs", lambda i: bool(i.get("button#tab-downloads")))
+        # The tablist's keys, the keyboard on the Notices tab by a click.
+        click_item(wid, seen["pane0"].get("button#tab-notices"))
+        seen["on tab"] = focused(notices_until(st, "rp on tab", lambda i: focused(i) == "button#tab-notices", tries=20))
+        seen["keys"] = []
+        for key, want in (("Right", "downloads"), ("Left", "notices"), ("End", "downloads"), ("Home", "notices"),
+                          ("Right", "downloads")):
+            t = time.time()
+            xdo("key", key)
+            told = logged(is_event("notices-tab", tab=want), f"{key} to show {want}", after=t)
+            items = notices_until(st, f"rp key {key} {want}", lambda i: tab_shown(i) == [want], tries=20)
+            panel = "div#downloads-panel" if want == "downloads" else "div#notices-panel"
+            seen["keys"].append((key, want, bool(told), tab_shown(items), visible(items, panel),
+                                 focused(items)))
+        # Escape closes it, the keyboard back on the bell.
+        t = time.time()
+        xdo("key", "Escape")
+        seen["esc"] = logged(is_event("notices-pane", open=False), "Escape to close the pane", after=t)
+        seen["esc bell"] = seen["esc"] and shows(lambda: (bell_bar(st, "rp after escape").get(DL_BUTTON) or {}).get("focused"),
+                                                 lambda v: v is True, "the keyboard on the bell")
+        # The bell, a notice open: Notices, though Downloads was shown last.
+        r = (seen["bar"].get(DL_BUTTON) or {}).get("rect")
+        if not isinstance(r, list):
+            return
+        t = time.time()
+        click_rect(wid, r)
+        seen["bell notice"] = logged(is_event("notices-pane", open=True), "the bell to open the pane", after=t)
+        nid = seen["ids"][0] if seen.get("ids") else None
+        t = click_item(wid, notices_until(st, "rp ack", lambda i: visible(i, f"notice-ack-{nid}")).get(f"notice-ack-{nid}"))
+        seen["acked"] = t and logged(is_event("notice-acknowledged", id=nid), "the ✓", after=t)
+        seen["after ack"] = t and bell_at(t, 0, "the bell to count none")
+        # Downloads chosen, closed by the bell, opened by it again: Downloads.
+        click_item(wid, notices_items(st, "rp tab dl").get("button#tab-downloads"))
+        logged(is_event("notices-tab", tab="downloads"), "the Downloads tab chosen")
+        t = time.time()
+        click_rect(wid, r)
+        seen["bell closed"] = logged(is_event("notices-pane", open=False), "the bell to close the pane", after=t)
+        t = time.time()
+        click_rect(wid, r)
+        seen["bell last"] = logged(is_event("notices-pane", open=True), "the bell to open the pane again", after=t)
+        # Ctrl+J (Show Downloads) closes it, shown at Downloads; the tab
+        # chosen Notices, closed, Ctrl+J opens it at Downloads.
+        t = time.time()
+        if handled(st, "bar", {"type": "navigate", "input": DL_UNDER}) and finished(DL_UNDER, after=t):
+            click_window(wid, 200, 400)
+            t = time.time()
+            xdo("key", "ctrl+j")
+            seen["j close"] = logged(is_event("notices-pane", open=False), "Ctrl+J to close the pane at Downloads",
+                                     after=t)
+            seen["menus closed"] = logged(lambda e: e["event"] == "menus" and menu_title(e, "show-downloads")
+                                          == "Show Downloads", "the menus to say Show Downloads", after=t)
+            t = time.time()
+            click_rect(wid, r)
+            if logged(is_event("notices-pane", open=True), "the bell to open the pane", after=t):
+                click_item(wid, notices_items(st, "rp tab notices").get("button#tab-notices"))
+                logged(is_event("notices-tab", tab="notices"), "the Notices tab chosen")
+                t = time.time()
+                click_rect(wid, r)
+                logged(is_event("notices-pane", open=False), "the bell to close the pane", after=t)
+                click_window(wid, 200, 400)
+                t = time.time()
+                xdo("key", "ctrl+j")
+                seen["j open"] = logged(is_event("notices-pane", open=True), "Ctrl+J to open the pane", after=t)
+                seen["j focus"] = logged(is_event("notices-focus"), "the pane to take the keyboard", after=t)
+                seen["menus open"] = logged(lambda e: e["event"] == "menus" and menu_title(e, "show-downloads")
+                                            == "Hide Downloads", "the menus to say Hide Downloads", after=t)
+                t = time.time()
+                xdo("key", "Escape")
+                logged(is_event("notices-pane", open=False), "Escape to close it", after=t)
+        # A download starting: nothing opens, the bell draws its progress.
+        t = seen["t_dl"] = time.time()
+        st.send("bar", {"type": "navigate", "input": dl_url("slow", "rp.bin", SLOW, "R", first=SLOW_FIRST, gate="rp")})
+        seen["held"] = dl_latest(lambda i: i.get("name") == "rp.bin" and i.get("received") == SLOW_FIRST,
+                                 "the download held at its first quarter", after=t)
+        seen["progress"] = seen["held"] and shows(
+            lambda: bell_bar(st, "rp progress"),
+            lambda b: (b.get("span#bell-progress") or {}).get("visible") is True
+            and "downloading, 25%" in ((b.get(DL_BUTTON) or {}).get("label") or ""),
+            "the bell to draw the download's progress")
+        seen["t_dl_end"] = time.time()
+        direct_get("https://public.test:8443/dl/release?gate=rp")
+        t = time.time()
+        seen["done"] = dl_latest(lambda i: i.get("name") == "rp.bin" and i.get("state") == "finished",
+                                 "the download finished", after=seen["t_dl"])
+        seen["after dl"] = seen["done"] and shows(lambda: bell_bar(st, "rp after dl"),
+                                                  lambda b: (b.get("span#bell-progress") or {}).get("visible") is False,
+                                                  "the bell's progress gone once it ended")
+
+    try:
+        log = steps_run(None, drive, data_dir=WORK / f"right-pane-{time.time_ns()}",
+                        extra={"MAKO_TEST_EXTRA_NOTICE": "1", "HOME": str(home)})
+    finally:
+        try:
+            direct_get("https://public.test:8443/dl/release?gate=rp")
+        except Exception:
+            pass
+    ev = events(log)
+    label = "right pane"
+    bar = seen.get("bar") or {}
+    bell = bar.get(DL_BUTTON) or {}
+    check(f"{label}: a notice at launch opens the pane by itself at Notices", seen.get("launch tab") == "notices",
+          seen.get("launch tab"))
+    check(f"{label}: one button: the bell, named Notices and Downloads with its count, badge 1; no Downloads button",
+          bell.get("label") == "Notices and Downloads, 1 notice open" and (bar.get("span#bell-badge") or {}).get("text") == "1"
+          and "button#downloads" not in bar, (bell.get("label"), sorted(k for k in bar if k.startswith("button#"))))
+    p0 = seen.get("pane0") or {}
+    tn, td = p0.get("button#tab-notices") or {}, p0.get("button#tab-downloads") or {}
+    check(f"{label}: the pane's tabs: Notices selected and Downloads, each a tab of the tablist",
+          (p0.get("div#tabs") or {}).get("role") == "tablist" and tn.get("role") == "tab" and td.get("role") == "tab"
+          and tn.get("selected") == "true" and td.get("selected") == "false" and tn.get("visible") is True
+          and td.get("visible") is True and tn.get("tabindex") == "0" and td.get("tabindex") == "-1", (tn, td))
+    check(f"{label}: control: a click on the Notices tab gave it the keyboard", seen.get("on tab") == "button#tab-notices",
+          seen.get("on tab"))
+    for key, want, told, shown, panel, f in seen.get("keys") or [("?", "?", False, [], False, None)]:
+        check(f"{label}: {key} on the tablist shows {want}, its panel, the keyboard on its tab",
+              told and shown == [want] and panel is True and f == f"button#tab-{want}", (told, shown, panel, f))
+    check(f"{label}: control: five keys were tried", len(seen.get("keys") or []) == 5)
+    check(f"{label}: Escape in the pane (on Downloads) closes it, the keyboard back on the bell",
+          bool(seen.get("esc")) and seen.get("esc bell") is True, seen.get("esc bell"))
+    check(f"{label}: the bell opens it at Notices while a notice is open, though Downloads was shown last",
+          ((seen.get("bell notice") or {}).get("detail") or {}).get("tab") == "notices", seen.get("bell notice"))
+    check(f"{label}: control: its ✓ acknowledged the notice, the bell counting none",
+          bool(seen.get("acked")) and bool(seen.get("after ack")))
+    check(f"{label}: the bell closes it, and opens it again at the tab shown last (Downloads, no notice open)",
+          bool(seen.get("bell closed")) and ((seen.get("bell last") or {}).get("detail") or {}).get("tab") == "downloads",
+          seen.get("bell last"))
+    check(f"{label}: Show Downloads (Ctrl+J) closes it while it shows Downloads, the menus saying Show Downloads",
+          bool(seen.get("j close")) and bool(seen.get("menus closed")))
+    check(f"{label}: ... and opens it at Downloads, Notices shown last, with the keyboard, the menus saying Hide Downloads",
+          ((seen.get("j open") or {}).get("detail") or {}).get("tab") == "downloads" and bool(seen.get("j focus"))
+          and bool(seen.get("menus open")), seen.get("j open"))
+    t0, t1 = seen.get("t_dl"), seen.get("t_dl_end")
+    opened = [e["detail"] for e in ev if e["event"] == "notices-pane" and t0 and t1 and t0 <= e["t"] <= t1]
+    check(f"{label}: control: a download held a quarter of the way", bool(seen.get("held")))
+    check(f"{label}: a download starting opens nothing", bool(seen.get("held")) and opened == [], opened)
+    check(f"{label}: the bell draws its progress, a track its name tells of (downloading, 25%)", bool(seen.get("progress")))
+    check(f"{label}: ... gone once the download has ended", bool(seen.get("after dl")))
+
+
 def check_launch_pane(label, seen, ev):
     """The notice pane opened once at launch by itself, floating over the
     right edge of the content (the content area still the window's whole
@@ -30633,7 +31401,7 @@ def scenario_notice_trust_now():
        Sidebar gets no notice for it.
     2. The pane shows the one notice collapsed: its icon, "Started
        untrusted" and its time; no ✓ and no buttons (it needs an answer);
-       Acknowledge All greyed out. The bell: "Notifications, 1 open", badge 1.
+       Acknowledge All greyed out. The bell: "Notices and Downloads, 1 notice open", badge 1.
     3. A real click on its line expands it: its details, then Trust now
        and Settings.
     4. A real click on Trust now flips the switch to trusted, as the
@@ -30690,8 +31458,8 @@ def scenario_notice_trust_now():
           and (c.get(f"notice-line-{tal}") or {}).get("expanded") == "false",
           {k: (v.get("visible"), v.get("text")) for k, v in c.items() if k and k.startswith("notice")})
     b = seen.get("bar") or {}
-    check(f"{label}: the bell is the bar's last button, named Notifications, 1 open, its badge 1",
-          (b.get("button#bell") or {}).get("label") == "Notifications, 1 open"
+    check(f"{label}: the bell is the bar's last button, named Notices and Downloads, 1 notice open, its badge 1",
+          (b.get("button#bell") or {}).get("label") == "Notices and Downloads, 1 notice open"
           and (b.get("span#bell-badge") or {}).get("text") == "1" and (b.get("span#bell-badge") or {}).get("visible") is True
           and (b.get("button#bell") or {}).get("expanded") == "true"
           and max((v.get("rect") or [0])[0] for k, v in b.items() if k and k.startswith("button#")) == (b.get("button#bell") or {}).get("rect", [None])[0],
@@ -30709,15 +31477,18 @@ def scenario_notice_trust_now():
     ba = seen.get("bar after") or {}
     check(f"{label}: the notice then goes: the pane says No notifications, the bell 0 open with no badge",
           bool(seen.get("gone")) and shown_ids(a) == [] and (a.get("div#empty") or {}).get("text") == "No notifications"
-          and (ba.get("button#bell") or {}).get("label") == "Notifications, 0 open"
+          and (ba.get("button#bell") or {}).get("label") == "Notices and Downloads, 0 notices open"
           and (ba.get("span#bell-badge") or {}).get("visible") is False,
           (a.get("div#empty"), ba.get("button#bell"), ba.get("span#bell-badge")))
 
 
 def scenario_notice_settings():
     """As notice-trust-now, with Settings: a real click on it, once the
-    line is expanded, opens the Settings window, and the notice goes (it
-    was answered); the switch stays untrusted."""
+    line is expanded, opens the Settings window at its Trust tab, where
+    At launch is (the coordinator, 2026-12-05), and the notice goes (it
+    was answered); the switch stays untrusted. Closed, and opened again
+    by Ctrl+, (Settings…), the window is at General: only a notice names
+    a tab."""
     reset_server_log()
     label = "notice settings"
     data = WORK / f"notice-settings-{time.time_ns()}"
@@ -30741,6 +31512,17 @@ def scenario_notice_settings():
         seen["window"] = logged(is_event("settings-window", open=True), "the Settings window to open", after=t)
         seen["gone"] = bell_at(t, 0, "the notice gone")
         watch_on(t, 0.5)  # the subject: no flip follows
+        # At the Trust tab, where At launch is (the coordinator, 2026-12-05).
+        seen["tab state"] = settings_state(t, lambda d: d.get("open") is True, "the window's state, opened by the notice")
+        reads = iter(range(10 ** 6))
+        seen["tab items"] = shows(lambda: settings_items(st, f"opened by the notice {next(reads)}"),
+                                  lambda v: settings_tab_shown(v, "trust"), "the Trust tab shown")
+        # Closed, and opened by Ctrl+, (Settings…): at General, as ever.
+        t = time.time()
+        xdo("key", "Escape")
+        if settings_closed(t, "after the notice's Settings") and settings_by_key("after the notice's Settings"):
+            seen["key state"] = settings_state(t, lambda d: d.get("open") is True, "the window's state, by Ctrl+,")
+            seen["key items"] = settings_items(st, "opened by Ctrl+,")
 
     steps_run(None, drive, data_dir=data)
     ev = events(CURRENT["log"])
@@ -30751,6 +31533,13 @@ def scenario_notice_settings():
           (seen.get("action"), seen.get("window"), seen.get("gone")))
     flips = [e for e in ev if e["event"] == "trust-changed"]
     check(f"{label}: ... and the switch stays untrusted", bool(seen.get("t")) and flips == [], flips)
+    tal = (seen.get("tab items") or {}).get("select#trust-at-launch") or {}
+    check(f"{label}: ... the window opening at the Trust tab, At launch's, Rust naming it (tab: trust)",
+          (seen.get("tab state") or {}).get("tab") == "trust" and settings_tab_shown(seen.get("tab items"), "trust")
+          and tal.get("visible") is True, ((seen.get("tab state") or {}).get("tab"), tal))
+    check(f"{label}: closed and opened again by Ctrl+, it opens at General, Rust naming no tab",
+          bool(seen.get("key state")) and seen["key state"].get("tab") is None
+          and settings_tab_shown(seen.get("key items"), "general"), (seen.get("key state") or {}).get("tab"))
 
 
 def scenario_notice_relevance():
@@ -30919,7 +31708,7 @@ def scenario_notice_acknowledge():
           visible(th, "button#ack-all") and ak.get("disabled") is False and isinstance(ak.get("rect"), list)
           and isinstance(st_.get("rect"), list) and ak["rect"][1] == st_["rect"][1] and ak["rect"][0] > st_["rect"][0]
           and (seen.get("bar3", {}).get("span#bell-badge") or {}).get("text") == "3"
-          and (seen.get("bar3", {}).get("button#bell") or {}).get("label") == "Notifications, 3 open",
+          and (seen.get("bar3", {}).get("button#bell") or {}).get("label") == "Notices and Downloads, 3 notices open",
           (th.get("button#ack-all"), seen.get("bar3", {}).get("button#bell")))
     two = seen.get("two") or {}
     check(f"{label}: the ✓ removes that notice alone; the bell counts 2",
@@ -30933,7 +31722,7 @@ def scenario_notice_acknowledge():
     check(f"{label}: ... and is greyed out itself (shown, disabled), and a click on it sends nothing; the bell counts 1",
           visible(left, "button#ack-all") and (left.get("button#ack-all") or {}).get("disabled") is True
           and bool(seen.get("greyed click")) and pressed == [] and bool(seen.get("bell1"))
-          and (seen.get("bar1", {}).get("button#bell") or {}).get("label") == "Notifications, 1 open",
+          and (seen.get("bar1", {}).get("button#bell") or {}).get("label") == "Notices and Downloads, 1 notice open",
           (left.get("button#ack-all"), seen.get("bar1", {}).get("button#bell")))
 
 
@@ -32080,7 +32869,7 @@ def launcher_items(st, what):
 
 APPEARANCE_PLAIN = "http://localhost:8080/appearance-plain"  # no scheme of its own: white in either
 APPEARANCE_OWN = "http://localhost:8080/appearance-own"      # a dark scheme of its own: black in dark
-APPEARANCE_VIEWS = ("bar-rects", "pane-rects", "downloads-rects", "popup-rects", "settings-rects")
+APPEARANCE_VIEWS = ("bar-rects", "pane-rects", "notices-rects", "popup-rects", "settings-rects")
 
 
 def scheme_colour(page, name, dark):
@@ -32163,7 +32952,7 @@ def scenario_appearance():
     launcher = {d: scheme_colour("launcher/launcher.html", "--bg", d) for d in (False, True)}
     settings_bg = {d: scheme_colour("chrome/settings.html", "--bg", d) for d in (False, True)}
     ground = (WIN_W - 8, WIN_H - 8)  # the empty view's launcher, clear of its cards
-    under_lists = (6, SETTINGS_SIZE[1] - 6)  # the Settings window, under the block lists' name
+    settings_corner = (6, SETTINGS_SIZE[1] - 6)  # the Settings window's bottom left, its General tab's empty ground
     s = {}
 
     def told(st, what):
@@ -32219,14 +33008,14 @@ def scenario_appearance():
         if not sid:
             return
         s["first"] = settings_state(t0, lambda d: d.get("open") is True, "the window's first state")
-        s["light settings"] = pixel(sid, under_lists, settings_bg[False], "the Settings window's ground light")
+        s["light settings"] = pixel(sid, settings_corner, settings_bg[False], "the Settings window's ground light")
         # 2. Dark, live.
         c = s["dark"] = choose(st, "dark")
         if not c["t"]:
             return
         s["dark told"] = told(st, "dark")
         s["dark ground"] = pixel(wid, ground, launcher[True], "the launcher's ground dark, live")
-        s["dark settings"] = pixel(sid, under_lists, settings_bg[True], "the Settings window's ground dark, live")
+        s["dark settings"] = pixel(sid, settings_corner, settings_bg[True], "the Settings window's ground dark, live")
         # 3. Web pages while dark.
         t = time.time()
         if not (handled(st, "pane", {"type": "select", "row": "e2"}) and logged(loaded("e1"), "e1 to load", after=t)
@@ -32245,23 +33034,23 @@ def scenario_appearance():
         xdo("windowfocus", "--sync", sid)
         s["system"] = choose(st, "system")
         s["system told"] = told(st, "system from dark")
-        s["system settings"] = pixel(sid, under_lists, settings_bg[False], "the Settings window light, the system's")
+        s["system settings"] = pixel(sid, settings_corner, settings_bg[False], "the Settings window light, the system's")
         # 5. The system turns dark while the browser runs.
         s["turn dark"] = system_turns(1, "dark, following")
         s["turn dark told"] = told(st, "the system turned dark")
-        s["turn dark settings"] = pixel(sid, under_lists, settings_bg[True], "the Settings window dark, following")
+        s["turn dark settings"] = pixel(sid, settings_corner, settings_bg[True], "the Settings window dark, following")
         s["turn dark own"] = pixel(wid, mid[1], (0, 0, 0), "the page with a dark scheme dark, following")
         s["light"] = choose(st, "light")
-        s["light settings 2"] = pixel(sid, under_lists, settings_bg[False], "the Settings window light, Light chosen")
+        s["light settings 2"] = pixel(sid, settings_corner, settings_bg[False], "the Settings window light, Light chosen")
         s["hold light"] = system_turns(1, "dark again, Light chosen")
         s["hold light told"] = told(st, "Light held")
-        s["hold light settings"] = pixel(sid, under_lists, settings_bg[False], "the Settings window still light")
+        s["hold light settings"] = pixel(sid, settings_corner, settings_bg[False], "the Settings window still light")
         s["system now"] = choose(st, "system")
         s["system now told"] = told(st, "the system's, now dark")
         s["dark again"] = choose(st, "dark")
         s["hold dark"] = system_turns(2, "light, Dark chosen")
         s["hold dark told"] = told(st, "Dark held")
-        s["hold dark settings"] = pixel(sid, under_lists, settings_bg[True], "the Settings window still dark")
+        s["hold dark settings"] = pixel(sid, settings_corner, settings_bg[True], "the Settings window still dark")
         s["loads"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "page-load"
                       and e["detail"].get("started") and e["t"] >= s["t_live"]]
 
@@ -33833,8 +34622,9 @@ def scenario_markdown_fan_out():
     the page is never served as an image, and is served again for a
     Reload; at most 4 of big.png's answers
     (64 MiB, the page's budget) are served, and the rest are refused for
-    the budget; the browser's threads grow by at most 8 and its RSS by at
-    most 256 MiB over the baseline. The peaks are printed for the record."""
+    the budget; the browser's threads grow by at most 12 (W4's 8, and the
+    4 the Markdown bar's own view brings since W5) and its RSS by at most
+    256 MiB over the baseline. The peaks are printed for the record."""
     root = markdown_tree("fanout")
     notes = root / "notes"
     (notes / "big.png").write_bytes(tiny_png() + b"\0" * (16 << 20))
@@ -33898,8 +34688,13 @@ def scenario_markdown_fan_out():
     check(f"{label}: a Reload serves the page again", bool(seen.get("reload")))
     check(f"{label}: at most the page's budget of image bytes is served (4 of 16 MiB), the rest refused for it",
           len(big) <= 4 and len(budget) >= 2, (len(big), len(budget)))
-    check(f"{label}: the browser's threads stay bounded (at most 8 more than before the page)",
-          peak[0] - base[0] <= 8, (base, peak))
+    # W5: a Markdown page has two views, the preview and the editor's page
+    # as its bar (E6); the bar's view brings the engine's threads for a
+    # view, 4 in the runs of 2026-12-05 (a peak of 70 without it, 74 with
+    # it, the same page). The bound is the 8 of W4 for the page's
+    # requests, beside those 4: a thread per request would be hundreds.
+    check(f"{label}: the browser's threads stay bounded (at most 12 more than before the page: 8, and the bar's view's 4)",
+          peak[0] - base[0] <= 12, (base, peak))
     check(f"{label}: the browser's memory stays bounded (at most 256 MiB more than before the page)",
           peak[1] - base[1] <= 256, (base, peak))
 
@@ -35556,6 +36351,3459 @@ def scenario_address_suggest():
           and quick.get("search") is False, quick)
 
 
+# ------------------------------------------------------------------ W5: the Markdown editor
+
+def ed_items(st, page, label):
+    """The Markdown editor's elements of page `page`, by name (editor-rects),
+    each in the window's coordinates: {mako: item}. {} if none came."""
+    PANEL_READS["n"] += 1
+    label = f"{label} #{PANEL_READS['n']}"
+    t = st.send("editor-rects", {"page": page, "label": label})
+    e = logged(lambda e: e["event"] == "editor-rects" and e["detail"]["label"] == label, f"editor-rects ({label})", after=t)
+    items = (e and e["detail"]["items"]) or []
+    return {i.get("mako"): i for i in items if isinstance(i, dict)}
+
+
+def ed_text(st, page, label):
+    """The text the page's editor's text area holds (editor-text), or None."""
+    PANEL_READS["n"] += 1
+    label = f"{label} #{PANEL_READS['n']}"
+    t = st.send("editor-text", {"page": page, "label": label})
+    e = logged(lambda e: e["event"] == "editor-text" and e["detail"]["label"] == label, f"editor-text ({label})", after=t)
+    return e and e["detail"]["text"]
+
+
+def ed_click(st, wid, page, name, label):
+    """Clicks the middle of the editor's element `name` (button#edit and
+    the like) with the real pointer. Returns the time before the click, or
+    None if the element wasn't seen."""
+    r = (ed_items(st, page, label).get(name) or {}).get("rect")
+    if not (isinstance(r, list) and len(r) == 4 and r[2] > 0):
+        check(f"{label}: control: {name} is on screen", False, r)
+        return None
+    t = time.time()
+    xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    return t
+
+
+def ed_mode(entry, mode, after, what):
+    """Waits for `entry` to be in `mode` (markdown-mode)."""
+    return logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == entry and e["detail"]["mode"] == mode,
+                  what, after=after)
+
+
+def ed_render(entry, after, what, tail=None, source="text"):
+    """Waits for `entry`'s preview to be served its page (markdown-render),
+    rendered from `source`, its text ending with `tail` where given."""
+    def ok(e):
+        if e["event"] != "markdown-render" or e["detail"].get("entry") != entry:
+            return False
+        return e["detail"]["from"] == source and (tail is None or e["detail"]["tail"].endswith(tail))
+    first = logged(lambda e: ok(e) and e["detail"].get("url"), what, after=after)
+    return first
+
+
+def ed_open(st, url, entry, what):
+    """Types `url`, a .md file's file: address, with nothing selected:
+    it opens in the viewer as `entry` (Preview, its bar above it).
+    Returns the time before, or None."""
+    t = time.time()
+    if not handled(st, "bar", {"type": "navigate", "input": url}):
+        return None
+    if not md_opened(entry, url, t, what):
+        return None
+    if not logged(is_event("editor-ready", entry=entry), f"{what}: its editor's page ready", after=t):
+        return None
+    return t if ed_mode(entry, "preview", t, f"{what}: Preview at first") else None
+
+
+def ed_wait_text(st, page, want, what, timeout=10):
+    """Asks the page's text area for its text every 0.2 s until it holds
+    `want` (a poll: the area's text changes with no event of its own), or
+    `timeout` s pass; returns what it held last, with a failed check if not
+    `want`."""
+    end = time.time() + timeout
+    got = ed_text(st, page, what)
+    while got != want and time.time() < end:
+        time.sleep(0.2)
+        got = ed_text(st, page, what)
+    if got != want:
+        check(f"waited for {what}", False, repr(got))
+    return got
+
+
+def md_file(tag, text, name="a.md"):
+    """One Markdown file, `name`, holding `text` (bytes or str), in a fresh
+    folder. Returns its path."""
+    folder = WORK / f"md-{tag}-{time.time_ns()}"
+    folder.mkdir(parents=True)
+    f = folder / name
+    (f.write_bytes if isinstance(text, bytes) else f.write_text)(text)
+    return f
+
+
+def scenario_markdown_edit_toggle():
+    """W5 task 2: Edit · Preview on an unsplit Markdown page, by button and
+    by key (the Human's rulings E3, E6, E7, 2026-12-05).
+
+    1. Typed, a.md opens in Preview: its bar's Preview pressed, Edit,
+       Split and Download enabled, the text area hidden; the bar is our
+       editor's page cut to 40 px above the preview (editor-rects: the bar
+       at the page's top).
+    2. Edit, clicked with the real pointer: the page is in Edit, the file
+       is read for editing (markdown-doc), and its text area holds the
+       file's text; typing appends to it, each key an edit Rust applies
+       (editor: changed).
+    3. Preview, clicked: the page is in Preview, and the preview renders
+       then (render-start, not live), from the text being edited
+       (markdown-render from text, its tail the typed text).
+    4. Ctrl+Shift+P on the page: Edit; again: Preview, rendered again.
+       The menus' Show Preview item is enabled on the page (menus).
+    No render runs while the page is in Edit (E7: only on a switch)."""
+    f = md_file("toggle", "# Toggle\n\nFirst line.\n")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = ed_open(st, url, "e1", "a.md in Preview")
+        if t is None:
+            return
+        seen["first"] = ed_items(st, "e1", "the bar at first")
+        seen["arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1"], "the page arranged",
+                                 after=t)
+        t = seen["t edit"] = ed_click(st, wid, "e1", "button#edit", "Edit")
+        seen["edit"] = t and ed_mode("e1", "edit", t, "Edit clicked: the page in Edit")
+        seen["doc"] = t and logged(is_event("markdown-doc", url=url, ready=True), "the file read for editing", after=t)
+        seen["text"] = ed_wait_text(st, "e1", "# Toggle\n\nFirst line.\n", "the text area holds the file")
+        seen["editing"] = ed_items(st, "e1", "the bar in Edit")
+        t = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "Typed")
+        seen["typed"] = ed_wait_text(st, "e1", "# Toggle\n\nFirst line.\nTyped", "the typed text in the area")
+        seen["t edits"] = t
+        t = seen["t preview"] = ed_click(st, wid, "e1", "button#preview", "Preview")
+        seen["preview"] = t and ed_mode("e1", "preview", t, "Preview clicked: the page in Preview")
+        seen["render"] = t and ed_render("e1", t, "the preview rendered from the edits", tail="Typed")
+        t = seen["t key"] = time.time()
+        xdo("key", "ctrl+shift+p")
+        seen["key edit"] = ed_mode("e1", "edit", t, "Ctrl+Shift+P: Edit")
+        menus = logged(lambda e: e["event"] == "menus" and any(i.get("command") == "toggle-preview" and i.get("title") == "Show Preview"
+                                                               for i in e["detail"].get("items") or []),
+                       "the menus told the page is in Edit", after=t)
+        seen["menus"] = [menus] if menus else []
+        t = seen["t key 2"] = time.time()
+        xdo("key", "ctrl+shift+p")
+        seen["key preview"] = ed_mode("e1", "preview", t, "Ctrl+Shift+P again: Preview")
+        seen["key render"] = ed_render("e1", t, "the preview rendered again on the switch", tail="Typed")
+        screenshot("markdown-edit-toggle")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W5 Edit/Preview"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    first = seen.get("first") or {}
+    pressed = lambda items, n: (items.get(n) or {}).get("pressed")
+    disabled = lambda items, n: (items.get(n) or {}).get("disabled")
+    visible = lambda items, n: (items.get(n) or {}).get("visible")
+    page = ((seen.get("arrange") or {}).get("detail") or {}).get("pages", [None])[0]
+    bar = (first.get("div#bar") or {}).get("rect")
+    check(f"{label}: at first the page is in Preview: Preview pressed, Edit, Split and Download enabled, no text area",
+          pressed(first, "button#preview") == "true" and pressed(first, "button#edit") == "false"
+          and disabled(first, "button#edit") is False and disabled(first, "button#split") is False
+          and disabled(first, "button#download") is False and visible(first, "textarea#text") is False,
+          {k: (v.get("pressed"), v.get("disabled"), v.get("visible")) for k, v in first.items()})
+    check(f"{label}: the bar is the editor's page, 40 px at the page's top, above the preview",
+          isinstance(bar, list) and isinstance(page, list) and [round(bar[0]), round(bar[1]), round(bar[3])] == [page[0], page[1], 40],
+          (bar, page))
+    check(f"{label}: Edit, clicked, puts the page in Edit and reads the file for editing",
+          bool(seen.get("edit")) and bool(seen.get("doc")))
+    editing = seen.get("editing") or {}
+    check(f"{label}: in Edit the text area holds the file's text, Edit pressed",
+          seen.get("text") == "# Toggle\n\nFirst line.\n" and pressed(editing, "button#edit") == "true"
+          and visible(editing, "textarea#text") is True, (seen.get("text"), editing.get("button#edit")))
+    answers = [e["detail"]["answer"] for e in ev if e["event"] == "editor" and e["detail"]["entry"] == "e1"
+               and e["t"] >= (seen.get("t edits") or 0) and e["t"] <= (seen.get("t preview") or 0)]
+    check(f"{label}: typing is edits Rust applies, and nothing is sent back",
+          seen.get("typed") == "# Toggle\n\nFirst line.\nTyped" and answers and set(answers) == {"changed"}, answers)
+    edit_renders = [e for e in ev if e["event"] == "render-start" and e["detail"]["entry"] == "e1"
+                    and (seen.get("t edit") or 0) <= e["t"] <= (seen.get("t preview") or 0)]
+    check(f"{label}: no render while the page is in Edit", edit_renders == [], edit_renders)
+    check(f"{label}: Preview, clicked, renders the preview then, from the edits",
+          bool(seen.get("preview")) and bool(seen.get("render")))
+    menus = {i.get("command"): (i.get("enabled"), i.get("title")) for i in ((seen.get("menus") or [{}])[0].get("detail") or {}).get("items") or []}
+    check(f"{label}: Ctrl+Shift+P toggles Edit and Preview, and the preview renders on the switch",
+          bool(seen.get("key edit")) and bool(seen.get("key preview")) and bool(seen.get("key render")))
+    check(f"{label}: the menus' toggle is enabled on the page, and says what it will show",
+          menus.get("toggle-preview") == (True, "Show Preview"), menus.get("toggle-preview"))
+
+
+def ed_split(st, wid, entry, what):
+    """Clicks Split in `entry`'s bar: waits for the split (markdown-split)
+    and its preview's first render to end. Returns (time, preview id), or
+    (None, None)."""
+    t = ed_click(st, wid, entry, "button#split", what)
+    split = t and logged(lambda e: e["event"] == "markdown-split" and e["detail"]["editor"] == entry, f"{what}: split",
+                         after=t)
+    if not split:
+        return None, None
+    preview = split["detail"]["preview"]
+    if not logged(is_event("render-end", entry=preview), f"{what}: the preview's first render", after=t):
+        return None, None
+    return t, preview
+
+
+def ed_renders(ev, entry):
+    """`entry`'s render events in order: (event, t) for render-start,
+    render-held and render-end."""
+    return [(e["event"], e["t"]) for e in ev
+            if e["event"] in ("render-start", "render-held", "render-end") and e["detail"].get("entry") == entry]
+
+
+def never_overlap(renders):
+    """Whether a preview's renders never ran two at once: from the log,
+    render-start and render-end alternate, starting with a start."""
+    running = False
+    for name, _ in renders:
+        if name == "render-start":
+            if running:
+                return False
+            running = True
+        elif name == "render-end":
+            if not running:
+                return False
+            running = False
+    return True
+
+
+def scenario_markdown_split():
+    """W5 task 2: Split (the Human's rulings E7, E4, 2026-12-05).
+
+    1. a.md, typed, then Split clicked: the lane holds two pages, a.md's
+       page (e1) on the left, in Split's editor mode, and a new page of
+       the same file right after it (the split's preview), in the split's
+       preview mode, shown side by side.
+    2. The editor's bar: Edit and Preview greyed, Split pressed and
+       enabled (it unsplits), Download enabled; the text area holds the file.
+    3. Typing in the editor shows in the preview, live: each change is a
+       render of the split's preview (render-start, live), from the text
+       (markdown-render), the last ending with what was typed; the renders
+       never overlap (log).
+    4. Split clicked again unsplits: the preview's page is closed, the
+       editor left alone in Edit (markdown-mode edit, was split-edit), its
+       Edit/Preview enabled again.
+    5. Split again, then the editor's page closed (the Sidebar's ×): the
+       preview is left alone, in Preview, with its bar (its editor's page
+       ready)."""
+    f = md_file("split", "# Split\n\nText.\n")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "a.md in Preview") is None:
+            return
+        t, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        seen["preview id"] = preview
+        seen["t split"] = t
+        seen["modes"] = [ed_mode("e1", "split-edit", t, "the editor in Split's editor mode"),
+                         ed_mode(preview, "split-preview", t, "the new page in Split's preview mode")]
+        seen["arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", preview],
+                                 "the two side by side", after=t)
+        seen["bar"] = ed_items(st, "e1", "the split's editor's bar")
+        seen["text"] = ed_wait_text(st, "e1", "# Split\n\nText.\n", "the split's editor holds the file")
+        t = seen["t type"] = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "Live")
+        seen["live"] = ed_render(preview, t, "the edit shown in the split's preview", tail="Live")
+        screenshot("markdown-split")
+        t = seen["t unsplit"] = ed_click(st, wid, "e1", "button#split", "Split again")
+        seen["unsplit"] = t and logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == "e1"
+                                       and e["detail"]["mode"] == "edit" and e["detail"]["was"] == "split-edit",
+                                       "unsplit: the editor alone, in Edit", after=t)
+        seen["preview gone"] = t and logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1"],
+                                            "unsplit: the preview's page closed", after=t)
+        seen["unsplit bar"] = ed_items(st, "e1", "the editor's bar, unsplit")
+        t, second = ed_split(st, wid, "e1", "Split once more")
+        if second is None:
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e1"}):
+            return
+        seen["alone"] = logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == second
+                               and e["detail"]["mode"] == "preview" and e["detail"]["was"] == "split-preview",
+                               "the editor closed: the preview alone, in Preview", after=t)
+        seen["alone bar"] = logged(is_event("editor-ready", entry=second), "the preview's own bar, now alone", after=t)
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W5 split"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    preview = seen.get("preview id")
+    pages = ((seen.get("arrange") or {}).get("detail") or {}).get("pages") or []
+    check(f"{label}: Split makes a lane of the editor and, right of it, a preview of the same file, side by side",
+          all(seen.get("modes") or [None]) and len(pages) == 2 and pages[0][0] < pages[1][0], pages)
+    bar = seen.get("bar") or {}
+    state = {k: (bar.get(k) or {}).get("disabled") for k in ("button#edit", "button#preview", "button#split", "button#download")}
+    check(f"{label}: the split's editor greys Edit and Preview, keeps Split (pressed) and Download",
+          state == {"button#edit": True, "button#preview": True, "button#split": False, "button#download": False}
+          and (bar.get("button#split") or {}).get("pressed") == "true", state)
+    check(f"{label}: the split's editor holds the file's text", seen.get("text") == "# Split\n\nText.\n", seen.get("text"))
+    renders = ed_renders(ev, preview)
+    live = [e for e in ev if e["event"] == "render-start" and e["detail"].get("entry") == preview
+            and e["t"] >= (seen.get("t type") or 0) and e["detail"].get("live") is True]
+    check(f"{label}: an edit shows in the split's preview, live: rendered from the text as typed",
+          bool(seen.get("live")) and len(live) >= 1, len(live))
+    check(f"{label}: the preview's renders never overlap", never_overlap(renders), renders)
+    unsplit = seen.get("unsplit bar") or {}
+    check(f"{label}: Split again unsplits: the preview's page closed, the editor alone in Edit, its toggle enabled",
+          bool(seen.get("unsplit")) and bool(seen.get("preview gone"))
+          and (unsplit.get("button#edit") or {}).get("disabled") is False
+          and (unsplit.get("button#edit") or {}).get("pressed") == "true", unsplit.get("button#edit"))
+    check(f"{label}: the editor closed, the preview is left alone in Preview, with its own bar",
+          bool(seen.get("alone")) and bool(seen.get("alone bar")))
+
+
+def scenario_markdown_split_relaunch():
+    """W5 task 2, E5 (the Human, 2026-12-05): a split's layout is kept over
+    a restart, each half with its mode.
+
+    1. a.md typed, Split clicked, then the browser ends: navigator.toml
+       (version 7) holds the lane's two pages at a.md's address, the first
+       `mode = "split-edit"`, the second `mode = "split-preview"`.
+    2. Relaunched on that data and the lane selected, both pages open in
+       their modes again (markdown-mode as each opens), side by side.
+    3. A full lane greys Split: a file of version 5 (no modes) holding a
+       lane of three Markdown pages opens each in Preview, and the first
+       one's bar has Split greyed, Edit enabled."""
+    f = md_file("relaunch", "# Kept\n")
+    url = "file://" + str(f)
+    data = WORK / f"md-split-data-{time.time_ns()}"
+    seen = {}
+
+    def first(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "a.md in Preview") is None:
+            return
+        _, preview = ed_split(st, wid, "e1", "Split")
+        seen["preview"] = preview
+        seen["end"] = time.time()
+
+    steps_run(None, first, data_dir=data)
+    nav = read_nav(data)
+    rows = nav_rows(nav) or []
+    lane = [(p.get("url"), p.get("mode")) for _, ps in rows for p in ps]
+    check("W5 split relaunch: control: split before the restart", seen.get("end") is not None, sorted(seen))
+    check("W5 split relaunch: the file keeps each half with its mode",
+          (nav or {}).get("version") == 7 and lane == [(url, "split-edit"), (url, "split-preview")], lane)
+    again = {}
+    row = rows[0][0] if rows else "e2"
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": row}):
+            return
+        again["editor"] = logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == "e1"
+                                 and e["detail"]["mode"] == "split-edit" and e["detail"]["opening"], "the editor half, relaunched",
+                                 after=t)
+        again["preview"] = logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == seen.get("preview")
+                                  and e["detail"]["mode"] == "split-preview" and e["detail"]["opening"],
+                                  "the preview half, relaunched", after=t)
+        again["arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", seen.get("preview")],
+                                  "side by side again", after=t)
+
+    steps_run(None, relaunch, data_dir=data)
+    check("W5 split relaunch: relaunched, the lane opens as the split it was",
+          all(again.get(k) for k in ("editor", "preview", "arrange")), sorted(k for k, v in again.items() if v))
+
+    full = WORK / f"md-full-data-{time.time_ns()}"
+    files = [md_file(f"full{n}", f"# {n}\n") for n in range(3)]
+    write_items(full, [("row", "e1", [(f"e{n + 2}", "file://" + str(p)) for n, p in enumerate(files)])])
+    grey = {}
+
+    def lane_of_three(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e1"}):
+            return
+        if not logged(is_event("editor-ready", entry="e2"), "the first page's bar ready", after=t):
+            return
+        grey["bar"] = ed_items(st, "e2", "a full lane's bar")
+
+    steps_run(None, lane_of_three, data_dir=full)
+    bar = grey.get("bar") or {}
+    check("W5 split relaunch: in a lane of three, Split is greyed and Edit isn't",
+          (bar.get("button#split") or {}).get("disabled") is True and (bar.get("button#edit") or {}).get("disabled") is False,
+          {k: (bar.get(k) or {}).get("disabled") for k in ("button#split", "button#edit")})
+
+
+def scenario_markdown_render_burst():
+    """W5 task 2, E2 (the Human, 2026-12-04): a split's preview renders on
+    every change, at most one render at a time, and changes made during a
+    render make exactly one more render when it ends; no timer.
+
+    Every page request of burst.md is held 2 s on its view's reader
+    (MAKO_TEST_MARKDOWN_STALL), so a render lasts that long. In a split,
+    one key starts a render; five more, typed while it is held, start none
+    (render-held); its end starts exactly one more, of the text as it is
+    then (all six keys); that one's end starts nothing more. From the log,
+    the preview's render-start and render-end never overlap. Then, the
+    edits downloaded (Ctrl+S) so Reload asks nothing, two Reloads in the
+    split's preview follow the same rule."""
+    f = md_file("burst", "# Burst\n", name="burst.md")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "burst.md in Preview") is None:
+            return
+        _, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        seen["preview"] = preview
+        ed_wait_text(st, "e1", "# Burst\n", "the editor holds the file")
+        t = seen["t one"] = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "a")
+        if not logged(lambda e: e["event"] == "render-start" and e["detail"]["entry"] == preview, "the first key's render",
+                      after=t):
+            return
+        seen["t burst"] = time.time()
+        xdo("type", "bcdef")
+        seen["t burst end"] = time.time()
+        seen["follow"] = ed_render(preview, seen["t burst"], "the one more render, of all six keys", tail="abcdef")
+        e = logged(lambda e: e["event"] == "render-end" and e["detail"]["entry"] == preview, "the last render's end",
+                   after=seen["follow"]["t"] if seen.get("follow") else time.time())
+        if e:
+            watch_on(e["t"], 3.0)  # the subject: no render follows the last one
+        seen["t quiet end"] = time.time()
+        # Reload in the split's preview follows the same rule: two Ctrl+R,
+        # the second while the first's render is held, are one render and
+        # one held, never two at once.
+        arr = [x for x in events(CURRENT["log"]) if x["event"] == "arrange" and x["detail"]["shown"] == ["e1", preview]]
+        r = arr and arr[-1]["detail"]["pages"][1]
+        if r:
+            t = time.time()
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+            logged(lambda x: x["event"] == "view-clicked" and x["detail"]["page"] == preview, "the preview clicked", after=t)
+            # The edits downloaded first (Ctrl+S), so Reload asks nothing
+            # about them (W5 task 4) and goes straight to its render.
+            t = time.time()
+            xdo("key", "ctrl+s")
+            seen["saved"] = logged(lambda x: x["event"] == "unsaved-wrote" and x["detail"]["saved"] is True,
+                                   "the edits downloaded", after=t)
+            seen["t reload"] = time.time()
+            xdo("key", "ctrl+r")
+            seen["reload start"] = logged(lambda x: x["event"] == "render-start" and x["detail"]["entry"] == preview,
+                                          "the first Reload's render", after=seen["t reload"])
+            xdo("key", "ctrl+r")
+            seen["reload held"] = logged(lambda x: x["event"] == "render-held" and x["detail"]["entry"] == preview,
+                                         "the second Reload held", after=seen["t reload"])
+            done = logged(lambda x: x["event"] == "render-start" and x["detail"]["entry"] == preview,
+                          "the one more after the Reloads", after=(seen.get("reload held") or {}).get("t", time.time()))
+            if done:
+                logged(lambda x: x["event"] == "render-end" and x["detail"]["entry"] == preview, "its end", after=done["t"])
+        seen["end"] = time.time()
+
+    home, _ = unsaved_home("burst")
+    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_STALL": "burst:2", "HOME": str(home)})
+    ev = events(log)
+    label = "W5 render burst"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    preview = seen.get("preview")
+    renders = [r for r in ed_renders(ev, preview) if (seen.get("t one") or 0) <= r[1] <= (seen.get("t quiet end") or 0)]
+    names = [n for n, _ in renders]
+    burst_end = seen.get("t burst end") or 0
+    held = [n for n, t in renders if n == "render-held"]
+    first_end = next((i for i, (n, t) in enumerate(renders) if n == "render-end"), None)
+    check(f"{label}: control: the burst came while the first render was held",
+          first_end is not None and renders[first_end][1] > burst_end and len(held) >= 1, renders)
+    check(f"{label}: the renders never overlap", never_overlap(ed_renders(ev, preview)), names)
+    starts = [n for n in names if n == "render-start"]
+    check(f"{label}: one key's render, then exactly one more for the burst during it, and no more",
+          names[:1] == ["render-start"] and len(starts) == 2 and names[-1] == "render-end"
+          and names[first_end + 1:] == ["render-start", "render-end"] if first_end is not None else False, names)
+    check(f"{label}: the one more renders the text as it is when it starts (all six keys)", bool(seen.get("follow")))
+    check(f"{label}: Reload in the split's preview follows the rule: a second Reload during a render is held",
+          bool(seen.get("reload start")) and bool(seen.get("reload held")) and never_overlap(ed_renders(ev, preview)))
+
+
+def scenario_markdown_scroll_kept():
+    """W5 task 2, E2: a split's preview keeps its scroll position as it
+    redraws. JavaScript is off in the preview, so its scroll position is
+    read from the screen: a grid of the preview's pixels (window_pixels).
+
+    a.md is 200 numbered lines. Split; the preview is scrolled down with the
+    wheel; its pixels then differ from its top (the control that it
+    scrolled); a key typed at the end of the text (out of the preview's
+    view) renders it again (render-end); its pixels after are the same as
+    before the edit."""
+    f = md_file("scroll", "# Scroll\n\n" + "".join(f"Line {n} of the long file.\n\n" for n in range(200)))
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "a.md in Preview") is None:
+            return
+        t, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        arr = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", preview], "the split arranged", after=t)
+        r = arr and arr["detail"]["pages"][1]
+        if not r:
+            return
+        grid = [(int(r[0] + r[2] * (i + 0.5) / 8), int(r[1] + r[3] * (j + 0.5) / 16)) for i in range(8) for j in range(16)]
+        time.sleep(0.5)
+        seen["top"] = window_pixels(wid, grid)
+        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)))
+        xdo("click", "--repeat", "15", "--delay", "30", "5")
+        time.sleep(1.0)
+        seen["scrolled"] = window_pixels(wid, grid)
+        ed_wait_text(st, "e1", f.read_text(), "the editor holds the file")
+        t = seen["t edit"] = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "Z")
+        seen["render"] = ed_render(preview, t, "the edit rendered in the preview", tail="Z")
+        end = logged(lambda e: e["event"] == "render-end" and e["detail"]["entry"] == preview, "its render ended", after=t)
+        if end:
+            time.sleep(1.0)
+        seen["after"] = window_pixels(wid, grid)
+        screenshot("markdown-scroll-kept")
+        seen["end"] = time.time()
+
+    steps_run(None, drive)
+    label = "W5 scroll kept"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: the wheel scrolled the preview", seen.get("top") is not None and seen.get("scrolled") is not None
+          and seen["top"] != seen["scrolled"])
+    check(f"{label}: control: the edit was rendered", bool(seen.get("render")))
+    same = seen.get("scrolled") is not None and seen.get("scrolled") == seen.get("after")
+    diff = None if same or not seen.get("after") else sum(a != b for a, b in zip(seen["scrolled"], seen["after"]))
+    check(f"{label}: the preview's scroll position is unchanged after an edit (its pixels the same)", same, diff)
+
+
+def scenario_markdown_crlf():
+    """W5 task 2, E9 (the Human, 2026-12-05): a file of CRLF lines is
+    edited with line feeds, and edits normally: the refusal loop the review
+    of 9a71d7a found (every edit refused as drifted, answered, refused
+    again) is gone.
+
+    crlf.md is written with \\r\\n lines. Edit clicked: the file is read
+    (markdown-doc, crlf true), and the text area holds it with line feeds;
+    six keys typed are six edits Rust applies (editor: changed), with no
+    text sent back after the first (no refusal), and the area and Rust
+    agree: Preview then renders the typed text."""
+    f = md_file("crlf", b"# CRLF\r\n\r\nOne.\r\nTwo.\r\n", name="crlf.md")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "crlf.md in Preview") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#edit", "Edit")
+        seen["doc"] = t and logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["url"] == url, "the file read",
+                                   after=t)
+        seen["text"] = ed_wait_text(st, "e1", "# CRLF\n\nOne.\nTwo.\n", "the area holds the file with line feeds")
+        t = seen["t type"] = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "Edited")
+        seen["typed"] = ed_wait_text(st, "e1", "# CRLF\n\nOne.\nTwo.\nEdited", "the typed text in the area")
+        time.sleep(0.5)
+        seen["t done"] = time.time()
+        t = ed_click(st, wid, "e1", "button#preview", "Preview")
+        seen["render"] = t and ed_render("e1", t, "the preview of the typed text", tail="Edited")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    label = "W5 CRLF"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: the file is read as CRLF, its text given with line feeds",
+          ((seen.get("doc") or {}).get("detail") or {}).get("crlf") is True and seen.get("text") == "# CRLF\n\nOne.\nTwo.\n",
+          (seen.get("doc"), seen.get("text")))
+    answers = [e["detail"]["answer"] for e in ev if e["event"] == "editor" and e["detail"]["entry"] == "e1"
+               and (seen.get("t type") or 0) <= e["t"] <= (seen.get("t done") or 0)]
+    check(f"{label}: each key is an edit Rust applies, and no text is sent back (no refusal)",
+          answers == ["changed"] * 6, answers)
+    check(f"{label}: the area and Rust agree: the preview renders the typed text", bool(seen.get("render")))
+
+
+def scenario_markdown_render_busy():
+    """W5 task 2, the review of 5e7d9a9: a render that ends without the page
+    served (here, answered busy) still ends, so the next change renders.
+
+    The first two documents asked of busy.md are answered busy
+    (MAKO_TEST_MARKDOWN_BUSY): the page's own first load, then the split's
+    preview's first render. That render ends (render-end, busy); a key
+    typed after it starts a render at once (render-start, not held) and the
+    preview is served the typed text. Before the fix the busy render never
+    ended, and every later change was held for the page's life."""
+    f = md_file("busy", "# Busy\n", name="busy.md")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "busy.md in Preview") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#split", "Split")
+        split = t and logged(lambda e: e["event"] == "markdown-split", "split", after=t)
+        if not split:
+            return
+        preview = seen["preview"] = split["detail"]["preview"]
+        seen["busy end"] = logged(lambda e: e["event"] == "render-end" and e["detail"]["entry"] == preview
+                                  and e["detail"]["how"] == "busy", "the busy render ended", after=t)
+        ed_wait_text(st, "e1", "# Busy\n", "the editor holds the file")
+        t = seen["t type"] = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "X")
+        seen["served"] = ed_render(preview, t, "the next change rendered", tail="X")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_BUSY": "busy:2"})
+    ev = events(log)
+    label = "W5 render busy"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: a render answered busy ends", bool(seen.get("busy end")))
+    held = [e for e in ev if e["event"] == "render-held" and e["t"] >= (seen.get("t type") or 0)]
+    check(f"{label}: the next change renders at once, and the preview is served it",
+          bool(seen.get("served")) and held == [], held)
+
+
+def scenario_markdown_split_judged():
+    """W5 task 2, the review of 5e7d9a9: Split's preview of a page made from
+    a link is checked as the page is.
+
+    notes/b.md is a page made from a Markdown page's link (navigator.toml
+    version 7, `link = "markdown"`), and its file has since been swapped
+    for a symbolic link to ../secret.md, out of its folder. Selected, the
+    page is refused (its render ends `moved`). Split: the new preview half
+    is refused too (render-end, moved), never served secret.md; the file
+    saved after holds the mark on both halves. Relaunched and selected, the
+    preview half is refused again."""
+    root = markdown_tree("split-judged")
+    notes = root / "notes"
+    (notes / "b.md").unlink()
+    (notes / "b.md").symlink_to("../secret.md")
+    url = "file://" + str(notes / "b.md")
+    data = WORK / f"md-judged-data-{time.time_ns()}"
+    data.mkdir(parents=True)
+    (data / "navigator.toml").write_text(
+        f'version = 7\n\n[[item]]\nkind = "row"\nid = "e1"\n\n[[item.page]]\nid = "e2"\ntitle = "b.md"\n'
+        f'url = {json.dumps(url)}\nkind = "page"\nlink = "markdown"\n')
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e1"}):
+            return
+        if not logged(is_event("editor-ready", entry="e2"), "the page's bar ready", after=t):
+            return
+        seen["page"] = logged(lambda e: e["event"] == "markdown-request" and e["detail"]["refused"] == "Moved",
+                              "the page refused as moved", after=t)
+        t = ed_click(st, wid, "e2", "button#split", "Split")
+        split = t and logged(lambda e: e["event"] == "markdown-split", "split", after=t)
+        if not split:
+            return
+        preview = seen["preview"] = split["detail"]["preview"]
+        seen["preview end"] = logged(lambda e: e["event"] == "render-end" and e["detail"]["entry"] == preview,
+                                     "the preview's first render", after=t)
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    label = "W5 split of a link-made page"
+    preview = seen.get("preview")
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: the page itself is refused as moved", bool(seen.get("page")))
+    how = ((seen.get("preview end") or {}).get("detail") or {}).get("how")
+    served = [e for e in ev if e["event"] == "markdown-render" and e["detail"].get("entry") == preview]
+    check(f"{label}: the split's preview is refused as moved, never served where the name leads",
+          how == "moved" and served == [], (how, served))
+    pages = [(p.get("id"), p.get("link"), p.get("mode")) for _, ps in nav_rows(read_nav(data)) or [] for p in ps]
+    check(f"{label}: both halves are saved with the page's mark", pages == [("e2", "markdown", "split-edit"),
+                                                                       (preview, "markdown", "split-preview")], pages)
+    again = {}
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e1"}):
+            return
+        again["end"] = logged(lambda e: e["event"] == "render-end" and e["detail"]["entry"] == preview,
+                              "the preview's render, relaunched", after=t)
+
+    log = steps_run(None, relaunch, data_dir=data)
+    served = [e for e in events(log) if e["event"] == "markdown-render" and e["detail"].get("entry") == preview]
+    how = ((again.get("end") or {}).get("detail") or {}).get("how")
+    check(f"{label}: relaunched, the preview half is refused as moved again", how == "moved" and served == [], (how, served))
+
+
+def scenario_markdown_failed_retry():
+    """W5 task 2, the review of 5e7d9a9: a file that couldn't be read for
+    editing is read again when the user asks, and only then.
+
+    big.md is over 4 MiB. Edit: its read fails (markdown-doc, not ready),
+    and the bar says why. The file is then cut to a small one; nothing reads
+    it again by itself (no markdown-doc for 2 s). Reload (Ctrl+R): the read
+    is retried (markdown-doc-retry) and succeeds, and the text area holds
+    the small file."""
+    f = md_file("retry", "# Big\n\n" + "x" * (4 << 20) + "\n", name="big.md")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "big.md in Preview") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#edit", "Edit")
+        seen["failed"] = t and logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["ready"] is False,
+                                      "the read fails: too large", after=t)
+        seen["notice"] = (ed_items(st, "e1", "the bar's notice").get("span#notice") or {})
+        f.write_text("# Small\n")
+        t = time.time()
+        watch_on(t, 2.0)  # the subject: no read is retried by itself
+        seen["quiet"] = [e for e in events(CURRENT["log"]) if e["event"] == "markdown-doc" and e["t"] >= t]
+        t = time.time()
+        xdo("key", "ctrl+r")
+        seen["retry"] = logged(is_event("markdown-doc-retry", url=url), "Reload retries the read", after=t)
+        seen["ready"] = logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["ready"] is True,
+                               "the read succeeds", after=t)
+        seen["text"] = ed_wait_text(st, "e1", "# Small\n", "the area holds the small file")
+        seen["end"] = time.time()
+
+    steps_run(None, drive)
+    label = "W5 failed read"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: a file too large to edit fails to read, and the bar says so",
+          bool(seen.get("failed")) and "too large" in str((seen.get("notice") or {}).get("text")),
+          seen.get("notice"))
+    check(f"{label}: nothing reads it again by itself", seen.get("quiet") == [], seen.get("quiet"))
+    check(f"{label}: Reload reads it again, and the text area holds it",
+          bool(seen.get("retry")) and bool(seen.get("ready")) and seen.get("text") == "# Small\n")
+
+    # In a split, Reload with the preview half focused reads the file again
+    # for the editor half (the review of ed2961e).
+    g = md_file("retry-split", "# Big\n\n" + "x" * (4 << 20) + "\n", name="big.md")
+    gurl = "file://" + str(g)
+    split = {}
+
+    def in_split(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, gurl, "e1", "big.md in Preview") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#split", "Split")
+        done = t and logged(lambda e: e["event"] == "markdown-split", "split", after=t)
+        if not done:
+            return
+        preview = done["detail"]["preview"]
+        split["failed"] = logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["ready"] is False,
+                                 "the editor half's read fails", after=t)
+        g.write_text("# Small split\n")
+        arr = [x for x in events(CURRENT["log"]) if x["event"] == "arrange" and x["detail"]["shown"] == ["e1", preview]]
+        r = arr and arr[-1]["detail"]["pages"][1]
+        if not r:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+        if not logged(lambda x: x["event"] == "view-clicked" and x["detail"]["page"] == preview, "the preview clicked", after=t):
+            return
+        t = time.time()
+        xdo("key", "ctrl+r")
+        split["ready"] = logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["ready"] is True,
+                                "Reload in the preview half reads the file again", after=t)
+        split["text"] = ed_wait_text(st, "e1", "# Small split\n", "the editor half holds it")
+        split["end"] = time.time()
+
+    steps_run(None, in_split)
+    check(f"{label}: control: the split's steps were reached", split.get("end") is not None, sorted(split))
+    check(f"{label}: in a split, Reload in the preview half reads the file again for the editor half",
+          bool(split.get("failed")) and bool(split.get("ready")) and split.get("text") == "# Small split\n")
+
+
+def scenario_markdown_render_self_image():
+    """W5 task 2, the review of ed2961e: an image of the page itself can't
+    take a reload's one serving. selfimg.md shows itself as an image twenty
+    times (![](selfimg.md)), and each request of the page is held 1 s
+    (MAKO_TEST_MARKDOWN_STALL), so the images are asked for while renders
+    are under way. In a split, a key and then a burst of keys: from the log
+    the preview's renders never overlap, every render ends with its page
+    served (none refused), and the last is of all the keys."""
+    f = md_file("selfimg", "# Self\n\n" + "![](selfimg.md)\n\n" * 20, name="selfimg.md")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "selfimg.md in Preview") is None:
+            return
+        _, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        seen["preview"] = preview
+        ed_wait_text(st, "e1", f.read_text(), "the editor holds the file")
+        t = seen["t type"] = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "a")
+        logged(lambda e: e["event"] == "render-start" and e["detail"]["entry"] == preview, "the key's render", after=t)
+        xdo("type", "bcd")
+        seen["last"] = ed_render(preview, t, "the render of all the keys", tail="abcd")
+        e = seen["last"] and logged(lambda e: e["event"] == "render-end" and e["detail"]["entry"] == preview,
+                                    "its end", after=seen["last"]["t"])
+        if e:
+            watch_on(e["t"], 2.0)  # the subject: no render ends refused after it
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_STALL": "selfimg:1"})
+    ev = events(log)
+    label = "W5 self-image"
+    preview = seen.get("preview")
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    renders = ed_renders(ev, preview)
+    check(f"{label}: the preview's renders never overlap", never_overlap(renders), [n for n, _ in renders])
+    ends = [e["detail"]["how"] for e in ev if e["event"] == "render-end" and e["detail"]["entry"] == preview]
+    check(f"{label}: every render ends with its page served, none refused", ends and set(ends) == {"served"}, ends)
+    imgs = [e for e in ev if e["event"] == "markdown-request" and e["detail"]["status"] == 200
+            and e["detail"]["url"].endswith("/selfimg.md") and e["t"] >= (seen.get("t type") or 0)]
+    renders_served = [e for e in ev if e["event"] == "markdown-render" and e["detail"].get("entry") == preview
+                      and e["t"] >= (seen.get("t type") or 0)]
+    check(f"{label}: the page is served only to its renders, never to an image of itself",
+          len(imgs) == len(renders_served), (len(imgs), len(renders_served)))
+
+
+def scenario_markdown_split_named():
+    """W5 task 2, the review of ed2961e: a page the user names is unmarked,
+    both halves of its split. b.md is a page made from a link (`link =
+    "markdown"`, its file where it was). Split; the editor half focused,
+    the user types b.md's address into the bar; the navigator saved after
+    holds neither half with a `link`."""
+    root = markdown_tree("split-named")
+    url = "file://" + str(root / "notes" / "b.md")
+    data = WORK / f"md-named-data-{time.time_ns()}"
+    data.mkdir(parents=True)
+    (data / "navigator.toml").write_text(
+        f'version = 7\n\n[[item]]\nkind = "row"\nid = "e1"\n\n[[item.page]]\nid = "e2"\ntitle = "b.md"\n'
+        f'url = {json.dumps(url)}\nkind = "page"\nlink = "markdown"\n')
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e1"}):
+            return
+        if not logged(is_event("editor-ready", entry="e2"), "the page's bar ready", after=t):
+            return
+        _, preview = ed_split(st, wid, "e2", "Split")
+        if preview is None:
+            return
+        seen["preview"] = preview
+        seen["marked"] = [(p.get("id"), p.get("link")) for _, ps in nav_rows(read_nav(data)) or [] for p in ps]
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url}):
+            return
+        seen["reopened"] = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == preview
+                                  and e["detail"]["judged"] is False, "the preview half built again, unmarked", after=t)
+        seen["end"] = time.time()
+
+    steps_run(None, drive, data_dir=data)
+    label = "W5 split named"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: before, both halves are marked",
+          seen.get("marked") == [("e2", "markdown"), (seen.get("preview"), "markdown")], seen.get("marked"))
+    pages = [(p.get("id"), p.get("link")) for _, ps in nav_rows(read_nav(data)) or [] for p in ps]
+    check(f"{label}: named by the user, neither half keeps the mark, and the preview is opened unmarked",
+          pages == [("e2", None), (seen.get("preview"), None)] and bool(seen.get("reopened")), pages)
+
+
+def scenario_markdown_editor_drag():
+    """W5 task 2: text dragged within the editor's text area is taken there
+    (the Human, 2026-12-05), on Linux, with the page's refusal of drags
+    from outside in place. In Edit, "alpha beta gamma": the word beta,
+    selected with the keys, is dragged with the real pointer past gamma
+    and dropped there; the area's text then has beta after gamma (moved or
+    copied, as the engine chooses), and Rust agrees (the Preview renders
+    it)."""
+    f = md_file("drag", "alpha beta gamma\n")
+    url = "file://" + str(f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "a.md in Preview") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#edit", "Edit")
+        if not (t and ed_mode("e1", "edit", t, "Edit")):
+            return
+        ed_wait_text(st, "e1", "alpha beta gamma\n", "the area holds the file")
+        area = (ed_items(st, "e1", "the text area").get("textarea#text") or {}).get("rect")
+        if not area:
+            return
+        # The text starts at the area's padding (24 px), 14 px monospace: about 8.4 px a character.
+        y = int(area[1] + 24 + 11)
+        x = lambda col: int(area[0] + 24 + col * 8.4 + 4)
+        # beta selected by the keys (a double click's timing is the machine's
+        # to judge under load): to the start, past "alpha ", then four
+        # characters with Shift.
+        xdo("key", "ctrl+Home")
+        xdo("key", "--delay", "40", *["Right"] * 6)
+        xdo("key", "--delay", "40", *["shift+Right"] * 4)
+        time.sleep(0.5)
+        screenshot("markdown-editor-drag-selected")
+        xdo("mousemove", "--window", wid, str(x(7)), str(y), "mousedown", "1")
+        time.sleep(0.5)
+        for step in range(1, 40):
+            time.sleep(0.05)
+            xdo("mousemove", "--window", wid, str(x(7) + step * 3), str(y + (step % 2)))
+        time.sleep(0.5)
+        screenshot("markdown-editor-drag-over")
+        xdo("mouseup", "1")
+        time.sleep(0.5)
+        seen["after"] = ed_text(st, "e1", "the area after the drag")
+        t = ed_click(st, wid, "e1", "button#preview", "Preview")
+        seen["render"] = t and ed_render("e1", t, "the moved text rendered", tail=(seen.get("after") or "")[-10:] or None)
+        seen["end"] = time.time()
+
+    steps_run(None, drive)
+    label = "W5 editor drag"
+    after = seen.get("after") or ""
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    # Whether the engine moves the text or copies it there is its own
+    # (WebKitGTK has done both under xdotool's pointer); either way the
+    # drag was taken, and dropped where it was let go.
+    check(f"{label}: beta, dragged past gamma, is dropped there",
+          after.rstrip("\n").endswith("gammabeta") or after.rstrip("\n").endswith("gamma beta"), repr(after))
+    check(f"{label}: Rust holds the moved text (the preview renders it)", bool(seen.get("render")))
+
+
+def scenario_markdown_judged_doc():
+    """W5 task 2, the review of ed2961e: a page made from a link reads its
+    own text, through its own check, never one a page the user named read.
+
+    notes/b.md is a symbolic link to ../secret.md, out of its folder. Lane
+    e1 holds b.md as the user named it (no mark), in Edit: its editor reads
+    the secret file, as the user's name leads there. Lane e3 holds b.md made
+    from a link (`link = "markdown"`), in Edit too: its own read is refused
+    (moved), and its text area never holds the secret file's text."""
+    root = markdown_tree("judged-doc")
+    notes = root / "notes"
+    (notes / "b.md").unlink()
+    (notes / "b.md").symlink_to("../secret.md")
+    url = "file://" + str(notes / "b.md")
+    data = WORK / f"md-judged-doc-{time.time_ns()}"
+    data.mkdir(parents=True)
+    page = lambda pid, extra: (f'[[item.page]]\nid = "{pid}"\ntitle = "b.md"\nurl = {json.dumps(url)}\nkind = "page"\n'
+                               f'mode = "edit"\n{extra}')
+    (data / "navigator.toml").write_text(
+        'version = 7\n\n[[item]]\nkind = "row"\nid = "e1"\n\n' + page("e2", "") +
+        '\n[[item]]\nkind = "row"\nid = "e3"\n\n' + page("e4", 'link = "markdown"\n'))
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e1"}):
+            return
+        if not logged(is_event("editor-ready", entry="e2"), "the named page's editor ready", after=t):
+            return
+        seen["named"] = ed_wait_text(st, "e2", "# Secret\n", "the named page's editor holds where its name leads")
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e3"}):
+            return
+        seen["judged doc"] = logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["judged"] is True,
+                                    "the link-made page's own read", after=t)
+        if not logged(is_event("editor-ready", entry="e4"), "its editor ready", after=t):
+            return
+        time.sleep(1.0)
+        seen["judged text"] = ed_text(st, "e4", "the link-made page's text area")
+        seen["end"] = time.time()
+
+    steps_run(None, drive, data_dir=data)
+    label = "W5 judged text"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: the named page reads where its name leads", seen.get("named") == "# Secret\n", seen.get("named"))
+    check(f"{label}: the link-made page reads its own text, refused as moved",
+          ((seen.get("judged doc") or {}).get("detail") or {}).get("ready") is False, seen.get("judged doc"))
+    check(f"{label}: its text area never holds the secret file", "Secret" not in str(seen.get("judged text")),
+          seen.get("judged text"))
+
+
+def scenario_markdown_download():
+    """W5 task 3: Download (D226: saving is downloading; E9), and the
+    review of 9368b3c (M2: a download makes no text for the file; L2: the
+    copy keeps the original's permission bits).
+
+    The downloads folder is $HOME/Downloads, which holds notes.md itself,
+    written with CRLF lines and private (0600): the original, which Mako
+    must never write.
+
+    1. notes.md typed, in Preview, unedited: Download clicked in its bar.
+       A download goes out as notes (1).md, the name taken by the original
+       (numbered as a download's is), its bytes the original's exactly
+       (the line endings put back); it is listed in the downloads, finished.
+       The download reads no text for the file (no markdown-doc).
+    2. The file is changed on disk, by another program. Reload (Ctrl+R):
+       the preview renders the file, not a text the download kept; Download
+       again: notes (2).md holds the changed bytes.
+    3. Edit, a line typed at the end, then Ctrl+S: notes (3).md, the edited
+       text with CRLF lines, the typed line's too.
+    4. The original is as the test left it, byte for byte, each copy is
+       0600 as it is, and the folder holds only those four files (nothing
+       hidden left).
+    5. The menus' Download Markdown item is enabled on the page."""
+    home = WORK / f"home-dl-{time.time_ns()}"
+    (home / ".config").mkdir(parents=True)
+    (home / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
+    folder = home / "Downloads"
+    folder.mkdir()
+    original = b"# Notes\r\n\r\nOne.\r\n"
+    changed = b"# Notes\r\n\r\nOne.\r\nChanged.\r\n"
+    notes = folder / "notes.md"
+    notes.write_bytes(original)
+    notes.chmod(0o600)
+    url = "file://" + str(notes)
+    seen = {}
+
+    def saved(n_after, what):
+        return logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, what, after=n_after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "notes.md in Preview") is None:
+            return
+        bar = ed_items(st, "e1", "the bar")
+        seen["download enabled"] = (bar.get("button#download") or {}).get("disabled") is False
+        t = ed_click(st, wid, "e1", "button#download", "Download")
+        seen["first"] = t and saved(t, "the first download written")
+        seen["first way"] = t and logged(lambda e: e["event"] == "markdown-download", "the first download's way", after=t)
+        seen["first listed"] = t and logged(lambda e: e["event"] == "downloads" and any(
+            i.get("name") == "notes (1).md" and i.get("state") == "finished" for i in e["detail"]["items"]),
+            "listed in the downloads, finished", after=t)
+        seen["first docs"] = [e for e in events(CURRENT["log"]) if e["event"] == "markdown-doc" and e["t"] >= (t or 0)]
+        seen["menus"] = [e for e in events(CURRENT["log"]) if e["event"] == "menus"][-1:]
+        notes.write_bytes(changed)
+        t = time.time()
+        xdo("key", "ctrl+r")
+        seen["reload"] = ed_render("e1", t, "Reload renders the file as it is now", source="file")
+        t = ed_click(st, wid, "e1", "button#download", "Download again")
+        seen["again"] = t and saved(t, "the second download written")
+        t = ed_click(st, wid, "e1", "button#edit", "Edit")
+        if not (t and ed_mode("e1", "edit", t, "Edit")):
+            return
+        ed_wait_text(st, "e1", "# Notes\n\nOne.\nChanged.\n", "the editor holds the file with line feeds")
+        xdo("key", "ctrl+End")
+        xdo("type", "Two.")
+        xdo("key", "Return")
+        ed_wait_text(st, "e1", "# Notes\n\nOne.\nChanged.\nTwo.\n", "the typed line")
+        t = time.time()
+        xdo("key", "ctrl+s")
+        seen["third"] = saved(t, "Ctrl+S: the third download written")
+        seen["end"] = time.time()
+
+    steps_run(None, drive, extra={"HOME": str(home)})
+    label = "W5 download"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: the bar's Download acts", seen.get("download enabled") is True)
+    first, second, third = (folder / f"notes ({k}).md" for k in (1, 2, 3))
+    content = lambda p: p.exists() and p.read_bytes()
+    check(f"{label}: Download writes the file under its own name, numbered as it is taken: notes (1).md, the original's bytes",
+          content(first) == original, content(first))
+    check(f"{label}: it is listed in Mako's downloads, finished", bool(seen.get("first listed")))
+    check(f"{label}: control: unforced, it is moved to its name by the system's rename",
+          ((seen.get("first way") or {}).get("detail") or {}).get("way") == "rename", seen.get("first way"))
+    check(f"{label}: Download from Preview reads no text for the file", seen.get("first docs") == [], seen.get("first docs"))
+    check(f"{label}: Reload after it renders the file, changed on disk", bool(seen.get("reload")), seen.get("reload"))
+    check(f"{label}: a second Download writes the file as it is now: notes (2).md", content(second) == changed, content(second))
+    check(f"{label}: Ctrl+S downloads the edited text, CRLF lines put back: notes (3).md",
+          content(third) == b"# Notes\r\n\r\nOne.\r\nChanged.\r\nTwo.\r\n", content(third))
+    modes = {p.name: oct(p.stat().st_mode & 0o777) for p in (first, second, third) if p.exists()}
+    check(f"{label}: each copy keeps the private original's permissions, 0600", set(modes.values()) == {"0o600"} and len(modes) == 3, modes)
+    check(f"{label}: the original is as the test left it, and nothing else is written",
+          notes.read_bytes() == changed and sorted(p.name for p in folder.iterdir()) == ["notes (1).md", "notes (2).md", "notes (3).md", "notes.md"],
+          sorted(p.name for p in folder.iterdir()))
+    menus = {i.get("command"): i.get("enabled") for i in ((seen.get("menus") or [{}])[0].get("detail") or {}).get("items") or []}
+    check(f"{label}: the menus' Download Markdown is enabled on the page", menus.get("download-markdown") is True, menus.get("download-markdown"))
+
+
+NEW_MARKDOWN_CARD = "button#new-markdown"
+
+
+def click_launcher_card(st, wid, name, what):
+    """Waits for the shown launcher's card `name` (DROP_CARD,
+    NEW_MARKDOWN_CARD) and clicks its middle with the real pointer, then
+    moves the pointer off it. Returns the time of the click, or None."""
+    origin = window_origin(wid)
+    items = launcher_shows(st, name, what) or []
+    r = next((i for i in items if i.get("mako") == name and i.get("view") == "launcher"), {}).get("rect")
+    if not (origin and isinstance(r, list) and len(r) == 4):
+        check(f"the card {name}'s place is known ({what})", False, r)
+        return None
+    t = time.time()
+    xdo("mousemove", str(origin[0] + int(r[0] + r[2] / 2)), str(origin[1] + int(r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "700", "700")
+    return t
+
+
+def md_opened_at(url, after, what):
+    """Waits for a page, whichever, to open in the Markdown viewer on
+    `url`. Returns its entry id, or None."""
+    e = logged(lambda e: e["event"] == "entry-opened" and e["detail"].get("kind") == "markdown"
+               and e["detail"].get("url") == url, what, after=after)
+    return e and e["detail"]["entry"]
+
+
+def new_lane_launcher(st, what):
+    """New, from the bar: waits for its launcher to be ready. Returns its
+    entry id, or None."""
+    t = time.time()
+    if not handled(st, "bar", {"type": "new"}):
+        return None
+    e = logged(lambda e: e["event"] == "launcher-ready" and e["detail"]["entry"] != "", f"New's launcher ({what})", after=t)
+    return e and e["detail"]["entry"]
+
+
+def md_saved_ok(entry, after, what):
+    """Waits for `entry`'s Markdown download to be written (markdown-saved,
+    ok)."""
+    return logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["entry"] == entry and e["detail"]["ok"] is True,
+                  what, after=after)
+
+
+def ed_exercise(st, wid, entry, text, what):
+    """Works a Markdown page's editor bar, as it was opened (in Preview,
+    its editor's page ready): reads the bar (Edit, Preview, Split and
+    Download enabled, Preview pressed); Edit, clicked: Edit, its text
+    area holding `text`; Preview, clicked: Preview; Split, clicked: a
+    split, its preview rendered; Split again on the editor: unsplit, in
+    Edit; Preview again; Download: written. Returns {step: result}, each
+    truthy where it held, and "end" once every step was reached."""
+    got = {}
+    bar = ed_items(st, entry, f"{what}: the bar")
+    got["bar"] = all((bar.get(f"button#{b}") or {}).get("disabled") is False for b in ("edit", "preview", "split", "download")) \
+        and (bar.get("button#preview") or {}).get("pressed") == "true"
+    t = ed_click(st, wid, entry, "button#edit", f"{what}: Edit")
+    got["edit"] = t and ed_mode(entry, "edit", t, f"{what}: Edit")
+    got["text"] = got["edit"] and ed_wait_text(st, entry, text, f"{what}: the text area holds the file") == text
+    t = ed_click(st, wid, entry, "button#preview", f"{what}: Preview")
+    got["preview"] = t and ed_mode(entry, "preview", t, f"{what}: Preview")
+    t, preview = ed_split(st, wid, entry, f"{what}: Split")
+    got["split"] = bool(preview) and ed_mode(entry, "split-edit", t, f"{what}: the editor half")
+    if not got["split"]:
+        return got
+    t = ed_click(st, wid, entry, "button#split", f"{what}: unsplit")
+    got["unsplit"] = t and ed_mode(entry, "edit", t, f"{what}: unsplit, in Edit")
+    t = ed_click(st, wid, entry, "button#preview", f"{what}: Preview again")
+    got["preview again"] = t and ed_mode(entry, "preview", t, f"{what}: Preview again")
+    t = ed_click(st, wid, entry, "button#download", f"{what}: Download")
+    got["download"] = t and md_saved_ok(entry, t, f"{what}: downloaded")
+    got["end"] = True
+    return got
+
+
+def scenario_markdown_ways_to_edit():
+    """W5 task 5: Edit works on a Markdown page however it was opened.
+
+    Each of the five ways in (W4) opens a page in Preview under the
+    editor's bar, and there Edit (the text area holding the file), Preview,
+    Split (a split, then unsplit by Split on its editor) and Download (a
+    copy written to the downloads folder) work (ed_exercise):
+
+    1. dropped: notes/a.md dragged from another program onto the empty
+       view's launcher;
+    2. picked: the drop card of New's launcher, answered by the picker's
+       hook with a.md;
+    3. typed: notes/b.md's file: address typed over New's launcher;
+    4. followed from a web page: page.html typed over New's launcher, its
+       link (over the whole page) clicked: a.md in its place;
+    5. followed from a Markdown page: on that a.md, its second link, b.md,
+       by Tab, Tab and Return: b.md in its place.
+
+    The downloads folder ($HOME/Downloads, empty at first) then holds a
+    copy for each, a.md's three numbered as their name is taken."""
+    if not DRAG_SOURCE.exists():
+        check("markdown ways to edit: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    root = markdown_tree("ways-edit")
+    a, b = root / "notes" / "a.md", root / "notes" / "b.md"
+    a_url, b_url = "file://" + str(a), "file://" + str(b)
+    html_url = "file://" + str(root / "notes" / "page.html")
+    a_text, b_text = a.read_text(), b.read_text()
+    home = WORK / f"home-ways-{time.time_ns()}"
+    (home / ".config").mkdir(parents=True)
+    (home / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
+    folder = home / "Downloads"
+    folder.mkdir()
+    src_out = WORK / f"md-source-edit-{time.time_ns()}.log"
+    seen = {}
+
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
+    def drive(st):
+        wid = window_id()
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(a)})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            if not (wid and fid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+                return
+            bo, fo = window_origin(wid), window_origin(fid[0])
+            # 1. Dropped.
+            n = len(source_says("source-dragend"))
+            t = time.time()
+            drag_onto("launcher", fo[0] + 200, fo[1] + 20, bo[0] + 300, bo[1] + 600)
+            wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the drop")
+            entry = md_opened_at(a_url, t, "the dropped .md in the viewer")
+            if not (entry and logged(is_event("editor-ready", entry=entry), "the dropped page's bar", after=t)):
+                return
+            seen["dropped"] = ed_exercise(st, wid, entry, a_text, "dropped")
+        finally:
+            if src.poll() is None:
+                os.killpg(src.pid, 15)
+                if wait_proc(src, "the drag source, after SIGTERM", 10) is None:
+                    os.killpg(src.pid, 9)
+                    wait_proc(src, "the drag source, after SIGKILL", 10)
+        # 2. Picked.
+        if not new_lane_launcher(st, "for the pick"):
+            return
+        t = click_drop_card(st, wid, "pick")
+        entry = t and md_opened_at(a_url, t, "the picked .md in the viewer")
+        if not (entry and logged(is_event("editor-ready", entry=entry), "the picked page's bar", after=t)):
+            return
+        seen["picked"] = ed_exercise(st, wid, entry, a_text, "picked")
+        # 3. Typed.
+        if not new_lane_launcher(st, "for the typed address"):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": b_url}):
+            return
+        entry = md_opened_at(b_url, t, "the typed .md in the viewer")
+        if not (entry and logged(is_event("editor-ready", entry=entry), "the typed page's bar", after=t)):
+            return
+        seen["typed"] = ed_exercise(st, wid, entry, b_text, "typed")
+        # 4. Followed from a local web page.
+        page = new_lane_launcher(st, "for the web page")
+        t = time.time()
+        if not (page and handled(st, "bar", {"type": "navigate", "input": html_url})):
+            return
+        if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["url"] == html_url,
+                      "the local web page loaded", after=t):
+            return
+        t = click_window(wid, 600, 400)
+        entry = md_opened_at(a_url, t, "the .md followed from the web page, in its place")
+        if not (entry and logged(is_event("editor-ready", entry=entry), "the followed page's bar", after=t)):
+            return
+        seen["from page"] = ed_exercise(st, wid, entry, a_text, "followed from a web page")
+        # 5. Followed from a Markdown page: a.md's second link, b.md.
+        t = md_key_link(wid, ["Tab", "Tab", "Return"], "b.md from a.md")
+        entry = md_opened_at(b_url, t, "b.md followed from a.md, in its place")
+        if not (entry and logged(is_event("editor-ready", entry=entry), "the linked page's bar", after=t)):
+            return
+        seen["from markdown"] = ed_exercise(st, wid, entry, b_text, "followed from a Markdown page")
+        seen["end"] = time.time()
+
+    steps_run(None, drive, extra={"HOME": str(home), "MAKO_TEST_FILE_CHOICE": json.dumps([str(a)])})
+    label = "W5 ways to edit"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    for way in ("dropped", "picked", "typed", "from page", "from markdown"):
+        got = seen.get(way) or {}
+        failed = sorted(k for k in ("bar", "edit", "text", "preview", "split", "unsplit", "preview again", "download") if not got.get(k))
+        check(f"{label}: a .md {way}: its bar acts, and Edit (the file's text), Preview, Split (and unsplit) and Download work",
+              got.get("end") is True and failed == [], failed)
+    names = sorted(p.name for p in folder.iterdir())
+    content = {p.name: p.read_text() for p in folder.iterdir()}
+    check(f"{label}: each way's Download wrote its file's text, a name taken numbered",
+          names == ["a (1).md", "a (2).md", "a.md", "b (1).md", "b.md"]
+          and all(content[n] == (a_text if n.startswith("a") else b_text) for n in names), names)
+
+
+def scenario_markdown_new():
+    """W5 task 5: the launcher's New Markdown card opens the editor on a
+    new, empty document.
+
+    1. On the empty view's launcher, New Markdown, clicked with the real
+       pointer: the launcher's lane holds a Markdown page whose address is
+       a new document's (mako-new:1, new-document), in Edit, its text area
+       empty; its pill is titled "Untitled"; the bar's field is empty, the
+       page a Markdown page, the star not shown.
+    2. Typed, with no click into the text area first: "# Hello", each key
+       an edit Rust applies.
+    3. Split: the preview beside it renders the text; " world" typed then
+       redraws it. Split again on the editor: unsplit, in Edit.
+    4. Ctrl+Shift+P: Preview, rendered from the text; again: Edit.
+    5. Download: Untitled.md in the downloads folder, holding the text;
+       again: Untitled (1).md.
+    6. New, then New Markdown on its launcher: another new document
+       (mako-new:2), empty: each new document has its own text.
+    The navigator's file then holds no new document, nor a lane made only
+    of one: a new document lasts the run."""
+    home = WORK / f"home-new-{time.time_ns()}"
+    (home / ".config").mkdir(parents=True)
+    (home / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
+    folder = home / "Downloads"
+    folder.mkdir()
+    data = WORK / f"md-new-data-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        # 1. The card.
+        t = seen["t card"] = click_launcher_card(st, wid, NEW_MARKDOWN_CARD, "New Markdown on the empty view")
+        made = t and logged(lambda e: e["event"] == "new-document", "a new document made", after=t)
+        if not made:
+            return
+        entry = seen["entry"] = made["detail"]["entry"]
+        seen["made"] = made["detail"]
+        seen["opened"] = md_opened(entry, "mako-new:1", t, "the new document in the viewer")
+        seen["mode"] = logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == entry
+                              and e["detail"]["mode"] == "edit" and e["detail"]["opening"], "opened in Edit", after=t)
+        if not logged(is_event("editor-ready", entry=entry), "its editor's page ready", after=t):
+            return
+        seen["doc"] = logged(is_event("markdown-doc", url="mako-new:1", ready=True), "its text made", after=t)
+        seen["empty"] = ed_wait_text(st, entry, "", "the text area empty") == ""
+        seen["bar"] = ed_items(st, entry, "the new document's bar")
+        seen["address"] = logged(lambda e: e["event"] == "address" and e["detail"]["markdown"] is True, "the bar on it", after=t)
+        # 2. Typed.
+        t = seen["t typed"] = time.time()
+        xdo("type", "# Hello")
+        seen["typed"] = ed_wait_text(st, entry, "# Hello", "the typed text")
+        # 3. Split.
+        t, preview = ed_split(st, wid, entry, "Split")
+        seen["split render"] = preview and ed_render(preview, t, "the split's preview from the text", tail="# Hello")
+        if not preview:
+            return
+        t = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", " world")
+        seen["live"] = ed_render(preview, t, "the preview redrawn as it is typed", tail="# Hello world")
+        t = ed_click(st, wid, entry, "button#split", "unsplit")
+        seen["unsplit"] = t and ed_mode(entry, "edit", t, "unsplit, in Edit")
+        # 4. The key.
+        t = time.time()
+        xdo("key", "ctrl+shift+p")
+        seen["key preview"] = ed_mode(entry, "preview", t, "Ctrl+Shift+P: Preview")
+        seen["key render"] = ed_render(entry, t, "the preview rendered from the text", tail="# Hello world")
+        t = time.time()
+        xdo("key", "ctrl+shift+p")
+        seen["key edit"] = ed_mode(entry, "edit", t, "Ctrl+Shift+P again: Edit")
+        # 5. Download.
+        t = ed_click(st, wid, entry, "button#download", "Download")
+        seen["download"] = t and md_saved_ok(entry, t, "downloaded")
+        t = ed_click(st, wid, entry, "button#download", "Download again")
+        seen["again"] = t and md_saved_ok(entry, t, "downloaded again")
+        # 6. A second.
+        if not new_lane_launcher(st, "for a second new document"):
+            return
+        t = click_launcher_card(st, wid, NEW_MARKDOWN_CARD, "New Markdown on New's launcher")
+        second = t and logged(lambda e: e["event"] == "new-document", "a second new document", after=t)
+        if not second:
+            return
+        seen["second"] = second["detail"]
+        if logged(is_event("editor-ready", entry=second["detail"]["entry"]), "its editor's page ready", after=t):
+            seen["second empty"] = ed_wait_text(st, second["detail"]["entry"], "", "the second's text area empty") == ""
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    ev = events(log)
+    label = "W5 new document"
+    entry = seen.get("entry")
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: New Markdown on the empty view's launcher opens a new document, in Edit, its text empty",
+          (seen.get("made") or {}).get("url") == "mako-new:1" and bool(seen.get("opened")) and bool(seen.get("mode"))
+          and bool(seen.get("doc")) and seen.get("empty") is True, seen.get("made"))
+    bar = seen.get("bar") or {}
+    check(f"{label}: its bar is the editor's: Edit pressed, the text area shown, Split and Download enabled",
+          (bar.get("button#edit") or {}).get("pressed") == "true" and (bar.get("textarea#text") or {}).get("visible") is True
+          and (bar.get("button#split") or {}).get("disabled") is False and (bar.get("button#download") or {}).get("disabled") is False,
+          {k: v for k, v in bar.items() if k.startswith("button") or k.startswith("textarea")})
+    address = (seen.get("address") or {}).get("detail") or {}
+    check(f"{label}: the bar's field is empty on it, and the star isn't shown",
+          address.get("url") == "" and address.get("starrable") is False, address)
+    titles = md_titles(ev, entry) if entry else []
+    check(f"{label}: its pill is titled Untitled", "Untitled" in titles and set(titles) <= {"", "Untitled"}, titles)
+    answers = [e["detail"]["answer"] for e in ev if e["event"] == "editor" and e["detail"]["entry"] == entry
+               and e["t"] >= (seen.get("t typed") or 0) and e["detail"]["answer"] != "asked"]
+    check(f"{label}: typed with no click first, the keys are edits Rust applies",
+          seen.get("typed") == "# Hello" and "changed" in answers, (seen.get("typed"), answers[:12]))
+    check(f"{label}: Split works on it: the preview renders the text, and redraws as it is typed",
+          bool(seen.get("split render")) and bool(seen.get("live")) and bool(seen.get("unsplit")))
+    check(f"{label}: Ctrl+Shift+P toggles Preview and Edit on it",
+          bool(seen.get("key preview")) and bool(seen.get("key render")) and bool(seen.get("key edit")))
+    content = {p.name: p.read_text() for p in folder.iterdir()}
+    check(f"{label}: Download writes Untitled.md with the text, and again, numbered, Untitled (1).md",
+          bool(seen.get("download")) and bool(seen.get("again"))
+          and content == {"Untitled.md": "# Hello world", "Untitled (1).md": "# Hello world"}, content)
+    check(f"{label}: a second new document has its own address and its own, empty text",
+          (seen.get("second") or {}).get("url") == "mako-new:2" and seen.get("second empty") is True, seen.get("second"))
+    nav = read_nav(data)
+    text = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
+    check(f"{label}: the navigator's file holds no new document, nor a lane made only of one",
+          nav is not None and "mako-new" not in text and nav_rows(nav) == [], text[:400])
+
+
+def scenario_markdown_new_unsaved():
+    """W5 tasks 4 and 5: a new document's typed text is unsaved edits, as a
+    file's are, and Discard of it empties the text without reading
+    anything.
+
+    1. New Markdown on the empty view's launcher; "Draft" typed.
+    2. Ctrl+R (Reload): asked (it has unsaved edits). Discard: the text is
+       dropped (markdown-discarded) and made empty at once, with no read
+       for it (no markdown-read after); the page stays, in Edit, its text
+       area empty.
+    3. "Again" typed, then Ctrl+W (the last page of the document): asked.
+       Discard: the page and its lane close. Nothing was downloaded."""
+    home, downloads = unsaved_home("new")
+    data = WORK / f"md-new-unsaved-data-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        t = click_launcher_card(st, wid, NEW_MARKDOWN_CARD, "New Markdown")
+        made = t and logged(lambda e: e["event"] == "new-document", "a new document made", after=t)
+        if not made:
+            return
+        entry, url = made["detail"]["entry"], made["detail"]["url"]
+        seen["url"] = url
+        if not logged(is_event("editor-ready", entry=entry), "its editor ready", after=t):
+            return
+        ed_wait_text(st, entry, "", "the text area empty")
+        xdo("type", "Draft")
+        if ed_wait_text(st, entry, "Draft", "the typed text") != "Draft":
+            return
+        time.sleep(0.3)
+        t = seen["t reload"] = time.time()
+        xdo("key", "ctrl+r")
+        asked = seen["reload"] = unsaved_asked(entry, "reload", t, "Ctrl+R")
+        if not asked:
+            return
+        t = seen["t discard"] = unsaved_discard(wid, asked[2])
+        seen["discarded"] = logged(lambda e: e["event"] == "markdown-discarded" and e["detail"]["url"] == url,
+                                   "the text dropped", after=t)
+        seen["doc"] = logged(is_event("markdown-doc", url=url, ready=True), "the text made empty", after=t)
+        seen["emptied"] = ed_wait_text(st, entry, "", "the text area emptied") == ""
+        time.sleep(0.5)
+        seen["t typed"] = time.time()
+        xdo("type", "Again")
+        if ed_wait_text(st, entry, "Again", "typed again") != "Again":
+            return
+        time.sleep(0.3)
+        t = seen["t close"] = time.time()
+        xdo("key", "ctrl+w")
+        asked = seen["close"] = unsaved_asked(entry, "close", t, "Ctrl+W")
+        if not asked:
+            return
+        t = unsaved_discard(wid, asked[2])
+        seen["closed"] = unsaved_closed(entry, t, "the page closed")
+        seen["entry"] = entry
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    ev = events(log)
+    label = "W5 new document, unsaved"
+    url, entry = seen.get("url"), seen.get("entry")
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: Reload of a new document with typed text asks", bool(seen.get("reload")))
+    reads = [e["detail"] for e in ev if e["event"] == "markdown-read" and e["detail"].get("url") == url
+             and e["t"] >= seen.get("t discard", 0)]
+    check(f"{label}: Discard empties its text at once, with no read for it",
+          bool(seen.get("discarded")) and bool(seen.get("doc")) and seen.get("emptied") is True and reads == [], reads)
+    modes = [e["detail"]["mode"] for e in ev if e["event"] == "markdown-mode" and e["detail"]["entry"] == entry
+             and seen.get("t discard", 0) <= e["t"] <= seen.get("t typed", 0)]
+    shown = [e for e in ev if e["event"] == "arrange" and entry not in e["detail"]["shown"]
+             and seen.get("t discard", 0) <= e["t"] <= seen.get("t typed", 0)]
+    check(f"{label}: ... and the page stays open, in Edit", shown == [] and set(modes) <= {"edit"}, (modes, len(shown)))
+    check(f"{label}: Ctrl+W on the last page of a new document with typed text asks; Discard then closes it",
+          bool(seen.get("close")) and bool(seen.get("closed")))
+    check(f"{label}: nothing was downloaded", list(downloads.iterdir()) == [], [p.name for p in downloads.iterdir()])
+
+
+def scenario_markdown_new_refused():
+    """The review of 24b57df: a new document's address (mako-new:N) is made
+    by New Markdown alone; no page, drop or typing can name one into a
+    page, and a closed new document isn't kept to be reopened.
+
+    The navigator's file, written by hand, holds a lane of a local web page
+    (attack.html) beside a launcher, and a lane whose one page is
+    `mako-new:1`. New Markdown on the empty view makes the user's document,
+    which skips the number that file holds (mako-new:2, U), and "secret"
+    is typed in it. attack.html, written then, names U four ways:
+    1. a link, middle-clicked: refused (by the policy as the engine asks,
+       Refuse(NewDocument), or as opened behind, Refuse(FromPage)), no
+       open-behind;
+    2. a target=_blank link, clicked: the new window refused
+       (Refuse(NewDocument)), no row made;
+    3. a button whose script calls window.open(U): the same;
+    4. a link dragged onto the launcher beside it: refused
+       (Refuse(FromPage)).
+    5. Typed: `mako-new:x` is refused (Refuse(NewDocument)), and U typed
+       opens no document (with a digit after the colon it is a search).
+    6. The hand-written lane, selected: its page opens as a web page whose
+       load the policy refuses, never in the viewer.
+    No page but the user's opens on U, and no other new document is made.
+    7. Reopen: attack.html's page closed, then the document's (its typed
+       text asks first: Discard); Ctrl+Shift+T brings back attack.html,
+       not the document, and nothing else."""
+    root = WORK / f"md-refused-{time.time_ns()}"
+    root.mkdir(parents=True)
+    attack = root / "attack.html"
+    attack.write_text("<!doctype html><title>attack</title>")
+    attack_url = "file://" + str(attack)
+    data = WORK / f"md-refused-data-{time.time_ns()}"
+    data.mkdir(parents=True)
+    (data / "navigator.toml").write_text(
+        'version = 5\n\n[[item]]\nkind = "row"\nid = "e1"\n\n'
+        f'[[item.page]]\nid = "e2"\ntitle = ""\nurl = {json.dumps(attack_url)}\nkind = "page"\n\n'
+        '[[item.page]]\nid = "e3"\ntitle = ""\nurl = ""\nkind = "launcher"\n\n'
+        '[[item]]\nkind = "row"\nid = "e4"\n\n'
+        '[[item.page]]\nid = "e5"\ntitle = ""\nurl = "mako-new:1"\nkind = "page"\n')
+    seen = {}
+
+    def refusal(url, decision, after, what):
+        return logged(lambda e: e["event"] == "navigation" and e["detail"].get("url") == url
+                      and e["detail"].get("decision") == decision, what, after=after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        t = click_launcher_card(st, wid, NEW_MARKDOWN_CARD, "New Markdown")
+        made = t and logged(lambda e: e["event"] == "new-document", "the user's new document", after=t)
+        if not made:
+            return
+        doc, u = made["detail"]["entry"], made["detail"]["url"]
+        seen["u"], seen["doc"] = u, doc
+        if not logged(is_event("editor-ready", entry=doc), "its editor ready", after=t):
+            return
+        xdo("type", "secret")
+        if ed_wait_text(st, doc, "secret", "the user's text") != "secret":
+            return
+        attack.write_text(
+            "<!doctype html><title>attack</title><style>body{margin:0}a,button{display:block;height:110px;margin:0 0 20px;"
+            "width:100%;font-size:20px}</style>"
+            f'<a id="behind" href="{u}">behind</a>'
+            f'<a id="blank" href="{u}" target="_blank">blank</a>'
+            f'<button id="open" onclick="window.open(\'{u}\')">open</button>'
+            f'<a id="drag" href="{u}">drag me</a>')
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e1"}):
+            return
+        if not logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == "e2",
+                      "attack.html loaded", after=t):
+            return
+        a = logged(lambda e: e["event"] == "arrange" and e["detail"].get("shown") == ["e2", "e3"], "the lane arranged", after=t)
+        if not (a and logged(is_event("launcher-ready", entry="e3"), "the launcher beside it", after=t)):
+            return
+        page, launcher = arranged_pages(a["detail"])[:2]
+        x = str(int(page[0] + page[2] / 2))
+        # 1. Middle click.
+        t = seen["t behind"] = time.time()
+        xdo("mousemove", "--window", wid, x, str(int(page[1] + 55)), "click", "2")
+        seen["behind"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("url") == u
+                                and e["detail"].get("decision") in ("Refuse(NewDocument)", "Refuse(FromPage)"),
+                                "the middle click refused", after=t)
+        # 2. target=_blank.
+        t = time.time()
+        xdo("mousemove", "--window", wid, x, str(int(page[1] + 185)), "click", "1")
+        seen["blank"] = refusal(u, "Refuse(NewDocument)", t, "the target=_blank window refused")
+        # 3. window.open.
+        t = time.time()
+        xdo("mousemove", "--window", wid, x, str(int(page[1] + 315)), "click", "1")
+        seen["open"] = refusal(u, "Refuse(NewDocument)", t, "window.open refused")
+        # 4. Dragged onto the launcher.
+        o = window_origin(wid)
+        t = time.time()
+        seen["dragged"] = drag_onto("launcher", o[0] + int(page[0] + 60), o[1] + int(page[1] + 445),
+                                    o[0] + int(launcher[0] + launcher[2] / 2), o[1] + int(launcher[1] + 300))
+        seen["drag"] = refusal(u, "Refuse(FromPage)", t, "the drag refused")
+        # 5. Typed.
+        t = time.time()
+        handled(st, "bar", {"type": "navigate", "input": "mako-new:x"})
+        seen["typed x"] = refusal("mako-new:x", "Refuse(NewDocument)", t, "mako-new:x typed, refused")
+        t = time.time()
+        handled(st, "bar", {"type": "navigate", "input": u})
+        seen["typed u"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("decision") == "Allow"
+                                 and e["detail"].get("url", "").startswith("https://search.brave.com/"), "U typed, read as a search",
+                                 after=t)
+        # 6. The hand-written lane.
+        t = seen["t hand"] = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e4"}):
+            seen["hand"] = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == "e5", "the hand-written page opened",
+                                  after=t)
+            seen["hand refused"] = refusal("mako-new:1", "Refuse(NewDocument)", t, "its load refused")
+        watch_on(time.time(), 1.0)  # the subject: nothing more opens
+        seen["t end attacks"] = time.time()
+        # 7. Reopen.
+        for pid in ("e2", doc):
+            t = time.time()
+            if not handled(st, "pane", {"type": "close", "page": pid}):
+                return
+            if pid == doc:
+                # Its typed text is unsaved edits (W5 task 4): asked, and Discarded.
+                asked = seen["asked"] = unsaved_asked(doc, "close", t, "the document's close")
+                if not asked:
+                    return
+                unsaved_discard(wid, asked[2])
+            logged(lambda e: e["event"] == "pane" and pid not in [p.get("id") for p in pane_pages(e["detail"])], f"{pid} gone", after=t)
+        t = seen["t reopen"] = time.time()
+        xdo("key", "ctrl+shift+t")
+        seen["reopened"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("url") == attack_url
+                                  and e["detail"].get("decision") == "Allow", "attack.html reopened", after=t)
+        watch_on(time.time(), 1.0)  # the subject: the document doesn't come back
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    label = "W5 new document refused"
+    u = seen.get("u")
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: the user's document skips the number a hand-written page holds", u == "mako-new:2", u)
+    behind = [e for e in ev if e["event"] == "open-behind" and e["t"] >= (seen.get("t behind") or 0)]
+    check(f"{label}: a page's link to it, middle-clicked, is refused and opens nothing behind",
+          bool(seen.get("behind")) and behind == [], behind)
+    check(f"{label}: a target=_blank link to it is refused before a row is made", bool(seen.get("blank")))
+    check(f"{label}: window.open of it is refused before a row is made", bool(seen.get("open")))
+    check(f"{label}: a page's link to it, dragged onto the launcher, is refused", seen.get("dragged") is True and bool(seen.get("drag")))
+    check(f"{label}: typed, mako-new:x is refused, and {u} reads as a search, never the document",
+          bool(seen.get("typed x")) and bool(seen.get("typed u")))
+    hand = (seen.get("hand") or {}).get("detail") or {}
+    check(f"{label}: a hand-written mako-new: page opens as a web page whose load is refused, never in the viewer",
+          hand.get("kind") == "page" and bool(seen.get("hand refused")), hand)
+    opened_u = [e["detail"]["entry"] for e in ev if e["event"] == "entry-opened" and e["detail"].get("url") in (u, "mako-new:1")
+                and e["detail"].get("kind") == "markdown"]
+    made = [e for e in ev if e["event"] == "new-document"]
+    extra = sorted({p.get("id") for e in ev if e["event"] == "pane" and e["t"] <= (seen.get("t end attacks") or 0)
+                    for p in pane_pages(e["detail"])} - {seen.get("doc"), "e2", "e3", "e5"})
+    check(f"{label}: no page but the user's opened as the document, no other was made, and no page was added",
+          opened_u == [seen.get("doc")] and len(made) == 1 and extra == [], (opened_u, len(made), extra))
+    check(f"{label}: closing the document, its typed text unsaved, asks first", bool(seen.get("asked")))
+    after = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["t"] >= (seen.get("t reopen") or 1e18)]
+    reopened = ((seen.get("reopened") or {}).get("detail") or {}).get("entry")
+    check(f"{label}: Reopen brings back the web page closed before it, not the new document, and nothing more",
+          bool(reopened) and after == [{"entry": reopened, "kind": "page", "judged": False}], after)
+
+
+def scenario_markdown_download_fail():
+    """The review of 9368b3c: a Markdown download that can't be written
+    ends, failed, and leaves nothing; one whose text couldn't be read is
+    read again by each way of asking.
+
+    1. (MAKO_TEST_DOWNLOAD_FAIL=write: the write stops halfway with an
+       error, as a full disk would.) Download from Preview: listed failed;
+       the folder holds only the original, nothing truncated, nothing
+       hidden (M1).
+    2. (=panic: the download's job panics on the reader.) Download: listed
+       failed, not left running (L5).
+    3. (MAKO_TEST_DOWNLOAD_MOVE=link, then =reserve: the move to the name
+       starts at its link, then at its placeholder, as on file systems
+       without the ways before them.) The downloads folder holds another
+       a.md: the download is a (1).md, whole, a.md as it was, nothing
+       hidden left.
+    4. A file over 4 MiB, in Edit: its read fails, the bar says so, and
+       Download still acts (L3). Clicked: the read is retried, fails again,
+       and the download is listed failed. The file is cut small; Ctrl+S
+       retries the read, which succeeds, and the small file is downloaded
+       (the file is a.md, `md_file`'s name)."""
+    def setup(tag, text):
+        home = WORK / f"home-dlf-{tag}-{time.time_ns()}"
+        (home / ".config").mkdir(parents=True)
+        (home / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
+        folder = home / "Downloads"
+        folder.mkdir()
+        f = md_file(f"dlf-{tag}", text)
+        return home, folder, f
+
+    def failed(after, what):
+        return logged(lambda e: e["event"] == "downloads" and any(i.get("state") == "failed" for i in e["detail"]["items"]),
+                      what, after=after)
+
+    for hook in ("write", "panic"):
+        home, folder, f = setup(hook, "# A\n\nOne.\n")
+        seen = {}
+
+        def drive(st):
+            wid = window_id()
+            if not (wid and bar_ready()):
+                return
+            if ed_open(st, "file://" + str(f), "e1", "a.md in Preview") is None:
+                return
+            t = ed_click(st, wid, "e1", "button#download", "Download")
+            seen["saved"] = t and logged(lambda e: e["event"] == "markdown-saved", "the download's end", after=t)
+            seen["failed"] = t and failed(t, "listed failed")
+            time.sleep(0.5)
+            seen["end"] = time.time()
+
+        steps_run(None, drive, extra={"HOME": str(home), "MAKO_TEST_DOWNLOAD_FAIL": hook})
+        label = f"W5 download fails ({hook})"
+        check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+        check(f"{label}: the download ends, failed", ((seen.get("saved") or {}).get("detail") or {}).get("ok") is False and bool(seen.get("failed")),
+              seen.get("saved"))
+        check(f"{label}: nothing is left in the downloads folder", list(folder.iterdir()) == [], [p.name for p in folder.iterdir()])
+        check(f"{label}: the original is as it was", f.read_text() == "# A\n\nOne.\n")
+
+    for move in ("link", "reserve"):
+        home, folder, f = setup(f"move-{move}", "# A\n\nOne.\n")
+        (folder / "a.md").write_text("someone else's\n")
+        seen = {}
+
+        def by_move(st):
+            wid = window_id()
+            if not (wid and bar_ready()):
+                return
+            if ed_open(st, "file://" + str(f), "e1", "a.md in Preview") is None:
+                return
+            t = ed_click(st, wid, "e1", "button#download", "Download")
+            seen["saved"] = t and logged(lambda e: e["event"] == "markdown-saved", "the download's end", after=t)
+            seen["way"] = t and logged(lambda e: e["event"] == "markdown-download", "the download's way", after=t)
+            seen["end"] = time.time()
+
+        steps_run(None, by_move, extra={"HOME": str(home), "MAKO_TEST_DOWNLOAD_MOVE": move})
+        label = f"W5 download moved by {move}"
+        check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+        check(f"{label}: the download is written", ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True, seen.get("saved"))
+        check(f"{label}: it is moved to its name by {move}, as forced", ((seen.get("way") or {}).get("detail") or {}).get("way") == move,
+              seen.get("way"))
+        check(f"{label}: numbered past the taken name, whole, the taken file as it was, nothing hidden left",
+              sorted((p.name, p.read_text()) for p in folder.iterdir()) == [("a (1).md", "# A\n\nOne.\n"), ("a.md", "someone else's\n")],
+              sorted(p.name for p in folder.iterdir()))
+
+    home, folder, big = setup("retry", "# Big\n\n" + "x" * (4 << 20) + "\n")
+    url = "file://" + str(big)
+    seen = {}
+
+    def unread(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, url, "e1", "the big file in Preview") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#edit", "Edit")
+        seen["unread"] = t and logged(lambda e: e["event"] == "markdown-doc" and e["detail"]["ready"] is False, "the read fails", after=t)
+        time.sleep(0.5)
+        bar = ed_items(st, "e1", "the bar, unread")
+        seen["notice"] = (bar.get("span#notice") or {}).get("text")
+        seen["enabled"] = (bar.get("button#download") or {}).get("disabled") is False
+        t = ed_click(st, wid, "e1", "button#download", "Download, unread")
+        seen["button retry"] = t and logged(is_event("markdown-doc-retry", url=url), "the button retries the read", after=t)
+        seen["button failed"] = t and failed(t, "the download listed failed")
+        big.write_text("# Small\n")
+        t = time.time()
+        xdo("key", "ctrl+s")
+        seen["key retry"] = logged(is_event("markdown-doc-retry", url=url), "Ctrl+S retries the read", after=t)
+        seen["key saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "and downloads", after=t)
+        seen["end"] = time.time()
+
+    steps_run(None, unread, extra={"HOME": str(home)})
+    label = "W5 download of an unread file"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: the read fails and the bar says why", bool(seen.get("unread")) and "too large" in str(seen.get("notice")),
+          seen.get("notice"))
+    check(f"{label}: the bar's Download still acts", seen.get("enabled") is True)
+    check(f"{label}: clicked, it reads the file again, and the download fails", bool(seen.get("button retry")) and bool(seen.get("button failed")))
+    check(f"{label}: Ctrl+S reads it again and downloads it", bool(seen.get("key retry")) and bool(seen.get("key saved")))
+    check(f"{label}: the copy is the small file", [(p.name, p.read_text()) for p in folder.iterdir()] == [("a.md", "# Small\n")],
+          [p.name for p in folder.iterdir()])
+
+
+def dl_listed(name, after, what, state="finished"):
+    """Waits for a `downloads` event listing an item named `name` in `state`."""
+    return logged(lambda e: e["event"] == "downloads" and any(
+        i.get("name") == name and i.get("state") == state for i in e["detail"]["items"]), what, after=after)
+
+
+def dl_last_items():
+    """The items of the latest `downloads` event."""
+    dl = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "downloads"]
+    return dl[-1]["items"] if dl else []
+
+
+def first_render(entry):
+    """Waits for `entry`'s first render to be served (markdown-render),
+    past the stall that holds it, so the reader is free again."""
+    return logged(lambda e: e["event"] == "markdown-render" and e["detail"].get("entry") == entry, f"{entry}'s first render", after=0)
+
+
+def scenario_markdown_download_page_gone():
+    """The W5 review's finding 1: a Markdown download ends whatever became
+    of the page's view while it was written, and finding 5: a quit's
+    question whose view goes is answered as Cancel.
+
+    The reader is held by MAKO_TEST_MARKDOWN_STALL (a render of stall-*.md
+    waits 6 s on its page's reader), so a Download asked after a render
+    waits behind it on the same reader.
+    1. stall-notes.md typed, in Preview, rendered; Reload (the reader held), then
+       Download; the page closed from the Sidebar before the write. The
+       download ends: listed finished, with its name, and the file is in
+       Downloads, whole.
+    2. stall-q.md restored and rendered, edited, then back in Preview (its render holds
+       the reader); the window's close button: asked; Return (Download),
+       and the switch flipped before the write ends (every Markdown view
+       ended). The download ends, its edits are saved, and the quit goes
+       on: the window closes, status 0.
+    3. q.md restored, edited; the close button: asked; the switch flipped
+       while the question is up: the question goes with its view, as
+       Cancel (unsaved-stopped, quit). The close button again asks again
+       (the edits are kept); Escape."""
+    label = "W5 download, its page gone"
+    stall = {"MAKO_TEST_MARKDOWN_STALL": "stall-:6"}
+    home, folder = unsaved_home("pg-close")
+    f = md_file("pg-close", "# Notes\n\nOne.\n", name="stall-notes.md")
+    seen = {}
+
+    def closed(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, "file://" + str(f), "e1", "stall-notes.md") is None:
+            return
+        if not first_render("e1"):
+            return
+        t = time.time()
+        handled(st, "bar", {"type": "reload"})
+        seen["stall"] = logged(lambda e: e["event"] == "markdown-stall", "the reload holds the reader", after=t)
+        t = ed_click(st, wid, "e1", "button#download", "Download while the reader is held")
+        seen["asked"] = t and logged(is_event("markdown-download-asked", entry="e1"), "Download asked", after=t)
+        t = seen["t close"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e1"}):
+            return
+        seen["closed"] = unsaved_closed("e1", t, "the page closed")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "the download's end reaches the list", after=t)
+        seen["listed"] = dl_listed("stall-notes.md", t, "listed finished, with its name")
+        seen["end"] = time.time()
+
+    steps_run(None, closed, extra={"HOME": str(home), **stall})
+    early = [e for e in events(CURRENT["log"]) if e["event"] == "markdown-download" and e["t"] < seen.get("t close", 0)]
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: the page closed before the download was written", bool(seen.get("closed")) and early == [], early)
+    check(f"{label}: a page closed during the write: its download is listed finished, with its name, and the file is there, whole",
+          ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True and bool(seen.get("listed"))
+          and (folder / "stall-notes.md").read_text() == "# Notes\n\nOne.\n", dl_last_items())
+
+    home, folder = unsaved_home("pg-quit")
+    q = md_file("pg-quit", "# Q\n", name="stall-q.md")
+    data = unsaved_rows("pg-quit", q)
+    seen = {}
+
+    def quit_flip(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", q, "stall-q.md") and first_render("e1")):
+            return
+        if unsaved_type(st, wid, "e1", "Q1", "# Q\nQ1", "stall-q.md, edited") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#preview", "Preview")
+        if not (t and ed_mode("e1", "preview", t, "in Preview")
+                and logged(lambda e: e["event"] == "markdown-stall", "its render holds the reader", after=t)):
+            return
+        t = close_button(wid)
+        if not unsaved_asked("e1", "quit", t, "the close button"):
+            return
+        t = seen["t download"] = time.time()
+        xdo("key", "Return")
+        seen["answer"] = logged(is_event("unsaved-answer", entry="e1", answer="Download"), "Return: Download", after=t)
+        seen["proc"] = CURRENT.get("proc")
+        msg = handled(st, "bar", TOGGLE)
+        seen["flipped"] = msg and logged(lambda e: e["event"] == "trust-changed", "the switch flipped", after=t)
+        seen["t flip"] = seen["flipped"] and seen["flipped"]["t"]
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "the download's end", after=t)
+        seen["wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the download told to the text", after=t)
+        seen["closed"] = logged(lambda e: e["event"] == "window-close", "the quit goes on: the window closed", after=t)
+        seen["gone"] = wait_until(lambda: not xdo("search", "--onlyvisible", "--name", "Mako"), "the browser's window gone", x=True)
+        seen["end"] = time.time()
+
+    ev = events(steps_run(None, quit_flip, data_dir=data, extra={"HOME": str(home), **stall}))
+    written = [e["t"] for e in ev if e["event"] == "markdown-download"]
+    code = seen["proc"].returncode if seen.get("proc") else None
+    check(f"{label}, quitting: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}, quitting: control: the switch flipped before the download was written",
+          bool(seen.get("t flip")) and bool(written) and seen["t flip"] < written[0], {"flip": seen.get("t flip"), "written": written})
+    check(f"{label}, quitting: the download ends, saves the edits, and the quit goes on: window closed, status 0",
+          ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True
+          and ((seen.get("wrote") or {}).get("detail") or {}).get("saved") is True
+          and bool(seen.get("closed")) and seen.get("gone") is True and code == 0, {"wrote": seen.get("wrote"), "code": code})
+    check(f"{label}, quitting: the edited text is in Downloads",
+          (folder / "stall-q.md").exists() and (folder / "stall-q.md").read_text() == "# Q\nQ1", [p.name for p in folder.iterdir()])
+
+    home, folder = unsaved_home("pg-ask")
+    a = md_file("pg-ask", "# A\n", name="q.md")
+    data = unsaved_rows("pg-ask", a)
+    seen = {}
+
+    def ask_flip(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "q.md")):
+            return
+        if unsaved_type(st, wid, "e1", "A1", "# A\nA1", "q.md, edited") is None:
+            return
+        t = close_button(wid)
+        if not unsaved_asked("e1", "quit", t, "the close button"):
+            return
+        t = seen["t flip"] = time.time()
+        if not handled(st, "bar", TOGGLE):
+            return
+        seen["stopped"] = logged(is_event("unsaved-stopped", entry="e1", then="quit"), "the question gone: Cancel", after=t)
+        seen["rebuilt"] = logged(is_event("editor-ready", entry="e1"), "e1's view built again", after=t)
+        time.sleep(0.5)
+        t = seen["t again"] = close_button(wid)
+        seen["again"] = unsaved_asked("e1", "quit", t, "the close button again")
+        t = time.time()
+        xdo("key", "Escape")
+        seen["cancel"] = logged(is_event("unsaved-stopped", entry="e1", then="quit"), "Escape: Cancel", after=t)
+        time.sleep(0.5)
+        seen["end"] = time.time()
+
+    ev = events(steps_run(None, ask_flip, data_dir=data, extra={"HOME": str(home)}))
+    closes = [e for e in ev if e["event"] == "window-close"]
+    check(f"{label}, asking: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}, asking: a flip while the quit's question is up stops the quit, as Cancel", bool(seen.get("stopped")) and closes == [],
+          closes)
+    check(f"{label}, asking: the edits are kept: closing again asks again", bool(seen.get("again")) and bool(seen.get("cancel")))
+    check(f"{label}, asking: nothing was downloaded", list(folder.iterdir()) == [], [p.name for p in folder.iterdir()])
+
+
+def scenario_markdown_download_waiting():
+    """The W5 review's finding 2: a Download waiting for another page's
+    read of the file is not lost when that page closes first.
+
+    stall-w.md restored twice in one lane, e1 and e2 (both named, so one
+    text). MAKO_TEST_MARKDOWN_STALL holds each page's reader 8 s at its
+    first render. e1: Edit, so its read of the file waits behind the
+    stall; e2: Download, which waits for that read (from: waiting). e1
+    closed from the Sidebar (nothing asked: no text yet). e2's download
+    starts: listed finished, with its name, the file whole in Downloads."""
+    label = "W5 download waiting on a closed page's read"
+    home, folder = unsaved_home("waiting")
+    f = md_file("waiting", "# W\n", name="stall-w.md")
+    data = unsaved_rows("waiting", f, f)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", f, "e1") and unsaved_ready("e2", f, "e2")):
+            return
+        t = ed_click(st, wid, "e1", "button#edit", "e1: Edit")
+        if not (t and ed_mode("e1", "edit", t, "e1 in Edit")):
+            return
+        t = ed_click(st, wid, "e2", "button#download", "e2: Download")
+        seen["asked"] = t and logged(is_event("markdown-download-asked", entry="e2"), "e2's Download asked", after=t)
+        t = seen["t close"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e1"}):
+            return
+        seen["closed"] = unsaved_closed("e1", t, "e1 closed")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "e2's download ends", after=t)
+        seen["listed"] = dl_listed("stall-w.md", t, "listed finished, with its name")
+        seen["end"] = time.time()
+
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home), "MAKO_TEST_MARKDOWN_STALL": "stall-:8"}))
+    asked = ((seen.get("asked") or {}).get("detail") or {}).get("from")
+    docs = [e for e in ev if e["event"] == "markdown-doc" and e["t"] < seen.get("t close", 0)]
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: e2's Download waited for e1's read, and e1 closed before it came",
+          asked == "waiting" and docs == [], {"from": asked, "docs": docs})
+    check(f"{label}: the waiting download starts once the page reading closes: listed finished, the file whole",
+          ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True and bool(seen.get("listed"))
+          and (folder / "stall-w.md").exists() and (folder / "stall-w.md").read_text() == "# W\n", dl_last_items())
+
+
+def scenario_markdown_doc_pruned():
+    """The W5 review's finding 3: a file's text goes with the last page
+    that shows it by its key (address, and whether a link made it), not by
+    its address alone.
+
+    notes.md is shown twice: by e1, reached by a link from index.md
+    (judged), in lane e9, and by e2, named, in lane e8. e2: Edit, a word
+    typed, Ctrl+S (downloaded, so saved); e2 closed (nothing asked). A new
+    lane, notes.md typed, Edit: the editor holds the file as it is on
+    disk, not the text e2 edited."""
+    label = "W5 a text pruned by its key"
+    home, folder = unsaved_home("pruned")
+    root = WORK / f"pruned-{time.time_ns()}"
+    root.mkdir()
+    index, notes = root / "index.md", root / "notes.md"
+    index.write_text("# Index\n\n[notes](notes.md)\n")
+    notes.write_text("# N\n")
+    notes_url = "file://" + str(notes)
+    data = WORK / f"pruned-data-{time.time_ns()}"
+    write_rows(data, [("e9", ("e1", "file://" + str(index), "page"), None), ("e8", ("e2", notes_url, "page"), None)])
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e9"})):
+            return
+        if not md_opened("e1", "file://" + str(index), 0, "index.md opened"):
+            return
+        time.sleep(0.5)
+        t = md_key_link(wid, ["Tab", "Return"], "notes")
+        seen["judged"] = md_opened("e1", notes_url, t, "notes.md in e1's place, by the link")
+        if not (seen["judged"] and handled(st, "pane", {"type": "select", "row": "e8"}) and unsaved_ready("e2", notes, "e2")):
+            return
+        if unsaved_type(st, wid, "e2", "X", "# N\nX", "e2, edited") is None:
+            return
+        t = time.time()
+        xdo("key", "ctrl+s")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "Ctrl+S: downloaded", after=t)
+        time.sleep(0.5)
+        t = seen["t close"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e2"}):
+            return
+        seen["closed"] = unsaved_closed("e2", t, "e2 closed")
+        time.sleep(0.5)
+        if not new_lane_launcher(st, "a new lane"):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": notes_url}):
+            return
+        entry = seen["entry"] = md_opened_at(notes_url, t, "notes.md typed again")
+        if not (entry and logged(is_event("editor-ready", entry=entry), "its editor's page ready", after=t)):
+            return
+        t = ed_click(st, wid, entry, "button#edit", "Edit")
+        if not (t and ed_mode(entry, "edit", t, "in Edit")):
+            return
+        seen["text"] = ed_wait_text(st, entry, "# N\n", "the editor holds the file as it is on disk")
+        seen["end"] = time.time()
+
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+    asked = [e for e in ev if e["event"] == "unsaved-asked"]
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: control: e1 reached notes.md by the link, judged",
+          ((seen.get("judged") or {}).get("detail") or {}).get("judged") is True, seen.get("judged"))
+    check(f"{label}: control: e2's edits were downloaded, and it closed asking nothing",
+          bool(seen.get("saved")) and bool(seen.get("closed")) and asked == [], asked)
+    check(f"{label}: notes.md named again is edited from the file, not from the closed page's text",
+          seen.get("text") == "# N\n" and notes.read_text() == "# N\n", seen.get("text"))
+
+
+# ------------------------------------------------------------------ W5 task 4: closing with unsaved edits
+
+def unsaved_home(tag):
+    """A home folder whose downloads folder is $HOME/Downloads, empty.
+    Returns (home, downloads)."""
+    home = WORK / f"home-unsaved-{tag}-{time.time_ns()}"
+    (home / ".config").mkdir(parents=True)
+    (home / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
+    folder = home / "Downloads"
+    folder.mkdir()
+    return home, folder
+
+
+def unsaved_rows(tag, *files):
+    """A data folder whose navigator holds one lane (row e9) of the given
+    Markdown files' pages, side by side: e1, e2, ... in order."""
+    data = WORK / f"unsaved-{tag}-{time.time_ns()}"
+    write_rows(data, [("e9", *[(f"e{i + 1}", "file://" + str(f), "page") for i, f in enumerate(files)])])
+    return data
+
+
+def unsaved_ready(entry, f, what):
+    """Waits for `entry`, restored at launch, to open `f` in Preview with
+    its editor's page ready (the lane selected, `unsaved_select`, first)."""
+    url = "file://" + str(f)
+    return (md_opened(entry, url, 0, f"{what}: opened") and logged(is_event("editor-ready", entry=entry), f"{what}: its bar ready")
+            and ed_mode(entry, "preview", 0, f"{what}: in Preview"))
+
+
+def unsaved_select(st):
+    """Selects the lane, e9, restored unselected at launch."""
+    return handled(st, "pane", {"type": "select", "row": "e9"})
+
+
+def unsaved_type(st, wid, entry, text, want, what):
+    """Edit clicked in `entry`'s bar, then `text` typed at the end of its
+    text: waits for the area to hold `want`. Returns the time before."""
+    t = ed_click(st, wid, entry, "button#edit", f"{what}: Edit")
+    if not (t and ed_mode(entry, "edit", t, f"{what}: in Edit")):
+        return None
+    if text:
+        ed_wait_text(st, entry, want[:-len(text)], f"{what}: the file's text")
+        xdo("key", "ctrl+End")
+        xdo("type", text)
+    if ed_wait_text(st, entry, want, f"{what}: the area holds the text") != want:
+        return None
+    return t
+
+
+def unsaved_asked(entry, then, after, what):
+    """Waits for the question about unsaved edits over `entry` (unsaved-asked,
+    why `then`), and its box drawn (dialog-box, kind unsaved). Returns
+    (asked event, box event, parts event) or None."""
+    asked = logged(is_event("unsaved-asked", entry=entry, then=then), f"{what}: asked", after=after)
+    box = asked and logged(lambda e: e["event"] == "dialog-box" and e["detail"]["kind"] == "unsaved", f"{what}: its box drawn",
+                           after=after)
+    parts = box and logged(lambda e: e["event"] == "dialog-parts" and len(e["detail"]["buttons"]) == 3,
+                           f"{what}: its three buttons laid out", after=after)
+    return (asked, box, parts) if parts else None
+
+
+def unsaved_discard(wid, parts):
+    """Clicks the box's Discard button, found by its label (leftmost when
+    the buttons are side by side, first when a narrow page stacks them),
+    where the box's last layout put it: the box is laid out again as it is
+    fitted to the page (its height found once its words are), so its first
+    layout's buttons may have moved. Returns the time before."""
+    time.sleep(0.3)
+    last = [e for e in events(CURRENT["log"]) if e["event"] == "dialog-parts" and e["t"] >= parts["t"]][-1:] or [parts]
+    detail = last[0]["detail"]
+    at = (detail.get("labels") or []).index("Discard") if "Discard" in (detail.get("labels") or []) else None
+    if at is None:
+        check("control: the box has a button labelled Discard", False, detail)
+        return time.time()
+    t = time.time()
+    click_rect(wid, detail["buttons"][at])
+    return t
+
+
+def unsaved_closed(entry, after, what):
+    """Waits for an arrangement that shows no `entry`: its page closed."""
+    return logged(lambda e: e["event"] == "arrange" and entry not in e["detail"]["shown"], what, after=after)
+
+
+def unsaved_events(ev, name, since, until=None):
+    return [e["detail"] for e in ev if e["event"] == name and e["t"] >= since and (until is None or e["t"] <= until)]
+
+
+def scenario_markdown_unsaved_close():
+    """W5 task 4: closing the last page that shows a file with unsaved
+    edits asks Download / Discard / Cancel; with no edits it asks nothing.
+
+    One lane of two pages: e1 a.md and e2 b.md, side by side.
+    1. e2: Edit, nothing typed, then its × in the Sidebar: it closes, and
+       nothing is asked (the file was read for editing, never edited).
+    2. e1: Edit, a word typed, then Ctrl+W (Close Lane, the active page,
+       now alone in its lane): the question is asked over e1, its box
+       drawn (heading naming a.md), three buttons. Escape: Cancel; the
+       page stays, and nothing is downloaded.
+    3. e1's × in the Sidebar: asked again (the page stayed, its edits
+       unsaved). Discard, clicked with the real pointer (the box's
+       Discard button): the text is dropped, the page and its lane close,
+       nothing is downloaded, and a.md on disk is as it was."""
+    home, downloads = unsaved_home("close")
+    folder = WORK / f"unsaved-close-files-{time.time_ns()}"
+    folder.mkdir()
+    a, b = folder / "a.md", folder / "b.md"
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    data = unsaved_rows("close", a, b)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md") and unsaved_ready("e2", b, "b.md")):
+            return
+        if unsaved_type(st, wid, "e2", "", "# B\n", "b.md, unedited") is None:
+            return
+        t = seen["t1"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e2"}):
+            return
+        seen["e2 closed"] = unsaved_closed("e2", t, "b.md's page closed")
+        if unsaved_type(st, wid, "e1", "Typed", "# A\nTyped", "a.md, edited") is None:
+            return
+        t = seen["t2"] = time.time()
+        xdo("key", "ctrl+w")
+        seen["ask close key"] = unsaved_asked("e1", "close", t, "Ctrl+W")
+        screenshot("markdown-unsaved-close")
+        t = seen["t cancel"] = time.time()
+        xdo("key", "Escape")
+        seen["cancel"] = logged(is_event("unsaved-answer", entry="e1", answer="Cancel"), "Escape: Cancel", after=t)
+        t = seen["t3"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e1"}):
+            return
+        asked = seen["ask close pane"] = unsaved_asked("e1", "close", t, "the Sidebar's ×")
+        if not asked:
+            return
+        t = seen["t discard"] = unsaved_discard(wid, asked[2])
+        seen["discard"] = logged(is_event("unsaved-answer", entry="e1", answer="Discard"), "Discard clicked", after=t)
+        seen["discarded"] = logged(lambda e: e["event"] == "markdown-discarded" and e["detail"]["url"] == "file://" + str(a),
+                                   "a.md's text dropped", after=t)
+        seen["e1 closed"] = unsaved_closed("e1", t, "a.md's page closed")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    ev = events(log)
+    label = "W5 unsaved: closing"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    asked_1 = unsaved_events(ev, "unsaved-asked", seen.get("t1", 0), seen.get("t2", 0))
+    check(f"{label}: a page whose file was read for editing but not edited closes with nothing asked",
+          bool(seen.get("e2 closed")) and asked_1 == [], asked_1)
+    key = seen.get("ask close key") or (None, None, None)
+    heading = ((key[1] or {}).get("detail") or {}).get("heading")
+    check(f"{label}: Ctrl+W on the last page showing an edited file asks, over that page, naming the file",
+          bool(seen.get("ask close key")) and heading == "Do you want to download the changes made to “a.md”?", heading)
+    closed_after_cancel = [e for e in ev if e["event"] == "arrange" and "e1" not in e["detail"]["shown"]
+                           and seen.get("t cancel", 0) <= e["t"] <= seen.get("t3", 0)]
+    check(f"{label}: Escape is Cancel: the page stays", bool(seen.get("cancel")) and closed_after_cancel == [], closed_after_cancel)
+    check(f"{label}: the Sidebar's × asks again: the edits are still unsaved after Cancel", bool(seen.get("ask close pane")))
+    check(f"{label}: Discard drops the text and closes the page, and its lane with it",
+          bool(seen.get("discard")) and bool(seen.get("discarded")) and bool(seen.get("e1 closed")))
+    check(f"{label}: nothing was downloaded, and a.md on disk is as it was",
+          list(downloads.iterdir()) == [] and a.read_text() == "# A\n", [p.name for p in downloads.iterdir()])
+
+
+def heading_shown_whole(parts, want):
+    """Whether every layout of the box in `parts` (dialog-parts details)
+    shows its heading whole: the heading's text is `want`, not ellipsized,
+    its drawn lines no wider and no taller than the heading's place, and
+    that place inside the box, which is at most BOX_WIDTH (360) wide.
+    Returns (ok, the first layout that isn't)."""
+    if not parts:
+        return False, None
+    for p in parts:
+        box, heading, drawn = p.get("box"), p.get("heading"), p.get("heading_drawn")
+        if not (box and heading and drawn):
+            return False, p
+        whole = (p.get("heading_text") == want and p.get("heading_ellipsized") is False
+                 and drawn[0] <= heading[2] and drawn[1] <= heading[3]
+                 and box[2] <= 360 and box[0] <= heading[0] and heading[0] + heading[2] <= box[0] + box[2])
+        if not whole:
+            return False, p
+    return True, None
+
+
+def scenario_markdown_unsaved_long_name():
+    """The question about unsaved edits shows a long file name whole: its
+    heading wraps within the box, at word boundaries or, for a run with no
+    space, anywhere (the Human's report on the Mac, build d26ab33: the
+    heading was cut off after the first line's width).
+
+    One lane of two pages, each a file with an 80-character name: e1's
+    name is words, e2's one unbroken run. For each: Edit, a word typed,
+    its × in the Sidebar: asked; every layout of the box (dialog-parts)
+    has the whole question as its heading, drawn within the heading's
+    place, inside a box at most 360 px wide. Escape: Cancel."""
+    home, _ = unsaved_home("long-name")
+    folder = WORK / f"unsaved-long-name-files-{time.time_ns()}"
+    folder.mkdir()
+    spaced = "A note with a rather long name that goes on past the width of the box at last.md"
+    unbroken = "x" * 77 + ".md"
+    a, b = folder / spaced, folder / unbroken
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    data = unsaved_rows("long-name", a, b)
+    seen = {}
+
+    def ask(st, wid, entry, f, typed, want):
+        if unsaved_type(st, wid, entry, typed, want, f"{f.name[:12]}…, edited") is None:
+            return False
+        t = time.time()
+        if not handled(st, "pane", {"type": "close", "page": entry}):
+            return False
+        if not unsaved_asked(entry, "close", t, f"{entry}'s ×"):
+            return False
+        time.sleep(0.3)
+        t_answer = time.time()
+        seen[entry] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "dialog-parts" and t <= e["t"] <= t_answer]
+        screenshot(f"markdown-unsaved-long-name-{entry}")
+        xdo("key", "Escape")
+        return bool(logged(is_event("unsaved-answer", entry=entry, answer="Cancel"), f"{entry}: Escape: Cancel", after=t_answer))
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "e1") and unsaved_ready("e2", b, "e2")):
+            return
+        if not ask(st, wid, "e1", a, "One", "# A\nOne"):
+            return
+        if not ask(st, wid, "e2", b, "Two", "# B\nTwo"):
+            return
+        seen["end"] = time.time()
+
+    steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    label = "W5 unsaved: a long file name"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    for entry, name, what in (("e1", spaced, "of words"), ("e2", unbroken, "with no space")):
+        want = f"Do you want to download the changes made to \u201c{name}\u201d?"
+        ok, bad = heading_shown_whole(seen.get(entry), want)
+        check(f"{label}: an 80-character name {what} is shown whole: the heading wraps within the box", ok,
+              bad if bad is not None else len(seen.get(entry) or []))
+
+
+def scenario_markdown_unsaved_download():
+    """W5 task 4: Download, the question's default.
+
+    1. a.md, alone in its lane: Edit, a word typed, Ctrl+W: asked; Return
+       (Download): the edited text is downloaded (Downloads/a.md), its
+       edits saved by it (unsaved-wrote), and then the page closes.
+    2. (MAKO_TEST_DOWNLOAD_FAIL=write: the write fails halfway.) The same,
+       but the download fails: the page stays (unsaved-stopped), and Ctrl+W
+       asks again: the edits are still unsaved."""
+    home, downloads = unsaved_home("download")
+    folder = WORK / f"unsaved-download-files-{time.time_ns()}"
+    folder.mkdir()
+    a = folder / "a.md"
+    a.write_text("# A\n")
+    for fail in (False, True):
+        data = unsaved_rows(f"download-{fail}", a)
+        seen = {}
+
+        def drive(st):
+            wid = window_id()
+            if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+                return
+            if unsaved_type(st, wid, "e1", "Kept", "# A\nKept", "a.md, edited") is None:
+                return
+            t = time.time()
+            xdo("key", "ctrl+w")
+            if not unsaved_asked("e1", "close", t, "Ctrl+W"):
+                return
+            t = seen["t download"] = time.time()
+            xdo("key", "Return")
+            seen["answer"] = logged(is_event("unsaved-answer", entry="e1", answer="Download"), "Return: Download", after=t)
+            seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "the download's end", after=t)
+            seen["wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the download told to the text", after=t)
+            if fail:
+                seen["stopped"] = logged(is_event("unsaved-stopped", entry="e1", then="close"), "the close stopped", after=t)
+                time.sleep(0.5)
+                t = seen["t again"] = time.time()
+                xdo("key", "ctrl+w")
+                seen["again"] = unsaved_asked("e1", "close", t, "Ctrl+W after the failed download")
+                xdo("key", "Escape")
+            else:
+                seen["closed"] = unsaved_closed("e1", t, "the page closed after the download")
+            seen["end"] = time.time()
+
+        extra = {"HOME": str(home)}
+        if fail:
+            extra["MAKO_TEST_DOWNLOAD_FAIL"] = "write"
+        log = steps_run(None, drive, data_dir=data, extra=extra)
+        ev = events(log)
+        label = f"W5 unsaved: Download{' fails' if fail else ''}"
+        check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+        saved = ((seen.get("saved") or {}).get("detail") or {}).get("ok")
+        wrote = (seen.get("wrote") or {}).get("detail") or {}
+        if fail:
+            closed = [e for e in ev if e["event"] == "arrange" and "e1" not in e["detail"]["shown"] and e["t"] >= seen.get("t download", 0)]
+            check(f"{label}: Return is Download; the download fails, saves nothing, and the page stays",
+                  bool(seen.get("answer")) and saved is False and wrote.get("saved") is False and bool(seen.get("stopped"))
+                  and closed == [], {"saved": saved, "wrote": wrote, "closed": closed})
+            check(f"{label}: Ctrl+W asks again: the edits are still unsaved", bool(seen.get("again")))
+            check(f"{label}: nothing is left in the downloads folder", list(downloads.iterdir()) == [], [p.name for p in downloads.iterdir()])
+        else:
+            got = (downloads / "a.md").read_text() if (downloads / "a.md").exists() else None
+            check(f"{label}: Return is Download: the edited text is downloaded, its edits saved, then the page closes",
+                  bool(seen.get("answer")) and saved is True and wrote.get("saved") is True and bool(seen.get("closed"))
+                  and got == "# A\nKept", {"saved": saved, "wrote": wrote, "file": got})
+            check(f"{label}: a.md on disk is as it was", a.read_text() == "# A\n")
+            for p in downloads.iterdir():
+                p.unlink()
+
+
+def scenario_markdown_unsaved_rules():
+    """W5 task 4: who asks. a.md alone in its lane.
+
+    1. Edit, Split: the editor (e1) and its preview, side by side. A word
+       typed (the preview redraws). The editor's × in the Sidebar: closes
+       with nothing asked; the preview, which still shows the file, is left
+       alone in Preview.
+    2. Ctrl+R on the preview: Reload asks (E8), over the preview's view.
+       Return (Download): the text is downloaded, and then the preview
+       renders again, from the text (Reload goes on).
+    3. Ctrl+W on the preview: the edits were downloaded, so it closes with
+       nothing asked."""
+    home, downloads = unsaved_home("rules")
+    folder = WORK / f"unsaved-rules-files-{time.time_ns()}"
+    folder.mkdir()
+    a = folder / "a.md"
+    a.write_text("# A\n")
+    data = unsaved_rows("rules", a)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "", "# A\n", "a.md in Edit") is None:
+            return
+        t, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        seen["preview"] = preview
+        ed_wait_text(st, "e1", "# A\n", "the split's editor holds the file")
+        t = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "Live")
+        if not ed_render(preview, t, "the edit in the split's preview", tail="Live"):
+            return
+        t = seen["t1"] = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e1"}):
+            return
+        seen["alone"] = logged(lambda e: e["event"] == "markdown-mode" and e["detail"]["entry"] == preview
+                               and e["detail"]["mode"] == "preview", "the preview alone, in Preview", after=t)
+        seen["e1 closed"] = unsaved_closed("e1", t, "the editor's page closed")
+        time.sleep(0.5)
+        t = seen["t2"] = time.time()
+        xdo("key", "ctrl+r")
+        asked = seen["reload"] = unsaved_asked(preview, "reload", t, "Ctrl+R")
+        if not asked:
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "the download written", after=t)
+        seen["rendered"] = logged(lambda e: e["event"] == "render-start" and e["detail"]["entry"] == preview,
+                                  "Reload goes on: the preview renders", after=t)
+        time.sleep(0.5)
+        t = seen["t3"] = time.time()
+        xdo("key", "ctrl+w")
+        seen["closed"] = unsaved_closed(preview, t, "the preview's page closed")
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    ev = events(log)
+    label = "W5 unsaved: who asks"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    asked_1 = unsaved_events(ev, "unsaved-asked", seen.get("t1", 0), seen.get("t2", 0))
+    check(f"{label}: closing one half of a split asks nothing; the other half, still showing the file, stays in Preview",
+          bool(seen.get("alone")) and bool(seen.get("e1 closed")) and asked_1 == [], asked_1)
+    box = ((seen.get("reload") or (None, None, None))[1] or {}).get("detail") or {}
+    view = box.get("view") or [0, 0, 0, 0]
+    check(f"{label}: Reload of a page whose file has unsaved edits asks, over the preview's view (not its 40 px bar)",
+          bool(seen.get("reload")) and view[3] > 100, box)
+    got = (downloads / "a.md").read_text() if (downloads / "a.md").exists() else None
+    check(f"{label}: Download, then Reload goes on: the text downloaded, the preview rendered",
+          bool(seen.get("saved")) and bool(seen.get("rendered")) and got == "# A\nLive", got)
+    asked_3 = unsaved_events(ev, "unsaved-asked", seen.get("t3", 0))
+    check(f"{label}: after a successful Download, closing the last page asks nothing",
+          bool(seen.get("closed")) and asked_3 == [], asked_3)
+
+
+def scenario_markdown_unsaved_quit():
+    """W5 task 4: closing the window with unsaved edits asks about each
+    file in turn; Cancel stops the quit.
+
+    One lane: e1 a.md and e2 b.md, side by side, each edited.
+    1. The window's close button (WM_DELETE_WINDOW): asked about a.md,
+       over e1 (the first page in the rows). Escape: Cancel; the browser
+       stays (no window-close).
+    2. The close button again: asked about a.md; Return (Download): a.md's
+       text is downloaded, and then b.md is asked about, over e2: one
+       question per file. Discard, clicked: the browser saves and ends,
+       status 0. Downloads holds a.md's edited text and nothing of b.md;
+       both files on disk are as they were.
+    And with no edits (a second run, a.md edited by nothing): the close
+    button ends the browser at once, asking nothing."""
+    home, downloads = unsaved_home("quit")
+    folder = WORK / f"unsaved-quit-files-{time.time_ns()}"
+    folder.mkdir()
+    a, b = folder / "a.md", folder / "b.md"
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    data = unsaved_rows("quit", a, b)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md") and unsaved_ready("e2", b, "b.md")):
+            return
+        if unsaved_type(st, wid, "e1", "A1", "# A\nA1", "a.md, edited") is None:
+            return
+        if unsaved_type(st, wid, "e2", "B1", "# B\nB1", "b.md, edited") is None:
+            return
+        t = seen["t1"] = close_button(wid)
+        if not unsaved_asked("e1", "quit", t, "the close button"):
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        seen["cancel"] = logged(is_event("unsaved-stopped", entry="e1", then="quit"), "Escape: the quit stopped", after=t)
+        time.sleep(0.5)
+        t = seen["t2"] = close_button(wid)
+        if not unsaved_asked("e1", "quit", t, "the close button again"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "a.md downloaded", after=t)
+        asked = seen["b"] = unsaved_asked("e2", "quit", t, "then b.md")
+        if not asked:
+            return
+        screenshot("markdown-unsaved-quit")
+        seen["proc"] = CURRENT.get("proc")
+        t = unsaved_discard(wid, asked[2])
+        seen["discard"] = logged(is_event("unsaved-answer", entry="e2", answer="Discard"), "Discard clicked", after=t)
+        seen["closed"] = logged(lambda e: e["event"] == "window-close", "the window closed", after=t)
+        seen["gone"] = wait_until(lambda: not xdo("search", "--onlyvisible", "--name", "Mako"), "the browser's window gone", x=True)
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    ev = events(log)
+    label = "W5 unsaved: quitting"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    closes = [e["t"] for e in ev if e["event"] == "window-close"]
+    check(f"{label}: the close button asks about the first edited file; Escape (Cancel) stops the quit, the browser stays",
+          bool(seen.get("cancel")) and all(t >= seen.get("t2", float("inf")) for t in closes), closes)
+    asked = [(d["entry"], d["then"]) for d in unsaved_events(ev, "unsaved-asked", seen.get("t2", 0))]
+    check(f"{label}: closing again asks once per file, in turn: a.md (Download), then b.md",
+          asked == [("e1", "quit"), ("e2", "quit")] and bool(seen.get("saved")), asked)
+    code = seen["proc"].returncode if seen.get("proc") else None
+    check(f"{label}: Discard on the last ends the browser: the window closed, status 0",
+          bool(seen.get("discard")) and len(closes) == 1 and seen.get("gone") is True and code == 0, {"closes": closes, "code": code})
+    got = sorted(p.name for p in downloads.iterdir())
+    check(f"{label}: a.md's edits were downloaded and b.md's discarded; both files on disk are as they were",
+          got == ["a.md"] and (downloads / "a.md").read_text() == "# A\nA1" and a.read_text() == "# A\n" and b.read_text() == "# B\n", got)
+
+    data = unsaved_rows("quit-clean", a)
+    clean = {}
+
+    def drive_clean(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "", "# A\n", "a.md, unedited") is None:
+            return
+        clean["proc"] = CURRENT.get("proc")
+        t = close_button(wid)
+        clean["closed"] = logged(lambda e: e["event"] == "window-close", "the window closed", after=t)
+        clean["gone"] = wait_until(lambda: not xdo("search", "--onlyvisible", "--name", "Mako"), "the browser's window gone", x=True)
+
+    ev = events(steps_run(None, drive_clean, data_dir=data, extra={"HOME": str(home)}))
+    code = clean["proc"].returncode if clean.get("proc") else None
+    check(f"{label}: with no unsaved edits the close button ends the browser, asking nothing",
+          bool(clean.get("closed")) and clean.get("gone") is True and code == 0
+          and [e for e in ev if e["event"] == "unsaved-asked"] == [], code)
+
+
+def unsaved_field(st, what):
+    """The bar's address field as it is now: (value, focused) of its
+    input#input while it is open, or (None, None)."""
+    items = our_items(st, "bar-rects", what) or []
+    field = next((i for i in items if i.get("mako") == "input#input" and i.get("visible") is True), None)
+    return (field.get("value"), field.get("focused")) if field else (None, None)
+
+
+def unsaved_field_selection(st, what):
+    """The bar's address field as it is now, with its selection: (value,
+    focused, [selectionStart, selectionEnd], selectionDirection) of its
+    input#input while it is open, or (None, None, None, None)."""
+    items = our_items(st, "bar-rects", what) or []
+    field = next((i for i in items if i.get("mako") == "input#input" and i.get("visible") is True), None)
+    return (field.get("value"), field.get("focused"), field.get("sel"), field.get("dir")) if field else (None,) * 4
+
+
+def scenario_markdown_unsaved_leave():
+    """W5 task 12: leaving the last page that shows a file with unsaved
+    edits asks first, as closing it does: an address typed over it, Home,
+    and a link in its preview to another Markdown file followed in its
+    place. Back and Forward never act on a Markdown page (no history), so
+    they aren't asked about.
+
+    Run 1, a.md alone in its lane, edited:
+    1. b.md's address typed in the field (a real click, typing, the caret
+       moved five characters left, Return): asked (then leave) over e1.
+       Escape (Cancel): the page stays on a.md, and the field is open
+       again holding the typed address, with the keyboard and the caret
+       where it was (selectionStart = selectionEnd = length - 5; the end
+       would mean it moved). Shift+Left three times, Return: asked;
+       Escape: the same backward selection is back.
+    2. Return in it: asked again. Discard, clicked: a.md's text is dropped,
+       and e1 opens b.md. Nothing downloaded; a.md on disk as it was.
+    3. b.md edited, then the bar's Home: asked. Return (Download): b.md's
+       edited text is downloaded, and then e1 is the launcher.
+    Run 2, c.md (linking d.md) alone, edited, in Preview: its link
+    followed (Tab, Return): asked; Escape: stays on c.md, nothing
+    followed. Followed again: asked; Discard: d.md opens in e1.
+    Run 3: a new document (mako-new:1) with "Draft" typed: b.md's address
+    typed over it asks; Discard: the text dropped, b.md opens there. Then
+    a.md, edited and split: an address typed over the editor half asks
+    nothing (the preview half still shows the file, its edits kept)."""
+    home, downloads = unsaved_home("leave")
+    folder = WORK / f"unsaved-leave-files-{time.time_ns()}"
+    folder.mkdir()
+    a, b, c, d = (folder / f"{n}.md" for n in "abcd")
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    c.write_text("# C\n\n[To D](d.md)\n")
+    d.write_text("# D\n")
+    url = {n: "file://" + str(folder / f"{n}.md") for n in "abcd"}
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "A1", "# A\nA1", "a.md, edited") is None:
+            return
+        t = seen["t1"] = time.time()
+        click_field(wid)
+        xdo("type", "--delay", "15", url["b"])  # --delay: input pacing, not a wait
+        xdo("key", "--delay", "15", *["Left"] * 5)
+        xdo("key", "Return")
+        if not unsaved_asked("e1", "leave", t, "an address typed over a.md"):
+            return
+        t = seen["t cancel"] = time.time()
+        xdo("key", "Escape")
+        seen["cancel"] = logged(is_event("unsaved-stopped", entry="e1", then="leave"), "Escape: Cancel", after=t)
+        caret = len(url["b"]) - 5
+        seen["field"] = shows(lambda: unsaved_field_selection(st, "the field after Cancel"),
+                              lambda f: f[:3] == (url["b"], True, [caret, caret]),
+                              "the field open again with the typed address, the caret where it was")
+        if seen["field"][:2] != (url["b"], True):
+            return
+        t = time.time()
+        xdo("key", "--delay", "15", *["shift+Left"] * 3)
+        xdo("key", "Return")
+        if not unsaved_asked("e1", "leave", t, "Return with part of the address selected"):
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        seen["cancel selected"] = logged(is_event("unsaved-stopped", entry="e1", then="leave"), "Escape: Cancel again",
+                                         after=t)
+        seen["selected"] = shows(lambda: unsaved_field_selection(st, "the field after the second Cancel"),
+                                 lambda f: f == (url["b"], True, [caret - 3, caret], "backward"),
+                                 "the field open again with the same selection")
+        t = seen["t2"] = time.time()
+        xdo("key", "Return")
+        asked = unsaved_asked("e1", "leave", t, "Return in the field again")
+        if not asked:
+            return
+        t = unsaved_discard(wid, asked[2])
+        seen["discard"] = logged(is_event("unsaved-answer", entry="e1", answer="Discard"), "Discard clicked", after=t)
+        seen["discarded"] = logged(is_event("markdown-discarded", url=url["a"]), "a.md's text dropped", after=t)
+        seen["b"] = md_opened("e1", url["b"], t, "b.md opens in e1")
+        if not (seen["b"] and logged(is_event("editor-ready", entry="e1"), "b.md's bar ready", after=t)):
+            return
+        if unsaved_type(st, wid, "e1", "B1", "# B\nB1", "b.md, edited") is None:
+            return
+        t = seen["t3"] = time.time()
+        if not handled(st, "bar", {"type": "home"}):
+            return
+        if not unsaved_asked("e1", "leave", t, "Home"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "b.md downloaded", after=t)
+        seen["launcher"] = logged(is_event("entry-opened", entry="e1", kind="launcher"), "then e1 is the launcher", after=t)
+        seen["end"] = time.time()
+
+    data = unsaved_rows("leave", a)
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+    label = "W5 unsaved: leaving"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    left = [e for e in ev if e["event"] == "entry-opened" and e["detail"]["entry"] == "e1"
+            and seen.get("t1", 0) <= e["t"] <= seen.get("t2", 0)]
+    check(f"{label}: an address typed over the last page of an edited file asks; Cancel keeps the page",
+          bool(seen.get("cancel")) and left == [], left)
+    caret = len(url["b"]) - 5
+    check(f"{label}: ... and the field is open again holding the typed address, with the keyboard",
+          (seen.get("field") or (None,))[:2] == (url["b"], True), seen.get("field"))
+    check(f"{label}: ... with the caret where it was when Return was pressed, mid-address",
+          (seen.get("field") or (None,) * 3)[2] == [caret, caret], seen.get("field"))
+    check(f"{label}: a selection made before Return (backward, by Shift+Left) comes back the same on Cancel",
+          bool(seen.get("cancel selected")) and seen.get("selected") == (url["b"], True, [caret - 3, caret], "backward"),
+          seen.get("selected"))
+    check(f"{label}: asked again, Discard drops the text and the page goes to the typed address",
+          bool(seen.get("discard")) and bool(seen.get("discarded")) and bool(seen.get("b")))
+    got = (downloads / "b.md").read_text() if (downloads / "b.md").exists() else None
+    check(f"{label}: Home asks; Download writes the text, and then Home goes on: e1 is the launcher",
+          bool(seen.get("saved")) and bool(seen.get("launcher")) and got == "# B\nB1", got)
+    check(f"{label}: only b.md was downloaded; the files on disk are as they were",
+          sorted(p.name for p in downloads.iterdir()) == ["b.md"] and a.read_text() == "# A\n" and b.read_text() == "# B\n",
+          sorted(p.name for p in downloads.iterdir()))
+
+    link = {}
+
+    def drive_link(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", c, "c.md")):
+            return
+        if unsaved_type(st, wid, "e1", "C1", "# C\n\n[To D](d.md)\nC1", "c.md, edited") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#preview", "Preview")
+        if not (t and ed_mode("e1", "preview", t, "in Preview") and ed_render("e1", t, "the preview from the text", tail="C1")):
+            return
+        t = link["t1"] = md_key_link(wid, ["Tab", "Return"], "the link to d.md")
+        if not unsaved_asked("e1", "leave", t, "the link followed"):
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        link["cancel"] = logged(is_event("unsaved-stopped", entry="e1", then="leave"), "Escape: Cancel", after=t)
+        time.sleep(0.5)
+        t = link["t2"] = md_key_link(wid, ["Tab", "Return"], "the link again")
+        asked = unsaved_asked("e1", "leave", t, "the link followed again")
+        if not asked:
+            return
+        t = unsaved_discard(wid, asked[2])
+        link["here"] = logged(is_event("markdown-here", entry="e1", url=url["d"]), "d.md followed in place", after=t)
+        link["d"] = md_opened("e1", url["d"], t, "d.md opens in e1")
+        link["end"] = time.time()
+
+    ev = events(steps_run(None, drive_link, data_dir=unsaved_rows("leave-link", c), extra={"HOME": str(home)}))
+    followed = [e for e in ev if e["event"] == "markdown-here" and link.get("t1", 0) <= e["t"] <= link.get("t2", 0)]
+    check(f"{label}: control: every link step was reached", link.get("end") is not None, sorted(link))
+    check(f"{label}: a preview's link to another Markdown file asks; Cancel stays on the page, nothing followed",
+          bool(link.get("cancel")) and followed == [], followed)
+    check(f"{label}: followed again, Discard: the linked file opens in the page's place",
+          bool(link.get("here")) and bool(link.get("d")) and c.read_text() == "# C\n\n[To D](d.md)\n")
+
+    other = {}
+
+    def drive_other(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        t = click_launcher_card(st, wid, NEW_MARKDOWN_CARD, "New Markdown")
+        made = t and logged(lambda e: e["event"] == "new-document", "a new document made", after=t)
+        if not (made and logged(is_event("editor-ready", entry=made["detail"]["entry"]), "its editor ready", after=t)):
+            return
+        entry = other["entry"] = made["detail"]["entry"]
+        xdo("type", "Draft")
+        if ed_wait_text(st, entry, "Draft", "the typed draft") != "Draft":
+            return
+        t = time.time()
+        type_address(wid, url["b"])
+        asked = unsaved_asked(entry, "leave", t, "an address typed over the new document")
+        if not asked:
+            return
+        t = unsaved_discard(wid, asked[2])
+        other["discarded"] = logged(is_event("markdown-discarded", url=made["detail"]["url"]), "the draft dropped", after=t)
+        other["b"] = md_opened(entry, url["b"], t, "b.md opens in its place")
+        if not (unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "", "# A\n", "a.md in Edit") is None:
+            return
+        t, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        other["preview"] = preview
+        ed_wait_text(st, "e1", "# A\n", "the split's editor holds the file")
+        t = time.time()
+        xdo("key", "ctrl+End")
+        xdo("type", "Kept")
+        if not ed_render(preview, t, "the edit in the split's preview", tail="Kept"):
+            return
+        t = other["t split"] = time.time()
+        type_address(wid, url["d"])
+        other["d"] = md_opened("e1", url["d"], t, "the editor half goes to d.md")
+        time.sleep(0.5)
+        other["end"] = time.time()
+
+    ev = events(steps_run(None, drive_other, data_dir=unsaved_rows("leave-other", a), extra={"HOME": str(home)}))
+    check(f"{label}: control: every step of the new document and the split was reached", other.get("end") is not None,
+          sorted(other))
+    check(f"{label}: a new document is asked about as a file is: Discard drops the draft and goes to the typed address",
+          bool(other.get("discarded")) and bool(other.get("b")))
+    split = unsaved_events(ev, "unsaved-asked", other.get("t split", 0))
+    dropped = [d for d in unsaved_events(ev, "markdown-discarded", other.get("t split", 0)) if d.get("url") == url["a"]]
+    check(f"{label}: an address typed over one half of a split asks nothing, and the other half keeps the edits",
+          bool(other.get("d")) and split == [] and dropped == [], (split, dropped))
+    check(f"{label}: nothing else was downloaded; a.md on disk as it was",
+          sorted(p.name for p in downloads.iterdir()) == ["b.md"] and a.read_text() == "# A\n")
+
+
+def unsaved_box_shown(after, what):
+    """Waits for the question's box, drawn at or after `after`, to be
+    inside the window (1200 by 800, under the bar) over a view that is
+    too: the last dialog-box of kind unsaved, read once the views have
+    settled. Returns (ok, the box event's detail)."""
+    time.sleep(0.5)
+    boxes = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "dialog-box" and e["detail"]["kind"] == "unsaved"
+             and e["t"] >= after]
+    d = boxes[-1] if boxes else {}
+    b, v = d.get("box") or [-1, -1, 0, 0], d.get("view") or [-1, -1, 0, 0]
+    inside = lambda r: r[0] >= 0 and r[1] >= 44 and r[0] + r[2] <= 1200 and r[1] + r[3] <= 800 and r[2] > 0 and r[3] > 0
+    ok = bool(boxes) and inside(b) and inside(v)
+    if not ok:
+        check(f"control: {what}: the box drawn inside the window", False, d)
+    return ok, d
+
+
+def scenario_markdown_unsaved_leave_more():
+    """W5 task 12's review: the question about unsaved edits is always
+    asked over a page that is shown, and every way of leaving asks.
+
+    Run 1: lanes e9 (e1 leave-a.md, edited) and e8 (e2 leave-b.md).
+    1. A refused address typed over e1 (javascript:): its error page
+       covers e1, and nothing is asked.
+    2. leave-b.md's address typed then: the error page goes, and the
+       question is asked over e1, inside the window. While it is up, an
+       address sent from the bar and Home do nothing (unsaved-held, e1
+       stays). Escape: Cancel.
+    3. leave-b.md's address dropped on the bar (the bar-dropped hook):
+       asked; Escape: the field is not opened (nothing was typed in it).
+    4. A suggestion chosen under the field (leave-b.md's open lane, by
+       the bar's suggest, suggest-move down and up, and suggest-open):
+       asked; Escape:
+       the field opens holding the row's address.
+    5. The refused address again, then Ctrl+Q: the error page goes and
+       the quit's question is asked over e1, inside the window. Escape.
+    Run 2: c.md, whose link to d.md is followed in its place (judged),
+    Edit, a word typed, Split: d.md's own address typed over the split's
+    preview half asks (it and the editor half would leave the link's
+    text, which holds the edits); Escape: the edits are still there.
+    Run 3 (a window manager granting full screen): e1 leave-a.md edited
+    beside e3, a page that goes full screen on a click. Ctrl+Q there:
+    the page leaves full screen and the quit's question is asked over e1,
+    inside the window."""
+    home, downloads = unsaved_home("leave-more")
+    folder = WORK / f"unsaved-leave-more-{time.time_ns()}"
+    folder.mkdir()
+    a, b = folder / "leave-a.md", folder / "leave-b.md"
+    c, d = folder / "c.md", folder / "d.md"
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    c.write_text("# C\n\n[To D](d.md)\n")
+    d.write_text("# D\n")
+    ua, ub, ud = ("file://" + str(f) for f in (a, b, d))
+    seen = {}
+
+    def no_entry_since(entry, t):
+        return [e for e in events(CURRENT["log"]) if e["event"] == "entry-opened" and e["detail"]["entry"] == entry and e["t"] >= t]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "leave-a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "A1", "# A\nA1", "leave-a.md, edited") is None:
+            return
+        t = seen["t refused"] = time.time()
+        type_address(wid, "javascript:void(0)")
+        seen["refused"] = logged(is_event("error-page", entry="e1"), "the refused address's error page over e1", after=t)
+        time.sleep(0.5)
+        t = seen["t typed"] = time.time()
+        type_address(wid, ub)
+        seen["asked typed"] = unsaved_asked("e1", "leave", t, "a valid address after the refused one")
+        seen["gone"] = logged(is_event("error-page-gone", entry="e1"), "the error page taken away", after=t)
+        if not seen["asked typed"]:
+            return
+        seen["shown typed"] = unsaved_box_shown(t, "the typed address's question")[0]
+        t = seen["t held"] = time.time()
+        handled(st, "bar", {"type": "navigate", "input": ud})
+        handled(st, "bar", {"type": "home"})
+        seen["held"] = len([e for e in events(CURRENT["log"]) if e["event"] == "unsaved-held" and e["t"] >= t])
+        seen["held opened"] = no_entry_since("e1", t)
+        t = time.time()
+        xdo("key", "Escape")
+        if not logged(is_event("unsaved-stopped", entry="e1", then="leave"), "Escape: Cancel", after=t):
+            return
+        time.sleep(0.5)
+        t = time.time()
+        st.send("bar-dropped", {"item": ub})
+        seen["asked drop"] = unsaved_asked("e1", "leave", t, "an address dropped on the bar")
+        if not seen["asked drop"]:
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        logged(is_event("unsaved-stopped", entry="e1", then="leave"), "Escape: Cancel the drop", after=t)
+        time.sleep(0.5)
+        seen["field drop"] = unsaved_field(st, "the field after a drop's Cancel")
+        q = "leave-b"
+        if not (handled(st, "bar", {"type": "suggest", "input": q})
+                and logged(lambda e: e["event"] == "suggest" and e["detail"]["query"] == q and e["detail"]["rows"] >= 1,
+                           "the suggestion list for leave-b")):
+            return
+        t = time.time()
+        # Down then Up: the first row (leave-b.md's lane), chosen; the
+        # second is the search's.
+        handled(st, "bar", {"type": "suggest-move", "by": 1})
+        handled(st, "bar", {"type": "suggest-move", "by": -1})
+        handled(st, "bar", {"type": "suggest-open", "input": q})
+        seen["asked suggestion"] = unsaved_asked("e1", "leave", t, "a chosen suggestion")
+        if not seen["asked suggestion"]:
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        logged(is_event("unsaved-stopped", entry="e1", then="leave"), "Escape: Cancel the suggestion", after=t)
+        seen["field suggestion"] = shows(lambda: unsaved_field(st, "the field after a suggestion's Cancel"),
+                                         lambda f: f == (ub, True), "the field holding the chosen row's address")
+        xdo("key", "Escape")
+        time.sleep(0.5)
+        t = time.time()
+        type_address(wid, "javascript:void(0)")
+        if not logged(is_event("error-page", entry="e1"), "the refused address again", after=t):
+            return
+        time.sleep(0.5)
+        t = seen["t quit"] = time.time()
+        xdo("key", "ctrl+q")
+        seen["asked quit"] = unsaved_asked("e1", "quit", t, "Ctrl+Q over the error page")
+        seen["gone quit"] = logged(is_event("error-page-gone", entry="e1"), "the error page taken away for the quit", after=t)
+        if seen["asked quit"]:
+            seen["shown quit"] = unsaved_box_shown(t, "the quit's question")[0]
+        xdo("key", "Escape")
+        seen["end"] = time.time()
+
+    data = WORK / f"unsaved-leave-more-{time.time_ns()}"
+    write_rows(data, [("e9", ("e1", ua, "page"), None), ("e8", ("e2", ub, "page"), None)])
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+    label = "W5 unsaved: leaving, the review's cases"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    asked_refused = unsaved_events(ev, "unsaved-asked", seen.get("t refused", 0), seen.get("t typed", 0))
+    check(f"{label}: a refused address over an edited page asks nothing (its error page covers it)",
+          bool(seen.get("refused")) and asked_refused == [], asked_refused)
+    check(f"{label}: a valid address then takes the error page away and asks over the page, inside the window",
+          bool(seen.get("asked typed")) and bool(seen.get("gone")) and seen.get("shown typed") is True)
+    check(f"{label}: while the question is up, an address from the bar and Home do nothing",
+          seen.get("held", 0) >= 2 and seen.get("held opened") == [], (seen.get("held"), seen.get("held opened")))
+    check(f"{label}: an address dropped on the bar asks; Cancel doesn't open the field",
+          bool(seen.get("asked drop")) and seen.get("field drop") == (None, None), seen.get("field drop"))
+    check(f"{label}: a suggestion chosen under the field asks; Cancel opens the field holding the chosen row's address",
+          bool(seen.get("asked suggestion")) and seen.get("field suggestion") == (ub, True), seen.get("field suggestion"))
+    check(f"{label}: Ctrl+Q over a page its error page covers takes it away and asks over the page, inside the window",
+          bool(seen.get("asked quit")) and bool(seen.get("gone quit")) and seen.get("shown quit") is True)
+
+    link = {}
+
+    def drive_link(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", c, "c.md")):
+            return
+        t = md_key_link(wid, ["Tab", "Return"], "the link to d.md")
+        if not (logged(is_event("markdown-here", entry="e1", url=ud), "d.md followed in place", after=t)
+                and md_opened("e1", ud, t, "d.md in e1") and logged(is_event("editor-ready", entry="e1"), "its bar", after=t)):
+            return
+        if unsaved_type(st, wid, "e1", "D1", "# D\nD1", "d.md, edited") is None:
+            return
+        t, preview = ed_split(st, wid, "e1", "Split")
+        if preview is None:
+            return
+        link["preview"] = preview
+        t = time.time()
+        # handled() doesn't match a select naming a page (its Debug form
+        # holds Some("…")), so the focus it gives is waited for instead.
+        st.send("pane", {"type": "select", "row": "e9", "page": preview})
+        if not logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == preview, "the preview half focused", after=t):
+            return
+        t = link["t typed"] = time.time()
+        type_address(wid, ud)
+        link["asked"] = unsaved_asked(preview, "leave", t, "d.md's address over the judged preview half")
+        t = time.time()
+        xdo("key", "Escape")
+        logged(is_event("unsaved-stopped", entry=preview, then="leave"), "Escape: Cancel", after=t)
+        link["text"] = ed_wait_text(st, "e1", "# D\nD1", "the edits still in the editor half")
+        link["end"] = time.time()
+
+    ev = events(steps_run(None, drive_link, data_dir=unsaved_rows("leave-more-link", c), extra={"HOME": str(home)}))
+    check(f"{label}: control: every step of the split was reached", link.get("end") is not None, sorted(link))
+    dropped = [x for x in unsaved_events(ev, "markdown-discarded", link.get("t typed", 0))]
+    check(f"{label}: the same file's address typed over a split half that would drop the link's text with the edits asks; "
+          "Cancel keeps them", bool(link.get("asked")) and link.get("text") == "# D\nD1" and dropped == [], (link.get("text"), dropped))
+
+    fs = {}
+    page = "https://public.test:8443/fs-delayed?n=Q&d=0"
+
+    def drive_fs(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "leave-a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "F1", "# A\nF1", "leave-a.md, edited") is None:
+            return
+        t = click_window(wid, 900, 400)
+        if not wait_server(lambda p: fsd(p) == "/report/fsd-clicked?n=Q", "the page's click", after=t):
+            return
+        fs["full"] = logged(lambda e: e["event"] == "arrange-full-screen", "the page full screen", after=t)
+        if not fs["full"]:
+            return
+        time.sleep(0.5)
+        t = fs["t quit"] = time.time()
+        xdo("key", "ctrl+q")
+        fs["asked"] = unsaved_asked("e1", "quit", t, "Ctrl+Q in full screen")
+        fs["left"] = wait_server(lambda p: fsd(p) == "/report/fsd-state?in=0&n=Q", "the page out of full screen", after=t)
+        if fs["asked"]:
+            fs["shown"] = unsaved_box_shown(t, "the quit's question in full screen")[0]
+        xdo("key", "Escape")
+        fs["end"] = time.time()
+
+    data = WORK / f"unsaved-leave-more-fs-{time.time_ns()}"
+    write_rows(data, [("e9", ("e1", ua, "page"), ("e3", page, "page"))])
+    reset_server_log()
+    with fullscreen_wm():
+        steps_run(None, drive_fs, data_dir=data, extra={"HOME": str(home)})
+    check(f"{label}: control: every full-screen step was reached", fs.get("end") is not None, sorted(fs))
+    check(f"{label}: Ctrl+Q while a page is full screen takes it out and asks over the edited page, inside the window",
+          bool(fs.get("asked")) and bool(fs.get("left")) and fs.get("shown") is True)
+    check(f"{label}: nothing was downloaded; the files on disk are as they were",
+          list(downloads.iterdir()) == [] and a.read_text() == "# A\n" and d.read_text() == "# D\n")
+
+
+def scenario_markdown_unsaved_leave_flip():
+    """W5's review of tasks 10-12: a view stopped while a leave's
+    question is up answers Cancel for that leave, and nothing navigates
+    while the switch's flip is ending every page's view.
+
+    e1 leave-a.md alone in its lane, edited. leave-b.md's address typed in
+    the field: asked (then leave) over e1. The switch flipped while the
+    question is up: the question goes with e1's view (unsaved-stopped,
+    leave), nothing opens leave-b.md, and the field is not opened again
+    (no open-address). e1's view is built again holding the edits, and
+    the browser still answers: Ctrl+Q asks the quit's question over e1;
+    Escape."""
+    home, downloads = unsaved_home("leave-flip")
+    folder = WORK / f"unsaved-leave-flip-{time.time_ns()}"
+    folder.mkdir()
+    a, b = folder / "leave-a.md", folder / "leave-b.md"
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    ua, ub = ("file://" + str(f) for f in (a, b))
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "leave-a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "A1", "# A\nA1", "leave-a.md, edited") is None:
+            return
+        t = time.time()
+        type_address(wid, ub)
+        if not unsaved_asked("e1", "leave", t, "leave-b.md's address typed over e1"):
+            return
+        t = seen["t flip"] = time.time()
+        seen["flipped"] = flip(st, True)
+        seen["stopped"] = logged(is_event("unsaved-stopped", entry="e1", then="leave"), "the question gone: Cancel", after=t)
+        seen["rebuilt"] = logged(is_event("editor-ready", entry="e1"), "e1's view built again", after=t)
+        if not seen["rebuilt"]:
+            return
+        seen["text"] = ed_wait_text(st, "e1", "# A\nA1", "the edits still in e1")
+        time.sleep(0.5)
+        seen["t settled"] = time.time()
+        t = time.time()
+        xdo("key", "ctrl+q")
+        seen["quit"] = unsaved_asked("e1", "quit", t, "Ctrl+Q after the flip")
+        t = time.time()
+        xdo("key", "Escape")
+        seen["cancel"] = logged(is_event("unsaved-stopped", entry="e1", then="quit"), "Escape: Cancel", after=t)
+        time.sleep(0.5)
+        seen["end"] = time.time()
+
+    ev = events(steps_run(None, drive, data_dir=unsaved_rows("leave-flip", a), extra={"HOME": str(home)}))
+    label = "W5 unsaved: leaving, the switch flipped while asked"
+    since, until = seen.get("t flip", 0), seen.get("t settled", 0)
+    to_b = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["t"] >= since
+            and ub in json.dumps(e["detail"])]
+    field = [e["t"] for e in ev if e["event"] == "open-address" and since <= e["t"] <= until]
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: the flip takes the question away as Cancel, and nothing goes to the typed address",
+          bool(seen.get("flipped")) and bool(seen.get("stopped")) and to_b == [], to_b)
+    check(f"{label}: the field is not opened again by the flip", field == [], field)
+    check(f"{label}: the edits are kept, and the browser still asks: Ctrl+Q asks the quit's question",
+          seen.get("text") == "# A\nA1" and bool(seen.get("quit")) and bool(seen.get("cancel")), seen.get("text"))
+    check(f"{label}: nothing was downloaded; the files on disk are as they were",
+          list(downloads.iterdir()) == [] and a.read_text() == "# A\n" and b.read_text() == "# B\n")
+
+
+def unsaved_gate():
+    """A named pipe for MAKO_TEST_DOWNLOAD_GATE: a Markdown download's write
+    waits on it (markdown-download-gate) until `unsaved_let_go`."""
+    gate = WORK / f"download-gate-{time.time_ns()}"
+    os.mkfifo(gate)
+    return gate
+
+
+def unsaved_let_go(gate, after):
+    """Lets the held download's write go on, once it waits at the gate
+    (markdown-download-gate at or after `after`): the pipe opened for
+    writing and closed, so its reader reads to its end. Returns the time
+    before, or None."""
+    if not logged(lambda e: e["event"] == "markdown-download-gate", "the download's write held at the gate", after=after):
+        return None
+    t = time.time()
+    for _ in range(100):
+        try:
+            os.close(os.open(gate, os.O_WRONLY | os.O_NONBLOCK))
+            return t
+        except OSError:
+            time.sleep(0.05)  # the write logged the gate and has yet to open it
+    check("control: the held download's write let go", False)
+    return None
+
+
+def scenario_markdown_unsaved_leave_write():
+    """The review of 4a29f2e: a leave's Download whose view goes while the
+    file is written (MAKO_TEST_DOWNLOAD_GATE holds the write until the
+    test lets it go) ends without its step, and never touches a question
+    asked since over the page's new view.
+
+    Each run: e1 leave-a.md alone in its lane, edited; leave-b.md's
+    address typed over it: asked (then leave); Return (Download): the
+    write held. The switch flipped: e1's view ends and is built again,
+    the edits kept.
+    Run 1: the write let go: it succeeds, the leave's kept step is dropped
+    (unsaved-gone, leave, dropped), and nothing opens leave-b.md.
+    Run 2: leave-c.md's address typed over e1 first: asked again, over
+    the new view. The write let go: it succeeds (unsaved-gone, not
+    dropped: the kept step is the new question's). Discard: leave-c.md
+    opens in e1.
+    Run 3 (MAKO_TEST_DOWNLOAD_FAIL=write too): as run 2, but the write
+    fails: the field is not opened, and Discard still opens leave-c.md."""
+    folder = WORK / f"unsaved-leave-write-{time.time_ns()}"
+    folder.mkdir()
+    a, b, c = (folder / f"leave-{n}.md" for n in "abc")
+    a.write_text("# A\n")
+    b.write_text("# B\n")
+    c.write_text("# C\n")
+    ua, ub, uc = ("file://" + str(f) for f in (a, b, c))
+    label = "W5 unsaved: a leave's Download whose view goes"
+    for run, (asks, fails) in enumerate([(False, False), (True, False), (True, True)], 1):
+        home, downloads = unsaved_home(f"leave-write-{run}")
+        gate = unsaved_gate()
+        seen = {}
+
+        def drive(st, asks=asks, seen=seen, gate=gate):
+            wid = window_id()
+            if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "leave-a.md")):
+                return
+            if unsaved_type(st, wid, "e1", "A1", "# A\nA1", "leave-a.md, edited") is None:
+                return
+            t = time.time()
+            type_address(wid, ub)
+            if not unsaved_asked("e1", "leave", t, "leave-b.md's address typed over e1"):
+                return
+            t = seen["t download"] = time.time()
+            xdo("key", "Return")
+            if not logged(is_event("unsaved-answer", entry="e1", answer="Download"), "Return: Download", after=t):
+                return
+            t = seen["t flip"] = time.time()
+            seen["flipped"] = flip(st, True)
+            if not logged(is_event("editor-ready", entry="e1"), "e1's view built again", after=t):
+                return
+            seen["text"] = ed_wait_text(st, "e1", "# A\nA1", "the edits still in e1")
+            asked = None
+            if asks:
+                time.sleep(0.5)
+                t = time.time()
+                type_address(wid, uc)
+                asked = seen["asked"] = unsaved_asked("e1", "leave", t, "leave-c.md's address typed over the new view")
+                if not asked:
+                    return
+            t = seen["t go"] = unsaved_let_go(gate, seen["t download"])
+            if t is None:
+                return
+            seen["wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the write's end told to the text", after=t)
+            seen["gone"] = logged(is_event("unsaved-gone", entry="e1", then="leave"), "the step not taken", after=t)
+            time.sleep(0.5)
+            seen["field"] = unsaved_field(st, "the field after the write")
+            seen["t settled"] = time.time()
+            if asks:
+                t = unsaved_discard(wid, asked[2])
+                seen["c"] = md_opened("e1", uc, t, "Discard: leave-c.md opens in e1")
+            seen["end"] = time.time()
+
+        extra = {"HOME": str(home), "MAKO_TEST_DOWNLOAD_GATE": str(gate)}
+        if fails:
+            extra["MAKO_TEST_DOWNLOAD_FAIL"] = "write"
+        try:
+            ev = events(steps_run(None, drive, data_dir=unsaved_rows(f"leave-write-{run}", a), extra=extra))
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(os.open(gate, os.O_WRONLY | os.O_NONBLOCK))
+        name = f"{label}, run {run}"
+        wrote = (seen.get("wrote") or {}).get("detail") or {}
+        gone = (seen.get("gone") or {}).get("detail") or {}
+        to_b = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["t"] >= seen.get("t flip", 0)
+                and ub in json.dumps(e["detail"])]
+        field = [e["t"] for e in ev if e["event"] == "open-address" and seen.get("t go", 0) <= e["t"] <= seen.get("t settled", 0)]
+        got = (downloads / "leave-a.md").read_text() if (downloads / "leave-a.md").exists() else None
+        check(f"{name}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+        check(f"{name}: control: the flip rebuilt e1 holding the edits", bool(seen.get("flipped")) and seen.get("text") == "# A\nA1",
+              seen.get("text"))
+        if not asks:
+            check(f"{name}: the write succeeds with the view gone: the leave's kept step is dropped (unsaved-gone), nothing opens "
+                  "leave-b.md", wrote.get("ok") is True and gone.get("ok") is True and gone.get("dropped") is True and to_b == [],
+                  {"wrote": wrote, "gone": gone, "to b": to_b})
+            check(f"{name}: the edited text was downloaded", got == "# A\nA1", got)
+        else:
+            check(f"{name}: the old write ends ({'failed' if fails else 'saved'}) without taking the new question's step",
+                  wrote.get("ok") is (not fails) and gone.get("dropped") is False and to_b == [],
+                  {"wrote": wrote, "gone": gone, "to b": to_b})
+            check(f"{name}: the old write doesn't open the field over the new question", field == [] and seen.get("field") == (None, None),
+                  {"open-address": field, "field": seen.get("field")})
+            check(f"{name}: the new question still works: Discard opens leave-c.md in e1", bool(seen.get("c")))
+            check(f"{name}: the downloads folder holds {'nothing' if fails else 'the edited text'}",
+                  (list(downloads.iterdir()) == []) if fails else (got == "# A\nA1"), [p.name for p in downloads.iterdir()])
+        check(f"{name}: the files on disk are as they were", a.read_text() == "# A\n" and c.read_text() == "# C\n")
+
+
+def unsaved_split_rows(tag, f, preview_judged):
+    """A data folder (version 7) whose lane e9 is a split of `f`: e1 its
+    editor half, made from a link (`link = "markdown"`), and e2 its
+    preview half, made from a link too if `preview_judged`."""
+    data = WORK / f"unsaved-{tag}-{time.time_ns()}"
+    data.mkdir(parents=True)
+    url = json.dumps("file://" + str(f))
+    page = lambda pid, mode, link: (f'[[item.page]]\nid = "{pid}"\ntitle = "{f.name}"\nurl = {url}\nkind = "page"\n'
+                                    f'mode = "{mode}"\n' + ('link = "markdown"\n' if link else '') + "\n")
+    (data / "navigator.toml").write_text('version = 7\n\n[[item]]\nkind = "row"\nid = "e9"\n\n'
+                                         + page("e1", "split-edit", True) + page("e2", "split-preview", preview_judged))
+    return data
+
+
+def unsaved_focus(st, page, what):
+    """Selects lane e9 with `page` focused; waits for the arrangement."""
+    t = time.time()
+    # handled() doesn't match a select naming a page (its Debug form holds
+    # Some("…")), so the focus it gives is waited for instead.
+    st.send("pane", {"type": "select", "row": "e9", "page": page})
+    return logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == page, what, after=t)
+
+
+def scenario_markdown_unsaved_leave_split_held():
+    """The review of 4a29f2e: while a leave's question is up, every page
+    the leave would change is held, whichever half of a split it is
+    asked over.
+
+    Each run: lane e9 a split of leave-a.md, e1 its editor half made from
+    a link, edited; then leave-a.md's own address typed over e2, its
+    preview half (it and e1 would leave the link's text).
+    Run 1, e2 not made from a link: e2's text is not the edited one, so
+    the question is over e1, the other half. Home over e2 does nothing
+    (unsaved-held, e2 held by e1's question).
+    Run 2, e2 made from a link too: the question is over e2, the page
+    typed in. Home over e1 does nothing (unsaved-held, e1 held by e2's
+    question)."""
+    folder = WORK / f"unsaved-split-held-{time.time_ns()}"
+    folder.mkdir()
+    a = folder / "leave-a.md"
+    a.write_text("# A\n")
+    ua = "file://" + str(a)
+    label = "W5 unsaved: a leave holds both halves of a split"
+    for run, (preview_judged, over, other) in enumerate([(False, "e1", "e2"), (True, "e2", "e1")], 1):
+        home, downloads = unsaved_home(f"split-held-{run}")
+        seen = {}
+
+        def drive(st, over=over, other=other, seen=seen):
+            wid = window_id()
+            if not (wid and bar_ready() and unsaved_select(st)):
+                return
+            if not (md_opened("e1", ua, 0, "the editor half opened") and logged(is_event("editor-ready", entry="e1"), "its bar ready")
+                    and md_opened("e2", ua, 0, "the preview half opened")):
+                return
+            if not unsaved_focus(st, "e1", "the editor half focused"):
+                return
+            ed_wait_text(st, "e1", "# A\n", "the file's text")
+            xdo("key", "ctrl+End")
+            xdo("type", "A1")
+            if ed_wait_text(st, "e1", "# A\nA1", "the edit typed in e1") != "# A\nA1":
+                return
+            if not unsaved_focus(st, "e2", "the preview half focused"):
+                return
+            t = time.time()
+            type_address(wid, ua)
+            if not unsaved_asked(over, "leave", t, f"leave-a.md's address typed over e2, asked over {over}"):
+                return
+            time.sleep(0.5)
+            if not unsaved_focus(st, other, f"{other} focused while the question is up"):
+                return
+            t = seen["t home"] = time.time()
+            handled(st, "bar", {"type": "home"})
+            seen["held"] = logged(is_event("unsaved-held", entry=other), f"Home over {other}: held", after=t)
+            time.sleep(0.5)
+            seen["t settled"] = time.time()
+            seen["end"] = time.time()
+
+        ev = events(steps_run(None, drive, data_dir=unsaved_split_rows(f"split-held-{run}", a, preview_judged),
+                              extra={"HOME": str(home)}))
+        name = f"{label}, run {run} (asked over {over})"
+        held = (seen.get("held") or {}).get("detail") or {}
+        homed = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["detail"].get("entry") == other
+                 and e["t"] >= seen.get("t home", float("inf"))]
+        check(f"{name}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+        check(f"{name}: Home over {other} while the question is over {over} does nothing: {other} is held by it",
+              held.get("held") == over and homed == [], {"held": held, "opened": homed})
+        check(f"{name}: nothing was downloaded; the file on disk is as it was",
+              list(downloads.iterdir()) == [] and a.read_text() == "# A\n")
+
+
+def scenario_markdown_unsaved_full_screen():
+    """The review of 4a29f2e: a question asked while another page is full
+    screen asks WebKit to take it out, and the browser counts the page
+    full screen until WebKit says it has left (its Left event), then lays
+    the rows out again.
+
+    (A window manager granting full screen.) e1 leave-a.md edited beside
+    e3, a page that goes full screen on a click. Ctrl+Q there: the views
+    are still arranged full screen (arrange-full-screen) until e3's Left;
+    after it, they are arranged in the rows (arrange), and the quit's
+    question is over e1. Escape."""
+    home, downloads = unsaved_home("full-screen")
+    folder = WORK / f"unsaved-full-screen-{time.time_ns()}"
+    folder.mkdir()
+    a = folder / "leave-a.md"
+    a.write_text("# A\n")
+    ua = "file://" + str(a)
+    page = "https://public.test:8443/fs-delayed?n=Q&d=0"
+    fs = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "leave-a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "F1", "# A\nF1", "leave-a.md, edited") is None:
+            return
+        t = click_window(wid, 900, 400)
+        if not wait_server(lambda p: fsd(p) == "/report/fsd-clicked?n=Q", "the page's click", after=t):
+            return
+        if not logged(lambda e: e["event"] == "arrange-full-screen", "the page full screen", after=t):
+            return
+        time.sleep(0.5)
+        t = fs["t quit"] = time.time()
+        xdo("key", "ctrl+q")
+        fs["asked"] = unsaved_asked("e1", "quit", t, "Ctrl+Q in full screen")
+        fs["left"] = logged(is_event("full-screen", entry="e3", change="Left"), "WebKit's Left for e3", after=t)
+        fs["after"] = fs["left"] and logged(lambda e: e["event"] == "arrange" and "e1" in e["detail"]["shown"],
+                                            "the rows arranged after the Left", after=fs["left"]["t"])
+        xdo("key", "Escape")
+        fs["end"] = time.time()
+
+    data = WORK / f"unsaved-full-screen-{time.time_ns()}"
+    write_rows(data, [("e9", ("e1", ua, "page"), ("e3", page, "page"))])
+    reset_server_log()
+    with fullscreen_wm():
+        ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+    label = "W5 unsaved: asked while a page is full screen"
+    left_t = (fs.get("left") or {}).get("t", 0)
+    still = [e["t"] for e in ev if e["event"] == "arrange-full-screen" and fs.get("t quit", float("inf")) <= e["t"] <= left_t]
+    rows_before = [e["t"] for e in ev if e["event"] == "arrange" and fs.get("t quit", float("inf")) <= e["t"] < left_t]
+    check(f"{label}: control: every step was reached", fs.get("end") is not None, sorted(fs))
+    check(f"{label}: Ctrl+Q asks over e1, and e3 leaves full screen", bool(fs.get("asked")) and bool(fs.get("left")))
+    check(f"{label}: until WebKit's Left the browser still counts e3 full screen (arranged full screen, not in the rows)",
+          still != [] and rows_before == [], {"full screen": still, "rows": rows_before})
+    check(f"{label}: the Left clears it: the rows are arranged again after it", bool(fs.get("after")))
+    check(f"{label}: nothing was downloaded; the file on disk is as it was", list(downloads.iterdir()) == [] and a.read_text() == "# A\n")
+
+
+def scenario_quit_command():
+    """W5 task 11: Quit, Ctrl+Q and the ☰ menu's last item on Linux, is
+    closing the window: with unsaved edits it asks about each file
+    (markdown-unsaved-quit's flow), Cancel stops it; with none it quits at
+    once.
+
+    a.md alone in its lane, edited.
+    1. Ctrl+Q in the editor: asked (then quit) over e1; Escape (Cancel):
+       the quit stops, the browser stays (no window-close).
+    2. The ☰ menu's Quit, clicked: asked again; Discard, clicked: the
+       browser saves and ends, status 0; a.md on disk as it was, nothing
+       downloaded.
+    And with no edits: Ctrl+Q ends the browser at once, asking nothing;
+    and so does the ☰ menu's Quit."""
+    home, downloads = unsaved_home("quit-command")
+    folder = WORK / f"quit-command-files-{time.time_ns()}"
+    folder.mkdir()
+    a = folder / "a.md"
+    a.write_text("# A\n")
+    seen = {}
+
+    def gone():
+        return wait_until(lambda: not xdo("search", "--onlyvisible", "--name", "Mako"), "the browser's window gone", x=True)
+
+    def menu_quit(st, wid, what):
+        arr, items = open_menu(st, wid, what)
+        r = (items or {}).get("item-quit", {}).get("rect")
+        key = ((items or {}).get("key-quit") or {}).get("text")
+        return (click_at(wid, r), key) if arr and r else (None, key)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "Q1", "# A\nQ1", "a.md, edited") is None:
+            return
+        t = seen["t1"] = time.time()
+        xdo("key", "ctrl+q")
+        seen["key"] = logged(is_event("command", command="quit"), "Ctrl+Q: the Quit command", after=t)
+        if not unsaved_asked("e1", "quit", t, "Ctrl+Q"):
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        seen["cancel"] = logged(is_event("unsaved-stopped", entry="e1", then="quit"), "Escape: the quit stopped", after=t)
+        time.sleep(0.5)
+        t, seen["menu key"] = menu_quit(st, wid, "the menu, edited")
+        seen["t2"] = t
+        if t is None:
+            return
+        asked = seen["menu"] = unsaved_asked("e1", "quit", t, "the ☰ menu's Quit")
+        if not asked:
+            return
+        seen["proc"] = CURRENT.get("proc")
+        t = unsaved_discard(wid, asked[2])
+        seen["discard"] = logged(is_event("unsaved-answer", entry="e1", answer="Discard"), "Discard clicked", after=t)
+        seen["closed"] = logged(lambda e: e["event"] == "window-close", "the browser saved and ended", after=t)
+        seen["gone"] = gone()
+        seen["end"] = time.time()
+
+    data = unsaved_rows("quit-command", a)
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+    label = "W5 Quit"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    closes = [e["t"] for e in ev if e["event"] == "window-close"]
+    check(f"{label}: Ctrl+Q with unsaved edits asks (quit) over the page; Escape (Cancel) stops the quit, the browser stays",
+          bool(seen.get("key")) and bool(seen.get("cancel")) and all(t >= seen.get("t2", float("inf")) for t in closes), closes)
+    check(f"{label}: the ☰ menu's Quit shows Ctrl+Q and asks too", bool(seen.get("menu")) and seen.get("menu key") == "Ctrl+Q",
+          seen.get("menu key"))
+    code = seen["proc"].returncode if seen.get("proc") else None
+    check(f"{label}: Discard ends the browser: saved, the window gone, status 0",
+          bool(seen.get("discard")) and len(closes) == 1 and seen.get("gone") is True and code == 0, {"closes": closes, "code": code})
+    check(f"{label}: nothing downloaded, a.md on disk as it was",
+          list(downloads.iterdir()) == [] and a.read_text() == "# A\n", [p.name for p in downloads.iterdir()])
+
+    for way in ("key", "menu"):
+        clean = {}
+
+        def drive_clean(st, way=way, clean=clean):
+            wid = window_id()
+            if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+                return
+            if unsaved_type(st, wid, "e1", "", "# A\n", "a.md, unedited") is None:
+                return
+            clean["proc"] = CURRENT.get("proc")
+            if way == "key":
+                t = time.time()
+                xdo("key", "ctrl+q")
+            else:
+                t, _ = menu_quit(st, wid, "the menu, unedited")
+                if t is None:
+                    return
+            clean["closed"] = logged(lambda e: e["event"] == "window-close", "the browser ended", after=t)
+            clean["gone"] = gone()
+
+        data = unsaved_rows(f"quit-command-clean-{way}", a)
+        ev = events(steps_run(None, drive_clean, data_dir=data, extra={"HOME": str(home)}))
+        code = clean["proc"].returncode if clean.get("proc") else None
+        what = "Ctrl+Q" if way == "key" else "the ☰ menu's Quit"
+        check(f"{label}: with no unsaved edits {what} ends the browser at once, asking nothing, status 0",
+              bool(clean.get("closed")) and clean.get("gone") is True and code == 0
+              and [e for e in ev if e["event"] == "unsaved-asked"] == [], code)
+
+
 # ---------------------------------------------------------------- W6: the table grid
 #
 # A CSV, Parquet, JSON or Arrow file typed as a file: address opens in the
@@ -36011,14 +40259,14 @@ def scenario_table_errors():
             and grid_probe(st, "edge")
         t, failed = table_typed(st, bad, "e1", bad.name, kind="failed")
         seen[bad.name] = failed and {"reply": failed["detail"], "grid": grid_probe(st, bad.name)}
-        # A JSON file opens as text; Open as Table, from the ☰ menu, asks
+        # A JSON file opens as text; Open as Table, from the ☰ menu's View, asks
         # the grid for it (table-json).
         t = time.time()
         if not (handled(st, "bar", {"type": "navigate", "input": "file://" + str(pretty)})
                 and logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
                            and e["detail"]["url"] == "file://" + str(pretty), "pretty.json loaded as text", after=t)):
             return
-        _, items = open_menu(st, wid, "Open as Table on pretty.json")
+        _, items = open_menu_at(st, wid, "View", "Open as Table on pretty.json")
         r = (items or {}).get("item-open-as-table", {}).get("rect")
         if not r:
             return
@@ -36239,6 +40487,14 @@ def scenario_table_ways_in():
                              "the drag source's file window", x=True, pids=[src.pid])
             if not (wid and fid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
                 return
+            # The source's other window (spike-source, at 500,0, unused
+            # here) covers the launcher's fourth card, the Table card since
+            # W5's New Markdown card came before it: unmapped, so the click
+            # on the card reaches the browser.
+            other = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "^spike-source$").split(),
+                               "the drag source's other window", x=True, pids=[src.pid])
+            for w in other or []:
+                xdo("windowunmap", "--sync", w)
             bo, fo = window_origin(wid), window_origin(fid[0])
             native, on_launcher = (fo[0] + 200, fo[1] + 20), (bo[0] + 300, bo[1] + 600)
             # 1. Dropped on the launcher.
@@ -36390,8 +40646,18 @@ def scenario_table_json():
                                  f"{what} loaded as text", after=after)
 
     def menu_item(wid, what):
-        _, items = open_menu(st_ref["st"], wid, what)
+        _, items = open_menu_at(st_ref["st"], wid, "View", what)
         return (items or {}).get("item-open-as-table")
+
+    def close_menu(what):
+        """Escape from View back to the top level, and again to close the
+        menu (W5's submenus); waits for it to close."""
+        t = time.time()
+        xdo("key", "Escape")
+        if menu_level_shown(None, t, f"back to the top level ({what})"):
+            t = time.time()
+            xdo("key", "Escape")
+            popup_closed(t, f"by Escape ({what})")
 
     st_ref = {}
 
@@ -36416,7 +40682,7 @@ def scenario_table_json():
         seen["menu grid"] = table_opened("e1", url(js), t, "people.json in the grid from the menu")
         seen["menu grid view"] = grid_probe(st, "json from the menu")
         seen["item after"] = menu_item(wid, "on people.json as a table")
-        xdo("key", "Escape")
+        close_menu("on people.json as a table")
         # 2. A CSV: in the grid by itself, the item greyed.
         t = time.time()
         if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New's launcher")):
@@ -36424,7 +40690,7 @@ def scenario_table_json():
         t, opened = table_typed(st, csv, "e3", "people.csv")
         seen["csv"] = opened
         seen["csv item"] = menu_item(wid, "on people.csv")
-        xdo("key", "Escape")
+        close_menu("on people.csv")
         seen["csv right"] = right_menu(wid, "people.csv's grid")
         for name, address in (("html", url(folder / "page.html")), ("remote", remote)):
             t = time.time()
@@ -37302,7 +41568,7 @@ SCENARIOS = {
     "logind-wake": scenario_logind_wake,
     "downloads": scenario_downloads,
     "download-buttons": scenario_download_buttons,
-    "downloads-panel": scenario_downloads_panel,
+    "downloads-panel": scenario_right_pane_downloads,
     "anchoring": scenario_anchoring,
     "own-anchoring": scenario_own_anchoring,
     "anchor-vanished": scenario_anchor_vanished,
@@ -37409,6 +41675,7 @@ SCENARIOS = {
     "bar-buttons": scenario_bar_buttons,
     "bar-order": scenario_bar_order,
     "menu": scenario_menu,
+    "menu-markdown": scenario_menu_markdown,
     "menu-full-screen": scenario_menu_full_screen,
     "clear-browsing-data": scenario_clear_browsing_data,
     "shortcuts": scenario_shortcuts,
@@ -37454,6 +41721,40 @@ SCENARIOS = {
     "markdown-behind-relaunch": scenario_markdown_behind_relaunch,
     "markdown-viewer-relaunch": scenario_markdown_viewer_relaunch,
     "markdown-stall": scenario_markdown_stall,
+    "markdown-edit-toggle": scenario_markdown_edit_toggle,
+    "markdown-split": scenario_markdown_split,
+    "markdown-split-relaunch": scenario_markdown_split_relaunch,
+    "markdown-render-burst": scenario_markdown_render_burst,
+    "markdown-scroll-kept": scenario_markdown_scroll_kept,
+    "markdown-crlf": scenario_markdown_crlf,
+    "markdown-render-busy": scenario_markdown_render_busy,
+    "markdown-split-judged": scenario_markdown_split_judged,
+    "markdown-failed-retry": scenario_markdown_failed_retry,
+    "markdown-render-self-image": scenario_markdown_render_self_image,
+    "markdown-split-named": scenario_markdown_split_named,
+    "markdown-editor-drag": scenario_markdown_editor_drag,
+    "markdown-judged-doc": scenario_markdown_judged_doc,
+    "markdown-download": scenario_markdown_download,
+    "markdown-download-fail": scenario_markdown_download_fail,
+    "markdown-download-page-gone": scenario_markdown_download_page_gone,
+    "markdown-download-waiting": scenario_markdown_download_waiting,
+    "markdown-doc-pruned": scenario_markdown_doc_pruned,
+    "markdown-unsaved-close": scenario_markdown_unsaved_close,
+    "markdown-unsaved-long-name": scenario_markdown_unsaved_long_name,
+    "markdown-unsaved-download": scenario_markdown_unsaved_download,
+    "markdown-unsaved-rules": scenario_markdown_unsaved_rules,
+    "markdown-unsaved-quit": scenario_markdown_unsaved_quit,
+    "quit-command": scenario_quit_command,
+    "markdown-unsaved-leave": scenario_markdown_unsaved_leave,
+    "markdown-unsaved-leave-more": scenario_markdown_unsaved_leave_more,
+    "markdown-unsaved-leave-flip": scenario_markdown_unsaved_leave_flip,
+    "markdown-unsaved-leave-write": scenario_markdown_unsaved_leave_write,
+    "markdown-unsaved-leave-split-held": scenario_markdown_unsaved_leave_split_held,
+    "markdown-unsaved-full-screen": scenario_markdown_unsaved_full_screen,
+    "markdown-ways-to-edit": scenario_markdown_ways_to_edit,
+    "markdown-new": scenario_markdown_new,
+    "markdown-new-unsaved": scenario_markdown_new_unsaved,
+    "markdown-new-refused": scenario_markdown_new_refused,
     "sidebar-tabs": scenario_sidebar_tabs,
     "history-clear": scenario_history_clear,
     "settings": scenario_settings,
@@ -37472,12 +41773,14 @@ SCENARIOS = {
     "notice-suggest": scenario_notice_suggest,
     "notice-find": scenario_notice_find,
     "notice-dialog": scenario_notice_dialog,
+    "right-pane": scenario_right_pane,
     "appearance": scenario_appearance,
     "trust-fixed-history": scenario_trust_fixed_history,
     "trust-fixed-site-data": scenario_trust_fixed_site_data,
     "trust-fixed-blocking": scenario_trust_fixed_blocking,
     "trust-during-drag": scenario_trust_during_drag,
     "settings-controls": scenario_settings_controls,
+    "settings-tabs": scenario_settings_tabs,
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,
     "blocklists-popups": scenario_blocklists_popups,

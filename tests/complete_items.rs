@@ -36,6 +36,8 @@ const ENFORCED: &[&str] = &[
     "src/main.tests.md",
     "src/markdown.md",
     "src/markdown.tests.md",
+    "src/editor.md",
+    "src/editor.tests.md",
     "src/table.md",
     "src/table.tests.md",
     "src/testlog.md",

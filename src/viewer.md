@@ -71,7 +71,9 @@ about it. Back, forward and reload go to addresses the view has already been
 allowed, and are judged as a page's navigation would be, by the hook.
 
 The checks, in order: a target that doesn't parse is refused; a typed
-`javascript:` URL is refused; a URL with a username or password is refused,
+`javascript:` URL is refused; a new document's address (`mako-new:`,
+`markdown.md`, "A new document") is refused, typed or not: only the
+browser's own New Markdown makes one, never through a navigation; a URL with a username or password is refused,
 whatever its scheme; plain `http:` is refused unless its host is on the
 local machine or the local network. Everything else is allowed, and left to
 WebKit.
@@ -88,6 +90,9 @@ pub fn check(target: &str, typed: bool) -> Decision {
     };
     if typed && url.scheme() == "javascript" {
         return Decision::Refuse(Reason::Script);
+    }
+    if url.scheme() == markdown::NEW_DOCUMENT {
+        return Decision::Refuse(Reason::NewDocument);
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Decision::Refuse(Reason::Credentials);
@@ -120,6 +125,7 @@ A refusal carries a reason, which the user is shown. The reasons are:
 - `Script`: a typed `javascript:` URL.
 - `PlainHttp`: `http:` to a host that isn't on the local machine or the
   local network.
+- `NewDocument`: a new document's address, which only the browser makes.
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +134,7 @@ pub enum Reason {
     Credentials,
     Script,
     PlainHttp,
+    NewDocument,
 }
 ```
 
@@ -442,6 +449,15 @@ WebKit, so its tests run without a display.
 ```rust
 #[path = "markdown.rs"]
 pub mod markdown;
+```
+
+A Markdown page can be edited too (W5, D226): the text, held in Rust,
+and the editor page's messages are `editor` (`editor.md`), a module of
+its own for the same reason.
+
+```rust
+#[path = "editor.rs"]
+pub mod editor;
 ```
 
 ### A page's icon
@@ -1253,7 +1269,7 @@ pub enum Ended {
 ```
 
 When a shell ends, its terminal row ends with it (D53), and `main.md`
-gives `notice` as a notice in the notice pane (`main.md`, "The notices"). A clean exit gives no notice; any
+gives `notice` as a notice in the right pane (`main.md`, "The notices"). A clean exit gives no notice; any
 other end gives a one-line sentence saying it was an error, and why. Signal
 descriptions and error messages come from outside this code, so any control
 character in the sentence, a line break for instance, is replaced with a

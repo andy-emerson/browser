@@ -1212,6 +1212,40 @@ pub fn is_md(path: &Path) -> bool {
 }
 ```
 
+### A new document
+
+A new document (W5 task 5: the launcher's New Markdown card) is a
+Markdown page with no file: titled "Untitled", as TextEdit, GNOME Text
+Editor and Typora title one, and downloaded as `Untitled.md`. It is a
+web page in the navigator too, and needs an address, which is its
+identity for the run: one file's pages share one text (E4), and the two
+halves of a new document's split share one in the same way, by the
+address they share. `new_document` is the address of the `n`th, on a
+scheme of our own, `mako-new` (`is_new_document`). Anyone can write such
+an address, so its scheme alone is no proof it is ours: main opens a page
+as a new document only at an address its New Markdown made this run, and
+the request policy refuses `mako-new:` to every navigation, typed,
+dropped or a page's own (`viewer::check`; `main.md`, "A new document").
+The address lives only in memory: the navigator's file never holds one
+(`ui.md`, "The file": a new document's page is left out when the
+navigator is written), the history records only `http`, `https` and
+`file`, a favorite is one of those three too, and the bar shows a new
+document's address as empty (`main.md`, "Telling the bar and the
+pane"). So a new document doesn't outlive the run: its edits are lost at
+quit, as any unsaved edits are (E5), and its page isn't restored.
+
+```rust
+pub const NEW_DOCUMENT: &str = "mako-new";
+
+pub fn new_document(n: u64) -> String {
+    format!("{NEW_DOCUMENT}:{n}")
+}
+
+pub fn is_new_document(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| u.scheme() == NEW_DOCUMENT)
+}
+```
+
 ### Addresses in the view
 
 The view never loads a `file:` address. Its page and everything the page
@@ -1261,6 +1295,16 @@ refused (`moved`) and nothing of the file it leads to is read. A page the
 user named (typed, dropped, picked) is not `judged`: its name may lead
 elsewhere, as a dotfiles manager's links do (`render`).
 
+A new document's reach (`Reach::new_document`) has no file and no
+folder (`new`): it is named `/Untitled.md`, which gives the page its
+address in the view (`mako-md://local/Untitled.md`) and a download its
+name, and nothing of the disk is ever read for it. Its read is the empty
+text (`read`), every file is refused before anything is opened (`local`:
+an image; `link_file`: a link to a `.md` or a table file, which from a
+file's page opens wherever it is, W6), and its title is
+"Untitled" (`title`). So an image or a link in a new document reaches
+the web only, as a link to a web address does from any page.
+
 ```rust
 #[derive(Debug, Clone)]
 pub struct Reach {
@@ -1270,6 +1314,7 @@ pub struct Reach {
     folder: OnceLock<PathBuf>,
     page: String,
     judged: bool,
+    new: bool,
 }
 
 impl Reach {
@@ -1277,11 +1322,25 @@ impl Reach {
         let file = Url::parse(url).ok().filter(|u| u.scheme() == "file")?.to_file_path().ok()?;
         let parent = file.parent()?.to_path_buf();
         let page = format!("{ORIGIN}{}", Url::from_file_path(&file).ok()?.path());
-        Some(Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page, judged: false })
+        Some(Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page, judged: false, new: false })
+    }
+
+    pub fn new_document() -> Reach {
+        let (file, parent) = (PathBuf::from("/Untitled.md"), PathBuf::from("/"));
+        let page = format!("{ORIGIN}/Untitled.md");
+        Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page, judged: false, new: true }
     }
 
     pub fn judged(self) -> Reach {
         Reach { judged: true, ..self }
+    }
+
+    pub fn is_judged(&self) -> bool {
+        self.judged
+    }
+
+    pub fn is_new(&self) -> bool {
+        self.new
     }
 
     pub fn moved(&self) -> bool {
@@ -1375,6 +1434,9 @@ impl Reach {
 
     fn local(&self, address: &str) -> Result<(PathBuf, File, PathBuf), Refusal> {
         let named = self.named(address)?;
+        if self.new {
+            return Err(Refusal::NotFound);
+        }
         let (file, real) = open_in(self.folder(), &named)?;
         Ok((named, file, real))
     }
@@ -1698,6 +1760,9 @@ impl Reach {
     }
 
     fn link_file(&self, address: &str) -> Link {
+        if self.new {
+            return Link::Refused(Refusal::NotFound);
+        }
         if let Some(named) = self.named(address).ok().filter(|n| crate::grid::opens_by_itself(n)) {
             return match opens_anywhere(&named, crate::grid::opens_by_itself) {
                 Ok(file) => Link::Table(file),
@@ -1855,6 +1920,10 @@ dotfiles manager's) is shown, as the file the user opened. Text that isn't UTF-8
 U+FFFD, as browsers show a text file. `render_and_links` gives the
 page's links with their text too (`to_html_and_links`).
 
+A page being edited (W5) is rendered from its text instead
+(`render_text_and_links`): the editor's text, held in Rust, with the same
+page around it, and no file read.
+
 A `judged` page whose name now leads elsewhere (`moved`) is not
 rendered: `refused_page` says it was refused, and `Serving` answers it
 as such (`Answer::Moved`).
@@ -1864,6 +1933,9 @@ pub const MAX_BYTES: u64 = 4 << 20;
 
 impl Reach {
     pub fn title(&self) -> String {
+        if self.new {
+            return "Untitled".to_string();
+        }
         self.file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     }
 
@@ -1872,11 +1944,36 @@ impl Reach {
     }
 
     pub fn render_and_links(&self) -> (String, Vec<(String, String)>) {
-        let (body, links) = match self.opened().map(|file| read_capped(file, MAX_BYTES)) {
-            Some(Ok(Some(bytes))) => to_html_and_links(&String::from_utf8_lossy(&bytes)),
-            Some(Ok(None)) => ("<p>This file is too large to show: it is over 4 MB.</p>\n".to_string(), Vec::new()),
-            _ => ("<p>This file couldn't be read.</p>\n".to_string(), Vec::new()),
+        let (body, links) = match self.read() {
+            Read::Bytes(bytes) => to_html_and_links(&String::from_utf8_lossy(&bytes)),
+            Read::TooLarge => ("<p>This file is too large to show: it is over 4 MB.</p>\n".to_string(), Vec::new()),
+            Read::Unreadable => ("<p>This file couldn't be read.</p>\n".to_string(), Vec::new()),
         };
+        (page_html(&self.title(), &body), links)
+    }
+
+    pub fn read(&self) -> Read {
+        if self.new {
+            return Read::Bytes(Vec::new());
+        }
+        match self.opened().map(|file| read_capped(file, MAX_BYTES)) {
+            Some(Ok(Some(bytes))) => Read::Bytes(bytes),
+            Some(Ok(None)) => Read::TooLarge,
+            _ => Read::Unreadable,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Read {
+    Bytes(Vec<u8>),
+    TooLarge,
+    Unreadable,
+}
+
+impl Reach {
+    pub fn render_text_and_links(&self, text: &str) -> (String, Vec<(String, String)>) {
+        let (body, links) = to_html_and_links(text);
         (page_html(&self.title(), &body), links)
     }
 
@@ -1886,7 +1983,11 @@ impl Reach {
 }
 ```
 
-`opened` is that open: the page's file, opened bounded by the folder of
+`read` is the file's bytes as `render` reads them, by the same steps and
+bounds, or why there are none: the editor reads its text with it (W5),
+on the view's reader, so a file is edited by the rules it is shown by.
+
+`opened` is the open `read` makes: the page's file, opened bounded by the folder of
 the file it resolved to, or nothing if what was opened is not that file
 (`real`). The grid's reader opens a `judged` table file with it too
 (`grid.md`, "The reader"), so a table lane made from a link is held to
@@ -2071,7 +2172,11 @@ many.
   the page be served (`asked`). Anything else that asks for the page's
   address, an `img` naming the file itself, is refused (`Unasked`): it
   would render the file again for each, up to a second of work each
-  time. A navigation to a heading of the page (`#id`) asks nothing of
+  time. Only a document request may take the navigation's leave
+  (`answer_as` with `document`, which the wrapper tells by the request's
+  Accept header): an image of the page is refused outright and leaves it,
+  so it can't take the page's one serving from the reload that asked for
+  it (the review of ed2961e). `answer` is a document's answer. A navigation to a heading of the page (`#id`) asks nothing of
   the handler and leaves the page askable once more: one render at most.
 - **A budget of image bytes** (`PAGE_BUDGET`, 64 MiB) for each serving
   of the page: each image served is taken from it, and an image that
@@ -2080,6 +2185,12 @@ many.
   the engine) each cost their bytes, so no spelling makes one large
   image cost more than the budget. One image is at most
   `MAX_IMAGE_BYTES` (32 MiB; `TooLarge`).
+
+- **The text, when the page is being edited** (W5, `editor.md`): main
+  gives the serving the editor's text (`set_text`), and the page is
+  rendered from that, not read from the file, until it is taken away. The
+  images and every other rule are as for the file's own page: the same
+  folder, the same budget, the same policy, and no script.
 
 `Serving::link` is `Reach::link` with that first rule; `link_now` is
 `Reach::link_now` with it, the part the browser's thread may ask. A
@@ -2112,11 +2223,22 @@ pub struct Serving {
     asked: AtomicBool,
     left: AtomicU64,
     texts: Mutex<HashMap<String, String>>,
+    text: Mutex<Option<std::sync::Arc<str>>>,
 }
 
 impl Serving {
     pub fn new(reach: Reach) -> Serving {
-        Serving { reach, asked: AtomicBool::new(false), left: AtomicU64::new(PAGE_BUDGET), texts: Mutex::default() }
+        Serving { reach, asked: AtomicBool::new(false), left: AtomicU64::new(PAGE_BUDGET), texts: Mutex::default(), text: Mutex::default() }
+    }
+
+    pub fn set_text(&self, text: Option<std::sync::Arc<str>>) {
+        if let Ok(mut held) = self.text.lock() {
+            *held = text;
+        }
+    }
+
+    pub fn text(&self) -> Option<std::sync::Arc<str>> {
+        self.text.lock().ok().and_then(|t| t.clone())
     }
 
     pub fn link_text(&self, address: &str) -> String {
@@ -2149,15 +2271,22 @@ impl Serving {
     }
 
     pub fn answer(&self, address: &str) -> Answer {
+        self.answer_as(address, true)
+    }
+
+    pub fn answer_as(&self, address: &str, document: bool) -> Answer {
         if self.reach.is_page(address) {
-            if !self.asked.swap(false, Ordering::SeqCst) {
+            if !document || !self.asked.swap(false, Ordering::SeqCst) {
                 return Answer::Refused(Refusal::Unasked);
             }
             self.left.store(PAGE_BUDGET, Ordering::SeqCst);
             if self.reach.moved() {
                 return Answer::Moved(self.reach.refused_page());
             }
-            let (page, links) = self.reach.render_and_links();
+            let (page, links) = match self.text() {
+                Some(text) => self.reach.render_text_and_links(&text),
+                None => self.reach.render_and_links(),
+            };
             self.keep_texts(links);
             return Answer::Page(page);
         }

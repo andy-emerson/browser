@@ -54,6 +54,7 @@ use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use mako::ui::{Chord, Command, DownloadEvent, DownloadState, Holder, Key, Mods, Outline, Rect, Route, System};
+use mako::viewer::editor::{Question, Unsaved};
 use webkit2gtk::{DownloadExt, URIResponseExt, WebContextExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
@@ -78,7 +79,7 @@ the browser's keys (under "The keys").
 pub struct Container {
     fixed: gtk::Fixed,
     outline: Painted<Outline>,
-    clear: Painted<[Option<Rect>; 4]>,
+    clear: Painted<[Option<Rect>; 3]>,
     focused: Focused,
     keys: Rc<Keys>,
 }
@@ -125,7 +126,7 @@ are made at launch), is drawn over the panel wherever WebKit's drawing of
 the page reaches, while the pointer goes to the panel. How far that is
 depends on the sizes, for reasons in WebKit's drawing not looked into:
 at 600 by 400 it hides a panel's lower rows, at 1200 by 800 none of
-them (the downloads panel's on-screen check, `downloads-panel` in the
+them (the right pane's on-screen check, `downloads-panel` in the
 integration tests).
 
 So the container draws its children itself, as `GtkContainer` does: in
@@ -181,9 +182,9 @@ drops meant for the view: GTK finds a drop's widget as the topmost widget
 under the pointer and then looks only up its parents (B42, found with the
 dimming that was here before, D148). No other view is dimmed (D176).
 
-Painted over the views, it would be painted over the downloads panel too
-(D172), the find bar (D139), the popup (D180) and the notice pane (the
-Human, 2026-12-04), the views that lie over a page: they are
+Painted over the views, it would be painted over the find bar (D139),
+the popup (D180) and the right pane (the Human, 2026-12-04 and
+2026-12-05), the views that lie over a page: they are
 the browser's own, drawn above the page and its outline (the
 coordinator's ruling, T3). So while they are shown their places are left
 out of the painting (`clear`): a clip of the whole container less those
@@ -205,9 +206,9 @@ or the place left out, or none.
 ```rust
 type Painted<T> = Rc<Cell<Option<T>>>;
 
-fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 4]>) {
+fn new_outline(fixed: &gtk::Fixed) -> (Painted<Outline>, Painted<[Option<Rect>; 3]>) {
     let outline: Painted<Outline> = Rc::default();
-    let clear: Painted<[Option<Rect>; 4]> = Rc::default();
+    let clear: Painted<[Option<Rect>; 3]> = Rc::default();
     let (shown, kept) = (outline.clone(), clear.clone());
     fixed.connect_draw(move |fixed, cr| {
         draw_stacked(fixed, cr);
@@ -251,17 +252,24 @@ fn bands(r: Rect, b: f64) -> [(f64, f64, f64, f64); 4] {
 ```
 
 `outline` sets the outline to paint, none for none, and `keep_clear` the
-places it leaves out, the shown find bar's, downloads panel's and
-popup's, each or none; each has the `Fixed` drawn again where it changed.
+places it leaves out, the shown find bar's, right pane's and popup's,
+each or none; `keep_popup_clear` changes the popup's alone (the ☰ menu
+resized between arrangements, `main.md`, "The popup"); each has the
+`Fixed` drawn again where it changed.
 
 ```rust
 impl Container {
-    pub fn keep_clear(&self, clear: [Option<Rect>; 4]) {
+    pub fn keep_clear(&self, clear: [Option<Rect>; 3]) {
         let clear = clear.iter().any(Option::is_some).then_some(clear);
         if self.clear.get() != clear {
             self.clear.set(clear);
             self.fixed.queue_draw();
         }
+    }
+
+    pub fn keep_popup_clear(&self, popup: Option<Rect>) {
+        let [find, right, _] = self.clear.get().unwrap_or([None; 3]);
+        self.keep_clear([find, right, popup]);
     }
 
     pub fn outline(&self, outline: Option<Outline>) {
@@ -301,8 +309,8 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32, seen: bool
 ### Over the others
 
 The views tile the window (`ui.md`), all but the ones over the pages:
-the downloads panel (D172), the find bar, the popup, the suggestion list
-and the notice pane. GTK stacks a widget's window made later over
+the find bar, the popup, the suggestion list and the right pane. GTK
+stacks a widget's window made later over
 its siblings, and a page's view, a dialog's panel and a divider can be
 made after a panel's view, which is made at launch, so `raise` puts a
 view's window over every sibling's, which puts the view on top both for
@@ -376,8 +384,7 @@ state says, so a pointer passing over it, or a drag with another button,
 does nothing.
 
 `on_press` is called for a press of any button on the strip, which moves
-nothing (a press alone isn't a drag); main closes the downloads panel on
-it (D172).
+nothing (a press alone isn't a drag); main closes the popup on it.
 
 The x is taken from the pointer's position on the screen, less the
 container's, rather than from the event's position in the strip, because
@@ -584,7 +591,6 @@ pub fn build_content(
     };
     let view = container.build(builder)?;
     judge_navigations(&view, navigate, behind, on_link);
-    keys_after_page(&view, container.keys.clone());
     container.mark_keyboard(&view, Holder::Page);
     if opener.is_none() && !keeps_site_data {
         downloads.watch(&view);
@@ -721,9 +727,11 @@ pub fn build_markdown(
     builder: WebViewBuilder,
     navigate: impl Fn(String) -> bool + 'static,
     on_link: impl Fn(i64, &str) + 'static,
+    ended: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
     let view = container.build(builder)?;
     judge_navigations(&view, navigate, |_| {}, on_link);
+    on_process_ended(&view, ended);
     Ok(view)
 }
 ```
@@ -1149,7 +1157,7 @@ it is about to show; returning `false` lets it show) to
 `show-option-menu` (returning `false`
 lets WebKit show its own) to that menu's `close`. Each menu takes GTK's grab, and the window is then reported as having
 lost the keyboard (tao's `Focused(false)`; seen in T3's review, round 3,
-on a right-click in the downloads panel, and in M6 T8 on a `<select>`'s
+on a right-click in D172's downloads panel, and in M6 T8 on a `<select>`'s
 list in a view over the page), so main asks this before it
 takes a focus loss for the user leaving the window. The dismissal is
 logged (`menu-dismissed`) with whether the window is active then
@@ -1923,7 +1931,11 @@ and acted on there.
 What holds the keyboard is read from GTK's own focus, at each key: the
 view with GTK's focus is a web page's or a terminal's if it was marked so
 as it was made (`mark_keyboard`: `build_content` marks each content view,
-and `main.rs` each terminal); anything else (the bar, the pane, the
+`wrapper/mod.md` each Markdown page's two views, the preview and the
+editor's page, and `main.rs` each terminal); a view marked as a page is
+given the handler for the keys a page hears first (`keys_after_page`,
+below), so every view marked a page has it, a Markdown page's too, whose
+Reload key never reached the browser before W5 for want of it; anything else (the bar, the pane, the
 launcher, an error page, a dialog's panel over the page) is one of the
 browser's own (`Holder::Ours`). It isn't what `main.rs` last arranged: a
 click moves GTK's focus at once, before the browser hears of the click
@@ -1976,6 +1988,10 @@ impl Container {
         let mut marked = self.keys.marked.borrow_mut();
         marked.retain(|(w, _)| w.upgrade().is_some());
         marked.push((widget.downgrade(), holder));
+        drop(marked);
+        if holder == Holder::Page {
+            keys_after_page(view, self.keys.clone());
+        }
     }
 }
 ```
@@ -2067,7 +2083,8 @@ another view gets that key, and the first view's flag stays set: the
 next key the user gives that view is let go by, and never reaches its
 page. Seen in the `find` scenario under CPU load: Ctrl+J in the find bar,
 whose Ctrl the bar's page answered only after J had opened the
-downloads panel and given it the keyboard; once the panel closed, the
+downloads panel (now the right pane) and given it the keyboard; once it
+closed, the
 Escape that should close the find bar was lost (M6 T31). The other view
 got a key that wasn't its own, too: a page's late Return could reach a
 terminal the user had clicked meanwhile, and run its line.
@@ -3071,10 +3088,18 @@ It is run with
 `evaluate_javascript` (WebKitGTK 2.40), which replaced the deprecated
 `run_javascript_in_world`.
 
+`leave_full_screen` takes a page out of full screen the same way, for
+`main.rs`: before it asks about unsaved edits over another page, which
+the full-screen page would hide (W5 task 12's review).
+
 ```rust
 fn exit_full_screen(view: &webkit2gtk::WebView) {
     let exit = "void document.exitFullscreen().catch(() => {})";
     view.evaluate_javascript(exit, Some("mako-full-screen"), None, None::<&gio::Cancellable>, |_| {});
+}
+
+pub fn leave_full_screen(view: &WebView) {
+    exit_full_screen(&view.webview());
 }
 ```
 
@@ -3495,11 +3520,20 @@ one here, and is shown finished, as WebKit reports it.
 The handlers hold no reference to the download, which holds them, so
 nothing keeps it alive in a cycle: `running` holds it until it ends.
 
+`number` takes the next number for a download of the browser's own, not
+the engine's: a Markdown page's text downloaded (W5, `wrapper/mod.md`,
+`save_download`), listed as any download is.
+
 ```rust
 impl Downloads {
-    fn follow(&self, download: &webkit2gtk::Download) {
+    pub fn number(&self) -> u64 {
         let id = self.next.get();
         self.next.set(id + 1);
+        id
+    }
+
+    fn follow(&self, download: &webkit2gtk::Download) {
+        let id = self.number();
         self.running.borrow_mut().insert(id, download.clone());
         (self.report)(id, DownloadEvent::Started);
         let report = self.report.clone();
@@ -3659,17 +3693,34 @@ fn page_host(webview: &webkit2gtk::WebView) -> Option<String> {
 ### What is asked, and the answer
 
 `Reply` is WebKit's object for one dialog, which is answered through it,
-and, for a sign-in, what its password is kept under (`SignInKey`, below).
+and, for a sign-in, what its password is kept under (`SignInKey`, below);
+or, for the browser's own question about unsaved edits (`ask_unsaved`,
+below), what to call with its answer.
 
 ```rust
 enum Reply {
     Script(webkit2gtk::ScriptDialog),
     SignIn(webkit2gtk::AuthenticationRequest, SignInKey),
+    Unsaved(Box<dyn FnOnce(Unsaved)>),
 }
 ```
 
-`give` answers it, once, with what was typed into the dialog's fields, or
-`None` if it was cancelled, through WebKitGTK's calls for each kind:
+`Pressed` is how a dialog was answered: OK (its default button, or
+Return), Cancel (or Escape), or its third button, which only the
+question about unsaved edits has (Discard).
+
+```rust
+#[derive(Clone, Copy, PartialEq)]
+enum Pressed {
+    Ok,
+    Cancel,
+    Other,
+}
+```
+
+`give` answers it, once, with how it was answered and what was typed into
+its fields, through WebKitGTK's calls for each kind (the fields count
+only for OK; anything else is a cancel):
 
 - an alert just goes on (`webkit_script_dialog_close`);
 - a confirm, and the leave question, answer whether OK (Leave) was
@@ -3682,7 +3733,9 @@ enum Reply {
   (`webkit_authentication_request_authenticate`), which is also kept
   (`SignInKey::keep`), or, cancelled,
   no credential: the load goes on without one and the server's own 401
-  page shows, as WebKit's own Cancel does (`WebKitAuthenticationDialog.cpp`).
+  page shows, as WebKit's own Cancel does (`WebKitAuthenticationDialog.cpp`);
+- the question about unsaved edits calls its answer: Download for OK,
+  Discard for the third button, Cancel for Cancel.
 
 The `ScriptDialog` is released when the reply goes; WebKit holds no
 reference of its own once its signal has returned. A sign-in's credential
@@ -3698,8 +3751,9 @@ a clear; an untrusted one as long as the view's store (M5 T18, R1;
 
 ```rust
 impl Reply {
-    fn give(self, typed: Option<Vec<String>>) {
+    fn give(self, pressed: Pressed, typed: Vec<String>) {
         use webkit2gtk::ScriptDialogType;
+        let typed = (pressed == Pressed::Ok).then_some(typed);
         match self {
             Reply::Script(dialog) => {
                 match dialog.dialog_type() {
@@ -3729,6 +3783,11 @@ impl Reply {
                 };
                 authenticate(&request, credential.as_ref());
             }
+            Reply::Unsaved(answered) => answered(match pressed {
+                Pressed::Ok => Unsaved::Download,
+                Pressed::Other => Unsaved::Discard,
+                Pressed::Cancel => Unsaved::Cancel,
+            }),
         }
     }
 }
@@ -3760,8 +3819,9 @@ struct FieldSpec {
 ```
 
 `Asked` is one dialog: its kind (for the test log), heading, words,
-fields, the titles of its two buttons (an alert has OK only), and its
-reply until it is given.
+fields, the titles of its buttons (an alert has OK only; only the
+question about unsaved edits has a third, `other`), and its reply until
+it is given.
 
 ```rust
 struct Asked {
@@ -3771,6 +3831,7 @@ struct Asked {
     fields: Vec<FieldSpec>,
     ok: &'static str,
     cancel: Option<&'static str>,
+    other: Option<&'static str>,
     reply: Option<Reply>,
 }
 ```
@@ -3786,9 +3847,9 @@ reference does, `WebKitWebView.cpp` and `WebKitAuthenticationRequest.cpp`).
 
 ```rust
 impl Asked {
-    fn answer(mut self, typed: Option<Vec<String>>) {
+    fn answer(mut self, pressed: Pressed, typed: Vec<String>) {
         if let Some(reply) = self.reply.take() {
-            reply.give(typed);
+            reply.give(pressed, typed);
         }
     }
 
@@ -3806,7 +3867,7 @@ impl Asked {
 impl Drop for Asked {
     fn drop(&mut self) {
         if let Some(reply) = self.reply.take() {
-            reply.give(None);
+            reply.give(Pressed::Cancel, Vec::new());
         }
     }
 }
@@ -3838,7 +3899,7 @@ fn script_asked(host: Option<&str>, dialog: &webkit2gtk::ScriptDialog) -> Asked 
         _ => ("alert", message, Vec::new(), "OK", None),
     };
     let heading = dialog_title(host);
-    Asked { kind, heading, text, fields, ok, cancel, reply: Some(Reply::Script(dialog.clone())) }
+    Asked { kind, heading, text, fields, ok, cancel, other: None, reply: Some(Reply::Script(dialog.clone())) }
 }
 ```
 
@@ -3863,6 +3924,7 @@ fn sign_in_asked(request: &webkit2gtk::AuthenticationRequest, key: SignInKey) ->
         fields,
         ok: "OK",
         cancel: Some("Cancel"),
+        other: None,
         reply: Some(Reply::SignIn(request.clone(), key)),
     }
 }
@@ -4087,7 +4149,8 @@ Each content view's `Dialogs` is found from the view by its address
 (`DIALOGS`): `end_page_dialogs`, `focus`, `place` and `on_click` are given
 only the view. The entry is made with the view (`watch_dialogs`) and taken
 out when the view is destroyed, so an address is never reused while its
-entry is there. Trusted views have none.
+entry is there. Of our own views only a Markdown page's two have one
+(`watch_questions`, below).
 
 ```rust
 thread_local! {
@@ -4127,7 +4190,8 @@ the view's `Dialogs` and connects:
   `false`, so the failure goes on to the handler `build_content` connects
   after this one, and from there to our error page or WebKit's own), and the end of the
   page's process (`web-process-terminated`);
-- the view's `destroy`, which takes the entry out and the panel off.
+- the view's `destroy`, which takes the entry out and the panel off
+  (`new_dialogs`).
 
 The handlers hold the `Dialogs` weakly; the entry holds it strongly.
 
@@ -4140,23 +4204,7 @@ fn watch_dialogs(
     sent: Box<dyn Fn(String, String)>,
 ) {
     let webview = view.webview();
-    let (width, height) = webview.size_request();
-    let dialogs = Rc::new(Dialogs {
-        webview: webview.downgrade(),
-        fixed: fixed.clone(),
-        at: Cell::new((0, 0, width, height)),
-        seen: Cell::new(true),
-        queue: RefCell::default(),
-        panel: RefCell::new(None),
-        shown: RefCell::new(None),
-        clicked: RefCell::new(None),
-        asked: RefCell::new(None),
-        focusable: Cell::new(webview.can_focus()),
-        page_host: RefCell::new(None),
-        keeps_site_data,
-    });
-    DIALOGS.with(|d| d.borrow_mut().insert(dialogs_key(&webview), dialogs.clone()));
-    style_dialogs();
+    let dialogs = new_dialogs(&webview, fixed, keeps_site_data);
     let me = Rc::downgrade(&dialogs);
     webview.connect_script_dialog(move |_, dialog| {
         if let Some(me) = me.upgrade() {
@@ -4213,11 +4261,76 @@ fn watch_dialogs(
             me.end_dialogs(Gone::Page);
         }
     });
+}
+```
+
+`new_dialogs` makes a view's `Dialogs`, enters it, and takes it out when
+the view is destroyed.
+
+```rust
+fn new_dialogs(webview: &webkit2gtk::WebView, fixed: &gtk::Fixed, keeps_site_data: bool) -> Rc<Dialogs> {
+    let (width, height) = webview.size_request();
+    let dialogs = Rc::new(Dialogs {
+        webview: webview.downgrade(),
+        fixed: fixed.clone(),
+        at: Cell::new((0, 0, width, height)),
+        seen: Cell::new(true),
+        queue: RefCell::default(),
+        panel: RefCell::new(None),
+        shown: RefCell::new(None),
+        clicked: RefCell::new(None),
+        asked: RefCell::new(None),
+        focusable: Cell::new(webview.can_focus()),
+        page_host: RefCell::new(None),
+        keeps_site_data,
+    });
+    DIALOGS.with(|d| d.borrow_mut().insert(dialogs_key(webview), dialogs.clone()));
+    style_dialogs();
     webview.connect_destroy(|webview| {
         if let Some(me) = DIALOGS.with(|d| d.borrow_mut().remove(&dialogs_key(webview))) {
             me.forget_all();
         }
     });
+    dialogs
+}
+```
+
+**The browser's own question.** A Markdown page's two views, its editor's
+page and its preview, are ours, and ask nothing of their own; but the
+browser asks about a file's unsaved edits over one of them (`main.md`,
+"Closing with unsaved edits"). `watch_questions`, called as each is built
+(`wrapper/mod.md`), gives the view a `Dialogs` with none of WebKit's
+signals connected, so nothing of the page's loads ends its dialog: a
+preview's render is a reload of its page. It is placed, focused and
+clicked as a content view's (`place`, `focus`, `on_click`).
+
+`ask_unsaved` shows the question in the view's box: the heading and
+words given, Download as OK (Return), Cancel (Escape), and Discard, the
+third button, at the box's other end, which no key answers (as on the
+Mac, where ⌘D answers Don't Save, a key this box doesn't take:
+unchecked as a choice). The answer is given to `answered`, once; if the
+view is destroyed first, never (`forget_all`), and the view's page has
+gone with it. It says whether it was asked: a view not watched has no
+box.
+
+```rust
+pub fn watch_questions(container: &Container, view: &WebView) {
+    new_dialogs(&view.webview(), &container.fixed, false);
+}
+
+pub fn ask_unsaved(view: &WebView, question: &Question, answered: Box<dyn FnOnce(Unsaved)>) -> bool {
+    let Some(dialogs) = dialogs_of(&view.webview()) else { return false };
+    dialogs.push(Asked {
+        kind: "unsaved",
+        heading: question.heading.clone(),
+        text: question.text.clone(),
+        fields: Vec::new(),
+        ok: mako::viewer::editor::DOWNLOAD,
+        cancel: Some(mako::viewer::editor::CANCEL),
+        other: Some(mako::viewer::editor::DISCARD),
+        reply: Some(Reply::Unsaved(answered)),
+    });
+    true
 }
 ```
 
@@ -4293,9 +4406,9 @@ fn new_panel(me: &Rc<Dialogs>) -> gtk::Layout {
         let Some(me) = keyed.upgrade() else { return glib::Propagation::Stop };
         let k = event.keyval();
         if k == key::Escape {
-            me.answer(false);
+            me.answer(Pressed::Cancel);
         } else if k == key::Return || k == key::KP_Enter || k == key::ISO_Enter {
-            me.answer(true);
+            me.answer(Pressed::Ok);
         } else if k == key::Tab || k == key::KP_Tab || k == key::ISO_Left_Tab {
             let back = k == key::ISO_Left_Tab || event.state().contains(gdk::ModifierType::SHIFT_MASK);
             me.tab(back);
@@ -4580,7 +4693,7 @@ impl Dialogs {
 }
 ```
 
-`answer` answers the shown dialog, OK or Cancel: it reads the fields,
+`answer` answers the shown dialog, by the button pressed: it reads the fields,
 takes the box off the panel and the dialog out of the queue, and settles
 the panel, which shows the next, or, with none left, takes the panel off
 its view's container; if the keyboard was in the panel, it goes back to
@@ -4594,15 +4707,15 @@ here are freed only afterwards.
 
 ```rust
 impl Dialogs {
-    fn answer(self: &Rc<Self>, ok: bool) {
+    fn answer(self: &Rc<Self>, pressed: Pressed) {
         let focused = self.holds_focus();
         let Some(shown) = self.shown.borrow_mut().take() else { return };
-        let typed = ok.then(|| shown.fields.iter().map(|f| f.text().to_string()).collect());
+        let typed = shown.fields.iter().map(|f| f.text().to_string()).collect();
         self.take_down(&shown);
         let asked = self.queue.borrow_mut().pop_front();
         self.settle(focused);
         if let Some(asked) = asked {
-            asked.answer(typed);
+            asked.answer(pressed, typed);
         }
     }
 }
@@ -4800,7 +4913,15 @@ pub fn has_keyboard(view: &WebView) -> bool {
 The box is sized by `fit` and put in the middle of the panel by `centre`.
 From the top: the heading in bold, the page's words wrapped to the box's
 width in a scrolled area (left out if there are none), the fields, and at
-the bottom right OK, with Cancel to its left. Its look is
+the bottom right OK, with Cancel to its left; a third button (Discard,
+which only the question about unsaved edits has) apart from them, where
+the Mac's save question puts Don't Save: leftmost, at the bottom left,
+when the buttons are side by side (a button box puts a secondary child
+at the far end), and first, at the top, when a page too narrow for them
+stacks them (`fit`). A button box makes
+its buttons one width, the widest's; three of Download's width don't fit
+side by side in the box, so with a third button each is as wide as its
+own title. Its look is
 greys only (the Human's standing rule): `style_dialogs` gives the box,
 its fields and its buttons grey backgrounds, borders, focus and
 selection, in place of the theme's, whose focus and selection are
@@ -4839,24 +4960,37 @@ fn lay_out(me: &Rc<Dialogs>, asked: &Asked) -> Shown {
     let buttons = gtk::ButtonBox::new(gtk::Orientation::Horizontal);
     buttons.set_layout(gtk::ButtonBoxStyle::End);
     buttons.set_spacing(GAP);
-    if let Some(title) = asked.cancel {
-        buttons.add(&button(me, title, false));
+    if let Some(title) = asked.other {
+        let other = button(me, title, Pressed::Other);
+        buttons.add(&other);
+        buttons.set_child_secondary(&other, true);
     }
-    buttons.add(&button(me, asked.ok, true));
+    if let Some(title) = asked.cancel {
+        buttons.add(&button(me, title, Pressed::Cancel));
+    }
+    buttons.add(&button(me, asked.ok, Pressed::Ok));
+    if asked.other.is_some() {
+        for b in buttons.children() {
+            buttons.set_child_non_homogeneous(&b, true);
+        }
+    }
     dialog.pack_end(&buttons, false, false, 0);
     let (parts, row) = (fields.clone(), buttons.clone());
-    dialog.connect_size_allocate(move |_, _| log_parts(&heading, &parts, &row));
+    dialog.connect_size_allocate(move |d, _| log_parts(d.upcast_ref(), &heading, &parts, &row));
     Shown { dialog, message, fields, buttons }
 }
 ```
 
-`log_parts` tells the test log where the box's heading, fields and
+`log_parts` tells the test log where the box, its heading, fields and
 buttons are, in the window's coordinates, each time the box is laid out
 (after GTK has placed them, as `size-allocate` runs after its own
-handler): the scenarios read the box's own pixels there.
+handler): the scenarios read the box's own pixels there. It tells too
+the heading's text and the size its lines are drawn at (its Pango
+layout's), and whether they are ellipsized, so a scenario can see the
+heading is shown whole, inside its place.
 
 ```rust
-fn log_parts(heading: &gtk::Label, fields: &[gtk::Entry], buttons: &gtk::ButtonBox) {
+fn log_parts(dialog: &gtk::Widget, heading: &gtk::Label, fields: &[gtk::Entry], buttons: &gtk::ButtonBox) {
     if !crate::testlog::enabled() {
         return;
     }
@@ -4867,8 +5001,21 @@ fn log_parts(heading: &gtk::Label, fields: &[gtk::Entry], buttons: &gtk::ButtonB
         Some([x, y, a.width(), a.height()])
     };
     let fields: Vec<[i32; 4]> = fields.iter().filter_map(|f| rect(f.upcast_ref())).collect();
-    let buttons: Vec<[i32; 4]> = buttons.children().iter().filter_map(rect).collect();
-    crate::testlog::event!("dialog-parts", { "heading": rect(heading.upcast_ref()), "fields": fields, "buttons": buttons });
+    let children = buttons.children();
+    let labels: Vec<String> =
+        children.iter().map(|b| b.downcast_ref::<gtk::Button>().and_then(|b| b.label()).map_or_else(String::new, |l| l.to_string())).collect();
+    let buttons: Vec<[i32; 4]> = children.iter().filter_map(rect).collect();
+    let layout = heading.layout();
+    let drawn = layout.as_ref().map(|l| {
+        let (w, h) = l.pixel_size();
+        [w, h]
+    });
+    let ellipsized = layout.as_ref().is_some_and(|l| l.is_ellipsized());
+    crate::testlog::event!("dialog-parts", {
+        "box": rect(dialog), "heading": rect(heading.upcast_ref()), "heading_text": heading.text().to_string(),
+        "heading_drawn": drawn, "heading_ellipsized": ellipsized,
+        "fields": fields, "buttons": buttons, "labels": labels,
+    });
 }
 ```
 
@@ -4966,7 +5113,7 @@ fn text_field(me: &Rc<Dialogs>, spec: &FieldSpec) -> gtk::Entry {
     let me = Rc::downgrade(me);
     field.connect_activate(move |_| {
         if let Some(me) = me.upgrade() {
-            me.answer(true);
+            me.answer(Pressed::Ok);
         }
     });
     field
@@ -4990,17 +5137,18 @@ fn log_focus(me: &Rc<Dialogs>, widget: &gtk::Widget) {
 }
 ```
 
-`button` makes OK (`ok`) or Cancel, which can't take the keyboard.
+`button` makes one of the box's buttons, which answers as `pressed`, and
+can't take the keyboard.
 
 ```rust
-fn button(me: &Rc<Dialogs>, title: &str, ok: bool) -> gtk::Button {
+fn button(me: &Rc<Dialogs>, title: &str, pressed: Pressed) -> gtk::Button {
     let button = gtk::Button::with_label(title);
     button.set_can_focus(false);
     button.set_size_request(BUTTON_MIN_WIDTH, -1);
     let me = Rc::downgrade(me);
     button.connect_clicked(move |_| {
         if let Some(me) = me.upgrade() {
-            me.answer(ok);
+            me.answer(pressed);
         }
     });
     button

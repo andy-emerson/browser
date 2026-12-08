@@ -16,8 +16,8 @@ the same way everywhere lives behind this boundary, in one module per
 platform (D49). Each platform's document takes these in this order:
 
 - the **container** the views are placed in, how a view is moved and
-  sized inside it, how the downloads panel is put over the others
-  (`raise`, D172), the active viewer's outline (D176), and the dividers
+  sized inside it, how the views over the pages are put over the others
+  (`raise`), the active viewer's outline (D176), and the dividers
   between a row's pages;
 - **building a content view**, with the engine's report of the main
   frame's failed load (`LoadFailed`), a new page's view built for the page
@@ -57,7 +57,9 @@ platform (D49). Each platform's document takes these in this order:
   drawn by the browser inside the page's view, in place of the engine's
   (D152; on Linux, Q20), given the keyboard in the page's place (`focus`), and ended,
   answered as cancelled, when the user navigates the page
-  (`end_page_dialogs`, D159);
+  (`end_page_dialogs`, D159); and the browser's own question about a
+  Markdown file's unsaved edits, in the same box over a Markdown page's
+  view (`watch_questions`, `ask_unsaved`; W5 task 4);
 - **downloading** a file with the system's own networking (the block
   lists, D103);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
@@ -121,7 +123,8 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `install_url_watch` and
 `UrlWatch`, `current_url`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
 `watch_icon`, `Downloads` (with its `new`,
-`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`,
+`watch_questions`, `ask_unsaved`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
 and `mock_capture`, and
 `catch_termination` (with its `Termination`), `set_appearance`,
 `system_appearance_changed` and `appearance_is_dark`, `watch_wake`, `menu_bar`
@@ -290,11 +293,10 @@ page's view or shell carries its view key (under "View keys").
 
 The bar's messages are `Chrome`, the pane's `Pane` (and `PaneRefused`, a
 numbered message of its that didn't parse, by its number:
-`ui::refused_pane_seq`), the downloads
-panel's `Downloads` (D172), the Settings window's `Settings` (D198), the popup's `Popup` (the ☰ menu and the
+`ui::refused_pane_seq`), the suggestion list's `Suggest` (D216), the Settings window's `Settings` (D198), the popup's `Popup` (the ☰ menu and the
 panels it opens, D180) and the end of its web process `PopupEnded`, the find bar's `Find` (D139), a press in the
-find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, the notice pane's
-`Notices` and a press in it `NoticesPressed`, and what a drag from
+find bar `FindPressed`, a press in the bar `BarPressed`, a press in the pane `PaneClicked`, the right pane's
+(notices and downloads) `Notices` and a press in it `NoticesPressed`, and what a drag from
 outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
 whether it came from one of our views (D147; M5 T12).
@@ -302,8 +304,8 @@ whether it came from one of our views (D147; M5 T12).
 Besides the views' own, eight events come from outside them: `Divider`, sent on every
 motion of a drag of a divider, with the divider's place among the row's
 dividers (0 the leftmost) and the pointer's x in the window;
-`DividerPressed`, a press on a divider, which closes the downloads
-panel (D172);
+`DividerPressed`, a press on a divider, which closes the popup and the
+suggestion list;
 `Download`, what the engine reports of a download, by the number
 `Downloads` gave it (`ui::DownloadEvent`), which is not a view's event
 because a download outlives the page that started it;
@@ -331,7 +333,6 @@ pub enum AppEvent {
     Chrome(ChromeMessage),
     Pane(PaneMessage, Option<u64>),
     PaneRefused(u64),
-    Downloads(DownloadsMessage),
     Suggest(ui::SuggestMessage),
     Settings(SettingsMessage),
     Popup(PopupMessage),
@@ -468,6 +469,25 @@ What a page's view or shell reports:
   file's (`file`, the one it resolved to). Main gives it a lane that
   waits unloaded, as `OpenBehind`'s, and opens it in the Markdown viewer
   once it is selected.
+- `Editor`: a message from a Markdown editor's page (W5), as it read
+  (`viewer::editor::parse_editor`), or `None` for one that didn't: the
+  editor answers even that (`editor.md`, "Answering the page"), so the
+  bridge passes it on rather than dropping it.
+- `MarkdownRead`: a Markdown file's bytes, read on its page's reader for
+  the editor (`read_for_editing`), with the file's address and whether
+  the page was made from a link (its text is kept apart, `main.md`); or
+  the sentence for why there are none (too large, unreadable).
+- `Saved`: a Markdown page's text was written as a download
+  (`save_download`), download number `n`: where, and how many bytes, or
+  why it couldn't be.
+- `Unsaved`: the user answered the question about the page's file's
+  unsaved edits (`ask_unsaved`): Download, Discard or Cancel.
+- `Rendered`: a Markdown page's view had its page answered, or can't
+  have it: served (`served`), served as refused (`moved`), refused
+  (`refused`), answered busy (`busy`), or its web process ended
+  (`process`). Each ends a render of a split's preview (E2,
+  `editor::Renders`), so no way a render ends leaves the next one waiting
+  for ever.
 - `FileBehind`: a file that is neither Markdown nor a table, which a
   local web page linked to and the user opened behind, where the file
   must be in the page's folder or below (`behind_in_folder`, macOS):
@@ -518,6 +538,11 @@ pub enum ViewEvent {
     OpenAsTable,
     OpenWeb(String),
     MarkdownBehind { link: String, file: String },
+    Editor(Option<viewer::editor::EditorMessage>),
+    MarkdownRead { url: String, judged: bool, read: Result<Vec<u8>, String> },
+    Rendered(&'static str),
+    Saved { n: u64, saved: Result<(PathBuf, u64), String> },
+    Unsaved(viewer::editor::Unsaved),
     FileBehind { link: String, file: String },
     FileChecked { url: String, refused: Option<ui::Refused> },
     SignInSent { site: String, name: String },
@@ -530,7 +555,7 @@ Every web view in the window is built here, and this is where web content
 is kept apart from the browser's trusted code (D7). Views come in two kinds:
 
 - **Trusted views** are the browser's own: the navigation bar, the rows
-  pane, the downloads panel (D172), the Settings window's page (D198), the find
+  pane, the right pane (notices and downloads), the Settings window's page (D198), the find
   bar (D139), the popup (the ☰ menu, Clear Browsing Data… and Keyboard
   Shortcuts, D180), the launchers New opens (D118), the terminals, the
   tables' grids (W6) and the error pages (D141). They load only
@@ -541,7 +566,8 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   `grid.md` for a grid) and dropped if it isn't valid. They never navigate away from that page, never show
   their page a drag from outside (D45; the launcher and the bar take one
   natively, D118, M5 T12), open no windows, have no developer tools, and keep no data on
-  disk (D28).
+  disk (D28). The Markdown editor's page (W5) is one too, one per Markdown
+  page that shows it.
 - **Content views** show web pages, and are untrusted. They have no message
   bridge of any kind, so no website has a path to the Rust side, the
   toolbar or the shell. Every navigation they make goes through the request
@@ -597,7 +623,7 @@ use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewB
 
 use crate::testlog;
 use mako::ui::{
-    ChromeMessage, DownloadEvent, DownloadsMessage, ErrorPageMessage, FindMessage, LauncherMessage, NoticesMessage, PaneMessage, PopupMessage,
+    ChromeMessage, DownloadEvent, ErrorPageMessage, FindMessage, LauncherMessage, NoticesMessage, PaneMessage, PopupMessage,
     SettingsMessage, ViewNavigator,
 };
 use mako::viewer::{Ended, TerminalMessage};
@@ -627,7 +653,14 @@ the trusted view's contract (D7):
   wry's drag-and-drop handler returns `true` on the terminals,
   which blocks the system's handling of anything dropped from inside, too.
   On the pane it returns `false`, so drags that start in the pane reach its
-  page (D45; spike T1). A view given `takes` (the launcher and the bar)
+  page (D45; spike T1), and so it does on the Markdown editor, so text
+  dragged within its text area moves there (the Human, 2026-12-05). A
+  drag from outside the editor is refused before the page sees it on
+  Linux (`guard_drags`); on macOS, where `guard_drags` does nothing for a
+  view without `takes`, the editor's page refuses it itself: it takes a
+  drop only from a drag that started in the page (its `dragstart`), so
+  text or a file from outside never lands in the text area (unchecked on
+  a Mac). A view given `takes` (the launcher and the bar)
   has no such handler on Linux, and on macOS has wry's handler, which
   returns `true` (`wrapper::take_drops`); it
   takes a drop from outside natively instead (on macOS a drop target of
@@ -691,7 +724,7 @@ pub fn build_trusted_view(
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny);
     let builder = match &takes {
         Some(takes) => crate::wrapper::take_drops(builder, takes),
-        None => builder.with_drag_drop_handler(move |_| page != PANE_PAGE),
+        None => builder.with_drag_drop_handler(move |_| page != PANE_PAGE && page != EDITOR_PAGE),
     };
     let view = host.build_view(builder)?;
     crate::wrapper::guard_drags(
@@ -791,8 +824,8 @@ fn bar_drops(send: impl Fn(AppEvent) + 'static) -> Drops {
 ```
 
 The pane also reports a press on it (`wrapper::on_click`, as a page's
-view does) as `PaneClicked`, which closes the downloads panel, as a press
-anywhere outside it does (D172); its page sends no message for a press
+view does) as `PaneClicked`, which closes the popup, as a press
+anywhere outside it does; its page sends no message for a press
 that changes nothing. A press there also hides the pane's tooltips until
 the pointer moves (`quiet_tooltips`), so a click on an unloaded lane's
 pill, which starts it running, never brings up its address after.
@@ -812,25 +845,9 @@ pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry
 }
 ```
 
-The downloads panel (D172) is the list of this run's downloads, in a view
-of its own that main places over the pages, under the bar's Downloads
-button, while it is open (`ui::downloads_panel`), so the page under it
-isn't moved. Its messages are its own (`ui::parse_downloads`): it can't
-send the bar's.
-
-```rust
-pub fn build_downloads(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, DOWNLOADS_PAGE, "downloads", proxy, None, None, |raw| {
-        ui::parse_downloads(raw).map(AppEvent::Downloads)
-    })
-}
-```
-
-The suggestion list (D216) is that same kind of trusted view, placed
-under the address field while the user is typing. It is served
-`/suggest.html`, which is the downloads page's bytes: the page draws
-the list when its path is that, and the downloads list otherwise, so
-one bundled page is both. Its messages are its own
+The suggestion list (D216) is a trusted view of its own, placed
+under the address field while the user is typing
+(`assets/chrome/suggest.html`). Its messages are its own
 (`ui::parse_suggest`): a row's press, not the bar's keys. The keys stay
 in the field, and main keeps the view from taking them.
 
@@ -842,14 +859,15 @@ pub fn build_suggest(container: &Container, proxy: EventLoopProxy<AppEvent>) -> 
 }
 ```
 
-The notice pane (the Human, 2026-12-04; `ui.md`, "The notices") is every
-notice, in a view of its own that main places down the window's right
-side while it is open, over the pages' right edge, and raises above
-them (`raise`). Its messages are
-its own (`ui::parse_notices`): no other view can answer or acknowledge a
-notice, and it can send nothing else. A press on it is reported
-(`wrapper::on_click`) as `NoticesPressed`, which closes the downloads
-panel, as a press on the Sidebar does.
+The right pane (the Human, 2026-12-04 and 2026-12-05; `ui.md`, "The
+right pane") is every notice and this run's downloads, in two tabs of
+one view of its own that main places down the window's right side while
+it is open, over the pages' right edge, and raises above them (`raise`).
+Its messages are its own (`ui::parse_notices`): no other view can answer
+or acknowledge a notice, or cancel, pause or resume a download, and it
+can send nothing else. A press on it is reported (`wrapper::on_click`) as
+`NoticesPressed`, which closes the popup, as a press on the Sidebar
+does.
 
 ```rust
 pub fn build_notices(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
@@ -868,8 +886,8 @@ view of its own that fills the Settings window (`ViewWindow`, built by
 main; "The settings" there), the window opened by Settings… and the
 Mac's ☰ button.
 Its messages are its own (`ui::parse_settings`, which refuses a zoom that
-isn't one of the levels): it can't send the bar's or the downloads
-panel's. It is given no path and sends none: the downloads folder comes
+isn't one of the levels): it can't send the bar's or the right
+pane's. It is given no path and sends none: the downloads folder comes
 from the system's chooser (`ViewWindow::choose_folder`), never from the
 page. It takes no drops.
 
@@ -906,7 +924,7 @@ main places over the top right of the page it finds in while it is open
 (`ui::find_bar`). Its messages are its own (`ui::parse_find`). A press
 on it is reported (`wrapper::on_click`) as `FindPressed`: the bar then
 has the keyboard again, which an arrangement leaves with it, and the
-downloads panel closes, as for a press in a page.
+popup closes, as for a press in a page.
 
 ```rust
 pub fn build_find(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
@@ -1041,6 +1059,32 @@ pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<Web
 }
 ```
 
+A Markdown editor (W5, `viewer::editor`) is one of our pages for each
+Markdown page that edits, or shows its bar over the preview (E6). Like a
+terminal's, its messages carry its view key, through `to`, the Markdown
+page's own, and become `ViewEvent::Editor`; every message is passed on,
+as it read or as `None`, since the editor answers one that didn't read
+with its text (`editor.md`, "Answering the page"). Its parser is the
+viewer's (`viewer::editor::parse_editor`), which holds a message to six
+times the editor's cap before reading it. Clicks are reported, so a click
+focuses its page (D38); it is marked as a page for the keys, so its text
+area takes a key before the browser does, as a web page's does (D166).
+The browser may ask about the file's unsaved edits over it
+(`watch_questions`), as over the preview.
+
+```rust
+pub fn build_editor(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
+    let me = to.clone();
+    let view = build_trusted_view(container, EDITOR_PAGE, "editor", to.proxy.clone(), None, None, move |raw| {
+        Some(me.event(ViewEvent::Editor(viewer::editor::parse_editor(raw))))
+    })?;
+    container.mark_keyboard(&view, ui::Holder::Page);
+    crate::wrapper::watch_questions(container, &view);
+    report_clicks(&view, to);
+    Ok(view)
+}
+```
+
 In a test-hooks build the setup script also carries the terminal's test
 hook, `assets/terminal/test-hooks.js`, which gives the page a
 `window.mako.screen()` for the integration tests to read the terminal's text
@@ -1103,7 +1147,6 @@ The pages trusted views load, by their path on that origin:
 ```rust
 const BAR_PAGE: &str = "/index.html";
 const PANE_PAGE: &str = "/pane.html";
-const DOWNLOADS_PAGE: &str = "/downloads.html";
 const SUGGEST_PAGE: &str = "/suggest.html";
 const FIND_PAGE: &str = "/find.html";
 const POPUP_PAGE: &str = "/popup.html";
@@ -1114,6 +1157,7 @@ const TABLE_PAGE: &str = "/table.html";
 const ERROR_PAGE: &str = "/error.html";
 const CARD_PAGE: &str = "/card.html";
 const SETTINGS_PAGE: &str = "/settings.html";
+const EDITOR_PAGE: &str = "/editor.html";
 ```
 
 `serve` answers every request on the `app` scheme. A request is served only
@@ -1144,11 +1188,12 @@ in, `bar_page`, below), so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
-- The bar, the pane, the downloads panel, the Settings window's page
-  (`assets/chrome/settings.html`), the popup (D180), the find bar, the
-  notice pane (`assets/chrome/notices.html`), the launcher, the error page,
-  the placeholder card (`assets/chrome/card.html`) and a table's grid are
-  single,
+- The bar, the pane, the suggestion list (`assets/chrome/suggest.html`),
+  the Settings window's page (`assets/chrome/settings.html`), the popup
+  (D180), the find bar, the right pane (`assets/chrome/notices.html`), the
+  launcher, the error page, the placeholder card (`assets/chrome/card.html`),
+  the Markdown editor (`assets/editor/editor.html`, W5) and a table's grid
+  are single,
   self-contained pages (the launcher's is `assets/launcher/launcher.html`,
   the error page's `assets/error/error.html`, the grid's
   `assets/table/table.html`). Their policy,
@@ -1179,9 +1224,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
     Some(match path {
         BAR_PAGE => (bar_page_source().as_bytes(), HTML, PAGE_CSP),
         PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PANE_CSP),
-        DOWNLOADS_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
-        // D216: the same page, drawn as the list under the address field when the path is this.
-        SUGGEST_PAGE => (include_bytes!("../../assets/chrome/downloads.html"), HTML, PAGE_CSP),
+        SUGGEST_PAGE => (include_bytes!("../../assets/chrome/suggest.html"), HTML, PAGE_CSP),
         FIND_PAGE => (include_bytes!("../../assets/chrome/find.html"), HTML, PAGE_CSP),
         POPUP_PAGE => (include_bytes!("../../assets/chrome/popup.html"), HTML, PAGE_CSP),
         NOTICES_PAGE => (include_bytes!("../../assets/chrome/notices.html"), HTML, PAGE_CSP),
@@ -1189,6 +1232,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
         CARD_PAGE => (include_bytes!("../../assets/chrome/card.html"), HTML, PAGE_CSP),
         SETTINGS_PAGE => (include_bytes!("../../assets/chrome/settings.html"), HTML, PAGE_CSP),
+        EDITOR_PAGE => (include_bytes!("../../assets/editor/editor.html"), HTML, PAGE_CSP),
         TABLE_PAGE => (include_bytes!("../../assets/table/table.html"), HTML, PAGE_CSP),
         TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
         "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
@@ -1524,8 +1568,11 @@ Every part of the builder is part of its contract:
 
 The view is built with no address; main loads the page
 (`wrapper::load_url`, with `Reach::page`) once it has added the content
-rules, so no request escapes them. It is returned with its reader, which
-main keeps with the view and drops with it (`main.md`, `MarkdownView`).
+rules, so no request escapes them. Its reader is the Markdown page's,
+made by main (`MarkdownReader::new`) and kept with the page, which reads
+the editor's text on it too (`read_for_editing`), and dropped with it
+(`main.md`, `MarkdownView`). It is returned with its serving, which main
+gives the editor's text to render (`Serving::set_text`, W5).
 `moved` is the notice for a `judged` page whose name now leads elsewhere
 (`markdown::Answer::Moved`): the refusal of the kind of link that made
 the page.
@@ -1536,7 +1583,11 @@ view ("Content views"): on Linux on the engine's policy signal,
 in place of wry's handler; on the Mac in front of wry's navigation
 delegate, after a press in the view that could have made it. Either way
 the judge is told how the link was followed (`judging`), and a link
-opened behind (`Followed::Behind`) never navigates the view.
+opened behind (`Followed::Behind`) never navigates the view. It also tells main when the view's web
+process ends (`ViewEvent::Rendered`, `process`): on Linux by the engine's
+signal (`on_process_ended`), on the Mac by the front piece in front of
+wry's navigation delegate (`webViewWebContentProcessDidTerminate:`,
+unchecked on a Mac).
 
 ```rust
 pub fn build_markdown_view(
@@ -1544,10 +1595,10 @@ pub fn build_markdown_view(
     to: &ViewSender,
     reach: viewer::markdown::Reach,
     moved: ui::Refused,
-) -> wry::Result<(WebView, MarkdownReader)> {
+    reader: &MarkdownReader,
+) -> wry::Result<(WebView, std::sync::Arc<viewer::markdown::Serving>)> {
     let serving = std::sync::Arc::new(viewer::markdown::Serving::new(reach));
-    let reader = MarkdownReader::new();
-    let (served, judged, me, told, link) = (serving.clone(), serving, to.clone(), to.clone(), to.clone());
+    let (served, judged, me, told, link, ended) = (serving.clone(), serving.clone(), to.clone(), to.clone(), to.clone(), to.clone());
     let (reads, follows) = (reader.0.clone(), reader.0.clone());
     let builder = WebViewBuilder::new()
         .with_incognito(true)
@@ -1555,7 +1606,16 @@ pub fn build_markdown_view(
         .with_asynchronous_custom_protocol(viewer::markdown::SCHEME.into(), move |_id, request, responder| {
             let (serving, told) = (served.clone(), told.clone());
             reads.run(Box::new(move |read| {
-                let response = if read { serve_markdown(&serving, &request, &told, moved) } else { markdown_busy(&request) };
+                #[cfg(feature = "test-hooks")]
+                let read = read && !busy_for_test(&request);
+                let response = if read {
+                    serve_markdown(&serving, &request, &told, moved)
+                } else {
+                    if is_document(&request) {
+                        told.send(ViewEvent::Rendered("busy"));
+                    }
+                    markdown_busy(&request)
+                };
                 crate::wrapper::respond_from_thread(responder, response);
             }));
         })
@@ -1569,9 +1629,11 @@ pub fn build_markdown_view(
         move |button: i64, modifiers: &str| {
             testlog::event!("link-action", { "entry": link.key.page, "button": button, "modifiers": modifiers });
         },
+        move || ended.send(ViewEvent::Rendered("process")),
     )?;
     crate::wrapper::no_scripts(&view);
     container.mark_keyboard(&view, ui::Holder::Page);
+    crate::wrapper::watch_questions(container, &view);
     crate::wrapper::guard_drags(
         &view,
         || testlog::event!("drag-refused", { "view": "markdown" }),
@@ -1579,7 +1641,7 @@ pub fn build_markdown_view(
         None,
     );
     report_clicks(&view, to);
-    Ok((view, reader))
+    Ok((view, serving))
 }
 ```
 
@@ -1654,7 +1716,20 @@ fn markdown_link(serving: &viewer::markdown::Serving, to: &ViewSender, url: &str
 
 `serve_markdown` answers one request, on the view's reader: `Serving::answer`'s
 page, rendered, or image of the folder, or a 404 with the refusal's
-reason. A page refused as `Moved` is served as our page saying so, and
+reason. A page served is logged as rendered (`markdown-render`, from the
+file or the editor's text) and told to main (`ViewEvent::Rendered`), which
+ends a render of a split's preview (W5, E2); so is a page served as
+refused (`Moved`), and a document the view asked for and was refused (a
+reload's request answered `Unasked`, say), since that render ended too.
+Busy answers and the view's web process ending tell main the same
+(`build_markdown_view`). A document is told from an image by what the
+engine says it accepts (`is_document`: a request accepting `text/html`
+first, as a navigation's does, where an image's accepts images; one
+saying nothing is taken for a document, which errs toward ending a
+render): only a document may be served the page
+(`Serving::answer_as`), and an `img` naming the page itself is refused
+as `Unasked`, takes nothing from the reload's own request, and ends no
+render. A page refused as `Moved` is served as our page saying so, and
 `moved`, its notice, is sent to main (`ViewEvent::Refused`), which shows
 it if the page is focused. Every answer carries `markdown::CSP`, and each is logged
 (`markdown-request`) with the address, its status and, for a refusal,
@@ -1671,14 +1746,27 @@ fn serve_markdown(
     let address = request.uri().to_string();
     #[cfg(feature = "test-hooks")]
     stall_for_test(&address);
-    let (status, kind, body, why): (u16, &str, Vec<u8>, Option<String>) = match serving.answer(&address) {
-        Answer::Page(html) => (200, "text/html; charset=utf-8", html.into_bytes(), None),
+    let (status, kind, body, why): (u16, &str, Vec<u8>, Option<String>) = match serving.answer_as(&address, is_document(request)) {
+        Answer::Page(html) => {
+            let text = serving.text();
+            testlog::event!("markdown-render", {
+                "entry": to.key.page, "url": address, "from": if text.is_some() { "text" } else { "file" }, "tail": rendered_tail(text.as_deref()),
+            });
+            to.send(ViewEvent::Rendered("served"));
+            (200, "text/html; charset=utf-8", html.into_bytes(), None)
+        }
         Answer::Moved(html) => {
             to.send(ViewEvent::Refused(moved));
+            to.send(ViewEvent::Rendered("moved"));
             (200, "text/html; charset=utf-8", html.into_bytes(), Some("Moved".to_string()))
         }
         Answer::Image(bytes, kind) => (200, kind, bytes, None),
-        Answer::Refused(why) => (404, "text/plain", b"not found".to_vec(), Some(format!("{why:?}"))),
+        Answer::Refused(why) => {
+            if is_document(request) {
+                to.send(ViewEvent::Rendered("refused"));
+            }
+            (404, "text/plain", b"not found".to_vec(), Some(format!("{why:?}")))
+        }
     };
     #[cfg(feature = "test-hooks")]
     let (body, bare) = with_test_script(body, status == 200 && kind.starts_with("text/html"));
@@ -1688,7 +1776,25 @@ fn serve_markdown(
     let policy = if bare { "" } else { viewer::markdown::CSP };
     markdown_response(status, kind, policy, body)
 }
+```
 
+`rendered_tail` is the last 64 characters of an editor's text a page was
+rendered from, for the tests to see an edit reach the preview
+(`markdown-render`); it is made only where the test log is on
+(`testlog::event!` reads its fields only then), which a plain build's
+never is.
+
+```rust
+fn rendered_tail(text: Option<&str>) -> String {
+    text.map(|t| t.chars().rev().take(64).collect::<Vec<_>>().into_iter().rev().collect()).unwrap_or_default()
+}
+
+fn is_document(request: &Request<Vec<u8>>) -> bool {
+    request.headers().get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_none_or(|a| a.starts_with("text/html"))
+}
+```
+
+```rust
 fn markdown_response(status: u16, kind: &str, policy: &str, body: Vec<u8>) -> Response<Cow<'static, [u8]>> {
     Response::builder()
         .status(status)
@@ -1734,7 +1840,8 @@ What this costs, stated plainly. A thread stuck in the kernel stays
 there until its read returns, which may be never: closing the view
 doesn't end it. Closing drops the view's channel, so a thread that is
 only waiting for its next job ends at once, and one in the middle of a
-read ends once the read returns; until then it is one thread, holding
+read ends once the read returns and the jobs already sent to it have run;
+until then it is one thread, holding
 nothing of the window's. So the browser's threads grow by one for each
 view whose reader is held at once, never by one per request.
 
@@ -1752,8 +1859,9 @@ How it works:
 - **Ended with the view.** `MarkdownReader` is held by main with the
   view (`main.md`, `MarkdownView`); dropping it closes the reader: its
   channel is dropped, so the thread ends once any read under way
-  returns, and a job that comes after (a request the engine still
-  makes) is answered at once as busy. A local web page's reader is held
+  returns and the jobs already sent have run (a download among them,
+  which so still ends), and a job that comes after (a request the
+  engine still makes) is answered at once as busy. A local web page's reader is held
   by its navigation handler, and closes when the view's handlers are
   dropped with it.
 - **Never waiting on the browser's thread.** Sending a job never blocks
@@ -1782,7 +1890,7 @@ enum Reading {
 pub struct MarkdownReader(Reader);
 
 impl MarkdownReader {
-    fn new() -> MarkdownReader {
+    pub fn new() -> MarkdownReader {
         MarkdownReader(Reader::new(markdown_thread))
     }
 }
@@ -1863,6 +1971,363 @@ fn with_test_script(body: Vec<u8>, page: bool) -> (Vec<u8>, bool) {
     }
     let scripts = "<script>document.title = 'script ran';</script><img src=\"x\" onerror=\"document.title = 'handler ran'\">";
     (html.replace("</main>", &format!("{scripts}</main>")).into_bytes(), bare)
+}
+```
+
+`read_for_editing` reads a Markdown page's file for the editor (W5) on
+the page's reader, as every read of its files is, by the viewer's own
+steps (`Reach::read`: bounded by its folder, a plain file, at most
+`MAX_BYTES`; a page made from a link whose name now leads elsewhere,
+`Reach::moved`, is not read), and sends the bytes to main as `MarkdownRead`, with the
+file's address, or the sentence for why there are none. A reader that
+can't take the job answers at once that the file couldn't be read.
+
+```rust
+pub fn read_for_editing(reader: &MarkdownReader, reach: viewer::markdown::Reach, url: String, to: &ViewSender) {
+    use viewer::markdown::Read;
+    let (to, judged) = (to.clone(), reach.is_judged());
+    reader.0.run(Box::new(move |read| {
+        let read = match read.then(|| if reach.moved() { Read::Unreadable } else { reach.read() }) {
+            Some(Read::Bytes(bytes)) => Ok(bytes),
+            Some(Read::TooLarge) => Err("This file is too large to edit: it is over 4 MB.".to_string()),
+            Some(Read::Unreadable) | None => Err("This file couldn't be read.".to_string()),
+        };
+        testlog::event!("markdown-read", { "entry": to.key.page, "url": url, "ok": read.is_ok() });
+        to.send(ViewEvent::MarkdownRead { url, judged, read });
+    }));
+}
+```
+
+`save_download` writes a Markdown page's text as a download (W5, task 3,
+D226: saving is downloading), in `folder` (the downloads folder,
+`downloads_folder`, made if it is missing), under `name`, the page's
+file's own name, numbered as a download's is when that name is taken
+there (`numbered`: `notes.md`, then `notes (1).md`). The text is the one
+being edited (`DownloadText::Edited`, its bytes), or else the file's,
+read here for this download alone (`DownloadText::File`): read as the
+editor reads it, by the viewer's own steps (`Reach::read`; a page made
+from a link whose name now leads elsewhere is not read), and written with
+its line endings put back (`editor::Buffer::from_file`, then `bytes`,
+E9), so a file downloaded unedited is its bytes again. Nothing of that
+read is kept: the page's later renders and Reloads read the file as
+before. It runs on the page's reader, as every file of the page is read
+there, so a stalled disk holds that page alone. It sends the path and the
+bytes written, or why it failed, as `Saved`, whatever happened: with no
+downloads folder (no home folder), with a read or a write that failed, and
+with a job that panicked (`unpanicked`). The job runs even if the view
+is gone by then (a closed reader still runs the jobs already sent it),
+and main takes `Saved` whatever became of the view (`main.md`, "The
+event loop"), so a download listed as started always ends. Mako writes
+nothing else of the page: the original is never opened for writing.
+
+```rust
+pub enum DownloadText {
+    Edited(Vec<u8>),
+    File,
+}
+
+pub fn save_download(
+    reader: &MarkdownReader, folder: Option<PathBuf>, name: OsString, text: DownloadText, reach: viewer::markdown::Reach, to: &ViewSender,
+    n: u64,
+) {
+    let to = to.clone();
+    reader.0.run(Box::new(move |read| {
+        let saved = if read { unpanicked(|| download(folder.as_deref(), &name, text, &reach)) } else { Err("busy".to_string()) };
+        testlog::event!("markdown-download", {
+            "entry": to.key.page, "n": n, "saved": saved.as_ref().map(|(p, _, _)| p).ok(), "way": saved.as_ref().map(|(_, _, way)| way).ok(),
+            "error": saved.as_ref().err(),
+        });
+        to.send(ViewEvent::Saved { n, saved: saved.map(|(path, bytes, _)| (path, bytes)) });
+    }));
+}
+
+fn unpanicked<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("The download stopped.".to_string()))
+}
+```
+
+`download` is one download's work. The copy is given the original's
+permission bits, as far as the user's file mode mask allows (a new
+file's `mode`, which the mask then narrows), so a private note (0600)
+stays private in the downloads folder; where there is no original to
+look at (`original`: a new document has none, and a link-made page whose
+name leads elsewhere is not looked at) or it is gone, the copy is made
+as any new file is (0666, narrowed by the mask).
+
+```rust
+fn download(folder: Option<&Path>, name: &OsStr, text: DownloadText, reach: &viewer::markdown::Reach) -> Result<(PathBuf, u64, Move), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    #[cfg(feature = "test-hooks")]
+    download_gate_for_test();
+    #[cfg(feature = "test-hooks")]
+    let failure = download_failure_for_test();
+    #[cfg(feature = "test-hooks")]
+    if failure.as_deref() == Some("panic") {
+        panic!("MAKO_TEST_DOWNLOAD_FAIL");
+    }
+    let folder = folder.ok_or_else(|| "There is no downloads folder.".to_string())?;
+    let bytes = match text {
+        DownloadText::Edited(bytes) => bytes,
+        DownloadText::File => file_text(reach)?,
+    };
+    let original = original(reach).and_then(|file| std::fs::metadata(file).ok());
+    let mode = original.map_or(0o666, |m| m.permissions().mode() & 0o777);
+    write_new(folder, name, mode, |file| {
+        use std::io::Write as _;
+        #[cfg(feature = "test-hooks")]
+        if failure.as_deref() == Some("write") {
+            file.write_all(&bytes[..bytes.len() / 2])?;
+            return Err(std::io::Error::other("MAKO_TEST_DOWNLOAD_FAIL"));
+        }
+        file.write_all(&bytes)
+    })
+}
+
+fn original(reach: &viewer::markdown::Reach) -> Option<&Path> {
+    (!reach.is_new() && !reach.moved()).then(|| reach.file())
+}
+
+fn file_text(reach: &viewer::markdown::Reach) -> Result<Vec<u8>, String> {
+    use viewer::markdown::Read;
+    match if reach.moved() { Read::Unreadable } else { reach.read() } {
+        Read::Bytes(bytes) => viewer::editor::Buffer::from_file(&bytes)
+            .map(|(buffer, endings)| buffer.bytes(endings))
+            .ok_or_else(|| "This file is too large to download: it is over 4 MB.".to_string()),
+        Read::TooLarge => Err("This file is too large to download: it is over 4 MB.".to_string()),
+        Read::Unreadable => Err("This file couldn't be read.".to_string()),
+    }
+}
+```
+
+`write_new` makes the download all or nothing: a write that fails (a
+full disk, a quota, a failed sync) leaves no file behind, never a
+truncated one under a plain name. The bytes are written (`write`) to a
+hidden file of its own in the same folder (`part_file`, made new, with
+the copy's `mode`) and synced, and only then given their name, numbered,
+by a move that doesn't write over a file already there (`move_new`,
+with its limits below): a name taken between its numbering and the move
+is numbered again, so nothing already in the folder is written over, the
+page's own file among them when the downloads folder is its folder. On
+any error the hidden file is deleted (`Part`, on its drop, a panic's
+too). After a move it is still deleted if it is still there (a move by
+link whose removal of the old name failed): that removal is tried once
+more on the way out, and if it fails again the hidden file stays, as
+`Part` can't say so. A browser ended in the middle of the write leaves
+the hidden file, never a plain one. It returns the copy's path, its
+bytes, and the way it was moved (`Move`), which `save_download` logs as
+`way`. `write_new_by` is the same with the move given, for the tests.
+
+```rust
+fn write_new(
+    folder: &Path, name: &OsStr, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<(PathBuf, u64, Move), String> {
+    write_new_by(folder, name, mode, write, move_new)
+}
+
+fn write_new_by(
+    folder: &Path, name: &OsStr, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    move_to: impl Fn(&Path, &Path) -> std::io::Result<Move>,
+) -> Result<(PathBuf, u64, Move), String> {
+    let text = |e: std::io::Error| e.to_string();
+    std::fs::create_dir_all(folder).map_err(text)?;
+    let (mut file, mut part) = part_file(folder, mode).map_err(text)?;
+    write(&mut file).and_then(|()| file.sync_all()).map_err(text)?;
+    let bytes = file.metadata().map_err(text)?.len();
+    drop(file);
+    let from = part.0.clone().unwrap_or_default();
+    for _ in 0..1000 {
+        let path = numbered(folder, name);
+        match move_to(&from, &path) {
+            Ok(way) => {
+                if std::fs::symlink_metadata(&from).is_err() {
+                    part.0 = None;
+                }
+                return Ok((path, bytes, way));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("no free name".to_string())
+}
+
+struct Part(Option<PathBuf>);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn part_file(folder: &Path, mode: u32) -> std::io::Result<(std::fs::File, Part)> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    loop {
+        let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = folder.join(format!(".mako-download-{}-{k}", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&path) {
+            Ok(file) => return Ok((file, Part(Some(path)))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+```
+
+`move_new` gives a file a new name in its folder, and fails as
+`AlreadyExists` if that name is taken. It tries three ways in turn
+(`Move`), each where the one before can't be done on the folder's file
+system, and says which it took:
+
+1. `Rename`: one call to the system, `renameat2` with `RENAME_NOREPLACE`
+   on Linux and `renamex_np` with `RENAME_EXCL` on macOS (unchecked on a
+   Mac). An older file system answers that it doesn't know the flag
+   (`EINVAL`, `ENOSYS`, `ENOTSUP`, `EOPNOTSUPP`).
+2. `Link`: the file linked under the new name, which fails as
+   `AlreadyExists` where the name is taken, and its old name removed
+   (`link_new`, which doesn't report a removal that fails; `write_new`
+   tries it once more). A file system with no hard links (vboxsf, some
+   9p, FAT and exFAT, some SMB shares on macOS) answers `EPERM`,
+   `ENOTSUP`, `EOPNOTSUPP` or `ENOSYS`.
+3. `Reserve`: the name taken first by an empty file of its own, made new
+   (`AlreadyExists` where the name is taken), then the file renamed over
+   that placeholder (`reserve_new`). The rename replaces whatever is
+   under the name by then: the placeholder, unless another program wrote
+   that name in the moment between. If the rename fails, the name is
+   removed, the placeholder or, in that same moment, the other program's
+   file. A browser ended between the two leaves the empty placeholder
+   under the real name. Only this way has these gaps; the first two
+   have none.
+
+In a test-hooks build `MAKO_TEST_DOWNLOAD_MOVE` set to `link` or
+`reserve` starts at that way, as on a file system without the ones
+before it (`markdown-download-fail`'s scenario).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Move {
+    Rename,
+    Link,
+    Reserve,
+}
+
+fn move_new(from: &Path, to: &Path) -> std::io::Result<Move> {
+    move_from(from, to, first_move())
+}
+
+fn first_move() -> Move {
+    #[cfg(feature = "test-hooks")]
+    match std::env::var("MAKO_TEST_DOWNLOAD_MOVE").as_deref() {
+        Ok("link") => return Move::Link,
+        Ok("reserve") => return Move::Reserve,
+        _ => {}
+    }
+    Move::Rename
+}
+
+fn move_from(from: &Path, to: &Path, first: Move) -> std::io::Result<Move> {
+    let answers = |e: &std::io::Error, codes: &[i32]| e.raw_os_error().is_some_and(|code| codes.contains(&code));
+    if first <= Move::Rename {
+        match rename_no_replace(from, to) {
+            Err(e) if answers(&e, &[libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]) => {}
+            done => return done.map(|()| Move::Rename),
+        }
+    }
+    if first <= Move::Link {
+        match link_new(from, to) {
+            Err(e) if answers(&e, &[libc::EPERM, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]) => {}
+            done => return done.map(|()| Move::Link),
+        }
+    }
+    reserve_new(from, to).map(|()| Move::Reserve)
+}
+
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput));
+        let (f, t) = (c(from)?, c(to)?);
+        // SAFETY: both are NUL-terminated paths that live through the call.
+        #[cfg(target_os = "linux")]
+        let r = unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
+        // SAFETY: as above.
+        #[cfg(target_os = "macos")]
+        let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+        if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
+}
+
+fn link_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    let _ = std::fs::remove_file(from);
+    Ok(())
+}
+
+fn reserve_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    std::fs::rename(from, to).inspect_err(|_| {
+        let _ = std::fs::remove_file(to);
+    })
+}
+```
+
+`MAKO_TEST_DOWNLOAD_FAIL`, in a test-hooks build, makes every Markdown
+download fail on its reader: set to `write`, its write stops halfway
+with an error, as a full disk would; set to `panic`, the job panics
+(`markdown-download-fail`'s scenario).
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn download_failure_for_test() -> Option<String> {
+    std::env::var("MAKO_TEST_DOWNLOAD_FAIL").ok()
+}
+```
+
+`MAKO_TEST_DOWNLOAD_GATE`, in a test-hooks build, names a named pipe
+that every Markdown download's job opens and reads to its end before it
+writes, logged as `markdown-download-gate`: the write waits there,
+holding its page's reader, until the test opens the pipe for writing and
+closes it (`markdown-unsaved-leave-write`'s scenario: a view that goes
+while its Download is being written). It waits on the pipe, not a timer.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn download_gate_for_test() {
+    use std::io::Read as _;
+    if let Some(gate) = std::env::var_os("MAKO_TEST_DOWNLOAD_GATE") {
+        testlog::event!("markdown-download-gate", {});
+        if let Ok(mut fifo) = std::fs::File::open(gate) {
+            let _ = fifo.read_to_end(&mut Vec::new());
+        }
+    }
+}
+```
+
+`MAKO_TEST_MARKDOWN_BUSY`, in a test-hooks build, set to `<prefix>:<n>`,
+answers the first `n` documents asked whose last path part starts with
+`<prefix>` as busy, as a reader that couldn't take them would
+(`markdown-render-busy`'s scenario: a render that ends busy leaves the
+next one free to start).
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn busy_for_test(request: &Request<Vec<u8>>) -> bool {
+    static ANSWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some((prefix, n)) = std::env::var("MAKO_TEST_MARKDOWN_BUSY").ok().and_then(|v| {
+        let (prefix, n) = v.split_once(':')?;
+        Some((prefix.to_string(), n.parse::<u64>().ok()?))
+    }) else {
+        return false;
+    };
+    let address = request.uri().to_string();
+    let ours = is_document(request) && address.rsplit('/').next().is_some_and(|last| last.starts_with(&prefix));
+    ours && ANSWERED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < n
 }
 ```
 
@@ -2040,6 +2505,11 @@ link followed in that page), and would leave an empty row. It is logged
 as `markdown-refused` (`NewWindow`), and the bar says so, as for a
 refused link of the page.
 
+So is a new page for a new document's address (`mako-new:`, W5), which
+only the browser's New Markdown makes: a row holding it would open the
+user's document there. It is logged as a refused navigation
+(`Refuse(NewDocument)`), and the bar says why.
+
 ```rust
 pub type NewWindow = Rc<dyn Fn(String, &NewWindowFeatures) -> NewWindowResponse>;
 ```
@@ -2052,6 +2522,11 @@ fn open_new_window(to: &ViewSender, open: NewWindow) -> impl Fn(String, NewWindo
         if let Some(file) = ViewerFile::of(&url) {
             testlog::event!("markdown-refused", { "entry": to.key.page, "url": url, "why": "NewWindow" });
             to.send(ViewEvent::Refused(file.refused(ui::LinkWhy::NewWindow)));
+            return NewWindowResponse::Deny;
+        }
+        if viewer::markdown::is_new_document(&url) {
+            testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(NewDocument)" });
+            to.send(ViewEvent::Refused(ui::Refused::Policy(viewer::Reason::NewDocument)));
             return NewWindowResponse::Deny;
         }
         open(url, &features)
@@ -2199,7 +2674,10 @@ fn home_downloads() -> Option<PathBuf> {
 `numbered` is wry's own numbering, for the folder wry didn't look in: the
 name as it is if no file has it, and otherwise "name (1).ext", "name
 (2).ext" and so on, the number put before the first dot, as wry puts it.
-Each name it tries is fitted to the longest a file name may be
+A name is taken by anything there under it, a link included, even one
+that leads nowhere (`symlink_metadata`, which doesn't follow it): a broken
+link named as the file is passed over, not taken for a free name that
+can't then be made. Each name it tries is fitted to the longest a file name may be
 (`fitted`, D136).
 
 ```rust
@@ -2208,7 +2686,7 @@ fn numbered(folder: &Path, name: &OsStr) -> PathBuf {
     let (base, ext) = name.split_once('.').map_or((&*name, String::new()), |(b, e)| (b, format!(".{e}")));
     let mut path = folder.join(fitted(&name, "", &format!("{base}{ext}")));
     let mut n = 1;
-    while path.exists() {
+    while std::fs::symlink_metadata(&path).is_ok() {
         let suffix = format!(" ({n})");
         path = folder.join(fitted(&name, &suffix, &format!("{base}{suffix}{ext}")));
         n += 1;
@@ -3223,7 +3701,7 @@ A click on a content view, a launcher, a terminal, a table's grid or an error pa
 (`wrapper::on_click`) and sent to the event loop as `Clicked`, with the
 view's key, so `main.rs` can move the focus to it (D38). A press on the
 pane is reported the same way, as `PaneClicked` (`build_pane`), so that it
-closes the downloads panel (D172).
+closes the popup.
 
 ```rust
 fn report_clicks(view: &WebView, to: &ViewSender) {
@@ -3234,8 +3712,7 @@ fn report_clicks(view: &WebView, to: &ViewSender) {
 
 A content view's dialogs are drawn by the platform (`wrapper::on_dialog`
 says when one is asked), and each is sent to the event loop as `Dialog`,
-so a page needing the user's attention closes the downloads panel
-(D172).
+so a page needing the user's attention closes the popup.
 
 ```rust
 fn report_dialogs(view: &WebView, to: &ViewSender) {

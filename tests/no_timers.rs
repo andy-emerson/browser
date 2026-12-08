@@ -100,7 +100,7 @@ const CLOCK_READERS: &[(&str, &str)] = &[
     // M5 part 2 T6: a damaged history set aside (D168), and a visit's time.
     ("src/ui.md", "set_history_aside"),
     ("src/main.md", "visit_time"),
-    // W2 (the Human, 2026-12-04): the time of day a notice came, shown in the notice pane.
+    // W2 (the Human, 2026-12-04): the time of day a notice came, shown in the right pane's Notices.
     ("src/main.md", "notice_time"),
     // M6 T16: a damaged favorites file set aside, named by the time.
     ("src/ui.md", "set_favorites_aside"),
@@ -368,7 +368,7 @@ fn knowing_the_time_is_not_a_wait() {
 fn the_shipped_browser_waits_without_a_clock() {
     let sources = product_sources();
     for want in ["src/main.md", "src/ui.md", "src/viewer.md", "src/wrapper/linux.md", "assets/chrome/index.html", "assets/chrome/pane.html",
-                 "assets/chrome/downloads.html",
+                 "assets/chrome/suggest.html",
                  "assets/terminal/terminal.html"] {
         assert!(sources.iter().any(|s| s == want), "control: {want} is among the product sources: {sources:?}");
     }

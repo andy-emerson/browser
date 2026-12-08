@@ -76,6 +76,21 @@ fn plain_http_only_to_the_local_network() {
 }
 ```
 
+A new document's address (W5) is made by the browser's New Markdown
+alone: typed, dropped, or a page's own navigation to it is refused, in
+any case. This fails if a page or the user can name one into a page.
+
+```rust
+#[test]
+fn a_new_documents_address_is_never_a_navigation() {
+    for t in ["mako-new:1", "MAKO-NEW:1", "mako-new:x", "mako-new://local/x"] {
+        refuse(t, true, Reason::NewDocument);
+        refuse(t, false, Reason::NewDocument);
+    }
+    allow("https://mako-new.example/", true);
+}
+```
+
 URLs carrying credentials are refused typed or not, including the lookalike
 form with only a name before the `@`, and on a local host over plain HTTP.
 This fails if the credentials check goes, or is applied to typed addresses

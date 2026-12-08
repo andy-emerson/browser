@@ -72,6 +72,7 @@ use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWeb
 use tao::platform::macos::WindowExtMacOS;
 use tao::window::Window;
 use mako::ui::{DownloadEvent, DownloadState, Outline, Rect};
+use mako::viewer::editor::{Question, Unsaved};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtMacos, WebViewExtMacOS};
 
 use super::FullScreen;
@@ -175,11 +176,11 @@ registered types, passes over it (as for `Over`, below; unchecked on a
 Mac). No other view is dimmed (D176); the dimming D56 described was never
 built on macOS.
 
-The views main keeps over the others (the find bar, the notice pane,
-the downloads panel, D172, and the popup: `raise`, below) are drawn
+The views main keeps over the others (the find bar, the right pane and
+the popup: `raise`, below) are drawn
 above the outline (the coordinator's ruling, T3), so there is nothing to
-leave out of its drawing (`keep_clear`, which Linux needs, does nothing
-here). The notice pane's place over the pages, and a press on it going
+leave out of its drawing (`keep_clear` and `keep_popup_clear`, which
+Linux needs, do nothing here). The right pane's place over the pages, and a press on it going
 to it rather than to the page beneath, are unchecked on a Mac: written
 to match Linux, where they are checked (`notice-float` in the
 integration tests).
@@ -264,7 +265,9 @@ impl Container {
         builder.with_bounds(UNPLACED).build_as_child(&*self.window)
     }
 
-    pub fn keep_clear(&self, _clear: [Option<Rect>; 4]) {}
+    pub fn keep_clear(&self, _clear: [Option<Rect>; 3]) {}
+
+    pub fn keep_popup_clear(&self, _popup: Option<Rect>) {}
 
     pub fn outline(&self, outline: Option<Outline>) {
         let Some(mtm) = MainThreadMarker::new() else { return };
@@ -478,11 +481,11 @@ pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32, _seen
 ### Over the others
 
 The views tile the window (`ui.md`), all but the ones over the pages:
-the downloads panel (D172), the find bar and the popup. AppKit draws a view's later subviews over its
+the right pane, the find bar, the suggestion list and the popup. AppKit draws a view's later subviews over its
 earlier ones, and wry adds each web view to the window's content view as
 it is built (`build_as_child`), so a page's view built after a panel's,
 which is made at launch, would cover it. Main calls `raise` for the
-find bar, the notice pane, the panels, the suggestion list and the popup
+find bar, the right pane, the suggestion list and the popup
 each time it arranges the views and each time the outline is set while
 one is shown (`draw_outline`, in `main.md`: the outline first, then the
 views over the pages in `raise_over`'s order, each over the one before,
@@ -505,8 +508,8 @@ move a view may take its first responder, which main gives back. The
 drop targets laid over the bar and a launcher (`Over`, under "Dialogs";
 "Taking drops on the launcher and the bar") are left where they are,
 over their own views. Unchecked on a Mac: that a move keeps the view's
-first responder and its page, and that the notice pane, the find bar,
-the panel, the suggestion list and the popup stay over the outline and
+first responder and its page, and that the right pane, the find bar,
+the suggestion list and the popup stay over the outline and
 the pages, in that order.
 
 ```rust
@@ -563,7 +566,7 @@ impl Container {
 
 `raise_dialogs` does nothing here. A page's dialog panel is a subview of
 the page's own view (under "Dialogs"), so it is above or below the
-notice pane as its page is, and raising it would mean raising the page
+right pane as its page is, and raising it would mean raising the page
 over the pane. So on macOS a dialog of a page under the pane is still
 covered by it where they overlap: unchecked on a Mac, and left open.
 
@@ -610,7 +613,7 @@ button's alone (the others have `rightMouseDragged:` and
 the release move nothing, as on Linux, where only motion moves the
 divider: a press alone would move the divider up to half its width, to
 centre it on the pointer (`ui::Ui::drag_divider`). A press of any button
-calls `on_press`, as on Linux, which closes the downloads panel (D172):
+calls `on_press`, as on Linux, which closes the popup:
 the left's (`mouseDown:`), the right's (`rightMouseDown:`) and the
 others' (`otherMouseDown:`), which call nothing else, so they never
 drag. Every press and its release (`mouseUp:`, `rightMouseUp:`,
@@ -1115,7 +1118,7 @@ AppKit's own hit-test of the window's content view at the press
 (`hitTest:`, given the point in the content view's superview's
 coordinates) finds this view or a view inside it (a dialog's panel). A
 press inside the view's bounds that lands on a view over it (the
-downloads panel, D172, or a divider) is that view's, not the page's; the
+right pane, the popup or a divider) is that view's, not the page's; the
 drop targets over a launcher and the bar answer no hit (`Over`), so a
 press there still finds the view under them. The event goes on
 unchanged. The monitor holds the view weakly, so a view
@@ -1128,7 +1131,7 @@ with the code before the hit-test: clicks in a page were reported
 pair moved the focus to it (step 116). Unchecked on a Mac under the
 hit-test (the review of T3, round 2): that clicks in a page are still
 reported, that step 116's focus move still happens, that a press on the
-downloads panel over a page is not reported as the page's (manual
+right pane over a page is not reported as the page's (manual
 check, step 90), and the monitor's removal after its view goes.
 
 ```rust
@@ -1317,7 +1320,10 @@ being up is never asked about here: it answers "none", always (the
 window losing key status while a menu is up is an ordinary focus loss
 there).
 Unchecked on a Mac (T3's review, round 3): that a right-click in the
-downloads panel leaves it open.
+right pane leaves the popup open. Unchecked on a Mac too (it can't be
+compiled here): the right pane's tabs, the bell's progress and the
+bar without its Downloads button (the Human, 2026-12-05), written to
+match Linux, where the `right-pane` scenario checks them.
 
 ```rust
 pub fn watch_menus(_view: &WebView) -> Rc<Cell<bool>> {
@@ -3086,10 +3092,19 @@ content world of the browser's own, `mako-full-screen`, whose
 later). With nothing full screen, `exitFullscreen()` rejects, which the
 script's `catch` takes.
 
+`leave_full_screen` takes a page out of full screen the same way, for
+`main.rs`: before it asks about unsaved edits over another page, which
+the full-screen page would hide (W5 task 12's review; unchecked on a
+Mac).
+
 ```rust
 fn exit_full_screen(webview: &WKWebView) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     run_in_world(mtm, webview, "mako-full-screen", "void document.exitFullscreen().catch(() => {})", None);
+}
+
+pub fn leave_full_screen(view: &WebView) {
+    exit_full_screen(&view.webview());
 }
 ```
 
@@ -3915,11 +3930,20 @@ impl Downloads {
 response is plain and the front piece itself, its delegate: it gets a
 number, is reported started, and its progress is followed.
 
+`number` takes the next number for a download of the browser's own, not
+the engine's, as on Linux (W5's Markdown downloads, `wrapper/mod.md`,
+`save_download`). Unchecked on a Mac.
+
 ```rust
 impl Downloads {
-    fn follow(&self, download: &WKDownload, plain: bool, delegate: Retained<NSObject>) {
+    pub fn number(&self) -> u64 {
         let id = self.next.get();
         self.next.set(id + 1);
+        id
+    }
+
+    fn follow(&self, download: &WKDownload, plain: bool, delegate: Retained<NSObject>) {
+        let id = self.number();
         let url = wry_name(download).unwrap_or_default();
         let phase = Phase::Running(self.watch_progress(id, download, plain));
         let download = download.retain();
@@ -4996,9 +5020,11 @@ Every other action is passed on to wry's delegate, around which the
 judge is told whether it is a link activated in the main frame, as
 `FrontDelegate` does; were wry's gone, it is judged here and cancelled
 unless allowed. Every other call goes to wry's
-(`forwardingTargetForSelector:`). The view has no downloads, dialogs or
-window of its own to answer for, so nothing else of `FrontDelegate` is
-needed.
+(`forwardingTargetForSelector:`), but the web content process ending
+(`webViewWebContentProcessDidTerminate:`), which is told to `ended` too
+(W5: it ends a split preview's render, `wrapper/mod.md`, `Rendered`), and
+then passed on. The view has no downloads, dialogs or window of its own
+to answer for, so nothing else of `FrontDelegate` is needed.
 
 It is held as `FrontDelegate` is ("Who holds it", above): weakly by the
 view, and by wry's navigation delegate through a tie (`MarkdownTie`),
@@ -5011,6 +5037,7 @@ pub fn build_markdown(
     builder: WebViewBuilder,
     navigate: impl Fn(String) -> bool + 'static,
     on_link: impl Fn(i64, &str) + 'static,
+    ended: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
     let navigate: Rc<dyn Fn(String) -> bool> = Rc::new(navigate);
     let wry_judges = navigate.clone();
@@ -5021,7 +5048,7 @@ pub fn build_markdown(
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
     let Some(navigation) = navigation else { return Ok(view) };
-    let ivars = MarkdownFrontIvars { navigation: objc2::rc::Weak::from_retained(&navigation), behind };
+    let ivars = MarkdownFrontIvars { navigation: objc2::rc::Weak::from_retained(&navigation), behind, ended: Box::new(ended) };
     let front = MarkdownFront::alloc().set_ivars(ivars);
     let front: Retained<MarkdownFront> = unsafe { msg_send![super(front), init] };
     unsafe {
@@ -5036,6 +5063,7 @@ pub fn build_markdown(
 struct MarkdownFrontIvars {
     navigation: objc2::rc::Weak<AnyObject>,
     behind: Behind,
+    ended: Box<dyn Fn()>,
 }
 
 define_class!(
@@ -5067,6 +5095,14 @@ define_class!(
                     decide.call((policy,));
                 }
             })
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn process_ended(&self, webview: &AnyObject) {
+            (self.ivars().ended)();
+            if let Some(wry) = self.navigation_answering(sel!(webViewWebContentProcessDidTerminate:)) {
+                let _: () = unsafe { msg_send![&*wry, webViewWebContentProcessDidTerminate: webview] };
+            }
         }
 
         #[unsafe(method(respondsToSelector:))]
@@ -5559,7 +5595,8 @@ fn frame_host(frame: &AnyObject) -> Option<Retained<NSString>> {
 ### What is asked, and the answer
 
 `Reply` is WebKit's completion handler for one dialog, of the type its
-kind needs.
+kind needs; or, for the browser's own question about unsaved edits
+(`ask_unsaved`, below), what to call with its answer.
 
 ```rust
 enum Reply {
@@ -5567,13 +5604,30 @@ enum Reply {
     Confirm(RcBlock<dyn Fn(objc2::runtime::Bool)>),
     Prompt(RcBlock<dyn Fn(*mut NSString)>),
     SignIn(RcBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>, SignInKey),
+    Unsaved(Box<dyn FnOnce(Unsaved)>),
 }
 ```
 
-`give` calls it, once, with what was typed into the dialog's fields, or
-`None` if it was cancelled: an alert just goes on; a confirm answers
-whether OK was pressed; a prompt answers its field, or `null` if
-cancelled; a sign-in answers a credential made from its two fields.
+`Pressed` is how a dialog was answered, as on Linux: OK (or Return),
+Cancel (or Esc), or the third button only the question about unsaved
+edits has (Discard).
+
+```rust
+#[derive(Clone, Copy, PartialEq)]
+enum Pressed {
+    Ok,
+    Cancel,
+    Other,
+}
+```
+
+`give` calls it, once, with how it was answered and what was typed into
+the dialog's fields (which count only for OK; anything else is a
+cancel): an alert just goes on; a confirm answers whether OK was
+pressed; a prompt answers its field, or `null` if cancelled; a sign-in
+answers a credential made from its two fields; the question about
+unsaved edits is answered Download for OK, Discard for the third button,
+Cancel for Cancel.
 
 A sign-in's name and password are kept in the browser's memory only,
 never on disk (M5 T18; saving them is M6): a trusted one until quit, an
@@ -5602,7 +5656,8 @@ const SIGN_IN_CANCELLED: NSURLSessionAuthChallengeDisposition = NSURLSessionAuth
 
 ```rust
 impl Reply {
-    fn give(self, typed: Option<Vec<Retained<NSString>>>) {
+    fn give(self, pressed: Pressed, typed: Vec<Retained<NSString>>) {
+        let typed = (pressed == Pressed::Ok).then_some(typed);
         match self {
             Reply::Alert(done) => done.call(()),
             Reply::Confirm(done) => done.call((objc2::runtime::Bool::new(typed.is_some()),)),
@@ -5625,6 +5680,11 @@ impl Reply {
                 }
                 _ => done.call((SIGN_IN_CANCELLED, std::ptr::null_mut())),
             },
+            Reply::Unsaved(answered) => answered(match pressed {
+                Pressed::Ok => Unsaved::Download,
+                Pressed::Other => Unsaved::Discard,
+                Pressed::Cancel => Unsaved::Cancel,
+            }),
         }
     }
 }
@@ -5642,9 +5702,10 @@ struct FieldSpec {
 }
 ```
 
-`Asked` is one dialog: its heading, its words, its fields, and its reply
-until it is given. Every dialog but an alert can be cancelled
-(`cancellable`). Its words are the page's message (or a sign-in's realm),
+`Asked` is one dialog: its heading, its words, its fields, the titles of
+its OK button and its third, if it has one (`other`: only the question
+about unsaved edits does), and its reply until it is given. Every dialog
+but an alert can be cancelled (`cancellable`). Its words are the page's message (or a sign-in's realm),
 capped as WebKit hands them over (`capped`, below), so a huge one never
 reaches AppKit's layout.
 
@@ -5653,6 +5714,8 @@ struct Asked {
     heading: Retained<NSString>,
     text: Retained<NSString>,
     fields: Vec<FieldSpec>,
+    ok: &'static str,
+    other: Option<&'static str>,
     reply: Option<Reply>,
 }
 ```
@@ -5660,16 +5723,16 @@ struct Asked {
 ```rust
 impl Asked {
     fn new(host: Option<Retained<NSString>>, text: &NSString, fields: Vec<FieldSpec>, reply: Reply) -> Asked {
-        Asked { heading: dialog_title(host), text: capped(text), fields, reply: Some(reply) }
+        Asked { heading: dialog_title(host), text: capped(text), fields, ok: "OK", other: None, reply: Some(reply) }
     }
 
     fn cancellable(&self) -> bool {
         !matches!(self.reply, Some(Reply::Alert(_)))
     }
 
-    fn answer(mut self, typed: Option<Vec<Retained<NSString>>>) {
+    fn answer(mut self, pressed: Pressed, typed: Vec<Retained<NSString>>) {
         if let Some(reply) = self.reply.take() {
-            reply.give(typed);
+            reply.give(pressed, typed);
         }
     }
 }
@@ -5713,7 +5776,7 @@ load goes while its view stays (`end_dialogs`, below).
 impl Drop for Asked {
     fn drop(&mut self) {
         if let Some(reply) = self.reply.take() {
-            reply.give(None);
+            reply.give(Pressed::Cancel, Vec::new());
         }
     }
 }
@@ -5937,8 +6000,8 @@ define_class!(
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             match event.keyCode() {
-                KEY_RETURN | KEY_ENTER => self.answer(true),
-                KEY_ESCAPE => self.answer(false),
+                KEY_RETURN | KEY_ENTER => self.answer(Pressed::Ok),
+                KEY_ESCAPE => self.answer(Pressed::Cancel),
                 _ => {}
             }
         }
@@ -5946,10 +6009,10 @@ define_class!(
         #[unsafe(method(control:textView:doCommandBySelector:))]
         fn field_command(&self, _control: &AnyObject, _text_view: &AnyObject, command: Sel) -> bool {
             if command == sel!(insertNewline:) {
-                self.answer(true);
+                self.answer(Pressed::Ok);
                 true
             } else if command == sel!(cancelOperation:) {
-                self.answer(false);
+                self.answer(Pressed::Cancel);
                 true
             } else {
                 self.setNeedsDisplay(true);
@@ -5959,12 +6022,17 @@ define_class!(
 
         #[unsafe(method(answerOK:))]
         fn answer_ok(&self, _sender: Option<&AnyObject>) {
-            self.answer(true);
+            self.answer(Pressed::Ok);
         }
 
         #[unsafe(method(answerCancel:))]
         fn answer_cancel(&self, _sender: Option<&AnyObject>) {
-            self.answer(false);
+            self.answer(Pressed::Cancel);
+        }
+
+        #[unsafe(method(answerOther:))]
+        fn answer_other(&self, _sender: Option<&AnyObject>) {
+            self.answer(Pressed::Other);
         }
 
         #[unsafe(method(mouseDown:))]
@@ -6374,7 +6442,7 @@ define_class!(
 );
 ```
 
-`answer` answers the shown dialog, OK or Cancel: it reads the fields,
+`answer` answers the shown dialog, by the button pressed: it reads the fields,
 takes the box down and the dialog out of the queue, and settles the
 panel, which shows the next, or, with none left, takes the panel off its
 view, which ends it; if the keyboard was in the panel, it goes back to
@@ -6399,18 +6467,18 @@ event, rather than being freed under it.
 
 ```rust
 impl DialogPanel {
-    fn answer(&self, ok: bool) {
+    fn answer(&self, pressed: Pressed) {
         let _ = Retained::autorelease_ptr(self.retain());
         hold_key_up();
         let focused = holds_focus(self);
         let Some(shown) = self.ivars().shown.borrow_mut().take() else { return };
-        let typed: Option<Vec<Retained<NSString>>> = ok.then(|| shown.fields.iter().map(|f| f.stringValue()).collect());
+        let typed: Vec<Retained<NSString>> = shown.fields.iter().map(|f| f.stringValue()).collect();
         shown.dialog.removeFromSuperview();
         let _ = Retained::autorelease_ptr(shown.dialog);
         let asked = self.ivars().queue.borrow_mut().pop_front();
         self.settle(focused);
         if let Some(asked) = asked {
-            asked.answer(typed);
+            asked.answer(pressed, typed);
         }
     }
 }
@@ -6681,6 +6749,19 @@ impl DialogPanel {
 
 `end_dialogs_of` does it for a view, if it has a panel.
 
+**The browser's own question** (`main.md`, "Closing with unsaved
+edits"), as on Linux (`linux.md`, "A view's dialogs"): `ask_unsaved` puts
+it on the view's panel, a Markdown page's editor or preview, as WebKit's
+dialogs are put (`ask`): Download as OK (Return), Cancel (Esc), Discard
+at the box's other end, which no key answers (AppKit's save sheet takes
+⌘D for Don't Save; this box doesn't). Neither view's delegate ends its
+dialogs (only a content view's front piece calls `end_dialogs_of`), so a
+preview's render leaves the question up; a view that goes takes its
+panel, and the question, unanswered, with it: dropped, it answers
+Cancel, to a page main has already closed. A panel needs nothing made
+with the view, so `watch_questions` does nothing here. All unchecked on
+a Mac.
+
 ```rust
 fn end_dialogs_of(webview: &NSView, gone: Gone) {
     if let Some(panel) = panel_of(webview) {
@@ -6708,6 +6789,24 @@ still there.
 pub fn end_page_dialogs(view: &WebView) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     end_dialogs_of(&webview, Gone::Page);
+}
+```
+
+```rust
+pub fn watch_questions(_container: &Container, _view: &WebView) {}
+
+pub fn ask_unsaved(view: &WebView, question: &Question, answered: Box<dyn FnOnce(Unsaved)>) -> bool {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let asked = Asked {
+        heading: NSString::from_str(&question.heading),
+        text: NSString::from_str(&question.text),
+        fields: Vec::new(),
+        ok: mako::viewer::editor::DOWNLOAD,
+        other: Some(mako::viewer::editor::DISCARD),
+        reply: Some(Reply::Unsaved(answered)),
+    };
+    ask(&webview, asked);
+    true
 }
 ```
 
@@ -6757,9 +6856,18 @@ pub fn has_keyboard(view: &WebView) -> bool {
 ### The box
 
 The box is a fixed width, as tall as what it holds, and put in the
-middle of the panel by `centre`. From the top: the heading in bold, the page's words wrapped to
-the box's width (left out if there are none), the fields, and at the
-bottom right OK, with Cancel to its left. The heading, the words and the
+middle of the panel by `centre`. From the top: the heading in bold and
+the page's words (left out if there are none), each wrapped to the box's
+width, so the whole of a long heading (the question about unsaved edits
+names its file) is shown within the box's width; AppKit's word wrapping
+breaks at spaces, and a word longer than a line anywhere (seen on the
+Mac at c8c13bf with an 80-character name). A window smaller than the box
+still clips it: `centre` then puts the box at the panel's bottom-left
+corner and does not shrink it. The heading can't be
+selected, as a one-line label's can't. Then the fields, and at the
+bottom right OK, with Cancel to its left, and a third button, if any (the
+question about unsaved edits' Discard), at the bottom left, where the
+Mac's save question puts Don't Save. The heading, the words and the
 fields are one list of rows, each of known height, placed from the top
 by one loop, `GAP` apart, with `PADDING` around them and above the
 buttons. None of the buttons is the default button (drawn in the accent
@@ -6781,17 +6889,22 @@ const BUTTON_MIN_WIDTH: f64 = 80.0;
 ```rust
 fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
     let inner = BOX_WIDTH - 2.0 * PADDING;
-    let heading = NSTextField::labelWithString(&asked.heading, mtm);
+    let heading = NSTextField::wrappingLabelWithString(&asked.heading, mtm);
     heading.setFont(Some(&NSFont::boldSystemFontOfSize(NSFont::systemFontSize())));
+    heading.setSelectable(false);
+    heading.setPreferredMaxLayoutWidth(inner);
     let words = (asked.text.length() > 0).then(|| NSTextField::wrappingLabelWithString(&asked.text, mtm));
     if let Some(w) = &words {
         w.setPreferredMaxLayoutWidth(inner);
     }
     let fields: Vec<Retained<NSTextField>> = asked.fields.iter().map(|spec| text_field(mtm, panel, spec)).collect();
     let target: &AnyObject = panel;
-    let ok = unsafe { NSButton::buttonWithTitle_target_action(ns_string!("OK"), Some(target), Some(sel!(answerOK:)), mtm) };
+    let ok = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(asked.ok), Some(target), Some(sel!(answerOK:)), mtm) };
     let cancel = asked.cancellable().then(|| unsafe {
         NSButton::buttonWithTitle_target_action(ns_string!("Cancel"), Some(target), Some(sel!(answerCancel:)), mtm)
+    });
+    let other = asked.other.map(|title| unsafe {
+        NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(target), Some(sel!(answerOther:)), mtm)
     });
 
     let mut rows: Vec<(&NSView, f64)> = vec![(&heading, heading.fittingSize().height)];
@@ -6814,6 +6927,10 @@ fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
     if let Some(cancel) = &cancel {
         let width = cancel.fittingSize().width.max(BUTTON_MIN_WIDTH);
         put(&dialog, cancel, right - GAP - width, PADDING, width, button.height);
+    }
+    if let Some(other) = &other {
+        let width = other.fittingSize().width.max(BUTTON_MIN_WIDTH);
+        put(&dialog, other, PADDING, PADDING, width, button.height);
     }
     // The fields are kept by the box, which `Shown` keeps, as long as the links.
     for (i, field) in fields.iter().enumerate() {
@@ -7533,21 +7650,33 @@ These predefined items handle their actions
 themselves, so no menu event of theirs reaches the browser; the
 browser's own items, below, send theirs.
 
-Quit sends `terminate:` to the application (⌘Q). AppKit then asks tao's
-application delegate, which ends tao's loop: the browser hears that as
-the loop's end, and saves there (`main.md`, "The event loop"). About
+Quit (⌘Q) is the browser's own item, not muda's predefined one (W5
+task 10): it sends the browser's Quit command, which closes the window as
+its close button does, asking about each file with unsaved edits first
+(`main.md`, "Closing with unsaved edits"), and ends the loop once none is
+left. AppKit's predefined Quit sends `terminate:` to the application,
+which tao's application delegate carries out at once: the browser hears
+of it only as the loop's end, too late to ask. Teaching tao's delegate
+to ask (`applicationShouldTerminate:`) would mean adding a method to
+another library's class, which the browser doesn't do (the Human,
+2026-12-05). `terminate:` still comes from outside the menu (the Dock's
+Quit, logging out): tao's delegate ends the loop, and the browser saves
+there, asking nothing (`main.md`, "The event loop"). About
 opens AppKit's standard About panel (`orderFrontStandardAboutPanelWithOptions:`)
 with the browser's name and the version Cargo gives the package. The
-items are titled with the name ("About Mako", "Quit Mako"), since
+items are titled with the name ("About Mako", "Quit Mako": `show` gives
+Quit the title `ui::Ui::menu_items` does), since
 muda would otherwise take the running program's name, which for a binary
 outside an app bundle is its file's name. The app menu's own title is
 never shown: macOS puts the application's name there.
 
 The app menu is D180's: About, Settings… (below), then Services
 (AppKit's own submenu, `services`), Hide Mako, Hide Others and Show All,
-and Quit, each but Settings… muda's predefined item, AppKit's own action.
-AppKit adds Quit and Keep Windows itself, as the alternate of Quit shown
-with Option (seen on a Mac: the record, 2026-11-22, requests 28 to 30).
+and Quit, each but Settings… and Quit muda's predefined item, AppKit's
+own action. With AppKit's Quit, AppKit added Quit and Keep Windows
+itself, as its alternate shown with Option (seen on a Mac: the record,
+2026-11-22, requests 28 to 30); whether it still adds it beside the
+browser's own Quit is unchecked on a Mac.
 
 The browser's own commands (D166, D180) are items too, in the menus
 D180 lists them in, after the app menu: File, Edit, View, History,
@@ -7597,9 +7726,11 @@ it, with Keyboard Shortcuts below. The two items without a key open
 their panels in the popup view (`main.md`, "The popup"), as on Linux.
 Open file…, Web Inspector and Show History are later (D180), and absent.
 
-Settings… (D180) is the app menu's own item (`ui::APP_MENU`), after
-About and a separator, with ⌘, (`ui::chord`), titled and greyed as the
-others are (`show`); then a separator and AppKit's own items (above).
+Settings… and Quit (D180, W5 task 10) are the app menu's own items
+(`ui::APP_MENU`): Settings… after About and a separator, with ⌘,
+(`ui::chord`), then a separator and AppKit's own items (above), then a
+separator and Quit, with ⌘Q, last, where AppKit's was; each titled and
+greyed as the others are (`show`; Quit always applies).
 
 `muda` is in `Cargo.toml` for macOS only, with none of its features: its
 one default feature is its GTK backend, for Linux, and its AppKit backend
@@ -7635,17 +7766,18 @@ keeps it until the process ends. A failure to build the menus is the
 browser failing to start, as for the window: muda fails only on a key it
 can't parse, and every key here is one its table maps (`accelerator`).
 
-Seen on a Mac: the
-menu's Quit saves and quits, with no crash report (M5's session of
+Seen on a Mac, with AppKit's predefined Quit before W5 task 10: the
+menu's Quit saved and quit, with no crash report (M5's session of
 2026-11-21, step 164: the hop row's changed address was kept); ⌘A, ⌘C,
 ⌘X, ⌘V and ⌘Z work in a prompt's field, and in a sign-in box's password
 field ⌘C copied nothing (2026-11-22, step 162); ⌘A and ⌘V work in
 the address field (2026-11-21, step 106); the keys work in a page's
 field and in the terminal (2026-11-22, steps 159 and 161); and the app
 menu reads "About Mako" and "Quit Mako" (2026-11-22, requests 28 to 30).
-Unchecked on a Mac: the ⌘Q key itself, which step 164 couldn't press
-(the session had no grant for system keys; by reading muda, it is the
-Quit item's key equivalent); and the browser's own items: their
+Unchecked on a Mac: the browser's own Quit item (W5 task 10: written to
+match the other items here, never compiled or run on a Mac), its ⌘Q,
+its question about unsaved edits, Cancel keeping the browser, and
+quitting at once with none; and the browser's own items: their
 accelerators, their greying, their events reaching the loop, and a
 greyed item's key going on to the view (step 217).
 
@@ -7671,10 +7803,14 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         &[&PredefinedMenuItem::about(Some(&format!("About {name}")), Some(about)), &PredefinedMenuItem::separator()],
     )
     .expect("app menu");
-    for command in mako::ui::APP_MENU {
-        let item = MenuItem::with_id(command.name(), command.name(), false, mako::ui::chord(System::Mac, *command).map(accelerator));
+    let quit = mako::ui::Command::Quit;
+    let mut own = |command: mako::ui::Command| {
+        let item = MenuItem::with_id(command.name(), command.name(), false, mako::ui::chord(System::Mac, command).map(accelerator));
         app.append(&item).expect("menu item");
-        items.push((*command, item));
+        items.push((command, item));
+    };
+    for command in mako::ui::APP_MENU.iter().filter(|&&c| c != quit) {
+        own(*command);
     }
     for item in [
         PredefinedMenuItem::separator(),
@@ -7684,9 +7820,11 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         PredefinedMenuItem::hide_others(None),
         PredefinedMenuItem::show_all(None),
         PredefinedMenuItem::separator(),
-        PredefinedMenuItem::quit(Some(&format!("Quit {name}"))),
     ] {
         app.append(&item).expect("app menu item");
+    }
+    if mako::ui::APP_MENU.contains(&quit) {
+        own(quit);
     }
     let edit = Submenu::with_items(
         "Edit",
@@ -7866,6 +8004,8 @@ fn accelerator(chord: mako::ui::Chord) -> muda::accelerator::Accelerator {
         Key::Char('r') => Code::KeyR,
         Key::Char('h') => Code::KeyH,
         Key::Char('p') => Code::KeyP,
+        Key::Char('s') => Code::KeyS,
+        Key::Char('q') => Code::KeyQ,
         Key::Char('f') => Code::KeyF,
         Key::Char('g') => Code::KeyG,
         Key::Char('e') => Code::KeyE,

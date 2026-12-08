@@ -29,8 +29,8 @@ The document reads in this order:
 - **starting** the browser, the **lifecycle triggers** that announce
   launch and waking from sleep to the checks registered with them, and
   **the event loop**, which passes each event to its handler;
-- **handling** messages from the bar, the pane, the downloads panel, the
-  Settings window, the popup, the find bar and the pages' views, and the
+- **handling** messages from the bar, the pane, the right pane (notices
+  and downloads), the Settings window, the popup, the find bar and the pages' views, and the
   **commands** (the keys and the menus), with find, zoom and printing,
   the settings, the trust switch and the block lists;
 - **applying** a change to the rows, **opening** a page's view, and
@@ -76,6 +76,7 @@ use tao::window::{Window, WindowBuilder};
 use wry::{NewWindowFeatures, NewWindowResponse, WebView};
 
 use mako::ui::{ChromeMessage, Kind, LauncherMessage, PaneMessage, Rect, ViewNavigator};
+use mako::viewer::editor::{self, Ask, EditorMessage};
 use mako::viewer::{Ended, Pty, TerminalMessage, ToPage};
 use mako::{grid, ui, viewer};
 use wrapper::{AppEvent, ListsEvent, ViewEvent};
@@ -131,8 +132,9 @@ The browser ends in one way, whatever ended it: the loop's closure holds
 it as an `Option`, and drops it (`take`) in the pass that ends the loop.
 Dropping it is its teardown: its views and shells go, and its `Lists`
 end a compile helper still running and delete the downloaded lists (see
-"Block lists"). It can't be left to the closure's own drop, since a Mac
-app's Quit (`terminate:`, the menu bar's ⌘Q) ends the process with C's
+"Block lists"). It can't be left to the closure's own drop, since
+AppKit's `terminate:` (the Dock's Quit, logging out; the menu bar's ⌘Q
+is the browser's own command, below) ends the process with C's
 `exit` straight after tao's last event, and tao never drops the closure
 then. A pass after the browser has ended (tao's `LoopDestroyed`, after
 the loop has ended any other way) finds nothing to run: the hooks
@@ -141,9 +143,9 @@ aren't run again, so a test run's end is saved and logged once.
 The menu bar (`wrapper::menu_bar`) is made once the event loop and its
 proxy are, since on macOS the loop sets up the application whose menu bar
 it is; on Linux there is none yet, and the call makes nothing. Its
-AppKit items (About, Quit, Edit's) need nothing from the browser; Quit
-ends the loop (see "The event loop"). Its items for the browser's
-commands (D180) send each command through the proxy (`AppEvent::Command`,
+AppKit items (About, Hide, Edit's) need nothing from the browser. Its
+items for the browser's commands (D180), Quit among them (W5 task 10),
+send each command through the proxy (`AppEvent::Command`,
 "The browser's commands"), and the browser tells the menu bar which apply
 (`MenuBar::show`).
 
@@ -305,21 +307,22 @@ once the loop has ended, when there is no one left to tell.
   the Human's ruling of 2026-11-25; "The settings") and its page's view
   (`settings_view`), whether it is open (`settings_open`), where it was
   when it last closed (`settings_at`, in logical pixels), whether it has
-  been on the display yet (`settings_shown`), and whether the Settings
+  been on the display yet (`settings_shown`), the tab a notice's Settings
+  asked for until its page is ready (`settings_tab`), and whether the Settings
   window or its folder chooser has the keyboard (`keys`, `ui::KeyWindows`),
   for the commands' routing while Settings is open;
 - the event loop proxy, which every view and shell is given to send events;
 - the menu bar (`wrapper::MenuBar`; none on Linux), whose items the
   browser greys where they don't apply (D180, "The browser's commands");
-- the bar and pane views, the downloads panel's view (`panel`, D172) and
-  whether its right-click menu is up (`panel_menu`, `wrapper::watch_menus`),
-  the popup's view (`popup`, D180: the ☰ menu, Clear Browsing Data…
+- the bar and pane views, the popup's view (`popup`, D180: the ☰ menu, Clear Browsing Data…
   and Keyboard Shortcuts; "The popup"), the state and size it was last
   sent (`popup_sent`), that state's number (`popup_seq`), whether its
   page has applied it, so it is on screen (`popup_shown`), and whether
   its web process has ended since its page last loaded (`popup_dead`),
   the find bar's view (`finder`, D139; "Find, zoom and printing"), the
-  notice pane's view (`notices`, "The notices"), and
+  right pane's view (`notices`, its tabs Notices and Downloads; "The
+  notices", "The downloads") and whether its right-click menu is up
+  (`right_menu`, `wrapper::watch_menus`), and
   the dividers between the shown pages, one fewer than a row holds at
   most (`ui::MAX_PAGES`), each placed or hidden as the layout says, and
   the placeholder cards, one for each place a row has (`CardView`, under
@@ -339,7 +342,16 @@ once the loop has ended, when there is no one left to tell.
   Markdown pages whose address is the file a link resolved to, with that
   address and the kind of link (`ui::Marks`), which are checked again as
   they open, kept over a restart in the navigator's file ("A Markdown
-  page"); and `typed_sign_in`, the name and password split from an
+  page"); `modes`, each Markdown page's mode (Edit, Preview, or a split's
+  half, `ui::Modes`), kept over a restart in the navigator's file too, and
+  `docs`, each edited file's text, by its address and whether its
+  pages were made from a link ("The Markdown editor"), and
+  `downloads_due`, the Markdown pages whose download waits for their
+  file's text to be read ("Downloading"), `closing`, the questions
+  asked about unsaved edits and what follows each ("Closing with unsaved
+  edits"), and `new_documents`, the addresses of the new documents New
+  Markdown has made this run, the only ones that open as a document ("A
+  new document"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
   hands it to that page's load (`load_user`);
 - `backgrounds`, the background the engine last reported for each view
@@ -375,9 +387,9 @@ once the loop has ended, when there is no one left to tell.
   folder; nothing on Linux, where each view's context keeps its own), for
   each web page's icon watch (`icon_watch`, under "A web page"); and
 - in a test-hooks build only, what only the test hooks read (D59):
-  whether the bar's, the pane's, the downloads panel's, the suggestion
-  list's, the Settings window's, the popup's and the notice pane's pages
-  have said they are ready (`bar_ready`, `pane_ready`, `panel_ready`,
+  whether the bar's, the pane's, the suggestion
+  list's, the Settings window's, the popup's and the right pane's pages
+  have said they are ready (`bar_ready`, `pane_ready`,
   `suggest_ready`, `settings_ready`, `popup_ready`, `notices_ready`; see "Our
   views' navigation"), the number
   of the last state sent to the bar (`bar_seq`, `bar_number`), and
@@ -393,13 +405,12 @@ struct Browser {
     settings_open: bool,
     settings_at: Option<ui::Frame>,
     settings_shown: bool,
+    settings_tab: ui::SettingsTabAsk,
     keys: ui::KeyWindows,
     proxy: EventLoopProxy<AppEvent>,
     menus: wrapper::MenuBar,
     bar: WebView,
     pane: WebView,
-    panel: WebView,
-    panel_menu: Rc<std::cell::Cell<bool>>,
     suggest: WebView,
     popup: WebView,
     popup_sent: RefCell<Option<(Option<ui::PopupState>, Option<Rect>)>>,
@@ -408,6 +419,7 @@ struct Browser {
     popup_dead: std::cell::Cell<bool>,
     finder: WebView,
     notices: WebView,
+    right_menu: Rc<std::cell::Cell<bool>>,
     dividers: Vec<wrapper::Divider>,
     cards: Vec<CardView>,
     ui: ui::Ui,
@@ -419,6 +431,11 @@ struct Browser {
     loads: std::collections::HashSet<String>,
     blank_titles: std::collections::HashSet<String>,
     judged: ui::Marks,
+    modes: ui::Modes,
+    docs: HashMap<DocKey, Doc>,
+    downloads_due: Vec<(String, DocKey)>,
+    closing: Closing,
+    new_documents: std::collections::HashSet<String>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -435,8 +452,6 @@ struct Browser {
     bar_ready: bool,
     #[cfg(feature = "test-hooks")]
     pane_ready: bool,
-    #[cfg(feature = "test-hooks")]
-    panel_ready: bool,
     #[cfg(feature = "test-hooks")]
     suggest_ready: bool,
     #[cfg(feature = "test-hooks")]
@@ -524,13 +539,14 @@ struct Born {
 
 ### Running views
 
-A page's running view is a web page's, a Markdown page's (W4), a
-table's (W6), a launcher's or a terminal's.
+A page's running view is a web page's, a Markdown page's (W4; boxed,
+since it holds up to two views), a table's (W6), a launcher's or a
+terminal's.
 
 ```rust
 enum Running {
     Page(PageView),
-    Markdown(MarkdownView),
+    Markdown(Box<MarkdownView>),
     Table(TableView),
     Launcher(LauncherView),
     Terminal(TerminalView),
@@ -562,7 +578,7 @@ impl Running {
     fn view(&self) -> &WebView {
         match self {
             Running::Page(p) => &p.view,
-            Running::Markdown(m) => &m.view,
+            Running::Markdown(m) => m.main(),
             Running::Table(t) => &t.view,
             Running::Launcher(l) => &l.view,
             Running::Terminal(t) => &t.view,
@@ -575,7 +591,7 @@ impl Running {
                 let _ = bar.focus();
             }
             Running::Page(p) => wrapper::focus(&p.view),
-            Running::Markdown(m) => wrapper::focus(&m.view),
+            Running::Markdown(m) => m.focus(),
             Running::Table(t) => wrapper::focus(&t.view),
             Running::Terminal(t) => {
                 wrapper::focus(&t.view);
@@ -629,20 +645,72 @@ impl PageView {
 }
 ```
 
-A Markdown page's running view (W4; "A Markdown page") holds its
-generation, the web view, the rule store that governs it, kept for
-as long as the page lives, as a web page's is, and its reader
-(`wrapper::MarkdownReader`), the one thread that reads its files, which
-dropping the view closes (`wrapper/mod.md`, "One reader per view"). It
-has no navigator: its address is the page's in the rows, which changes
-only when main opens another file in its place, in a new view.
+A Markdown page's running view (W4, W5; "A Markdown page", "The
+Markdown editor") holds its generation, its file's address (`url`), what
+it may load (`reach`, and `moved`, the notice a page made from a link
+gets if its name now leads elsewhere), the sender its views' events go
+through (`to`), and its reader (`wrapper::MarkdownReader`), the one
+thread that reads its files, which dropping the view closes
+(`wrapper/mod.md`, "One reader per view"). It has up to two views, by its
+mode (`ui::Mode`, kept as `mode`): the preview, the viewer's own view, with
+the rule store that governs it, kept for as long as it lives, as a web
+page's is, its serving (`markdown::Serving`, which main gives the
+editor's text) and its renders (`editor::Renders`, E2); and the editor's
+page, our own view, with what Rust knows of its text (`editor::PageText`),
+whether its page has said it is ready, and the bar's state it was last
+sent. Each is built when the mode first needs it, and kept while the page
+lives. It has no navigator: its address is the page's in the rows, which
+changes only when main opens another file in its place, in a new view.
+
+`main` is the view that stands for the page (placed, focused, read for
+full screen): the editor in Edit and a split's editor, the preview
+otherwise; `focus` gives it the keyboard, and the editor's text area with
+it.
 
 ```rust
 struct MarkdownView {
     gen: u64,
+    url: String,
+    reach: viewer::markdown::Reach,
+    moved: ui::Refused,
+    to: wrapper::ViewSender,
+    reader: wrapper::MarkdownReader,
+    mode: ui::Mode,
+    preview: Option<Preview>,
+    editor: Option<EditorView>,
+}
+
+struct Preview {
     view: WebView,
     _store: Rc<Store>,
-    _reader: wrapper::MarkdownReader,
+    serving: std::sync::Arc<viewer::markdown::Serving>,
+    renders: editor::Renders,
+}
+
+struct EditorView {
+    view: WebView,
+    text: editor::PageText,
+    ready: bool,
+    bar: Option<editor::Bar>,
+}
+
+impl MarkdownView {
+    fn main(&self) -> &WebView {
+        let editing = matches!(self.mode, ui::Mode::Edit | ui::Mode::SplitEdit);
+        match (&self.editor, &self.preview) {
+            (Some(e), _) if editing => &e.view,
+            (_, Some(p)) => &p.view,
+            (Some(e), None) => &e.view,
+            (None, None) => unreachable!("a Markdown page's view has one of its two views from its opening (`sync_markdown`)"),
+        }
+    }
+
+    fn focus(&self) {
+        wrapper::focus(self.main());
+        if let Some(e) = self.editor.as_ref().filter(|_| matches!(self.mode, ui::Mode::Edit | ui::Mode::SplitEdit)) {
+            let _ = e.view.evaluate_script("window.makoEditor && window.makoEditor.focus();");
+        }
+    }
 }
 ```
 
@@ -719,15 +787,15 @@ switch stays untrusted and At launch is not set (`ui::Ui::launch_unread`);
 the Sidebar's notice leaves it out. A first launch, with no
 settings file, has nothing unread and no notice. In a test-hooks build
 acknowledge-only notices may be added too (`extra_notice`, under "Test
-hooks"), for the notice pane's tests. Each is logged as `notify`'s are
+hooks"), for the right pane's tests. Each is logged as `notify`'s are
 (`notice-added`, "The notices"). With any notice at launch the
-notice pane opens, once, by itself (the Human, 2026-12-04): it is placed
-as the views are, and given no keyboard. Nothing loads either way (D201).
+right pane opens at Notices, once, by itself (the Human, 2026-12-04): it
+is placed as the views are, and given no keyboard. Nothing loads either way (D201).
 What it switches is the settings' (`trust`), read with them.
 The container is told to send the browser's
 commands from their keys to the event loop (`Container::on_command`; on
 Linux, "The browser's commands"). Then
-it builds the bar, the pane, the downloads panel (D172), the popup (D180), the find bar (D139), the notice pane and the dividers, each of which sends each
+it builds the bar, the pane, the popup (D180), the find bar (D139), the right pane (notices and downloads) and the dividers, each of which sends each
 motion of a drag of it to the event loop with its place, and a press on it, and the downloads, which send what the engine
 reports of each to the event loop. It opens the Settings window, hidden
 until Settings… shows it, and builds its page's view in it
@@ -766,7 +834,7 @@ impl Browser {
     fn launch(event_loop: &EventLoop<AppEvent>, proxy: EventLoopProxy<AppEvent>, menus: wrapper::MenuBar) -> Browser {
         let (data, move_notice) = data_dir();
         delete_old_site_data(&data);
-        let (file, rows, judged, aside) = ui::NavigatorFile::read(&data);
+        let (file, rows, judged, modes, aside) = ui::NavigatorFile::read(&data);
         if let Some(a) = &aside {
             testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
         }
@@ -798,8 +866,6 @@ impl Browser {
             .join(" ");
         let bar = wrapper::build_bar(&container, proxy.clone()).expect("navigation bar");
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
-        let panel = wrapper::build_downloads(&container, proxy.clone()).expect("downloads panel");
-        let panel_menu = wrapper::watch_menus(&panel);
         let suggest = wrapper::build_suggest(&container, proxy.clone()).expect("suggestion list");
         container.set_focusable(&suggest, false);
         // Realizing the view turns can-focus back on (`wrapper::pin_unfocused`).
@@ -822,7 +888,8 @@ impl Browser {
         let settings_view = wrapper::build_settings(&settings_window, proxy.clone()).expect("settings window's page");
         let popup = wrapper::build_popup(&container, proxy.clone()).expect("popup");
         let finder = wrapper::build_find(&container, proxy.clone()).expect("find bar");
-        let notices = wrapper::build_notices(&container, proxy.clone()).expect("notice pane");
+        let notices = wrapper::build_notices(&container, proxy.clone()).expect("right pane");
+        let right_menu = wrapper::watch_menus(&notices);
         let dividers = (0..ui::MAX_PAGES - 1)
             .map(|i| {
                 let (drag, press) = (proxy.clone(), proxy.clone());
@@ -865,8 +932,8 @@ impl Browser {
             );
         }
         if ui.notices.count() > 0 {
-            ui.set_notices_open(true);
-            testlog::event!("notices-pane", { "open": true, "launch": true });
+            ui.open_right(ui::RightTab::Notices);
+            testlog::event!("notices-pane", { "open": true, "launch": true, "tab": "notices" });
         }
         let maker = Maker {
             container: container.clone(),
@@ -891,14 +958,13 @@ impl Browser {
             settings_open: false,
             settings_at: None,
             settings_shown: false,
+            settings_tab: Default::default(),
             keys: ui::KeyWindows::default(),
             lists,
             proxy,
             menus,
             bar,
             pane,
-            panel_menu,
-            panel,
             suggest,
             popup,
             popup_sent: RefCell::new(None),
@@ -907,6 +973,7 @@ impl Browser {
             popup_dead: std::cell::Cell::new(false),
             finder,
             notices,
+            right_menu,
             dividers,
             cards,
             ui,
@@ -918,6 +985,11 @@ impl Browser {
             loads: Default::default(),
             blank_titles: Default::default(),
             judged,
+            modes,
+            docs: HashMap::new(),
+            downloads_due: Vec::new(),
+            closing: Closing::default(),
+            new_documents: std::collections::HashSet::new(),
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -933,8 +1005,6 @@ impl Browser {
             bar_ready: false,
             #[cfg(feature = "test-hooks")]
             pane_ready: false,
-            #[cfg(feature = "test-hooks")]
-            panel_ready: false,
             #[cfg(feature = "test-hooks")]
             suggest_ready: false,
             #[cfg(feature = "test-hooks")]
@@ -1223,14 +1293,21 @@ fn start_lifecycle(proxy: &EventLoopProxy<AppEvent>) -> Lifecycle<Browser> {
 browser ends:
 
 - Closing the window writes the navigator, including any change a page made
-  that no save has written yet, and ends the browser.
-- `Quit` does the same: so a termination signal saves the navigator and
-  ends the browser with status 0, as closing the window does.
+  that no save has written yet, and ends the browser; but first, a file
+  with unsaved edits is asked about, and the browser ends only once each
+  is downloaded or discarded (`close_window`, "Closing with unsaved
+  edits"), in a later event, which ends it then (`closing.ending`).
+- `Quit` saves the navigator and ends the browser with status 0, as
+  closing the window does, but asks nothing: a termination signal is the
+  system ending the browser (a logout, a `kill`), which can't wait for
+  an answer.
 - The loop's end (tao's `LoopDestroyed`), reaching a browser that is
-  still running, does the same. That is the Mac's Quit (⌘Q, AppKit's own
-  item in the menu bar): it ends the application through tao's
-  application delegate, which the browser hears only as the loop's end,
-  just before the process exits. Every other way out has ended the
+  still running, does the same. That is AppKit's `terminate:` from
+  outside the menu bar (the Dock's Quit, logging out): it ends the
+  application through tao's application delegate, which the browser
+  hears only as the loop's end, just before the process exits, too late
+  to ask about unsaved edits. The menu bar's Quit (⌘Q) is the browser's
+  own command, which asks (W5 task 10; "The browser's commands"). Every other way out has ended the
   browser before then (see "The program"), so the event never reaches
   it.
 - A resize rearranges the views (`resized`).
@@ -1239,17 +1316,17 @@ browser ends:
   window they come from, and come first, so none of the rest below is
   taken for the browser's window.
 - The window gaining or losing the keyboard is logged for the tests
-  (`window-focused`); losing it closes the downloads panel (D172), and
-  the popup with it (`close_panels`), unless the panel's own right-click
-  menu is up (`panel_menu`). While Settings is open that close leaves
+  (`window-focused`); losing it closes the popup and the suggestion list
+  (`close_panels`), unless the right pane's own right-click menu is up
+  (`right_menu`); the right pane itself stays. While Settings is open that close leaves
   the keyboard where it is (`Handover::Kept`): handing it to the page
   would take it back from Settings. On Linux a menu's
   grab is reported as the window losing the keyboard, and a right-click
-  in a panel isn't the user leaving. The window getting the keyboard
+  in the right pane isn't the user leaving. The window getting the keyboard
   again clears the menus' marks too, as a menu's dismissal does, so they
   can't stay set. Not handled: the user leaving for another app while the
-  menu is up. The panel then stays open while the window is inactive,
-  until it is closed another way ("The downloads panel"): the menu's dismissal can't tell leaving
+  menu is up. The popup then stays open while the window is inactive,
+  until it is closed another way ("The downloads"): the menu's dismissal can't tell leaving
   from staying on X11, where the window is still inactive when it comes
   either way (`wrapper::watch_menus`), and a grab makes leaving with the
   menu up unlikely there. Unchecked: the order of these on Wayland
@@ -1259,9 +1336,9 @@ browser ends:
 - tao's report that the system's light or dark changed
   (`ThemeChanged`, from any window) goes to `system_theme_changed`
   ("The settings").
-- Messages from the bar, the pane, the downloads panel, the Settings
-  window, the popup and the notice pane go to their handlers, a press on the pane or the notice pane closes the downloads panel
-  (`close_panels`, under "The downloads panel"), what was
+- Messages from the bar, the pane, the Settings window, the popup and
+  the right pane go to their handlers, a press on the pane or the right
+  pane closes the popup (`close_panels`, under "The downloads"), what was
   dropped on the bar to `bar_dropped` (under "Messages from the bar"), a motion
   of a divider to `drag_divider`, a download's event to the downloads
   list (`download_changed`), a new page's view built to `adopt`
@@ -1276,11 +1353,17 @@ browser ends:
   names, but only if the view that sent it is still that page's running
   view (`is_current`: the page has one, and it has the key's generation).
   Otherwise the event is stale, and it is logged and dropped.
-  The one exception is a sign-in typed in an address that a view has
-  just sent (`ViewEvent::SignInSent`): it is said in a notice
+  There are two exceptions, each something that happened whatever became
+  of the view. A sign-in typed in an address that a view has just sent
+  (`ViewEvent::SignInSent`) is said in a notice
   (`ui::NoticeKind::SignInSent`; the Human, 2026-12-04 22:36) whether or
   not its view is still running, since the name and password were sent
-  either way, even if the page closed or loaded again right after.
+  either way, even if the page closed or loaded again right after. And a
+  Markdown download's end (`ViewEvent::Saved`, by its number) goes to
+  `markdown_saved` ("Downloading"), since the file was written or not
+  either way: it ends in the downloads list, and tells the file's text
+  it is saved, after its page is closed, typed over, sent Home, replaced
+  by a link, or ended by a flip of the switch.
 
 ```rust
 impl Browser {
@@ -1293,10 +1376,7 @@ impl Browser {
             Event::WindowEvent { window_id, event, .. } if window_id == self.settings_window.window().id() => {
                 self.settings_window_event(event);
             }
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                self.save();
-                return true;
-            }
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => return self.close_window(),
             Event::WindowEvent { event: WindowEvent::Resized(physical), .. } => self.resized(physical),
             Event::UserEvent(AppEvent::Quit) => {
                 self.save();
@@ -1311,7 +1391,6 @@ impl Browser {
             Event::UserEvent(AppEvent::Pane(message, seq)) => self.handle_pane(message, seq),
             Event::UserEvent(AppEvent::PaneRefused(seq)) => self.pane_refused(seq),
             Event::UserEvent(AppEvent::Card(place, ui::CardMessage::Ready {})) => self.card_ready(place),
-            Event::UserEvent(AppEvent::Downloads(message)) => self.handle_downloads(message),
             Event::UserEvent(AppEvent::Suggest(message)) => self.handle_suggest(message),
             Event::UserEvent(AppEvent::Settings(message)) => self.handle_settings(message),
             Event::UserEvent(AppEvent::Popup(message)) => self.handle_popup(message),
@@ -1337,8 +1416,8 @@ impl Browser {
                     self.show_menus();
                 }
                 if focused {
-                    self.panel_menu.set(false);
-                } else if !self.panel_menu.get() {
+                    self.right_menu.set(false);
+                } else if !self.right_menu.get() {
                     let to = if self.settings_open { Handover::Kept } else { Handover::Page };
                     self.close_panels(to);
                 }
@@ -1355,6 +1434,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
+            Event::UserEvent(AppEvent::View { key, event: ViewEvent::Saved { n, saved } }) => self.markdown_saved(&key.page, n, saved),
             Event::UserEvent(AppEvent::View { key, event }) if self.is_error_view(&key) => {
                 self.error_view_event(&key.page, event);
             }
@@ -1366,7 +1446,7 @@ impl Browser {
             }
             _ => {}
         }
-        false
+        self.closing.ending
     }
 
     fn is_current(&self, key: &wrapper::ViewKey) -> bool {
@@ -1446,19 +1526,15 @@ it), and changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. The pane
 is sent its state whichever way it went: that keeps it current without
 depending on whether a hidden page runs the scripts it is sent, which is
-unchecked. The downloads panel opens and closes the same
-way (`toggle_downloads`), and closes on a press in the bar outside its
-button (`close-downloads`, `close_panels`, under "The downloads
-panel"). The ☰ button is the bar's last on both systems, and does what
+unchecked. The ☰ button is the bar's last on both systems, and does what
 each system expects (`ui::MenuButton`; a message the other system's
 button sends is refused, `takes`). On Linux it opens and closes the menu
 (`toggle_menu`, under "The popup"), and a press elsewhere in the bar
-closes it, or a panel it opened (`close-popup`), as for the downloads
-panel. On the Mac, whose menus are the menu bar's, it opens the Settings
+closes it, or a panel it opened (`close-popup`). On the Mac, whose menus are the menu bar's, it opens the Settings
 window (`open_settings`, under "The settings"), as Settings… does. The shield's toggle goes to `toggle_trust` (see "Trust"), and the star's
 to Add to / Remove from Favorites (`toggle_favorite`, under "The
-favorites"). The bell opens and closes the notice pane
-(`toggle_notices`, under "The notices"). While the error page shows (D141), Back
+favorites"). The bell opens and closes the right pane
+(`toggle_right`, under "The notices"). While the error page shows (D141), Back
 leaves it where there is something before it (`leave_refusal`), Reload
 tries a failed load's address again (`retry_refusal`, D174), and Forward
 and Stop, greyed in the bar, change nothing, nor does Reload on a refused
@@ -1487,12 +1563,11 @@ impl Browser {
             ChromeMessage::TogglePane {} => self.act(ui::Command::ToggleRows),
             ChromeMessage::New {} => self.act(ui::Command::NewRow),
             ChromeMessage::Home {} => self.act(ui::Command::Home),
-            ChromeMessage::ToggleDownloads {} => self.act(ui::Command::ShowDownloads),
-            ChromeMessage::OpenSettings {} => self.open_settings(),
-            ChromeMessage::CloseDownloads {} | ChromeMessage::ClosePopup {} => self.close_panels(Handover::Kept),
+            ChromeMessage::OpenSettings {} => self.open_settings(None),
+            ChromeMessage::ClosePopup {} => self.close_panels(Handover::Kept),
             ChromeMessage::ToggleMenu {} => self.toggle_menu(),
-            ChromeMessage::ToggleNotices {} => self.toggle_notices(),
-            ChromeMessage::Navigate { input } => self.navigate_typed(&input),
+            ChromeMessage::ToggleRightPane {} => self.toggle_right(),
+            ChromeMessage::Navigate { input, selection } => self.navigate_typed(&input, true, selection),
             ChromeMessage::Suggest { input } => self.suggest_typed(&input),
             ChromeMessage::SuggestMove { by } => self.suggest_move(by),
             ChromeMessage::SuggestOpen { input } => self.open_chosen_suggestion(&input),
@@ -1514,26 +1589,19 @@ impl Browser {
         self.push_pane();
     }
 
-    fn toggle_downloads(&mut self) {
-        let open = self.ui.downloads.toggle();
-        let popup_closed = open && self.ui.close_popup().is_some();
-        let suggest_closed = open && self.ui.close_suggest();
-        self.arrange();
-        self.push_downloads();
-        if suggest_closed {
-            self.push_suggest();
+    fn show_downloads(&mut self) {
+        if self.ui.right_open() && self.ui.right_tab() == ui::RightTab::Downloads {
+            self.close_right(false);
+        } else {
+            self.open_right(ui::RightTab::Downloads);
         }
-        if popup_closed {
-            self.push_popup();
-        }
-        self.show_menus();
     }
 }
 ```
 
 ## The notices
 
-Every notice (`ui.md`, "The notices") goes to the notice pane, a trusted
+Every notice (`ui.md`, "The notices") goes to the right pane's Notices tab, a trusted
 view of our own floating over the right edge of the page area, which the
 bell at the bar's right end opens and closes (the Human, 2026-12-04).
 `notify` adds one, as it comes, with the time of day it came
@@ -1543,7 +1611,7 @@ a condition is open already and nothing is added; its count, above 1
 when it merged into an identical one still open; its kind's name, its
 title and details, and whether it is acknowledge-only); the bar is then
 sent its state, its `address` event naming the notice's details as
-`notice`, and the notice pane its own (`push_notices`). Each place that
+`notice`, and the right pane its own (`push_notices`). Each place that
 said something behind the bar's old notice icon (D141) gives a notice
 instead: an address refused where no error page shows (`Refused`), a
 shell's error end (`ShellEnded`), a shown page whose view couldn't be
@@ -1607,25 +1675,97 @@ impl Browser {
 }
 ```
 
-The bell opens and closes the pane (`toggle_notices`), logged as
-`notices-pane`: the views are arranged again, the pane over the pages'
-right edge (the Human, 2026-12-04: it floats, and never pushes or
-narrows a page, whether or not the Sidebar is open), and the bar told.
-Opened by the bell, the pane takes the keyboard (logged
-`notices-focus`), so the keys reach its notices next, as the downloads
-panel takes it from its button; closed, the keyboard stays in the bar,
-where the bell was pressed. Escape in the pane, while it has the
-keyboard, closes it too (`close`, logged `notices-pane` as the bell's
-is), and the keyboard goes back to the bell, with its ring, as it goes
-back to the Downloads button when Escape closes that panel. Nothing
-else closes it: not a press on a page, nor the Sidebar opening or
-closing (both may be open at once), nor a panel opening. Opened by
-itself at launch it takes nothing (above, "Starting the browser").
+The right pane (the Human, 2026-12-05; `ui.md`, "The right pane") is
+the notices and the downloads, each a tab of one view. `open_right`
+opens it at a tab, or shows that tab if it is open at the other, and
+`close_right` closes it; each is logged as `notices-pane` (whether it is
+open, whether it opened by itself at launch, which is `false` here, and
+the tab), the views are arranged again, the pane over the pages' right
+edge (the Human, 2026-12-04: it floats, and never pushes or narrows a
+page, whether or not the Sidebar is open), and the bar, the menus
+(Show or Hide Downloads) and the pane's page told, the page by
+`window.mako.tab` with the tab's name. What opens it says the tab:
 
-`push_notices` sends the notice pane its state (`ui::Ui::notices_state`)
-when it changed, logged as `notices` with the ids in the order shown,
-the order, and how many are acknowledge-only. Its page asks for it again
-when it has loaded (`ready`).
+- the bell (`toggle_right`) opens it at the tab most relevant
+  (`ui::right_button_tab`: Notices while any notice is open, otherwise
+  the tab shown last), or closes it;
+- Show Downloads (`show_downloads`: its key, ⌘⌥L or Ctrl+J, and the
+  menus' item) opens it at Downloads, or closes it if it is open there
+  (D172);
+- a notice at launch opens it at Notices ("Starting the browser").
+
+Opened by the bell or Show Downloads, the user's own act, the pane takes
+the keyboard (logged `notices-focus`), so the keys reach its tabs next,
+and the popup and the suggestion list close; opened by itself at
+launch it takes nothing, and
+closes nothing: the user is elsewhere.
+Closed by the bell, the keyboard stays in the bar, where the bell was
+pressed; by Show Downloads, it goes to the page, as an arrangement
+gives it. Escape in the pane, while it has the keyboard, closes it too
+(`close`, logged `notices-pane` as the bell's is), on either tab, and
+the keyboard goes back to the bell, with its ring, as it goes back to
+the ☰ button when Escape closes the menu. Nothing else closes it: not a
+press on a page, nor the Sidebar opening or closing (both may be open
+at once), nor a panel opening, nor the window losing the keyboard (the
+notice pane's rule, the Human, 2026-12-05). The tab the user chooses in
+the pane (`show-tab`) is kept as the tab shown last (`notices-tab`), in
+memory only.
+
+```rust
+impl Browser {
+    fn toggle_right(&mut self) {
+        if self.ui.right_open() {
+            self.close_right(false);
+        } else {
+            let tab = ui::right_button_tab(self.ui.notices.count(), self.ui.right_tab());
+            self.open_right(tab);
+        }
+    }
+
+    fn open_right(&mut self, tab: ui::RightTab) {
+        if self.ui.open_right(tab) {
+            testlog::event!("notices-pane", { "open": true, "launch": false, "tab": tab.name() });
+            let popup_closed = self.ui.close_popup().is_some();
+            let suggest_closed = self.ui.close_suggest();
+            self.arrange_for(false);
+            self.push_bar();
+            self.push_notices();
+            self.push_downloads();
+            let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.tab({:?});", tab.name()));
+            if suggest_closed {
+                self.push_suggest();
+            }
+            if popup_closed {
+                self.push_popup();
+            }
+            self.show_menus();
+        }
+        wrapper::focus(&self.notices);
+        testlog::event!("notices-focus", {});
+    }
+
+    fn close_right(&mut self, to_bell: bool) {
+        if !self.ui.close_right() {
+            return;
+        }
+        testlog::event!("notices-pane", { "open": false, "launch": false, "tab": self.ui.right_tab().name() });
+        self.arrange_for(!to_bell);
+        self.push_bar();
+        self.show_menus();
+        if to_bell {
+            let _ = self.bar.focus();
+            let _ = self.bar.evaluate_script("window.mako && window.mako.focusBell();");
+        }
+    }
+}
+```
+
+`push_notices` sends the right pane its notices' state
+(`ui::Ui::notices_state`) when it changed, logged as `notices` with the
+ids in the order shown, the order, and how many are acknowledge-only.
+Its page asks for it again when it has loaded (`ready`), and is then
+sent the downloads list (`push_downloads`, "The downloads") and the tab
+to show too.
 
 The pane's messages (`ui::NoticesMessage`) act only on a notice still
 open, and only as its kind allows (`ui::Notices::act`,
@@ -1638,34 +1778,13 @@ isn't untrusted by it; Settings opens the Settings window
 (`notice-acknowledged`); Acknowledge All every one, leaving those that
 need an answer (`notices-acknowledged`, with how many). The order is the
 pane's Sort button (`notices-sort`). After each, the bar and the pane are
-sent their states.
+sent their states. The Downloads tab's controls cancel, pause or resume
+a download, named by the number of the id the list gave it (the message
+holds the number `ui::parse_notices` read); the platform does it
+(`wrapper::Downloads`).
 
 ```rust
 impl Browser {
-    fn toggle_notices(&mut self) {
-        let open = !self.ui.notices_open();
-        self.ui.set_notices_open(open);
-        testlog::event!("notices-pane", { "open": open, "launch": false });
-        self.arrange_for(false);
-        self.push_bar();
-        if open {
-            self.push_notices();
-            wrapper::focus(&self.notices);
-            testlog::event!("notices-focus", {});
-        }
-    }
-
-    fn close_notices(&mut self) {
-        if !self.ui.set_notices_open(false) {
-            return;
-        }
-        testlog::event!("notices-pane", { "open": false, "launch": false });
-        self.arrange_for(false);
-        self.push_bar();
-        let _ = self.bar.focus();
-        let _ = self.bar.evaluate_script("window.mako && window.mako.focusBell();");
-    }
-
     fn push_notices(&mut self) {
         let Some(state) = self.ui.notices_state() else { return };
         let ids: Vec<u64> = state.items.iter().map(|i| i.id).collect();
@@ -1682,8 +1801,13 @@ impl Browser {
                 ready_once(&mut self.notices_ready, &self.notices);
                 self.ui.forget_notices();
                 self.push_notices();
+                self.push_downloads();
+                let tab = self.ui.right_tab().name();
+                let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.tab({tab:?});"));
             }
             ui::NoticesMessage::Act { id, action } => {
+                // The tab its setting lives on, read while it is open.
+                let tab = self.ui.notices.get(id).map(|n| n.kind.settings_tab());
                 let Some(action) = self.ui.notices.act(id, action) else {
                     testlog::event!("notice-refused", { "id": id, "action": action });
                     return;
@@ -1696,7 +1820,7 @@ impl Browser {
                             self.toggle_trust();
                         }
                     }
-                    ui::NoticeAction::Settings => self.open_settings(),
+                    ui::NoticeAction::Settings => self.open_settings(tab),
                 }
             }
             ui::NoticesMessage::Acknowledge { id } => {
@@ -1717,7 +1841,20 @@ impl Browser {
                 testlog::event!("notices-sort", { "newest": newest });
                 self.push_notices();
             }
-            ui::NoticesMessage::Close {} => self.close_notices(),
+            ui::NoticesMessage::ShowTab { tab } => {
+                // Only while it is open: a stale one opens nothing.
+                if !self.ui.right_open() {
+                    return;
+                }
+                self.ui.open_right(tab);
+                testlog::event!("notices-tab", { "tab": tab.name() });
+                self.push_downloads();
+                self.show_menus();
+            }
+            ui::NoticesMessage::CancelDownload { id } => self.downloads.cancel(id),
+            ui::NoticesMessage::PauseDownload { id } => self.downloads.pause(id),
+            ui::NoticesMessage::ResumeDownload { id } => self.downloads.resume(id),
+            ui::NoticesMessage::Close {} => self.close_right(true),
         }
     }
 }
@@ -1766,6 +1903,15 @@ from that launcher by a favorite or a drop is (`dropped`): Back from its
 failed first load makes its row a launcher row, as for a launcher row's
 page.
 
+An address that passed its checks, over a page whose change would drop
+the last text holding unsaved edits, waits for the question about them
+(`leave_asked`, "Closing with unsaved edits"): nothing is changed until
+the answer, and Download or Discard takes the same step again, from the
+same text, as typed (`field`: from the bar's field, given back to it on
+Cancel, with `selection`, the field's caret or selection at Return when
+the bar sent one), or dropped. While the page is held by such a question nothing
+typed over it is done.
+
 An address typed with a password before its host is a member of the
 trust switch (`ui.md`, "What the trust switch switches"). At its safer
 form it is refused as above, with its error page, and when the looser
@@ -1780,15 +1926,18 @@ loaded, or not, is dropped.
 
 ```rust
 impl Browser {
-    fn navigate_typed(&mut self, input: &str) {
+    fn navigate_typed(&mut self, input: &str, field: bool, selection: Option<ui::FieldSelection>) {
         if self.ui.close_suggest() {
             self.push_suggest();
         }
-        self.navigate_user(input, true);
+        self.navigate_user(input, true, field, selection);
     }
 
-    fn navigate_user(&mut self, input: &str, typed: bool) -> Option<String> {
+    fn navigate_user(&mut self, input: &str, typed: bool, field: bool, selection: Option<ui::FieldSelection>) -> Option<String> {
         let slot = self.focused().unwrap_or_default();
+        if !slot.is_empty() && self.unsaved_busy(&slot) {
+            return None;
+        }
         let url = match self.user_address(input, typed) {
             Ok(url) => url,
             Err(why @ ui::Refused::Policy(viewer::Reason::Credentials))
@@ -1812,6 +1961,18 @@ impl Browser {
             }
         };
         let (url, sign_in) = ui::split_sign_in(&url);
+        if !slot.is_empty() {
+            let to = Some((url.clone(), false));
+            let mut moves = vec![(slot.clone(), to.clone())];
+            let partner = self.split_partner(&slot).filter(|p| self.ui.rows.page(p).is_some_and(|p| p.url == url) && self.judged.contains_key(p));
+            if let Some(partner) = partner {
+                moves.push((partner, to));
+            }
+            let leave = Leave::Address { input: input.to_string(), typed, field, selection };
+            if self.leave_asked(&moves, leave) {
+                return None;
+            }
+        }
         self.clear_refusal(&slot);
         let committed = |id: &String| matches!(self.running.get(id), Some(Running::Page(p)) if p.nav.borrow().committed().is_some());
         let over_empty = self.focused().is_none();
@@ -1822,6 +1983,11 @@ impl Browser {
             None => self.ui.rows.typed(&url),
         };
         self.judged.remove(&page);
+        if let Some(partner) = self.split_partner(&page).filter(|p| self.ui.rows.page(p).is_some_and(|p| p.url == url)) {
+            if self.judged.remove(&partner).is_some() {
+                self.stop(&partner);
+            }
+        }
         *self.typed_sign_in.borrow_mut() = sign_in.map(|s| (page.clone(), s));
         if over_empty {
             self.from_launcher.insert(page.clone());
@@ -1866,21 +2032,17 @@ text the field shows; if the field's text is no longer the query and
 completion Rust holds, it is typed text, as `navigate` is. A press on a
 row does the same (`handle_suggest`). Opening one closes the list and
 the field, and logs `suggest-open` with the URL `navigate_user` says it
-loaded (empty when it was refused), so the address is made once. The other panels close when the list opens, so only one is
-open.
+loaded (empty when it was refused), so the address is made once. The popup closes when the list opens, so only one panel is
+open; the right pane, no panel, stays.
 
 ```rust
 impl Browser {
     fn suggest_typed(&mut self, input: &str) {
         let changed = self.ui.type_suggest(input, &self.history);
         if changed && self.ui.suggest_open() {
-            let downloads = self.ui.downloads.close();
             let popup = self.ui.close_popup().is_some();
             self.push_suggest();
             self.arrange_for(false);
-            if downloads {
-                self.push_downloads();
-            }
             if popup {
                 self.push_popup();
             }
@@ -1902,14 +2064,14 @@ impl Browser {
     fn open_chosen_suggestion(&mut self, input: &str) {
         match self.ui.chosen_suggestion(input) {
             Some(row) => self.open_suggestion(row),
-            None => self.navigate_typed(input),
+            None => self.navigate_typed(input, true, None),
         }
     }
 
     fn accept_completion(&mut self, input: &str) {
         match self.ui.completed_suggestion(input) {
             Some(row) => self.open_suggestion(row),
-            None => self.navigate_typed(input),
+            None => self.navigate_typed(input, true, None),
         }
     }
 
@@ -1922,7 +2084,7 @@ impl Browser {
         self.push_suggest();
         self.arrange_for(false);
         let _ = self.bar.evaluate_script("window.mako && window.mako.deactivate && window.mako.deactivate();");
-        let url = self.navigate_user(&input, search).unwrap_or_default();
+        let url = self.navigate_user(&input, search, true, None).unwrap_or_default();
         testlog::event!("suggest-open", { "url": &url, "search": search });
     }
 
@@ -1982,7 +2144,7 @@ impl Browser {
                 self.show_refusal(slot, ui::refusal(item, why));
             }
             None => {
-                self.navigate_user(item, false);
+                self.navigate_user(item, false, false, None);
             }
         }
     }
@@ -2014,68 +2176,65 @@ impl Browser {
 }
 ```
 
-## The downloads panel
+## The downloads
 
-The downloads panel (D172) is the list of this run's downloads, in a view
-of its own over the page, under the bar's Downloads button. When its page
-says it is ready it is sent the list; in a test-hooks build, the first
-time, it is also given the test hooks' navigation (`ready_once`). Escape
-in it asks to close it (`close`), and its controls cancel, pause or
-resume a download, named by the number of the id the list gave it (the
-message holds the number `ui::parse_downloads` read); the platform does
-it (`wrapper::Downloads`). A message from it is logged as
-`downloads-message`.
-
-`close_panels` closes the panel, if it is open, and the popup (the ☰
-menu or a panel it opened, D180; "The popup", below) with it, which close the same ways: on Escape, on a press
-in the bar outside the button, and on a press on anything else outside
-it: a page, a terminal, a launcher or an error page (`clicked`, which
-closes it itself, under "Events from a page's view"), the pane
-(`AppEvent::PaneClicked`) or a divider (`AppEvent::DividerPressed`); and
-when the window loses the keyboard (as a popover closes when its app is
-left), when a page shown goes full screen (`full_screen_changed`) and
-when a page shown asks a dialog (`ViewEvent::Dialog`), which needs the
-user's attention. A press in the panel itself closes nothing. Only a
-change is acted on: the views are arranged and the panel and the bar
-told. The panel had the keyboard (`arrange`), and where it goes next
-(`Handover`) depends on what closed it. Escape gives it to the Downloads
-button, where it was before the panel opened, for a keyboard user
-(Space or Return opens the panel again), and the ☰ menu's to the ☰
-button, which it hangs from; a panel the menu
-opened (Clear Browsing Data…, Keyboard Shortcuts) has no button, and
-gives it to the page. A press in the bar or the pane
-has already given that view the keyboard, and the arrangement leaves it
-there: given back to the page, it would be taken from the address field
-just clicked into. Anything else gives it back to the focused page, as
-an arrangement does (or to the page's dialog, which takes it from
-there), except the browser's window losing the keyboard while Settings
-is open: the panels still close, and the keyboard stays with Settings.
+This run's downloads are the right pane's Downloads tab ("The notices",
+above; D172's list, the Human, 2026-12-05). A download's event
+(`AppEvent::Download`) changes its item in the list
+(`ui::DownloadList::apply`), and the pane and the bar are sent it only if
+it changed: the list to the pane (`push_downloads`), and the bar its
+state, whose bell draws the downloads' progress
+(`ui::DownloadList::progress`). A download starting opens nothing (the
+Human, 2026-12-05): the bell's progress shows it. A download is not a
+page's: it goes on, stays listed, and ends in the list after the page
+that started it is closed or navigated, or its view is ended by a flip
+of the switch; a Markdown download's end (`ViewEvent::Saved`) is taken
+whatever became of the view that sent it ("The event loop").
 
 ```rust
 impl Browser {
-    fn handle_downloads(&mut self, message: ui::DownloadsMessage) {
-        testlog::event!("downloads-message", { "message": format!("{message:?}") });
-        match message {
-            ui::DownloadsMessage::Ready {} => {
-                #[cfg(feature = "test-hooks")]
-                ready_once(&mut self.panel_ready, &self.panel);
-                self.push_downloads();
-            }
-            ui::DownloadsMessage::Close {} => self.close_panels(Handover::Button),
-            ui::DownloadsMessage::CancelDownload { id } => self.downloads.cancel(id),
-            ui::DownloadsMessage::PauseDownload { id } => self.downloads.pause(id),
-            ui::DownloadsMessage::ResumeDownload { id } => self.downloads.resume(id),
+    fn download_changed(&mut self, id: u64, event: ui::DownloadEvent) {
+        if self.ui.downloads.apply(id, event) {
+            self.push_downloads();
+            self.push_bar();
         }
     }
+}
+```
 
+`close_panels` closes the popup (the ☰ menu or a panel it opened, D180;
+"The popup", below) and the suggestion list, on Escape, on a press in
+the bar outside the ☰ button, and on a press on anything else outside
+it: a page, a terminal, a launcher or an error page (`clicked`, which
+closes it itself, under "Events from a page's view"), the pane
+(`AppEvent::PaneClicked`), the right pane (`AppEvent::NoticesPressed`)
+or a divider (`AppEvent::DividerPressed`); and when the window loses the
+keyboard (as a popover closes when its app is left), when a page shown
+goes full screen (`full_screen_changed`) and when a page shown asks a
+dialog (`ViewEvent::Dialog`), which needs the user's attention. A press
+in the popup itself closes nothing. Only a change is acted on: the views
+are arranged and the popup and the bar told. The popup had the keyboard
+(`arrange`), and where it goes next (`Handover`) depends on what closed
+it. Escape in the ☰ menu gives it to the ☰ button, which it hangs from,
+for a keyboard user (Space or Return opens the menu again); a panel the
+menu opened (Clear Browsing Data…, Keyboard Shortcuts) has no button,
+and gives it to the page. A press in the bar or the pane has already
+given that view the keyboard, and the arrangement leaves it there: given
+back to the page, it would be taken from the address field just clicked
+into. Anything else gives it back to the focused page, as an arrangement
+does (or to the page's dialog, which takes it from there), except the
+browser's window losing the keyboard while Settings is open: the popup
+still closes, and the keyboard stays with Settings. The right pane is
+no panel, and none of these close it.
+
+```rust
+impl Browser {
     fn close_panels(&mut self, to: Handover) {
-        let downloads = self.ui.downloads.is_open();
         let menu = self.ui.popup() == Some(ui::Popup::Menu);
         if !self.ui.close_panels() {
             return;
         }
         let button = match to {
-            Handover::Button if downloads => Some("focusDownloads"),
             Handover::Button if menu => Some("focusMenu"),
             _ => None,
         };
@@ -2089,9 +2248,9 @@ impl Browser {
 }
 ```
 
-Where the keyboard goes as the panel closes, which had it: to the focused
-page, as an arrangement gives it (`Page`); left where the press that
-closed the panel put it (`Kept`); or to the button it dropped from
+Where the keyboard goes as the popup closes, which had it: to the
+focused page, as an arrangement gives it (`Page`); left where the press
+that closed it put it (`Kept`); or to the button it dropped from
 (`Button`).
 
 ```rust
@@ -2103,39 +2262,24 @@ enum Handover {
 }
 ```
 
-A download's event (`AppEvent::Download`) changes its item in the list
-(`ui::DownloadList::apply`), and the panel is sent the list only if it
-changed. A download is not a page's: it goes on, and stays listed, after
-the page that started it is closed or navigated.
-
-```rust
-impl Browser {
-    fn download_changed(&mut self, id: u64, event: ui::DownloadEvent) {
-        if self.ui.downloads.apply(id, event) {
-            self.push_downloads();
-        }
-    }
-}
-```
-
 ## The popup
 
 The popup (D180, `ui::Popup`) is one view of the browser's own that shows
 Linux's ☰ menu (the Mac's ☰ button opens the settings instead,
 `ui::MenuButton`), or one of the two panels the menus open on both systems,
-Clear Browsing Data… and Keyboard Shortcuts, over the page, as the
-downloads panel is shown (D172): it has the keyboard while open, and
-whatever closes the downloads panel closes it too (`close_panels`, above:
-a press outside it, the window losing the keyboard, a dialog, full
-screen). Only one of it and the downloads panel is
-open at a time (`ui::Ui::open_popup`). When its page says it is ready it is
+Clear Browsing Data… and Keyboard Shortcuts, over the page (D172's
+placing): it has the keyboard while open, and closes on a
+press outside it, the window losing the keyboard, a dialog or full
+screen (`close_panels`, above). Only one of it and the suggestion list
+is open at a time (`ui::Ui::open_popup`); the right pane stays open
+under it. When its page says it is ready it is
 sent what it shows, if anything; in a test-hooks build, the first time,
 it is also given the test hooks' navigation (`ready_once`). A message from
 it is logged as `popup-message`.
 
 - **Close** (Escape, Cancel, Close) closes it. The menu's gives the
   keyboard back to the ☰ button, where it was before the menu opened, as
-  the downloads panel's Escape does to its button; a panel's gives it to
+  the right pane's Escape does to the bell; a panel's gives it to
   the page, as a closed dialog does.
 - **A menu item** runs its command (`command`, logged as from a key),
   once the menu has closed, as a menu closes before its item acts; but
@@ -2144,6 +2288,10 @@ it is logged as `popup-message`.
   what the menu greys or doesn't hold. Clear
   Browsing Data… and Keyboard Shortcuts then open their panels in its
   place (`act`).
+- **A submenu** of the ☰ menu (`submenu`, a submenu's title, or none
+  for the top level) is shown, only while the menu is open and the
+  submenu is shown there (`ui::Ui::open_submenu`): the menu is sent its
+  state with that level, and placed at its height (`push_popup`).
 - **Clear** clears what was checked, each with T6's clearing (D167,
   D168; "Clearing what trusted mode keeps", under "Trust"): the history
   (`clear_history`), the cookies and site data, the cache
@@ -2175,7 +2323,7 @@ it is logged as `popup-message`.
   it showed, if anything, is closed (`popup_ended`), as by its Escape
   (the keyboard back to the ☰ button for the menu, to the page for a
   panel), so nothing is left open off the window, or on it unanswering;
-  with nothing open, nothing else is touched (an open downloads panel
+  with nothing open, nothing else is touched (an open right pane
   stays). Its page is marked as gone (`popup_dead`) and loaded again at
   the next open (`open_popup`), which it then shows once it says it is
   ready and has laid the state out, as at launch: not at once, so a page
@@ -2186,8 +2334,8 @@ it is logged as `popup-message`.
   closes it (a press outside, the window losing the keyboard).
 
 `toggle_menu` is Linux's ☰ button: it opens the menu, or closes it if it is
-open, as the Downloads button does its panel (the keyboard then back to
-the page, as an arrangement gives it). `open_popup` opens one, arranges
+open (the keyboard then back to the page, as an arrangement gives
+it). `open_popup` opens one, arranges
 the views for it (the popup placed off the window, waiting for its
 page, above) and tells the popup, the bar, and whichever panel it
 closed. `push_popup` sends the popup what it shows
@@ -2196,9 +2344,19 @@ closed. `push_popup` sends the popup what it shows
 shows nothing, and the bar which is open, for the ☰ button and its
 presses, if that differs from what it was last sent (`popup_sent`): the
 menu is sent its items again only when they or its size change, so it
-isn't redrawn under a click (as the downloads list's rows aren't,
-`assets/chrome/downloads.html`). It logs `popup` with which is open
-(`open`, none when closed). Closed, the popup is off screen until its
+isn't redrawn under a click (as the right pane's download rows aren't,
+`assets/chrome/notices.html`). Where the place changed while the
+popup is open (the ☰ menu's height follows its level and its items,
+`ui::Ui::menu_height`), the view is placed there first (`place_popup`,
+the arrangement's own placing), and, while it is on screen, the
+outline's clear area takes its new place (`Container::keep_popup_clear`,
+the popup's part of `keep_clear`), without arranging the rest. That the
+outline is then drawn clear of the resized menu on Linux is unchecked:
+no test reads the outline's clear area after a resize. It logs
+`popup` with which is open (`open`, none when closed), the ☰ menu's
+level (`level`) and its place (`place`). A level's change may show one
+frame of the old level at the new size, as a later state does (the
+limit under **Laid out**, above). Closed, the popup is off screen until its
 next page reports again. A resize sends it again, so a popup waiting for
 its page is told the size it will now have. Like the others, the state
 is strings and flags, and can't fail to serialize.
@@ -2223,6 +2381,11 @@ impl Browser {
                 if open == Some(ui::Popup::Menu) && self.ui.menu_applies(ui::SYSTEM, command) {
                     self.close_panels(Handover::Page);
                     self.command(command);
+                }
+            }
+            ui::PopupMessage::Submenu { menu } => {
+                if self.ui.open_submenu(menu) {
+                    self.push_popup();
                 }
             }
             ui::PopupMessage::Clear { history, cookies, cache } => {
@@ -2273,7 +2436,7 @@ impl Browser {
     }
 
     fn open_popup(&mut self, popup: ui::Popup) {
-        let (downloads, suggest) = (self.ui.downloads.is_open(), self.ui.suggest_open());
+        let suggest = self.ui.suggest_open();
         if !self.ui.open_popup(popup) {
             return;
         }
@@ -2283,9 +2446,6 @@ impl Browser {
         self.popup_shown.set(false);
         self.arrange();
         self.push_popup();
-        if downloads {
-            self.push_downloads();
-        }
         if suggest {
             self.push_suggest();
         }
@@ -2294,14 +2454,26 @@ impl Browser {
 
     fn push_popup(&self) {
         let (w, h) = size(&self.window);
-        let place = self.ui.popup().map(|p| ui::popup_panel(p, w, h));
+        let place = self.ui.popup_place(w, h);
         let state = self.ui.popup_state(ui::SYSTEM);
         let sent = (state, place);
-        if self.popup_sent.borrow().as_ref() == Some(&sent) {
-            return;
+        let moved = match self.popup_sent.borrow().as_ref() {
+            Some(last) if *last == sent => return,
+            Some((_, last)) => *last != place,
+            None => true,
+        };
+        if moved && place.is_some() {
+            self.place_popup(place);
+            if self.popup_shown.get() {
+                self.container.keep_popup_clear(place);
+            }
         }
         let open = self.ui.popup().map(ui::Popup::name);
-        testlog::event!("popup", { "open": open });
+        let level = match &sent.0 {
+            Some(ui::PopupState::Menu { level, .. }) => *level,
+            _ => None,
+        };
+        testlog::event!("popup", { "open": open, "level": level, "place": rect_json(place) });
         let script = match &sent {
             (Some(s), Some(r)) => {
                 let seq = self.popup_seq.get() + 1;
@@ -2331,7 +2503,7 @@ hooks' navigation, as the bar is. Any action other than the pane saying it is
 ready is the user acting, so it clears the pane's notice,
 but for looking (M6 T36's choosing a tab, a filter's keystroke and Show
 more, which change only what the pane shows, so a notice stays to be
-read while the user types or looks). The notice pane's notices stay
+read while the user types or looks). The right pane's notices stay
 (the Human, 2026-12-04: no notice goes by itself). This adds no message from the bar: the pane's message
 was validated by the UI (`ui.md`) like every other. An action that changes
 nothing is still answered with the pane's state, unchanged: the pane keeps
@@ -2529,7 +2701,7 @@ impl Browser {
                 None => false,
             },
             PaneMessage::Preview { .. } | PaneMessage::EndPress {} => unreachable!("handled before the match"),
-            PaneMessage::Close { page } => self.ui.rows.close(&page),
+            PaneMessage::Close { page } => self.close_asked(&page),
             PaneMessage::NewSection { list } => {
                 let (id, which) = match list {
                     ui::SectionList::Favorites => {
@@ -2846,8 +3018,8 @@ which a visit waiting for its title takes (`ui::History`, under "Trust"),
 and the UI notes the address it was reported at, for the star
 (`ui::Ui::title_seen`, M6 T16); a blank one is applied only once the page
 is found to have no title (`title_changed`, below).
-A dialog asked by a page shown closes the downloads panel (D172), the
-page needing the user's attention; one asked by a page in a row not
+A dialog asked by a page shown closes the popup, the page needing the
+user's attention (the right pane stays); one asked by a page in a row not
 shown waits there, as its dialog does, and closes nothing.
 A refusal is a notice (`notify`, "The notices") only if the page it came
 from is focused: the page went nowhere, so its address stays in the
@@ -2874,7 +3046,7 @@ impl Browser {
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
             ViewEvent::Grid(message) => self.handle_grid(id, message),
             ViewEvent::TableReply(reply) => self.table_reply(id, reply),
-            ViewEvent::ErrorPage(_) | ViewEvent::SignInSent { .. } => {}
+            ViewEvent::ErrorPage(_) | ViewEvent::SignInSent { .. } | ViewEvent::Saved { .. } => {}
             ViewEvent::Dropped { items, from_view } => self.dropped(id, &items, from_view),
             ViewEvent::DragOver(on) => self.launcher_drag(id, on),
             ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
@@ -2910,6 +3082,10 @@ impl Browser {
             ViewEvent::MarkdownBehind { link, file } => {
                 self.open_markdown_behind(id, &file, &wrapper::take_link_title(key, &link));
             }
+            ViewEvent::Editor(message) => self.handle_editor(id, message),
+            ViewEvent::MarkdownRead { url, judged, read } => self.markdown_read((url, judged), read),
+            ViewEvent::Rendered(how) => self.rendered(id, how),
+            ViewEvent::Unsaved(answer) => self.unsaved_answered(id, answer),
             ViewEvent::FileBehind { link, file } => self.open_file_behind(id, &file, &wrapper::take_link_title(key, &link)),
             ViewEvent::FileChecked { url, refused } => self.file_checked(id, &url, refused),
             ViewEvent::Found(found) => self.found(id, found),
@@ -2929,7 +3105,7 @@ A click on one of the selected row's views focuses that page, by its place
 in the row (D38), and the views are arranged again for it; the bar shows
 it, and the pane, when the focus moved, marks it (D176); nothing is
 saved, since the file doesn't hold the focus (`ui.md`, "The file"). A press on any
-of them closes the downloads panel too (D172), in the same arrangement,
+of them closes the popup too, in the same arrangement,
 so the page clicked is handed the keyboard once. A click on a view that isn't shown
 changes nothing more. When a shell ends, its terminal closes as its
 close button would close it, removing the page (D41, D53); if it ended in
@@ -3191,7 +3367,8 @@ dropped and `apply` building the pages); from the empty view's launcher
 it opens as a new lane (`open_lane`, under "The tabs' messages"); and
 removing either takes it off the list (`favorites_changed`, under "The
 favorites"). Its drop card (W4) asks for the file picker (`pick_file`,
-under "The drop card").
+under "The drop card"), and its New Markdown card (W5) for a new
+document in its place (`new_document`, under "A new document").
 
 ```rust
 impl Browser {
@@ -3242,7 +3419,69 @@ impl Browser {
                     self.apply();
                 }
             }
+            LauncherMessage::NewMarkdown {} => {
+                testlog::event!("launcher-message", { "entry": id, "message": "NewMarkdown" });
+                self.new_document(id);
+            }
         }
+    }
+}
+```
+
+### A new document
+
+The launcher's New Markdown card (W5 task 5) opens the editor on a new,
+empty document, in Edit, in the launcher's place: as Terminal does, the
+launcher's page becomes it, keeping its id and its row, and on the empty
+view's launcher a new launcher row is made for it first. Its page is a
+web page whose address is the next new document's
+(`markdown::new_document`, the first number neither made this run nor
+held by a page of the rows, as a navigator file written by hand could
+hold one: so no two are alike, and no such page becomes a document),
+titled "Untitled", and its mode is Edit (`modes`).
+
+**Only New Markdown makes one.** A page opens as a new document only if
+its address is one this action made this run (`new_documents`, asked by
+`open`). Nothing else can put one in a page: the request policy refuses
+a `mako-new:` address to every navigation, typed, dropped or a page's
+own (`viewer::check`, `Reason::NewDocument`; typed, `mako-new:1`, which
+has no scheme as the field reads it (a digit after the colon is a
+port's), is a search, and dropped it becomes the address
+`http://mako-new:1/`: never the document); a page may not hand one to
+the launcher or the bar, or open one behind (`ui::page_may_hand`); and a
+page's new window for one is refused before a row is made
+(`wrapper/mod.md`, `open_new_window`). A page that holds one anyway (a
+navigator file written by hand) opens as a web page, whose load the
+policy refuses, never as the document. A closed new document isn't kept
+to be reopened (`ui::Navigator::keep_closed`): its text went with it.
+
+From its making it is a Markdown page as any other ("A Markdown
+page", "The Markdown editor"): its text is read as a file's is, on its
+reader, and a new document's read is the empty text
+(`markdown::Reach::new_document`), so it has a text of its own, by its
+address, that its pages share (E4), a split's two halves included;
+Preview, Split, ⇧⌘P / Ctrl+Shift+P and Download act on it as on a file's
+page, and a Download is written as `Untitled.md`, numbered when the name
+is taken ("Downloading"). Its address is never saved, recorded or
+starred, and the bar shows none (`markdown.md`, "A new document"): it
+lasts the run, and closing its page drops its text (`prune_docs`).
+
+```rust
+impl Browser {
+    fn new_document(&mut self, id: &str) {
+        let held = |url: &String| self.new_documents.contains(url) || self.ui.rows.rows().iter().flat_map(|r| &r.pages).any(|p| p.url == *url);
+        let url = (self.new_documents.len() as u64 + 1..).map(viewer::markdown::new_document).find(|u| !held(u)).expect("a number not taken");
+        let page = if id == EMPTY { self.ui.rows.new_launcher() } else { id.to_string() };
+        if !self.ui.rows.dropped(&page, std::slice::from_ref(&url)) {
+            return;
+        }
+        self.new_documents.insert(url.clone());
+        testlog::event!("new-document", { "entry": page, "url": url });
+        self.judged.remove(&page);
+        self.ui.rows.set_title(&page, "Untitled");
+        self.modes.insert(page, (url, ui::Mode::Edit));
+        self.stop(id);
+        self.apply();
     }
 }
 ```
@@ -3321,13 +3560,16 @@ impl Browser {
 
 `refused_from_page` is D147's check, for a drop on the launcher or the
 bar: an item dragged from one of our web pages (`from_view`) that is a
-`file:`, `data:` or `blob:` address is refused, logged as the policy's
+`file:`, `data:` or `blob:` address, or a new document's as the page
+gave it (`mako-new:1`, which would otherwise become `http://mako-new:1/`),
+is refused, logged as the policy's
 refusals are, and why it was refused returned (`ui::Refused::FromPage`).
 
 ```rust
 impl Browser {
     fn refused_from_page(&self, item: &str, from_view: bool) -> Option<ui::Refused> {
-        let url = ui::normalize_input(item).filter(|u| from_view && !ui::page_may_hand(u))?;
+        let ours = viewer::markdown::is_new_document(item.trim()).then(|| item.trim().to_string());
+        let url = ours.or_else(|| ui::normalize_input(item).filter(|u| !ui::page_may_hand(u))).filter(|_| from_view)?;
         testlog::event!("navigation", { "url": url, "user": true, "decision": "Refuse(FromPage)" });
         Some(ui::Refused::FromPage)
     }
@@ -3434,7 +3676,7 @@ click (the page itself takes no focus as it loads, so an inactive
 terminal's caret stays hollow). Only if its view still has the keyboard
 (`wrapper::has_keyboard`): wherever the keyboard went while the page
 loaded stays where it is, whether the user put it there (a click in the
-address field) or main did (the downloads panel, the popup, the find
+address field) or main did (the right pane, the popup, the find
 bar opened).
 Typed input is logged too (`terminal-input`): the page sends it once it
 has handled the key, so the tests know the page has seen it. So is each
@@ -3508,15 +3750,17 @@ row, D176):
   text selected (`open_address`, below).
 - **Close row** closes the active page, as the pane's close button does:
   a page alone takes its row with it (D41); an untrusted page's cookies
-  go with its view (D167).
-- **Show/hide rows** and **Show downloads** open or close the pane and
-  the downloads list, as the bar's buttons do.
+  go with its view (D167). The last page showing a file with unsaved
+  edits asks first ("Closing with unsaved edits").
+- **Show/hide rows** and **Show downloads** open or close the Sidebar
+  and the right pane at Downloads, as the bar's Sidebar button and bell do.
 - **Reload**, **Stop**, **Back** and **Forward** act on the focused web
   page, as the bar's buttons do; while it shows the error page (D141),
   Back leaves it where there is something before it, Reload tries a
   failed load again (D174), and Forward and Stop change nothing. On a
-  Markdown page Reload renders the file again ("A Markdown page"), and
-  the others change nothing.
+  Markdown page Reload renders the file again ("A Markdown page"),
+  asking first if its file has unsaved edits ("Closing with unsaved
+  edits"), and the others change nothing.
 - **Home** makes the active viewer home (D169): a web page, a terminal,
   or one page of a row of two or three. What home is
   comes from one place, `ui::home_address`, given the setting (D180's
@@ -3529,9 +3773,19 @@ row, D176):
   the launcher, whose view stays. An address as home is opened as an
   address typed in the field over the active viewer is
   (`navigate_typed`), with its checks, the launcher included; New is
-  still the launcher (D169: Home isn't New).
+  still the launcher (D169: Home isn't New). Home over the last page
+  showing a file with unsaved edits asks first ("Closing with unsaved
+  edits").
 - **Settings…** opens the Settings window, or brings it to the front
   (D198, "The settings").
+- **Quit** (W5 tasks 10 and 11; ⌘Q in the Mac's app menu, in the place
+  of AppKit's own Quit, and Ctrl+Q or the foot of the ☰ menu on Linux)
+  is closing the window (`close_window`, "Closing with unsaved edits"):
+  each file with unsaved edits is asked about in turn, Cancel on any
+  stops the quit, and with none the browser saves and ends at once. The
+  browser ends as the event that carried the command is handled
+  (`handle_event` returns `closing.ending`), or in the later event that
+  answers the last question.
 
 While the Settings window is open and it, or its folder chooser, has
 the keyboard (`keys`), a command goes by `ui::settings_route`: Close
@@ -3575,8 +3829,8 @@ Close row never comes from Settings, so it still closes a lane.
 While a page is full screen in the main window (Linux, D20), the
 commands that would change what is shown (New, Reopen, Open address, the
 pane and its tabs, the downloads, Home, Next and Previous, Settings…, and the two panels) do nothing: the page has
-the whole window. Close row ends full screen with the page, and Reload,
-Stop, Back and Forward act on it.
+the whole window. Close row ends full screen with the page, Reload,
+Stop, Back and Forward act on it, and Quit quits, as in a browser.
 
 ```rust
 impl Browser {
@@ -3597,7 +3851,7 @@ impl Browser {
     fn act(&mut self, command: ui::Command) {
         use ui::Command as C;
         let full = self.full_screen.as_ref().is_some_and(|p| self.ui.rows.shown().contains(p)) && !wrapper::FULL_SCREEN_OWN_WINDOW;
-        if full && !matches!(command, C::CloseRow | C::Reload | C::Stop | C::Back | C::Forward) {
+        if full && !matches!(command, C::CloseRow | C::Reload | C::Stop | C::Back | C::Forward | C::Quit) {
             return;
         }
         match command {
@@ -3617,11 +3871,13 @@ impl Browser {
             C::OpenAddress => self.open_address(),
             C::CloseRow => {
                 if let Some(id) = self.focused() {
-                    self.close_page(&id);
+                    if self.close_asked(&id) {
+                        self.apply();
+                    }
                 }
             }
             C::ToggleRows => self.toggle_pane(),
-            C::ShowDownloads => self.toggle_downloads(),
+            C::ShowDownloads => self.show_downloads(),
             C::Back => {
                 if !self.leave_refusal() {
                     self.user_load(WebView::go_back);
@@ -3643,15 +3899,24 @@ impl Browser {
             C::ZoomIn | C::ZoomOut | C::ActualSize => self.zoom(command),
             C::ClearBrowsingData => self.open_popup(ui::Popup::ClearData),
             C::KeyboardShortcuts => self.open_popup(ui::Popup::Shortcuts),
-            C::Settings => self.open_settings(),
+            C::Settings => self.open_settings(None),
             C::ToggleFavorite => self.toggle_favorite(),
             C::ShowHistory => self.show_tab(ui::Tab::History),
             C::ShowFavorites => self.show_tab(ui::Tab::Favorites),
             C::ToggleLaneFavorite => self.toggle_lane_favorite(),
+            C::TogglePreview => self.toggle_preview(),
+            C::DownloadMarkdown => {
+                if let Some(id) = self.focused().filter(|id| !self.unsaved_busy(id)) {
+                    self.download_markdown(&id);
+                }
+            }
             C::OpenAsTable => {
                 if let Some(id) = self.focused() {
                     self.open_as_table(&id);
                 }
+            }
+            C::Quit => {
+                self.close_window();
             }
         }
     }
@@ -3682,6 +3947,9 @@ impl Browser {
         let Some(id) = self.focused() else { return };
         match ui::home_address(&self.ui.settings.home) {
             ui::Home::Launcher => {
+                if self.leave_asked(&[(id.clone(), None)], Leave::Home) {
+                    return;
+                }
                 if self.ui.rows.home(&id) {
                     self.clear_refusal(&id);
                     self.stop(&id);
@@ -3690,7 +3958,7 @@ impl Browser {
                     self.apply();
                 }
             }
-            ui::Home::Address(address) => self.navigate_typed(&address),
+            ui::Home::Address(address) => self.navigate_typed(&address, false, None),
         }
     }
 }
@@ -3699,7 +3967,14 @@ impl Browser {
 `open_address` gives the bar's view the keyboard and has its page open
 the address field with its text selected (`window.mako.openAddress`, in
 `assets/chrome/index.html`), so what the user types replaces it, as
-⌘L/Ctrl+L does in every browser. On the launcher the field is open
+⌘L/Ctrl+L does in every browser. `open_address_with` given a text opens
+the field holding it instead: an address the user typed, given back when
+leaving a page for it was cancelled ("Closing with unsaved edits"). Given
+the selection the field had when Return sent it (`ui::FieldSelection`),
+the caret, or the selected span and the end the caret was at, is put
+back where it was; given none (a chosen suggestion's address, which is
+not the text the caret was in), the caret goes to the end. On the
+launcher the field is open
 already, and is selected again. The next arrangement gives the keyboard
 back to the active viewer, as a click in the bar's field and a typed
 address do. In a test-hooks build with logging on, the script is run with
@@ -3709,9 +3984,17 @@ test types only once the field holds the keyboard.
 ```rust
 impl Browser {
     fn open_address(&mut self) {
+        self.open_address_with(None, None);
+    }
+
+    fn open_address_with(&mut self, text: Option<&str>, selection: Option<ui::FieldSelection>) {
         self.ui.find.set_keyboard(false);
         let _ = self.bar.focus();
-        let script = "window.mako && window.mako.openAddress();";
+        let args = match text {
+            Some(t) => format!("{}, {}", serde_json::json!(t), serde_json::json!(selection)),
+            None => String::new(),
+        };
+        let script = &format!("window.mako && window.mako.openAddress({args});");
         #[cfg(feature = "test-hooks")]
         if testlog::enabled() {
             let _ = self.bar.evaluate_script_with_callback(script, |_| testlog::event!("open-address", {}));
@@ -3726,14 +4009,16 @@ impl Browser {
 now (`ui::Ui::menu_items`, D180), from the bar's state last sent and the
 rows; it is called whenever the bar is told its state (`push_bar`), which
 every change of the rows and of the active viewer does, and when the
-downloads list opens or closes. On Linux the menu bar shows nothing.
+right pane opens or closes. On Linux the menu bar shows nothing.
 
-Whatever closed the downloads panel or the popup (its own close, a press
-on a page, a page going full screen),
-`panels_closed` then tells the bar's page, the panel and the popup their
-state and the menus theirs, so the Mac's Show/Hide Downloads item
-follows (review round 3). The menus' state shown is logged for the tests
-(`menus`, each item's command, title and whether it is enabled). While
+Whatever closed the popup (its own close, a press on a page, a page
+going full screen), `panels_closed` then tells the bar's page, the right
+pane's downloads and the popup their state and the menus theirs, so the
+Mac's Show/Hide Downloads item follows (review round 3); opening and
+closing the right pane tell the menus too (`open_right`, `close_right`).
+The menus' state shown is logged for the tests (`menus`, each item's
+command, title, whether it is for the active viewer's kind and whether
+it is enabled). While
 the ☰ menu is open it is sent its items too (`push_popup`), so it
 greys as the active viewer changes under it.
 
@@ -3744,7 +4029,7 @@ impl Browser {
         let items = ui::with_settings_key(self.ui.menu_items(ui::SYSTEM), settings_key);
         testlog::event!(
             "menus",
-            { "items": items.iter().map(|i| serde_json::json!({ "command": i.command.name(), "title": i.title, "enabled": i.enabled })).collect::<Vec<_>>() },
+            { "items": items.iter().map(|i| serde_json::json!({ "command": i.command.name(), "title": i.title, "kind": i.kind, "enabled": i.enabled })).collect::<Vec<_>>() },
         );
         self.menus.show(&items);
         if self.ui.popup() == Some(ui::Popup::Menu) {
@@ -3918,7 +4203,7 @@ D139), over the page's top right, and gives it the keyboard, its text
 selected (`window.mako.focus`, in `assets/chrome/find.html`), so what
 the user types replaces it; only Find selects it, and an arrangement
 that gives the bar the keyboard again leaves the field as it is (review
-round 1, D). It closes the downloads panel, which would hold the
+round 1, D). It closes the popup, which would hold the
 keyboard. The text of the last search is kept, and searched again in
 the page as the bar opens, as in Chrome. Every change of the field's
 text is a search (the bar's `search`), as the user types
@@ -3957,7 +4242,7 @@ it hides the navigation bar and the pane (B). A press elsewhere (a page,
 the pane, a divider, the navigation bar, Open address) leaves the find
 bar open but takes the keyboard from it, so an arrangement doesn't give
 it back; a press in the find bar gives it back (`AppEvent::FindPressed`),
-and closes the downloads panel, as a press in a page does (H).
+and closes the popup, as a press in a page does (H).
 
 ```rust
 impl Browser {
@@ -4125,7 +4410,10 @@ and gives it the keyboard, as Safari's Settings… does.
 The window is as the platforms and Safari have theirs, kept simple:
 
 - **Its title** is Settings, with no heading inside, and **its size** is
-  its groups', their headings and rows (`ui::settings_size`); it can't be resized, zoomed or
+  its row of tabs (General, Trust) and the taller of their panels
+  (`ui::settings_size`), so choosing a tab never resizes it; which tab
+  is shown is its page's alone, kept while it is open, and it opens at
+  General. It can't be resized, zoomed or
   minimized. Safari's Settings can't be resized or zoomed; minimizing is
   left out too, so it can't be lost to the Dock while Settings… only
   brings it to the front (`show` still brings a minimized one back).
@@ -4150,7 +4438,7 @@ The window is as the platforms and Safari have theirs, kept simple:
   (`Window::set_focus`), where it was. A window manager would give it
   back anyway; with none, as under the tests' Xvfb, nothing else does.
 - **The browser's window** loses the keyboard to it as to any other
-  window: the downloads panel and the popup close then (`close_panels`,
+  window: the popup and the suggestion list close then (`close_panels`,
   "The event loop"), and the keyboard stays with Settings; and closing
   that window or quitting ends the browser, and the Settings window
   with it.
@@ -4173,7 +4461,10 @@ fn open_settings_window(event_loop: &EventLoop<AppEvent>, parent: &Window) -> wr
 
 `open_settings` shows the window and gives it, and its page, the
 keyboard (`ViewWindow::show`, which also brings it to the front, placed
-as above if it was closed, logged as `settings-place`). The Settings
+as above if it was closed, logged as `settings-place`). It tells the
+page the tab to show when a notice's Settings opened it (`tab` in
+`ui::SettingsState`, kept until the page is ready by
+`ui::SettingsTabAsk`); from the menu or ☰ it names none. The Settings
 window's outer size is never read on Linux before it has been on the
 display (`settings_shown`): tao 0.37 seeds a window's outer size from
 its position (`root_origin`) until GTK first reports its frame, so an
@@ -4195,7 +4486,7 @@ or losing the keyboard is kept (`keys`) and logged
 
 ```rust
 impl Browser {
-    fn open_settings(&mut self) {
+    fn open_settings(&mut self, tab: Option<ui::SettingsTab>) {
         let was = std::mem::replace(&mut self.settings_open, true);
         let at = (!was).then(|| {
             let (main, own) = (&self.window, self.settings_window.window());
@@ -4222,7 +4513,8 @@ impl Browser {
         self.settings_shown = true;
         wrapper::focus(&self.settings_view);
         testlog::event!("settings-window", { "open": true, "was": was, "at": at.map(|p| [p.x, p.y]) });
-        self.push_settings();
+        let tab = self.settings_tab.open(tab);
+        self.push_settings_at(tab);
         self.show_menus();
     }
 
@@ -4242,6 +4534,7 @@ impl Browser {
         self.keys.apply(ui::KeyEvent::Settings(false));
         self.window.set_focus();
         testlog::event!("settings-window", { "open": false });
+        self.settings_tab.close();
         self.push_settings();
         self.show_menus();
     }
@@ -4276,7 +4569,9 @@ then, and none again each time the window opens), and the page is sent
 its state after (`push_settings`):
 
 - **Ready**: logged (`settings-ready`), and in a test-hooks build
-  recorded, the first time with the test hooks' navigation (`ready_once`).
+  recorded, the first time with the test hooks' navigation (`ready_once`);
+  the state sent then names the tab a notice's Settings asked for before
+  the page was ready, if the window is still open (`ui::SettingsTabAsk`).
 - **Home**: the address typed, checked as the address field checks a
   typed one (`ui::home_setting`): taken if valid, as the field writes it,
   and empty for the launcher; refused with the field's own reason
@@ -4315,6 +4610,7 @@ impl Browser {
         if drag_ended {
             testlog::event!("drag-ended-here", { "cause": "elsewhere" });
         }
+        let mut tab = None;
         let applied = match message {
             M::Key { key, ctrl, shift, alt, meta } => {
                 if ui::closes_settings(ui::SYSTEM, key.chord(ctrl, shift, alt, meta)) {
@@ -4326,6 +4622,7 @@ impl Browser {
                 #[cfg(feature = "test-hooks")]
                 ready_once(&mut self.settings_ready, &self.settings_view);
                 testlog::event!("settings-ready", {});
+                tab = self.settings_tab.ready();
                 false
             }
             M::Home { address } => match ui::home_setting(&address, wrapper::LOADS_FOLDERS) {
@@ -4363,7 +4660,7 @@ impl Browser {
         if drag_ended && !applied {
             self.apply_for(false);
         }
-        self.push_settings();
+        self.push_settings_at(tab);
     }
 
     fn check_lists_now(&mut self) {
@@ -4599,8 +4896,8 @@ impl Browser {
 ```
 
 `push_settings` sends the Settings window's page its state
-(`ui::SettingsState`), open or closed, as the downloads panel is sent
-its list, so it is current when it opens: the settings, the folder downloads go to now
+(`ui::SettingsState`), open or closed, as the right pane is sent
+the downloads list, so it is current when it opens: the settings, the folder downloads go to now
 (`wrapper::downloads_folder`), the zoom's levels, the appearance, whether Option as Meta
 is shown (the Mac only), when the block lists last updated (the older of
 the two lists' last good checks, a download or a 304, so the time both
@@ -4609,12 +4906,18 @@ under way, the window's notice, and each member of the trust switch with
 its setting. While the folder chosen isn't there
 (a drive unplugged since), and nothing else is to be said, the notice
 says so, and where downloads go meanwhile (review round 1): the window
-doesn't only show the system's folder as if it were the choice. It is
-logged as `settings`, with `open`.
+doesn't only show the system's folder as if it were the choice.
+`push_settings_at` sends it with the tab to show (`open_settings`'s),
+`push_settings` with none. It is logged as `settings`, with `open` and
+`tab`.
 
 ```rust
 impl Browser {
     fn push_settings(&self) {
+        self.push_settings_at(None);
+    }
+
+    fn push_settings_at(&self, tab: Option<ui::SettingsTab>) {
         let (s, notice, open) = (&self.ui.settings, &self.settings_notice, self.settings_open);
         let checked: Option<Vec<f64>> = self.lists.checks.iter().map(|c| c.as_ref().and_then(|c| c.checked)).collect();
         let lists_updated = checked.and_then(|c| c.into_iter().reduce(f64::min)).map(|secs| (secs * 1000.0).round());
@@ -4633,6 +4936,7 @@ impl Browser {
             notice: notice.1.clone(),
             trust: ui::MEMBERS.into_iter().map(|m| (m, s.trust.get(m))).collect(),
             trust_at_launch: s.trust_at_launch,
+            tab,
         };
         let mut state = state;
         if let Some(chosen) = s.downloads.as_ref().filter(|d| !d.is_dir() && notice.1.is_empty()) {
@@ -4649,7 +4953,7 @@ impl Browser {
                 "open": open, "home": state.home, "downloads": state.downloads, "zoom": state.zoom,
                 "appearance": state.appearance, "option_as_meta": state.option_as_meta, "lists_updated": state.lists_updated,
                 "checking": state.checking, "notice": state.notice, "trust": state.trust,
-                "trust_at_launch": state.trust_at_launch,
+                "trust_at_launch": state.trust_at_launch, "tab": state.tab,
             },
         );
         let json = serde_json::to_string(&state).expect("the settings' state serializes");
@@ -4676,6 +4980,12 @@ are shown as their placeholder cards until the press is over. Nor does
 anything build a view while a drag goes on in the pane (S4): an action
 that comes then (a page opening a new one) leaves its pages to the end of
 the drag, which builds what is then shown.
+
+A split's half left alone by the change (its other half closed or moved
+away) is itself again (`ui::Navigator::unsplit`, the Human's ruling of
+2026-12-05), each running Markdown page's views follow its mode, and a
+file's edited text no page shows any more is dropped ("The Markdown
+editor").
 
 Then the views are arranged, the navigator saved, and the bar and the pane
 told what changed. The arrangement gives the focused page the keyboard
@@ -4714,6 +5024,7 @@ impl Browser {
     }
 
     fn apply_as(&mut self, keyboard: bool, build: bool) {
+        self.ui.rows.unsplit(&mut self.modes);
         let selected = self.ui.rows.selected().is_some();
         let gone: Vec<String> = self
             .running
@@ -4734,6 +5045,8 @@ impl Browser {
             self.clear_refusal(&slot);
         }
         let failed = if build && !self.ui.dragging() { self.open_shown() } else { Vec::new() };
+        self.sync_all_markdown();
+        self.prune_docs();
         self.arrange_for(keyboard);
         self.save();
         self.push_pane();
@@ -4744,6 +5057,8 @@ impl Browser {
     }
 
     fn stop(&mut self, id: &str) {
+        self.downloads_unwaited(id);
+        self.unsaved_view_gone(id);
         let appended = self.history.end(id);
         self.appended(id, appended);
         self.maker.governing.borrow_mut().remove(id);
@@ -4798,7 +5113,9 @@ impl Browser {
             None => self.open_launcher(id, gen, &to),
             Some(page) => match page.kind {
                 Kind::Launcher => self.open_launcher(id, gen, &to),
-                Kind::Page if viewer::markdown::is_markdown(&page.url) => self.open_markdown(id, gen, &to, &page.url),
+                Kind::Page if viewer::markdown::is_markdown(&page.url) || self.new_documents.contains(&page.url) => {
+                    self.open_markdown(id, gen, &to, &page.url)
+                }
                 Kind::Page if grid::is_table(&page.url) || self.ui.shows_as_table(&page) => self.open_table(id, gen, &to, &page.url),
                 Kind::Page => self.open_page(id, gen, &to, &page.url),
                 Kind::Terminal => self.open_terminal(id, gen, &to),
@@ -5111,43 +5428,72 @@ What a web page has and a Markdown page doesn't: Back and Forward
 to go back through), find, zoom and printing (each acts on a web page's
 view only, and does nothing here), and the outline's own grey (the
 default grey is used: reading the page's background needs a script). A
-Reload renders the file again (`reload_markdown`, from `act`): the view
-asks for its page again, and the handler reads and renders the file.
+Reload renders the page again (`reload_markdown`, from `act`): the
+preview asks for its page again, and the handler reads and renders the
+file, or, while the file is being edited, renders the text being edited
+without reading the file (E8, "The Markdown editor").
+
+A Markdown page's view is its preview and, but in a split's preview, the
+editor's page above it or in its place, by its mode (W5, "The Markdown
+editor"); `open_markdown` makes the page's running view, with its own
+reader, and has `sync_markdown_view` build what its mode shows.
+`build_preview` builds the preview: the viewer's view, given the content
+rules as above and the text it renders from (the editor's, if the file
+is being edited, else none), and loaded.
 
 ```rust
 impl Browser {
     fn open_markdown(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
-        let Some(reach) = viewer::markdown::Reach::of(url) else { return false };
+        let reach = if viewer::markdown::is_new_document(url) { Some(viewer::markdown::Reach::new_document()) } else { viewer::markdown::Reach::of(url) };
+        let Some(reach) = reach else { return false };
         let page = reach.page().to_string();
         let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| link_refusal(url, from));
         let (reach, moved) = match judged {
             Some(why) => (reach.judged(), why),
             None => (reach, ui::Refused::MarkdownLink(ui::LinkWhy::Moved)),
         };
-        let (view, reader) = match wrapper::build_markdown_view(&self.container, to, reach, moved) {
+        let view = MarkdownView {
+            gen,
+            url: url.to_string(),
+            reach,
+            moved,
+            to: to.clone(),
+            reader: wrapper::MarkdownReader::new(),
+            mode: ui::Mode::Preview,
+            preview: None,
+            editor: None,
+        };
+        if !self.sync_markdown_view(id, view, true) {
+            return false;
+        }
+        testlog::event!("entry-opened", { "entry": id, "kind": "markdown", "url": url, "page": page, "judged": judged.is_some() });
+        true
+    }
+
+    fn build_preview(&mut self, id: &str, m: &MarkdownView, text: Option<std::sync::Arc<str>>) -> Option<Preview> {
+        let (view, serving) = match wrapper::build_markdown_view(&self.container, &m.to, m.reach.clone(), m.moved, &m.reader) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "markdown view failed", e);
-                return false;
+                return None;
             }
         };
         let own = match wrapper::rule_store(&view) {
             Ok(own) => own,
             Err(e) => {
                 open_failed(id, "content rules failed to apply", e);
-                return false;
+                return None;
             }
         };
         self.maker.rules.add_to(&own);
         let store = self.maker.store_for(own, None);
         self.maker.governing.borrow_mut().insert(id.to_string(), Rc::downgrade(&store));
-        if let Err(e) = wrapper::load_url(&view, &page) {
+        serving.set_text(text);
+        if let Err(e) = wrapper::load_url(&view, m.reach.page()) {
             open_failed(id, "markdown page failed to load", e);
-            return false;
+            return None;
         }
-        self.running.insert(id.to_string(), Running::Markdown(MarkdownView { gen, view, _store: store, _reader: reader }));
-        testlog::event!("entry-opened", { "entry": id, "kind": "markdown", "url": url, "page": page, "judged": judged.is_some() });
-        true
+        Some(Preview { view, _store: store, serving, renders: editor::Renders::default() })
     }
 }
 ```
@@ -5171,7 +5517,9 @@ Markdown page carries none, and is acted on only if the page's view is
 still a Markdown one (its generation, already checked by `is_current`,
 names the one page it shows). Any other is late: it is logged
 (`markdown-late`) and dropped, so it never replaces the page the user
-went to since.
+went to since. A Markdown page that is the last showing a file with
+unsaved edits asks about them first (`leave_asked`, "Closing with
+unsaved edits"), unless the link is to the text it shows already.
 
 `link_refusal` is the refusal a page noted in `judged` gets if its name
 leads elsewhere when it opens, from its address and the kind of link it
@@ -5213,6 +5561,9 @@ impl Browser {
         if self.ui.rows.page(id).is_none() {
             return;
         }
+        if self.leave_asked(&[(id.to_string(), Some((url.clone(), true)))], Leave::Link { url: url.clone() }) {
+            return;
+        }
         testlog::event!("markdown-here", { "entry": id, "url": url });
         let from = if asked.is_some() { ui::LinkFrom::Page } else { ui::LinkFrom::Markdown };
         self.judged.insert(id.to_string(), (url.clone(), from));
@@ -5222,15 +5573,1156 @@ impl Browser {
         self.apply();
     }
 
-    fn reload_markdown(&self) -> bool {
-        let Some(Running::Markdown(m)) = self.focused().and_then(|id| self.running.get(&id)) else { return false };
-        let _ = m.view.reload();
+    fn reload_markdown(&mut self) -> bool {
+        let Some(id) = self.focused() else { return false };
+        if !matches!(self.running.get(&id), Some(Running::Markdown(_))) {
+            return false;
+        }
+        self.reload_asked(&id);
         true
+    }
+
+    fn reload_markdown_page(&mut self, id: &str) {
+        let url = match self.running.get(id) {
+            Some(Running::Markdown(m)) => m.url.clone(),
+            _ => return,
+        };
+        self.retry_doc(&url);
+        self.sync_all_markdown();
+        let text = match self.running.get(id) {
+            Some(Running::Markdown(m)) => self.doc_text(&m.doc_key()),
+            _ => None,
+        };
+        if let Some(Running::Markdown(m)) = self.running.get_mut(id) {
+            let live = m.mode == ui::Mode::SplitPreview;
+            if let Some(p) = &mut m.preview {
+                render(id, p, text, live);
+            }
+        }
     }
 
     fn open_web_lane(&mut self, url: &str) {
         testlog::event!("markdown-web", { "url": url });
         self.open_lane(&[url.to_string()]);
+    }
+}
+```
+
+### The Markdown editor
+
+A Markdown page can be edited (W5, D226; `viewer::editor`, "The Markdown
+editor: the text, held in Rust"). Its mode (`ui::Mode`, kept in `modes`
+by page id and saved with the navigator, E5) says what it shows: the
+preview under the Markdown bar, the editor, or one half of a split. Its
+views follow its mode (`sync_markdown`), each built when first needed and
+kept while the page lives:
+
+- **Preview** (every Markdown page's first mode): the editor's page cut
+  to its bar at the top, and the preview, the viewer's own view (W4),
+  under it (`ui::markdown_places`). The preview renders when the user
+  switches to it, not as the text changes (E7): from the text being
+  edited, if the file is being edited anywhere, else from the file.
+- **Edit**: the editor's page, its bar and the text area, filling the
+  page's place.
+- **A split** (E7): two pages side by side in one lane, the editor on the
+  left (its bar's Edit and Preview greyed; Split unsplits it), and the
+  preview on the right, with no bar, which redraws as the text changes,
+  by E2's rule (`editor::Renders`: at most one render running, exactly one
+  more after it for changes made during it, no timer). Split is greyed
+  where the lane holds three pages already (D177). Closing either half,
+  or moving it away, leaves the other as itself (`ui::Navigator::unsplit`,
+  in `apply_as`). Download acts in every mode ("Downloading", below).
+
+**One text per file** (E4). The text being edited is `docs`', by the
+file's address, and apart for pages made from a link (`judged`): such a
+page's text is read through its own check (`Reach::judged`, refused if
+its name now leads elsewhere), never taken from a text a page the user
+named filled, which may have followed the name out of the folder (the
+review of ed2961e). So a file has one text for the pages the user named
+and one for those a link made: read once, on the page's reader, the first time a page of
+that file goes to Edit (`ensure_doc`, `wrapper::read_for_editing`), with
+line feeds alone and the file's line endings remembered (E9,
+`editor::Buffer::from_file`). Every page of that file edits and previews
+that one text; the pages never talk to each other, and Rust sends each
+editor page the text when another changed it (`edited`). A file's text is
+dropped when no page of the rows shows it any more, by its key, the
+address and whether a link made it (`prune_docs`):
+closing the last page that shows a file with unsaved edits asks first
+("Closing with unsaved edits"), so edits are lost there only once the
+user has said Discard, and so does leaving it in its own place (an
+address typed over it, Home, a link in its preview followed there).
+These lose them without asking:
+
+- AppKit's `terminate:` from outside the menu bar (the Dock's Quit,
+  logging out), and a termination signal (D226; "Closing with unsaved
+  edits" says why).
+
+Back and Forward act only on a web page's view (`user_load`), so on a
+Markdown page they change nothing, and lose nothing. Nothing of the text
+is ever written but by a download.
+
+**Reload** (E8) renders the page's preview again from the text being
+edited, if any, without reading the file (`reload_markdown`, above),
+once the question about unsaved edits, if the file has any, is answered
+(`reload_asked`, "Closing with unsaved edits"); in
+a split's preview it is a render as any other, by E2's rule (with one
+running, one more is due, rather than a second reload under way, whose
+request the page's one serving would refuse). Where the file's text
+couldn't be read, Reload reads it again.
+
+The test log names each step: `markdown-mode` (a page's mode, and the
+mode it had), `editor-ready` (an editor's page loaded), `markdown-doc` (a file's text read, or why not),
+`editor` (what Rust answered an editor's message: `changed`, `sent`,
+`stale` or nothing, `asked`), `render-start` and `render-end` (a
+preview's render, and whether it is a split's, `live`), and
+`markdown-render` (the page served, `wrapper/mod.md`).
+
+```rust
+enum Doc {
+    Reading { page: String, gen: u64 },
+    Ready { buffer: editor::Buffer, endings: editor::LineEndings },
+    Failed(String),
+}
+
+type DocKey = (String, bool);
+
+impl MarkdownView {
+    fn doc_key(&self) -> DocKey {
+        (self.url.clone(), self.reach.is_judged())
+    }
+}
+
+impl Browser {
+    fn doc_text(&self, key: &DocKey) -> Option<std::sync::Arc<str>> {
+        match self.docs.get(key) {
+            Some(Doc::Ready { buffer, .. }) => Some(buffer.text().into()),
+            _ => None,
+        }
+    }
+
+    fn doc_notice(&self, key: &DocKey) -> &str {
+        match self.docs.get(key) {
+            Some(Doc::Failed(why)) => why,
+            _ => "",
+        }
+    }
+}
+```
+
+`sync_markdown` brings a running Markdown page's views to its mode, as
+above, and sends its editor page the bar's state when that changed.
+`sync_markdown_view` does it for a view not yet running (`open_markdown`)
+or taken out of `running` for it: it builds the editor's page unless the
+page is a split's preview, and the preview in Preview and a split's
+preview, and renders the preview when the page switches to it from an
+editing mode. It puts the view in `running` if it has either view, and
+says whether it did. A view that fails to build is reported as any
+view's (`open_failed`), and the page goes on with the other.
+
+```rust
+impl Browser {
+    fn sync_markdown(&mut self, id: &str) {
+        if let Some(Running::Markdown(m)) = self.running.remove(id) {
+            self.sync_markdown_view(id, *m, false);
+        }
+    }
+
+    fn sync_all_markdown(&mut self) {
+        let ids: Vec<String> = self.running.iter().filter(|(_, r)| matches!(r, Running::Markdown(_))).map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            self.sync_markdown(&id);
+        }
+    }
+
+    fn sync_markdown_view(&mut self, id: &str, mut m: MarkdownView, opening: bool) -> bool {
+        use ui::Mode;
+        let mode = self.ui.rows.page(id).map_or(Mode::Preview, |p| ui::mode_of(&self.modes, p));
+        let was = m.mode;
+        m.mode = mode;
+        if opening || was != mode {
+            testlog::event!("markdown-mode", { "entry": id, "mode": mode, "was": was, "opening": opening });
+        }
+        let editing = |mode| matches!(mode, Mode::Edit | Mode::SplitEdit);
+        if editing(mode) {
+            self.ensure_doc(id, &m);
+        }
+        if mode != Mode::SplitPreview && m.editor.is_none() {
+            match wrapper::build_editor(&self.container, &m.to) {
+                Ok(view) => m.editor = Some(EditorView { view, text: editor::PageText::default(), ready: false, bar: None }),
+                Err(e) => open_failed(id, "markdown editor failed", e),
+            }
+        }
+        if matches!(mode, Mode::Preview | Mode::SplitPreview) {
+            let text = self.doc_text(&m.doc_key());
+            let live = mode == Mode::SplitPreview;
+            match &mut m.preview {
+                Some(p) if !opening && editing(was) => render(id, p, text, live),
+                Some(_) => {}
+                None => {
+                    if let Some(mut p) = self.build_preview(id, &m, text) {
+                        if live {
+                            p.renders.changed();
+                        }
+                        testlog::event!("render-start", { "entry": id, "live": live, "first": true });
+                        m.preview = Some(p);
+                    }
+                }
+            }
+        }
+        if m.editor.is_none() && m.preview.is_none() {
+            return false;
+        }
+        let bar = editor::Bar::of(mode, self.ui.rows.lane_has_room(id), self.doc_notice(&m.doc_key()));
+        if let Some(e) = m.editor.as_mut().filter(|e| e.ready && e.bar.as_ref() != Some(&bar)) {
+            let _ = e.view.evaluate_script(&editor::ToEditor::Bar(bar.clone()).script());
+            e.bar = Some(bar);
+        }
+        self.running.insert(id.to_string(), Running::Markdown(Box::new(m)));
+        true
+    }
+}
+```
+
+`render` starts one render of a preview: the text to render from (the
+file's, with none), and the view asked to load its page again, which its
+handler then renders (`markdown::Serving`). A split's (`live`) follows E2
+(`Renders::changed`): with one running, it only notes that one more is
+due. `rendered` is the end of one, whichever way it ended
+(`ViewEvent::Rendered`: the page served, served as refused, refused,
+answered busy, or the view's web process gone): if one more is due, it
+starts now, from the text as it is now. So a render that came to nothing
+doesn't keep the next one waiting for the page's life. The engine's reload keeps the page's scroll position, so a
+preview stays where the user had scrolled it as it redraws (E2; the
+preview runs no script that could keep it).
+
+```rust
+fn render(id: &str, p: &mut Preview, text: Option<std::sync::Arc<str>>, live: bool) {
+    if live && !p.renders.changed() {
+        testlog::event!("render-held", { "entry": id });
+        return;
+    }
+    testlog::event!("render-start", { "entry": id, "live": live, "first": false });
+    p.serving.set_text(text);
+    let _ = p.view.reload();
+}
+
+impl Browser {
+    fn rendered(&mut self, id: &str, how: &str) {
+        let Some(Running::Markdown(m)) = self.running.get(id) else { return };
+        let text = self.doc_text(&m.doc_key());
+        let Some(Running::Markdown(m)) = self.running.get_mut(id) else { return };
+        let Some(p) = m.preview.as_mut().filter(|p| p.renders.running()) else { return };
+        testlog::event!("render-end", { "entry": id, "how": how });
+        if p.renders.ended() {
+            testlog::event!("render-start", { "entry": id, "live": true, "first": false });
+            p.serving.set_text(text);
+            let _ = p.view.reload();
+        }
+    }
+}
+```
+
+`ensure_doc` starts reading a file's text for the editor, unless it is
+read, being read, or couldn't be: a read whose page has stopped since
+(its answer would come to a view that is gone, and be dropped) is started
+again. `markdown_read` takes the answer: the text, as the editor holds it
+(`Buffer::from_file`), or why there is none; each ready editor page of
+that file is sent it, and its bar the notice, if any. A read that
+failed stays failed for the file, with its notice, until the user asks
+again: Edit, or Reload, starts the read once more (`retry_doc`, from
+`set_mode` and `reload_markdown`), never on its own.
+
+```rust
+impl Browser {
+    fn ensure_doc(&mut self, id: &str, m: &MarkdownView) {
+        let alive = |page: &String, gen: u64| (page == id && gen == m.gen) || self.running.get(page).is_some_and(|r| r.gen() == gen);
+        match self.docs.get(&m.doc_key()) {
+            Some(Doc::Reading { page, gen }) if !alive(page, *gen) => {}
+            Some(_) => return,
+            None => {}
+        }
+        self.docs.insert(m.doc_key(), Doc::Reading { page: id.to_string(), gen: m.gen });
+        wrapper::read_for_editing(&m.reader, m.reach.clone(), m.url.clone(), &m.to);
+    }
+
+    fn markdown_read(&mut self, key: DocKey, read: Result<Vec<u8>, String>) {
+        let url = key.0.as_str();
+        if !matches!(self.docs.get(&key), Some(Doc::Reading { .. })) {
+            return;
+        }
+        let doc = match read {
+            Ok(bytes) => match editor::Buffer::from_file(&bytes) {
+                Some((buffer, endings)) => Doc::Ready { buffer, endings },
+                None => Doc::Failed("This file is too large to edit: it is over 4 MB.".to_string()),
+            },
+            Err(why) => Doc::Failed(why),
+        };
+        let crlf = matches!(doc, Doc::Ready { endings: editor::LineEndings::Crlf, .. });
+        testlog::event!("markdown-doc", { "url": url, "judged": key.1, "ready": matches!(doc, Doc::Ready { .. }), "crlf": crlf });
+        self.docs.insert(key.clone(), doc);
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.downloads_due).into_iter().partition(|(_, k)| *k == key);
+        self.downloads_due = waiting;
+        for (page, _) in due {
+            self.start_download(&page);
+        }
+        if let Some(Doc::Ready { buffer, .. }) = self.docs.get(&key) {
+            for r in self.running.values_mut() {
+                let Running::Markdown(m) = r else { continue };
+                let same = m.doc_key() == key;
+                if let Some(e) = m.editor.as_mut().filter(|e| e.ready && same) {
+                    let _ = e.view.evaluate_script(&e.text.text(buffer).script());
+                }
+            }
+        }
+        self.sync_all_markdown();
+    }
+
+    fn retry_doc(&mut self, url: &str) {
+        for key in [(url.to_string(), false), (url.to_string(), true)] {
+            if matches!(self.docs.get(&key), Some(Doc::Failed(_))) {
+                testlog::event!("markdown-doc-retry", { "url": url, "judged": key.1 });
+                self.docs.remove(&key);
+            }
+        }
+    }
+
+    fn prune_docs(&mut self) {
+        let rows = self.ui.rows.rows();
+        let pages = rows.iter().flat_map(|r| &r.pages);
+        let shown: std::collections::HashSet<DocKey> = pages.map(|p| self.page_doc_key(&p.id, &p.url)).collect();
+        self.docs.retain(|key, _| shown.contains(key));
+    }
+}
+```
+
+`handle_editor` is one message from a page's editor (`ViewEvent::Editor`),
+as it read, or `None`. With the file's text, Rust answers it
+(`PageText::answer`): the page is sent what it is owed, an edit applied
+goes to the file's other pages (`edited`), and a button is acted on
+(`ask`). Before the text is read, or where it couldn't be, an edit can't
+come (the text area takes no typing until it has a text) and is
+dropped; the buttons still act. `ready` marks the page ready, so it is
+sent the bar's state, and the text once there is one.
+
+```rust
+impl Browser {
+    fn handle_editor(&mut self, id: &str, message: Option<EditorMessage>) {
+        let Some(Running::Markdown(m)) = self.running.get_mut(id) else { return };
+        let key = m.doc_key();
+        let Some(e) = m.editor.as_mut() else { return };
+        if matches!(message, Some(EditorMessage::Ready {})) {
+            testlog::event!("editor-ready", { "entry": id });
+            e.ready = true;
+            e.bar = None;
+        }
+        let answer = match self.docs.get_mut(&key) {
+            Some(Doc::Ready { buffer, endings }) => {
+                let answer = e.text.answer(buffer, message);
+                testlog::event!("editor", {
+                    "entry": id, "answer": answer_name(&answer), "epoch": e.text.epoch(), "crlf": *endings == editor::LineEndings::Crlf,
+                });
+                answer
+            }
+            _ => match message.as_ref().and_then(EditorMessage::ask) {
+                Some(ask) => editor::Answer::Asked(ask),
+                None => editor::Answer::Nothing,
+            },
+        };
+        match answer {
+            editor::Answer::Send(to) => {
+                let _ = e.view.evaluate_script(&to.script());
+            }
+            editor::Answer::Changed => self.edited(id, &key),
+            editor::Answer::Asked(ask) => self.ask(id, ask),
+            editor::Answer::Nothing => {}
+        }
+        self.sync_markdown(id);
+    }
+
+    fn edited(&mut self, id: &str, key: &DocKey) {
+        let Some(Doc::Ready { buffer, .. }) = self.docs.get(key) else { return };
+        let text: std::sync::Arc<str> = buffer.text().into();
+        for (page, r) in self.running.iter_mut() {
+            let Running::Markdown(m) = r else { continue };
+            if m.doc_key() != *key {
+                continue;
+            }
+            if page != id {
+                if let Some(e) = m.editor.as_mut().filter(|e| e.ready) {
+                    let _ = e.view.evaluate_script(&e.text.text(buffer).script());
+                }
+            }
+            if m.mode == ui::Mode::SplitPreview {
+                if let Some(p) = m.preview.as_mut() {
+                    render(page, p, Some(text.clone()), true);
+                }
+            }
+        }
+    }
+}
+
+fn answer_name(answer: &editor::Answer) -> &'static str {
+    match answer {
+        editor::Answer::Nothing => "nothing",
+        editor::Answer::Changed => "changed",
+        editor::Answer::Send(_) => "sent",
+        editor::Answer::Asked(_) => "asked",
+    }
+}
+```
+
+`ask` acts on the bar's buttons, by the page's mode, and on nothing a
+greyed button would do (the page greys them, but Rust decides); and on
+none of them while the page is held by the question about its unsaved
+edits (`unsaved_busy`), which is drawn over one of its two views: in
+Preview its bar, above the box, could otherwise change its mode under
+the question, or download again.
+
+- **Edit** from Preview, and **Preview** from Edit: the page's mode
+  changes (`set_mode`). `toggle_preview` is the same, from the key and
+  the menu item (⇧⌘P, Ctrl+Shift+P; `ui::Command::TogglePreview`), on the
+  focused page.
+- **Split** from either: the page becomes a split's editor, and a new
+  page of the same file, right after it in its lane, the split's preview
+  (`ui::Navigator::split_beside`), if the lane has room. The preview is
+  the editor's page's file at its address, so it takes the page's mark
+  (`judged`) too, if it was made from a link: it is checked as it opens,
+  refused if the name now leads elsewhere, and saved with its `link`
+  (the review of 5e7d9a9: unmarked, a swapped file's preview rendered
+  where it led). From a split's
+  editor it unsplits: the preview beside it is closed, as its × would
+  close it, and the editor is left in Edit (`unsplit`).
+- **Download**, from any mode: the file's text goes out as a download
+  (`download_markdown`, "Downloading", below).
+
+`split_partner` is a split's other half (`apply_as` keeps the pairs
+whole, so it is the page beside). A page the user names (an address
+typed into it, `navigate_user`) loses its link mark, and so does its
+split's other half at the same address, whose view is built again
+unmarked: the two show one file, named by the user (the review of
+ed2961e).
+
+```rust
+impl Browser {
+    fn ask(&mut self, id: &str, ask: Ask) {
+        use ui::Mode;
+        if self.unsaved_busy(id) {
+            testlog::event!("editor-ask-held", { "entry": id, "ask": format!("{ask:?}") });
+            return;
+        }
+        let Some(page) = self.ui.rows.page(id) else { return };
+        let (mode, url) = (ui::mode_of(&self.modes, page), page.url.clone());
+        testlog::event!("editor-ask", { "entry": id, "ask": format!("{ask:?}"), "mode": mode });
+        match (ask, mode) {
+            (Ask::Edit, Mode::Preview) => self.set_mode(id, Mode::Edit),
+            (Ask::Preview, Mode::Edit) => self.set_mode(id, Mode::Preview),
+            (Ask::Split, Mode::SplitEdit) => {
+                if let Some(preview) = self.split_partner(id) {
+                    self.close_page(&preview);
+                }
+            }
+            (Ask::Download, _) => {
+                self.download_markdown(id);
+            }
+            (Ask::Split, Mode::Edit | Mode::Preview) => {
+                if let Some(new) = self.ui.rows.split_beside(id) {
+                    if let Some(mark) = self.judged.get(id).filter(|(at, _)| *at == url).cloned() {
+                        self.judged.insert(new.clone(), mark);
+                    }
+                    self.modes.insert(id.to_string(), (url.clone(), Mode::SplitEdit));
+                    self.modes.insert(new.clone(), (url, Mode::SplitPreview));
+                    testlog::event!("markdown-split", { "editor": id, "preview": new });
+                    self.apply();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn split_partner(&self, id: &str) -> Option<String> {
+        self.ui.rows.rows().into_iter().find_map(|r| {
+            let at = r.pages.iter().position(|p| p.id == id)?;
+            let other = match ui::mode_of(&self.modes, &r.pages[at]) {
+                ui::Mode::SplitEdit => r.pages.get(at + 1),
+                ui::Mode::SplitPreview => r.pages.get(at.checked_sub(1)?),
+                ui::Mode::Edit | ui::Mode::Preview => None,
+            }?;
+            Some(other.id.clone())
+        })
+    }
+
+    fn set_mode(&mut self, id: &str, mode: ui::Mode) {
+        let Some(url) = self.ui.rows.page(id).map(|p| p.url.clone()) else { return };
+        if mode == ui::Mode::Edit {
+            self.retry_doc(&url);
+        }
+        if mode == ui::Mode::Preview {
+            self.modes.remove(id);
+        } else {
+            self.modes.insert(id.to_string(), (url, mode));
+        }
+        self.sync_markdown(id);
+        self.save();
+        self.arrange();
+        self.push_bar();
+    }
+
+    fn toggle_preview(&mut self) {
+        let Some(page) = self.ui.rows.focused_page() else { return };
+        if !matches!(self.running.get(&page.id), Some(Running::Markdown(_))) {
+            return;
+        }
+        let id = page.id.clone();
+        if self.unsaved_busy(&id) {
+            return;
+        }
+        let Some(page) = self.ui.rows.page(&id) else { return };
+        match ui::mode_of(&self.modes, page) {
+            ui::Mode::Edit => self.set_mode(&id, ui::Mode::Preview),
+            ui::Mode::Preview => self.set_mode(&id, ui::Mode::Edit),
+            ui::Mode::SplitEdit | ui::Mode::SplitPreview => {}
+        }
+    }
+}
+```
+
+### Downloading
+
+A Markdown page's Download (its bar's button, ⌘S or Ctrl+S, the menus'
+Download Markdown; W5 task 3, D226) writes the file's text as a
+download: Mako never writes the file itself, and saving is downloading.
+All three act on every Markdown page, in every mode, the same way: where
+the file's text couldn't be read, each reads it again, as Edit and Reload
+do (`retry_doc`; the user asked), and downloads.
+
+The text is the one being edited, if the file is (`docs`, ready), and
+otherwise the file's, read on the page's reader for that download alone
+(`wrapper::DownloadText::File`): a download never makes a text for the
+file, so a page in Preview goes on rendering the file as it is now, and a
+later Download reads it again. A download asked while the file's text is
+being read for the editor waits for it (`downloads_due`) and starts when
+it comes (`markdown_read`), from the text, or as a failed download if the
+read failed (the editor's bar says why). If the page reading the text,
+or the page that asked, stops first (`stop`), the read's answer would be
+dropped with its view, so the download starts then, from the file
+(`downloads_unwaited`, logged `markdown-download-unwaited`). So a
+download is listed when it starts: at once, or, waiting for a read, when
+the read comes or one of those pages stops; a read that stalls keeps it
+waiting, unlisted, for as long. Once started it always ends.
+`start_download` lists a download whose page is no longer running as
+failed (`gone`): no path reaches that today (each waiting page's own
+`stop` starts its download while its view still runs), so it is a safety
+net, not a tested guarantee. The bytes are the text with the
+file's line endings put back (E9, `editor::Buffer::bytes`), written on
+the page's reader under the file's own name (a new document's
+`Untitled.md`, `markdown::Reach::new_document`) in the downloads folder,
+numbered if that name is taken there, all or nothing
+(`wrapper::save_download`). The download is listed with the engine's,
+numbered from the same count (`wrapper::Downloads::number`): started
+when it starts, as above, then saved where it went, all its bytes, and finished; or
+failed, if the file couldn't be read, there is no downloads folder (no
+home folder), or the copy couldn't be written (`markdown_saved`).
+
+A download of the text being edited notes the text's revision and the
+text's key as it starts (`closing.writing`, by its number), and once it
+has been written whole tells that text it is saved up to there
+(`editor::Buffer::downloaded`), so its edits are no longer unsaved
+("Closing with unsaved edits"); a failed one changes nothing. A download
+the question about unsaved edits asked for (Download) is followed there
+too, by the page, the step and the view's generation it was asked
+over (`Follows`), not by the view. `download_markdown` says the
+download's number if it started now.
+
+```rust
+impl Browser {
+    fn download_markdown(&mut self, id: &str) -> Option<u64> {
+        let Some(Running::Markdown(m)) = self.running.get(id) else { return None };
+        let (key, url) = (m.doc_key(), m.url.clone());
+        self.retry_doc(&url);
+        self.sync_all_markdown();
+        let from = match self.docs.get(&key) {
+            Some(Doc::Ready { .. }) => "text",
+            Some(Doc::Reading { page, gen }) if self.running.get(page).is_some_and(|r| r.gen() == *gen) => "waiting",
+            _ => "file",
+        };
+        testlog::event!("markdown-download-asked", { "entry": id, "from": from });
+        match from {
+            "waiting" => {
+                self.downloads_due.push((id.to_string(), key));
+                None
+            }
+            _ => self.start_download(id),
+        }
+    }
+
+    fn start_download(&mut self, id: &str) -> Option<u64> {
+        let n = self.downloads.number();
+        let Some(Running::Markdown(m)) = self.running.get(id) else {
+            self.download_changed(n, ui::DownloadEvent::Started);
+            self.markdown_saved(id, n, Err("gone".to_string()));
+            return Some(n);
+        };
+        let key = m.doc_key();
+        let text = match self.docs.get(&key) {
+            Some(Doc::Ready { buffer, endings }) => {
+                self.closing.writing.insert(n, Writing { key, revision: buffer.revision(), follows: None });
+                wrapper::DownloadText::Edited(buffer.bytes(*endings))
+            }
+            Some(Doc::Failed(_)) => {
+                self.download_changed(n, ui::DownloadEvent::Started);
+                self.markdown_saved(id, n, Err("unread".to_string()));
+                return Some(n);
+            }
+            Some(Doc::Reading { .. }) | None => wrapper::DownloadText::File,
+        };
+        let name = m.reach.file().file_name().map_or_else(|| std::ffi::OsString::from("download.md"), std::ffi::OsStr::to_os_string);
+        wrapper::save_download(&m.reader, wrapper::downloads_folder(), name, text, m.reach.clone(), &m.to, n);
+        self.download_changed(n, ui::DownloadEvent::Started);
+        Some(n)
+    }
+
+    fn downloads_unwaited(&mut self, id: &str) {
+        let Some(Running::Markdown(m)) = self.running.get(id) else { return };
+        let key = m.doc_key();
+        let reading = matches!(self.docs.get(&key), Some(Doc::Reading { page, gen }) if page == id && *gen == m.gen);
+        let (due, waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.downloads_due).into_iter().partition(|(page, k)| page == id || (reading && *k == key));
+        self.downloads_due = waiting;
+        for (page, _) in due {
+            testlog::event!("markdown-download-unwaited", { "entry": page, "stopped": id });
+            self.start_download(&page);
+        }
+    }
+
+    fn markdown_saved(&mut self, id: &str, n: u64, saved: Result<(PathBuf, u64), String>) {
+        testlog::event!("markdown-saved", { "entry": id, "n": n, "ok": saved.is_ok() });
+        if let Some(writing) = self.closing.writing.remove(&n) {
+            self.wrote(writing, saved.is_ok());
+        }
+        match saved {
+            Ok((path, bytes)) => {
+                self.download_changed(n, ui::DownloadEvent::Saving(path));
+                self.download_changed(n, ui::DownloadEvent::Progress { received: bytes, total: Some(bytes) });
+                self.download_changed(n, ui::DownloadEvent::State(ui::DownloadState::Finished));
+            }
+            Err(_) => self.download_changed(n, ui::DownloadEvent::State(ui::DownloadState::Failed)),
+        }
+    }
+}
+```
+
+### Closing with unsaved edits
+
+A file's text being edited has **unsaved edits** while an edit has been
+applied to it since it was read or since the last download of it that
+succeeded (`editor::Buffer::unsaved`, the one rule; "Downloading" tells
+the text of each download that succeeds). Before such edits would be
+lost, the browser asks, as TextEdit asks before closing a document
+(W5 task 4): **Download**, **Discard** or **Cancel**
+(`editor::Question`), in the box a page's dialog is drawn in, over the
+page's view that stands for it (`MarkdownView::main`: the editor in
+Edit, the preview in Preview; `wrapper::ask_unsaved`). Return is
+Download and Escape Cancel; Discard is the pointer's. Before it asks,
+the page's lane is selected with the page focused, so the box is seen
+and has the keyboard.
+
+What asks, and what follows each answer:
+
+- **Closing a page** (its × in the Sidebar, ⌘W / Ctrl+W, which closes
+  the active page and its lane with it when it is alone there;
+  `close_asked`) asks only when it is the last page of the rows showing
+  the file's text: no other page has the same file by the same key
+  (`DocKey`, `page_doc_key`, the address and whether a link made it,
+  whether or not its view is running). So closing one half of a split
+  asks nothing; the other half still shows the text, and holds the
+  edits. A half closed by Split (unsplitting) or by a shell's end is not
+  the user's close, and never asks.
+- **Leaving a page** (W5 task 12, the Human's ruling E of 2026-12-05;
+  `leave_asked`) asks as closing it does, whenever the change would leave
+  a text with unsaved edits shown by no page. `leave_asked` is given
+  every page the change gives another text: the page left, and, for an
+  address typed over a split half, its other half when that half is a
+  link's page of the same file, which the address takes out of `judged`
+  with it (so both would drop the link's text). It asks over the page
+  typed in if that page holds the text, else over the page that does.
+  The changes: an address typed or dropped in the bar, or a suggestion
+  chosen, over it
+  (`navigate_user`, which asks once the address has passed its checks:
+  a refused address leaves the page under its error page, and asks
+  nothing), Home (`go_home`: the launcher in its place, or the home
+  address, typed as above, `field` false), and a link in its preview to another
+  Markdown file, followed in its place (`open_markdown_here`). A new
+  document (`mako-new:N`) is asked about the same way. Back and Forward
+  never leave a Markdown page: they act only on a web page's view
+  (`user_load`, `focused_view`), and Back from an error page over a
+  Markdown page only takes the error page away (`back_of`). The step
+  is kept (`closing.leaving`, a `Leaving`: the `Leave`, the page it acts
+  on, every page it changes, and the generation of the view it was asked
+  over) to be taken again.
+- **Reload** of a Markdown page (E8; `reload_asked`) asks whenever its
+  file has unsaved edits, the last page showing it or not: Discard drops
+  the one text every page of that file edits.
+- **Closing the window** (`close_window`), and **Quit** (⌘Q in the
+  Mac's app menu, Ctrl+Q or the ☰ menu's foot on Linux, W5 tasks 10 and
+  11; "The browser's commands"), asks about each file with
+  unsaved edits in turn (the files in the order of their first pages in
+  the rows), one question each, over a page that shows the file: the one
+  already held for it, if any, else one whose Markdown view is running,
+  else the first in the rows, whose lane is then selected so its view is
+  built. So it asks as a Mac document app asks about each document as
+  it quits (TextEdit's Review Changes): one question per file can say
+  which file it means, where one question listing them would need a box
+  of its own. Cancel on any of them stops the quit, and the browser stays
+  as it is. With none left, the browser saves and ends (`closing.ending`,
+  which `handle_event` returns). A termination signal asks nothing
+  ("The event loop"), and neither does AppKit's `terminate:` from outside
+  the menu bar (the Dock's Quit, logging out), which tao's application
+  delegate carries out, which the browser hears of only as the loop's
+  end, too late to ask ("The program"): edits are lost there.
+
+Then:
+
+- **Download** downloads the text, as the bar's Download does
+  ("Downloading"), and waits for it: once it has been written whole, the
+  step that asked is taken again (`unsaved_then`; a page left is shown
+  again first, so the step acts on it whatever was selected meanwhile),
+  which asks again only
+  if an edit came while the download ran, so the edits it didn't write
+  aren't lost unasked. If it fails, the step is not taken: the page
+  stays, the failure is in the right pane's Downloads as any download's,
+  a quit stops, and a leave ends as Cancel ends it, so an address typed
+  in the bar's field is given back to the field.
+- **Discard** drops the file's text (`discard`): every page editing the
+  file reads it again from disk (`ensure_doc`), and the step is taken
+  again, which now asks nothing. A new document has no file: its text
+  is made empty at once, with nothing read, and its pages keep their
+  mode, so Reload's Discard leaves the page open in Edit, emptied.
+- **Cancel** does nothing, and stops a quit. Leaving from the bar's
+  field, the field opens again over the page, with the keyboard
+  (`open_address_with`), holding what the step would have opened, as a
+  browser's field keeps what was typed when the page's own leave prompt
+  is cancelled. For an address typed, that is the text sent, with the
+  caret, or the selection, exactly where it was when Return was pressed
+  (the Human's ruling, W5 task 12), so nothing moves under the user. For
+  a suggestion chosen under the field, it is the row's stored address or
+  its search's query, a text the caret was never in, so the caret is at
+  its end. An address dropped on the bar, or Home, leaves the field
+  shut. Nothing else is changed.
+
+While its question is up, or its Download is being written, the page is
+held (`unsaved_busy`): a second close or Reload of it, its bar's buttons
+and the toggle do nothing, and so does a navigation of it (an address
+typed, dropped or chosen, Home, a link followed), and no error page is
+put over it (`show_error_page`), as a document with a sheet takes
+nothing else. A leave holds every page it would change, whichever of
+them its question is over (`Leaving`'s `pages`: the page typed in and,
+for an address typed over a split half, the other half whose link mark
+it clears), so nothing done there can race the kept step. A request on a
+held page is dropped, not queued: an address typed over it is not given
+back to the field, and the drop is logged (`unsaved-held`, with the page
+and the page whose question or Download holds it).
+A second reason to ask about a page already asked takes the first's
+place, with no second question. A quit asks about one file at a time, so
+it takes a page's question only when it reaches that page's file, and
+then asks over that page: the close, Reload or leave asked there becomes
+the quit's question, a leave's kept step is dropped, and Cancel then
+stops the quit without opening the field again. Until then the earlier
+question stays up as it was, and its answer does what it would have
+done. The page's view may go while it is held
+(a navigation building a new view, or a flip of the switch ending it):
+the hold goes with the view (`unsaved_view_gone`, from `stop`). A
+question up goes with it as Cancel: a quit stops, and a leave's step is
+dropped without opening the field again or showing a page, so nothing
+navigates while a flip is ending the views. A Download being
+written goes on, and when it ends (`wrote`) its step is taken, or
+stopped if the write failed, as above, only if the view that asked still
+runs, or if the step is the quit's, which is the window's: the quit then
+asks again about whatever is still unsaved, or stops. A close, a Reload
+or a leave whose view went is neither taken nor stopped, whether the
+write failed or not (logged `unsaved-gone`): the leave's kept step is
+dropped if it is still the one that view's question kept (`Leaving`'s
+`gen`), and left alone if the page has been asked about again since,
+over its new view, so the old write never acts on the new question.
+
+The test log names each step: `unsaved-asked` (the page, why: `close`,
+`reload`, `quit` or `leave`, and the file), `unsaved-answer` (the page and its
+answer), `unsaved-wrote` (a download of the text written or not, and
+whether it saved the text's edits), `unsaved-then` (the step taken
+again), `unsaved-gone` (a step not taken, its view gone: whether its
+write succeeded, and whether a leave's kept step was dropped),
+`unsaved-held` (a request on a held page dropped, and the page whose
+question or Download holds it),
+`markdown-discarded`, and `window-close` (the window closed with nothing
+left to ask).
+
+```rust
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Then {
+    Close,
+    Reload,
+    Quit,
+    Leave,
+}
+
+impl Then {
+    fn name(self) -> &'static str {
+        match self {
+            Then::Close => "close",
+            Then::Reload => "reload",
+            Then::Quit => "quit",
+            Then::Leave => "leave",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Leave {
+    Address { input: String, typed: bool, field: bool, selection: Option<ui::FieldSelection> },
+    Home,
+    Link { url: String },
+}
+
+struct Writing {
+    key: DocKey,
+    revision: editor::Revision,
+    follows: Option<Follows>,
+}
+
+struct Follows {
+    page: String,
+    then: Then,
+    gen: u64,
+}
+
+struct Leaving {
+    slot: String,
+    pages: Vec<String>,
+    leave: Leave,
+    gen: Option<u64>,
+}
+
+#[derive(Default)]
+struct Closing {
+    held: HashMap<String, (Then, u64)>,
+    leaving: HashMap<String, Leaving>,
+    writing: HashMap<u64, Writing>,
+    quitting: bool,
+    ending: bool,
+}
+```
+
+`page_doc_key` is a page's text's key, from the rows alone, as its view
+gets it when it opens (`open_markdown`): its address, and whether `judged`
+marks it at that address. `unsaved_doc` is a page's key if its file's
+text has unsaved edits; `last_showing`, whether no other page of the
+rows shows that text.
+
+```rust
+impl Browser {
+    fn page_doc_key(&self, id: &str, url: &str) -> DocKey {
+        (url.to_string(), self.judged.get(id).is_some_and(|(at, _)| at == url))
+    }
+
+    fn unsaved_doc(&self, id: &str) -> Option<DocKey> {
+        let page = self.ui.rows.page(id)?;
+        let key = self.page_doc_key(id, &page.url);
+        matches!(self.docs.get(&key), Some(Doc::Ready { buffer, .. }) if buffer.unsaved()).then_some(key)
+    }
+
+    fn last_showing(&self, id: &str, key: &DocKey) -> bool {
+        !self.ui.rows.rows().iter().flat_map(|r| &r.pages).any(|p| p.id != id && self.page_doc_key(&p.id, &p.url) == *key)
+    }
+
+    fn unsaved_held(&mut self, id: &str) -> bool {
+        let Some(&(_, gen)) = self.closing.held.get(id) else { return false };
+        if self.running.get(id).is_some_and(|r| r.gen() == gen) {
+            return true;
+        }
+        self.closing.held.remove(id);
+        false
+    }
+
+    fn unsaved_busy(&mut self, id: &str) -> bool {
+        let held = if self.unsaved_held(id) {
+            Some(id.to_string())
+        } else {
+            let overs: Vec<String> = self
+                .closing
+                .leaving
+                .iter()
+                .filter(|(over, leaving)| *over != id && leaving.pages.iter().any(|p| p == id))
+                .map(|(over, _)| over.clone())
+                .collect();
+            overs.into_iter().find(|over| self.unsaved_held(over))
+        };
+        if let Some(held) = &held {
+            testlog::event!("unsaved-held", { "entry": id, "held": held });
+        }
+        held.is_some()
+    }
+}
+```
+
+The three steps that may ask. `close_asked` says whether it closed the
+page in the rows, for its caller to apply, as `Navigator::close` does.
+
+```rust
+impl Browser {
+    fn close_asked(&mut self, id: &str) -> bool {
+        if self.unsaved_busy(id) {
+            return false;
+        }
+        match self.unsaved_doc(id) {
+            Some(key) if self.last_showing(id, &key) => {
+                self.ask_unsaved(id, Then::Close);
+                false
+            }
+            _ => self.ui.rows.close(id),
+        }
+    }
+
+    fn reload_asked(&mut self, id: &str) {
+        if self.unsaved_busy(id) {
+            return;
+        }
+        match self.unsaved_doc(id) {
+            Some(_) => self.ask_unsaved(id, Then::Reload),
+            None => self.reload_markdown_page(id),
+        }
+    }
+
+    fn leave_asked(&mut self, moves: &[(String, Option<DocKey>)], leave: Leave) -> bool {
+        if moves.iter().any(|(id, _)| self.unsaved_busy(id)) {
+            return true;
+        }
+        let pages: Vec<(String, String)> = self.ui.rows.rows().iter().flat_map(|r| &r.pages).map(|p| (p.id.clone(), p.url.clone())).collect();
+        let kept = |key: &DocKey| {
+            pages.iter().any(|(id, url)| match moves.iter().find(|(m, _)| m == id) {
+                Some((_, to)) => to.as_ref() == Some(key),
+                None => self.page_doc_key(id, url) == *key,
+            })
+        };
+        let lost = moves.iter().find_map(|(id, _)| self.unsaved_doc(id).filter(|key| !kept(key)).map(|key| (id.clone(), key)));
+        let Some((at, key)) = lost else { return false };
+        let slot = moves[0].0.clone();
+        let over = if self.unsaved_doc(&slot).as_ref() == Some(&key) { slot.clone() } else { at };
+        let (pages, gen) = (moves.iter().map(|(id, _)| id.clone()).collect(), self.running.get(&over).map(Running::gen));
+        self.closing.leaving.insert(over.clone(), Leaving { slot, pages, leave, gen });
+        self.ask_unsaved(&over, Then::Leave);
+        true
+    }
+
+    fn close_window(&mut self) -> bool {
+        self.closing.quitting = true;
+        self.quit_next();
+        self.closing.ending
+    }
+
+    fn quit_next(&mut self) {
+        if !self.closing.quitting {
+            return;
+        }
+        let pages: Vec<String> = self.ui.rows.rows().iter().flat_map(|r| &r.pages).map(|p| p.id.clone()).collect();
+        let next = pages.iter().find_map(|id| self.unsaved_doc(id)).map(|key| {
+            let showing: Vec<&String> = pages.iter().filter(|id| self.unsaved_doc(id).as_ref() == Some(&key)).collect();
+            let held = showing.iter().find(|id| self.closing.held.contains_key(id.as_str()));
+            let running = showing.iter().find(|id| matches!(self.running.get(id.as_str()), Some(Running::Markdown(_))));
+            held.or(running).or(showing.first()).map_or_else(String::new, |id| id.to_string())
+        });
+        match next {
+            Some(id) => self.ask_unsaved(&id, Then::Quit),
+            None => {
+                self.save();
+                testlog::event!("window-close", {});
+                self.closing.ending = true;
+            }
+        }
+    }
+}
+```
+
+`ask_unsaved` shows the page and asks over it, first taking away what
+would hide it, whatever asked (a close, Reload, a quit, leaving): an
+error page over it, as Back would (`clear_refusal`; a refused address
+typed over the page and then a valid one, or Ctrl+Q over the error
+page), and another page's full screen (`leave_full_screen`: the page
+is asked to leave it as by its own `exitFullscreen`; the browser counts
+it full screen until WebKit reports it left, and then lays it out in its
+row again, so if WebKit never leaves, the browser still knows the page
+is full screen). A page already held takes
+the new step in place of its old one, with no second question. A page
+whose view can't be built, or can't ask, is not closed, and a quit stops.
+
+```rust
+impl Browser {
+    fn ask_unsaved(&mut self, id: &str, then: Then) {
+        if self.unsaved_held(id) {
+            if let Some(held) = self.closing.held.get_mut(id) {
+                held.0 = then;
+            }
+            if then != Then::Leave {
+                self.closing.leaving.remove(id);
+            }
+            return;
+        }
+        self.leave_full_screen(id);
+        self.clear_refusal(id);
+        self.show_page(id);
+        let Some(Running::Markdown(m)) = self.running.get(id) else {
+            return self.unsaved_stopped(id, then);
+        };
+        let name = m.reach.file().file_name().map_or_else(|| m.url.clone(), |n| n.to_string_lossy().into_owned());
+        let (to, gen) = (m.to.clone(), m.gen);
+        let asked = wrapper::ask_unsaved(m.main(), &editor::Question::of(&name), Box::new(move |answer| to.send(ViewEvent::Unsaved(answer))));
+        if !asked {
+            return self.unsaved_stopped(id, then);
+        }
+        wrapper::focus(m.main());
+        testlog::event!("unsaved-asked", { "entry": id, "then": then.name(), "file": name });
+        self.closing.held.insert(id.to_string(), (then, gen));
+    }
+
+    fn leave_full_screen(&mut self, id: &str) {
+        let Some(page) = self.full_screen.clone().filter(|p| p != id) else { return };
+        if let Some(running) = self.running.get(&page) {
+            wrapper::leave_full_screen(running.view());
+        }
+    }
+
+    fn show_page(&mut self, id: &str) {
+        let row = self.ui.rows.rows().iter().find(|r| r.pages.iter().any(|p| p.id == id)).map(|r| r.id.clone());
+        if let Some(row) = row {
+            self.ui.rows.choose(&row, Some(id));
+            self.apply();
+        }
+    }
+
+    fn unsaved_stopped(&mut self, id: &str, then: Then) {
+        testlog::event!("unsaved-stopped", { "entry": id, "then": then.name() });
+        match then {
+            Then::Quit => self.closing.quitting = false,
+            Then::Leave => {
+                if let Some(Leaving { slot, leave: Leave::Address { input, field: true, selection, .. }, .. }) = self.closing.leaving.remove(id) {
+                    self.show_page(&slot);
+                    self.open_address_with(Some(&input), selection);
+                }
+            }
+            Then::Close | Then::Reload => {}
+        }
+    }
+}
+```
+
+`unsaved_answered` is the answer (`ViewEvent::Unsaved`); `wrote`, a
+download of the text written or not ("Downloading"); `unsaved_then`, the
+step taken again; `discard`, the file's text dropped.
+
+```rust
+impl Browser {
+    fn unsaved_answered(&mut self, id: &str, answer: editor::Unsaved) {
+        let Some((then, gen)) = self.closing.held.remove(id) else { return };
+        testlog::event!("unsaved-answer", { "entry": id, "answer": format!("{answer:?}") });
+        match answer {
+            editor::Unsaved::Cancel => self.unsaved_stopped(id, then),
+            editor::Unsaved::Discard => {
+                self.discard(id);
+                self.unsaved_then(id, then);
+            }
+            editor::Unsaved::Download => match self.download_markdown(id).and_then(|n| self.closing.writing.get_mut(&n)) {
+                Some(writing) => {
+                    writing.follows = Some(Follows { page: id.to_string(), then, gen });
+                    self.closing.held.insert(id.to_string(), (then, gen));
+                }
+                None => self.unsaved_stopped(id, then),
+            },
+        }
+    }
+
+    fn wrote(&mut self, writing: Writing, ok: bool) {
+        let saved = match self.docs.get_mut(&writing.key) {
+            Some(Doc::Ready { buffer, .. }) if ok => {
+                buffer.downloaded(writing.revision);
+                !buffer.unsaved()
+            }
+            _ => false,
+        };
+        testlog::event!("unsaved-wrote", { "ok": ok, "saved": saved, "follows": writing.follows.as_ref().map(|f| &f.page) });
+        let Some(Follows { page: id, mut then, gen }) = writing.follows else { return };
+        if let Some(&(held, _)) = self.closing.held.get(&id).filter(|(_, g)| *g == gen) {
+            then = held;
+            self.closing.held.remove(&id);
+        }
+        let asking = self.running.get(&id).is_some_and(|r| r.gen() == gen);
+        if !asking && then != Then::Quit {
+            let mine = self.closing.leaving.get(&id).is_some_and(|l| l.gen == Some(gen));
+            let dropped = then == Then::Leave && mine && self.closing.leaving.remove(&id).is_some();
+            testlog::event!("unsaved-gone", { "entry": id, "then": then.name(), "ok": ok, "dropped": dropped });
+            return;
+        }
+        match ok {
+            true => self.unsaved_then(&id, then),
+            false => self.unsaved_stopped(&id, then),
+        }
+    }
+
+    fn unsaved_view_gone(&mut self, id: &str) {
+        let Some(gen) = self.running.get(id).map(Running::gen) else { return };
+        let Some(&(then, held)) = self.closing.held.get(id) else { return };
+        if held != gen {
+            return;
+        }
+        self.closing.held.remove(id);
+        let follows = self.closing.writing.values_mut().find_map(|w| w.follows.as_mut().filter(|f| f.page == id && f.gen == gen));
+        match follows {
+            Some(follows) => follows.then = then,
+            None if then == Then::Leave => {
+                testlog::event!("unsaved-stopped", { "entry": id, "then": then.name() });
+                self.closing.leaving.remove(id);
+            }
+            None => self.unsaved_stopped(id, then),
+        }
+    }
+
+    fn unsaved_then(&mut self, id: &str, then: Then) {
+        testlog::event!("unsaved-then", { "entry": id, "then": then.name() });
+        match then {
+            Then::Close => {
+                if self.close_asked(id) {
+                    self.apply();
+                }
+            }
+            Then::Reload => self.reload_asked(id),
+            Then::Quit => self.quit_next(),
+            Then::Leave => {
+                let Some(Leaving { slot, leave, .. }) = self.closing.leaving.remove(id) else { return };
+                if self.ui.rows.page(&slot).is_none() {
+                    return;
+                }
+                self.show_page(&slot);
+                match leave {
+                    Leave::Address { input, typed, field, selection } => {
+                        self.navigate_user(&input, typed, field, selection);
+                    }
+                    Leave::Home => self.go_home(),
+                    Leave::Link { url } => self.open_markdown_here(&slot, &url, None),
+                }
+            }
+        }
+    }
+
+    fn discard(&mut self, id: &str) {
+        let Some(key) = self.ui.rows.page(id).map(|p| self.page_doc_key(id, &p.url)) else { return };
+        testlog::event!("markdown-discarded", { "url": key.0, "judged": key.1 });
+        let gen = match self.running.get(id) {
+            Some(Running::Markdown(m)) if self.new_documents.contains(&key.0) => Some(m.gen),
+            _ => None,
+        };
+        if let Some(gen) = gen {
+            self.docs.insert(key.clone(), Doc::Reading { page: id.to_string(), gen });
+            return self.markdown_read(key, Ok(Vec::new()));
+        }
+        self.docs.remove(&key);
+        self.sync_all_markdown();
     }
 }
 ```
@@ -5446,9 +6938,10 @@ There is no address field in it, since the bar's takes the address (see
 
 Its page (`assets/launcher/launcher.html`) is laid out as JupyterLab's
 launcher is: under a heading for each kind of thing, a grid of cards, one
-click each. **Start** holds the things it makes, Terminal now, naming the
-shell and the folder it starts in ("zsh in ~"), and the drop card, which
-opens a file dropped or picked ("The drop card", W4); a kind added later is a card
+click each. **Start** holds the things it makes: Terminal, naming the
+shell and the folder it starts in ("zsh in ~"); New Markdown, which opens
+the editor on a new, empty document ("A new document", W5); and the drop
+card, which opens a file dropped or picked ("The drop card", W4); a kind added later is a card
 there, and none is shown before it is built. **Favorites** holds every favorite (M6 T16), a page or a lane, each a card
 with a small control to remove it. A page opens in the launcher's place;
 a lane card opens a new lane. A favorite is shown by its title over its
@@ -5456,7 +6949,8 @@ site; one with no title by its address (its path over its host, a file's
 name over its folder), so no two untitled ones look alike. With no favorite
 and no section, a dashed outline says how one is added. An empty section
 is still a section, and the outline stays hidden while one is drawn. Every card's face is a small picture of what it opens: Terminal's is
-a terminal, in the terminal's own colours, font and cursor; a favorite's is
+a terminal, in the terminal's own colours, font and cursor; New
+Markdown's a page holding a heading's and three lines' grey bars; a favorite's is
 a page under a strip standing for the bar, with its site's initial (a
 site's icon is kept only while its page is open, D170, so an initial is
 what every favorite can show). Why this layout: the launcher is where
@@ -5900,6 +7394,9 @@ impl Browser {
     }
 
     fn show_error_page(&mut self, slot: String, refusal: ui::Refusal, retry: Option<String>) {
+        if self.unsaved_busy(&slot) {
+            return;
+        }
         let gen = self.maker.gen();
         let to = wrapper::ViewSender::new(&slot, gen, self.proxy.clone());
         testlog::event!(
@@ -6038,7 +7535,7 @@ test-hooks build the text it shows is read then, with a script of the
 browser's own, not the page's, and logged (`error-page-text`), so the tests
 see what the user reads. A click on it puts the focus on its place in the row, as a
 click on the page under it would (D38); a click on the empty view's, which
-has no place, only closes the downloads panel, as any press outside it does.
+has no place, only closes the popup, as any press outside it does.
 
 ```rust
 impl Browser {
@@ -6105,16 +7602,18 @@ keyboard (or, for the launcher, the bar: `Running::focus`), or its error
 page is, when it shows one; with nothing selected, the empty view's
 launcher is given it as a launcher row's would be (the bar), unless the
 empty view's error page is over it, which is left as it was. The arrangement's log gives the outline's
-place (`outline`). The downloads panel, when shown, is drawn above the
-outline (`draw_outline`). While the downloads panel is open (D172) the
-panel has the keyboard instead, so Escape closes it and Tab reaches its
-controls (logged as `downloads-focus`); a press anywhere
-outside it closes it, and the next arrangement gives the keyboard back, unless it is told
-not to (`arrange_for`, with `keyboard` false: the press that closed the
-panel was in the bar or the pane, which it gave the keyboard, or Escape
-closed it, which gives it to the Downloads button; see
-`close_panels`). The panels' places are logged with the arrangement
-(`downloads`, none while closed). The error pages are placed after the pages
+place (`outline`). The right pane, when shown, is drawn above the
+outline (`draw_outline`). While the popup is open (D180) it has the
+keyboard instead; a press anywhere outside it closes it, and the next
+arrangement gives the keyboard back, unless it is told not to
+(`arrange_for`, with `keyboard` false: the press that closed it was in
+the bar or the pane, which it gave the keyboard, or Escape closed the ☰
+menu, which gives it to the ☰ button; see `close_panels`). The right
+pane takes the keyboard only as it opens (`open_right`), and an
+arrangement while it is open gives it back to the page, as for the
+notice pane before it. The places of the views over the pages are
+logged with the arrangement (`notices`, `popup`, `find`, `suggest`, none
+while closed). The error pages are placed after the pages
 (`place_refusals`), and logged with the arrangement (`errors`: each one
 placed in the window, by the id of the page it is shown for, the empty id
 for the empty view's).
@@ -6170,7 +7669,7 @@ impl Browser {
                 "area": rect_json(Some(a.area)),
                 "pages": a.pages.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
                 "dividers": a.dividers.iter().map(|&r| rect_json(Some(r))).collect::<Vec<_>>(),
-                "errors": errors, "downloads": rect_json(a.downloads),
+                "errors": errors,
                 "find": rect_json(a.find),
                 "popup": rect_json(self.shown_popup(&a)),
                 "suggest": rect_json(a.suggest),
@@ -6180,11 +7679,6 @@ impl Browser {
         if self.shown_popup(&a).is_some() {
             wrapper::focus(&self.popup);
             testlog::event!("popup-focus", {});
-            return;
-        }
-        if a.downloads.is_some() {
-            wrapper::focus(&self.panel);
-            testlog::event!("downloads-focus", {});
             return;
         }
         // The suggestion list (D216) never takes the keyboard: the field keeps it.
@@ -6218,14 +7712,14 @@ impl Browser {
 The bar is always shown, each divider is placed where the layout puts it,
 the first between the first two pages, and one the layout has no place
 for is hidden; the pane is shown where the layout puts it, or hidden if
-the layout has none; and so are the find bar, the notice pane, the
-downloads panel, the suggestion list and the popup. Once all are placed,
+the layout has none; and so are the find bar, the right pane, the
+suggestion list and the popup. Once all are placed,
 those shown are put over every other view (`wrapper::raise`, in
 `raise_over`'s order, below), since views made later (a new page's, a
 dialog's panel, a placeholder card) lie over them: the pages' dialogs
-over the notice pane, the find bar over both, and the panels and the
+over the right pane, the find bar over both, and the popup and the
 suggestion list over all of them (`place_bar_and_pane`). A raised view is
-on top for the pointer too, so a press on the notice pane goes to it,
+on top for the pointer too, so a press on the right pane goes to it,
 not to the page beneath. Then `place_pages` puts the
 selected row's pages in their places, in order, or with nothing selected
 the empty view's launcher in the content area. Every other running
@@ -6292,15 +7786,6 @@ impl Browser {
                 let _ = self.notices.set_visible(false);
             }
         }
-        match a.downloads {
-            Some(r) => {
-                wrapper::set_bounds(&self.panel, r);
-                let _ = self.panel.set_visible(true);
-            }
-            None => {
-                let _ = self.panel.set_visible(false);
-            }
-        }
         match a.suggest {
             Some(r) => {
                 wrapper::set_bounds(&self.suggest, r);
@@ -6310,7 +7795,12 @@ impl Browser {
                 let _ = self.suggest.set_visible(false);
             }
         }
-        match a.popup {
+        self.place_popup(a.popup);
+        self.raise_over(a);
+    }
+
+    fn place_popup(&self, place: Option<Rect>) {
+        match place {
             Some(r) if self.popup_shown.get() => {
                 wrapper::set_bounds(&self.popup, r);
                 let _ = self.popup.set_visible(true);
@@ -6323,7 +7813,6 @@ impl Browser {
                 let _ = self.popup.set_visible(false);
             }
         }
-        self.raise_over(a);
     }
 
     fn place_pages(&self, shown: &[String], places: &[Rect], area: Rect, focus: Option<&String>) {
@@ -6337,12 +7826,31 @@ impl Browser {
             } else {
                 shown.iter().position(|s| s == id).and_then(|i| places.get(i).copied())
             };
+            let active = if id == EMPTY { shown.is_empty() } else { Some(id) == focus };
+            if let Running::Markdown(m) = running {
+                self.place_markdown(m, place.filter(|_| !covered), area, active && !covered);
+                continue;
+            }
             match place.filter(|_| !covered) {
                 Some(r) => wrapper::set_bounds(running.view(), r),
                 None => wrapper::set_bounds_offscreen(running.view(), area),
             }
-            let active = if id == EMPTY { shown.is_empty() } else { Some(id) == focus };
             self.container.set_focusable(running.view(), active && !covered);
+        }
+    }
+
+    fn place_markdown(&self, m: &MarkdownView, place: Option<Rect>, area: Rect, active: bool) {
+        let (bar, page) = match place {
+            Some(r) => ui::markdown_places(r, m.mode),
+            None => (None, None),
+        };
+        for (view, at) in [(m.editor.as_ref().map(|e| &e.view), bar), (m.preview.as_ref().map(|p| &p.view), page)] {
+            let Some(view) = view else { continue };
+            match at {
+                Some(r) => wrapper::set_bounds(view, r),
+                None => wrapper::set_bounds_offscreen(view, area),
+            }
+            self.container.set_focusable(view, active && std::ptr::eq(view, m.main()));
         }
     }
 
@@ -6546,7 +8054,7 @@ impl Browser {
 ```
 
 `draw_outline` sets the outline for an arrangement, and keeps the
-find bar, the notice pane, the downloads panel and the popup, when they
+find bar, the right pane and the popup, when they
 are shown, drawn above it (the coordinator's ruling, T3): the outline
 leaves their places out (`Container::keep_clear`, which Linux's painting
 needs), and the views over the pages are raised again after the outline
@@ -6568,13 +8076,10 @@ impl Browser {
         let outline = self.ui.outline(a, self.active_background());
         self.container.outline(outline);
         let popup = self.shown_popup(a);
-        self.container.keep_clear([a.find, a.notices, a.downloads, popup]);
+        self.container.keep_clear([a.find, a.notices, popup]);
         self.raise_over(a);
-        if a.find.is_some() && a.downloads.is_none() && popup.is_none() && self.ui.find.keyboard() {
+        if a.find.is_some() && popup.is_none() && self.ui.find.keyboard() {
             wrapper::focus(&self.finder);
-        }
-        if a.downloads.is_some() {
-            wrapper::focus(&self.panel);
         }
         if popup.is_some() {
             wrapper::focus(&self.popup);
@@ -6585,12 +8090,12 @@ impl Browser {
 ```
 
 `raise_over` is the one place the views over the pages are put in their
-order, bottom to top, each over the ones before it: the notice pane;
+order, bottom to top, each over the ones before it: the right pane;
 the pages' dialogs (`wrapper::raise_dialogs`), each its page's and to be
 answered there, so never under the pane; the find bar, beside the pane
 (`ui::find_bar_beside`) and over the pane only on a page with no room
-beside it; the downloads panel; the suggestion list, which the user is
-typing into, so over the pane and the downloads panel too; and the popup.
+beside it; the suggestion list, which the user is typing into, so over
+the pane too; and the popup.
 Only the views shown are raised (the popup once its page has drawn,
 `shown_popup`), and the dialogs always. Both `place_bar_and_pane` and
 `draw_outline` raise through it, so a later raise can't put a view back
@@ -6605,9 +8110,6 @@ impl Browser {
         wrapper::raise_dialogs();
         if a.find.is_some() {
             wrapper::raise(&self.finder);
-        }
-        if a.downloads.is_some() {
-            wrapper::raise(&self.panel);
         }
         if a.suggest.is_some() {
             wrapper::raise(&self.suggest);
@@ -6646,9 +8148,9 @@ A page may go full screen (D20, D66). On macOS the engine moves it to a
 window of its own and the main window is left as it is (under "Arranging
 the views"). On Linux it stays in the main window, and while it is full
 screen it has the whole window and nothing else of the browser's is on
-screen: the bar, the pane, the downloads panel, the popup (which going
-full screen closes, `full_screen_changed`), the find bar and the notice
-pane (each left open, and shown again after), the dividers and the
+screen: the bar, the pane, the popup (which going full screen closes,
+`full_screen_changed`), the find bar and the right pane (each left open,
+and shown again after), the dividers and the
 outline are hidden, and
 every other view, the other pages of its row included, is moved off the
 window as hidden pages are (`place_pages`, with the page as the only one
@@ -6684,7 +8186,6 @@ impl Browser {
         let whole = Rect { x: 0, y: 0, width: w, height: h };
         let _ = self.bar.set_visible(false);
         let _ = self.pane.set_visible(false);
-        let _ = self.panel.set_visible(false);
         let _ = self.suggest.set_visible(false);
         let _ = self.finder.set_visible(false);
         let _ = self.popup.set_visible(false);
@@ -6712,8 +8213,8 @@ impl Browser {
 `full_screen_changed` acts on what the page's view reported. Only the page
 `may_full_screen` names gets as far as `Entered`: the full-screen watch
 takes any other out again at once. Going full screen records the page, closes the
-downloads panel (D172) and the popup, and arranges the views for it;
-leaving it arranges the views as before, the panel still closed. Leaving is the
+popup, and arranges the views for it; leaving it arranges the views as
+before, the popup still closed and the right pane, if open, shown again. Leaving is the
 engine's (`Container::watch_full_screen`).
 
 `Asked` and `Refused` come only on macOS. `Asked` comes as a page's
@@ -6787,7 +8288,7 @@ impl Browser {
                     return;
                 }
                 self.arrange_for(false);
-                if self.ui.downloads.is_open() || self.ui.popup().is_some() {
+                if self.ui.popup().is_some() {
                     return;
                 }
                 let _ = if was == KeyboardWas::Bar { self.bar.focus() } else { self.pane.focus() };
@@ -6815,7 +8316,7 @@ is unchanged; `push_bar_as` is the same, sent even when unchanged
 notice that has just come (`notify`). First the notices whose condition
 no longer holds go (`ui::Notices::prune`, under "The notices", each
 logged `notice-gone`), so the bell counts only those still relevant;
-after the bar, the notice pane is sent its state if that changed
+after the bar, the right pane is sent its notices' state if that changed
 (`push_notices`). What the UI reads of the focused page's view
 (`ui::BarPage`) comes from the engine: its address (`shown_url`), whether it
 is loading, and whether back and forward are possible. Whether the bar
@@ -6830,9 +8331,12 @@ something was there before, and Reload for a failed load's
 the rows, not its view's (which is the viewer's `mako-md:` one), so the
 field shows the file and Reload reads it again (`reload_markdown`); it
 has no history and never shows as loading, and the bar is told it is a
-Markdown page (`markdown`), on which find, zoom and printing don't act. A focused table gives
-its file's address, the page's in the navigator, and nothing else: it
-has no load, and nothing to go back or forward to (W6). A focused terminal gives
+Markdown page (`markdown`), on whose view find, zoom and printing don't
+act yet (the menus grey them there). A new document ("A new document")
+gives no address: the field is empty, as a new page's is, and the star
+doesn't show. A focused table gives its file's address, the page's in
+the navigator, and nothing else: it has no load, and nothing to go back
+or forward to (W6). A focused terminal gives
 the folder its shell started in (`viewer::start_folder`), shown from home
 (`ui::folder_shown`), which the bar shows with "Terminal" (D176). The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
 whatever is focused (D154). The state reaches the bar's page as a script
@@ -6843,7 +8347,8 @@ whether the field holds a refused address as `refused`, whether the
 focused page is a Markdown page as `markdown`, the star's
 state as `starrable` and `starred` (M6 T16), the notice just come as
 `notice` (its details, or empty), and the bell as `bell`: the count of
-notices open and whether the notice pane is open.
+notices open, whether the right pane is open, and the downloads'
+progress.
 
 ```rust
 impl Browser {
@@ -6873,13 +8378,12 @@ impl Browser {
         });
         let page = page.or_else(|| {
             let id = self.focused()?;
-            let markdown = match self.running.get(&id) {
-                Some(Running::Markdown(_)) => true,
-                Some(Running::Table(_)) => false,
-                _ => return None,
-            };
-            let url = self.ui.rows.page(&id)?.url.clone();
-            Some(ui::BarPage { url, markdown, ..ui::BarPage::default() })
+            let url = Some(self.ui.rows.page(&id)?.url.clone()).filter(|u| !viewer::markdown::is_new_document(u)).unwrap_or_default();
+            match self.running.get(&id) {
+                Some(Running::Markdown(m)) => Some(ui::BarPage { url, markdown: true, markdown_mode: Some(m.mode), ..ui::BarPage::default() }),
+                Some(Running::Table(_)) => Some(ui::BarPage { url, ..ui::BarPage::default() }),
+                _ => None,
+            }
         });
         let page = page.or_else(|| {
             let terminal = self.ui.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
@@ -6950,22 +8454,21 @@ impl Browser {
 }
 ```
 
-`push_downloads` sends the downloads panel the list's state
+`push_downloads` sends the right pane's Downloads tab the list's state
 (`ui::DownloadList::state`), with whether the platform can pause and
 resume a download (`wrapper::CAN_PAUSE`; every platform can cancel one),
-and the bar whether it is open, for its button; and logs both as
-`downloads` (`open`, with the state's fields). Like the bar's, the state
+and logs it as `downloads` (`open`, whether the pane is open at
+Downloads, with the state's fields). Like the bar's, the state
 is strings, numbers and flags, and can't fail to serialize.
 
 ```rust
 impl Browser {
     fn push_downloads(&self) {
         let state = self.ui.downloads.state(wrapper::CAN_PAUSE);
-        let open = self.ui.downloads.is_open();
+        let open = self.ui.right_open() && self.ui.right_tab() == ui::RightTab::Downloads;
         testlog::event!("downloads", { "open": open, "pause": state.pause, "items": state.items });
         let json = serde_json::to_string(&state).expect("the downloads' state serializes");
-        let _ = self.panel.evaluate_script(&format!("window.mako && window.mako.downloads({json});"));
-        let _ = self.bar.evaluate_script(&format!("window.mako && window.mako.downloadsOpen({open});"));
+        let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.downloads({json});"));
     }
 }
 ```
@@ -7143,7 +8646,7 @@ impl Browser {
         if let Some(f) = frame(&self.window) {
             self.ui.rows.set_frame(f);
         }
-        match self.file.save(&self.ui.rows, &self.judged) {
+        match self.file.save(&self.ui.rows, &self.judged, &self.modes) {
             ui::Saved::Unchanged => {}
             ui::Saved::Written => testlog::event!("navigator-saved", {}),
             ui::Saved::Failed { error, notice } => {
@@ -7216,7 +8719,7 @@ other row waits unloaded until it is selected, as any row without a view
 does. Every web view goes together, so a pop-up and its opener, which
 share a web process, both go. A new page's view built and not yet given a
 row (`born`) is given its row first (`take_born`), so that it is ended
-too. Our own views (the bar, the pane, the downloads panel, the settings
+too. Our own views (the bar, the pane, the right pane, the settings
 panel, the popup, the find bar, the launcher, a terminal) are left as
 they are, and so is a download under way: it isn't a page's. The
 shield changes only when the user clicks it: there is no hold, and it is
@@ -8865,7 +10368,7 @@ launcher would be built, so that is never built for nothing.
 #[cfg(feature = "test-hooks")]
 fn start_address(browser: &mut Browser) {
     if let Ok(start) = std::env::var("MAKO_START_URL") {
-        browser.handle_chrome(ChromeMessage::Navigate { input: start });
+        browser.handle_chrome(ChromeMessage::Navigate { input: start, selection: None });
     }
 }
 ```
@@ -8894,6 +10397,7 @@ fn extra_notice(ui: &mut ui::Ui) {
             ui::Refused::Policy(Reason::Credentials),
             ui::Refused::Policy(Reason::Script),
             ui::Refused::Policy(Reason::PlainHttp),
+            ui::Refused::Policy(Reason::NewDocument),
         ];
         let n = n.to_str().and_then(|n| n.parse::<usize>().ok()).unwrap_or(1).min(kinds.len());
         for &why in kinds[..n].iter().rev() {
@@ -8952,24 +10456,21 @@ message goes through. The targets are:
 
 - `bar` and `pane`: a message as if from the bar or the pane.
 - `pane-rects` and `bar-rects`: log where the pane's or the bar's elements
-  are (`log_rects`); `notices-rects` the notice pane's, its place added.
+  are (`log_rects`); `notices-rects` the right pane's, its place added
+  (both tabs' elements, the hidden one's not visible).
 - `bar-source`: logs the bar's page as it is served (`bar-source`, its
   `html`), its system's icon drawn in (`wrapper::bar_page_source`).
-- `notices`: a message as if from the notice pane.
+- `notices`: a message as if from the right pane.
 - `pane-drag`: makes drags in the pane of the pointer's own events, fired
   in the page, and logs what the pane showed and sent (`pane_drag`).
-- `downloads-rects`: logs where the downloads panel's elements are, in the
-  window's coordinates (`log_rects`, the panel's place added; D172). While
-  the panel is closed it has no place, and its elements are logged where
-  its page has them.
 - `popup`: a message as if from the popup's page (D180), through its
   parser, so a test can send what its page wouldn't (a greyed item's
   command).
 - `end-popup`: ends the popup's web process, as WebKit's own call does
   (`wrapper::end_page`), as if it had crashed; its message is ignored.
 - `popup-rects`: logs where the popup's elements are (the ☰ menu's or a
-  panel's, D180), in the window's coordinates, as `downloads-rects` does
-  the downloads panel's.
+  panel's, D180), in the window's coordinates, as `notices-rects` does
+  the right pane's.
 - `download-cancel`: cancels a download by its id in the list (raw text,
   so its number is read here, `ui::download_id`; any other text does
   nothing), as the list's own cancel control does.
@@ -9003,8 +10504,8 @@ message goes through. The targets are:
   `find-probe` with the message (a label) once it has run: after
   everything sent to that page before it, a key among them, so a test
   knows the page has answered those keys.
-- `watch-keys`: in one of the browser's own views (`view`: `downloads`,
-  the downloads panel, or `find`, the find bar), with `read` false, has
+- `watch-keys`: in one of the browser's own views (`view`: `notices`,
+  the right pane, or `find`, the find bar), with `read` false, has
   its page note from then on each key it is given (`keydown`, by its
   `key`) and logs `keys-watched` with `keys` null once set; with `read`
   true, logs `keys-watched` with the keys noted so far. So a test can
@@ -9014,7 +10515,7 @@ message goes through. The targets are:
   message from its page is.
 - `settings-rects`: logs where the Settings window's elements are, in
   that window's own coordinates (its page fills it), as
-  `downloads-rects` does the downloads panel's in the browser's window;
+  `notices-rects` does the right pane's in the browser's window;
   open or closed.
 - `full-screen-asked`: the page the message names is handled as having
   asked for full screen (`full_screen_changed` with `Asked`), as macOS's
@@ -9025,6 +10526,12 @@ message goes through. The targets are:
   `full-screen-handback` with whether the view then holds it, and is then
   handled as refused full screen (`full_screen_changed` with `Refused`),
   as macOS's watch reports it; Linux never does.
+- `editor-rects` and `editor-text`: a Markdown page's editor's elements
+  and its text area's text (`editor_probe`, below).
+- `bar-dropped`: the message's `item` is handled as dropped on the bar
+  from outside the browser's views (`bar_dropped`), as a real drop's
+  first item is, without a drag (W5 task 12's review: the question a
+  drop over an edited Markdown page asks).
 - `clear`: clears what its message names, `history`, `cookies` (with
   site data) or `cache`, as Clear Browsing Data… does (D180, under "Trust"); any other
   message does nothing.
@@ -9060,11 +10567,6 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             let at = browser.ui.layout(w, h).notices;
             log_rects(&browser.notices, "notices-rects", message.as_str().unwrap_or("").to_string(), at);
         }
-        "downloads-rects" => {
-            let (w, h) = size(&browser.window);
-            let at = browser.ui.layout(w, h).downloads;
-            log_rects(&browser.panel, "downloads-rects", message.as_str().unwrap_or("").to_string(), at);
-        }
         "suggest-rects" => {
             let (w, h) = size(&browser.window);
             let at = browser.ui.layout(w, h).suggest;
@@ -9080,6 +10582,11 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             let (w, h) = size(&browser.window);
             let at = browser.ui.layout(w, h).popup;
             log_rects(&browser.popup, "popup-rects", message.as_str().unwrap_or("").to_string(), at);
+        }
+        "bar-dropped" => {
+            if let Some(item) = message.get("item").and_then(|i| i.as_str()) {
+                browser.bar_dropped(item, false);
+            }
         }
         "download-cancel" => {
             if let Some(n) = ui::download_id(message.as_str().unwrap_or("")) {
@@ -9120,7 +10627,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "watch-keys" => {
             let name = message.get("view").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let view = match name.as_str() {
-                "downloads" => &browser.panel,
+                "notices" => &browser.notices,
                 "find" => &browser.finder,
                 _ => return,
             };
@@ -9168,8 +10675,39 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             Some("cache") => browser.clear_web_data(wrapper::WebData::Cache),
             _ => {}
         },
+        "editor-rects" | "editor-text" => editor_probe(browser, target, &message),
         _ => {}
     }
+}
+```
+
+`editor_probe` is the two steps of a Markdown page's editor (W5), named
+by `page`, with `label`: `editor-rects` logs where its page's elements
+are in the window, as `pane-rects` does (its place is the page's, cut by
+its mode, `ui::markdown_places`; off the window, none), and `editor-text`
+logs the text its text area holds (`editor-text`, with the label), so a
+test can see the page's copy beside Rust's. A page with no editor logs
+nothing.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn editor_probe(browser: &mut Browser, target: &str, message: &serde_json::Value) {
+    let page = message.get("page").and_then(|p| p.as_str()).unwrap_or("");
+    let label = message.get("label").and_then(|l| l.as_str()).unwrap_or("").to_string();
+    let Some(Running::Markdown(m)) = browser.running.get(page) else { return };
+    let Some(e) = &m.editor else { return };
+    if target == "editor-text" {
+        let _ = e.view.evaluate_script_with_callback("document.getElementById('text').value", move |json| {
+            let text: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+            testlog::event!("editor-text", { "label": label, "text": text });
+        });
+        return;
+    }
+    let (w, h) = size(&browser.window);
+    let a = browser.ui.layout(w, h);
+    let shown = browser.ui.rows.shown();
+    let at = shown.iter().position(|s| s == page).and_then(|i| a.pages.get(i).copied()).and_then(|r| ui::markdown_places(r, m.mode).0);
+    log_rects(&e.view, "editor-rects", label, at);
 }
 ```
 
@@ -9222,8 +10760,8 @@ fn run_live_step(browser: &mut Browser, target: &str, message: serde_json::Value
 ```
 
 `log_rects` logs where one of our own views' elements are (the pane's for
-`pane-rects`, the bar's for `bar-rects`, the downloads panel's for
-`downloads-rects`, the Settings window's for `settings-rects`, the event
+`pane-rects`, the bar's for `bar-rects`, the right pane's for
+`notices-rects`, the Settings window's for `settings-rects`, the event
 named as the step), with
 the message as a label the tests can wait for, each rectangle in the
 view's own coordinates, or in the window's with the view's place `at`
@@ -9247,12 +10785,16 @@ has the page's keyboard focus (`focused`), whether it is a checked box
 (`checked`, Clear Browsing Data…'s choices, D180), and for an element the page
 marks `data-mako-text` (the bell's badge, the bar's live region, a notice's words) its text,
 for a text field its text (`value`, the Settings window's Home field as
-the user types, T9b review round 1),
+the user types, T9b review round 1) and its selection (`sel`, its
+`selectionStart` and `selectionEnd`; `dir`, its `selectionDirection`:
+the bar's field given back on a cancelled leave, W5 task 12),
 and its computed `outline-style` (`ring`), which is `solid` where our
 pages draw the keyboard's focus ring (the engine's own ring is `auto`),
 its `aria-expanded` (`expanded`: the ☰ button's while its menu is open,
 M6 T20), its `aria-selected` and `tabindex` (`selected`, `tabindex`: the
-pane's tabs, M6 T36), its `role`, its computed `background-color` (`ground`: the ☰ button's
+pane's tabs, M6 T36), its `role`, its `aria-haspopup` (`haspopup`:
+the ☰ menu's submenu rows), whether its content is taller than its box
+(`scrolls`: the ☰ menu's, which never is), its computed `background-color` (`ground`: the ☰ button's
 grey while its menu is open) and its computed `color-scheme` (`scheme`:
 the schemes the engine draws its own parts of it in, a scroll bar's
 track among them), and the labelled group it sits in (`group`: the id
@@ -9286,10 +10828,12 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       focused: el === document.activeElement, \
                       value: el.tagName === 'INPUT' ? el.value : null, \
                       sel: el.tagName === 'INPUT' ? [el.selectionStart, el.selectionEnd] : null, \
+                      dir: el.tagName === 'INPUT' ? el.selectionDirection : null, \
                       ring: getComputedStyle(el).outlineStyle, \
                       expanded: el.getAttribute('aria-expanded'), ground: getComputedStyle(el).backgroundColor, \
                       selected: el.getAttribute('aria-selected'), tabindex: el.getAttribute('tabindex'), \
-                      role: el.getAttribute('role'), \
+                      role: el.getAttribute('role'), haspopup: el.getAttribute('aria-haspopup'), \
+                      scrolls: el.scrollHeight > el.clientHeight, \
                       scheme: getComputedStyle(el).colorScheme, \
                       group: el.closest('[role=group]')?.getAttribute('aria-labelledby') ?? null, \
                       text: el.hasAttribute('data-mako-text') ? el.textContent : null }}; }}) }})"
@@ -9349,11 +10893,11 @@ const RECTS: &str = "[...document.querySelectorAll('[data-mako], [id]')].map((el
 ```
 
 `ui-rects` logs these for each of our own views on screen at once (D118):
-the bar, the pane while it is open, the downloads panel while it is open
-(D172), the popup while it is
+the bar, the pane while it is open, the right pane while it is open,
+the popup while it is
 open (D180), and each launcher shown in the selected row or in the empty
 view, each named
-(`bar`, `pane`, `downloads`, `popup`, `launcher`) and its
+(`bar`, `pane`, `notices`, `popup`, `launcher`) and its
 elements placed in the
 window's coordinates, the view's place from the layout added to each
 element's rectangle. It logs one `ui-rects` event, with the label, once
@@ -9379,8 +10923,8 @@ fn log_ui_rects(browser: &mut Browser, label: String) {
     if let Some(r) = a.pane.filter(|_| browser.pane_ready) {
         asked.push(("pane", &browser.pane, r));
     }
-    if let Some(r) = a.downloads.filter(|_| browser.panel_ready) {
-        asked.push(("downloads", &browser.panel, r));
+    if let Some(r) = a.notices.filter(|_| browser.notices_ready) {
+        asked.push(("notices", &browser.notices, r));
     }
     if let Some(r) = a.suggest.filter(|_| browser.suggest_ready) {
         asked.push(("suggest", &browser.suggest, r));
@@ -9460,7 +11004,7 @@ fn log_focus_probe(browser: &Browser, label: String) {
     for (id, running) in &browser.running {
         let ready = match running {
             Running::Page(p) => !wrapper::current_url(&p.view).is_empty(),
-            Running::Markdown(m) => !wrapper::current_url(&m.view).is_empty(),
+            Running::Markdown(m) => !wrapper::current_url(m.main()).is_empty(),
             Running::Table(t) => t.pending.is_none(),
             Running::Launcher(l) => l.ready,
             Running::Terminal(t) => t.session.is_ready(),
@@ -9644,8 +11188,8 @@ views (the bar, the pane, a launcher, or a terminal as it is built) to load
 it, which the view must refuse (D7), so the tests can check that each
 refuses to leave its page. Without the hook, nothing is loaded.
 
-The bar, the pane, the downloads panel, the Settings window's page, the
-popup, the notice pane and a launcher are told once their page has said it is ready (`ready_once`), the first time it does, which also records that it is.
+The bar, the pane, the Settings window's page, the
+popup, the right pane and a launcher are told once their page has said it is ready (`ready_once`), the first time it does, which also records that it is.
 Told before, the view would start the refused load in place of its own
 page's, which then never loads: the view would refuse and stay blank, and
 the launcher's button would never show. Being ready matters to the test

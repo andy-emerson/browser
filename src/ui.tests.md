@@ -747,6 +747,7 @@ fn a_page_may_not_hand_the_launcher_a_file_or_data_address() {
         let url = normalize_input(input).unwrap();
         assert!(page_may_hand(&url), "{input}");
     }
+    assert!(!page_may_hand("mako-new:1"), "a new document's address, as the engine gives a link's");
 }
 ```
 
@@ -870,7 +871,7 @@ fn a_page_opened_with_no_address_is_not_the_launcher() {
     assert!(!n.dropped(&id, &["file:///a.html".to_string()]));
     assert_eq!(n.items(), before.as_slice());
     let text = n.to_toml();
-    assert!(text.starts_with("version = 6\n") && text.contains("url = \"\"\nkind = \"page\""), "written as a web page\n{text}");
+    assert!(text.starts_with("version = 7\n") && text.contains("url = \"\"\nkind = \"page\""), "written as a web page\n{text}");
     let again = reload(&n);
     assert_eq!(again.page(&id), Some(&born), "read back as the web page it was");
     assert_eq!(again.to_toml(), text);
@@ -1996,6 +1997,10 @@ fn only_the_users_last_closed_web_pages_reopen_last_first() {
     assert!(n.close(&launcher), "a launcher");
     assert!(n.close_itself("e3"), "a page closing itself");
     assert!(!n.can_reopen(), "none of them is kept");
+
+    let mut n = Navigator::from_items(vec![loose(row_with("e10", vec![md("e1", "mako-new:1"), md("e2", "mako-new:1")]))]);
+    assert!(n.close("e2") && n.close("e1"), "a new document, both halves of its split");
+    assert!(!n.can_reopen(), "a new document isn't kept: its text went with it");
 
     let pages: Vec<Page> = (1..=REOPEN_DEPTH + 3).map(|i| page(&format!("q{i}"), Kind::Page)).collect();
     let rows = pages.into_iter().enumerate().map(|(i, p)| row(&format!("s{i}"), p, None)).collect();
@@ -3812,6 +3817,21 @@ fn suggestions_stop_at_the_limit_and_the_search_is_last() {
 }
 ```
 
+A new document's page (W5) is an open lane's page whose address opens
+nothing, so it is never suggested, though its title matches; a file's
+Markdown page beside it is. This fails if typing "Untitled" offers an
+address that leads nowhere.
+
+```rust
+#[test]
+fn a_new_document_is_never_suggested() {
+    let mut lanes = Navigator::from_items(vec![loose(row_with("r1", vec![md("e1", "mako-new:1"), md("e2", "file:///n/Untitled.md")]))]);
+    assert!(lanes.set_title("e1", "Untitled") && lanes.set_title("e2", "Untitled.md"));
+    let got = suggest("Untitled", &history_of(&[]), &Favorites::default(), &lanes, 8);
+    assert_eq!(page_urls(&got), ["file:///n/Untitled.md"]);
+}
+```
+
 The inline completion (D216) is the rest of the best page's address,
 without its scheme, when that address starts with the typed text. The
 typed letters keep their case and the remainder keeps the address's.
@@ -4736,8 +4756,16 @@ fn accepts_each_known_message() {
     assert_eq!(parse(r#"{"type":"new"}"#), Some(ChromeMessage::New {}));
     assert_eq!(
         parse(r#"{"type":"navigate","input":"example.com"}"#),
-        Some(ChromeMessage::Navigate { input: "example.com".into() })
+        Some(ChromeMessage::Navigate { input: "example.com".into(), selection: None })
     );
+    assert_eq!(
+        parse(r#"{"type":"navigate","input":"example.com","selection":{"start":3,"end":7,"backward":true}}"#),
+        Some(ChromeMessage::Navigate {
+            input: "example.com".into(),
+            selection: Some(FieldSelection { start: 3, end: 7, backward: true })
+        })
+    );
+    assert_eq!(parse(r#"{"type":"navigate","input":"example.com","selection":{"start":3,"end":3,"caret":3}}"#), None);
 }
 ```
 
@@ -4806,7 +4834,7 @@ fn drops_wrong_types() {
     assert_eq!(parse(r#"{"type":"navigate"}"#), None);
     assert_eq!(
         parse(r#"{"type":"navigate","input":"   "}"#),
-        Some(ChromeMessage::Navigate { input: "   ".into() })
+        Some(ChromeMessage::Navigate { input: "   ".into(), selection: None })
     );
 }
 ```
@@ -4823,11 +4851,11 @@ notice. This fails if the message's size check is dropped from
 fn drops_oversized_input() {
     let over = "a".repeat(MAX_URL + 1);
     let long_url = format!(r#"{{"type":"navigate","input":"{over}"}}"#);
-    let kept = matches!(parse(&long_url), Some(ChromeMessage::Navigate { input }) if input == over);
+    let kept = matches!(parse(&long_url), Some(ChromeMessage::Navigate { input, .. }) if input == over);
     assert!(kept, "a navigate of MAX_URL + 1 bytes, within the message limit, is kept");
     let at_limit = "a".repeat(MAX_URL);
     let raw = format!(r#"{{"type":"navigate","input":"{at_limit}"}}"#);
-    assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: at_limit }));
+    assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: at_limit, selection: None }));
     let full = format!("{:<1$}", r#"{"type":"back"}"#, MAX_MESSAGE_BYTES);
     assert_eq!(full.len(), MAX_MESSAGE_BYTES);
     assert_eq!(parse(&full), Some(ChromeMessage::Back {}));
@@ -4914,7 +4942,7 @@ fn suggest_text_is_a_bounded_string() {
 }
 ```
 
-The notice pane's messages (the Human, 2026-12-04) are a closed set of
+The right pane's notices' messages (the Human, 2026-12-04) are a closed set of
 its own, checked as the others are: `act` names a notice by its number
 and one of `NoticeAction`'s names, `acknowledge` the number alone,
 `acknowledge-all` and `close` nothing, `sort` only whether newest first. Any other
@@ -4965,9 +4993,10 @@ fn the_notice_messages_are_names_and_numbers_only() {
     ] {
         assert_eq!(parse_notices(raw), None, "malformed: {raw}");
     }
-    assert_eq!(parse(r#"{"type":"toggle-notices"}"#), Some(ChromeMessage::ToggleNotices {}));
+    assert_eq!(parse(r#"{"type":"toggle-right-pane"}"#), Some(ChromeMessage::ToggleRightPane {}));
     for old in [
-        r#"{"type":"toggle-notices","open":true}"#,
+        r#"{"type":"toggle-notices"}"#,
+        r#"{"type":"toggle-right-pane","open":true}"#,
         r#"{"type":"notice-action","id":1,"action":"trust-now"}"#,
         r#"{"type":"notice-close","id":1}"#,
         r#"{"type":"notice-step","by":1}"#,
@@ -5408,6 +5437,7 @@ fn the_launchers_messages_parse_and_nothing_else_does() {
     assert_eq!(parse_launcher(r#"{"type":"ready"}"#), Some(LauncherMessage::Ready {}));
     assert_eq!(parse_launcher(r#"{"type":"terminal"}"#), Some(LauncherMessage::Terminal {}));
     assert_eq!(parse_launcher(r#"{"type":"open-file"}"#), Some(LauncherMessage::OpenFile {}));
+    assert_eq!(parse_launcher(r#"{"type":"new-markdown"}"#), Some(LauncherMessage::NewMarkdown {}));
     assert_eq!(parse_launcher(r#"{"type":"open-table"}"#), Some(LauncherMessage::OpenTable {}));
     let padded = format!(r#"{{"type":"terminal"{}}}"#, " ".repeat(MAX_MESSAGE_BYTES));
     for raw in [
@@ -5422,6 +5452,8 @@ fn the_launchers_messages_parse_and_nothing_else_does() {
         r#"{"type":"terminal","type":"terminal"}"#,
         r#"{"type":"open-file","path":"/etc/passwd"}"#,
         r#"{"type":"open-file","url":"file:///etc/passwd"}"#,
+        r#"{"type":"new-markdown","url":"mako-new:1"}"#,
+        r#"{"type":"new-markdown","text":"x"}"#,
         r#"{"type":"open-table","path":"/etc/passwd"}"#,
         padded.as_str(),
     ] {
@@ -5446,7 +5478,7 @@ set too low for ordinary use. A large paste is the viewer's
 fn realistic_sizes_are_accepted() {
     let url = format!("https://example.com/?q={}", "a".repeat(4000));
     let raw = format!(r#"{{"type":"navigate","input":"{url}"}}"#);
-    assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: url }));
+    assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: url, selection: None }));
 }
 ```
 
@@ -5484,7 +5516,7 @@ For the bar, this fails if `parse_within`'s shape check is removed.
 fn bar_drops_messages_that_are_not_objects_with_a_string_type() {
     // Positive control: the object forms of the same messages parse.
     assert_eq!(parse(r#"{"type":"ready"}"#), Some(ChromeMessage::Ready {}));
-    assert_eq!(parse(r#"{"type":"navigate","input":"example.com"}"#), Some(ChromeMessage::Navigate { input: "example.com".into() }));
+    assert_eq!(parse(r#"{"type":"navigate","input":"example.com"}"#), Some(ChromeMessage::Navigate { input: "example.com".into(), selection: None }));
     for raw in [r#"["ready"]"#, r#"["back"]"#, r#"["toggle-pane"]"#, r#"["navigate","example.com"]"#] {
         assert_eq!(parse(raw), None, "array form must be dropped: {raw}");
     }
@@ -5598,7 +5630,7 @@ fn a_refusal_has_its_heading_address_and_reason() {
         address: "file:///etc/passwd".into(),
         reason: "Refused: a page's link can't open a file, data or blob address here".into(),
     });
-    for reason in [Reason::Unparseable, Reason::Credentials, Reason::Script, Reason::PlainHttp] {
+    for reason in [Reason::Unparseable, Reason::Credentials, Reason::Script, Reason::PlainHttp, Reason::NewDocument] {
         assert_eq!(Refused::Policy(reason).reason(), reason.notice());
     }
 }
@@ -6972,6 +7004,90 @@ fn a_refused_password_offers_settings_until_it_would_open() {
 }
 ```
 
+A notice's Settings opens the window at the tab its setting lives on
+(the coordinator's ruling, 2026-12-05): At launch and Passwords in
+addresses are both on Trust. `settings_tab` matches every kind with no
+wildcard, so a new kind must choose; here one of each kind is listed,
+the list checked to hold every kind (`which`, again with no wildcard),
+and each kind with a Settings answer is checked against the tab it
+should name. The state the page is sent names the tab as the page reads
+it, `general` or `trust`, or none (null), when the page keeps its own.
+This fails if a notice's Settings would open at a tab without its
+setting, a kind with a Settings answer isn't checked here, or the tab's
+words aren't the page's.
+
+```rust
+#[test]
+fn a_notices_settings_names_the_tab_its_setting_is_on() {
+    let every = [
+        NoticeKind::TrustAtLaunch,
+        NoticeKind::PageNotOpened { page: "e1".into(), name: "a".into() },
+        NoticeKind::Refused(Refused::NotAnAddress),
+        NoticeKind::ShellEnded("x".into()),
+        NoticeKind::ErrorPageUnshown { heading: "h", reason: "r".into() },
+        NoticeKind::PasswordRefused,
+        NoticeKind::SignInSent { site: "s".into(), name: "n".into() },
+    ];
+    let which = |k: &NoticeKind| match k {
+        NoticeKind::TrustAtLaunch => 0,
+        NoticeKind::PageNotOpened { .. } => 1,
+        NoticeKind::Refused(_) => 2,
+        NoticeKind::ShellEnded(_) => 3,
+        NoticeKind::ErrorPageUnshown { .. } => 4,
+        NoticeKind::PasswordRefused => 5,
+        NoticeKind::SignInSent { .. } => 6,
+    };
+    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..7).collect::<Vec<_>>(), "one of each kind");
+    let mut checked = 0;
+    for kind in every.iter().filter(|k| k.actions().contains(&NoticeAction::Settings)) {
+        let want = match kind {
+            NoticeKind::TrustAtLaunch => SettingsTab::Trust,
+            NoticeKind::PasswordRefused => SettingsTab::Trust,
+            other => panic!("{other:?} has a Settings answer: say which tab its setting is on"),
+        };
+        assert_eq!(kind.settings_tab(), want, "{kind:?}");
+        checked += 1;
+    }
+    assert_eq!(checked, 2, "control: both kinds with a Settings answer were checked");
+    assert_eq!(serde_json::to_value([Some(SettingsTab::General), Some(SettingsTab::Trust), None]).unwrap(), serde_json::json!(["general", "trust", null]));
+    let page = include_str!("../assets/chrome/settings.html");
+    for tab in ["general", "trust"] {
+        assert!(page.contains(&format!(r#"id="tab-{tab}""#)), "the page has the {tab} tab Rust names");
+    }
+}
+```
+
+The tab a notice's Settings asks for reaches the page whether or not it
+is ready (`SettingsTabAsk`): asked before it is, it is sent as the
+window opens and again, once, with the state sent when the page says it
+is ready; an opening from the menu in between asks for none, and closing
+the window drops the ask. Once the page is ready the tab goes with the
+opening's state only. This fails if a notice's Settings clicked before
+the page is ready loses its tab, or a tab is sent again after it was
+taken.
+
+```rust
+#[test]
+fn a_notices_tab_waits_for_the_settings_page() {
+    let mut ask = SettingsTabAsk::default();
+    assert_eq!(ask.open(Some(SettingsTab::Trust)), Some(SettingsTab::Trust), "sent as it opens");
+    assert_eq!(ask.ready(), Some(SettingsTab::Trust), "and again once the page is ready");
+    assert_eq!(ask.ready(), None, "once");
+    assert_eq!(ask.open(Some(SettingsTab::Trust)), Some(SettingsTab::Trust));
+    assert_eq!(ask.ready(), None, "the page ready, the opening's state was enough");
+
+    let mut ask = SettingsTabAsk::default();
+    ask.open(Some(SettingsTab::Trust));
+    assert_eq!(ask.open(None), None, "the menu's opening asks for no tab");
+    assert_eq!(ask.ready(), None, "and the notice's is no longer asked for");
+
+    let mut ask = SettingsTabAsk::default();
+    ask.open(Some(SettingsTab::Trust));
+    ask.close();
+    assert_eq!(ask.ready(), None, "closed before the page was ready: back at General");
+}
+```
+
 Identical notices merge into one with a count (the Human, 2026-12-04):
 the same kind, text and subject counts the open one up, moves it to the
 newest place and gives it the new time, keeping its id; anything that
@@ -7159,20 +7275,19 @@ time, whether it takes a ✓, and its buttons (none for an
 acknowledge-only one); the bell its count, whether the pane is open, and
 the newest notice's words for the live region. The pane's state is sent
 only when it changed, or when its page asks again (`forget_notices`);
-the notice pane is closed at the start and opens and closes by
-`set_notices_open`. This fails if the pages are sent anything else, a
+the right pane is closed at the start and opens by `open_right`. This fails if the pages are sent anything else, a
 state is sent twice, or the bell's count is wrong.
 
 ```rust
 #[test]
 fn the_notice_pane_and_the_bell_are_sent_the_notices() {
     let mut ui = Ui::new(Navigator::new(), String::new());
-    assert!(!ui.notices_open(), "closed at the start");
+    assert!(!ui.right_open(), "closed at the start");
     let bell = ui.bar(BarPage::default(), false, false).expect("the first state").bell;
-    assert_eq!((bell.count, bell.open, bell.latest), (0, false, None));
+    assert_eq!((bell.count, bell.open, bell.latest, bell.progress), (0, false, None, None));
     let id = ui.notices.add(NoticeKind::TrustAtLaunch, "08:30".into()).unwrap();
     let ack = ui.notices.add(NoticeKind::Refused(Refused::NotAnAddress), "08:31".into()).unwrap();
-    assert!(ui.set_notices_open(true) && !ui.set_notices_open(true));
+    assert!(ui.open_right(RightTab::Notices) && !ui.open_right(RightTab::Notices));
     let json = serde_json::to_value(ui.notices_state().expect("the first state")).unwrap();
     assert_eq!(
         json,
@@ -7196,7 +7311,8 @@ fn the_notice_pane_and_the_bell_are_sent_the_notices() {
     assert_eq!(
         bell,
         serde_json::json!({ "count": 2, "open": true,
-                            "latest": { "id": ack, "text": format!("This isn't an address. {}", Refused::NotAnAddress.reason()) } })
+                            "latest": { "id": ack, "text": format!("This isn't an address. {}", Refused::NotAnAddress.reason()) },
+                            "progress": null })
     );
     assert_eq!(ui.notices.acknowledge_all(), 1);
     assert_eq!(ui.bar(BarPage::default(), false, false).expect("changed").bell.count, 1);
@@ -7909,7 +8025,7 @@ fn the_address_shown_is_the_committed_page_or_its_own_change() {
 
 ## The file
 
-These tests check `navigator.toml` version 6 (M6, the Human's ruling of
+These tests check `navigator.toml` version 7 (M6, the Human's ruling of
 2026-11-24; D177, D44 and UB-P1 before it; W4's marks, the Human's ruling
 of 2026-12-04): what the file holds survives
 it, the selection, the focus and the splits with the rows and sections;
@@ -8141,14 +8257,14 @@ fn the_trust_switch_is_kept_and_absent_means_untrusted() {
 }
 ```
 
-`VERSION_6` is a version-6 file as the browser writes it, the example
+`VERSION_7` is a version-7 file as the browser writes it, the example
 `ui.md` gives under "The file": a pair whose web page is zoomed, the pane
 open, the window's frame, and a section holding a pair whose second page
 was made from a Markdown page's link. `version_5` is the same file as
 version 5 wrote it: no mark, and its own version.
 
 ```rust
-const VERSION_6: &str = r#"version = 6
+const VERSION_7: &str = r#"version = 7
 pane = true
 
 [window]
@@ -8198,7 +8314,7 @@ link = "markdown"
 "#;
 
 fn version_5() -> String {
-    VERSION_6.replacen("version = 6\n", "version = 5\n", 1).replace("link = \"markdown\"\n", "")
+    VERSION_7.replacen("version = 7\n", "version = 5\n", 1).replace("link = \"markdown\"\n", "")
 }
 ```
 
@@ -8218,7 +8334,7 @@ selection, the focus or the split is written or comes back.
 
 ```rust
 #[test]
-fn a_version_6_file_holds_the_rows_and_the_window_but_not_where_the_user_was() {
+fn a_version_7_file_holds_the_rows_and_the_window_but_not_where_the_user_was() {
     let docs = Page { id: "e1".into(), title: "Docs".into(), url: "https://docs.example/".into(), kind: Kind::Page, zoom: None };
     let terminal = Page { id: "e3".into(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None };
     let notes = Page { id: "e5".into(), title: "Notes".into(), url: "http://localhost:5173/".into(), kind: Kind::Page, zoom: None };
@@ -8236,9 +8352,9 @@ fn a_version_6_file_holds_the_rows_and_the_window_but_not_where_the_user_was() {
     n.set_frame(Frame { x: 40, y: 30, width: 1200, height: 800 });
     let marks = marks(&[("e7", plan_url, LinkFrom::Markdown)]);
     assert_eq!((n.selected(), n.split()), (Some("e2"), vec![0.4]), "control: selected, and split in memory");
-    assert_eq!(n.to_toml_marked(&marks), VERSION_6);
+    assert_eq!(n.to_toml_marked(&marks), VERSION_7);
 
-    let (again, read) = Navigator::read_toml(VERSION_6).unwrap_or_else(|d| panic!("{d:?}"));
+    let (again, read) = Navigator::read_toml(VERSION_7).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(again.items(), unsplit(n.items()));
     assert_eq!(again.selected(), None, "nothing selected: the launcher (D54)");
     assert!(again.shown().is_empty() && again.focused_page().is_none(), "nothing shown or focused");
@@ -8247,7 +8363,7 @@ fn a_version_6_file_holds_the_rows_and_the_window_but_not_where_the_user_was() {
     assert_eq!(read, marks, "the mark, with its page's id and address");
     assert!(again.pane());
     assert_eq!(again.frame(), Some(Frame { x: 40, y: 30, width: 1200, height: 800 }));
-    assert_eq!(again.to_toml_marked(&read), VERSION_6);
+    assert_eq!(again.to_toml_marked(&read), VERSION_7);
 }
 ```
 
@@ -8260,15 +8376,15 @@ fn marks(noted: &[(&str, &str, LinkFrom)]) -> Marks {
 }
 ```
 
-A version-6 file without `pane`, `[window]`, `zoom` and `link` reads with the
+A version-7 file without `pane`, `[window]`, `zoom` and `link` reads with the
 pane closed, no frame, every page at the default and no marks, and it
 writes the same text again, holding none of them. This fails if a file
 without those keys is refused or read with any of them set.
 
 ```rust
 #[test]
-fn a_version_6_file_without_the_pane_frame_zoom_and_marks_reads() {
-    let text = VERSION_6
+fn a_version_7_file_without_the_pane_frame_zoom_and_marks_reads() {
+    let text = VERSION_7
         .replace("pane = true\n\n[window]\nx = 40\ny = 30\nwidth = 1200\nheight = 800\n", "")
         .replace("zoom = 1.25\n", "")
         .replace("link = \"markdown\"\n", "");
@@ -8372,7 +8488,7 @@ of order.
 fn a_renewed_page_keeps_its_own_mark() {
     let page = |id: &str, url: &str, link: &str| format!("\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"{url}\"\nkind = \"page\"\n{link}");
     let text = format!(
-        "version = 6\n{}{}{}",
+        "version = 7\n{}{}{}",
         item_toml("e1"),
         page("e9", "file:///n/a.md", ""),
         page("e9", "file:///n/b.md", "link = \"page\"\n"),
@@ -8386,13 +8502,13 @@ fn a_renewed_page_keeps_its_own_mark() {
 
 A file of an older version holds no marks: a version-5 file reads with
 none, even one holding a `link` by hand, whatever its value, as does a
-version-4 or a version-1 file, and each is written as version 6 at the
+version-4 or a version-1 file, and each is written as version 7 at the
 next save, without one. This fails if an older file is refused for a
 `link`, or a mark is read from it.
 
 ```rust
 #[test]
-fn an_older_file_reads_with_no_marks_and_is_saved_as_version_6() {
+fn an_older_file_reads_with_no_marks_and_is_saved_as_version_7() {
     let plain = version_5();
     let plan = "url = \"file:///home/me/notes/plan.md\"\nkind = \"page\"\n";
     let marked_5 = |value: &str| plain.replacen(plan, &format!("{plan}link = {value}\n"), 1);
@@ -8410,10 +8526,10 @@ fn an_older_file_reads_with_no_marks_and_is_saved_as_version_6() {
         let (n, read) = Navigator::read_toml(&text).unwrap_or_else(|d| panic!("{what}: {d:?}\n{text}"));
         assert!(read.is_empty(), "{what}: no marks");
         let saved = n.to_toml_marked(&read);
-        assert!(saved.starts_with("version = 6\n") && !saved.contains("link"), "{what}: saved as version 6, unmarked\n{saved}");
+        assert!(saved.starts_with("version = 7\n") && !saved.contains("link"), "{what}: saved as version 7, unmarked\n{saved}");
     }
     let n = Navigator::from_toml(&plain).unwrap();
-    assert_eq!(n.to_toml(), plain.replacen("version = 5\n", "version = 6\n", 1), "version 5's rows, as version 6");
+    assert_eq!(n.to_toml(), plain.replacen("version = 5\n", "version = 7\n", 1), "version 5's rows, as version 7");
 }
 ```
 
@@ -8429,21 +8545,21 @@ is kept.
 #[test]
 fn a_bad_mark_is_read_as_checked_and_a_terminals_is_dropped() {
     let good = "link = \"markdown\"\n";
-    assert!(VERSION_6.contains(good));
+    assert!(VERSION_7.contains(good));
     let plan = "file:///home/me/notes/plan.md";
     let checked = marks(&[("e7", plan, LinkFrom::Markdown)]);
     for bad in ["link = \"web\"\n", "link = \"Page\"\n", "link = \"\"\n", "link = 1\n", "link = true\n", "link = [\"page\"]\n", "link = { kind = \"page\" }\n"] {
-        let text = VERSION_6.replace(good, bad);
+        let text = VERSION_7.replace(good, bad);
         let (n, read) = Navigator::read_toml(&text).unwrap_or_else(|d| panic!("{bad}: {d:?}\n{text}"));
         assert_eq!(read, checked, "{bad}: checked, as a Markdown page's link");
         assert_eq!(n.rows().len(), 2, "{bad}: the rest reads");
-        assert_eq!(n.to_toml_marked(&read), VERSION_6, "{bad}: written as the mark it was read as");
+        assert_eq!(n.to_toml_marked(&read), VERSION_7, "{bad}: written as the mark it was read as");
     }
-    let on_terminal = VERSION_6.replace("kind = \"terminal\"\n", "kind = \"terminal\"\nlink = \"page\"\n");
-    assert_ne!(on_terminal, VERSION_6, "control: the terminal was marked by hand");
+    let on_terminal = VERSION_7.replace("kind = \"terminal\"\n", "kind = \"terminal\"\nlink = \"page\"\n");
+    assert_ne!(on_terminal, VERSION_7, "control: the terminal was marked by hand");
     let (n, read) = Navigator::read_toml(&on_terminal).unwrap_or_else(|d| panic!("{d:?}\n{on_terminal}"));
     assert_eq!(read, checked, "the terminal's mark dropped, the page's kept");
-    assert_eq!(n.to_toml_marked(&read), VERSION_6);
+    assert_eq!(n.to_toml_marked(&read), VERSION_7);
 }
 ```
 
@@ -8456,7 +8572,7 @@ a bad frame makes the file damaged or is kept, or a good one is lost.
 #[test]
 fn a_bad_frame_is_no_frame() {
     let good = "[window]\nx = 40\ny = 30\nwidth = 1200\nheight = 800\n";
-    assert!(VERSION_6.contains(good));
+    assert!(VERSION_7.contains(good));
     for (what, window, kept) in [
         ("good", good.to_string(), true),
         ("a negative width", good.replace("width = 1200", "width = -1200"), false),
@@ -8466,13 +8582,13 @@ fn a_bad_frame_is_no_frame() {
         ("a string", good.replace("x = 40", "x = \"40\""), false),
         ("a negative place", good.replace("x = 40", "x = -1600"), true),
     ] {
-        let text = VERSION_6.replace(good, &window);
+        let text = VERSION_7.replace(good, &window);
         let n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("{what}: {d:?}\n{text}"));
         assert_eq!(n.frame().is_some(), kept, "{what}");
         assert_eq!(n.rows().len(), 2, "{what}: the rest reads");
         assert!(n.pane(), "{what}: the rest reads");
     }
-    let not_a_table = VERSION_6.replace(good, "").replace("pane = true\n", "pane = true\nwindow = 5\n");
+    let not_a_table = VERSION_7.replace(good, "").replace("pane = true\n", "pane = true\nwindow = 5\n");
     assert_eq!(Navigator::from_toml(&not_a_table).unwrap().frame(), None, "a window that isn't a table");
 }
 ```
@@ -8487,21 +8603,21 @@ focus or a split reaches the file, or a row read can't be chosen.
 ```rust
 #[test]
 fn where_the_user_is_never_changes_the_file() {
-    let (mut n, marks) = Navigator::read_toml(VERSION_6).unwrap();
+    let (mut n, marks) = Navigator::read_toml(VERSION_7).unwrap();
     assert!(n.select("e6"));
-    assert_eq!(n.to_toml_marked(&marks), VERSION_6, "a selection");
+    assert_eq!(n.to_toml_marked(&marks), VERSION_7, "a selection");
     assert!(n.select("e2"));
     assert_eq!((n.shown(), focused(&n)), (vec!["e1".to_string(), "e3".to_string()], Some("e1".to_string())), "shown as any row is");
     assert_eq!(n.split(), equal_edges(2), "evenly split");
     n.click(1);
-    assert_eq!(n.to_toml_marked(&marks), VERSION_6, "a focus");
+    assert_eq!(n.to_toml_marked(&marks), VERSION_7, "a focus");
     assert!(n.set_split(vec![0.3]));
     assert_eq!(n.split(), [0.3], "control: the split is the row's in memory");
-    assert_eq!(n.to_toml_marked(&marks), VERSION_6, "a split");
+    assert_eq!(n.to_toml_marked(&marks), VERSION_7, "a split");
 }
 ```
 
-The launcher is written with its own kind (UB-P1): a version-6 loose row
+The launcher is written with its own kind (UB-P1): a version-7 loose row
 whose one page is `kind = "launcher"` with an empty `url` and `title`,
 and it reads back as the launcher. This fails if
 the launcher is written as a web page, or with any other key or value, or
@@ -8515,7 +8631,7 @@ fn the_launcher_is_written_with_its_own_kind() {
     let row = n.selected().unwrap().to_string();
     let text = n.to_toml();
     let want = format!(
-        "version = 6\n\n[[item]]\nkind = \"row\"\nid = \"{row}\"\n\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
+        "version = 7\n\n[[item]]\nkind = \"row\"\nid = \"{row}\"\n\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
     );
     assert_eq!(text, want);
     assert!(reload(&n).page(&id).unwrap().is_launcher());
@@ -8526,7 +8642,7 @@ A file written before the launcher had a kind of its own, version 1 or 2,
 held it as a web page with no address: `kind = "page"` with an empty
 `url`. Such a page still reads as the launcher, on either side of a
 version-2 row and in a version-1 file alike, and is written back, in
-version 6, with the launcher's kind; a page with an address, read beside
+version 7, with the launcher's kind; a page with an address, read beside
 it, stays a web page. This fails if an old file's launcher reads back as a
 web page with no address, if a right-hand page is left out, or if the rule
 takes a page that has an address.
@@ -8551,7 +8667,7 @@ fn an_old_files_page_with_no_address_reads_as_the_launcher() {
     assert!(!n.page("e4").unwrap().is_launcher(), "a page with an address");
     assert!(!n.page("e6").unwrap().is_launcher(), "a page with an address, beside an old launcher");
     let text = n.to_toml();
-    assert!(text.starts_with("version = 6\n"), "{text}");
+    assert!(text.starts_with("version = 7\n"), "{text}");
     assert_eq!(text.matches("kind = \"launcher\"").count(), 2, "written back with their own kind\n{text}");
     let again = Navigator::from_toml(&text).unwrap();
     assert!(again.page("e2").unwrap().is_launcher() && again.page("e7").unwrap().is_launcher());
@@ -8629,7 +8745,7 @@ fn a_page_with_no_address_stays_a_page_from_version_3_on() {
     assert!(n.open_after(&opener, right.clone(), ""));
     assert!(n.move_page(&right, &opener_row, 1));
     let text = n.to_toml();
-    assert!(text.starts_with("version = 6\n"), "{text}");
+    assert!(text.starts_with("version = 7\n"), "{text}");
     assert_eq!(text.matches("url = \"\"\nkind = \"page\"").count(), 2, "control: both written as web pages\n{text}");
     let again = reload(&n);
     assert_eq!(again.items(), n.items(), "read back as written");
@@ -8652,8 +8768,8 @@ fn a_page_with_no_address_stays_a_page_from_version_3_on() {
 
 ### Nothing else is written
 
-`assert_only_current` checks that a file's text is version 6, first, and holds
-only the keys version 6 writes for converted rows: `version`, `item`
+`assert_only_current` checks that a file's text is version 7, first, and holds
+only the keys version 7 writes for converted rows: `version`, `item`
 and, when the switch is on, `trusted`
 at the top; `kind`, `id` and `page` in a row item, and `kind`, `id`,
 `name`, `collapsed` and `row` in a section; `id` and `page` in a
@@ -8664,7 +8780,7 @@ use it.
 
 ```rust
 fn assert_only_current(text: &str) {
-    assert!(text.starts_with("version = 6\n"), "{text}");
+    assert!(text.starts_with("version = 7\n"), "{text}");
     let file: toml::Table = toml::from_str(text).unwrap();
     let only = |t: &toml::Table, allowed: &[&str], required: &[&str], what: &str| {
         for k in t.keys() {
@@ -8785,13 +8901,13 @@ fn converted_rows_get_fresh_ids() {
 }
 ```
 
-Saving a converted file, version 1, 2, 3 or 4, writes version 6, which
+Saving a converted file, version 1, 2, 3 or 4, writes version 7, which
 reads back to the same items, ids included, and writes the same text
 again. This fails if a converted navigator is written in any other form.
 
 ```rust
 #[test]
-fn a_converted_file_is_saved_as_version_6() {
+fn a_converted_file_is_saved_as_version_7() {
     for old in [VERSION_1, VERSION_2, VERSION_3, VERSION_4] {
         let n = Navigator::from_toml(old).unwrap();
         let text = n.to_toml();
@@ -8932,13 +9048,13 @@ kind = "terminal"
 It reads as the rows it describes (D177's conversion): each row keeps its
 id, its `left` page first and its `right` page second, kinds as written,
 the folder's row in a section named for it, with the next id, and nothing
-selected. Saved, it is written as version 6, in exactly this text. This
+selected. Saved, it is written as version 7, in exactly this text. This
 fails if a version-3 file is refused, its pages are swapped or lost, or it
 is written back in an old shape.
 
 ```rust
 #[test]
-fn a_version_3_file_is_converted_to_version_6() {
+fn a_version_3_file_is_converted_to_version_7() {
     let n = Navigator::from_toml(VERSION_3).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(n.selected(), None);
     let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind, zoom: None };
@@ -8953,7 +9069,7 @@ fn a_version_3_file_is_converted_to_version_6() {
         format!("\n[[{table}]]\nid = \"{id}\"\ntitle = \"{title}\"\nurl = \"{url}\"\nkind = \"{kind}\"\n")
     };
     let want = format!(
-        "version = 6\n\n[[item]]\nkind = \"row\"\nid = \"e1\"\n{}{}\n[[item]]\nkind = \"section\"\nid = \"e6\"\nname = \"Local\"\ncollapsed = false\n\n[[item.row]]\nid = \"e5\"\n{}",
+        "version = 7\n\n[[item]]\nkind = \"row\"\nid = \"e1\"\n{}{}\n[[item]]\nkind = \"section\"\nid = \"e6\"\nname = \"Local\"\ncollapsed = false\n\n[[item.row]]\nid = \"e5\"\n{}",
         page("item.page", "e2", "Docs", "https://docs.example/", "page"),
         page("item.page", "e3", "", "", "launcher"),
         page("item.row.page", "e4", "Terminal", "", "terminal"),
@@ -9087,7 +9203,7 @@ are ignored, whatever they hold: a row and its page, names of nothing,
 a section's id, a number, a list, text, or a split good, of the wrong
 length, out of order or not a number. Each such file reads with nothing
 selected and every row evenly split, holds the rows `version_5` holds,
-and writes them, as version 6, without them. This fails if one of these keys
+and writes them, as version 7, without them. This fails if one of these keys
 damages the file, is kept, or is written again.
 
 ```rust
@@ -9118,7 +9234,7 @@ fn an_earlier_version_5_files_selection_focus_and_splits_are_ignored() {
             assert!(n.rows().iter().all(|r| r.dividers.is_empty()), "{what}: every row evenly split (D39)");
             assert_eq!(n.items(), want.items(), "{what}: the rows as written");
             assert_eq!((n.pane(), n.frame()), (want.pane(), want.frame()), "{what}: the pane and the frame as written");
-            assert_eq!(n.to_toml(), five.replacen("version = 5\n", "version = 6\n", 1), "{what}: written without them");
+            assert_eq!(n.to_toml(), five.replacen("version = 5\n", "version = 7\n", 1), "{what}: written without them");
         }
     }
 }
@@ -9195,7 +9311,7 @@ fn damaged_files_are_reported() {
         ("not TOML", "not toml at all [".into()),
         ("broken table", v2("[[row]\nid = \"e1\"\n".into())),
         ("empty text", String::new()),
-        ("version 7", v2(String::new()).replace("version = 2", "version = 7")),
+        ("version 8", v2(String::new()).replace("version = 2", "version = 8")),
         ("version 0", "version = 0".into()),
         ("version -1", "version = -1".into()),
         ("version as text", "version = \"2\"".into()),
@@ -9475,7 +9591,7 @@ fn every_file_that_loads_can_save_its_first_new_row() {
         let row = n.selected().unwrap().to_string();
         assert!(valid_id(&page) && valid_id(&row), "new row {row:?} with page {page:?} from\n{text}");
         let saved = n.to_toml();
-        assert!(saved.starts_with("version = 6"), "the navigator saves:\n{saved}");
+        assert!(saved.starts_with("version = 7"), "the navigator saves:\n{saved}");
         // The accepted limit: a row that takes the last valid id leaves a
         // file with no room for another row.
         if row == "e999999999" || page == "e999999999" {
@@ -9624,17 +9740,17 @@ didn't make, or unchanged rows are written.
 #[test]
 fn the_file_is_written_only_when_the_rows_change() {
     let dir = folder("none");
-    let (mut file, rows, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, rows, _, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none() && rows.rows().is_empty());
     let n = file_sample();
-    assert!(matches!(file.save(&n, &Marks::new()), Saved::Written));
+    assert!(matches!(file.save(&n, &Marks::new(), &Modes::new()), Saved::Written));
     assert_eq!(nav_text(&dir).unwrap(), n.to_toml());
-    assert!(matches!(file.save(&n, &Marks::new()), Saved::Unchanged));
+    assert!(matches!(file.save(&n, &Marks::new(), &Modes::new()), Saved::Unchanged));
 
-    let (mut file, rows, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, rows, _, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none());
     assert_eq!(rows.rows(), n.rows());
-    assert!(matches!(file.save(&rows, &Marks::new()), Saved::Unchanged));
+    assert!(matches!(file.save(&rows, &Marks::new(), &Modes::new()), Saved::Unchanged));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
@@ -9649,12 +9765,12 @@ longer holds.
 #[test]
 fn the_file_gives_its_marks_and_writes_the_ones_held() {
     let dir = folder("marks");
-    std::fs::write(dir.join("navigator.toml"), VERSION_6).unwrap();
-    let (mut file, rows, read, aside) = NavigatorFile::read(&dir);
+    std::fs::write(dir.join("navigator.toml"), VERSION_7).unwrap();
+    let (mut file, rows, read, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none());
     assert_eq!(read, marks(&[("e7", "file:///home/me/notes/plan.md", LinkFrom::Markdown)]));
-    assert!(matches!(file.save(&rows, &read), Saved::Unchanged), "as the file holds it");
-    assert!(matches!(file.save(&rows, &Marks::new()), Saved::Written));
+    assert!(matches!(file.save(&rows, &read, &Modes::new()), Saved::Unchanged), "as the file holds it");
+    assert!(matches!(file.save(&rows, &Marks::new(), &Modes::new()), Saved::Written));
     assert!(!nav_text(&dir).unwrap().contains("link"), "the mark gone");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -9670,12 +9786,12 @@ error other than a missing file is taken as no file.
 fn an_unreadable_file_is_set_aside() {
     let dir = folder("unreadable");
     std::fs::create_dir(dir.join("navigator.toml")).unwrap();
-    let (mut file, rows, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, rows, _, _, aside) = NavigatorFile::read(&dir);
     let aside = aside.expect("set aside");
     assert!(rows.rows().is_empty() && aside.saving);
     assert!(aside.kept.is_dir() && !dir.join("navigator.toml").exists());
     assert!(aside.notice.contains(aside.kept.file_name().unwrap().to_str().unwrap()), "{}", aside.notice);
-    assert!(matches!(file.save(&file_sample(), &Marks::new()), Saved::Written));
+    assert!(matches!(file.save(&file_sample(), &Marks::new(), &Modes::new()), Saved::Written));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
@@ -9683,7 +9799,7 @@ fn an_unreadable_file_is_set_aside() {
 A damaged file of rows of three (D177) is handled as any damaged file is
 (D31): a version-4 row of four pages is set aside whole, under the
 timestamped name the notice gives, with its text as it was; the navigator
-starts empty, saving goes on, and the first save writes version 6. A
+starts empty, saving goes on, and the first save writes version 7. A
 version-3 file on disk is not damaged: it reads, and is written as version
 6 at the next save that has something to write, and not before. This fails
 if a damaged version-4 file is read in part or lost, or if a version-3
@@ -9696,26 +9812,26 @@ fn a_damaged_rows_file_is_set_aside_and_an_old_one_converted() {
     let page = |id: &str| page_toml("[row.page]", id, "page");
     let four = format!("version = 4\n{}{}{}{}{}", row_toml("e1"), page("e2"), page("e3"), page("e4"), page("e5"));
     std::fs::write(dir.join("navigator.toml"), &four).unwrap();
-    let (mut file, rows, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, rows, _, _, aside) = NavigatorFile::read(&dir);
     let aside = aside.expect("set aside");
     assert!(rows.rows().is_empty() && aside.saving);
     assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), four, "kept whole");
     assert!(aside.notice.contains(aside.kept.file_name().unwrap().to_str().unwrap()), "{}", aside.notice);
-    assert!(matches!(file.save(&file_sample(), &Marks::new()), Saved::Written));
-    assert!(nav_text(&dir).unwrap().starts_with("version = 6\n"));
+    assert!(matches!(file.save(&file_sample(), &Marks::new(), &Modes::new()), Saved::Written));
+    assert!(nav_text(&dir).unwrap().starts_with("version = 7\n"));
     std::fs::remove_dir_all(&dir).unwrap();
 
     let dir = folder("v3");
     std::fs::write(dir.join("navigator.toml"), VERSION_3).unwrap();
-    let (mut file, mut rows, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, mut rows, _, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none(), "a version-3 file is not damaged");
     assert_eq!(rows.rows().len(), 2);
     assert_eq!(nav_text(&dir).unwrap(), VERSION_3, "read, not rewritten");
-    assert!(matches!(file.save(&rows, &Marks::new()), Saved::Unchanged), "nothing to write yet");
+    assert!(matches!(file.save(&rows, &Marks::new(), &Modes::new()), Saved::Unchanged), "nothing to write yet");
     assert!(rows.move_page("e3", "e1", 0));
-    assert!(matches!(file.save(&rows, &Marks::new()), Saved::Written));
+    assert!(matches!(file.save(&rows, &Marks::new(), &Modes::new()), Saved::Written));
     let text = nav_text(&dir).unwrap();
-    assert!(text.starts_with("version = 6\n"), "{text}");
+    assert!(text.starts_with("version = 7\n"), "{text}");
     assert_eq!(Navigator::from_toml(&text).unwrap().items(), rows.items());
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -9733,12 +9849,12 @@ fn a_file_that_cannot_be_moved_aside_turns_saving_off() {
     let base = folder("unmovable");
     let dir = base.join("data");
     std::fs::write(&dir, "").unwrap();
-    let (mut file, _, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, _, _, _, aside) = NavigatorFile::read(&dir);
     let aside = aside.expect("set aside");
     assert!(!aside.saving && aside.notice.contains("moved aside"), "{}", aside.notice);
     std::fs::remove_file(&dir).unwrap();
     std::fs::create_dir(&dir).unwrap();
-    assert!(matches!(file.save(&file_sample(), &Marks::new()), Saved::Unchanged));
+    assert!(matches!(file.save(&file_sample(), &Marks::new(), &Modes::new()), Saved::Unchanged));
     assert!(nav_text(&dir).is_err(), "nothing written");
     std::fs::remove_dir_all(&base).unwrap();
 }
@@ -9755,14 +9871,14 @@ given every time or never, or a failure is taken as saved.
 fn a_failed_save_is_reported_once_and_tried_again() {
     let base = folder("failing");
     let dir = base.join("data");
-    let (mut file, _, _, aside) = NavigatorFile::read(&dir);
+    let (mut file, _, _, _, aside) = NavigatorFile::read(&dir);
     assert!(aside.is_none());
     std::fs::write(&dir, "").unwrap();
     let n = file_sample();
-    assert!(matches!(file.save(&n, &Marks::new()), Saved::Failed { notice: Some(_), .. }), "the first failure");
-    assert!(matches!(file.save(&n, &Marks::new()), Saved::Failed { notice: None, .. }), "reported once");
+    assert!(matches!(file.save(&n, &Marks::new(), &Modes::new()), Saved::Failed { notice: Some(_), .. }), "the first failure");
+    assert!(matches!(file.save(&n, &Marks::new(), &Modes::new()), Saved::Failed { notice: None, .. }), "reported once");
     std::fs::remove_file(&dir).unwrap();
-    assert!(matches!(file.save(&n, &Marks::new()), Saved::Written));
+    assert!(matches!(file.save(&n, &Marks::new(), &Modes::new()), Saved::Written));
     assert_eq!(nav_text(&dir).unwrap(), n.to_toml());
     std::fs::remove_dir_all(&base).unwrap();
 }
@@ -10368,20 +10484,18 @@ fn downloads_are_listed_newest_first_and_stay_as_they_ended() {
     let first = &state.items[1];
     assert_eq!((first.name.as_deref(), first.path.as_deref()), (Some("a.txt"), Some("/d/a.txt")));
     assert_eq!((first.state, first.received, first.total), (DownloadState::Cancelled, 5, Some(10)));
-    assert!(!list.is_open() && list.toggle() && list.is_open());
 }
 ```
 
-What the downloads panel is sent is the list and whether a download can
-be paused, nothing more: whether the panel is open is the browser's, and
-the panel's page has no use for it (T3's review). This fails if the state
-carries a field the panel doesn't read.
+What the Downloads tab is sent is the list and whether a download can
+be paused, nothing more: whether the pane is open is the browser's, and
+the page has no use for it (T3's review). This fails if the state
+carries a field the tab doesn't read.
 
 ```rust
 #[test]
 fn the_panel_is_sent_the_list_and_nothing_more() {
     let mut list = DownloadList::default();
-    list.toggle();
     list.apply(1, DownloadEvent::Started);
     let sent = serde_json::to_value(list.state(true)).unwrap();
     let mut keys: Vec<&str> = sent.as_object().unwrap().keys().map(String::as_str).collect();
@@ -10390,17 +10504,19 @@ fn the_panel_is_sent_the_list_and_nothing_more() {
 }
 ```
 
-A download's id in a message from the downloads panel (D172) is only
+A download's id in a message from the right pane's Downloads tab is only
 ever `d` and a number the list could have given, so `cancel-download`,
 `pause-download` and `resume-download` carry nothing else into Rust. The
-panel is a view of its own, with a message set of its own: it may also
-say it is ready, and ask to close (`close`, its Escape). The bar has
-none of a download's controls now, so it can't send them; it may open
-and close the panel with its button (`toggle-downloads`) and close it
-(`close-downloads`, a click in the bar outside the button). This fails if
-the id check is loosened or dropped from `parse_downloads`, a message
-stops carrying the id's number, the bar still takes a download's
-controls, or either view takes a field it shouldn't.
+right pane is a view of its own, with a message set of its own: it may
+also say it is ready, show a tab (`show-tab`, Notices or Downloads and
+nothing else) and ask to close (`close`, its Escape). The bar has none of
+a download's controls, so it can't send them; it opens and closes the
+right pane with the bell (`toggle-right-pane`), which names no tab, and
+no longer sends the old Downloads button's messages (`toggle-downloads`,
+`close-downloads`) or the old bell's (`toggle-notices`). This fails if
+the id check is loosened or dropped, a message stops carrying the id's
+number, the bar still takes a download's controls or the old buttons'
+messages, or either view takes a field it shouldn't.
 
 ```rust
 #[test]
@@ -10411,91 +10527,113 @@ fn cancel_download_takes_only_a_download_id() {
         assert_eq!(download_id(bad), None, "{bad:?}");
     }
     let cancel = r#"{"type":"cancel-download","id":"d7"}"#;
-    assert_eq!(parse_downloads(cancel), Some(DownloadsMessage::CancelDownload { id: 7 }));
-    assert_eq!(parse_downloads(r#"{"type":"cancel-download","id":"../x"}"#), None);
-    assert_eq!(parse_downloads(r#"{"type":"pause-download","id":"d2"}"#), Some(DownloadsMessage::PauseDownload { id: 2 }));
-    assert_eq!(parse_downloads(r#"{"type":"resume-download","id":"d3"}"#), Some(DownloadsMessage::ResumeDownload { id: 3 }));
-    assert_eq!(parse_downloads(r#"{"type":"resume-download","id":"e2"}"#), None);
-    assert_eq!(parse_downloads(r#"{"type":"ready"}"#), Some(DownloadsMessage::Ready {}));
-    assert_eq!(parse_downloads(r#"{"type":"close"}"#), Some(DownloadsMessage::Close {}));
-    assert_eq!(parse_downloads(r#"{"type":"close","id":"d1"}"#), None);
-    assert_eq!(parse_downloads(r#"{"type":"toggle-downloads"}"#), None, "the panel has no button of the bar's");
-    assert_eq!(parse_downloads(r#"{"type":"navigate","input":"x"}"#), None, "nor the bar's other messages");
+    assert_eq!(parse_notices(cancel), Some(NoticesMessage::CancelDownload { id: 7 }));
+    assert_eq!(parse_notices(r#"{"type":"cancel-download","id":"../x"}"#), None);
+    assert_eq!(parse_notices(r#"{"type":"cancel-download","id":7}"#), None, "an id is the list's text, not a bare number");
+    assert_eq!(parse_notices(r#"{"type":"pause-download","id":"d2"}"#), Some(NoticesMessage::PauseDownload { id: 2 }));
+    assert_eq!(parse_notices(r#"{"type":"resume-download","id":"d3"}"#), Some(NoticesMessage::ResumeDownload { id: 3 }));
+    assert_eq!(parse_notices(r#"{"type":"resume-download","id":"e2"}"#), None);
+    assert_eq!(parse_notices(r#"{"type":"show-tab","tab":"downloads"}"#), Some(NoticesMessage::ShowTab { tab: RightTab::Downloads }));
+    assert_eq!(parse_notices(r#"{"type":"show-tab","tab":"notices"}"#), Some(NoticesMessage::ShowTab { tab: RightTab::Notices }));
+    for bad in [r#"{"type":"show-tab","tab":"history"}"#, r#"{"type":"show-tab"}"#, r#"{"type":"show-tab","tab":"notices","seq":1}"#] {
+        assert_eq!(parse_notices(bad), None, "{bad}");
+    }
+    assert_eq!(parse_notices(r#"{"type":"close","id":"d1"}"#), None);
+    assert_eq!(parse_notices(r#"{"type":"toggle-right-pane"}"#), None, "the pane has no button of the bar's");
+    assert_eq!(parse_notices(r#"{"type":"navigate","input":"x"}"#), None, "nor the bar's other messages");
     assert_eq!(parse(cancel), None, "the bar has no download's controls");
     assert_eq!(parse(r#"{"type":"pause-download","id":"d2"}"#), None);
-    assert_eq!(parse(r#"{"type":"toggle-downloads"}"#), Some(ChromeMessage::ToggleDownloads {}));
-    assert_eq!(parse(r#"{"type":"toggle-downloads","id":"d1"}"#), None);
-    assert_eq!(parse(r#"{"type":"close-downloads"}"#), Some(ChromeMessage::CloseDownloads {}));
-    assert_eq!(parse(r#"{"type":"close-downloads","x":1}"#), None);
+    assert_eq!(parse(r#"{"type":"toggle-right-pane"}"#), Some(ChromeMessage::ToggleRightPane {}));
+    assert_eq!(parse(r#"{"type":"toggle-right-pane","tab":"downloads"}"#), None, "the bell names no tab");
+    for gone in ["toggle-downloads", "close-downloads", "toggle-notices"] {
+        assert_eq!(parse(&format!(r#"{{"type":"{gone}"}}"#)), None, "{gone}: the old buttons' messages are gone");
+    }
 }
 ```
 
-The open downloads panel (D172) drops from its button over the page: the
-bar's view keeps its own height, the pane and the pages keep exactly the
-places they have with the panel closed (the page isn't pushed down), and
-the panel is `DOWNLOADS_WIDTH` (about 380 px) wide and `DOWNLOADS_HEIGHT`
-tall, its top at the bar's bottom, its right edge under the Downloads
-button's: two buttons (`BUTTON_STEP`, a button and the gap after it,
-each) in from the bar's end, `DOWNLOADS_INSET` (the bar's padding) from
-the window's right edge, on both systems, the buttons after it being ☰
-(D180; on the Mac Settings: the Human, 2026-11-24) and the bell (the
-Human, 2026-12-04). It is placed the same with the pane open,
-with a row of pages shown, and at the minimum size, where it still fits
-below the bar; a window smaller than that is laid out as the minimum.
-Closed, it has no place at all; closing it (`close`) says whether it was
-open. This fails if the panel's room is still given to the bar, any other
-view moves while it is open, the panel is placed anywhere but under the
-button, or a close misreports a change.
+What the bell draws of the downloads (`DownloadList::progress`): nothing
+with no download going on (none yet, or every one ended); otherwise how
+much has arrived, in thousandths, of the downloads running or paused
+whose size the server gave, all of them as one; 0 while none has a
+size. This fails if an ended download still shows, a download of
+unknown size skews the part, or several aren't summed.
 
 ```rust
 #[test]
-fn the_downloads_panel_drops_over_the_page() {
-    assert_eq!(DOWNLOADS_WIDTH, 380);
-    assert_eq!(DOWNLOADS_INSET, 8, "the bar's own padding at its right end (index.html's nav)");
-    const { assert!(DOWNLOADS_HEIGHT <= MIN_HEIGHT - BAR_HEIGHT, "it fits below the bar at the minimum height") };
-    let panel = |w: u32| Rect { x: w - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH, y: BAR_HEIGHT, width: DOWNLOADS_WIDTH, height: DOWNLOADS_HEIGHT };
-    let rows = vec![row("r1", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
-    for (w, h, pane, nav) in [
-        (1200, 800, false, Navigator::from_rows(Vec::new())),
-        (1200, 800, true, Navigator::from_rows(Vec::new())),
-        (1600, 900, false, Navigator::from_rows(rows.clone())),
-        (MIN_WIDTH, MIN_HEIGHT, true, Navigator::from_rows(rows.clone())),
-    ] {
-        let mut ui = Ui::new(nav, String::new());
-        let _ = ui.rows.select("r1");
-        if pane {
-            ui.toggle_pane();
-        }
-        let closed = ui.layout(w, h);
-        assert_eq!(closed.downloads, None, "closed, the panel has no place ({w}x{h})");
-        assert!(ui.downloads.toggle());
-        let open = ui.layout(w, h);
-        assert_eq!(open.downloads, Some(panel(w)), "under the button, at the bar's right end ({w}x{h})");
-        assert_eq!(open.bar, closed.bar, "the bar's view keeps its own height ({w}x{h})");
-        assert_eq!(open.bar.height, BAR_HEIGHT);
-        assert_eq!((open.pane, open.area, &open.pages, &open.dividers), (closed.pane, closed.area, &closed.pages, &closed.dividers),
-            "nothing else moves: the page isn't pushed down ({w}x{h})");
-        assert!(!ui.downloads.toggle());
-        assert_eq!(ui.layout(w, h), closed, "closed again, as before ({w}x{h})");
-    }
-    let mut ui = Ui::new(Navigator::from_rows(Vec::new()), String::new());
-    ui.downloads.toggle();
-    assert_eq!(ui.layout(10, 10).downloads, Some(panel(MIN_WIDTH)), "a tiny window is laid out as the minimum");
-    assert!(ui.downloads.close(), "closing the open panel (Escape, a press outside it) is a change");
-    assert!(!ui.downloads.close(), "closing it again is none");
-    assert_eq!(ui.layout(1200, 800).downloads, None);
-    assert_eq!(arrange(1200, 800, false, Content::None).downloads, None);
+fn the_bell_draws_the_downloads_going_on() {
+    let mut list = DownloadList::default();
+    assert_eq!(list.progress(), None, "none yet");
+    list.apply(1, DownloadEvent::Started);
+    assert_eq!(list.progress(), Some(0), "started, its size not known");
+    list.apply(1, DownloadEvent::Progress { received: 250, total: Some(1000) });
+    assert_eq!(list.progress(), Some(250));
+    list.apply(2, DownloadEvent::Started);
+    list.apply(2, DownloadEvent::Progress { received: 5000, total: None });
+    assert_eq!(list.progress(), Some(250), "one of unknown size neither fills nor empties it");
+    list.apply(3, DownloadEvent::Started);
+    list.apply(3, DownloadEvent::Progress { received: 750, total: Some(1000) });
+    assert_eq!(list.progress(), Some(500), "two of known size as one: 1000 of 2000");
+    list.apply(3, DownloadEvent::State(DownloadState::Paused));
+    assert_eq!(list.progress(), Some(500), "a paused one is still going on");
+    list.apply(1, DownloadEvent::State(DownloadState::Finished));
+    assert_eq!(list.progress(), Some(750), "an ended one leaves it");
+    list.apply(2, DownloadEvent::State(DownloadState::Cancelled));
+    list.apply(3, DownloadEvent::State(DownloadState::Failed));
+    assert_eq!(list.progress(), None, "every one ended: nothing drawn");
+    let mut big = DownloadList::default();
+    big.apply(1, DownloadEvent::Started);
+    big.apply(1, DownloadEvent::Progress { received: u64::MAX, total: Some(u64::MAX) });
+    assert_eq!(big.progress(), Some(1000), "no overflow at the largest sizes");
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    ui.downloads.apply(1, DownloadEvent::Started);
+    ui.downloads.apply(1, DownloadEvent::Progress { received: 1, total: Some(4) });
+    assert_eq!(ui.bar(BarPage::default(), false, false).expect("the first state").bell.progress, Some(250), "the bar is sent it");
 }
 ```
 
-The notice pane (the Human, 2026-12-04) floats over the right edge of
-the page area: `NOTICES_WIDTH`, the Sidebar's width, at the window's
+The bell opens the right pane at the tab most relevant (the Human,
+2026-12-05): Notices while any notice is open, whatever was shown last;
+with none, the tab shown last. The `Ui` keeps that tab while the pane is
+closed, Notices at the start, and says whether opening or closing it
+changed anything; Hide Downloads names the menus' item only while the
+pane shows Downloads. This fails if a notice open doesn't win, the last
+tab is forgotten on closing, or a change is misreported.
+
+```rust
+#[test]
+fn the_bell_opens_the_right_pane_at_the_tab_most_relevant() {
+    assert_eq!(right_button_tab(0, RightTab::Notices), RightTab::Notices);
+    assert_eq!(right_button_tab(0, RightTab::Downloads), RightTab::Downloads);
+    assert_eq!(right_button_tab(1, RightTab::Downloads), RightTab::Notices);
+    assert_eq!(right_button_tab(3, RightTab::Notices), RightTab::Notices);
+    let mut ui = Ui::new(Navigator::new(), String::new());
+    assert_eq!((ui.right_open(), ui.right_tab()), (false, RightTab::Notices), "closed, at Notices, at the start");
+    let title = |ui: &Ui| ui.menu_items(System::Linux).into_iter().find(|i| i.command == Command::ShowDownloads).unwrap().title;
+    assert_eq!(title(&ui), "Show Downloads");
+    assert!(ui.open_right(RightTab::Downloads), "opened");
+    assert_eq!(title(&ui), "Hide Downloads");
+    assert!(!ui.open_right(RightTab::Downloads), "the same again is no change");
+    assert!(ui.open_right(RightTab::Notices), "another tab is a change");
+    assert_eq!(title(&ui), "Show Downloads", "open, but at Notices");
+    assert!(ui.open_right(RightTab::Downloads));
+    assert!(ui.close_right() && !ui.close_right());
+    assert_eq!(ui.right_tab(), RightTab::Downloads, "the last tab kept while closed");
+    assert_eq!(right_button_tab(ui.notices.count(), ui.right_tab()), RightTab::Downloads);
+    ui.notices.add(NoticeKind::Refused(Refused::NotAnAddress), "08:31".into());
+    assert_eq!(right_button_tab(ui.notices.count(), ui.right_tab()), RightTab::Notices, "a notice open wins");
+}
+```
+
+The right pane (the Human, 2026-12-04 and 2026-12-05) floats over the
+right edge of the page area, the same on either tab: `NOTICES_WIDTH`, the Sidebar's width, at the window's
 right edge, below the bar, as tall as the Sidebar. Opening it moves
 nothing: the bar, the Sidebar, the content area, the pages and the
 dividers are where they are with it closed, with the Sidebar open or not,
 at the minimum width too (where, beside the Sidebar, it covers all of
 the page area). A divider's drag works in the whole area. The bar's last
-button is the bell: the field ends four buttons before the bar's end.
+button is the bell, the one button for Notices and Downloads: the field
+ends three buttons before the bar's end (the shield, ☰ or the gear, and
+the bell).
 This fails if the pane pushes or narrows the pages, or is placed
 anywhere but the right edge.
 
@@ -10503,7 +10641,8 @@ anywhere but the right edge.
 #[test]
 fn the_notice_pane_floats_over_the_pages_on_the_right() {
     assert_eq!(NOTICES_WIDTH, PANE_WIDTH);
-    assert_eq!(FIELD_RIGHT, DOWNLOADS_INSET + 4 * BUTTON_STEP + 4, "the shield, Downloads, ☰ and the bell, and the field's margin (index.html)");
+    assert_eq!(BAR_INSET, 8, "the bar's own padding at its right end (index.html's nav)");
+    assert_eq!(FIELD_RIGHT, BAR_INSET + 3 * BUTTON_STEP + 4, "the shield, ☰ and the bell, and the field's margin (index.html)");
     let rows = vec![row("r1", page("p1", Kind::Page), Some(page("p2", Kind::Page)))];
     let mut ui = Ui::new(Navigator::from_rows(rows), String::new());
     ui.rows.select("r1");
@@ -10512,11 +10651,13 @@ fn the_notice_pane_floats_over_the_pages_on_the_right() {
             if ui.pane_open() != pane {
                 ui.toggle_pane();
             }
-            ui.set_notices_open(false);
+            ui.close_right();
             let closed = ui.layout(w, h);
             assert_eq!(closed.notices, None);
-            assert!(ui.set_notices_open(true));
+            assert!(ui.open_right(RightTab::Notices));
             let open = ui.layout(w, h);
+            assert!(ui.open_right(RightTab::Downloads));
+            assert_eq!(ui.layout(w, h), open, "{w}x{h} {pane}: the same place on either tab");
             let n = open.notices.expect("open: placed");
             let (ww, hh) = (w.max(MIN_WIDTH), h.max(MIN_HEIGHT));
             assert_eq!(n, Rect { x: ww - NOTICES_WIDTH, y: BAR_HEIGHT, width: NOTICES_WIDTH, height: hh - BAR_HEIGHT }, "{w}x{h} {pane}");
@@ -10534,7 +10675,7 @@ fn the_notice_pane_floats_over_the_pages_on_the_right() {
     let a = ui.layout(1200, 800);
     assert_eq!(a.pages[1].width, MIN_PAGE_WIDTH);
     assert_eq!(a.pages[1].x + a.pages[1].width, 1200, "the right page ends at the window's edge, under the pane");
-    assert!(ui.set_notices_open(false) && !ui.set_notices_open(false));
+    assert!(ui.close_right() && !ui.close_right());
     assert_eq!(ui.layout(1200, 800).notices, None);
     assert_eq!(arrange(1200, 800, false, Content::Single).notices, None, "arrange gives it no place");
 }
@@ -10873,7 +11014,9 @@ T16) is ⌘D and Ctrl+D, Safari's, Chrome's and Firefox's. M6 T36's: Show
 History ⌘Y (Safari's) and Ctrl+H (Firefox's and Chrome's), Show
 Favorites ⌥⌘B (Safari's Show Bookmarks) and Ctrl+B (Firefox's bookmarks
 sidebar), Add Lane to Favorites ⇧⌘D and Ctrl+Shift+D (Chrome's and
-Firefox's Bookmark All Tabs). This fails if any key is other than these.
+Firefox's Bookmark All Tabs). Quit (W5 tasks 10 and 11) is ⌘Q, every
+Mac app's, and Ctrl+Q, Firefox's and GNOME's apps'. This fails if any
+key is other than these.
 
 ```rust
 #[test]
@@ -10906,6 +11049,9 @@ fn each_command_has_its_key_on_each_system() {
         (ShowHistory, k(c('h'), "ctrl")),
         (ShowFavorites, k(c('b'), "ctrl")),
         (ToggleLaneFavorite, k(c('d'), "ctrl+shift")),
+        (TogglePreview, k(c('p'), "ctrl+shift")),
+        (DownloadMarkdown, k(c('s'), "ctrl")),
+        (Quit, k(c('q'), "ctrl")),
     ];
     let mac = [
         (NewRow, k(c('t'), "cmd")),
@@ -10934,6 +11080,9 @@ fn each_command_has_its_key_on_each_system() {
         (ShowHistory, k(c('y'), "cmd")),
         (ShowFavorites, k(c('b'), "cmd+alt")),
         (ToggleLaneFavorite, k(c('d'), "cmd+shift")),
+        (TogglePreview, k(c('p'), "cmd+shift")),
+        (DownloadMarkdown, k(c('s'), "cmd")),
+        (Quit, k(c('q'), "cmd")),
     ];
     assert_eq!(mac.len(), Command::ALL.len() - 3, "the menus' own two items have no key (T9), nor has Open as Table (W6)");
     assert_eq!(linux.len(), Command::ALL.len() - 4, "nor has Use selection for find on Linux");
@@ -11001,7 +11150,7 @@ fn each_command_has_a_name_of_its_own() {
     for command in Command::ALL {
         assert_eq!(Command::from_name(command.name()), Some(command));
     }
-    assert_eq!(Command::from_name("quit"), None);
+    assert_eq!(Command::from_name("exit"), None);
     assert_eq!(Command::from_name(""), None);
 }
 ```
@@ -11012,8 +11161,7 @@ A web page may take any key but the ones browsers keep for themselves
 (D166). Chrome's list (`IsReservedCommandOrKey`, in Chromium's
 `browser_command_controller.cc`) is new tab, close tab, reopen closed
 tab, next and previous tab, new window, new private window, close window
-and quit; Mako has the first five (it has no windows, and Quit is the
-Mac's menu's). Reload, Back, Forward, Stop and the address field aren't
+and quit; Mako has the first five and quit (it has no windows). Reload, Back, Forward, Stop and the address field aren't
 reserved in Chrome, and a page takes them first there. This fails if the
 set is wider or narrower than that.
 
@@ -11022,7 +11170,7 @@ set is wider or narrower than that.
 fn the_reserved_keys_are_chromes() {
     use Command::*;
     let reserved: Vec<Command> = Command::ALL.into_iter().filter(|c| c.reserved()).collect();
-    assert_eq!(reserved, [NewRow, ReopenClosedRow, CloseRow, NextRow, PreviousRow]);
+    assert_eq!(reserved, [Quit, NewRow, ReopenClosedRow, CloseRow, NextRow, PreviousRow]);
 }
 ```
 
@@ -11317,17 +11465,19 @@ Print…), Edit (Find…, Find Next, Find Previous, Use Selection for Find,
 after the Mac's own editing items), View (the rows pane, Downloads,
 Reload, Stop, Zoom In, Zoom Out, Actual Size), History (Back, Forward,
 Home; Show History and Show Favorites, M6 T36; Add to Favorites, M6 T16,
-and Add Lane to Favorites, T36; Clear Browsing Data…), Window (Next and Previous row) and Help
-(Settings… and Keyboard Shortcuts, Linux; the Mac's Settings… is the
-app menu's, `APP_MENU`, T9b). Linux's ☰ menu holds the same items in the same
-groups, each a section of the one menu, with no separator inside a
-section (T9a's choice, as GNOME's menus and Firefox's and Chrome's ☰
-menus on Linux group theirs: sections, not submenus), and without Use
-Selection for Find, which has no key there; Settings… first in its last
-section; it is `BUTTON_MENU`, the ☰ button's (the Mac's ☰ button opens
-no menu: `MenuButton`). The items of the Mac's
-own menus (About, Undo to Select All, Minimize and the rest) aren't the
-browser's commands, and aren't here.
+and Add Lane to Favorites, T36; Clear Browsing Data…), Window (Next and
+Previous row) and Help (Keyboard Shortcuts); the Mac's Settings… is the
+app menu's (`APP_MENU`, T9b). Linux's ☰ menu (`BUTTON_MENU`, the ☰
+button's) has a submenu for each of those menus, in that order, each
+holding the same items with lines between the same groups, but Use
+Selection for Find, which has no key there; then its own items,
+Settings… and, below a line, Quit (`BUTTON_MENU_ITEMS`, `top_items`; the
+Human, 2026-12-05, replacing one menu of sections; W5 task 11). The
+Mac's app menu holds Settings… and Mako's own Quit (`APP_MENU`, W5 task
+10). The Mac's ☰ button opens no menu
+(`MenuButton`). The items of the Mac's own menus (About, Undo to Select
+All, Minimize and the rest) aren't the browser's commands, and aren't
+here.
 This fails if a menu is missing, misplaced or holds an item D180 doesn't
 put there.
 
@@ -11341,9 +11491,9 @@ fn the_menus_are_d180s_on_each_system() {
     assert_eq!(
         flat(System::Mac),
         [
-            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
+            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, DownloadMarkdown, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious, UseSelectionForFind]),
-            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, OpenAsTable]),
+            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview, OpenAsTable]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![KeyboardShortcuts]),
@@ -11352,23 +11502,30 @@ fn the_menus_are_d180s_on_each_system() {
     assert_eq!(
         flat(System::Linux),
         [
-            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, Print]),
+            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, DownloadMarkdown, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious]),
-            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, OpenAsTable]),
+            ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview, OpenAsTable]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
             ("Window", vec![NextRow, PreviousRow]),
-            ("Help", vec![Settings, KeyboardShortcuts]),
+            ("Help", vec![KeyboardShortcuts]),
         ]
     );
-    assert_eq!(APP_MENU, [Settings], "the Mac's Settings… is the app menu's (D180: Mako, About, Settings…)");
+    assert_eq!(APP_MENU, [Settings, Quit], "the Mac's Settings… and Quit are the app menu's (D180: Mako, About, Settings…; W5 task 10)");
+    assert_eq!(top_items(System::Mac), APP_MENU);
+    assert_eq!(BUTTON_MENU_ITEMS, [Some(Settings), None, Some(Quit)], "the ☰ menu's own items, Quit below a line (W5 task 11)");
+    assert_eq!(top_items(System::Linux), [Settings, Quit]);
     assert_eq!(menus(System::Linux), BUTTON_MENU, "Linux's menu is the ☰ button's, which the Mac's bar has too");
-    for (name, items) in BUTTON_MENU {
-        assert!(items.iter().all(Option::is_some), "a section of the ☰ menu has no separator inside it ({name})");
-    }
+    let mac_without: Vec<(&str, Vec<Option<Command>>)> = menus(System::Mac)
+        .iter()
+        .map(|(name, items)| (*name, items.iter().copied().filter(|&i| i != Some(UseSelectionForFind)).collect()))
+        .collect();
+    let linux: Vec<(&str, Vec<Option<Command>>)> = BUTTON_MENU.iter().map(|(name, items)| (*name, items.to_vec())).collect();
+    assert_eq!(linux, mac_without, "each submenu is the Mac's menu, its lines included, but Use Selection for Find");
 }
 ```
 
-Every command with a key has exactly one item (D180), on each system;
+Every command with a key has exactly one item (D180), on each system,
+in a menu (on Linux, a submenu of the ☰ menu) or among `top_items`;
 the only items without a key are the two that open a panel, Clear
 Browsing Data… and Keyboard Shortcuts, and Open as Table (W6), which
 browsers give no key. This fails if a command with a
@@ -11379,7 +11536,7 @@ key has no item, or two, or an item without a key creeps in.
 fn every_command_with_a_key_has_one_item() {
     use Command::*;
     for system in [System::Linux, System::Mac] {
-        let app: &[Command] = if system == System::Mac { APP_MENU } else { &[] };
+        let app = top_items(system);
         let items: Vec<Command> =
             menus(system).iter().flat_map(|(_, items)| items.iter().flatten().copied()).chain(app.iter().copied()).collect();
         for command in Command::ALL {
@@ -11460,13 +11617,13 @@ marked as the shell's:
   order, with its second key too where it has one (Next row is Ctrl+Tab
   or Ctrl+Page Down on Linux, ⇧⌘] or ⌃⇥ on the Mac), each marked where a page may use the key
   first (`page_first`, `Route::AfterPage`);
-- the launcher: the keys that reach the browser there (Settings… first,
-  in `Command::ALL`'s order), but those that act
+- the launcher: the keys that reach the browser there (Settings… and
+  Quit first, in `Command::ALL`'s order), but those that act
   on a web page only (Reload, Stop, Back, Forward, Print, find and zoom);
   Home among them, which opens home there while home is an address;
 - a terminal: the keys that reach the browser while it is active, which on
   Linux is the way out alone, Ctrl+Page Down and Ctrl+Page Up (every
-  other key is the terminal's, D166, G33), and on the Mac all but those
+  other key is the terminal's, D166, G33: Ctrl+Q included), and on the Mac all but those
   acting on a web page, Next and Previous row by ⇧⌘] and ⇧⌘[ alone
   (⌃Tab is the terminal's there);
 - the shell's: Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L, Ctrl+R and Tab at least,
@@ -11498,7 +11655,7 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
         let launcher: Vec<Command> = s.viewers[1].keys.iter().map(|k| k.command).collect();
         assert_eq!(
             launcher,
-            [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, ShowHistory, ShowFavorites, NextRow, PreviousRow],
+            [Settings, Quit, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, ShowHistory, ShowFavorites, NextRow, PreviousRow],
             "{system:?}"
         );
         let terminal: Vec<Command> = s.viewers[2].keys.iter().map(|k| k.command).collect();
@@ -11512,7 +11669,7 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
                 assert_eq!(page, Some("Ctrl+Tab or Ctrl+Page Down"));
             }
             System::Mac => {
-                assert_eq!(terminal, [Settings, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, ShowHistory, ShowFavorites, NextRow, PreviousRow]);
+                assert_eq!(terminal, [Settings, Quit, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, ShowHistory, ShowFavorites, NextRow, PreviousRow]);
                 let rows: Vec<&str> = s.viewers[2].keys.iter().filter(|k| matches!(k.command, NextRow | PreviousRow)).map(|k| k.key.as_str()).collect();
                 assert_eq!(rows, ["⇧⌘]", "⇧⌘["], "⇧⌘] leaves a terminal, ⌃Tab doesn't");
                 assert!(s.viewers[2].note.contains("⇧⌘]"), "{}", s.viewers[2].note);
@@ -11553,7 +11710,7 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
     use Command::*;
     let web = [
         Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize, ToggleFavorite,
-        ToggleLaneFavorite, OpenAsTable,
+        ToggleLaneFavorite, TogglePreview, DownloadMarkdown, OpenAsTable,
     ];
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
@@ -11674,21 +11831,19 @@ fn a_menu_item_runs_only_where_the_menu_shows_it_enabled() {
 ### The ☰ menu and the panels (D180; M5 part 2 T9a)
 
 The ☰ menu, Clear Browsing Data… and Keyboard Shortcuts show in one view
-of the browser's own (`Popup`), one of them at a time, and never with
-the downloads panel: opening one closes the other
-(`Ui::open_popup`, which says whether anything changed), and
-`Ui::close_panels` closes whichever is open, the downloads panel
-included, and says whether one was. This fails if two can be open at
-once, or a close misreports a change.
+of the browser's own (`Popup`), one of them at a time: opening one
+closes the other (`Ui::open_popup`, which says whether anything
+changed), and `Ui::close_panels` closes whichever is open and says
+whether one was. The right pane is no panel: it stays open through
+both. This fails if two can be open at once, a close misreports a
+change, or the right pane closes with the panels.
 
 ```rust
 #[test]
 fn one_panel_is_open_at_a_time() {
     let mut ui = sample_ui();
     assert_eq!(ui.popup(), None);
-    assert!(ui.downloads.toggle());
     assert!(ui.open_popup(Popup::Menu));
-    assert!(!ui.downloads.is_open(), "the menu closes the downloads panel");
     assert_eq!(ui.popup(), Some(Popup::Menu));
     assert!(!ui.open_popup(Popup::Menu), "open already: no change");
     assert!(ui.open_popup(Popup::ClearData), "an item of the menu opens its panel in the menu's place");
@@ -11697,27 +11852,22 @@ fn one_panel_is_open_at_a_time() {
     assert_eq!(ui.popup(), None);
     assert!(!ui.close_panels(), "nothing open: no change");
     assert_eq!(ui.close_popup(), None);
-    assert!(ui.downloads.toggle());
-    assert!(ui.close_panels() && !ui.downloads.is_open(), "the downloads panel is one of the panels");
-    assert!(ui.set_notices_open(true));
+    assert!(ui.open_right(RightTab::Downloads));
     assert!(ui.open_popup(Popup::Shortcuts));
-    assert!(ui.notices_open(), "the notice pane is no panel: it stays");
+    assert!(ui.right_open(), "the right pane is no panel: it stays");
     assert_eq!(ui.close_popup(), Some(Popup::Shortcuts));
+    assert!(ui.open_popup(Popup::Menu) && ui.close_panels());
+    assert!(ui.right_open(), "nor does closing the panels close it");
 }
 ```
 
-Where each goes (`popup_panel`), and the downloads panel with it
-(`downloads_panel`): the ☰ button is the one before the bell, the bar's
-last control, on both systems (D180; on the Mac too, the Human,
-2026-11-24, where it opens the settings, not this menu), so Linux's menu
-drops from it as the downloads panel does from its own, `MENU_WIDTH`
-wide, its right edge a button (`BUTTON_STEP`) and `DOWNLOADS_INSET` from
-the window's, its top the bar's bottom, as tall as its items
-(`menu_height`: rows of `MENU_ROW`, a `MENU_SEPARATOR` between sections,
-`MENU_PADDING` above and below), or as fits below the bar, when it
-scrolls; and the downloads panel's right edge is two buttons in, under
-its own. The popups' places are the same on
-both systems. Clear Browsing Data… and
+Where each goes (`popup_panel`, `Ui::popup_place`): the ☰ button is the
+one before the bell, the bar's last control, on both systems (D180; on
+the Mac too, the Human, 2026-11-24, where it opens the settings, not
+this menu), so Linux's menu drops from it, `MENU_WIDTH` wide, its right
+edge a button (`BUTTON_STEP`) and `BAR_INSET` from the window's, its top
+the bar's bottom, as tall as the level it shows (`Ui::menu_height`). The
+popups' places are the same on both systems. Clear Browsing Data… and
 Keyboard Shortcuts are panels over the page, centred across the window
 and `PANEL_GAP` below the bar, as a Mac sheet drops from a window's top:
 Clear `CLEAR_WIDTH` by `CLEAR_HEIGHT`, Shortcuts `SHORTCUTS_WIDTH` wide
@@ -11731,77 +11881,243 @@ view under it moves.
 #[test]
 fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
     assert_eq!(BUTTON_STEP, 38, "a 34 px button and the bar's 4 px gap (index.html)");
-    assert_eq!(menu_height(), 2 * MENU_PADDING + 28 * MENU_ROW + 5 * MENU_SEPARATOR, "28 items in 6 sections");
-    let menu = |w: u32, h: u32| Rect {
-        x: w - DOWNLOADS_INSET - BUTTON_STEP - MENU_WIDTH,
-        y: BAR_HEIGHT,
-        width: MENU_WIDTH,
-        height: menu_height().min(h - BAR_HEIGHT - DOWNLOADS_INSET),
-    };
-    assert_eq!(popup_panel(Popup::Menu, 1200, 800), menu(1200, 800));
-    assert_eq!(popup_panel(Popup::Menu, 1200, 800).height, menu_height(), "it fits: no scrolling");
-    assert_eq!(popup_panel(Popup::Menu, 10, 10), menu(MIN_WIDTH, MIN_HEIGHT), "the minimum: it scrolls");
-    assert_eq!(downloads_panel(1200).x, 1200 - DOWNLOADS_INSET - 2 * BUTTON_STEP - DOWNLOADS_WIDTH);
-    let clear = popup_panel(Popup::ClearData, 1200, 800);
+    let menu = |height: u32, w: u32| Rect { x: w - BAR_INSET - BUTTON_STEP - MENU_WIDTH, y: BAR_HEIGHT, width: MENU_WIDTH, height };
+    assert_eq!(popup_panel(Popup::Menu, 196, 1200, 800), menu(196, 1200));
+    assert_eq!(popup_panel(Popup::Menu, 196, 10, 10), menu(196, MIN_WIDTH), "the minimum");
+    let clear = popup_panel(Popup::ClearData, 0, 1200, 800);
     assert_eq!(clear, Rect { x: (1200 - CLEAR_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: CLEAR_WIDTH, height: CLEAR_HEIGHT });
-    let keys = popup_panel(Popup::Shortcuts, 1200, 800);
+    let keys = popup_panel(Popup::Shortcuts, 0, 1200, 800);
     let height = SHORTCUTS_HEIGHT.min(800 - BAR_HEIGHT - 2 * PANEL_GAP);
     assert_eq!(keys, Rect { x: (1200 - SHORTCUTS_WIDTH) / 2, y: BAR_HEIGHT + PANEL_GAP, width: SHORTCUTS_WIDTH, height });
-    let small = popup_panel(Popup::Shortcuts, MIN_WIDTH, MIN_HEIGHT);
+    let small = popup_panel(Popup::Shortcuts, 0, MIN_WIDTH, MIN_HEIGHT);
     assert_eq!(small, Rect { x: PANEL_GAP, y: BAR_HEIGHT + PANEL_GAP, width: MIN_WIDTH - 2 * PANEL_GAP, height: MIN_HEIGHT - BAR_HEIGHT - 2 * PANEL_GAP });
-    let clear = popup_panel(Popup::ClearData, MIN_WIDTH, MIN_HEIGHT);
+    let clear = popup_panel(Popup::ClearData, 0, MIN_WIDTH, MIN_HEIGHT);
     assert!(clear.x + clear.width <= MIN_WIDTH && clear.y + clear.height <= MIN_HEIGHT, "Clear fits at the minimum");
     let mut ui = sample_ui();
     let closed = ui.layout(1200, 800);
     assert_eq!(closed.popup, None);
+    assert_eq!(ui.popup_place(1200, 800), None);
     for popup in [Popup::Menu, Popup::ClearData, Popup::Shortcuts] {
         assert!(ui.open_popup(popup));
         let open = ui.layout(1200, 800);
-        assert_eq!(open.popup, Some(popup_panel(popup, 1200, 800)), "{popup:?}");
+        assert_eq!(open.popup, Some(popup_panel(popup, ui.menu_height(), 1200, 800)), "{popup:?}");
+        assert_eq!(open.popup, ui.popup_place(1200, 800), "{popup:?}");
         assert_eq!(Arrangement { popup: None, ..open }, closed, "nothing else moves ({popup:?})");
     }
 }
 ```
 
-What the view is sent (`Ui::popup_state`), nothing while none is open:
-for the menu, its sections as `BUTTON_MENU` gives them, the same on both
-systems (the ☰ menu repeats the Mac's menu bar's commands, as Chrome's
-⋮ menu does there), each item with its
-command's name, the title and the greying `menu_items` gives it now, and
-its key as the system writes it (none for an item without one); for
-Clear Browsing Data…, which of the three are checked to start with: all
-three, as Chrome's dialog starts; for Keyboard Shortcuts, `shortcuts`.
-This fails if the menu's items, titles, keys or greying differ from the
-model's, or a choice starts unchecked.
+Each level of the ☰ menu is as tall as its rows and lines
+(`menu_box_height`: `MENU_PADDING` above and below, `MENU_ROW` a row,
+`MENU_SEPARATOR` a line). With every item shown (`menu_level_heights`),
+the top level is its six submenus, a line, Settings…, a line and Quit:
+230 px; File
+is its header and six items in four groups, 3 lines: 214; Edit 112;
+View and History, the tallest, a header and eight items in four groups
+(View holds nine, but its Edit/Preview toggle and Open as Table are for
+different kinds of page, `on_markdown`, so a level shows eight at most):
+264; Window 87; Help 62. The tallest fits under the bar of a window of
+the first size, 1200 by 800, with room to spare, and of the minimum
+size, 320 px tall, `BAR_INSET` kept below it: the menu never
+scrolls (the Human, 2026-12-05; one menu of every item had to scroll at
+800 px). The height `Ui::menu_height` gives is the shown level's, with
+only the items that apply. This fails if a level is measured otherwise,
+or the tallest no longer fits.
 
 ```rust
 #[test]
-fn the_popup_is_sent_the_items_with_their_keys_and_greying() {
+fn each_level_of_the_menu_fits_unscrolled() {
+    assert_eq!(menu_box_height(7, 1), 2 * MENU_PADDING + 7 * MENU_ROW + MENU_SEPARATOR);
+    let heights = menu_level_heights();
+    assert_eq!(
+        heights,
+        [
+            (None, 230),
+            (Some("File"), 214),
+            (Some("Edit"), 112),
+            (Some("View"), 264),
+            (Some("History"), 264),
+            (Some("Window"), 87),
+            (Some("Help"), 62),
+        ]
+    );
+    let tallest = heights.iter().map(|&(_, h)| h).max().expect("levels");
+    assert!(tallest <= 800 - BAR_HEIGHT - BAR_INSET, "the first size: {tallest}");
+    assert!(tallest <= MIN_HEIGHT - BAR_HEIGHT - BAR_INSET, "even the minimum: {tallest}");
+    let mut ui = sample_ui();
+    assert!(ui.open_popup(Popup::Menu));
+    let (submenus, items) = ui.button_menu(System::Linux);
+    let rows = submenus.len() + items.iter().map(Vec::len).sum::<usize>();
+    assert_eq!(items.len(), 2, "Settings…, then Quit below a line");
+    assert_eq!(ui.menu_height(), menu_box_height(rows, 2), "the top level, as shown now");
+    assert!(ui.open_submenu(Some("File")));
+    let file = ui.button_menu(System::Linux).0.into_iter().find(|s| s.title == "File").expect("File shown");
+    let n: usize = file.groups.iter().map(Vec::len).sum();
+    assert_eq!(ui.menu_height(), menu_box_height(1 + n, file.groups.len() - 1), "File, as shown now");
+    assert!(ui.menu_height() < 214, "nothing shown: File holds fewer items than all ({})", ui.menu_height());
+    assert!(heights.iter().all(|&(_, h)| h <= tallest));
+}
+```
+
+What the view is sent (`Ui::popup_state`), nothing while none is open:
+for the menu, the level shown, the submenus of `BUTTON_MENU` in order,
+and its own items, each item with its command's name, the title
+`menu_items` gives it now, its key as the system writes it (none for an
+item without one) and whether it applies now (greyed where not); but
+only the items for the active viewer's kind (`MenuItemState::kind`, the
+same rule's other half, the Human, 2026-12-05): a group left empty is
+dropped, so no line is doubled or left at an end, and a submenu left
+empty is hidden. With nothing selected (the empty view's launcher), Edit
+is hidden, as are History's Back, Forward and the favorites' items,
+while Reopen Closed Lane and Close Lane are there, greyed; on a web page
+Edit is shown, Back is there but greyed (nothing before), and View holds
+Reload and the zoom but not the Edit/Preview toggle; on a Markdown page
+View holds the toggle and File Download Markdown, which a web page's
+don't, and Edit's find, the zoom and Print are there, greyed (not built
+for its view yet). For Clear Browsing Data…, which
+of the three are checked to start with: all three, as Chrome's dialog
+starts; for Keyboard Shortcuts, `shortcuts`. This fails if an item not
+for the viewer's kind is sent, or one that is isn't, or its title, key
+or greying differs from the model's, or an empty group or submenu is
+sent, or a choice starts unchecked.
+
+```rust
+#[test]
+fn the_popup_is_sent_the_items_for_the_kind_greyed_by_the_moment() {
     let mut ui = sample_ui();
     assert_eq!(ui.popup_state(System::Linux), None);
+    let menu = |ui: &Ui, system: System| match ui.popup_state(system) {
+        Some(PopupState::Menu { level, submenus, items }) => (level, submenus, items),
+        other => panic!("the menu's state: {other:?}"),
+    };
+    let names = |submenus: &[Submenu]| -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
+        submenus.iter().map(|s| (s.title, s.groups.iter().map(|g| g.iter().map(|e| e.command).collect()).collect())).collect()
+    };
+    let greyed = |submenus: &[Submenu]| -> Vec<&'static str> {
+        submenus.iter().flat_map(|s| s.groups.iter().flatten()).filter(|e| !e.enabled).map(|e| e.command).collect()
+    };
     for system in [System::Linux, System::Mac] {
         assert!(ui.open_popup(Popup::Menu) || ui.popup() == Some(Popup::Menu));
-        let Some(PopupState::Menu { sections }) = ui.popup_state(system) else { panic!("the menu's state") };
-        let names: Vec<Vec<&str>> = sections.iter().map(|s| s.iter().map(|e| e.command).collect()).collect();
-        let want: Vec<Vec<&str>> = BUTTON_MENU.iter().map(|(_, items)| items.iter().flatten().map(|c| c.name()).collect()).collect();
-        assert_eq!(names, want, "{system:?}");
+        let (level, submenus, own) = menu(&ui, system);
+        assert_eq!(level, None, "it opens at the top level");
         let items = items(&ui, system);
-        for entry in sections.iter().flatten() {
+        for entry in submenus.iter().flat_map(|s| s.groups.iter().flatten()).chain(own.iter().flatten()) {
             let command = Command::from_name(entry.command).expect("a command's name");
             assert_eq!(entry.title, items[&command].title, "{system:?} {command:?}");
             assert_eq!(entry.enabled, items[&command].enabled, "{system:?} {command:?}");
             assert_eq!(entry.key, chord(system, command).map(|k| key_label(system, k)).unwrap_or_default(), "{system:?} {command:?}");
         }
+        for (title, entries) in BUTTON_MENU {
+            for command in entries.iter().flatten() {
+                let sent = submenus.iter().any(|s| s.title == *title && s.groups.iter().flatten().any(|e| e.command == command.name()));
+                assert_eq!(sent, items[command].kind, "{system:?} {title} {command:?}: sent where it is for the kind");
+                assert!(items[command].kind || !items[command].enabled, "{system:?} {command:?}: never enabled outside its kind");
+            }
+        }
+        for s in &submenus {
+            assert!(!s.groups.is_empty() && s.groups.iter().all(|g| !g.is_empty()), "{system:?} {}: no empty group", s.title);
+        }
+        let own: Vec<Vec<&str>> = own.iter().map(|g| g.iter().map(|e| e.command).collect()).collect();
+        assert_eq!(own, [vec!["settings"], vec!["quit"]], "{system:?}: Settings…, then Quit below a line");
+        let quit = &items[&Command::Quit];
+        assert!(quit.enabled, "{system:?}: Quit always applies");
+        assert_eq!(quit.title, if system == System::Mac { "Quit Mako" } else { "Quit" }, "{system:?}");
     }
-    let disabled: Vec<&str> = match ui.popup_state(System::Linux) {
-        Some(PopupState::Menu { sections }) => sections.iter().flatten().filter(|e| !e.enabled).map(|e| e.command).collect(),
-        _ => Vec::new(),
+    let (_, submenus, _) = menu(&ui, System::Linux);
+    assert_eq!(
+        names(&submenus),
+        [
+            ("File", vec![vec!["new-row", "reopen-closed-row"], vec!["open-address"], vec!["close-row"]]),
+            ("View", vec![vec!["toggle-rows", "show-downloads"]]),
+            ("History", vec![vec!["home"], vec!["show-history", "show-favorites"], vec!["clear-browsing-data"]]),
+            ("Window", vec![vec!["next-row", "previous-row"]]),
+            ("Help", vec![vec!["keyboard-shortcuts"]]),
+        ],
+        "nothing selected, the launcher's kind: Edit is hidden, and no line is left at an end or doubled"
+    );
+    let g = greyed(&submenus);
+    assert!(g.contains(&"reopen-closed-row") && g.contains(&"close-row"), "there, but greyed by the moment ({g:?})");
+    assert!(ui.rows.select("r4"));
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
+    let (_, page, _) = menu(&ui, System::Linux);
+    let g = greyed(&page);
+    let page = names(&page);
+    let sub = |all: &[(&'static str, Vec<Vec<&'static str>>)], t: &str| -> Vec<&'static str> {
+        all.iter().find(|(n, _)| *n == t).map(|(_, g)| g.concat()).unwrap_or_default()
     };
-    assert!(disabled.contains(&"reload") && disabled.contains(&"back"), "nothing shown: Reload and Back are greyed ({disabled:?})");
+    assert_eq!(sub(&page, "Edit"), ["find", "find-next", "find-previous"], "a web page: Edit is shown");
+    assert!(sub(&page, "History").contains(&"back") && g.contains(&"back"), "Back is there, greyed: nothing before ({g:?})");
+    assert!(sub(&page, "View").contains(&"reload") && sub(&page, "View").contains(&"zoom-in") && sub(&page, "View").contains(&"actual-size"));
+    assert!(g.contains(&"actual-size") && g.contains(&"stop"), "at the default zoom, not loading: greyed ({g:?})");
+    assert!(!sub(&page, "View").contains(&"toggle-preview") && !sub(&page, "File").contains(&"download-markdown"));
+    ui.bar(
+        BarPage { url: "file:///home/a/notes.md".into(), markdown: true, markdown_mode: Some(Mode::Preview), ..BarPage::default() },
+        false,
+        false,
+    );
+    let (_, md, _) = menu(&ui, System::Linux);
+    let md = names(&md);
+    assert!(sub(&md, "View").contains(&"toggle-preview"), "a Markdown page: the Edit/Preview toggle ({md:?})");
+    assert!(sub(&md, "File").contains(&"download-markdown"), "a Markdown page: Download Markdown ({md:?})");
+    let (_, md_subs, _) = menu(&ui, System::Linux);
+    let g = greyed(&md_subs);
+    assert_eq!(sub(&md, "Edit"), ["find", "find-next", "find-previous"], "Edit is shown on a Markdown page ({md:?})");
+    for c in ["print", "find", "find-next", "find-previous", "zoom-in", "zoom-out", "actual-size"] {
+        assert!(g.contains(&c), "{c}: there, greyed on a Markdown page (not built for it yet) ({g:?})");
+    }
     assert!(ui.open_popup(Popup::ClearData));
     assert_eq!(ui.popup_state(System::Linux), Some(PopupState::ClearData { history: true, cookies: true, cache: true }));
     assert!(ui.open_popup(Popup::Shortcuts));
     assert_eq!(ui.popup_state(System::Linux), Some(PopupState::Shortcuts(shortcuts(System::Linux))));
+}
+```
+
+The ☰ menu shows one level at a time (`Ui::open_submenu`): a submenu
+by its title, only while the menu is open and only one shown now (a
+hidden one, or a title that isn't one, changes nothing); `None` goes
+back to the top level. The menu opens at its top level, the level is
+forgotten when it closes, and a level whose submenu becomes hidden
+while it is shown gives way to the top level, the height with it, and
+is forgotten: the submenu coming back doesn't reopen it. This fails if
+a hidden or unknown submenu can be shown, or a level outlives the menu
+or its submenu's hiding.
+
+```rust
+#[test]
+fn the_menu_shows_one_level_at_a_time() {
+    let level = |ui: &Ui| match ui.popup_state(System::Linux) {
+        Some(PopupState::Menu { level, .. }) => level,
+        other => panic!("the menu's state: {other:?}"),
+    };
+    let mut ui = sample_ui();
+    assert!(!ui.open_submenu(Some("File")), "no menu open");
+    assert!(ui.open_popup(Popup::Menu));
+    let top = ui.menu_height();
+    assert!(!ui.open_submenu(None), "at the top level already");
+    assert!(!ui.open_submenu(Some("Edit")), "nothing shown: Edit is hidden");
+    assert!(!ui.open_submenu(Some("Bookmarks")), "not a submenu");
+    assert!(ui.open_submenu(Some("History")));
+    assert_eq!(level(&ui), Some("History"));
+    assert_ne!(ui.menu_height(), top, "the box is the level's height");
+    assert!(!ui.open_submenu(Some("History")), "shown already");
+    assert!(ui.open_submenu(None));
+    assert_eq!((level(&ui), ui.menu_height()), (None, top));
+    assert!(ui.open_submenu(Some("File")));
+    assert_eq!(ui.close_popup(), Some(Popup::Menu));
+    assert!(ui.open_popup(Popup::Menu));
+    assert_eq!(level(&ui), None, "it opens at the top level");
+    assert!(ui.rows.select("r4"));
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
+    assert!(ui.open_submenu(Some("Edit")), "a web page: Edit is shown");
+    assert!(ui.close_panels() && ui.open_popup(Popup::Menu) && ui.open_submenu(Some("Edit")));
+    ui.rows.new_launcher();
+    ui.bar(BarPage::default(), false, false);
+    assert_eq!(level(&ui), None, "the launcher under it hides Edit: the top level is shown");
+    assert_eq!(ui.menu_height(), menu_box_height(ui.button_menu(System::Linux).0.len() + 2, 2));
+    assert!(ui.rows.select("r4"));
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
+    assert!(ui.button_menu(System::Linux).0.iter().any(|s| s.title == "Edit"), "Edit is shown again");
+    assert_eq!(level(&ui), None, "the hidden level was forgotten: it doesn't come back with its submenu");
 }
 ```
 
@@ -11811,8 +12127,10 @@ say it is `ready`, ask to `close` (its Escape), choose a menu item
 `clear` what is checked (`history`, `cookies` and `cache`, each given),
 and say it is laid out for the state it was sent (`laid-out`, with that
 state's number, `seq`; T9a's review, round 1).
-This fails if an unknown command, a missing or extra field, or another
-view's message is read.
+It may also ask for a level of the ☰ menu (`submenu`, a submenu's title
+or `null` for the top level, given either way). This fails if an
+unknown command or submenu, a missing or extra field, or another view's
+message is read.
 
 ```rust
 #[test]
@@ -11827,9 +12145,17 @@ fn the_popups_messages_are_a_closed_set() {
         parse_popup(r#"{"type":"command","command":"clear-browsing-data"}"#),
         Some(PopupMessage::Command { command: Command::ClearBrowsingData })
     );
-    assert_eq!(parse_popup(r#"{"type":"command","command":"quit"}"#), None, "not a command");
+    assert_eq!(parse_popup(r#"{"type":"command","command":"quit"}"#), Some(PopupMessage::Command { command: Command::Quit }));
+    assert_eq!(parse_popup(r#"{"type":"command","command":"exit"}"#), None, "not a command");
     assert_eq!(parse_popup(r#"{"type":"command","command":3}"#), None);
     assert_eq!(parse_popup(r#"{"type":"command"}"#), None);
+    assert_eq!(parse_popup(r#"{"type":"submenu","menu":"File"}"#), Some(PopupMessage::Submenu { menu: Some("File") }));
+    assert_eq!(parse_popup(r#"{"type":"submenu","menu":null}"#), Some(PopupMessage::Submenu { menu: None }));
+    assert_eq!(parse_popup(r#"{"type":"submenu"}"#), None, "the level is given, even the top");
+    assert_eq!(parse_popup(r#"{"type":"submenu","menu":"Bookmarks"}"#), None, "not a submenu");
+    assert_eq!(parse_popup(r#"{"type":"submenu","menu":"file"}"#), None, "by its title");
+    assert_eq!(parse_popup(r#"{"type":"submenu","menu":1}"#), None);
+    assert_eq!(parse_popup(r#"{"type":"submenu","menu":"File","x":1}"#), None);
     assert_eq!(
         parse_popup(r#"{"type":"clear","history":true,"cookies":false,"cache":true}"#),
         Some(PopupMessage::Clear { history: true, cookies: false, cache: true })
@@ -11883,7 +12209,7 @@ terminal's included on both systems (on the Mac by ⇧⌘] and ⇧⌘[), though
 there the Mac's second keys, ⌃Tab and ⌃⇧Tab, are greyed (`second_key`:
 their hidden items, so the key goes on to the terminal), and Linux's
 Ctrl+Page Down and Up are not; New row, Open address, the rows pane, the
-downloads and Settings… (T9b) always, and Show History and Show
+downloads, Settings… (T9b) and Quit (W5 tasks 10 and 11) always, and Show History and Show
 Favorites (M6 T36); Add Lane to Favorites only on a lane of two or
 three web pages (under "The favorites"). An item's second key applies only
 where the item does, and only Next and Previous row have one. This
@@ -11895,7 +12221,7 @@ acts, or ⌃Tab is taken from a terminal.
 fn an_item_is_greyed_where_it_does_not_apply() {
     use Command::*;
     let always: HashSet<Command> =
-        [NewRow, OpenAddress, ToggleRows, ShowDownloads, ClearBrowsingData, KeyboardShortcuts, Settings, ShowHistory, ShowFavorites].into();
+        [NewRow, OpenAddress, ToggleRows, ShowDownloads, ClearBrowsingData, KeyboardShortcuts, Settings, Quit, ShowHistory, ShowFavorites].into();
     let mut ui = sample_ui();
     assert_eq!(enabled(&ui, System::Mac), always.iter().copied().chain([NextRow, PreviousRow]).collect(), "nothing shown");
 
@@ -11994,7 +12320,7 @@ fn the_panes_and_the_downloads_items_say_what_they_will_do() {
     assert_eq!(title(&ui, Command::ToggleRows), "Show Sidebar");
     assert_eq!(title(&ui, Command::ShowDownloads), "Show Downloads");
     ui.toggle_pane();
-    ui.downloads.toggle();
+    ui.open_right(RightTab::Downloads);
     assert_eq!(title(&ui, Command::ToggleRows), "Hide Sidebar");
     assert_eq!(title(&ui, Command::ShowDownloads), "Hide Downloads");
     assert_eq!(title(&ui, Command::NewRow), "New Lane");
@@ -12250,7 +12576,7 @@ fn ctrl_plus_zooms_in_on_linux() {
 ### The find bar
 
 The find bar is a small strip over the top right of the page it finds
-in, hanging from the bar as the downloads panel does, `FIND_WIDTH` wide
+in, hanging from the bar as the ☰ menu does, `FIND_WIDTH` wide
 (less on a page too narrow for it, keeping `FIND_INSET` each side) and
 `FIND_HEIGHT` tall. It is open for one page, the active viewer: it is
 placed only while that page is focused and shown, and `follow_find`
@@ -12303,7 +12629,7 @@ fn the_find_bar_hangs_over_its_page() {
 }
 ```
 
-The notice pane floats over the right edge of the page area, where the
+The right pane floats over the right edge of the page area, where the
 find bar of the page under it would be. While it is open and would
 cover the bar, the bar is placed `FIND_INSET` in from the pane's left
 edge, its width kept, or clamped to the room left of the pane; a page
@@ -12335,7 +12661,7 @@ fn the_find_bar_moves_out_from_under_the_notice_pane() {
     assert!(ui.rows.select("r1"));
     assert!(ui.find.open("a1", 1));
     assert_eq!(ui.layout(1200, 800).find, Some(find_bar(page)));
-    ui.set_notices_open(true);
+    ui.open_right(RightTab::Notices);
     let open = ui.layout(1200, 800);
     assert_eq!((open.find, open.notices), (Some(beside), Some(pane)), "the layout places it beside the open pane");
     assert!(ui.find.keyboard(), "and it keeps the keyboard");
@@ -12470,8 +12796,9 @@ their code (M5 part 2, T9 part b), against this shape:
   launch, and `Ui::set_settings` a change, after which a new default zoom
   applies to new pages only: a page that exists keeps the level it is at.
 - `settings_size` is the Settings window's size (D198, a window since
-  the Human's ruling of 2026-11-25), and `closes_settings` which keys
-  close it, on each system.
+  the Human's ruling of 2026-11-25; its tabs, 2026-12-05), its page's
+  tabs hold their groups, and `closes_settings` which keys close it, on
+  each system.
 - `parse_settings` reads the Settings window's messages
   (`SettingsMessage`).
 
@@ -13232,33 +13559,43 @@ fn a_new_default_zoom_applies_to_new_pages_only() {
 ### The Settings window
 
 The Settings window (D198, a window of its own since the Human's ruling
-of 2026-11-25) is `SETTINGS_WIDTH` wide and as tall as its rows, with
-`SETTINGS_PADDING` above and below and no heading of its own (its
-title bar has it); each group (General, Terminal, Trust, Block lists)
-has a `SETTINGS_HEADING` for its label. The Mac's is a group taller,
-Terminal's, with its heading and Option as Meta's row. The Trust group
-is a row for its note, one for At launch and one for each member. It is no panel of
+of 2026-11-25) is `SETTINGS_WIDTH` wide, with no heading of its own
+(its title bar has it), and as tall as its row of tabs
+(`SETTINGS_TABS`) and the taller of its two panels (the Human,
+2026-12-05), so choosing a tab never resizes it. A panel is
+`SETTINGS_PADDING` above and below its groups, each group a
+`SETTINGS_HEADING` for its label and its rows. General's panel is
+General's four rows, and on the Mac Terminal's heading and Option as
+Meta's row too; Trust's is the Trust group, a row for its note, one for
+At launch and one for each member, and Block lists' heading and row.
+Trust's is the taller on both systems, the Mac's Terminal group
+included, so the window is one size on both. It is no panel of
 the main window: the layout gives it no place, and the panels closing
-(`close_panels`) or the popup opening leave the downloads panel's rule
-as it was, one panel at a time. This fails if the window's size isn't
-its rows', or a panel's place is given to it.
+(`close_panels`) or the popup opening leave the panels' rule as it
+was, one panel at a time. This fails if the window is shorter
+than either panel or taller than the taller, if its size isn't the
+page's CSS numbers, or a panel's place is given to it.
 
 ```rust
 #[test]
-fn the_settings_window_is_as_big_as_its_rows() {
-    let rows = |groups: u32, n: u32| SETTINGS_PADDING + groups * SETTINGS_HEADING + n * SETTINGS_ROW + SETTINGS_LISTS_ROW + SETTINGS_PADDING;
-    assert_eq!(
-        settings_size(System::Linux),
-        (SETTINGS_WIDTH, rows(3, 10)),
-        "General's four, Trust's note, At launch and its four, then the lists, under three headings"
-    );
-    assert_eq!(settings_size(System::Mac), (SETTINGS_WIDTH, rows(4, 11)), "and Terminal's heading and Option as Meta's row");
-    assert_eq!(settings_size(System::Linux), (400, 596), "the page's CSS has these numbers");
-    assert_eq!(settings_size(System::Mac), (400, 668), "and the Mac's");
+fn the_settings_window_is_as_big_as_its_taller_tab() {
+    let panel = |groups: u32, rows: u32| SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + SETTINGS_PADDING;
+    let general = |mac: u32| panel(1 + mac, 4 + mac);
+    let trust = panel(2, 2 + MEMBERS.len() as u32) + SETTINGS_LISTS_ROW;
+    assert_eq!(trust, panel(2, 6) + SETTINGS_LISTS_ROW, "Trust's note, At launch and its four members, then the lists");
+    assert!(trust > general(1) && general(1) > general(0), "Trust's panel is the taller, the Mac's Terminal group included");
+    for system in [System::Linux, System::Mac] {
+        let (width, height) = settings_size(system);
+        assert_eq!(width, SETTINGS_WIDTH);
+        assert_eq!(height, SETTINGS_TABS + trust, "{system:?}: the tabs and the taller panel");
+        assert!(height >= SETTINGS_TABS + general(u32::from(system == System::Mac)), "{system:?}: General fits too");
+    }
+    assert_eq!(settings_size(System::Linux), (400, 430), "the page's CSS has these numbers");
+    assert_eq!(settings_size(System::Mac), settings_size(System::Linux), "one size on both systems");
+    assert_eq!(SETTINGS_TABS, 8 + 2 + 26 + 2, "the CSS's tab row: 8 above, a 26-high tab in 2 around it");
 
     let mut ui = sample_ui();
-    assert!(ui.downloads.toggle());
-    assert!(ui.open_popup(Popup::Shortcuts) && !ui.downloads.is_open(), "one panel at a time, as before");
+    assert!(ui.open_popup(Popup::Shortcuts));
     assert!(ui.close_panels() && !ui.close_panels());
 }
 ```
@@ -13417,9 +13754,11 @@ fn the_settings_window_closes_on_each_systems_keys() {
 The bar fits at the minimum width (D198): by the bar's CSS
 (`assets/chrome/index.html`: 34 px buttons, 4 px gaps, 8 px of padding
 each side, the field's own 4 px margins), the address field keeps at
-least 190 px between its buttons on both systems, nine buttons each, the
-last ☰ on Linux and the gear on the Mac (D180; on the Mac it is Settings:
-the Human, 2026-11-24). Computed from the CSS's
+least 190 px between its buttons on both systems, nine buttons each:
+before it the Sidebar's, Back, Forward, Reload, Home and New, after it
+the shield, ☰ on Linux or the gear on the Mac (D180; on the Mac it is
+Settings: the Human, 2026-11-24), and last the bell, the one button of
+Notices and Downloads (the Human, 2026-12-05). Computed from the CSS's
 numbers, not measured (the `settings` integration scenario measures the
 bar at 600 px). This fails if the minimum width is lowered, or a button
 joins the bar, without room for the field.
@@ -13427,8 +13766,9 @@ joins the bar, without room for the field.
 ```rust
 #[test]
 fn the_bar_fits_at_the_minimum_width() {
-    let field = |buttons: u32| MIN_WIDTH - 2 * DOWNLOADS_INSET - buttons * BUTTON_STEP - 8;
-    assert_eq!(field(9), 234, "rows, back, forward, reload, home, new, shield, downloads, ☰");
+    let field = |buttons: u32| MIN_WIDTH - 2 * BAR_INSET - buttons * BUTTON_STEP - 8;
+    assert_eq!(field(9), 234, "rows, back, forward, reload, home, new, shield, ☰, bell");
+    assert_eq!(FIELD_X + FIELD_RIGHT + field(9), MIN_WIDTH, "the suggestion list's insets are the field's");
     assert!(field(9) >= 190);
 }
 ```
@@ -13462,7 +13802,7 @@ fn the_menu_button_works_as_each_system_expects() {
     let (menu, settings) = (ChromeMessage::ToggleMenu {}, ChromeMessage::OpenSettings {});
     assert!(MenuButton::Menu.takes(&menu) && !MenuButton::Menu.takes(&settings), "Linux: the menu, no Settings from ☰ itself");
     assert!(MenuButton::Settings.takes(&settings) && !MenuButton::Settings.takes(&menu), "the Mac: the Settings window, no ☰ menu");
-    for other in [ChromeMessage::ClosePopup {}, ChromeMessage::ToggleDownloads {}, ChromeMessage::Back {}] {
+    for other in [ChromeMessage::ClosePopup {}, ChromeMessage::ToggleRightPane {}, ChromeMessage::Back {}] {
         assert!(MenuButton::Menu.takes(&other) && MenuButton::Settings.takes(&other), "{other:?} is taken on both");
     }
 
@@ -13587,6 +13927,54 @@ fn the_pages_trust_lists_are_the_members() {
     assert!(!list.contains("data-member"), "At launch is not a member");
     let state = serde_json::to_value(MEMBERS.map(|m| (m, Link::Safer))).unwrap();
     assert_eq!(state, serde_json::json!([["blocking", "always-safer"], ["site-data", "always-safer"], ["history", "always-safer"], ["address-passwords", "always-safer"]]));
+}
+```
+
+The page's tabs (the Human, 2026-12-05) are a tablist of two, General
+then Trust, each a tab naming its panel (`aria-controls`) and named by
+it (`aria-labelledby`), General shown first and the only one in the Tab
+order; General's panel holds the General and Terminal groups, Trust's
+the Trust and Block lists groups, and every control is in one of the
+two. This fails if a group is in the wrong tab, a control is outside
+both panels, or the tabs and panels don't name each other.
+
+```rust
+#[test]
+fn the_settings_pages_tabs_hold_their_groups() {
+    let page = include_str!("../assets/chrome/settings.html");
+    let body = &page[page.find("<body>").unwrap()..];
+    let tabs = &body[body.find(r#"role="tablist""#).unwrap()..body.find("<main>").unwrap()];
+    assert_eq!(
+        tabs.matches(r#"role="tab""#).count(),
+        2,
+        "General and Trust, no more (Parts and Develop come later)"
+    );
+    for (tab, selected, index) in [("general", "true", "0"), ("trust", "false", "-1")] {
+        let want = format!(
+            r#"id="tab-{tab}" type="button" role="tab" aria-selected="{selected}" aria-controls="panel-{tab}" tabindex="{index}""#
+        );
+        assert!(tabs.contains(&want), "{want}");
+        assert!(body.contains(&format!(r#"<div id="panel-{tab}" role="tabpanel" aria-labelledby="tab-{tab}""#)), "{tab}'s panel");
+    }
+    assert!(tabs.find(">General<").unwrap() < tabs.find(">Trust<").unwrap(), "General first");
+    let general = body.find(r#"id="panel-general""#).unwrap();
+    let trust = body.find(r#"id="panel-trust""#).unwrap();
+    let end = body.find("</main>").unwrap();
+    assert!(body[trust..].starts_with(r#"id="panel-trust" role="tabpanel" aria-labelledby="tab-trust" hidden>"#), "Trust's hidden at first");
+    let at = |id: &str| body.find(&format!(r#"id="{id}""#)).unwrap_or_else(|| panic!("{id}"));
+    for id in ["general-head", "home", "choose-downloads", "zoom", "appearance", "terminal-head", "option-as-meta"] {
+        assert!((general..trust).contains(&at(id)), "{id} is in General's panel");
+    }
+    for id in ["trust-head", "trust-note", "trust-blocking", "trust-at-launch", "lists-head", "check-lists", "lists-updated"] {
+        assert!((trust..end).contains(&at(id)), "{id} is in Trust's panel");
+    }
+    let tablist = body.find(r#"role="tablist""#).unwrap()..body.find("<main>").unwrap();
+    for control in ["<input", "<select", "<button"] {
+        for (i, _) in body.match_indices(control) {
+            let a_tab = control == "<button" && tablist.contains(&i);
+            assert!(a_tab || (general..end).contains(&i), "a {control} outside the tabs and panels");
+        }
+    }
 }
 ```
 
@@ -15052,5 +15440,251 @@ fn the_tabs_items_act_only_on_what_their_lists_hold() {
     assert_eq!(ui.tab_asked(&remove(&lane), &[]), TabAsked::Changed, "control");
     assert_eq!(ui.tab_asked(&remove(&lane), &[]), TabAsked::Nothing, "gone");
     assert_eq!(ui.tab_asked(&PaneMessage::MoreHistory {}, &visits), TabAsked::Nothing);
+}
+```
+
+## A Markdown page's mode (W5)
+
+`md` is a Markdown page; `modes` is main's `Modes` for the tests.
+
+```rust
+fn md(id: &str, url: &str) -> Page {
+    Page { id: id.into(), title: String::new(), url: url.into(), kind: Kind::Page, zoom: None }
+}
+
+fn modes(set: &[(&str, &str, Mode)]) -> Modes {
+    set.iter().map(|&(id, url, mode)| (id.to_string(), (url.to_string(), mode))).collect()
+}
+```
+
+A split is its two halves side by side, the editor first, at one
+address. Closing either half leaves the other as itself, alone: the
+editor in Edit, the preview in Preview (the Human, 2026-12-05). A half
+moved away is alone the same way, and so are halves out of order or at
+other addresses. A whole split is left as it is, and a page at an address
+other than its mode's has none. This fails if a broken pair keeps a
+split's mode, or a whole one loses it.
+
+```rust
+#[test]
+fn a_split_half_alone_is_itself() {
+    let a = "file:///n/a.md";
+    let whole = Navigator::from_items(vec![loose(row_with("e1", vec![md("e2", a), md("e3", a)]))]);
+    let split = modes(&[("e2", a, Mode::SplitEdit), ("e3", a, Mode::SplitPreview)]);
+    let mut kept = split.clone();
+    whole.unsplit(&mut kept);
+    assert_eq!(kept, split, "a whole split is kept");
+
+    let editor_alone = Navigator::from_items(vec![loose(row_with("e1", vec![md("e2", a)]))]);
+    let mut m = split.clone();
+    editor_alone.unsplit(&mut m);
+    assert_eq!(m, modes(&[("e2", a, Mode::Edit)]), "the preview closed: the editor, in Edit");
+
+    let preview_alone = Navigator::from_items(vec![loose(row_with("e1", vec![md("e3", a)]))]);
+    let mut m = split.clone();
+    preview_alone.unsplit(&mut m);
+    assert!(m.is_empty(), "the editor closed: the preview, in Preview");
+
+    let apart = Navigator::from_items(vec![loose(row_with("e1", vec![md("e2", a)])), loose(row_with("e4", vec![md("e3", a)]))]);
+    let mut m = split.clone();
+    apart.unsplit(&mut m);
+    assert_eq!(m, modes(&[("e2", a, Mode::Edit)]), "moved apart: each alone");
+
+    let swapped = Navigator::from_items(vec![loose(row_with("e1", vec![md("e3", a), md("e2", a)]))]);
+    let mut m = split.clone();
+    swapped.unsplit(&mut m);
+    assert_eq!(m, modes(&[("e2", a, Mode::Edit)]), "the preview first is no split");
+
+    let between = Navigator::from_items(vec![loose(row_with("e1", vec![md("e2", a), md("e5", "file:///n/b.md"), md("e3", a)]))]);
+    let mut m = split.clone();
+    between.unsplit(&mut m);
+    assert_eq!(m, modes(&[("e2", a, Mode::Edit)]), "a page between them breaks the pair");
+
+    let mut gone = modes(&[("e2", "file:///n/b.md", Mode::Edit)]);
+    whole.unsplit(&mut gone);
+    assert!(gone.is_empty(), "a mode at another address is forgotten");
+}
+```
+
+`split_beside` adds the preview right after the editor, at its address
+and with its title, with the editor still focused, and only while the
+lane has room. This fails if the new page goes elsewhere, or a lane of
+three gains a fourth.
+
+```rust
+#[test]
+fn a_split_adds_its_preview_beside_the_editor_while_the_lane_has_room() {
+    let a = "file:///n/a.md";
+    let mut editor = md("e2", a);
+    editor.title = "a.md".into();
+    let mut n = Navigator::from_items(vec![loose(row_with("e1", vec![md("e4", "https://x.test/"), editor, md("e5", "https://y.test/")]))]);
+    assert!(!n.lane_has_room("e2"));
+    assert_eq!(n.split_beside("e2"), None, "a lane of three");
+    n.close("e5");
+    n.select_page("e1", "e2");
+    assert!(n.lane_has_room("e2"));
+    let new = n.split_beside("e2").expect("room for the preview");
+    let row = &n.rows()[0];
+    assert_eq!(row.pages.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["e4", "e2", new.as_str()]);
+    assert_eq!((row.pages[2].url.as_str(), row.pages[2].title.as_str(), row.pages[2].kind), (a, "a.md", Kind::Page));
+    assert_eq!(n.focused_page().map(|p| p.id.as_str()), Some("e2"), "the editor stays focused");
+}
+```
+
+The file keeps a split over a restart (E5): each Markdown page's mode is
+written beside it, but Preview, which is no mode, and read back, so the
+pair is a split again. A mode on a page that isn't a Markdown page isn't
+written. This fails if a mode is lost, written where it means nothing, or
+read back as another.
+
+```rust
+#[test]
+fn modes_are_written_beside_their_pages_and_read_back() {
+    let a = "file:///n/a.md";
+    let n = Navigator::from_items(vec![
+        loose(row_with("e1", vec![md("e2", a), md("e3", a)])),
+        loose(row_with("e4", vec![md("e5", "file:///n/b.md"), md("e6", "https://x.test/")])),
+    ]);
+    let set = modes(&[
+        ("e2", a, Mode::SplitEdit),
+        ("e3", a, Mode::SplitPreview),
+        ("e5", "file:///n/b.md", Mode::Edit),
+        ("e6", "https://x.test/", Mode::Edit),
+    ]);
+    let text = n.to_toml_saved(&Marks::new(), &set);
+    assert!(text.starts_with("version = 7\n"), "{text}");
+    assert_eq!(text.matches("mode = ").count(), 3, "the web page's mode isn't written\n{text}");
+    assert!(text.contains("url = \"file:///n/a.md\"\nkind = \"page\"\nmode = \"split-edit\"\n"), "{text}");
+    assert!(text.contains("mode = \"split-preview\"\n") && text.contains("mode = \"edit\"\n"), "{text}");
+    let (again, _, read) = Navigator::read_toml_saved(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    let mut want = set.clone();
+    want.remove("e6");
+    assert_eq!(read, want);
+    assert_eq!(again.to_toml_saved(&Marks::new(), &read), text);
+}
+```
+
+A new document (W5) is left out of the file, with its mode: its page,
+and a row or a split it leaves with no page, so the lane isn't
+restored, while the rest of the row, and a section it leaves empty, are
+written and read back. No file holds a `mako-new` address. This fails if
+a new document's address reaches the file, or an emptied row is written.
+
+```rust
+#[test]
+fn new_documents_are_left_out_of_the_file() {
+    let a = "file:///n/a.md";
+    let n = Navigator::from_items(vec![
+        loose(row_with("e10", vec![md("e1", a), md("e2", "mako-new:1")])),
+        loose(row_with("e11", vec![md("e3", "mako-new:2"), md("e4", "mako-new:2")])),
+        section("e12", "Notes", vec![row_with("e13", vec![md("e5", "mako-new:3")])]),
+    ]);
+    let set = modes(&[("e2", "mako-new:1", Mode::Edit), ("e3", "mako-new:2", Mode::SplitEdit), ("e4", "mako-new:2", Mode::SplitPreview)]);
+    let text = n.to_toml_saved(&Marks::new(), &set);
+    assert!(!text.contains("mako-new") && !text.contains("mode = "), "{text}");
+    let (again, _, read) = Navigator::read_toml_saved(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    assert!(read.is_empty());
+    let rows: Vec<(String, Vec<String>)> =
+        again.rows().iter().map(|r| (r.id.clone(), r.pages.iter().map(|p| p.id.clone()).collect())).collect();
+    assert_eq!(rows, [("e10".to_string(), vec!["e1".to_string()])]);
+    assert!(matches!(&again.items()[1], Item::Section(s) if s.id == "e12" && s.rows.is_empty()), "the section stays, empty");
+}
+```
+
+A new document's pill reads "Markdown" under its title, and has no
+tooltip while it isn't running: its address is never shown. This fails
+if the address shows on hover, or the line says "Empty".
+
+```rust
+#[test]
+fn a_new_documents_pill_shows_no_address() {
+    let n = Navigator::from_items(vec![loose(row_with("r1", vec![md("e1", "mako-new:1")]))]);
+    let mut ui = Ui::new(n, String::new());
+    assert!(ui.rows.set_title("e1", "Untitled"));
+    let pill = ui.pane(|_| false).rows[0].pages[0].clone();
+    assert_eq!((pill.title.as_str(), pill.detail.as_str(), pill.tooltip.as_str()), ("Untitled", "Markdown", ""));
+    assert!(!pill.can_add_favorite, "a new document can't be a favorite");
+}
+```
+
+A version-6 file has no modes: one written by hand in it is dropped, and
+it reads with every Markdown page a preview, as before W5, and is saved
+as version 7. A mode that isn't one of the four is no mode (a preview),
+and the file still reads; a split's other half, then alone, is itself.
+This fails if an older file's mode is honoured, or a bad one damages the
+file.
+
+```rust
+#[test]
+fn an_older_or_bad_mode_is_a_preview() {
+    let page = |id: &str, mode: &str| format!("\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"file:///n/a.md\"\nkind = \"page\"\n{mode}");
+    let file = |version: u32, first: &str, second: &str| format!("version = {version}\n{}{}{}", item_toml("e1"), page("e2", first), page("e3", second));
+    let split = ("mode = \"split-edit\"\n", "mode = \"split-preview\"\n");
+    let (_, _, read) = Navigator::read_toml_saved(&file(6, split.0, split.1)).unwrap();
+    assert!(read.is_empty(), "version 6 has no modes");
+    let (n, _, read) = Navigator::read_toml_saved(&file(7, split.0, split.1)).unwrap();
+    assert_eq!(read.len(), 2, "control: version 7 reads them");
+    assert!(n.to_toml_saved(&Marks::new(), &Modes::new()).starts_with("version = 7\n"));
+    for bad in ["mode = \"split\"\n", "mode = 1\n", "mode = \"Edit\"\n", "mode = [\"edit\"]\n"] {
+        let (n, _, read) = Navigator::read_toml_saved(&file(7, bad, split.1)).unwrap_or_else(|d| panic!("{bad}: {d:?}"));
+        assert!(read.is_empty(), "{bad}: no mode, and the preview alone is itself");
+        assert_eq!(n.rows()[0].pages.len(), 2, "{bad}: the rest reads");
+    }
+}
+```
+
+A version-7 file holds W6's link marks and W5's modes together: a file
+link on an HTML lane, a Markdown page's link on a table's lane, and a
+Markdown page in Edit, each read back as written, and written again as
+version 7 with all three. A version-6 file, as W6's builds wrote it,
+keeps its marks, the `file` mark among them. This fails if the merged
+format drops either change, or a W6 file loses its marks.
+
+```rust
+#[test]
+fn version_7_holds_link_marks_and_modes() {
+    let page = |id: &str, url: &str, extra: &str| format!("\n[[item.page]]\nid = \"{id}\"\ntitle = \"\"\nurl = \"{url}\"\nkind = \"page\"\n{extra}");
+    let body = |version: u32, mode: &str| {
+        format!(
+            "version = {version}\n{}{}{}{}",
+            item_toml("e1"),
+            page("e2", "file:///s/z.html", "link = \"file\"\n"),
+            page("e3", "file:///s/t.csv", "link = \"page\"\n"),
+            page("e4", "file:///s/n.md", mode),
+        )
+    };
+    let want = marks(&[("e2", "file:///s/z.html", LinkFrom::File), ("e3", "file:///s/t.csv", LinkFrom::Page)]);
+    let (n, read, modes) = Navigator::read_toml_saved(&body(7, "mode = \"edit\"\n")).unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(read, want);
+    assert_eq!(modes.get("e4").map(|(u, m)| (u.as_str(), *m)), Some(("file:///s/n.md", Mode::Edit)));
+    let text = n.to_toml_saved(&read, &modes);
+    assert!(text.starts_with("version = 7\n"), "{text}");
+    assert!(text.contains("link = \"file\"\n") && text.contains("link = \"page\"\n") && text.contains("mode = \"edit\"\n"), "{text}");
+    let (_, again, modes_again) = Navigator::read_toml_saved(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
+    assert_eq!((again, modes_again), (read, modes));
+    let (_, six, none) = Navigator::read_toml_saved(&body(6, "")).unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(six, want, "a W6 version-6 file keeps its marks");
+    assert!(none.is_empty());
+}
+```
+
+A Markdown page's two views share its place by its mode: in Edit and in
+a split's editor the editor fills it; in Preview the bar is the top 40 px
+and the preview the rest, together the whole place; a split's preview
+fills it alone. A place shorter than the bar is all bar. This fails if
+the two overlap or leave a gap, or a split's preview gets a bar.
+
+```rust
+#[test]
+fn a_markdown_pages_views_share_its_place_by_mode() {
+    let place = Rect { x: 300, y: 44, width: 600, height: 700 };
+    assert_eq!(markdown_places(place, Mode::Edit), (Some(place), None));
+    assert_eq!(markdown_places(place, Mode::SplitEdit), (Some(place), None));
+    assert_eq!(markdown_places(place, Mode::SplitPreview), (None, Some(place)));
+    let (bar, preview) = markdown_places(place, Mode::Preview);
+    assert_eq!(bar, Some(Rect { height: MARKDOWN_BAR_HEIGHT, ..place }));
+    assert_eq!(preview, Some(Rect { y: 44 + MARKDOWN_BAR_HEIGHT, height: 700 - MARKDOWN_BAR_HEIGHT, ..place }));
+    let short = Rect { height: 10, ..place };
+    assert_eq!(markdown_places(short, Mode::Preview), (Some(short), Some(Rect { y: 54, height: 0, ..short })));
 }
 ```

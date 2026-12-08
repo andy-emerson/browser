@@ -1,6 +1,6 @@
 //! No colour in our interface (VP-P2, D141; the Human's standing rule "no colour", which
 //! D130 states for the shield): every colour our own pages name (every
-//! page the browser builds in: the bar, the rows pane, the downloads panel,
+//! page the browser builds in: the bar, the rows pane, the right pane,
 //! the find bar, the popup, the settings page, the launcher, the terminal
 //! page, a table's grid and the error page) is a grey, its
 //! red, green and blue equal, in both colour schemes, and so is every colour
@@ -76,12 +76,13 @@ const PAGES: &[(&str, usize, bool)] = &[
     ("assets/error/error.html", 8, true),
     ("assets/chrome/card.html", 8, true),
     ("assets/chrome/index.html", 22, true),
-    ("assets/chrome/downloads.html", 10, true),
+    ("assets/chrome/suggest.html", 10, true),
     ("assets/chrome/find.html", 12, true),
     ("assets/chrome/popup.html", 16, true),
     ("assets/chrome/notices.html", 16, true),
     ("assets/chrome/settings.html", 20, true),
     ("assets/launcher/launcher.html", 10, true),
+    ("assets/editor/editor.html", 10, true),
     ("assets/terminal/terminal.html", 4, false),
     ("assets/table/table.html", 20, true),
 ];
