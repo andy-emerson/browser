@@ -1711,31 +1711,67 @@ fn read_at(file: &mut File, offset: u64, len: u64, size: u64) -> Result<Vec<u8>>
 ## The whole table
 
 A sort or a filter needs every row (W7-d), so for them the table is read
-whole, into Rust, once, and kept by the caller (the grid's reader thread)
-as a `Whole`. Before anything is read, the table's size in memory is
+whole, into Rust, once, and kept by the caller as a `Whole`. Nothing
+calls `whole` or `estimate` yet: W7's sort and filter (its tasks 3 and 4)
+are to call them from the grid's reader thread, so that until then
+"off the UI thread" is the design, not something a test has seen. Before anything is read, the table's size in memory is
 estimated from what the file says about itself, and compared with the
 memory the system has available at that moment: if the estimate times
 `HEADROOM` fits, the table is read; if not, the request is refused with
 `NotHeld::TooLarge`, whose message the caller shows as a notice. There is no fixed
 cap: a machine with the memory sorts a table of any size.
 
-The estimate is an upper bound on what the read holds (below), never a
-guess that could be under: a table that is read must not then take the
-browser down for want of memory. Where the file doesn't say enough to
-bound it, the answer is that it can't be told (`NotHeld::Unknown`), not
-a low guess.
+The estimate is an upper bound on the bytes the read's arrays have in
+use (below), never a guess that could be under: a table that is read
+must not then take the browser down for want of memory. Where the file
+doesn't say enough to bound it, the answer is that it can't be told
+(`NotHeld::Unknown`), not a low guess. Bytes in use are what Arrow's
+`get_slice_memory_size` counts, a shared dictionary once; the readers'
+builders allocate more than they use (16.0 MB in use was 20.8 MB
+allocated for a 12 MB CSV file, in review), and the bound doesn't cover
+that slack. `HEADROOM` does.
 
 `HEADROOM`, 4.5, is chosen above what W7's first task measured
-(`tests/measure/w7.sh`): the worst peak of a read, sort and filter was
+(`tests/measure/w7.sh`): the worst peak of the process's resident memory
+over a read, sort and filter (which includes the allocator's slack) was
 3.85 to 3.96 times that probe's estimate, over 14 files in every format at
 100,000 and 1,000,000 rows. That probe joined the batches into one and
 kept a sorted and a filtered copy of the table, most of that peak; here
 the batches are held as read, and a sort and a filter are row numbers (4
 bytes a row), so the peak should be lower. The probe's CSV and JSON
-estimate was a sample, near what is held for its files, where this one
-is a bound at or above it (1.0 to 1.8 times what is held in the tests),
-so the factor is applied to a larger figure. Neither has been measured
-again on this code.
+estimate was a sample, near what is in use for its files, where this one
+is a bound at or above it, so the factor is applied to a larger figure.
+Neither has been measured again on this code.
+
+### What the bound costs
+
+The bound is loose where the file holds little of what is kept, and so
+it asks for more memory than the read will use, and refuses some tables
+that would fit. Measured (`how_loose_the_text_estimate_is` and the other
+estimate tests in `table.tests.md`; 20,000-row files):
+
+| File | Estimate ÷ in use | Estimate ÷ file |
+|---|---|---|
+| JSON, 30 keys and one-digit values | 4.83 | 1.21 |
+| JSON, the rule table | 1.79 | 1.25 |
+| CSV of one-digit numbers, 10 columns | 1.23 | 3.06 |
+| CSV, half its rows one field of 10 | 1.08 | 1.88 |
+| CSV, rows of commas only after full ones | 1.20 | |
+| Parquet, the rule table (text as a dictionary) | 1.87 | |
+| Arrow IPC | 1.00 | |
+
+The memory free a sort needs is the estimate times 4.5: about 5.4 to 5.6
+GB for a 1 GB JSON file of those kinds, and about 14 GB for a 1 GB CSV
+file of small numbers (whose values are smaller than their offsets).
+Parquet files a bound can't be found for (`NotHeld::Unknown`, below) are
+refused however much memory there is.
+
+Finding the bound for CSV or JSON passes over the whole file twice: the
+walk that counts its rows (none if the grid has counted them already) and
+a check of its bytes. In a release build from the page cache that is 106
+ms for a 38 MB CSV file and 206 ms for 70 MB of JSON (the timing test),
+about 3 s a gigabyte. The read then passes over it again, so a first
+sort or filter reads a CSV or JSON file up to three times.
 
 `WHOLE_ROWS` is how many rows a whole read decodes at once.
 
@@ -1793,39 +1829,50 @@ doesn't say enough to bound it:
   bytes, 4 bytes of offset and a bit of its null bitmap, plus, once a
   column per piece the read decodes (below), one more offset and the
   bitmap's last byte. A value's bytes are never more than its text in
-  the file: quotes, separators, escapes and JSON's keys are dropped, and
-  JSON written back as text (`AsText`) is compact. The one exception is
-  a byte that isn't UTF-8, replaced by a 3-byte `�` (see `decode`). So
-  the bound is the rows (the walk's exact count, `Text::count`) times
-  the columns times 4.125, plus 5 bytes a column for each piece, plus the
-  file's bytes after the header, plus 2 bytes for each byte that isn't
-  UTF-8 (`not_utf8`, one pass over the file). A value a record lacks (a
-  short CSV row padded with nulls, a JSON object without some keys) costs
-  its offset and bit with no byte in the file, which is why the rows and
-  columns are counted rather than the bytes scaled. The pieces are
-  bounded by the read's own rule (`fit`): each is `WHOLE_ROWS` records or
-  stops where the next record would take it past the budget, so the
-  short ones, together with the record after each, cost more than the
-  budget each, and there are fewer than twice the read's whole cost over
-  the budget. Finding the bound walks the file and checks its UTF-8: in
-  a release build, 117 ms for a 38 MB CSV file and 165 ms for 70 MB of
-  JSON (the timing test).
-- **Parquet:** per column chunk, its values (nulls included) times what
-  each costs as the Arrow type it is read as (the schema's leaves, in
-  order: a struct's fields, a list's or map's items): a fixed-width
-  type's width (a decimal's 16 or 32 bytes however small its pages, a
-  dictionary's key and value), text's or binary's offset, view or key;
-  plus a byte for its null bits and 8 for each level of lists it is in
-  (their offsets). Text and binary add their data: the decoded size, when
-  the writer recorded it; else, for pages written plain or as
-  `DELTA_LENGTH_BYTE_ARRAY`, which hold every value's bytes, the pages'
-  size; for a dictionary, its longest value times the values, plus the
-  pages (for pages that fell back to plain), the dictionary page read for
-  it (only when the chunk is at most the budget). A chunk written as
-  `DELTA_BYTE_ARRAY`, which stores each value as a change from the one
-  before, so that its pages bound nothing, or in any other encoding, an
-  unreadable dictionary, or a schema whose leaves don't match the file's
-  columns, is `None`. Plus 32 bytes a column for each batch read.
+  the file (quotes, separators, escapes and JSON's keys are dropped), with
+  two exceptions: a byte that isn't UTF-8 is replaced by a 3-byte `�` (see
+  `decode`), and a JSON value nested in an object or list is written back
+  by `serde_json` (`AsText`), which escapes a raw control character (one
+  below U+0020; JSON's own rules forbid them unescaped, but Arrow's reader
+  takes them) as up to 6 bytes (`\u0001`). It escapes nothing else the
+  file doesn't already hold escaped: quotes and backslashes in a string
+  are escaped in the file too, and other characters are written as they
+  are. So the bound is the rows (the walk's exact count, `Text::count`)
+  times the columns times 4.125, plus 5 bytes a column for each piece,
+  plus the file's bytes after the header, plus 2 bytes for each byte that
+  isn't UTF-8 and, for JSON, 5 for each control byte other than a line's
+  end (`scan`, one pass over the file counting both). A value a record
+  lacks (a short CSV row padded with nulls, a JSON object without some
+  keys) costs its offset and bit with no byte in the file, which is why
+  the rows and columns are counted rather than the bytes scaled. The
+  pieces are bounded by the read's own rule (`fit`): each is `WHOLE_ROWS`
+  records or stops where the next record would take it past the budget,
+  so the short ones, together with the record after each, cost more than
+  the budget each, and there are fewer than twice the read's whole cost
+  over the budget.
+- **Parquet:** a top-level text or binary column whose every chunk is
+  written with a dictionary is read as an Arrow dictionary (an `Int32`
+  key a value, and the row group's dictionary once, shared by its
+  batches): it costs its values times 5 (the key and a null bit), twice
+  the dictionary's bytes and 8 bytes an entry (a batch whose pages fell
+  back from the dictionary to plain packs a dictionary of its own), and
+  the chunk's pages (those plain pages' bytes). Every other column chunk
+  costs its values (nulls included) times what each costs as the Arrow
+  type it is read as (the schema's leaves, in order: a struct's fields, a
+  list's or map's items): a fixed-width type's width (a decimal's 16 or
+  32 bytes however small its pages, a dictionary's key and value), text's
+  or binary's offset, view or key; plus a byte for its null bits and 8 for
+  each level of lists it is in (their offsets). Text and binary there add
+  their data: the decoded size, when the writer recorded it; else, for
+  pages written plain or as `DELTA_LENGTH_BYTE_ARRAY`, which hold every
+  value's bytes, the pages' size; for a dictionary (in a list or struct),
+  its longest value times the values, plus the pages. A dictionary page is
+  read for its size and longest value when its own stored size (from its
+  offset to the first data page) is at most the budget. A chunk written
+  as `DELTA_BYTE_ARRAY`, which stores each value as a change from the one
+  before, so that its pages bound nothing, or in any other encoding, a
+  dictionary that can't be read, or a schema whose leaves don't match the
+  file's columns, is `None`. Plus 32 bytes a column for each batch read.
 - **Arrow IPC:** every record batch's `decoded_size` (its body, and when
   compressed the uncompressed lengths), and the dictionaries'. Arrow's
   decompression stops at those lengths, so this is an upper bound on the
@@ -1878,9 +1925,15 @@ impl Table {
 A whole read of CSV or JSON reads its records `WHOLE_ROWS` at a time,
 each piece as a window's read is (`fit`, then `decode`, which replaces
 bytes that aren't UTF-8): so a record too long for one read is an error
-here too, naming its row. Parquet is read in batches of `WHOLE_ROWS`, and
-Arrow IPC batch by batch as the file has them; each checks that it read
-the rows its file's footer or headers count.
+here too, naming its row. Parquet is read a row group at a time, in
+batches of `WHOLE_ROWS`, so that no batch spans two row groups'
+dictionaries (a dictionary column's text is then never decoded as plain
+text, which a batch across two dictionaries would be), with the
+dictionary columns above asked for as dictionaries; what the grid shows
+and how they sort and compare are the same as for plain text (Arrow's
+display, comparators and comparisons take dictionaries). Arrow IPC is
+read batch by batch as the file has them. Each checks that it read the
+rows its file's footer or headers count.
 
 ```rust
 struct Scanned {

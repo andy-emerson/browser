@@ -980,17 +980,21 @@ fn parquet_dictionary_text_reads_from_the_row_asked_within_the_budget() {
 ## The whole table
 
 `held_whole` opens a file and reads it whole whatever the memory
-available; `held_bytes` counts what it holds, the values' bytes
-(`get_slice_memory_size`), as W7's measure counted them. Each format's
-estimate is at or above what the table holds once read, over the rule
-table (20,000 rows, Parquet in row groups of 6,000), and within twice it
-(three times for JSON, whose keys are in the file but not held); a
-compressed Arrow file is estimated at its decoded size. The CSV and JSON
-bound holds where a sample's scaling fell far under: rows padded with
-nulls or of commas only after 1,000 full rows, over 2, 10 and 100
-columns; JSON objects with 1 of 50 keys after 1,000 with all 50; long
-records then short ones, and short then long; and bytes that aren't
-UTF-8, whose count is checked too.
+available; `held_bytes` counts the bytes its arrays have in use
+(`get_slice_memory_size`), a dictionary shared by several batches once,
+not what the allocator gave them. Each format's estimate is at or above
+what the table has in use once read, over the rule table (20,000 rows,
+Parquet in row groups of 6,000), and within twice it (three times for
+JSON, whose keys are in the file but not kept); a compressed Arrow file
+is estimated at its decoded size. The CSV and JSON bound holds where a
+sample's scaling fell far under: rows padded with nulls or of commas only
+after 1,000 full rows, over 2, 10 and 100 columns; JSON objects with 1 of
+50 keys after 1,000 with all 50; long records then short ones, and short
+then long; bytes that aren't UTF-8; and JSON whose nested strings hold
+raw control characters, which are written back escaped. The counts of
+both are checked. `how_loose_the_text_estimate_is` measures how far over
+the bound is, against what is in use and against the file's size, for
+the cases `table.md` ("What the bound costs") lists.
 
 ```rust
 fn held_bytes(batches: &[RecordBatch]) -> Result<u64> {
@@ -1307,6 +1311,13 @@ off so that no decoded size is recorded: as a dictionary, the estimate
 is at or above what is held (Decimal128 and Decimal256 dictionary columns
 beside it); with statistics, too; as `DELTA_BYTE_ARRAY`, it can't be told
 and the table is refused with its own message.
+
+Parquet text written with a dictionary is held as a dictionary: a
+million short values and one of 10 KB are estimated in megabytes, not in
+the gigabytes their longest value times their count would be, and they
+show, filter (NOT included) and sort as text. A chunk of 75 MB whose
+dictionary fell back to plain pages is estimated, its dictionary page
+read by its own size.
 
 Filter values for the types beyond the ones the readers give CSV and
 JSON: times, small decimals, half floats, durations and binary, each
