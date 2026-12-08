@@ -1328,13 +1328,26 @@ can't be told; the chunk's headers are read once and kept.
 
 The page-header parser against inputs made to break it: a whole header
 parses; field 2 sent as an `i64`, a lone stop byte, a header without its
-stored size, a negative size, a data page without its own header, the
-14-byte input whose field id passes an `i16`, and a cut header are each
-no header. Then 200,000 inputs, random or mutated from a dictionary and
-a data page header (bytes changed, bits flipped, cut, inserted), seeded
-so a failure repeats: none panics, and each that parses has every field
-its kind requires. A Parquet chunk of over 4 MB, zeroed, is "can't tell"
-at its first header, in well under 2 seconds.
+stored size, a negative size, a size past an `i32`, a data page whose
+count is in a dictionary page's sub-header, a data page without its own
+header, the 14-byte input whose field id passes an `i16`, and a cut
+header are each no header. Then 200,000 inputs, random or mutated from a
+dictionary and a data page header (bytes changed, bits flipped, cut,
+inserted), seeded so a failure repeats: none panics, and each that
+parses has every field its kind requires. A Parquet chunk of over 4 MB,
+zeroed, is "can't tell" at its first header, in well under 2 seconds.
+
+The estimate's own decompression: a plain dictionary page compressed
+each way Parquet allows (Snappy, GZIP, Brotli, Zstd, LZ4 raw, LZ4 in
+Hadoop's framing and as a frame) decodes to itself, and to nothing when
+its header claims one byte less; 100 MB of zeros compressed by GZIP,
+Brotli, Zstd and LZ4 frames, claiming 1 MB, is refused (printing how
+long). Real files written with each codec have their dictionary read and
+estimated at or above what is in use. Chunks made by hand (8-byte index
+pages; headers of 4 KB) are walked in at most one read per 64 KB, and a
+page that runs past its chunk's end is "can't tell". A null key whose
+value lies past its own dictionary, though inside the next one, sorts as
+empty.
 
 Filter values for the types beyond the ones the readers give CSV and
 JSON: times, small decimals, half floats, durations and binary, each

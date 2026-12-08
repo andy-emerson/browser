@@ -1759,8 +1759,12 @@ column, a filter on it and a sort of the rows it kept:
 | CSV, the rule table | 1.30 | 1.67 | 1.75 |
 | JSON, the rule table | 0.73 | 0.97 | 1.02 |
 
-The worst is 2.57, under 4.5 (an earlier run of the same files gave
-2.56; JSON's ran 1.17 then). These are seven files on one machine
+The worst is 2.57, under 4.5, and the same in every run so far (2.54 to
+2.57). JSON's is the one that moves between runs: 1.02 in six runs in a
+row here, 1.17 in an earlier run of this code's predecessor, and 0.91,
+1.13 and 1.18 (read, sort, filter and sort) in a reviewer's run on
+another machine; the allocator's timing of returning memory may be what
+moves it. These are seven files on one machine
 (Linux), not a proof: a table whose sort keys are many text columns, or
 a file shaped unlike these, can go higher, and nothing here has run on
 a Mac.
@@ -1907,9 +1911,11 @@ doesn't say enough to bound it:
   dictionary-encoded values as the more of the pages' count and the
   footer's. A dictionary page is read, for its size and longest value,
   only when its header gives its decoded size, as the format requires,
-  and that is at most the budget; it is read once per chunk, and what the
-  chunk's headers said is kept for the table's life (`pages_read`), so a
-  sort after an estimate doesn't read them again. A page written as `DELTA_BYTE_ARRAY`,
+  and that is at most the budget, and it is decompressed here to at most
+  that size (see "Reading page headers"). What a chunk's headers said is
+  kept for the table's life (`pages_read`, by the chunk's place and
+  length), so a later estimate, or the read's choice of dictionary
+  columns, doesn't walk them or decompress the dictionary again. A page written as `DELTA_BYTE_ARRAY`,
   which stores each value as a change from the one before, so that its
   size bounds nothing, or in any other encoding, a header that can't be
   read, a dictionary page too large or unreadable, or a schema whose
@@ -2395,26 +2401,57 @@ struct Pages {
 ### Reading page headers
 
 A Parquet file is data from anywhere, and its page headers are read here
-by hand (Arrow's own parser is private to its crate), so the parser
-takes nothing on trust. A header is a Thrift compact struct; `Thrift`
-reads its fields, skipping those it doesn't need of any type, at most 32
-structs deep, with every length checked against the bytes and every
-field id kept to an `i16`, as Thrift's are, so no input can make it read
-past its bytes, overflow or recurse without end. `page_header` keeps a
-header only when the fields the format requires are there with the
-types it gives them: the page's type and its decoded and stored sizes,
-each an `i32` and not below zero, and for a data or dictionary page its
-own header's count of values and encoding. Anything less is no header,
+by hand (Arrow's own parser is private to its crate). What is trusted is
+only what the walk can't check: the footer's offsets, sizes and counts of
+values for each column chunk (checked against the file's length, and
+bounding the walk), and that a header which parses describes its page.
+A header is a Thrift compact struct; `Thrift` reads its fields, skipping
+those it doesn't need of any type, at most 32 structs deep, with every
+length checked against the bytes and every field id kept to an `i16`, as
+Thrift's are, so no input makes it read past its bytes, overflow or
+recurse without end. `page_header` keeps a header only when the fields
+the format requires are there with the types it gives them: the page's
+type and its decoded and stored sizes, each an `i32` from 0 to
+`i32::MAX`; and for a data, dictionary or version-2 data page, the count
+of values and the encoding from that kind's own sub-header (fields 5, 7
+and 8; one in another kind's is not taken). Anything less is no header,
 and the estimate can't be told: a size given in another type can't
 stand in for a missing one (it would read as 0, and let a page of any
 size through the budget), and a run of zero bytes is not a run of empty
 pages.
 
-Walking a chunk, `read_pages` stops, as "can't tell", past one page per
-`MIN_PAGE` bytes of the chunk (no real header is that short), past one
-data page per value the footer counts for the chunk, or at a data page
-holding no values; so a damaged chunk costs a few reads, not one for
-each of its bytes.
+The walk (`walk_pages`) reads the chunk through one window of
+`WINDOW` bytes (`ChunkBytes`), and gives a header at most `HEADER_MOST`
+bytes: a header that doesn't end within them is no header. So a read
+happens only when a header's 64 KB runs past the window, and each read
+moves the window at least 64 KB on: a chunk costs at most one read per
+64 KB of it, whatever its pages. It stops, as "can't tell", at the page
+after the footer's count of values for the chunk plus `OTHER_PAGES` (each
+data page holds at least one value; the rest are the dictionary and
+index pages), or after one page per `MIN_PAGE` bytes, at a page whose
+stored size runs past the chunk's end, or at a data page holding no
+values. Its worst cases, made by hand (the tests; release build, a chunk
+of 8.4 MB whose footer counts 3,000,000 values): 8-byte index pages, 128
+reads in 23 ms (2.7 s a gigabyte); headers of 4 KB, 127 reads in 1.3 ms.
+
+A dictionary page the estimate reads (`walk_pages`, the first page of a
+chunk) is read and decompressed here, not by Parquet's reader:
+`decompressed` decodes at most the decoded size its header gives (and
+that is at most the budget), and a page that decodes to more or less is
+"can't tell". Parquet's own decoders for GZIP, Brotli and LZ4 frames read
+a page to its end before they compare it with the header, so a small
+page that decodes to a gigabyte would take a gigabyte. Here GZIP, Brotli,
+Zstd and LZ4 frames read at most one byte past the header's size,
+Snappy's own length is checked first, and LZ4 blocks (raw, or in
+Hadoop's framing) decode into a buffer of the header's size; LZO and any
+other codec are "can't tell". The decoders are those Parquet itself
+brings, at its versions.
+
+This bounds only the estimate. The whole-table read, and the grid's
+paging (W6; "The memory budget"), decompress pages through Parquet's
+reader, so a page made to decompress to far more than its header says
+can still take that much memory there. That is a known limit, not yet
+closed.
 
 ```rust
 const MIN_PAGE: u64 = 8;
