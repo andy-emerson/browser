@@ -1316,8 +1316,16 @@ Parquet text written with a dictionary is held as a dictionary: a
 million short values and one of 10 KB are estimated in megabytes, not in
 the gigabytes their longest value times their count would be, and they
 show, filter (NOT included) and sort as text. A chunk of 75 MB whose
-dictionary fell back to plain pages is estimated, its dictionary page
-read by its own size.
+dictionary fell back to plain pages is held as plain text and estimated
+from its pages' headers.
+
+A dictionary column in three row groups, whose dictionaries are not in
+the values' order and hold empty cells, sorts as the same text held
+plainly does, either way and over a filter's rows. A chunk that fell back
+to plain pages is held as plain text. A dictionary page that is small
+stored but decodes past the budget (Zstd) is not read, and the estimate
+can't be told; a cut header and junk bytes parse to no header, without a
+panic.
 
 Filter values for the types beyond the ones the readers give CSV and
 JSON: times, small decimals, half floats, durations and binary, each

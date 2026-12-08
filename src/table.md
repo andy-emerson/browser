@@ -1729,7 +1729,7 @@ doesn't say enough to bound it, the answer is that it can't be told
 `get_slice_memory_size` counts, a shared dictionary once; the readers'
 builders allocate more than they use (16.0 MB in use was 20.8 MB
 allocated for a 12 MB CSV file, in review), and the bound doesn't cover
-that slack. `HEADROOM` does.
+that slack; `HEADROOM` is what has to (below).
 
 `HEADROOM`, 4.5, is chosen above what W7's first task measured
 (`tests/measure/w7.sh`): the worst peak of the process's resident memory
@@ -1741,7 +1741,27 @@ the batches are held as read, and a sort and a filter are row numbers (4
 bytes a row), so the peak should be lower. The probe's CSV and JSON
 estimate was a sample, near what is in use for its files, where this one
 is a bound at or above it, so the factor is applied to a larger figure.
-Neither has been measured again on this code.
+
+Measured on this code (`peak_measure` in `table.tests.md`: the process's
+peak resident memory, allocator and transients included, above where it
+started, over the estimate, each file in a process of its own, release
+build, 1,000,000 rows unless said), for a whole read, a sort by a text
+column, a filter on it and a sort of the rows it kept:
+
+| File | Read | Sort | Filter and sort |
+|---|---|---|---|
+| Parquet, 500 values of 1 KB as a dictionary, 1 row group | 1.41 | 2.38 | 2.56 |
+| the same, 2,000,000 rows in 2 row groups | 1.19 | 2.08 | 2.25 |
+| Parquet, 150,000 distinct values of 500 bytes (fell back to plain) | 1.19 | 2.17 | 2.18 |
+| Parquet, the rule table | 1.28 | 1.80 | 1.86 |
+| Arrow IPC, the rule table | 1.07 | 1.66 | 1.97 |
+| CSV, the rule table | 1.28 | 1.66 | 1.73 |
+| JSON, the rule table | 0.91 | 1.13 | 1.17 |
+
+The worst is 2.56, under 4.5. These are seven files on one machine
+(Linux), not a proof: a table whose sort keys are many text columns, or
+a file shaped unlike these, can go higher, and nothing here has run on
+a Mac.
 
 ### What the bound costs
 
@@ -1757,7 +1777,7 @@ estimate tests in `table.tests.md`; 20,000-row files):
 | CSV of one-digit numbers, 10 columns | 1.23 | 3.06 |
 | CSV, half its rows one field of 10 | 1.08 | 1.88 |
 | CSV, rows of commas only after full ones | 1.20 | |
-| Parquet, the rule table (text as a dictionary) | 1.87 | |
+| Parquet, the rule table | 1.22 | |
 | Arrow IPC | 1.00 | |
 
 The memory free a sort needs is the estimate times 4.5: about 5.4 to 5.6
@@ -1768,10 +1788,18 @@ refused however much memory there is.
 
 Finding the bound for CSV or JSON passes over the whole file twice: the
 walk that counts its rows (none if the grid has counted them already) and
-a check of its bytes. In a release build from the page cache that is 106
-ms for a 38 MB CSV file and 206 ms for 70 MB of JSON (the timing test),
-about 3 s a gigabyte. The read then passes over it again, so a first
-sort or filter reads a CSV or JSON file up to three times.
+a check of its bytes. The read then passes over it again, so a first
+sort or filter reads a CSV or JSON file up to three times. In a release
+build from the page cache (the timing test, 1,000,000 rows):
+
+| | Estimate | Whole read | Sort by text | Filter |
+|---|---|---|---|---|
+| CSV, 38 MB | 132 ms | 186 ms | 37 ms | 15 ms |
+| JSON, 70 MB | 188 ms | 452 ms | 36 ms | 15 ms |
+| Parquet, 33 MB | 0.5 ms | 20 ms | 34 ms | 4 ms |
+| Arrow IPC, 34 MB | 0.1 ms | 13 ms | 31 ms | 5 ms |
+
+So the estimate costs about 3 s a gigabyte of CSV or JSON.
 
 `WHOLE_ROWS` is how many rows a whole read decodes at once.
 
@@ -1850,29 +1878,36 @@ doesn't say enough to bound it:
   so the short ones, together with the record after each, cost more than
   the budget each, and there are fewer than twice the read's whole cost
   over the budget.
-- **Parquet:** a top-level text or binary column whose every chunk is
-  written with a dictionary is read as an Arrow dictionary (an `Int32`
-  key a value, and the row group's dictionary once, shared by its
-  batches): it costs its values times 5 (the key and a null bit), twice
-  the dictionary's bytes and 8 bytes an entry (a batch whose pages fell
-  back from the dictionary to plain packs a dictionary of its own), and
-  the chunk's pages (those plain pages' bytes). Every other column chunk
-  costs its values (nulls included) times what each costs as the Arrow
-  type it is read as (the schema's leaves, in order: a struct's fields, a
-  list's or map's items): a fixed-width type's width (a decimal's 16 or
-  32 bytes however small its pages, a dictionary's key and value), text's
-  or binary's offset, view or key; plus a byte for its null bits and 8 for
+- **Parquet:** a top-level text or binary column whose every chunk has a
+  dictionary page and data pages that are all dictionary-encoded is read
+  as an Arrow dictionary (an `Int32` key a value, and the row group's
+  dictionary once, shared by its batches): it costs its values times 5
+  (the key and a null bit), the dictionary's bytes and 8 bytes an entry.
+  The chunk's list of encodings can't tell such a chunk from one whose
+  dictionary filled and whose later pages fell back to plain (both list
+  `PLAIN` and `RLE_DICTIONARY`), so each data page's own header is read
+  for its encoding (`read_page_header`, a parser of just the fields
+  needed in Parquet's Thrift encoding, walking the chunk page by page). A
+  chunk that fell back is read as plain text: as a dictionary, the batch
+  at the switch would expand its rows to text and every later batch would
+  build a dictionary of its own. Every other column chunk costs its
+  values (nulls included) times what each costs as the Arrow type it is
+  read as (the schema's leaves, in order: a struct's fields, a list's or
+  map's items): a fixed-width type's width (a decimal's 16 or 32 bytes
+  however small its pages, a dictionary's key and value), text's or
+  binary's offset, view or key; plus a byte for its null bits and 8 for
   each level of lists it is in (their offsets). Text and binary there add
-  their data: the decoded size, when the writer recorded it; else, for
-  pages written plain or as `DELTA_LENGTH_BYTE_ARRAY`, which hold every
-  value's bytes, the pages' size; for a dictionary (in a list or struct),
-  its longest value times the values, plus the pages. A dictionary page is
-  read for its size and longest value when its own stored size (from its
-  offset to the first data page) is at most the budget. A chunk written
-  as `DELTA_BYTE_ARRAY`, which stores each value as a change from the one
-  before, so that its pages bound nothing, or in any other encoding, a
-  dictionary that can't be read, or a schema whose leaves don't match the
-  file's columns, is `None`. Plus 32 bytes a column for each batch read.
+  their data: the decoded size, when the writer recorded it; else, from
+  the pages' headers, the dictionary-encoded pages' values times the
+  dictionary's longest value, and the plain and `DELTA_LENGTH_BYTE_ARRAY`
+  pages' decoded size (they hold every value's bytes). A dictionary page
+  is read, for its size and longest value, only when its header says it
+  decodes to at most the budget. A page written as `DELTA_BYTE_ARRAY`,
+  which stores each value as a change from the one before, so that its
+  size bounds nothing, or in any other encoding, a header that can't be
+  read, a dictionary page too large or unreadable, or a schema whose
+  leaves don't match the file's columns, makes the estimate `None`. Plus
+  32 bytes a column for each batch read.
 - **Arrow IPC:** every record batch's `decoded_size` (its body, and when
   compressed the uncompressed lengths), and the dictionaries'. Arrow's
   decompression stops at those lengths, so this is an upper bound on the
@@ -1930,13 +1965,13 @@ impl Table {
 A whole read of CSV or JSON reads its records `WHOLE_ROWS` at a time,
 each piece as a window's read is (`fit`, then `decode`, which replaces
 bytes that aren't UTF-8): so a record too long for one read is an error
-here too, naming its row. Parquet is read a row group at a time, in
-batches of `WHOLE_ROWS`, so that no batch spans two row groups'
-dictionaries (a dictionary column's text is then never decoded as plain
-text, which a batch across two dictionaries would be), with the
-dictionary columns above asked for as dictionaries; what the grid shows
-and how they sort and compare are the same as for plain text (Arrow's
-display, comparators and comparisons take dictionaries). Arrow IPC is
+here too, naming its row. Parquet is read in batches of `WHOLE_ROWS`,
+with the dictionary columns above asked for as dictionaries; when there
+are any, a row group at a time, so that no batch spans two row groups'
+dictionaries (Arrow's reader would expand such a batch to plain text and
+pack a dictionary of its own for it). What the grid shows, and how they
+sort and compare, are the same as for plain text (Arrow's display,
+comparators and comparisons take dictionaries). Arrow IPC is
 read batch by batch as the file has them. Each checks that it read the
 rows its file's footer or headers count.
 
@@ -2581,10 +2616,14 @@ fn system_memory() -> Result<u64> {
 
 ### What is held
 
-`Whole` is the table's columns as the grid shows them (`schema`), whether
-its columns are held as text (CSV and JSON, read as the viewer reads them,
-so the grid shows the file's own text), its batches as they were read,
-and the first row of each. The batches are never joined into one: a join
+`Whole` is its columns (`schema`), whether they are held as text, its
+batches as they were read, and the first row of each. For Parquet and
+Arrow IPC the columns are what the batches hold, so a Parquet text
+column read as a dictionary is a dictionary there (and the grid's own
+columns, `Table::schema`, still say text). For CSV and JSON they are the
+types the grid shows, over batches that hold every column as text (read
+as the viewer reads them, so the grid shows the file's own text); see
+"Comparing text-held values". The batches are never joined into one: a join
 is a second copy of the table, and W7's measure found such copies most of
 a whole read's peak. Rows are numbered from 0 in the file's order, as
 `u32` (4 bytes a row), so a table of more than `u32::MAX` (4,294,967,295)
@@ -2720,7 +2759,12 @@ whichever the direction. Each key column is joined across the batches
 into one array (parsed, for a text-held one) before the sort, and all of
 them are held while it runs and dropped after it; a text column over
 2 GB, past what one Arrow text array's offsets reach, is joined as large
-text instead.
+text instead. A dictionary column is not joined (Arrow's join appends
+every batch's dictionary, and each batch of a row group carries the same
+one): `ranked` joins the distinct dictionaries once, sorts their values
+once, gives each value its rank (equal values the same), and makes the
+key one `u32` rank a row, so a sort by a dictionary column orders by its
+values and costs 4 bytes a row.
 
 ```rust
 impl Whole {
