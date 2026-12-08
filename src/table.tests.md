@@ -1501,7 +1501,9 @@ fn a_dictionary_page_too_large_once_decompressed_is_not_read() {
     let meta = ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap()).unwrap().metadata().clone();
     let chunk = meta.row_group(0).column(0).clone();
     let stored = chunk.data_page_offset() - chunk.dictionary_page_offset().unwrap();
-    let (header, _) = read_page_header(&File::open(&path).unwrap(), chunk.dictionary_page_offset().unwrap() as u64, u64::MAX).unwrap().unwrap();
+    let file = File::open(&path).unwrap();
+    let size = file.metadata().unwrap().len();
+    let (header, _) = ChunkBytes::new(&file, size).header(chunk.dictionary_page_offset().unwrap() as u64).unwrap().unwrap();
     assert!(stored < (BUDGET / 16) as i64 && header.decoded > BUDGET as u64, "control: {stored} stored, {} decoded", header.decoded);
     assert_eq!(header.kind, PAGE_DICTIONARY);
     let mut t = Table::open(&path).unwrap();
@@ -1572,6 +1574,181 @@ fn a_page_header_without_its_required_fields_is_no_header() {
     assert_eq!(overflow.len(), 14, "control: the reviewer's input");
     assert!(header_of(&overflow).is_none(), "a field id past an i16");
     assert!(header_of(&[0x15]).is_none(), "a cut header");
+}
+
+#[test]
+fn a_header_out_of_range_or_with_another_kind_of_own_header_is_no_header() {
+    assert!(header_of(&dictionary_header(i64::from(i32::MAX) + 1, 100)).is_none(), "a size past an i32");
+    assert!(header_of(&dictionary_header(i64::from(i32::MAX), 100)).is_some(), "control: an i32's most");
+    let mut data_with_dictionary_header = dictionary_header(100, 100);
+    data_with_dictionary_header[1] = 0;
+    assert_eq!(header_of(&dictionary_header(100, 100)).map(|h| h.kind), Some(PAGE_DICTIONARY), "control");
+    assert!(header_of(&data_with_dictionary_header).is_none(), "a data page whose count is in a dictionary page's header");
+}
+
+#[test]
+fn a_dictionary_page_decompresses_to_its_header_size_or_not_at_all() {
+    use parquet::basic::{BrotliLevel, Compression, GzipLevel, ZstdLevel};
+    use std::io::Write;
+    let plain: Vec<u8> = (0..20u32).flat_map(|i| {
+        let word = format!("word {i}");
+        [(word.len() as u32).to_le_bytes().to_vec(), word.into_bytes()].concat()
+    }).collect();
+    let gzip = |bytes: &[u8]| {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(bytes).unwrap();
+        e.finish().unwrap()
+    };
+    let brotli = |bytes: &[u8]| {
+        let mut out = Vec::new();
+        {
+            let mut w = brotli::CompressorWriter::new(&mut out, 4096, 5, 22);
+            w.write_all(bytes).unwrap();
+        }
+        out
+    };
+    let frame = |bytes: &[u8]| {
+        let mut e = lz4_flex::frame::FrameEncoder::new(Vec::new());
+        e.write_all(bytes).unwrap();
+        e.finish().unwrap()
+    };
+    let zstd = |bytes: &[u8]| zstd::stream::encode_all(bytes, 1).unwrap();
+    let block = lz4_flex::block::compress(&plain);
+    let mut hadoop = (plain.len() as u32).to_be_bytes().to_vec();
+    hadoop.extend((block.len() as u32).to_be_bytes());
+    hadoop.extend(&block);
+    let cases: Vec<(Compression, Vec<u8>)> = vec![
+        (Compression::UNCOMPRESSED, plain.clone()),
+        (Compression::SNAPPY, snap::raw::Encoder::new().compress_vec(&plain).unwrap()),
+        (Compression::GZIP(GzipLevel::default()), gzip(&plain)),
+        (Compression::BROTLI(BrotliLevel::default()), brotli(&plain)),
+        (Compression::ZSTD(ZstdLevel::default()), zstd(&plain)),
+        (Compression::LZ4_RAW, block.clone()),
+        (Compression::LZ4, hadoop),
+        (Compression::LZ4, frame(&plain)),
+    ];
+    for (codec, stored) in &cases {
+        assert_eq!(decompressed(*codec, stored, plain.len()).as_deref(), Some(&plain[..]), "{codec:?}");
+        assert!(decompressed(*codec, stored, plain.len() - 1).is_none(), "{codec:?}: claims one byte less");
+    }
+    let page = dictionary_values(&plain, 20).unwrap();
+    assert_eq!((page.entries, page.longest), (20, 7));
+    let zeros = vec![0u8; 100 << 20];
+    for (codec, stored) in [
+        (Compression::GZIP(GzipLevel::default()), gzip(&zeros)),
+        (Compression::BROTLI(BrotliLevel::default()), brotli(&zeros)),
+        (Compression::ZSTD(ZstdLevel::default()), zstd(&zeros)),
+        (Compression::LZ4, frame(&zeros)),
+    ] {
+        assert!(stored.len() < 1 << 20, "control: {codec:?} holds 100 MB in {} bytes", stored.len());
+        let started = std::time::Instant::now();
+        assert!(decompressed(codec, &stored, 1 << 20).is_none(), "{codec:?}: a bomb claiming 1 MB");
+        println!("{codec:?} bomb refused in {:?}", started.elapsed());
+    }
+}
+
+#[test]
+fn every_codec_s_dictionary_is_read_for_the_estimate() {
+    use parquet::basic::{BrotliLevel, Compression, GzipLevel, ZstdLevel};
+    use parquet::file::properties::{EnabledStatistics, WriterProperties};
+    let dir = folder("codecs");
+    let words: Vec<String> = (0..20_000).map(|i| format!("{:0200}", i % 50)).collect();
+    let batch = RecordBatch::try_from_iter([("w", Arc::new(StringArray::from(words)) as ArrayRef)]).unwrap();
+    for codec in [
+        Compression::UNCOMPRESSED,
+        Compression::SNAPPY,
+        Compression::GZIP(GzipLevel::default()),
+        Compression::BROTLI(BrotliLevel::default()),
+        Compression::ZSTD(ZstdLevel::default()),
+        Compression::LZ4,
+        Compression::LZ4_RAW,
+    ] {
+        let path = dir.join("codec.parquet");
+        let props = WriterProperties::builder().set_statistics_enabled(EnabledStatistics::None).set_compression(codec).build();
+        write_parquet(&path, &batch, props);
+        let (mut t, whole) = held_whole(&path);
+        let estimate = t.estimate().unwrap();
+        let held = held_bytes(&whole.batches).unwrap();
+        assert!(matches!(whole.batches[0].column(0).data_type(), DataType::Dictionary(..)), "{codec:?}: held as a dictionary");
+        assert!(estimate.is_some_and(|e| e >= held), "{codec:?}: estimate {estimate:?}, held {held}");
+    }
+}
+
+fn crafted_chunk(page: &[u8], tail: &[u8]) -> (Folder, PathBuf, u64) {
+    use parquet::file::properties::{EnabledStatistics, WriterProperties};
+    use std::io::Write;
+    let dir = folder("crafted");
+    let n = 3_000_000;
+    let batch = RecordBatch::try_from_iter([("n", Arc::new(Int64Array::from_iter_values((0..n).map(|i| i * 7_919))) as ArrayRef)]).unwrap();
+    let path = dir.join("crafted.parquet");
+    write_parquet(&path, &batch, WriterProperties::builder().set_statistics_enabled(EnabledStatistics::None).set_dictionary_enabled(false).build());
+    let meta = ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap()).unwrap().metadata().clone();
+    let (start, length) = meta.row_group(0).column(0).byte_range();
+    let mut bytes: Vec<u8> = page.iter().copied().cycle().take(length as usize - tail.len()).collect();
+    bytes.extend(tail);
+    let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    f.seek(SeekFrom::Start(start)).unwrap();
+    f.write_all(&bytes).unwrap();
+    (dir, path, length)
+}
+
+fn walk_crafted(path: &Path) -> (bool, u64, std::time::Duration) {
+    let t = Table::open(path).unwrap();
+    let Source::Parquet(p) = &t.source else { panic!("control: Parquet") };
+    let column = p.meta.metadata().row_group(0).column(0).clone();
+    let started = std::time::Instant::now();
+    let (found, reads) = p.walk_pages(&column).unwrap();
+    (found.is_some(), reads, started.elapsed())
+}
+
+#[test]
+fn a_crafted_chunk_walks_in_reads_of_its_bytes_over_64_kb() {
+    let mut index = Vec::new();
+    int_field(1, PAGE_INDEX, &mut index);
+    int_field(1, 0, &mut index);
+    int_field(1, 1, &mut index);
+    index.push(0);
+    index.push(0xAA);
+    assert_eq!(index.len(), 8, "control: an 8-byte index page");
+    let mut long = Vec::new();
+    int_field(1, PAGE_INDEX, &mut long);
+    int_field(1, 0, &mut long);
+    int_field(1, 0, &mut long);
+    long.push(4 << 4 | 8);
+    varint(4_100, &mut long);
+    long.extend(std::iter::repeat_n(b'x', 4_100));
+    long.push(0);
+    println!("a {}-byte header", long.len());
+    for (name, page) in [("8-byte index pages", index), ("headers of 4 KB", long)] {
+        let (_dir, path, length) = crafted_chunk(&page, &[]);
+        let (walked, reads, took) = walk_crafted(&path);
+        println!("{name}: {length} bytes, {reads} reads, {took:?}, {:.1} s/GB", took.as_secs_f64() * 1e9 / length as f64);
+        assert!(reads <= length / (64 << 10) + 2, "{name}: {reads} reads for {length} bytes");
+        let _ = walked;
+    }
+    let mut past = Vec::new();
+    int_field(1, PAGE_INDEX, &mut past);
+    int_field(1, 0, &mut past);
+    int_field(1, 1_000, &mut past);
+    past.push(0);
+    let (_dir, path, _) = crafted_chunk(&[0x15, 0x02, 0x15, 0x00, 0x15, 0x02, 0x00, 0xAA], &past);
+    let (walked, _, _) = walk_crafted(&path);
+    assert!(!walked, "a page that runs past the chunk's end");
+}
+
+#[test]
+fn a_null_key_past_its_own_dictionary_is_empty() {
+    use arrow_array::types::Int32Type;
+    use arrow_array::{DictionaryArray, Int32Array};
+    let small = Arc::new(StringArray::from(vec!["b", "a"])) as ArrayRef;
+    let large = Arc::new(StringArray::from((0..10).map(|i| format!("c{i}")).collect::<Vec<_>>())) as ArrayRef;
+    let keys = Int32Array::new(vec![0, 5].into(), Some(vec![true, false].into()));
+    // SAFETY: the one key out of range is in a null slot, as Arrow allows.
+    let first = unsafe { DictionaryArray::<Int32Type>::new_unchecked(keys, small) };
+    let second = DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![1, 0]), large).unwrap();
+    let ranks = ranked(&[Arc::new(first), Arc::new(second)]).unwrap();
+    let ranks = ranks.as_primitive::<arrow_array::types::UInt32Type>();
+    assert_eq!(ranks.iter().collect::<Vec<_>>(), [Some(1), None, Some(3), Some(2)]);
 }
 
 #[test]

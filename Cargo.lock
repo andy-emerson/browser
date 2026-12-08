@@ -1706,14 +1706,17 @@ dependencies = [
  "arrow-select",
  "base64 0.22.1",
  "block2",
+ "brotli",
  "comrak",
  "dirs 6.0.0",
  "dispatch2",
  "filedescriptor",
+ "flate2",
  "gtk",
  "idna",
  "javascriptcore-rs",
  "libc",
+ "lz4_flex",
  "math-core",
  "memchr",
  "muda",
@@ -1729,6 +1732,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "snap",
  "soup3",
  "syn 2.0.119",
  "tao",
@@ -1737,6 +1741,7 @@ dependencies = [
  "webkit2gtk",
  "webkit2gtk-sys",
  "wry",
+ "zstd",
 ]
 
 [[package]]
