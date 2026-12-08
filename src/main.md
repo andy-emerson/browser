@@ -3089,6 +3089,7 @@ impl Browser {
         let id = key.page.as_str();
         match event {
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
+            ViewEvent::TerminalDrop(text) => self.terminal_drop(id, text),
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
             ViewEvent::Grid(message) => self.handle_grid(id, message),
             ViewEvent::TableReply(reply) => self.table_reply(id, reply),
@@ -3757,6 +3758,12 @@ impl Browser {
             }
             let _ = t.view.evaluate_script(&to.script());
         }
+    }
+
+    fn terminal_drop(&mut self, id: &str, text: String) {
+        let Some(Running::Terminal(t)) = self.running.get(id) else { return };
+        testlog::event!("terminal-drop", { "entry": id, "bytes": text.len() });
+        let _ = t.view.evaluate_script(&ToPage::Drop(text).script());
     }
 
     fn focus_ready_terminal(&self, id: &str) {

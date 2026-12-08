@@ -830,6 +830,99 @@ fn is_noncharacter(c: char) -> bool {
 }
 ```
 
+### Drops
+
+What a drop onto a terminal types (D221): `dropped_text` turns what the
+drop carried into the text the page then pastes, through the paste guard.
+
+```rust
+pub fn dropped_text(items: &[String]) -> Option<String> {
+    let mut text = String::new();
+    let mut last_was_path = false;
+    for item in items {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        let path = local_file(item);
+        last_was_path = path.is_some();
+        match path {
+            Some(path) => text.push_str(&shell_quote(&path)),
+            None => text.push_str(item),
+        }
+    }
+    if last_was_path {
+        text.push(' ');
+    }
+    (!text.trim().is_empty()).then_some(text)
+}
+```
+
+```rust
+fn local_file(item: &str) -> Option<Vec<u8>> {
+    if !item.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+        return None;
+    }
+    if item.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let url = Url::parse(item).ok()?;
+    if url.scheme() != "file" || url.host().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    percent_decode(url.path())
+}
+
+fn percent_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let hex = [bytes.next()?, bytes.next()?];
+        out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+    }
+    Some(out)
+}
+```
+
+```rust
+pub fn shell_quote(name: &[u8]) -> String {
+    match std::str::from_utf8(name) {
+        Ok(s) if s.chars().all(survives_paste) => format!("'{}'", s.replace('\'', r"'\''")),
+        _ => {
+            let mut quoted = String::from("$'");
+            for chunk in name.utf8_chunks() {
+                for c in chunk.valid().chars() {
+                    match c {
+                        '\\' | '\'' => {
+                            quoted.push('\\');
+                            quoted.push(c);
+                        }
+                        c if survives_paste(c) => quoted.push(c),
+                        c => {
+                            for b in c.encode_utf8(&mut [0; 4]).bytes() {
+                                quoted.push_str(&format!("\\x{b:02X}"));
+                            }
+                        }
+                    }
+                }
+                for b in chunk.invalid() {
+                    quoted.push_str(&format!("\\x{b:02X}"));
+                }
+            }
+            quoted.push('\'');
+            quoted
+        }
+    }
+}
+
+fn survives_paste(c: char) -> bool {
+    c == ' ' || !(c.is_control() || c.is_whitespace() || is_line_break(c) || is_hidden(c))
+}
+```
+
 ### The session
 
 A terminal's session stands between its page and its shell: what the page
@@ -876,6 +969,7 @@ pub enum ToPage {
     Pasted { bytes: usize },
     OptionAsMeta(bool),
     Font { family: String, size: u32 },
+    Drop(String),
 }
 
 impl ToPage {
@@ -889,6 +983,7 @@ impl ToPage {
                 let font = serde_json::json!({ "family": family, "size": size });
                 format!("window.mako && window.mako.font({font});")
             }
+            ToPage::Drop(text) => format!("window.mako && window.mako.drop({});", serde_json::Value::from(text.as_str())),
         }
     }
 }

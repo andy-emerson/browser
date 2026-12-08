@@ -33,8 +33,9 @@
 //! `s-native-folder` drags the folder `SPIKE_FOLDER` (default `/tmp`), each
 //! as the first does. A fourth, `s-native-file-text` (M5 Q10), drags the
 //! first file's `file://` URI as text only (`text/plain`), as an editor
-//! drags a selection, and prints its end the same way; the window is
-//! 400x160. The page has two more items under its link: text
+//! drags a selection, and prints its end the same way. The window
+//! is 400x160, or with `SPIKE_TEXT` set 400x200: a fifth item,
+//! `s-native-text` (W1, D221), then drags that text the same way. The page has two more items under its link: text
 //! that is an address, `localhost:8080/red` (`s-address`), and a link to
 //! `http://localhost:8080/bright` (`s-served-link`); and two a page offers
 //! as links (`text/uri-list` and `text/plain`): a `javascript:` URL
@@ -138,10 +139,11 @@ fn native_file_source() -> gtk::Window {
     let file = std::env::var("SPIKE_FILE").unwrap_or_else(|_| "/etc/hostname".into());
     let files = std::env::var("SPIKE_FILES").unwrap_or_default();
     let folder = std::env::var("SPIKE_FOLDER").unwrap_or_else(|_| "/tmp".into());
+    let text = std::env::var("SPIKE_TEXT").ok();
     let win = gtk::Window::new(gtk::WindowType::Toplevel);
     win.set_title("spike-file-source");
     win.set_decorated(false);
-    win.set_default_size(400, 160);
+    win.set_default_size(400, if text.is_some() { 200 } else { 160 });
     win.move_(500, 420);
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let items = [
@@ -153,6 +155,9 @@ fn native_file_source() -> gtk::Window {
         column.pack_start(&native_item(id, label, uris), false, false, 0);
     }
     column.pack_start(&native_text_item("s-native-file-text", "outside file uri as text", uri(&file)), false, false, 0);
+    if let Some(text) = text {
+        column.pack_start(&native_text_item("s-native-text", "outside native text", text), false, false, 0);
+    }
     win.add(&column);
     win.show_all();
     win

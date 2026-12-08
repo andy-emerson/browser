@@ -5007,6 +5007,164 @@ def scenario_paste():
           sc and f"GOT {len(want)} {hashlib.sha256(want).hexdigest()}" in sc[-1], sc[-1][-200:] if sc else sc)
 
 
+def scenario_terminal_drops():
+    """W1 task 2 (D221): drops onto a terminal, from another program (the
+    drag source's file window, a native GTK drag as a file manager and an
+    editor make them), at bash's prompt with bracketed paste on (its
+    default). Each drop is taken: the terminal tells the drag it may copy
+    (drag-over, never drag-refused), the source is told it was copied, the
+    browser logs it (terminal-drop) and the page pastes it, through the
+    paste guard (paste).
+
+    1. A file whose name holds a quote, spaces, `$(...)`, backticks and a
+       line break, dropped after a typed `ls -d `: its path shows at the
+       prompt quoted (`$'...'`, the line break as `\\x0A`), followed by a
+       space, and nothing runs (no `uid=` from the backticks' `id`, no new
+       prompt); then `; echo status-$?` and Enter: ls finds the file (status 0)
+       and the backticks and `$(...)` never ran.
+    2. Two files at once, after `ls -d `: both paths, single-quoted, in
+       order, separated by a space, a quote inside the second closed and
+       escaped; Enter: ls finds both.
+    3. Two lines of text: the paste goes bracketed (its markers' 12 bytes
+       more than the cleaned text) and waits at the prompt, neither line
+       run; Enter runs both.
+
+    A drop onto a page that isn't a terminal is outside-drops'."""
+    if not DRAG_SOURCE.exists():
+        check("terminal drops: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    folder = WORK / "d"
+    folder.mkdir(exist_ok=True)
+    odd = folder / "it's a $(id -un) `id` \nx.txt"
+    odd.write_text("odd\n")
+    two = [folder / "second file.txt", folder / "third's.txt"]
+    for f in two:
+        f.write_text("two\n")
+    TEXT = "echo one-$((5+5))\necho two-$((1+1))"
+    want_odd = "$'" + str(folder) + "/it\\'s a $(id -un) `id` \\x0Ax.txt' "
+    want_two = f"'{two[0]}' '{folder}/third'\\''s.txt' "
+    src_out = WORK / f"w1-drops-source-{time.time_ns()}.log"
+    seen = {"drags": []}
+
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
+    def flat(t):
+        # The screen's text with its rows joined: a long line wraps.
+        return (t or "").replace("\n", "")
+
+    def drive(st):
+        wid = window_id()
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(odd), "SPIKE_FILES": "\n".join(map(str, two)),
+                         "SPIKE_TEXT": TEXT})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            sid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-source").split(),
+                             "the drag source's window", x=True, pids=[src.pid])
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            if not (wid and sid and fid and wait_until(lambda: source_says("source-loaded"), "the drag source's page")):
+                return
+            bo, so, fo = window_origin(wid), window_origin(sid[0]), window_origin(fid[0])
+            if not (bo and so and fo):
+                return
+            if not (new_terminal(st) and screen_until(st, lambda t: t.strip(), "the shell's prompt")):
+                return
+            items = {"native": (fo[0] + 200, fo[1] + 20), "natives": (fo[0] + 200, fo[1] + 60),
+                     "text": (fo[0] + 200, fo[1] + 180)}
+            # The terminal's left part, away from the source's windows.
+            tx, ty = bo[0] + 300, bo[1] + 600
+
+            def dropped(kind):
+                # A click on the source's page's empty part first clears any
+                # selection a drag left (see scenario_outside_drops).
+                xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
+                n = len(source_says("source-dragend"))
+                t0 = time.time()
+                ok = drag_onto("terminal", *items[kind], tx, ty)
+                ended = wait_until(lambda: len(source_says("source-dragend")) > n, f"the source to end the {kind} drag")
+                drop = logged(is_event("terminal-drop", entry="e1"), f"the {kind} drop to reach the terminal", after=t0)
+                paste = drop and logged(lambda e: e["event"] == "paste", f"the {kind} drop's paste", after=drop["t"])
+                seen["drags"].append((kind, bool(ok and ended), t0, time.time()))
+                seen[kind] = {"drop": drop and drop["detail"], "paste": paste and paste["detail"], "t": t0}
+                return paste
+
+            # 1. The odd name, after a typed `ls -d `.
+            st.send("type", "ls -d ")
+            screen_until(st, lambda t: "ls -d" in t, "the typed ls")
+            p = dropped("native")
+            if not p:
+                return
+            seen["native"]["before"] = screen_until(st, lambda t: want_odd.strip() in flat(t), "the quoted odd path")
+            seen["native"]["quiet"] = screen_after(st, p["t"], 1.0, "1 s after the odd path's paste")
+            st.send("type", "; echo status-$?\r")
+            seen["native"]["after"] = screen_until(st, lambda t: re.search(r"^status-\d", t, re.M), "ls's status")
+            # 2. Two files at once.
+            st.send("type", "ls -d ")
+            screen_until(st, lambda t: flat(t).rstrip().endswith("ls -d"), "the second typed ls")
+            p = dropped("natives")
+            if not p:
+                return
+            seen["natives"]["before"] = screen_until(st, lambda t: want_two.strip() in flat(t), "the two quoted paths")
+            st.send("type", "; echo status2-$?\r")
+            seen["natives"]["after"] = screen_until(st, lambda t: re.search(r"^status2-\d", t, re.M), "ls's status")
+            # 3. Two lines of text.
+            p = dropped("text")
+            if not p:
+                return
+            if screen_until(st, lambda t: "echo two-$((1+1))" in t, "the dropped lines"):
+                seen["text"]["before"] = screen_after(st, p["t"], 1.0, "1 s after the text's paste")
+            st.send("type", "\r")
+            seen["text"]["after"] = screen_until(st, lambda t: "one-10" in t and "two-2" in t, "both lines' output")
+        finally:
+            src.terminate()
+            wait_proc(src, "the drag source")
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log) if log else []
+    ends = []
+    for ln in source_says("source-dragend"):
+        try:
+            m = json.loads(ln[len("IPC source "):])
+        except ValueError:
+            continue
+        ends.append((m.get("id"), m.get("dropEffect")))
+    kinds = [k for k, *_ in seen["drags"]]
+    check("terminal drops: control: the three drags were made and ended (the odd file, two files, two lines)",
+          kinds == ["native", "natives", "text"] and all(ok for _, ok, _, _ in seen["drags"]), seen["drags"])
+    check("terminal drops: the source is told each drop was copied",
+          ends == [("s-native-file", "copy"), ("s-native-files", "copy"), ("s-native-text", "copy")], ends)
+    refused = [e for e in ev if e["event"] == "drag-refused" and e["detail"].get("view") == "terminal"]
+    check("terminal drops: the terminal refuses none of them (no drag-refused)", not refused, refused[:3])
+    g = lambda k, f: (seen.get(k) or {}).get(f) or ""
+    n = seen.get("native") or {}
+    check("D221: a dropped file reaches the paste guard as its quoted path, a space after it, unbracketed bytes "
+          "12 fewer than sent (bracketed)",
+          (n.get("drop") or {}).get("bytes") == len(want_odd.encode())
+          and (n.get("paste") or {}).get("bytes") == len(want_odd.encode()) + 12, (n.get("drop"), n.get("paste")))
+    check("D221: the odd name shows at the prompt quoted: $'...', its quote escaped, $(...), backticks and spaces "
+          "literal, its line break \\x0A", want_odd.strip() in flat(g("native", "before")), g("native", "before")[-400:])
+    check("D221: ... and nothing of it runs before Enter (no id output, no status line)",
+          "uid=" not in g("native", "quiet") and "status-" not in g("native", "quiet"), g("native", "quiet")[-400:])
+    check("D221: after Enter, ls finds the file the quoted path names (status 0), and neither $(...) nor the "
+          "backticks ran", "status-0" in g("native", "after") and "uid=" not in g("native", "after"),
+          g("native", "after")[-400:])
+    check("D221: two files dropped at once become both paths, quoted, in order, separated by a space",
+          want_two.strip() in flat(g("natives", "before")), g("natives", "before")[-400:])
+    check("D221: ... and ls finds both (status 0)", "status2-0" in g("natives", "after"), g("natives", "after")[-400:])
+    cleaned = len(TEXT.replace("\n", "\r").encode())
+    tx = seen.get("text") or {}
+    check("D221: dropped text goes through the paste guard, bracketed at bash's prompt (its markers' 12 bytes more)",
+          (tx.get("paste") or {}).get("bytes") == cleaned + 12, tx.get("paste"))
+    check("D221: dropped text with a line break waits at the prompt: neither line runs before Enter",
+          "echo two-$((1+1))" in g("text", "before") and "one-10" not in g("text", "before")
+          and "two-2" not in g("text", "before"), g("text", "before")[-400:])
+    check("D221: ... and both lines run after Enter", "one-10" in g("text", "after") and "two-2" in g("text", "after"),
+          g("text", "after")[-400:])
+
+
 def scenario_pane_and_navigator():
     """M2 and M3: the rows-pane button opens and closes the pane, which leaves
     nothing on screen when closed; New; a refused typed address makes no
@@ -10054,7 +10212,9 @@ def scenario_outside_drops():
                         drag_onto(view, *at, *to(x, y), told=lambda t0: next(
                             (e for e in server_log() if e["path"].startswith("/report/drop-target-drag?")
                              and e["t"] >= t0), None))
-                    elif view in ("terminal", "pane"):
+                    elif view == "terminal":
+                        drag_onto(view, *at, *to(x, y))
+                    elif view == "pane":
                         drag_onto(view, *at, *to(x, y), told="drag-refused")
                     else:
                         drag(*at, *to(x, y))
@@ -10409,7 +10569,20 @@ def scenario_outside_drops():
                 check("M5 Q10: the source is told the native file was copied on the bar, which takes a file",
                       effects.get(("bar", "native")) == "copy", effects)
             continue
-        if view not in ("terminal", "pane"):
+        if view == "terminal":
+            # W1 (D221): the terminal takes each, as the text it pastes.
+            typed = {"text": "outside-text", "file": "'/etc/hostname' ", "link": "https://example.invalid/outside",
+                     "native": f"'{dropped}' "}[kind]
+            took = [e["detail"] for e in ev if e["event"] == "terminal-drop" and t0 <= e["t"]
+                    and e["t"] <= t1 + WAIT and e["detail"].get("entry") == "e5"]
+            check(f"D221: the terminal takes the outside {kind} drag (drag-over, never drag-refused, during it)",
+                  not any(v == view and t0 <= t <= t1 for v, t in refused), refused)
+            check(f"D221: the source is told the {kind} was copied onto the terminal",
+                  effects.get((view, kind)) == "copy", effects)
+            check(f"D221: the {kind} dropped on the terminal reaches it as {typed!r}",
+                  took[:1] == [{"entry": "e5", "bytes": len(typed.encode())}], took)
+            continue
+        if view != "pane":
             continue
         kind = {"native": "native file"}.get(kind, kind)
         check(f"the {view} refuses the outside {kind} drag (drag-refused logged during it)",
@@ -41979,6 +42152,7 @@ SCENARIOS = {
     "shell-end": scenario_shell_end,
     "address-after-last-terminal": scenario_address_after_last_terminal,
     "paste": scenario_paste,
+    "terminal-drops": scenario_terminal_drops,
     "pane-navigator": scenario_pane_and_navigator,
     "navigator-writes": scenario_navigator_writes,
     "page-changes": scenario_page_changes_wait_for_the_user,

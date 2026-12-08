@@ -1007,6 +1007,71 @@ fn a_paste_cannot_end_bracketed_paste_early() {
 }
 ```
 
+### Drops
+
+A dropped file is its path in single quotes, with a quote inside closed,
+escaped and reopened; `$`, backticks, `"` and spaces are literal inside
+them. Several are separated by spaces, with a space after the last, and a
+`file:` URL's escapes are decoded first.
+
+```rust
+#[test]
+fn a_dropped_file_is_its_path_quoted() {
+    let one = |u: &str| dropped_text(&[u.to_string()]);
+    assert_eq!(one("file:///tmp/plain.txt").as_deref(), Some("'/tmp/plain.txt' "));
+    assert_eq!(
+        one("file:///tmp/My%20File%20it's%20$HOME%20%60id%60%20%22q%22.txt").as_deref(),
+        Some(r#"'/tmp/My File it'\''s $HOME `id` "q".txt' "#)
+    );
+    assert_eq!(one("file://localhost/tmp/a").as_deref(), Some("'/tmp/a' "));
+    let two = dropped_text(&["file:///tmp/a%20b".to_string(), "file:///tmp/c".to_string()]);
+    assert_eq!(two.as_deref(), Some("'/tmp/a b' '/tmp/c' "));
+}
+```
+
+A name holding anything the paste guard would remove or change (a line
+break, a tab, another control character, a hidden character, a look-alike
+space) or bytes that aren't UTF-8 is written in `$'…'` with each such
+byte as `\xHH`, so the guard leaves it whole and nothing in it is a line
+break: what reaches the shell names the file, and nothing runs. A
+backslash and a quote are escaped inside it.
+
+```rust
+#[test]
+fn a_name_the_guard_would_change_is_escaped() {
+    let one = |u: &str| dropped_text(&[u.to_string()]).unwrap();
+    assert_eq!(one("file:///tmp/a%0Arm%20-rf%20x"), r"$'/tmp/a\x0Arm -rf x' ");
+    assert_eq!(one("file:///tmp/t%09%1B[0m"), r"$'/tmp/t\x09\x1B[0m' ");
+    assert_eq!(one("file:///tmp/z%E2%80%8Bw"), r"$'/tmp/z\xE2\x80\x8Bw' ");
+    assert_eq!(one("file:///tmp/n%C2%A0b"), r"$'/tmp/n\xC2\xA0b' ");
+    assert_eq!(one("file:///tmp/bad%FF%0A'%5C"), r"$'/tmp/bad\xFF\x0A\'\\' ");
+    // Each passes the guard unchanged, with no line break in it.
+    for u in ["file:///tmp/a%0Ab", "file:///tmp/%E2%80%8B%FF", "file:///tmp/%E2%80%A8"] {
+        let t = one(u);
+        assert_eq!(prepare_paste(&t, false), t, "{u}");
+    }
+}
+```
+
+Anything else dropped is its text, as it is: the paste guard is what
+cleans it. A `file:` URL with a host, a query, a fragment, a broken escape
+or white space in it is text too, so no text is made a different path.
+A drop that carries only white space, or nothing, makes no text.
+
+```rust
+#[test]
+fn anything_else_dropped_is_its_text() {
+    let one = |u: &str| dropped_text(&[u.to_string()]);
+    assert_eq!(one("echo one\necho two").as_deref(), Some("echo one\necho two"));
+    assert_eq!(one("https://example.com/a b").as_deref(), Some("https://example.com/a b"));
+    for t in ["file://server/share/a", "file:///a?x", "file:///a#x", "file:///a%2", "file:///a\nb", "file:///a b"] {
+        assert_eq!(one(t).as_deref(), Some(t), "{t:?}");
+    }
+    assert_eq!(dropped_text(&[]), None);
+    assert_eq!(one(" \n"), None);
+}
+```
+
 ### The shell in its pseudo-terminal
 
 These tests start real shells in real pseudo-terminals. Most of them watch the

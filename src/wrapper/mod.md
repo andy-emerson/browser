@@ -512,6 +512,7 @@ What a page's view or shell reports:
 #[derive(Debug)]
 pub enum ViewEvent {
     Terminal(TerminalMessage),
+    TerminalDrop(String),
     Launcher(LauncherMessage),
     Grid(grid::GridMessage),
     TableReply(grid::Reply),
@@ -1054,11 +1055,29 @@ pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<Web
     let limits = format!("window.makoLimits = Object.freeze({{ maxPaste: {} }});", viewer::MAX_PASTE_BYTES);
     let setup = format!("{limits}\n{}", terminal_test_hooks());
     let me = to.clone();
-    let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", to.proxy.clone(), Some(setup), None, move |raw| {
+    let dropped = to.clone();
+    let takes = Takes { take: terminal_drops(move |text| dropped.send(ViewEvent::TerminalDrop(text))), over: Rc::new(|_| {}) };
+    let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", to.proxy.clone(), Some(setup), Some(takes), move |raw| {
         viewer::parse_terminal(raw).map(|message| me.event(ViewEvent::Terminal(message)))
     })?;
     report_clicks(&view, to);
     Ok(view)
+}
+```
+
+`terminal_drops` is what a terminal does with a drag from outside (D221):
+it takes a drop that makes text (`viewer::dropped_text`) and sends that
+text on, for the page to paste.
+
+```rust
+fn terminal_drops(send: impl Fn(String) + 'static) -> Drops {
+    Rc::new(move |c: Carried| match viewer::dropped_text(&c.items) {
+        Some(text) => {
+            send(text);
+            true
+        }
+        None => false,
+    })
 }
 ```
 
