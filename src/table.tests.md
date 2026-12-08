@@ -1497,11 +1497,141 @@ fn a_dictionary_page_too_large_once_decompressed_is_not_read() {
     assert_eq!(header.kind, PAGE_DICTIONARY);
     let mut t = Table::open(&path).unwrap();
     assert_eq!(t.estimate().unwrap(), None);
-    assert!(Thrift { bytes: &[0x15], at: 0 }.page_header().is_none(), "a cut header is no header");
-    for seed in 0..200u32 {
-        let junk: Vec<u8> = (0..64).map(|i| (seed.wrapping_mul(2_654_435_761).wrapping_add(i * 40_503) >> 13) as u8).collect();
-        let _ = Thrift { bytes: &junk, at: 0 }.page_header();
+    let mut t = Table::open(&path).unwrap();
+    let _ = t.estimate().unwrap();
+    let Source::Parquet(p) = &t.source else { panic!("control: a Parquet table") };
+    assert_eq!(p.pages_read.borrow().len(), 1, "each chunk's pages are read once, and kept");
+}
+
+fn varint(mut v: u64, out: &mut Vec<u8>) {
+    while v >= 0x80 {
+        out.push((v as u8 & 0x7F) | 0x80);
+        v >>= 7;
     }
+    out.push(v as u8);
+}
+
+// A Thrift compact i32 field after the one `delta` before it.
+fn int_field(delta: u8, v: i64, out: &mut Vec<u8>) {
+    out.push(delta << 4 | 5);
+    varint(((v << 1) ^ (v >> 63)) as u64, out);
+}
+
+// A dictionary page's header: type, decoded and stored sizes, then the
+// dictionary page header (field 7) with its entries and encoding.
+fn dictionary_header(decoded: i64, stored: i64) -> Vec<u8> {
+    let mut out = Vec::new();
+    int_field(1, PAGE_DICTIONARY, &mut out);
+    int_field(1, decoded, &mut out);
+    int_field(1, stored, &mut out);
+    out.push(4 << 4 | 12);
+    int_field(1, 10, &mut out);
+    int_field(1, ENCODING_PLAIN, &mut out);
+    out.extend([0, 0]);
+    out
+}
+
+fn header_of(bytes: &[u8]) -> Option<PageHeader> {
+    Thrift { bytes, at: 0 }.page_header()
+}
+
+#[test]
+fn a_page_header_without_its_required_fields_is_no_header() {
+    let good = dictionary_header(70 << 20, 100);
+    let h = header_of(&good).expect("control: a whole header parses");
+    assert_eq!((h.kind, h.decoded, h.stored, h.values), (PAGE_DICTIONARY, 70 << 20, 100, 10));
+    let mut mistyped = good.clone();
+    assert_eq!(mistyped[2], 0x15, "control: field 2 is an i32");
+    mistyped[2] = 0x16;
+    assert!(header_of(&mistyped).is_none(), "the decoded size given as an i64");
+    assert!(header_of(&[0x00]).is_none(), "a lone stop byte");
+    let mut no_stored = Vec::new();
+    int_field(1, PAGE_DATA, &mut no_stored);
+    int_field(1, 10, &mut no_stored);
+    no_stored.push(0);
+    assert!(header_of(&no_stored).is_none(), "no stored size");
+    assert!(header_of(&dictionary_header(-1, 100)).is_none(), "a negative size");
+    let mut no_data_header = Vec::new();
+    int_field(1, PAGE_DATA, &mut no_data_header);
+    int_field(1, 10, &mut no_data_header);
+    int_field(1, 10, &mut no_data_header);
+    no_data_header.push(0);
+    assert!(header_of(&no_data_header).is_none(), "a data page without its count and encoding");
+    let mut overflow = vec![0x05];
+    varint(u64::MAX - 1, &mut overflow);
+    overflow.extend([0x00, 0x15, 0x00]);
+    assert_eq!(overflow.len(), 14, "control: the reviewer's input");
+    assert!(header_of(&overflow).is_none(), "a field id past an i16");
+    assert!(header_of(&[0x15]).is_none(), "a cut header");
+}
+
+#[test]
+fn page_headers_from_mutated_bytes_never_panic_and_always_have_their_fields() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut data = Vec::new();
+    int_field(1, PAGE_DATA, &mut data);
+    int_field(1, 4096, &mut data);
+    int_field(1, 1024, &mut data);
+    data.push(2 << 4 | 12);
+    int_field(1, 1000, &mut data);
+    int_field(1, ENCODING_RLE_DICTIONARY, &mut data);
+    data.extend([0, 0]);
+    let seeds = [dictionary_header(1 << 20, 4000), data];
+    let mut parsed = 0;
+    for i in 0..200_000 {
+        let mut bytes = if i % 4 == 0 {
+            (0..next() % 40).map(|_| next() as u8).collect()
+        } else {
+            seeds[i % 2].clone()
+        };
+        for _ in 0..1 + next() % 4 {
+            if bytes.is_empty() {
+                break;
+            }
+            let at = (next() % bytes.len() as u64) as usize;
+            match next() % 4 {
+                0 => bytes[at] = next() as u8,
+                1 => bytes[at] ^= 1 << (next() % 8),
+                2 => bytes.truncate(at),
+                _ => bytes.insert(at, next() as u8),
+            }
+        }
+        if let Some(h) = header_of(&bytes) {
+            parsed += 1;
+            assert_eq!(h.seen & SEEN_REQUIRED, SEEN_REQUIRED, "{bytes:?}");
+            if matches!(h.kind, PAGE_DATA | PAGE_DATA_V2 | PAGE_DICTIONARY) {
+                assert_eq!(h.seen & (SEEN_VALUES | SEEN_ENCODING), SEEN_VALUES | SEEN_ENCODING, "{bytes:?}");
+            }
+        }
+    }
+    assert!(parsed > 1000, "control: some mutated headers still parse ({parsed})");
+}
+
+#[test]
+fn a_zeroed_chunk_is_found_out_at_its_first_header() {
+    use parquet::file::properties::{EnabledStatistics, WriterProperties};
+    use std::io::Write;
+    let dir = folder("zeroed");
+    let words: Vec<String> = (0..20_000).map(|i| format!("{i:0400}")).collect();
+    let batch = RecordBatch::try_from_iter([("w", Arc::new(StringArray::from(words)) as ArrayRef)]).unwrap();
+    let path = dir.join("zeroed.parquet");
+    write_parquet(&path, &batch, WriterProperties::builder().set_statistics_enabled(EnabledStatistics::None).build());
+    let meta = ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap()).unwrap().metadata().clone();
+    let (start, length) = meta.row_group(0).column(0).byte_range();
+    assert!(length > 4 << 20, "control: a chunk of {length} bytes");
+    let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    f.seek(SeekFrom::Start(start)).unwrap();
+    f.write_all(&vec![0u8; length as usize]).unwrap();
+    drop(f);
+    let started = std::time::Instant::now();
+    assert_eq!(Table::open(&path).unwrap().estimate().unwrap(), None);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
 }
 
 #[test]

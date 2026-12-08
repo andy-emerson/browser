@@ -1344,6 +1344,7 @@ struct ParquetFile {
     starts: Vec<usize>,
     sizes: Vec<u64>,
     worst: Vec<u64>,
+    pages_read: std::cell::RefCell<std::collections::HashMap<u64, Option<Pages>>>,
 }
 
 impl ParquetFile {
@@ -1376,7 +1377,7 @@ impl ParquetFile {
             worst.push(most);
         }
         let schema = meta.schema().clone();
-        Ok((schema, ParquetFile { file, meta, starts, sizes, worst }))
+        Ok((schema, ParquetFile { file, meta, starts, sizes, worst, pages_read: Default::default() }))
     }
 
     fn total(&self) -> usize {
@@ -2144,19 +2145,42 @@ impl ParquetFile {
         let Some(pages) = self.pages(column)? else { return Ok(None) };
         let looked_up = match (&pages.dictionary, pages.dictionary_values) {
             (_, 0) => 0,
-            (Some(dictionary), n) => n.saturating_mul(dictionary.longest),
+            (Some(dictionary), n) => n.max(values).saturating_mul(dictionary.longest),
             (None, _) => return Ok(None),
         };
         Ok(Some(looked_up.saturating_add(pages.other_bytes)))
     }
 
     fn pages(&self, column: &ColumnChunkMetaData) -> Result<Option<Pages>> {
+        let key = column.byte_range().0;
+        if let Some(found) = self.pages_read.borrow().get(&key) {
+            return Ok(found.clone());
+        }
+        let found = self.read_pages(column)?;
+        self.pages_read.borrow_mut().insert(key, found.clone());
+        Ok(found)
+    }
+
+    fn read_pages(&self, column: &ColumnChunkMetaData) -> Result<Option<Pages>> {
         let (start, length) = column.byte_range();
         let end = start.saturating_add(length).min(self.file.metadata()?.len());
+        let most_pages = length / MIN_PAGE + 1;
+        let most_data_pages = column.num_values().max(1) as u64;
+        let (mut pages, mut data_pages) = (0u64, 0u64);
         let mut found = Pages { dictionary: None, dictionary_values: 0, other_bytes: 0, fell_back: false };
         let mut at = start;
         while at < end {
+            pages += 1;
+            if pages > most_pages {
+                return Ok(None);
+            }
             let Some((header, size)) = read_page_header(&self.file, at, end)? else { return Ok(None) };
+            if matches!(header.kind, PAGE_DATA | PAGE_DATA_V2) {
+                data_pages += 1;
+                if data_pages > most_data_pages || header.values == 0 {
+                    return Ok(None);
+                }
+            }
             let next = at.saturating_add(size).saturating_add(header.stored);
             match header.kind {
                 PAGE_DICTIONARY if at == start => {
@@ -2167,7 +2191,9 @@ impl ParquetFile {
                     found.dictionary = Some(dictionary);
                 }
                 PAGE_DATA | PAGE_DATA_V2 => match header.encoding {
-                    ENCODING_PLAIN_DICTIONARY | ENCODING_RLE_DICTIONARY => found.dictionary_values += header.values,
+                    ENCODING_PLAIN_DICTIONARY | ENCODING_RLE_DICTIONARY => {
+                        found.dictionary_values = found.dictionary_values.saturating_add(header.values);
+                    }
                     ENCODING_PLAIN | ENCODING_DELTA_LENGTH_BYTE_ARRAY => {
                         found.fell_back = true;
                         found.other_bytes = found.other_bytes.saturating_add(header.decoded);
@@ -2287,12 +2313,14 @@ fn leaves(kind: &DataType, out: &mut Vec<DataType>) {
     }
 }
 
+#[derive(Clone)]
 struct DictionaryPage {
     entries: u64,
     bytes: u64,
     longest: u64,
 }
 
+#[derive(Clone)]
 struct Pages {
     dictionary: Option<DictionaryPage>,
     dictionary_values: u64,
@@ -2302,6 +2330,8 @@ struct Pages {
 ```
 
 ```rust
+const MIN_PAGE: u64 = 8;
+
 const PAGE_DATA: i64 = 0;
 const PAGE_INDEX: i64 = 1;
 const PAGE_DICTIONARY: i64 = 2;
@@ -2318,7 +2348,15 @@ struct PageHeader {
     stored: u64,
     values: u64,
     encoding: i64,
+    seen: u8,
 }
+
+const SEEN_KIND: u8 = 1;
+const SEEN_DECODED: u8 = 2;
+const SEEN_STORED: u8 = 4;
+const SEEN_VALUES: u8 = 8;
+const SEEN_ENCODING: u8 = 16;
+const SEEN_REQUIRED: u8 = SEEN_KIND | SEEN_DECODED | SEEN_STORED;
 
 fn read_page_header(file: &File, at: u64, end: u64) -> Result<Option<(PageHeader, u64)>> {
     for want in [4096u64, 1 << 20] {
@@ -2375,7 +2413,10 @@ impl Thrift<'_> {
                 return Some(());
             }
             let (delta, kind) = (b >> 4, b & 0x0F);
-            id = if delta == 0 { self.int()? } else { id + i64::from(delta) };
+            id = if delta == 0 { self.int()? } else { id.checked_add(i64::from(delta))? };
+            if i16::try_from(id).is_err() {
+                return None;
+            }
             each(self, id, kind)?;
         }
     }
@@ -2431,21 +2472,26 @@ impl Thrift<'_> {
 
     fn page_header(&mut self) -> Option<PageHeader> {
         let mut h = PageHeader::default();
+        let size = |v: i64| u64::try_from(v).ok();
         self.fields(|r, id, kind| match (id, kind) {
-            (1, 5) => r.int().map(|v| h.kind = v),
-            (2, 5) => r.int().map(|v| h.decoded = u64::try_from(v).unwrap_or(u64::MAX)),
-            (3, 5) => r.int().map(|v| h.stored = u64::try_from(v).unwrap_or(u64::MAX)),
+            (1, 5) => r.int().map(|v| h.kind = v).map(|_| h.seen |= SEEN_KIND),
+            (2, 5) => size(r.int()?).map(|v| h.decoded = v).map(|_| h.seen |= SEEN_DECODED),
+            (3, 5) => size(r.int()?).map(|v| h.stored = v).map(|_| h.seen |= SEEN_STORED),
+            (1..=3, _) => None,
             (5 | 7 | 8, 12) => {
                 let (values_field, encoding_field) = if id == 8 { (1, 4) } else { (1, 2) };
                 r.fields(|r, inner, kind| match (inner, kind) {
-                    (i, 5) if i == values_field => r.int().map(|v| h.values = u64::try_from(v).unwrap_or(0)),
-                    (i, 5) if i == encoding_field => r.int().map(|v| h.encoding = v),
+                    (i, 5) if i == values_field => size(r.int()?).map(|v| h.values = v).map(|_| h.seen |= SEEN_VALUES),
+                    (i, 5) if i == encoding_field => r.int().map(|v| h.encoding = v).map(|_| h.seen |= SEEN_ENCODING),
+                    (i, _) if i == values_field || i == encoding_field => None,
                     (_, k) => r.skip(k, 1),
                 })
             }
             (_, k) => r.skip(k, 0),
         })?;
-        Some(h)
+        let data = matches!(h.kind, PAGE_DATA | PAGE_DATA_V2 | PAGE_DICTIONARY);
+        let needed = if data { SEEN_REQUIRED | SEEN_VALUES | SEEN_ENCODING } else { SEEN_REQUIRED };
+        (h.seen & needed == needed).then_some(h)
     }
 }
 
@@ -2938,9 +2984,12 @@ fn ranked(parts: &[ArrayRef]) -> Result<ArrayRef> {
         let keys = dictionary.normalized_keys();
         let nulls = dictionary.keys().logical_nulls();
         for (row, key) in keys.into_iter().enumerate() {
-            let at = start + key;
-            let empty = nulls.as_ref().is_some_and(|n| n.is_null(row)) || all.is_null(at);
-            ranks.append_option(if empty { None } else { rank.get(at).copied() });
+            let at = start.checked_add(key).filter(|&at| at < all.len());
+            let rank = match at {
+                Some(at) if !nulls.as_ref().is_some_and(|n| n.is_null(row)) && !all.is_null(at) => Some(rank[at]),
+                _ => None,
+            };
+            ranks.append_option(rank);
         }
     }
     Ok(Arc::new(ranks.finish()))
