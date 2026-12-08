@@ -54,6 +54,13 @@ arrow-csv = "60"
 arrow-json = "60"
 arrow-ipc = { version = "60", features = ["lz4", "zstd"] }
 parquet = { version = "60", default-features = false, features = ["arrow", "snap", "brotli", "flate2-zlib-rs", "lz4", "zstd"] }
+# The whole table's sort and filter (src/table.md, "The whole table"; W7):
+# Arrow's comparison and sort kernels, its join of a column's batches, and
+# its bitmaps for a filter's true and false rows. Already in the tree
+# through arrow-array, arrow-cast, arrow-ipc and parquet.
+arrow-buffer = "60"
+arrow-ord = "60"
+arrow-select = "60"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"

@@ -25,7 +25,8 @@ Everything here is plain Rust with no view, so it is tested directly
 use arrow_array::builder::StringBuilder;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType};
-use arrow_array::{Array, ArrayRef, RecordBatch};
+use arrow_array::{Array, ArrayRef, RecordBatch, Scalar};
+use arrow_buffer::{BooleanBuffer, NullBuffer};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use arrow_json::reader::{ArrayDecoder, DecoderContext, DecoderFactory, Tape, TapeElement};
 use arrow_schema::{ArrowError, DataType, Field, FieldRef, Schema, SchemaRef, TimeUnit};
@@ -345,7 +346,7 @@ instant in UTC with the zone's name after it, in the form RFC 9557 gives:
 Arrow's display of one value is `#error` for that cell only.
 
 ```rust
-fn show(batch: &RecordBatch, rows: std::ops::Range<usize>, out: &mut Vec<Vec<String>>) {
+fn show(batch: &RecordBatch, rows: impl IntoIterator<Item = usize>, out: &mut Vec<Vec<String>>) {
     let options = FormatOptions::new();
     let columns: Vec<_> = batch.columns().iter().map(displayable).collect();
     let formatters: Vec<_> = columns
@@ -795,6 +796,7 @@ error rather than rows that might be the wrong ones.
 struct Fit {
     rows: usize,
     end: u64,
+    next: Mark,
     widest: u64,
     fields: u64,
     at_end: bool,
@@ -832,7 +834,7 @@ impl Text {
 
     fn fit(&self, from: Mark, want: usize) -> Result<Fit> {
         let per_byte = self.per_byte();
-        let mut fit = Fit { rows: 0, end: from.offset, widest: 0, fields: 0, at_end: false };
+        let mut fit = Fit { rows: 0, end: from.offset, next: from, widest: 0, fields: 0, at_end: false };
         let mut fields = 0;
         let walked = walk(&self.file, from, from.offset + BUDGET as u64 / per_byte, self.csv, |record| {
             fields += record.fields;
@@ -841,6 +843,7 @@ impl Text {
             }
             fit.rows += 1;
             fit.end = record.end.offset;
+            fit.next = record.end;
             fit.fields = fields;
             fit.widest = fit.widest.max(record.fields);
             fit.rows < want
@@ -1508,6 +1511,7 @@ struct IpcFile {
     size: u64,
     starts: Vec<usize>,
     blocks: Vec<Block>,
+    dictionaries: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -1545,7 +1549,7 @@ impl IpcFile {
             return error("the Arrow file's footer disagrees with itself");
         }
         let blocks = batches.into_iter().map(|(_, block)| block).collect();
-        Ok((reader.schema(), IpcFile { reader, file: handle, size, starts, blocks }))
+        Ok((reader.schema(), IpcFile { reader, file: handle, size, starts, blocks, dictionaries: held }))
     }
 
     fn total(&self) -> usize {
@@ -1693,5 +1697,600 @@ fn read_at(file: &mut File, offset: u64, len: u64, size: u64) -> Result<Vec<u8>>
     let mut bytes = vec![0u8; len as usize];
     file.read_exact(&mut bytes)?;
     Ok(bytes)
+}
+```
+
+## The whole table
+
+```rust
+pub const HEADROOM: f64 = 4.5;
+
+const WHOLE_ROWS: usize = 8 * STRIDE;
+
+pub fn fits(estimate: u64, available: u64) -> bool {
+    estimate as f64 * HEADROOM <= available as f64
+}
+```
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotHeld {
+    TooLarge { estimate: u64, available: u64 },
+    Failed(Error),
+}
+
+impl NotHeld {
+    pub fn message(&self, file: &str) -> String {
+        match self {
+            NotHeld::TooLarge { .. } => format!("{file} is too large to sort or filter in the memory available now."),
+            NotHeld::Failed(e) => e.0.clone(),
+        }
+    }
+}
+
+impl From<Error> for NotHeld {
+    fn from(e: Error) -> Self {
+        NotHeld::Failed(e)
+    }
+}
+```
+
+```rust
+impl Table {
+    pub fn estimate(&mut self) -> Result<u64> {
+        match &mut self.source {
+            Source::Text(t) => guarded(|| t.estimate()),
+            Source::Parquet(p) => Ok(p.sizes.iter().fold(0u64, |sum, s| sum.saturating_add(*s))),
+            Source::Ipc(i) => guarded(|| i.estimate()),
+        }
+    }
+
+    pub fn whole(&mut self) -> std::result::Result<Whole, NotHeld> {
+        let available = available_memory()?;
+        self.whole_within(available)
+    }
+
+    pub fn whole_within(&mut self, available: u64) -> std::result::Result<Whole, NotHeld> {
+        let estimate = self.estimate()?;
+        if !fits(estimate, available) {
+            return Err(NotHeld::TooLarge { estimate, available });
+        }
+        let source = &mut self.source;
+        let batches = guarded(|| match source {
+            Source::Text(t) => t.whole(),
+            Source::Parquet(p) => p.whole(),
+            Source::Ipc(i) => i.whole(),
+        })?;
+        Ok(Whole::new(self.schema.clone(), matches!(self.source, Source::Text(_)), batches)?)
+    }
+}
+```
+
+```rust
+fn held_bytes(batches: &[RecordBatch]) -> Result<u64> {
+    let mut bytes = 0u64;
+    for batch in batches {
+        for column in batch.columns() {
+            bytes = bytes.saturating_add(column.to_data().get_slice_memory_size()? as u64);
+        }
+    }
+    Ok(bytes)
+}
+
+impl Text {
+    fn estimate(&self) -> Result<u64> {
+        let from = self.checkpoints[0];
+        let size = self.file.metadata()?.len();
+        let fit = self.fit(from, SAMPLE)?;
+        if fit.rows == 0 {
+            if fit.at_end {
+                return Ok(0);
+            }
+            return error(format!("row 0 is too long to read: it would take more than the {} MB one read may hold", BUDGET >> 20));
+        }
+        let sample = held_bytes(&self.decode(from, &fit)?)?;
+        let sampled = (fit.end - from.offset).max(1);
+        let scaled = u128::from(sample) * u128::from(size.saturating_sub(from.offset)) / u128::from(sampled);
+        Ok(u64::try_from(scaled).unwrap_or(u64::MAX))
+    }
+
+    fn whole(&self) -> Result<Vec<RecordBatch>> {
+        let (mut at, mut row, mut batches) = (self.checkpoints[0], 0usize, Vec::new());
+        loop {
+            let fit = self.fit(at, WHOLE_ROWS)?;
+            if fit.rows == 0 {
+                if fit.at_end {
+                    return Ok(batches);
+                }
+                return error(format!("row {row} is too long to read: it would take more than the {} MB one read may hold", BUDGET >> 20));
+            }
+            batches.extend(self.decode(at, &fit)?);
+            row += fit.rows;
+            if fit.at_end {
+                return Ok(batches);
+            }
+            at = fit.next;
+        }
+    }
+}
+
+impl ParquetFile {
+    fn whole(&self) -> Result<Vec<RecordBatch>> {
+        let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(self.file.try_clone()?, self.meta.clone())
+            .with_batch_size(WHOLE_ROWS)
+            .build()?;
+        let batches = reader.collect::<std::result::Result<Vec<_>, _>>()?;
+        if batches.iter().map(RecordBatch::num_rows).sum::<usize>() != self.total() {
+            return error("the rows read don't match the Parquet file's footer");
+        }
+        Ok(batches)
+    }
+}
+
+impl IpcFile {
+    fn estimate(&mut self) -> Result<u64> {
+        let mut total = self.dictionaries;
+        for block in &self.blocks {
+            total = total.saturating_add(decoded_size(&mut self.file, block, self.size)?);
+        }
+        Ok(total)
+    }
+
+    fn whole(&mut self) -> Result<Vec<RecordBatch>> {
+        let mut batches = Vec::new();
+        for b in 0..self.blocks.len() {
+            self.reader.set_index(b)?;
+            let batch = match self.reader.next() {
+                Some(batch) => batch?,
+                None => return error("the Arrow file ends early"),
+            };
+            if batch.num_rows() != self.starts[b + 1] - self.starts[b] {
+                return error("an Arrow record batch is not the length its header says");
+            }
+            batches.push(batch);
+        }
+        Ok(batches)
+    }
+}
+```
+
+### Available memory
+
+```rust
+pub fn available_memory() -> Result<u64> {
+    #[cfg(feature = "test-hooks")]
+    if let Some(bytes) = std::env::var("MAKO_TEST_AVAILABLE_MEMORY").ok().and_then(|s| s.parse::<u64>().ok()) {
+        return Ok(bytes);
+    }
+    system_memory()
+}
+```
+
+```rust
+#[cfg(target_os = "linux")]
+fn system_memory() -> Result<u64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo")?;
+    let Some(machine) = mem_available(&meminfo) else {
+        return error("the memory available couldn't be read (no MemAvailable in /proc/meminfo)");
+    };
+    let own = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    Ok(cgroup_room(&own, Path::new("/sys/fs/cgroup")).map_or(machine, |room| room.min(machine)))
+}
+
+#[cfg(target_os = "linux")]
+fn mem_available(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    kb.checked_mul(1024)
+}
+```
+
+```rust
+#[cfg(target_os = "linux")]
+fn cgroup_room(own: &str, root: &Path) -> Option<u64> {
+    let unified = if root.join("cgroup.controllers").exists() { root.to_path_buf() } else { root.join("unified") };
+    let mut room: Option<u64> = None;
+    for line in own.lines() {
+        let mut parts = line.splitn(3, ':');
+        let (Some(_), Some(controllers), Some(path)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let (base, files) = if controllers.is_empty() {
+            (unified.clone(), ["memory.max", "memory.current", "inactive_file"])
+        } else if controllers.split(',').any(|c| c == "memory") {
+            (root.join("memory"), ["memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file"])
+        } else {
+            continue;
+        };
+        let mut dir = base.join(path.trim_start_matches('/'));
+        loop {
+            if let Some(here) = limit_room(&dir, files) {
+                room = Some(room.map_or(here, |r| r.min(here)));
+            }
+            if dir == base || !dir.pop() {
+                break;
+            }
+        }
+    }
+    room
+}
+
+#[cfg(target_os = "linux")]
+fn limit_room(dir: &Path, [max, current, inactive]: [&str; 3]) -> Option<u64> {
+    let number = |name: &str| std::fs::read_to_string(dir.join(name)).ok()?.trim().parse::<u64>().ok();
+    let limit = number(max).filter(|&l| l < 1 << 60)?;
+    let used = number(current)?;
+    let stat = std::fs::read_to_string(dir.join("memory.stat")).unwrap_or_default();
+    let reclaimable = stat
+        .lines()
+        .find_map(|l| l.strip_prefix(inactive)?.strip_prefix(' ')?.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    Some(limit.saturating_sub(used.saturating_sub(reclaimable)))
+}
+```
+
+```rust
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn system_memory() -> Result<u64> {
+    // SAFETY: plain Mach calls, given a zeroed out-structure and its size
+    // in `integer_t`s as its count.
+    unsafe {
+        let mut stat: libc::vm_statistics64 = std::mem::zeroed();
+        let mut count = libc::HOST_VM_INFO64_COUNT;
+        let rc = libc::host_statistics64(
+            libc::mach_host_self(),
+            libc::HOST_VM_INFO64,
+            &mut stat as *mut libc::vm_statistics64 as *mut libc::integer_t,
+            &mut count,
+        );
+        if rc != libc::KERN_SUCCESS {
+            return error(format!("the memory available couldn't be read (host_statistics64: {rc})"));
+        }
+        let page = u64::try_from(libc::sysconf(libc::_SC_PAGESIZE)).unwrap_or(4096);
+        Ok((u64::from(stat.free_count) + u64::from(stat.inactive_count)).saturating_mul(page))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn system_memory() -> Result<u64> {
+    error("the memory available can't be read on this system")
+}
+```
+
+### What is held
+
+```rust
+pub struct Whole {
+    schema: SchemaRef,
+    text: bool,
+    batches: Vec<RecordBatch>,
+    starts: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SortKey {
+    pub column: usize,
+    pub descending: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Eq,
+    NotEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Filter {
+    Compare { column: usize, op: Op, value: String },
+    IsNull { column: usize },
+    Not(Box<Filter>),
+    And(Box<Filter>, Box<Filter>),
+    Or(Box<Filter>, Box<Filter>),
+}
+```
+
+```rust
+impl Whole {
+    fn new(schema: SchemaRef, text: bool, batches: Vec<RecordBatch>) -> Result<Whole> {
+        let mut starts = vec![0];
+        let mut total = 0usize;
+        for batch in &batches {
+            total = total.saturating_add(batch.num_rows());
+            starts.push(total);
+        }
+        if u32::try_from(total).is_err() {
+            return error(format!("the table has {total} rows, more than {} can be sorted or filtered", u32::MAX));
+        }
+        Ok(Whole { schema, text, batches, starts })
+    }
+
+    pub fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.starts.last().copied().unwrap_or(0)
+    }
+
+    fn locate(&self, row: u32) -> Result<(usize, usize)> {
+        let row = row as usize;
+        if row >= self.row_count() {
+            return error(format!("no row {row}: the table ends before it"));
+        }
+        let b = self.starts[..self.batches.len()].partition_point(|&s| s <= row) - 1;
+        Ok((b, row - self.starts[b]))
+    }
+}
+```
+
+```rust
+impl Whole {
+    pub fn rows(&self, rows: &[u32]) -> Result<Vec<Vec<String>>> {
+        let rows = &rows[..rows.len().min(MAX_ROWS)];
+        let mut by_batch: std::collections::BTreeMap<usize, Vec<(usize, usize)>> = Default::default();
+        for (at, &row) in rows.iter().enumerate() {
+            let (b, i) = self.locate(row)?;
+            by_batch.entry(b).or_default().push((at, i));
+        }
+        guarded(|| {
+            let mut out = vec![Vec::new(); rows.len()];
+            for (b, wanted) in by_batch {
+                let mut shown = Vec::new();
+                show(&self.batches[b], wanted.iter().map(|&(_, i)| i), &mut shown);
+                for ((at, _), cells) in wanted.into_iter().zip(shown) {
+                    out[at] = cells;
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn cell(&self, row: u32, col: usize) -> Result<Option<Cell>> {
+        if col >= self.schema.fields().len() {
+            return error(format!("no column {col}: the table has {}", self.schema.fields().len()));
+        }
+        let (b, i) = self.locate(row)?;
+        let column = self.batches[b].column(col);
+        if column.is_null(i) {
+            return Ok(None);
+        }
+        guarded(|| {
+            let (column, zone) = displayable(column);
+            let formatter = ArrayFormatter::try_new(column.as_ref(), &FormatOptions::new()).ok();
+            Ok(Some(shown(formatter.as_ref(), zone.as_deref(), i)))
+        })
+    }
+}
+```
+
+```rust
+impl Whole {
+    pub fn sorted(&self, keys: &[SortKey], rows: Option<&[u32]>) -> Result<Vec<u32>> {
+        let mut order: Vec<u32> = match rows {
+            Some(rows) => rows.to_vec(),
+            None => (0..self.row_count() as u32).collect(),
+        };
+        if let Some(&row) = order.iter().find(|&&r| r as usize >= self.row_count()) {
+            return error(format!("no row {row}: the table ends before it"));
+        }
+        if keys.is_empty() || order.len() < 2 {
+            return Ok(order);
+        }
+        guarded(|| {
+            use arrow_ord::sort::{LexicographicalComparator, SortColumn};
+            let mut columns = Vec::new();
+            for key in keys {
+                let options = arrow_schema::SortOptions { descending: key.descending, nulls_first: false };
+                columns.push(SortColumn { values: self.key(key.column)?, options: Some(options) });
+            }
+            let comparator = LexicographicalComparator::try_new(&columns)?;
+            order.sort_by(|&a, &b| comparator.compare(a as usize, b as usize));
+            Ok(order)
+        })
+    }
+
+    fn key(&self, col: usize) -> Result<ArrayRef> {
+        self.check(col)?;
+        let parts = (0..self.batches.len()).map(|b| self.compared(b, col)).collect::<Result<Vec<_>>>()?;
+        if parts.len() == 1 {
+            return Ok(parts[0].clone());
+        }
+        let text: Vec<_> = parts.iter().filter_map(|p| p.as_string_opt::<i32>()).collect();
+        if text.len() == parts.len() && text.iter().map(|t| t.values().len()).sum::<usize>() > i32::MAX as usize {
+            let large: arrow_array::LargeStringArray = text.iter().flat_map(|t| t.iter()).collect();
+            return Ok(Arc::new(large));
+        }
+        let refs: Vec<&dyn Array> = parts.iter().map(|p| p.as_ref()).collect();
+        Ok(arrow_select::concat::concat(&refs)?)
+    }
+
+    fn check(&self, col: usize) -> Result<()> {
+        if col >= self.schema.fields().len() {
+            return error(format!("no column {col}: the table has {}", self.schema.fields().len()));
+        }
+        Ok(())
+    }
+}
+```
+
+```rust
+impl Whole {
+    pub fn filtered(&self, filter: &Filter) -> Result<Vec<u32>> {
+        guarded(|| {
+            let mut kept = Vec::new();
+            for (b, start) in self.starts[..self.batches.len()].iter().enumerate() {
+                let (yes, _) = self.truth(b, filter)?;
+                kept.extend(yes.set_indices().map(|i| (start + i) as u32));
+            }
+            Ok(kept)
+        })
+    }
+
+    fn truth(&self, b: usize, filter: &Filter) -> Result<(BooleanBuffer, BooleanBuffer)> {
+        Ok(match filter {
+            Filter::Compare { column, op, value } => {
+                self.check(*column)?;
+                let values = self.compared(b, *column)?;
+                let literal = literal(&values, value, self.schema.field(*column).name())?;
+                use arrow_ord::cmp;
+                let compare = match op {
+                    Op::Eq => cmp::eq,
+                    Op::NotEq => cmp::neq,
+                    Op::Lt => cmp::lt,
+                    Op::LtEq => cmp::lt_eq,
+                    Op::Gt => cmp::gt,
+                    Op::GtEq => cmp::gt_eq,
+                };
+                let result = compare(&values, &literal)?;
+                let valid = validity(result.nulls(), result.len());
+                (result.values() & &valid, &!result.values() & &valid)
+            }
+            Filter::IsNull { column } => {
+                self.check(*column)?;
+                let values = self.compared(b, *column)?;
+                let valid = validity(values.logical_nulls().as_ref(), values.len());
+                (!&valid, valid)
+            }
+            Filter::Not(inner) => {
+                let (yes, no) = self.truth(b, inner)?;
+                (no, yes)
+            }
+            Filter::And(x, y) => {
+                let ((xy, xn), (yy, yn)) = (self.truth(b, x)?, self.truth(b, y)?);
+                (&xy & &yy, &xn | &yn)
+            }
+            Filter::Or(x, y) => {
+                let ((xy, xn), (yy, yn)) = (self.truth(b, x)?, self.truth(b, y)?);
+                (&xy | &yy, &xn & &yn)
+            }
+        })
+    }
+}
+
+fn validity(nulls: Option<&NullBuffer>, len: usize) -> BooleanBuffer {
+    nulls.map_or_else(|| BooleanBuffer::new_set(len), |n| n.inner().clone())
+}
+```
+
+```rust
+impl Whole {
+    fn compared(&self, b: usize, col: usize) -> Result<ArrayRef> {
+        let column = self.batches[b].column(col);
+        if !self.text {
+            return Ok(column.clone());
+        }
+        Ok(parsed(column, self.schema.field(col).data_type()))
+    }
+}
+
+fn parsed(column: &ArrayRef, to: &DataType) -> ArrayRef {
+    use arrow_array::types::{Date32Type, Float64Type, Int64Type};
+    use arrow_array::{BooleanArray, PrimitiveArray};
+    use arrow_cast::parse::Parser;
+    fn each<T: arrow_array::ArrowPrimitiveType>(text: &arrow_array::StringArray, f: impl Fn(&str) -> Option<T::Native>) -> ArrayRef {
+        Arc::new(text.iter().map(|v| v.and_then(&f)).collect::<PrimitiveArray<T>>())
+    }
+    let Some(text) = column.as_string_opt::<i32>() else { return column.clone() };
+    match to {
+        DataType::Int64 => each::<Int64Type>(text, Int64Type::parse),
+        DataType::Float64 => each::<Float64Type>(text, Float64Type::parse),
+        DataType::Date32 => each::<Date32Type>(text, Date32Type::parse),
+        DataType::Boolean => Arc::new(text.iter().map(|v| v.and_then(parse_bool)).collect::<BooleanArray>()),
+        DataType::Timestamp(unit, None) => match unit {
+            TimeUnit::Second => each::<TimestampSecondType>(text, |v| timestamp(v, *unit)),
+            TimeUnit::Millisecond => each::<TimestampMillisecondType>(text, |v| timestamp(v, *unit)),
+            TimeUnit::Microsecond => each::<TimestampMicrosecondType>(text, |v| timestamp(v, *unit)),
+            TimeUnit::Nanosecond => each::<TimestampNanosecondType>(text, |v| timestamp(v, *unit)),
+        },
+        _ => column.clone(),
+    }
+}
+
+fn parse_bool(text: &str) -> Option<bool> {
+    if text.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if text.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn timestamp(text: &str, unit: TimeUnit) -> Option<i64> {
+    timestamp_in(text, unit, None)
+}
+
+fn timestamp_in(text: &str, unit: TimeUnit, zone: Option<&str>) -> Option<i64> {
+    let utc = || "+00:00".parse::<arrow_array::timezone::Tz>().ok();
+    let zone = zone.and_then(|z| z.parse().ok()).or_else(utc)?;
+    let at = arrow_cast::parse::string_to_datetime(&zone, text).ok()?;
+    match unit {
+        TimeUnit::Second => Some(at.timestamp()),
+        TimeUnit::Millisecond => Some(at.timestamp_millis()),
+        TimeUnit::Microsecond => Some(at.timestamp_micros()),
+        TimeUnit::Nanosecond => at.timestamp_nanos_opt(),
+    }
+}
+```
+
+```rust
+fn literal(values: &ArrayRef, text: &str, name: &str) -> Result<Scalar<ArrayRef>> {
+    use arrow_array::types::*;
+    use arrow_array::{BooleanArray, LargeStringArray, PrimitiveArray, StringArray, StringViewArray};
+    use arrow_cast::parse::{parse_decimal, Parser};
+    let kind = match values.data_type() {
+        DataType::Dictionary(_, v) => v.as_ref().clone(),
+        t => t.clone(),
+    };
+    let wrong = || Error(format!("{text} can't be compared with {name}, a column of {kind}"));
+    fn one<T: ArrowPrimitiveType>(v: Option<T::Native>) -> Option<ArrayRef> {
+        Some(Arc::new(PrimitiveArray::<T>::from_iter_values([v?])))
+    }
+    fn prim<T: ArrowPrimitiveType + Parser>(text: &str) -> Option<ArrayRef> {
+        one::<T>(T::parse(text))
+    }
+    let value: Option<ArrayRef> = match &kind {
+        DataType::Utf8 => Some(Arc::new(StringArray::from(vec![text]))),
+        DataType::LargeUtf8 => Some(Arc::new(LargeStringArray::from(vec![text]))),
+        DataType::Utf8View => Some(Arc::new(StringViewArray::from(vec![text]))),
+        DataType::Boolean => parse_bool(text).map(|b| Arc::new(BooleanArray::from(vec![b])) as ArrayRef),
+        DataType::Int8 => prim::<Int8Type>(text),
+        DataType::Int16 => prim::<Int16Type>(text),
+        DataType::Int32 => prim::<Int32Type>(text),
+        DataType::Int64 => prim::<Int64Type>(text),
+        DataType::UInt8 => prim::<UInt8Type>(text),
+        DataType::UInt16 => prim::<UInt16Type>(text),
+        DataType::UInt32 => prim::<UInt32Type>(text),
+        DataType::UInt64 => prim::<UInt64Type>(text),
+        DataType::Float32 => prim::<Float32Type>(text),
+        DataType::Float64 => prim::<Float64Type>(text),
+        DataType::Date32 => prim::<Date32Type>(text),
+        DataType::Date64 => prim::<Date64Type>(text),
+        DataType::Timestamp(unit, zone) => {
+            let v = timestamp_in(text, *unit, zone.as_deref());
+            let zone = zone.clone();
+            match unit {
+                TimeUnit::Second => one::<TimestampSecondType>(v).map(|a| with_zone::<TimestampSecondType>(a, zone)),
+                TimeUnit::Millisecond => one::<TimestampMillisecondType>(v).map(|a| with_zone::<TimestampMillisecondType>(a, zone)),
+                TimeUnit::Microsecond => one::<TimestampMicrosecondType>(v).map(|a| with_zone::<TimestampMicrosecondType>(a, zone)),
+                TimeUnit::Nanosecond => one::<TimestampNanosecondType>(v).map(|a| with_zone::<TimestampNanosecondType>(a, zone)),
+            }
+        }
+        DataType::Decimal128(p, s) => parse_decimal::<Decimal128Type>(text, *p, *s).ok().and_then(|v| {
+            PrimitiveArray::<Decimal128Type>::from_iter_values([v]).with_precision_and_scale(*p, *s).ok().map(|a| Arc::new(a) as ArrayRef)
+        }),
+        DataType::Decimal256(p, s) => parse_decimal::<Decimal256Type>(text, *p, *s).ok().and_then(|v| {
+            PrimitiveArray::<Decimal256Type>::from_iter_values([v]).with_precision_and_scale(*p, *s).ok().map(|a| Arc::new(a) as ArrayRef)
+        }),
+        _ => None,
+    };
+    value.map(Scalar::new).ok_or_else(wrong)
+}
+
+fn with_zone<T: arrow_array::types::ArrowTimestampType>(array: ArrayRef, zone: Option<Arc<str>>) -> ArrayRef {
+    Arc::new(array.as_primitive::<T>().clone().with_timezone_opt(zone))
 }
 ```

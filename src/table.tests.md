@@ -977,6 +977,301 @@ fn parquet_dictionary_text_reads_from_the_row_asked_within_the_budget() {
 }
 ```
 
+## The whole table
+
+```rust
+fn held_whole(path: &Path) -> (Table, Whole) {
+    let mut t = Table::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let whole = t.whole_within(u64::MAX).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+    (t, whole)
+}
+
+#[test]
+fn the_estimate_is_near_what_the_whole_table_holds() {
+    let dir = folder("estimate");
+    let n = 20_000;
+    for (format, ext) in ALL {
+        let path = dir.join(format!("rule.{ext}"));
+        write_rule(format, &path, n, Some(6_000));
+        let (mut t, whole) = held_whole(&path);
+        let estimate = t.estimate().unwrap();
+        let held = held_bytes(&whole.batches).unwrap();
+        let ratio = estimate as f64 / held as f64;
+        println!("{ext}: estimate {estimate}, held {held}, ratio {ratio:.3}");
+        match format {
+            Format::Csv | Format::Ndjson => assert!((0.9..1.1).contains(&ratio), "{ext}: {ratio}"),
+            Format::Parquet | Format::Ipc => assert!((1.0..1.5).contains(&ratio), "{ext}: {ratio}"),
+        }
+        assert_eq!(whole.row_count(), n, "{ext}");
+        let rows = whole.rows(&[0, 12_345, (n - 1) as u32]).unwrap();
+        assert_eq!(rows, [rule_row(0), rule_row(12_345), rule_row(n - 1)], "{ext}");
+    }
+}
+
+#[test]
+fn a_compressed_arrow_file_is_estimated_at_its_decoded_size() {
+    let dir = folder("estimate-zstd");
+    let path = dir.join("rule.arrow");
+    let batches: Vec<_> = (0..20_000).step_by(8192).map(|from| rule_batch(from, (from + 8192).min(20_000))).collect();
+    let options = arrow_ipc::writer::IpcWriteOptions::default().try_with_compression(Some(arrow_ipc::CompressionType::ZSTD)).unwrap();
+    let mut w = arrow_ipc::writer::FileWriter::try_new_with_options(File::create(&path).unwrap(), &batches[0].schema(), options).unwrap();
+    batches.iter().for_each(|b| w.write(b).unwrap());
+    w.finish().unwrap();
+    let (mut t, whole) = held_whole(&path);
+    let (estimate, held) = (t.estimate().unwrap(), held_bytes(&whole.batches).unwrap());
+    assert!(std::fs::metadata(&path).unwrap().len() < held / 2, "control: the file is compressed");
+    assert!(estimate >= held && (estimate as f64) < held as f64 * 1.5, "estimate {estimate}, held {held}");
+}
+
+fn estimate_and_held(path: &Path, first: &str, then: &str, rows: usize) -> (u64, u64) {
+    let text: String = std::iter::once("n,word\n".to_string())
+        .chain((0..SAMPLE).map(|i| format!("{i},{first}\n")))
+        .chain((0..rows).map(|i| format!("{i},{then}\n")))
+        .collect();
+    std::fs::write(path, text).unwrap();
+    let (mut t, whole) = held_whole(path);
+    (t.estimate().unwrap(), held_bytes(&whole.batches).unwrap())
+}
+
+#[test]
+fn a_csv_whose_later_rows_differ_is_estimated_from_its_first() {
+    let dir = folder("estimate-later");
+    let long = "x".repeat(1000);
+    let (estimate, held) = estimate_and_held(&dir.join("longer.csv"), "a", &long, 20_000);
+    println!("short, then long: estimate {estimate}, held {held}");
+    assert!(estimate > held * 3 / 2, "short rows first: over, estimate {estimate}, held {held}");
+    let (estimate, held) = estimate_and_held(&dir.join("shorter.csv"), &long, "a", 300_000);
+    println!("long, then short: estimate {estimate}, held {held}");
+    assert!(estimate < held && held < estimate * 5, "long rows first: under, by less than 5 times, estimate {estimate}, held {held}");
+}
+```
+
+```rust
+#[test]
+fn a_table_is_read_whole_only_when_it_fits() {
+    assert!(fits(100, 450));
+    assert!(!fits(100, 449));
+    assert!(fits(0, 0));
+    let dir = folder("fits");
+    let path = dir.join("small.csv");
+    write(Format::Csv, &path, &[small_batch()], None);
+    let mut t = Table::open(&path).unwrap();
+    let estimate = t.estimate().unwrap();
+    assert!(estimate > 0);
+    let room = (estimate as f64 * HEADROOM) as u64;
+    match t.whole_within(room - 1) {
+        Err(refused @ NotHeld::TooLarge { .. }) => {
+            assert_eq!(refused, NotHeld::TooLarge { estimate, available: room - 1 });
+            assert_eq!(refused.message("small.csv"), "small.csv is too large to sort or filter in the memory available now.");
+        }
+        other => panic!("expected a refusal, got {:?}", other.map(|w| w.row_count())),
+    }
+    assert_eq!(t.whole_within(room + 1).unwrap().row_count(), 3);
+    assert_eq!(t.rows(0, 3).unwrap().len(), 3, "the table still reads after a refusal");
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_test_hook_sets_the_memory_available() {
+    std::env::set_var("MAKO_TEST_AVAILABLE_MEMORY", "7");
+    let available = available_memory();
+    let dir = folder("hook");
+    let path = dir.join("small.csv");
+    write(Format::Csv, &path, &[small_batch()], None);
+    let refused = Table::open(&path).unwrap().whole().err();
+    std::env::remove_var("MAKO_TEST_AVAILABLE_MEMORY");
+    assert_eq!(available, Ok(7));
+    assert!(matches!(refused, Some(NotHeld::TooLarge { available: 7, .. })), "{refused:?}");
+}
+
+#[test]
+fn the_memory_available_is_read() {
+    let bytes = system_memory().unwrap();
+    assert!(bytes > 16 << 20, "{bytes}");
+}
+```
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn mem_available_is_read_from_meminfo() {
+    assert_eq!(mem_available("MemTotal: 100 kB\nMemFree: 5 kB\nMemAvailable:    6951644 kB\n"), Some(6951644 * 1024));
+    assert_eq!(mem_available("MemTotal: 100 kB\n"), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cgroup_limit_lowers_the_memory_available() {
+    let dir = folder("cgroup");
+    let put = |path: &str, text: &str| {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    // v1: the tightest of the cgroup and its parents, less what the
+    // kernel can reclaim; no limit is a number near i64::MAX.
+    put("v1/memory/memory.limit_in_bytes", "9223372036854771712\n");
+    put("v1/memory/memory.usage_in_bytes", "5\n");
+    put("v1/memory/a/memory.limit_in_bytes", "800\n");
+    put("v1/memory/a/memory.usage_in_bytes", "700\n");
+    put("v1/memory/a/b/memory.limit_in_bytes", "1000\n");
+    put("v1/memory/a/b/memory.usage_in_bytes", "600\n");
+    put("v1/memory/a/b/memory.stat", "inactive_file 7\ntotal_inactive_file 100\n");
+    assert_eq!(cgroup_room("4:memory:/a/b\n0::/\n", &dir.join("v1")), Some(100));
+    put("v1/memory/a/memory.limit_in_bytes", "9223372036854771712\n");
+    assert_eq!(cgroup_room("4:memory:/a/b\n", &dir.join("v1")), Some(500));
+    assert_eq!(cgroup_room("4:cpu:/a/b\n", &dir.join("v1")), None);
+    // A path the mount doesn't show (a container's cgroup seen from
+    // inside): its own root is read.
+    put("v1/memory/memory.limit_in_bytes", "300\n");
+    assert_eq!(cgroup_room("4:memory:/elsewhere/c\n", &dir.join("v1")), Some(295));
+    // v2, on its own or beside v1 (hybrid, under unified/).
+    put("v2/cgroup.controllers", "memory\n");
+    put("v2/s/memory.max", "max\n");
+    put("v2/s/memory.current", "50\n");
+    assert_eq!(cgroup_room("0::/s\n", &dir.join("v2")), None);
+    put("v2/s/memory.max", "2000\n");
+    put("v2/s/memory.stat", "anon 10\ninactive_file 30\n");
+    assert_eq!(cgroup_room("0::/s\n", &dir.join("v2")), Some(1980));
+    put("hybrid/unified/s/memory.max", "400\n");
+    put("hybrid/unified/s/memory.current", "100\n");
+    assert_eq!(cgroup_room("0::/s\n", &dir.join("hybrid")), Some(300));
+}
+```
+
+```rust
+fn people() -> Vec<RecordBatch> {
+    let batch = |ids: Vec<i64>, names: Vec<Option<&str>>, scores: Vec<Option<f64>>| {
+        let columns: Vec<(&str, ArrayRef)> = vec![
+            ("id", Arc::new(Int64Array::from(ids))),
+            ("name", Arc::new(StringArray::from(names))),
+            ("score", Arc::new(Float64Array::from(scores))),
+        ];
+        RecordBatch::try_from_iter(columns).unwrap()
+    };
+    vec![
+        batch(vec![0, 1, 2], vec![Some("cy"), None, Some("ann")], vec![Some(2.0), Some(1.0), None]),
+        batch(vec![3, 4], vec![Some("bo"), Some("ann")], vec![Some(2.0), Some(0.5)]),
+        batch(vec![5, 6], vec![None, Some("dee")], vec![Some(3.0), Some(2.0)]),
+    ]
+}
+
+fn cmp(column: usize, op: Op, value: &str) -> Filter {
+    Filter::Compare { column, op, value: value.to_string() }
+}
+
+#[test]
+fn a_sort_is_row_numbers_stable_with_empty_cells_last() {
+    let dir = folder("sort");
+    let path = dir.join("people.arrow");
+    write(Format::Ipc, &path, &people(), None);
+    let (_, whole) = held_whole(&path);
+    assert_eq!(whole.batches.len(), 3, "control: the table is held in several batches");
+    let by = |keys: &[(usize, bool)]| {
+        let keys: Vec<_> = keys.iter().map(|&(column, descending)| SortKey { column, descending }).collect();
+        whole.sorted(&keys, None).unwrap()
+    };
+    assert_eq!(by(&[]), [0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(by(&[(2, false)]), [4, 1, 0, 3, 6, 5, 2], "ties in row order, the empty score last");
+    assert_eq!(by(&[(2, true)]), [5, 0, 3, 6, 1, 4, 2], "descending: ties still in row order, empty still last");
+    assert_eq!(by(&[(1, false)]), [2, 4, 3, 0, 6, 1, 5]);
+    assert_eq!(by(&[(1, true)]), [6, 0, 3, 2, 4, 1, 5]);
+    assert_eq!(by(&[(2, false), (1, true)]), [4, 1, 6, 0, 3, 5, 2], "the second key orders the first's ties");
+    let order = by(&[(1, false)]);
+    assert_eq!(whole.rows(&order[..2]).unwrap(), [["2", "ann", ""], ["4", "ann", "0.5"]]);
+    assert_eq!(whole.cell(6, 1).unwrap().map(|c| c.text).as_deref(), Some("dee"));
+    assert_eq!(whole.cell(1, 1).unwrap(), None);
+    assert!(whole.cell(7, 0).is_err() && whole.cell(0, 3).is_err() && whole.rows(&[7]).is_err());
+    assert!(whole.sorted(&[SortKey { column: 3, descending: false }], None).is_err());
+}
+
+#[test]
+fn a_filter_is_row_numbers_in_three_valued_logic() {
+    let dir = folder("filter");
+    let path = dir.join("people.parquet");
+    write(Format::Parquet, &path, &people(), Some(2));
+    let (_, whole) = held_whole(&path);
+    let keep = |f: Filter| whole.filtered(&f).unwrap();
+    assert_eq!(keep(cmp(2, Op::Eq, "2")), [0, 3, 6]);
+    assert_eq!(keep(cmp(2, Op::NotEq, "2")), [1, 4, 5], "an empty score is neither equal nor not");
+    assert_eq!(keep(cmp(2, Op::Lt, "2")), [1, 4]);
+    assert_eq!(keep(cmp(2, Op::LtEq, "2")), [0, 1, 3, 4, 6]);
+    assert_eq!(keep(cmp(2, Op::Gt, "2")), [5]);
+    assert_eq!(keep(cmp(2, Op::GtEq, "2.0")), [0, 3, 5, 6]);
+    assert_eq!(keep(cmp(1, Op::Eq, "ann")), [2, 4]);
+    assert_eq!(keep(cmp(1, Op::Lt, "bz")), [2, 3, 4]);
+    assert_eq!(keep(Filter::IsNull { column: 1 }), [1, 5]);
+    assert_eq!(keep(Filter::Not(Box::new(Filter::IsNull { column: 2 }))), [0, 1, 3, 4, 5, 6]);
+    assert_eq!(keep(Filter::Not(Box::new(cmp(2, Op::Lt, "2")))), [0, 3, 5, 6], "NOT of an empty cell's comparison is not true");
+    let low = || Box::new(cmp(2, Op::Lt, "2"));
+    let ann = || Box::new(cmp(1, Op::Eq, "ann"));
+    assert_eq!(keep(Filter::And(low(), ann())), [4]);
+    assert_eq!(keep(Filter::Or(low(), ann())), [1, 2, 4]);
+    assert_eq!(keep(Filter::Not(Box::new(Filter::Or(low(), ann())))), [0, 3, 6], "NOT (unknown OR false) is not true");
+    assert_eq!(keep(Filter::Not(Box::new(Filter::And(low(), ann())))), [0, 3, 5, 6], "NOT (true AND unknown) is not true; NOT (false AND unknown) is");
+    let kept = keep(cmp(2, Op::GtEq, "1"));
+    let sorted = whole.sorted(&[SortKey { column: 1, descending: false }], Some(&kept)).unwrap();
+    assert_eq!(sorted, [3, 0, 6, 1, 5], "a sort over a filter's rows");
+    assert!(whole.filtered(&cmp(2, Op::Lt, "two")).is_err(), "a value that isn't the column's type is an error");
+    assert!(whole.filtered(&cmp(9, Op::Lt, "2")).is_err());
+}
+```
+
+```rust
+#[test]
+fn text_held_columns_compare_as_the_type_the_grid_shows() {
+    let dir = folder("parsed");
+    let path = dir.join("held.csv");
+    let mut text = String::from("num,day,flag,at,word\n");
+    for i in 0..SAMPLE {
+        let n = SAMPLE - i;
+        let flag = if i % 2 == 0 { "TRUE" } else { "false" };
+        text += &format!("{n},2024-01-{:02},{flag},2024-01-31T{:02}:00:00,w{n}\n", 1 + i % 28, i % 24);
+    }
+    text += "x,someday,maybe,noon,w\n,,,,\n2.5,2024-13-01,1,2024-01-31T25:00:00,w\n";
+    std::fs::write(&path, text).unwrap();
+    let (t, whole) = held_whole(&path);
+    let types: Vec<_> = t.schema().fields().iter().map(|f| f.data_type().clone()).collect();
+    assert_eq!(
+        types,
+        [DataType::Int64, DataType::Date32, DataType::Boolean, DataType::Timestamp(TimeUnit::Second, None), DataType::Utf8],
+        "control: the types the grid shows"
+    );
+    let (x, empty, odd) = (SAMPLE as u32, SAMPLE as u32 + 1, SAMPLE as u32 + 2);
+    let last = SAMPLE as u32 - 1;
+    assert_eq!(whole.filtered(&cmp(0, Op::Lt, "5")).unwrap(), [last - 3, last - 2, last - 1, last], "as numbers, not text");
+    let words = whole.filtered(&cmp(4, Op::Lt, "w2")).unwrap().len();
+    assert_eq!(words, 1 + 10 + 100 + 1 + 2, "text stays text: w1, w10 to w19, w100 to w199, w1000, and w twice");
+    for column in 0..4 {
+        assert_eq!(whole.filtered(&Filter::IsNull { column }).unwrap(), [x, empty, odd], "column {column}: what doesn't parse is empty");
+    }
+    assert_eq!(whole.filtered(&cmp(1, Op::GtEq, "2024-01-28")).unwrap().len(), 1 + (SAMPLE - 28) / 28);
+    let trues = whole.filtered(&cmp(2, Op::Eq, "true")).unwrap();
+    assert_eq!((trues.len(), trues[0], trues[1]), (SAMPLE / 2, 0, 2), "TRUE is true");
+    assert_eq!(whole.filtered(&cmp(3, Op::Gt, "2024-01-31T22:30:00")).unwrap().len(), SAMPLE / 24);
+    let order = whole.sorted(&[SortKey { column: 0, descending: false }], None).unwrap();
+    assert_eq!(order[..2], [last, last - 1]);
+    assert_eq!(order[SAMPLE..], [x, empty, odd], "what doesn't parse sorts with the empty cells, last");
+    assert_eq!(whole.rows(&[odd]).unwrap(), [["2.5", "2024-13-01", "1", "2024-01-31T25:00:00", "w"]], "shown as the file has it");
+    assert!(whole.filtered(&cmp(0, Op::Lt, "five")).is_err());
+}
+
+#[test]
+fn json_held_as_text_compares_as_its_types_too() {
+    let dir = folder("parsed-json");
+    let path = dir.join("held.ndjson");
+    let n = SAMPLE + 20;
+    let text: String = (0..n).map(|i| format!("{{\"n\": {}, \"ok\": {}}}\n", n - i, i % 2 == 0)).collect::<String>() + "{\"n\": \"x\", \"ok\": null}\n";
+    std::fs::write(&path, text).unwrap();
+    let (t, whole) = held_whole(&path);
+    assert_eq!(t.schema().field(0).data_type(), &DataType::Int64, "control");
+    let n = n as u32;
+    assert_eq!(whole.filtered(&cmp(0, Op::Lt, "3")).unwrap(), [n - 2, n - 1]);
+    assert_eq!(whole.filtered(&cmp(1, Op::Eq, "false")).unwrap().len(), SAMPLE / 2 + 10);
+    assert_eq!(whole.filtered(&Filter::IsNull { column: 0 }).unwrap(), [n]);
+}
+```
+
 ## Timing
 
 Not a pass or fail check, and not run by default: the time to open a
@@ -1015,8 +1310,19 @@ fn timing() {
         let again_ms = ms(start);
         assert_eq!((first.len(), last.len()), (50, 50));
         assert_eq!(last[49], rule_row(n - 1));
+        let start = Instant::now();
+        let whole = t.whole_within(u64::MAX).unwrap();
+        let whole_ms = ms(start);
+        let start = Instant::now();
+        let order = whole.sorted(&[SortKey { column: 1, descending: true }], None).unwrap();
+        let sort_ms = ms(start);
+        let start = Instant::now();
+        let kept = whole.filtered(&Filter::Compare { column: 2, op: Op::Lt, value: "1000".into() }).unwrap();
+        let filter_ms = ms(start);
+        assert_eq!((order.len(), kept.len()), (n, 4000));
         println!(
-            "{ext:8} {:>4} MB: open + first screen {first_ms:7.1} ms, count {count_ms:7.1} ms, last screen {last_ms:7.1} ms, a screen up {again_ms:5.1} ms",
+            "{ext:8} {:>4} MB: open + first screen {first_ms:7.1} ms, count {count_ms:7.1} ms, last screen {last_ms:7.1} ms, a screen up {again_ms:5.1} ms, \
+             whole {whole_ms:7.1} ms, sort by text {sort_ms:7.1} ms, filter {filter_ms:5.1} ms",
             size / 1_000_000
         );
     }
