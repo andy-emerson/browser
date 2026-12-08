@@ -994,10 +994,19 @@ UTF-8, whose count is checked too.
 
 ```rust
 fn held_bytes(batches: &[RecordBatch]) -> Result<u64> {
-    let mut bytes = 0u64;
+    let (mut bytes, mut seen) = (0u64, std::collections::HashSet::new());
     for batch in batches {
         for column in batch.columns() {
-            bytes = bytes.saturating_add(column.to_data().get_slice_memory_size()? as u64);
+            let in_use = match column.as_any_dictionary_opt() {
+                Some(d) => {
+                    let values = d.values();
+                    let first = seen.insert(Arc::as_ptr(values) as *const () as usize);
+                    let shared = if first { values.to_data().get_slice_memory_size()? } else { 0 };
+                    d.keys().to_data().get_slice_memory_size()? + shared
+                }
+                None => column.to_data().get_slice_memory_size()?,
+            };
+            bytes = bytes.saturating_add(in_use as u64);
         }
     }
     Ok(bytes)
@@ -1082,6 +1091,17 @@ fn the_text_estimate_is_never_under_what_is_held() {
     let (estimate, held) = estimate_and_held(&path);
     println!("JSON missing 49 of 50 keys: estimate {estimate}, held {held}");
     assert!(estimate >= held, "JSON missing keys: estimate {estimate}, held {held}");
+    let control = "\u{1}".repeat(50);
+    let json: String = (0..SAMPLE)
+        .map(|i| format!("{{\"n\": {i}, \"o\": {{\"s\": \"plain\"}}}}\n"))
+        .chain((0..20_000).map(|i| format!("{{\"n\": {i}, \"o\": {{\"s\": \"{control}\", \"t\": \"\t\"}}}}\n")))
+        .collect();
+    let path = dir.join("control.ndjson");
+    std::fs::write(&path, json).unwrap();
+    let (estimate, held) = estimate_and_held(&path);
+    println!("JSON nested control characters: estimate {estimate}, held {held}");
+    assert!(estimate >= held, "control characters: estimate {estimate}, held {held}");
+    assert_eq!(scan(&File::open(&path).unwrap(), 0).unwrap().control, 20_000 * 51);
     let mut bad = b"n,word\n".to_vec();
     for i in 0..20_000 {
         bad.extend_from_slice(format!("{i},").as_bytes());
@@ -1093,7 +1113,7 @@ fn the_text_estimate_is_never_under_what_is_held() {
     let (estimate, held) = estimate_and_held(&path);
     println!("bytes that aren't UTF-8: estimate {estimate}, held {held}");
     assert!(estimate >= held, "not UTF-8: estimate {estimate}, held {held}");
-    assert_eq!(not_utf8(&File::open(&path).unwrap(), 0).unwrap(), 20_000 * 40);
+    assert_eq!(scan(&File::open(&path).unwrap(), 0).unwrap().not_utf8, 20_000 * 40);
 }
 ```
 
@@ -1338,6 +1358,75 @@ fn a_parquet_file_without_decoded_sizes_is_bounded_or_refused() {
     let refused = t.whole_within(u64::MAX).err().unwrap();
     assert_eq!(refused, NotHeld::Unknown);
     assert_eq!(refused.message("bound.parquet"), "bound.parquet can't be sorted or filtered: Mako can't tell how much memory it would need.");
+}
+
+#[test]
+fn how_loose_the_text_estimate_is() {
+    let dir = folder("estimate-loose");
+    let keys: Vec<String> = (0..30).map(|k| format!("\"key_number_{k:02}\": {}", k % 10)).collect();
+    let key_heavy: String = (0..20_000).map(|_| format!("{{{}}}\n", keys.join(", "))).collect();
+    let mut rule = Vec::new();
+    arrow_json::LineDelimitedWriter::new(&mut rule).write_batches(&[&rule_batch(0, 20_000)]).unwrap();
+    let digits = csv_of(10, "1,2,3,4,5,6,7,8,9,0", "1,2,3,4,5,6,7,8,9,0", 20_000);
+    let ragged = csv_of(10, &vec!["x".repeat(8); 10].join(","), "1", 20_000)
+        + &(0..20_000).map(|_| format!("{}\n", vec!["x".repeat(8); 10].join(","))).collect::<String>();
+    let cases: [(&str, &str, Vec<u8>, f64, f64); 4] = [
+        ("JSON, many keys", "k.ndjson", key_heavy.into_bytes(), 4.5, 5.2),
+        ("JSON, the rule table", "r.ndjson", rule, 1.6, 2.0),
+        ("CSV of digits", "d.csv", digits.into_bytes(), 1.0, 1.4),
+        ("CSV, ragged", "g.csv", ragged.into_bytes(), 1.0, 1.2),
+    ];
+    for (name, file, bytes, least, most) in cases {
+        let path = dir.join(file);
+        std::fs::write(&path, &bytes).unwrap();
+        let (estimate, held) = estimate_and_held(&path);
+        let (over_held, over_file) = (estimate as f64 / held as f64, estimate as f64 / bytes.len() as f64);
+        println!("{name}: estimate / held {over_held:.2}, estimate / file {over_file:.2}");
+        assert!((least..most).contains(&over_held), "{name}: {over_held:.2}");
+    }
+}
+
+fn write_parquet(path: &Path, batch: &RecordBatch, props: parquet::file::properties::WriterProperties) {
+    let mut w = parquet::arrow::ArrowWriter::try_new(File::create(path).unwrap(), batch.schema(), Some(props)).unwrap();
+    w.write(batch).unwrap();
+    w.close().unwrap();
+}
+
+#[test]
+fn parquet_dictionary_text_is_held_as_a_dictionary() {
+    use parquet::file::properties::{EnabledStatistics, WriterProperties};
+    let dir = folder("parquet-dictionary");
+    let quiet = || WriterProperties::builder().set_statistics_enabled(EnabledStatistics::None);
+    let n = 1_000_000;
+    let mut words: Vec<String> = (0..n).map(|i| format!("w{}", i % 10)).collect();
+    words[n / 2] = "x".repeat(10_000);
+    let batch = RecordBatch::try_from_iter([("word", Arc::new(StringArray::from(words)) as ArrayRef)]).unwrap();
+    let path = dir.join("one-long.parquet");
+    write_parquet(&path, &batch, quiet().build());
+    let (mut t, whole) = held_whole(&path);
+    let (estimate, held) = (t.estimate().unwrap().unwrap(), held_bytes(&whole.batches).unwrap());
+    println!("1M short values and one of 10 KB: file {}, estimate {estimate}, held {held}", std::fs::metadata(&path).unwrap().len());
+    assert!(matches!(whole.batches[0].column(0).data_type(), DataType::Dictionary(..)), "control: held as a dictionary");
+    assert!(estimate >= held && estimate < 20 << 20, "estimate {estimate}, held {held}");
+    assert_eq!(whole.rows(&[(n / 2) as u32]).unwrap()[0][0], "x".repeat(10_000), "shown as text");
+    assert_eq!(whole.filtered(&cmp(0, Op::Eq, "w3")).unwrap().len(), n / 10);
+    let not = whole.filtered(&Filter::Not(Box::new(cmp(0, Op::Lt, "w5")))).unwrap();
+    assert_eq!(not.len(), n / 2 + 1, "w5 to w9, and the long x in place of a w0");
+    let order = whole.sorted(&[SortKey { column: 0, descending: true }], None).unwrap();
+    assert_eq!(order[0], (n / 2) as u32, "the x sorts last ascending, first descending");
+    assert_eq!(whole.rows(&order[1..2]).unwrap(), [["w9"]]);
+
+    let mut distinct: Vec<String> = (0..150_000).map(|i| format!("{i:0500}")).collect();
+    distinct.push("tail".into());
+    let batch = RecordBatch::try_from_iter([("word", Arc::new(StringArray::from(distinct)) as ArrayRef)]).unwrap();
+    let path = dir.join("fallback.parquet");
+    write_parquet(&path, &batch, quiet().set_max_row_group_row_count(Some(1_000_000)).build());
+    let meta = ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap()).unwrap().metadata().clone();
+    let chunk = meta.row_group(0).column(0).clone();
+    assert!(chunk.uncompressed_size() > BUDGET as i64 && chunk.dictionary_page_offset().is_some(), "control: a dictionary chunk over the budget");
+    let (estimate, held) = estimate_and_held(&path);
+    println!("a dictionary that fell back to plain pages, chunk {} bytes: estimate {estimate}, held {held}", chunk.uncompressed_size());
+    assert!(estimate >= held, "fallback: estimate {estimate}, held {held}");
 }
 
 #[test]

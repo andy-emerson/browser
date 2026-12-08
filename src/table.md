@@ -1883,14 +1883,21 @@ Arrow IPC batch by batch as the file has them; each checks that it read
 the rows its file's footer or headers count.
 
 ```rust
-fn not_utf8(file: &File, from: u64) -> Result<u64> {
+struct Scanned {
+    not_utf8: u64,
+    control: u64,
+}
+
+fn scan(file: &File, from: u64) -> Result<Scanned> {
     let mut f = file;
     f.seek(SeekFrom::Start(from))?;
     let mut reader = BufReader::with_capacity(1 << 20, f);
-    let (mut bad, mut carry) = (0u64, Vec::new());
+    let mut found = Scanned { not_utf8: 0, control: 0 };
+    let mut carry = Vec::new();
     loop {
         let buf = reader.fill_buf()?;
         let end = buf.is_empty();
+        found.control += buf.iter().filter(|&&b| b < 0x20 && b != b'\n').count() as u64;
         let mut bytes = std::mem::take(&mut carry);
         bytes.extend_from_slice(buf);
         let n = buf.len();
@@ -1901,12 +1908,225 @@ fn not_utf8(file: &File, from: u64) -> Result<u64> {
             if !end && k + 1 == chunks.len() && (1..4).contains(&invalid.len()) {
                 carry = invalid.to_vec();
             } else {
-                bad += invalid.len() as u64;
+                found.not_utf8 += invalid.len() as u64;
             }
         }
         if end {
-            return Ok(bad);
+            return Ok(found);
         }
+    }
+}
+
+fn too_many_rows(total: usize) -> std::result::Result<(), NotHeld> {
+    if u32::try_from(total).is_err() {
+        return Err(NotHeld::Failed(Error(format!(
+            "the table has {total} rows, more than the {} a sort or filter can number",
+            u32::MAX
+        ))));
+    }
+    Ok(())
+}
+
+impl Text {
+    fn estimate(&mut self, columns: u64) -> Result<u64> {
+        let from = self.checkpoints[0];
+        let rows = self.count()? as u64;
+        let bytes = self.file.metadata()?.len().saturating_sub(from.offset);
+        let scanned = scan(&self.file, from.offset)?;
+        let escapes = if self.csv { 0 } else { 5 * scanned.control };
+        let grown = (2 * scanned.not_utf8).saturating_add(escapes);
+        let fields = bytes.saturating_add(rows);
+        let cost = self.per_byte().saturating_mul(bytes.saturating_add(grown)).saturating_add(16 * fields);
+        let pieces = rows / WHOLE_ROWS as u64 + 2 + 2 * cost / BUDGET as u64;
+        let offsets = rows.saturating_mul(columns).saturating_mul(33) / 8;
+        Ok(offsets
+            .saturating_add(pieces.saturating_mul(columns).saturating_mul(5))
+            .saturating_add(bytes)
+            .saturating_add(grown))
+    }
+
+    fn whole(&self) -> Result<Vec<RecordBatch>> {
+        let (mut at, mut row, mut batches) = (self.checkpoints[0], 0usize, Vec::new());
+        loop {
+            let fit = self.fit(at, WHOLE_ROWS)?;
+            if fit.rows == 0 {
+                if fit.at_end {
+                    return Ok(batches);
+                }
+                return error(format!("row {row} is too long to read: it would take more than the {} MB one read may hold", BUDGET >> 20));
+            }
+            batches.extend(self.decode(at, &fit)?);
+            row += fit.rows;
+            if fit.at_end {
+                return Ok(batches);
+            }
+            at = fit.next;
+        }
+    }
+}
+
+impl ParquetFile {
+    fn estimate(&self) -> Result<Option<u64>> {
+        let (types, firsts) = self.leaf_types();
+        let metadata = self.meta.metadata();
+        let columns = metadata.file_metadata().schema_descr().num_columns();
+        if types.len() != columns {
+            return Ok(None);
+        }
+        let as_dictionary = self.as_dictionary();
+        let groups = metadata.row_groups();
+        let pieces = (self.total() / WHOLE_ROWS + groups.len() + 1) as u64;
+        let mut total = pieces.saturating_mul(columns as u64).saturating_mul(32);
+        for group in groups {
+            for (leaf, (column, kind)) in group.columns().iter().zip(&types).enumerate() {
+                let values = column.num_values().max(0) as u64;
+                let levels = 1 + 8 * column.column_descr().max_rep_level().max(0) as u64;
+                let kept = firsts.iter().position(|&f| f == leaf).is_some_and(|field| as_dictionary[field]);
+                let size = if kept {
+                    let Some(dictionary) = self.dictionary_page(column)? else { return Ok(None) };
+                    let pages = column.uncompressed_size().max(0) as u64;
+                    values
+                        .saturating_mul(4 + levels)
+                        .saturating_add(dictionary.bytes.saturating_mul(2))
+                        .saturating_add(dictionary.entries.saturating_mul(8))
+                        .saturating_add(pages)
+                } else {
+                    match leaf_cost(kind) {
+                        None => return Ok(None),
+                        Some(Leaf::Fixed(width)) => values.saturating_mul(width + levels),
+                        Some(Leaf::Bytes(each)) => match self.byte_data(column)? {
+                            None => return Ok(None),
+                            Some(data) => values.saturating_mul(each + levels).saturating_add(data),
+                        },
+                    }
+                };
+                total = total.saturating_add(size);
+            }
+        }
+        Ok(Some(total))
+    }
+
+    fn leaf_types(&self) -> (Vec<DataType>, Vec<usize>) {
+        let (mut types, mut firsts) = (Vec::new(), Vec::new());
+        for field in self.meta.schema().fields() {
+            firsts.push(types.len());
+            leaves(field.data_type(), &mut types);
+        }
+        (types, firsts)
+    }
+
+    fn as_dictionary(&self) -> Vec<bool> {
+        use parquet::basic::Encoding;
+        let (types, firsts) = self.leaf_types();
+        let groups = self.meta.metadata().row_groups();
+        self.meta
+            .schema()
+            .fields()
+            .iter()
+            .zip(&firsts)
+            .map(|(field, &leaf)| {
+                matches!(field.data_type(), DataType::Utf8 | DataType::LargeUtf8 | DataType::Binary | DataType::LargeBinary)
+                    && types.len() == self.meta.metadata().file_metadata().schema_descr().num_columns()
+                    && !groups.is_empty()
+                    && groups.iter().all(|g| {
+                        g.columns().get(leaf).is_some_and(|c| {
+                            c.dictionary_page_offset().is_some()
+                                && c.encodings().any(|e| matches!(e, Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY))
+                        })
+                    })
+            })
+            .collect()
+    }
+
+    #[allow(deprecated)]
+    fn byte_data(&self, column: &ColumnChunkMetaData) -> Result<Option<u64>> {
+        use parquet::basic::{Encoding, Type};
+        let values = column.num_values().max(0) as u64;
+        if column.column_type() == Type::FIXED_LEN_BYTE_ARRAY {
+            let width = column.column_descr().type_length().max(0) as u64;
+            return Ok(Some(values.saturating_mul(width)));
+        }
+        if let Some(bytes) = column.unencoded_byte_array_data_bytes() {
+            return Ok(u64::try_from(bytes).ok());
+        }
+        let pages = column.uncompressed_size().max(0) as u64;
+        let mut dictionary = false;
+        for encoding in column.encodings() {
+            match encoding {
+                Encoding::PLAIN | Encoding::RLE | Encoding::BIT_PACKED | Encoding::DELTA_LENGTH_BYTE_ARRAY => {}
+                Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY => dictionary = true,
+                _ => return Ok(None),
+            }
+        }
+        if !dictionary {
+            return Ok(Some(pages));
+        }
+        let Some(page) = self.dictionary_page(column)? else { return Ok(None) };
+        Ok(Some(pages.saturating_add(values.saturating_mul(page.longest))))
+    }
+
+    fn dictionary_page(&self, column: &ColumnChunkMetaData) -> Result<Option<DictionaryPage>> {
+        use parquet::column::page::{Page, PageReader};
+        use parquet::file::serialized_reader::SerializedPageReader;
+        let Some(at) = column.dictionary_page_offset() else { return Ok(None) };
+        let stored = column.data_page_offset().saturating_sub(at);
+        if stored <= 0 || stored > BUDGET as i64 {
+            return Ok(None);
+        }
+        let mut pages = SerializedPageReader::new(Arc::new(self.file.try_clone()?), column, 0, None)?;
+        let Some(Page::DictionaryPage { buf, num_values, .. }) = pages.get_next_page()? else { return Ok(None) };
+        let mut page = DictionaryPage { entries: u64::from(num_values), bytes: 0, longest: 0 };
+        let mut at = 0usize;
+        for _ in 0..num_values {
+            let Some(&[a, b, c, d]) = buf.get(at..at.saturating_add(4)) else { return Ok(None) };
+            let len = u32::from_le_bytes([a, b, c, d]) as usize;
+            at = at.saturating_add(4).saturating_add(len);
+            if at > buf.len() {
+                return Ok(None);
+            }
+            page.bytes += len as u64;
+            page.longest = page.longest.max(len as u64);
+        }
+        Ok(Some(page))
+    }
+
+    fn whole(&self) -> Result<Vec<RecordBatch>> {
+        let as_dictionary = self.as_dictionary();
+        let meta = if as_dictionary.contains(&true) {
+            let fields: Vec<Field> = self
+                .meta
+                .schema()
+                .fields()
+                .iter()
+                .zip(&as_dictionary)
+                .map(|(f, &dictionary)| {
+                    let kind = if dictionary {
+                        DataType::Dictionary(Box::new(DataType::Int32), Box::new(f.data_type().clone()))
+                    } else {
+                        f.data_type().clone()
+                    };
+                    f.as_ref().clone().with_data_type(kind)
+                })
+                .collect();
+            let options = ArrowReaderOptions::new().with_schema(Arc::new(Schema::new(fields)));
+            ArrowReaderMetadata::try_new(self.meta.metadata().clone(), options)?
+        } else {
+            self.meta.clone()
+        };
+        let mut batches = Vec::new();
+        for g in 0..self.meta.metadata().num_row_groups() {
+            let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(self.file.try_clone()?, meta.clone())
+                .with_row_groups(vec![g])
+                .with_batch_size(WHOLE_ROWS)
+                .build()?;
+            for batch in reader {
+                batches.push(batch?);
+            }
+        }
+        if batches.iter().map(RecordBatch::num_rows).sum::<usize>() != self.total() {
+            return error("the rows read don't match the Parquet file's footer");
+        }
+        Ok(batches)
     }
 }
 
@@ -1947,143 +2167,10 @@ fn leaves(kind: &DataType, out: &mut Vec<DataType>) {
     }
 }
 
-fn too_many_rows(total: usize) -> std::result::Result<(), NotHeld> {
-    if u32::try_from(total).is_err() {
-        return Err(NotHeld::Failed(Error(format!(
-            "the table has {total} rows, more than the {} a sort or filter can number",
-            u32::MAX
-        ))));
-    }
-    Ok(())
-}
-
-impl Text {
-    fn estimate(&mut self, columns: u64) -> Result<u64> {
-        let from = self.checkpoints[0];
-        let rows = self.count()? as u64;
-        let bytes = self.file.metadata()?.len().saturating_sub(from.offset);
-        let bad = not_utf8(&self.file, from.offset)?;
-        let fields = bytes.saturating_add(rows);
-        let cost = self.per_byte().saturating_mul(bytes.saturating_add(2 * bad)).saturating_add(16 * fields);
-        let pieces = rows / WHOLE_ROWS as u64 + 2 + 2 * cost / BUDGET as u64;
-        let offsets = rows.saturating_mul(columns).saturating_mul(33) / 8;
-        Ok(offsets
-            .saturating_add(pieces.saturating_mul(columns).saturating_mul(5))
-            .saturating_add(bytes)
-            .saturating_add(2 * bad))
-    }
-
-    fn whole(&self) -> Result<Vec<RecordBatch>> {
-        let (mut at, mut row, mut batches) = (self.checkpoints[0], 0usize, Vec::new());
-        loop {
-            let fit = self.fit(at, WHOLE_ROWS)?;
-            if fit.rows == 0 {
-                if fit.at_end {
-                    return Ok(batches);
-                }
-                return error(format!("row {row} is too long to read: it would take more than the {} MB one read may hold", BUDGET >> 20));
-            }
-            batches.extend(self.decode(at, &fit)?);
-            row += fit.rows;
-            if fit.at_end {
-                return Ok(batches);
-            }
-            at = fit.next;
-        }
-    }
-}
-
-impl ParquetFile {
-    fn estimate(&self) -> Result<Option<u64>> {
-        let mut types = Vec::new();
-        for field in self.meta.schema().fields() {
-            leaves(field.data_type(), &mut types);
-        }
-        let metadata = self.meta.metadata();
-        let columns = metadata.file_metadata().schema_descr().num_columns();
-        if types.len() != columns {
-            return Ok(None);
-        }
-        let groups = metadata.row_groups();
-        let pieces = (self.total() / WHOLE_ROWS + groups.len() + 1) as u64;
-        let mut total = pieces.saturating_mul(columns as u64).saturating_mul(32);
-        for group in groups {
-            for (column, kind) in group.columns().iter().zip(&types) {
-                let values = column.num_values().max(0) as u64;
-                let levels = 1 + 8 * column.column_descr().max_rep_level().max(0) as u64;
-                let size = match leaf_cost(kind) {
-                    None => return Ok(None),
-                    Some(Leaf::Fixed(width)) => values.saturating_mul(width + levels),
-                    Some(Leaf::Bytes(each)) => match self.byte_data(column, group.num_rows())? {
-                        None => return Ok(None),
-                        Some(data) => values.saturating_mul(each + levels).saturating_add(data),
-                    },
-                };
-                total = total.saturating_add(size);
-            }
-        }
-        Ok(Some(total))
-    }
-
-    #[allow(deprecated)]
-    fn byte_data(&self, column: &ColumnChunkMetaData, rows: i64) -> Result<Option<u64>> {
-        use parquet::basic::{Encoding, Type};
-        let values = column.num_values().max(0) as u64;
-        if column.column_type() == Type::FIXED_LEN_BYTE_ARRAY {
-            let width = column.column_descr().type_length().max(0) as u64;
-            return Ok(Some(values.saturating_mul(width)));
-        }
-        if let Some(bytes) = column.unencoded_byte_array_data_bytes() {
-            return Ok(u64::try_from(bytes).ok());
-        }
-        let pages = column.uncompressed_size().max(0) as u64;
-        let mut dictionary = false;
-        for encoding in column.encodings() {
-            match encoding {
-                Encoding::PLAIN | Encoding::RLE | Encoding::BIT_PACKED | Encoding::DELTA_LENGTH_BYTE_ARRAY => {}
-                Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY => dictionary = true,
-                _ => return Ok(None),
-            }
-        }
-        if !dictionary {
-            return Ok(Some(pages));
-        }
-        let Some(longest) = self.longest_in_dictionary(column, rows)? else { return Ok(None) };
-        Ok(Some(pages.saturating_add(values.saturating_mul(longest))))
-    }
-
-    fn longest_in_dictionary(&self, column: &ColumnChunkMetaData, rows: i64) -> Result<Option<u64>> {
-        use parquet::column::page::{Page, PageReader};
-        use parquet::file::serialized_reader::SerializedPageReader;
-        if column.dictionary_page_offset().is_none() || column.uncompressed_size() > BUDGET as i64 {
-            return Ok(None);
-        }
-        let rows = usize::try_from(rows).unwrap_or(0);
-        let mut pages = SerializedPageReader::new(Arc::new(self.file.try_clone()?), column, rows, None)?;
-        let Some(Page::DictionaryPage { buf, num_values, .. }) = pages.get_next_page()? else { return Ok(None) };
-        let (mut at, mut longest) = (0usize, 0u64);
-        for _ in 0..num_values {
-            let Some(&[a, b, c, d]) = buf.get(at..at.saturating_add(4)) else { return Ok(None) };
-            let len = u32::from_le_bytes([a, b, c, d]) as usize;
-            at = at.saturating_add(4).saturating_add(len);
-            if at > buf.len() {
-                return Ok(None);
-            }
-            longest = longest.max(len as u64);
-        }
-        Ok(Some(longest))
-    }
-
-    fn whole(&self) -> Result<Vec<RecordBatch>> {
-        let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(self.file.try_clone()?, self.meta.clone())
-            .with_batch_size(WHOLE_ROWS)
-            .build()?;
-        let batches = reader.collect::<std::result::Result<Vec<_>, _>>()?;
-        if batches.iter().map(RecordBatch::num_rows).sum::<usize>() != self.total() {
-            return error("the rows read don't match the Parquet file's footer");
-        }
-        Ok(batches)
-    }
+struct DictionaryPage {
+    entries: u64,
+    bytes: u64,
+    longest: u64,
 }
 
 impl IpcFile {
