@@ -979,6 +979,16 @@ fn parquet_dictionary_text_reads_from_the_row_asked_within_the_budget() {
 
 ## The whole table
 
+`held_whole` opens a file and reads it whole whatever the memory
+available. Each format's estimate is checked against what the table
+holds once read, over the rule table (20,000 rows, Parquet in row groups
+of 6,000): CSV and JSON within 10% for rows that look alike throughout,
+Parquet and Arrow at or above it, within half again; a compressed Arrow
+file at its decoded size. A CSV whose later rows differ from its first is
+estimated over when they are longer and under when they are shorter, by
+less than five times in that test (`table.md`, `held_bytes`, has the
+limit).
+
 ```rust
 fn held_whole(path: &Path) -> (Table, Whole) {
     let mut t = Table::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -1046,6 +1056,11 @@ fn a_csv_whose_later_rows_differ_is_estimated_from_its_first() {
 }
 ```
 
+A table is read whole only when its estimate times `HEADROOM` fits the
+memory given; otherwise it is refused with the estimate and the figure,
+and its notice names the file. The test hook sets the figure (test-hooks
+builds only), and the system's own figure is some memory.
+
 ```rust
 #[test]
 fn a_table_is_read_whole_only_when_it_fits() {
@@ -1090,6 +1105,10 @@ fn the_memory_available_is_read() {
     assert!(bytes > 16 << 20, "{bytes}");
 }
 ```
+
+On Linux, `MemAvailable` is read from `/proc/meminfo`, and lowered to a
+cgroup's room: built here as folders of files, v1, v2 and both, a limit
+on a parent, no limit, and a path the mount doesn't show.
 
 ```rust
 #[cfg(target_os = "linux")]
@@ -1138,6 +1157,12 @@ fn a_cgroup_limit_lowers_the_memory_available() {
     assert_eq!(cgroup_room("0::/s\n", &dir.join("hybrid")), Some(300));
 }
 ```
+
+Sorts and filters over a typed table held in several batches (Arrow IPC
+in three, Parquet in row groups of two), with empty cells in both a text
+and a number column: each is a list of row numbers, a sort stable with
+empty cells last in either direction, a filter in three-valued logic,
+and a sort over a filter's rows.
 
 ```rust
 fn people() -> Vec<RecordBatch> {
@@ -1217,6 +1242,12 @@ fn a_filter_is_row_numbers_in_three_valued_logic() {
 }
 ```
 
+A CSV's columns, held as text, compare and sort as the types the grid
+shows them as: the first `SAMPLE` rows make the types (an integer, a
+date, a boolean, a timestamp, text), and the rows after hold values that
+don't parse as them, which are empty. The text is still shown as the file
+has it. JSON's are the same.
+
 ```rust
 #[test]
 fn text_held_columns_compare_as_the_type_the_grid_shows() {
@@ -1277,7 +1308,8 @@ fn json_held_as_text_compares_as_its_types_too() {
 Not a pass or fail check, and not run by default: the time to open a
 1,000,000-row CSV, Parquet and Arrow IPC file and read its first screen
 (50 rows), to count its rows, and to read its last screen, then the last
-screen again a screen up (inside the window). Run it in a release build:
+screen again a screen up (inside the window); then to read it whole, sort
+it by a text column and filter it by a number. Run it in a release build:
 
 ```text
 cargo test --release --lib table::tests::timing -- --ignored --nocapture

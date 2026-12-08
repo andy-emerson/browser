@@ -13,8 +13,10 @@ It reads four formats: CSV (comma-separated, a header line first),
 Parquet, newline-delimited JSON (one object per line) and the Arrow IPC
 file format (also called Feather 2). Which of them the browser shows here by itself
 is the grid's to say (`grid.md`, "Which addresses": JSON only when the
-user asks). Nothing here holds a whole file in
-memory (see "The memory budget"), and nothing here panics on a file: a
+user asks). Paging the grid holds no whole file in memory (see "The
+memory budget"); a sort or a filter reads the table whole, and only when
+it fits in the memory available (see "The whole table"). Nothing here
+panics on a file: a
 file is data from anywhere, so a bad, truncated or wrong-format file is an
 `Error` value.
 
@@ -59,6 +61,10 @@ The whole interface the grid page (W6's third task) builds on:
   (`row_count()`) is empty.
 - `table.cell(row, col)`: that cell as a `Cell`, `None` for a null; a row
   or column past the end is an error.
+- `table.whole()`: the whole table, read for a sort or a filter if it
+  fits in the memory available now, or why not (`NotHeld`); `Whole` then
+  sorts and filters it as lists of row numbers and shows rows by number
+  (see "The whole table").
 
 A value longer than `MAX_CHARS` characters is cut there for display (or
 a little before, so as not to split an accented letter or a joined emoji;
@@ -94,7 +100,8 @@ page must do them:
   can't reorder its neighbours.
 - `row_count()` on a CSV or JSON file walks the whole file the first time
   (a few hundred milliseconds for 100 MB; see the timing test), as can a
-  read far down a file not yet walked. Call them off the UI thread.
+  read far down a file not yet walked, and `whole()` reads every row.
+  Call them off the UI thread (the grid's reader thread, `grid.md`).
 
 ### Formats and errors
 
@@ -583,7 +590,8 @@ impl Table {
 
 The memory a table holds is the index (below), one window of at most
 `BUDGET` bytes of decoded rows, the readers' buffers, and for Arrow IPC the
-file's dictionaries.
+file's dictionaries. A `Whole`, once read, is held apart from the table,
+by its caller.
 
 ## The index
 
@@ -1702,6 +1710,26 @@ fn read_at(file: &mut File, offset: u64, len: u64, size: u64) -> Result<Vec<u8>>
 
 ## The whole table
 
+A sort or a filter needs every row (W7-d), so for them the table is read
+whole, into Rust, once, and kept by the caller (the grid's reader thread)
+as a `Whole`. Before anything is read, the table's size in memory is
+estimated from what the file says about itself, and compared with the
+memory the system has available at that moment: if the estimate times
+`HEADROOM` fits, the table is read; if not, the request is refused with
+`NotHeld::TooLarge`, whose message the caller shows as a notice. There is no fixed
+cap: a machine with the memory sorts a table of any size.
+
+`HEADROOM`, 4.5, is chosen above what W7's first task measured
+(`tests/measure/w7.sh`): the worst peak of a read, sort and filter was
+3.85 to 3.96 times the estimate, over 14 files in every format at 100,000
+and 1,000,000 rows. That probe joined the batches into one and kept a
+sorted and a filtered copy of the table, most of that peak; here the
+batches are held as read, and a sort and a filter are row numbers (4
+bytes a row), so the peak should be lower, but the factor has not been
+measured again on this code.
+
+`WHOLE_ROWS` is how many rows a whole read decodes at once.
+
 ```rust
 pub const HEADROOM: f64 = 4.5;
 
@@ -1711,6 +1739,13 @@ pub fn fits(estimate: u64, available: u64) -> bool {
     estimate as f64 * HEADROOM <= available as f64
 }
 ```
+
+`NotHeld` is why a table wasn't read whole: too large (the estimate and
+the memory available, for the log), or an error reading it or asking
+for the memory available. `message` is its text for the user, given the
+file's name as the grid shows it (`grid::shown`): the notice names the
+file and says it is too large to sort or filter in the memory available
+now; an error is its own text.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1734,6 +1769,25 @@ impl From<Error> for NotHeld {
     }
 }
 ```
+
+`estimate` is what the table would take in memory, read as the viewer
+reads it, without reading it:
+
+- **Parquet:** the sum of its row groups' estimates (`ParquetFile::open`,
+  as "The memory budget" gives them). It can be under for text written
+  with a dictionary by a writer that recorded no decoded size.
+- **Arrow IPC:** every record batch's `decoded_size` (its body, and when
+  compressed the uncompressed lengths), and the dictionaries'. Arrow's
+  decompression stops at those lengths, so this is an upper bound on the
+  buffers.
+- **CSV and JSON:** the first `SAMPLE` records, ending on a whole record
+  (`fit`, so at most the budget's worth), decoded as text as a read
+  decodes them; their values' bytes per byte of the file, times the
+  file's bytes after the header.
+
+`whole` asks the system for the memory available (`available_memory`);
+`whole_within` takes the figure, for the tests. The table's own state is
+unchanged by either, so a refused or failed table still pages as before.
 
 ```rust
 impl Table {
@@ -1765,6 +1819,31 @@ impl Table {
     }
 }
 ```
+
+The bytes counted, for the estimate's sample and in the tests, are the
+values' (`get_slice_memory_size`), as W7's measure counted them.
+
+The CSV and JSON estimate takes the first records to stand for the rest.
+Where they don't, it is off by the difference in what a byte of the file
+costs once read. Each field costs its text plus about 4 bytes of offsets,
+so short fields cost more per byte than long ones: a file whose first
+records are short and later ones long is estimated over (about twice, in
+the test), which errs on the safe side; one whose first records are long
+and later ones short is estimated under (1.5 times in the test). The
+under-estimate grows with the share of short fields: a field of one byte
+(its separator) costs up to about five, and a record that lacks columns
+(a short CSV row padded with nulls, a JSON object without some keys) costs
+4 bytes for each column it lacks, with no bytes in the file at all. So a
+file of long records followed by many nearly empty ones, over many
+columns, can be estimated several times under, beyond what `HEADROOM`
+covers.
+
+A whole read of CSV or JSON reads its records `WHOLE_ROWS` at a time,
+each piece as a window's read is (`fit`, then `decode`, which replaces
+bytes that aren't UTF-8): so a record too long for one read is an error
+here too, naming its row. Parquet is read in batches of `WHOLE_ROWS`, and
+Arrow IPC batch by batch as the file has them; each checks that it read
+the rows its file's footer or headers count.
 
 ```rust
 fn held_bytes(batches: &[RecordBatch]) -> Result<u64> {
@@ -1856,6 +1935,11 @@ impl IpcFile {
 
 ### Available memory
 
+`available_memory` is what the system can give now without swapping. In
+a test-hooks build, `MAKO_TEST_AVAILABLE_MEMORY` sets it (bytes), so a
+scenario can see the refusal on a file of any size; a plain build doesn't
+read it.
+
 ```rust
 pub fn available_memory() -> Result<u64> {
     #[cfg(feature = "test-hooks")]
@@ -1865,6 +1949,11 @@ pub fn available_memory() -> Result<u64> {
     system_memory()
 }
 ```
+
+**Linux:** `MemAvailable` from `/proc/meminfo`, the kernel's estimate of
+what can be allocated without swapping. It is the whole machine's, so it
+is lowered to the room a memory cgroup leaves, when the process is in
+one with a limit (a container, a systemd slice).
 
 ```rust
 #[cfg(target_os = "linux")]
@@ -1884,6 +1973,17 @@ fn mem_available(meminfo: &str) -> Option<u64> {
     kb.checked_mul(1024)
 }
 ```
+
+`cgroup_room` reads the process's cgroups from `/proc/self/cgroup`: a v1
+`memory` controller line, under `memory/`, and the v2 line (`0::`), under
+the cgroup root when it is v2 alone or `unified/` beside v1. Each limit of
+the cgroup and of every parent up to the mount's root counts, and the
+tightest wins. A path the mount doesn't show (a container's cgroup, seen
+from inside it) leaves only the root, which inside the container is the
+container's own. A cgroup's room is its limit less its use, its use less
+the inactive file pages (`inactive_file`, v1's hierarchical
+`total_inactive_file`), which the kernel reclaims before refusing memory.
+No limit is v2's `max`, or v1's number near `i64::MAX`.
 
 ```rust
 #[cfg(target_os = "linux")]
@@ -1927,6 +2027,12 @@ fn limit_room(dir: &Path, [max, current, inactive]: [&str; 3]) -> Option<u64> {
 }
 ```
 
+**macOS:** `host_statistics64`'s free and inactive pages, what the system
+can hand out without compressing or swapping. (`mach_host_self` is
+deprecated in the `libc` crate in favour of `mach2`, which the browser
+doesn't have.) Elsewhere
+there is no reading, and a sort or filter is refused with that error.
+
 ```rust
 #[cfg(target_os = "macos")]
 #[allow(deprecated)]
@@ -1957,6 +2063,21 @@ fn system_memory() -> Result<u64> {
 ```
 
 ### What is held
+
+`Whole` is the table's columns as the grid shows them (`schema`), whether
+its columns are held as text (CSV and JSON, read as the viewer reads them,
+so the grid shows the file's own text), its batches as they were read,
+and the first row of each. The batches are never joined into one: a join
+is a second copy of the table, and W7's measure found such copies most of
+a whole read's peak. Rows are numbered from 0 in the file's order, as
+`u32` (4 bytes a row), so a table of more than `u32::MAX` rows is an
+error.
+
+A sort is a list of row numbers in order; a filter, a list of the row
+numbers it keeps, in the file's order. Neither copies a value. A sort
+key is a column and its direction; a filter is a tree of comparisons of a
+column with a value, `IS NULL`, and `NOT`, `AND` and `OR`: what the filter
+bar's subset of SQL's WHERE (W7-b) is turned into.
 
 ```rust
 pub struct Whole {
@@ -1992,6 +2113,9 @@ pub enum Filter {
 }
 ```
 
+`locate` finds a row's batch, and its place there, from the batches'
+first rows.
+
 ```rust
 impl Whole {
     fn new(schema: SchemaRef, text: bool, batches: Vec<RecordBatch>) -> Result<Whole> {
@@ -2025,6 +2149,10 @@ impl Whole {
     }
 }
 ```
+
+`rows` gives the rows numbered, in the order given, as the grid's text,
+at most `MAX_ROWS` of them, by `show`, a batch at a time; `cell` one
+value, as `Table::cell` does. A row number past the end is an error.
 
 ```rust
 impl Whole {
@@ -2065,6 +2193,15 @@ impl Whole {
     }
 }
 ```
+
+`sorted` orders the rows given (a filter's), or every row, by the keys
+in turn: Arrow's comparators, one per key, on the column as it is
+compared (`compared`, below). The sort is stable, so rows that tie on
+every key keep the order they were given in; empty cells come last
+whichever the direction. A key column is joined across the batches for
+the sort, one column at a time while it runs, and dropped after it; a
+text column over 2 GB, past what one Arrow text array's offsets reach, is
+joined as large text instead.
 
 ```rust
 impl Whole {
@@ -2115,6 +2252,15 @@ impl Whole {
     }
 }
 ```
+
+`filtered` works a batch at a time, so what it holds beyond the table is
+one batch's comparison and the row numbers kept. A filter is SQL's
+three-valued logic: a comparison with an empty cell is neither true nor
+false, `NOT` of that is still not true, `AND` is false where either side
+is and `OR` true where either is. So each part gives two bitmaps, the
+rows where it is true and those where it is false, and only the rows
+where the whole filter is true are kept. `IS NULL` is true of an empty
+cell, and of a text-held value that doesn't parse (below).
 
 ```rust
 impl Whole {
@@ -2174,6 +2320,20 @@ fn validity(nulls: Option<&NullBuffer>, len: usize) -> BooleanBuffer {
     nulls.map_or_else(|| BooleanBuffer::new_set(len), |n| n.inner().clone())
 }
 ```
+
+### Comparing text-held values
+
+A CSV or JSON column is held as text, but the grid shows it with the type
+inferred from the file's first records (`Text::open`), and a sort or a
+filter compares it as that type, so `num < 5` compares numbers, not text
+(as text, `"10" < "5"`). `parsed` turns a batch's column into its type
+when it is compared or sorted, and drops it after: an integer, a float,
+a date, a boolean (`true` or `false` in any case, as CSV's reader reads
+them) or a timestamp with no zone (read as CSV's reader reads it, as
+UTC). A value that doesn't parse as its column's type is empty: it sorts
+last and matches no comparison. Columns of any other type (text, and
+JSON's lists and objects, shown as JSON) compare as text. Parquet and
+Arrow columns are stored typed, and compare as they are.
 
 ```rust
 impl Whole {
@@ -2235,6 +2395,14 @@ fn timestamp_in(text: &str, unit: TimeUnit, zone: Option<&str>) -> Option<i64> {
     }
 }
 ```
+
+The value a column is compared with is parsed to the column's type (a
+dictionary's values' type): text as it is, numbers, dates and booleans
+as above, a decimal at the column's scale, and a timestamp in the
+column's zone where Arrow can read the zone, else as UTC, as the grid
+shows such a column (see "The text of a cell"). A value that isn't of the
+column's type, and a column of a type with no such value (a list, a
+struct), is an error naming both.
 
 ```rust
 fn literal(values: &ArrayRef, text: &str, name: &str) -> Result<Scalar<ArrayRef>> {
