@@ -2589,7 +2589,7 @@ pub fn settings_size(system: System) -> (u32, u32) {
     let panel = |groups: u32, rows: u32, lists: u32| {
         SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + lists * SETTINGS_LISTS_ROW + SETTINGS_PADDING
     };
-    let general = panel(1 + terminal, 4 + terminal, 0);
+    let general = panel(2, 4 + 2 + terminal, 0);
     let trust = panel(2, 2 + MEMBERS.len() as u32, 1);
     (SETTINGS_WIDTH, SETTINGS_TABS + general.max(trust))
 }
@@ -3860,6 +3860,7 @@ pub enum NoticeKind {
     ErrorPageUnshown { heading: &'static str, reason: String },
     PasswordRefused,
     SignInSent { site: String, name: String },
+    ShellFellBack { shell: String, why: String, fallback: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3907,6 +3908,7 @@ impl NoticeKind {
             NoticeKind::ErrorPageUnshown { heading, .. } => heading,
             NoticeKind::PasswordRefused => "A password in an address was refused",
             NoticeKind::SignInSent { .. } => "Sent a sign-in typed in an address",
+            NoticeKind::ShellFellBack { .. } => "The Shell setting couldn't be run",
         }
     }
 
@@ -3919,6 +3921,9 @@ impl NoticeKind {
             NoticeKind::ErrorPageUnshown { reason, .. } => reason.clone(),
             NoticeKind::PasswordRefused => "An address typed with a password before its host isn't opened. Passwords in addresses, in Settings, chooses when it is.".to_string(),
             NoticeKind::SignInSent { site, name } => format!("Sent your sign-in to {site} as {name}"),
+            NoticeKind::ShellFellBack { shell, why, fallback } => format!(
+                "{shell} {why}, so the new terminal runs your account's shell, {fallback}. Shell is in Settings, General."
+            ),
         }
     }
 
@@ -3944,7 +3949,8 @@ impl NoticeKind {
             | NoticeKind::Refused(_)
             | NoticeKind::ShellEnded(_)
             | NoticeKind::ErrorPageUnshown { .. }
-            | NoticeKind::SignInSent { .. } => SettingsTab::General,
+            | NoticeKind::SignInSent { .. }
+            | NoticeKind::ShellFellBack { .. } => SettingsTab::General,
         }
     }
 
@@ -3977,6 +3983,7 @@ impl NoticeKind {
             NoticeKind::ErrorPageUnshown { .. } => "error-page-unshown",
             NoticeKind::PasswordRefused => "password-refused",
             NoticeKind::SignInSent { .. } => "sign-in-sent",
+            NoticeKind::ShellFellBack { .. } => "shell-fell-back",
         }
     }
 }
@@ -8483,9 +8490,15 @@ pub struct Settings {
     pub zoom: f64,
     pub appearance: Appearance,
     pub option_as_meta: bool,
+    pub shell: String,
+    pub terminal_font: String,
+    pub terminal_font_size: u32,
     pub trust: TrustLinks,
     pub trust_at_launch: TrustAtLaunch,
 }
+
+pub const TERMINAL_FONT_SIZES: std::ops::RangeInclusive<u32> = 9..=32;
+pub const DEFAULT_TERMINAL_FONT_SIZE: u32 = 13;
 
 impl Default for Settings {
     fn default() -> Settings {
@@ -8495,6 +8508,9 @@ impl Default for Settings {
             zoom: DEFAULT_ZOOM,
             appearance: Appearance::default(),
             option_as_meta: false,
+            shell: String::new(),
+            terminal_font: String::new(),
+            terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             trust: TrustLinks::default(),
             trust_at_launch: TrustAtLaunch::default(),
         }
@@ -8752,7 +8768,7 @@ and the file is written again at once as the current version
 version, read the same way.
 
 ```rust
-pub const SETTINGS_VERSION: u32 = 3;
+pub const SETTINGS_VERSION: u32 = 4;
 
 #[derive(Serialize)]
 struct SettingsText<'a> {
@@ -8763,6 +8779,11 @@ struct SettingsText<'a> {
     appearance: Appearance,
     #[serde(rename = "option-as-meta")]
     option_as_meta: bool,
+    shell: &'a str,
+    #[serde(rename = "terminal-font")]
+    terminal_font: &'a str,
+    #[serde(rename = "terminal-font-size")]
+    terminal_font_size: u32,
     #[serde(rename = "trust-at-launch")]
     trust_at_launch: TrustAtLaunch,
     trust: std::collections::BTreeMap<&'static str, Link>,
@@ -8779,10 +8800,13 @@ impl Settings {
             zoom: self.zoom,
             appearance: self.appearance,
             option_as_meta: self.option_as_meta,
+            shell: &self.shell,
+            terminal_font: &self.terminal_font,
+            terminal_font_size: self.terminal_font_size,
             trust_at_launch: self.trust_at_launch,
             trust,
         };
-        toml::to_string(&text).expect("the settings are strings, a number, a flag and a table of strings")
+        toml::to_string(&text).expect("the settings are strings, numbers, a flag and a table of strings")
     }
 }
 ```
@@ -8856,7 +8880,18 @@ pub struct SettingsRead {
     pub older: bool,
 }
 
-const SETTINGS_KEYS: [&str; 7] = ["home", "downloads", "zoom", "appearance", "option-as-meta", "trust-at-launch", "trust"];
+const SETTINGS_KEYS: [&str; 10] = [
+    "home",
+    "downloads",
+    "zoom",
+    "appearance",
+    "option-as-meta",
+    "shell",
+    "terminal-font",
+    "terminal-font-size",
+    "trust-at-launch",
+    "trust",
+];
 
 impl Settings {
     pub fn from_toml(text: &str, loads_folders: bool) -> (Settings, Vec<String>) {
@@ -8875,7 +8910,7 @@ impl Settings {
         };
         let older = match table.get("version") {
             Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => false,
-            Some(toml::Value::Integer(1 | 2)) => true,
+            Some(toml::Value::Integer(1..=3)) => true,
             Some(toml::Value::Integer(v)) => return whole(s, format!("format version {v} isn't one this browser knows")),
             _ => return whole(s, "the file has no format version".to_string()),
         };
@@ -8928,6 +8963,31 @@ impl Settings {
                     s.option_as_meta = *on;
                     None
                 }
+                ("shell", toml::Value::String(p)) => match shell_setting(p) {
+                    Ok(p) => {
+                        s.shell = p;
+                        None
+                    }
+                    Err(why) => Some(why),
+                },
+                ("terminal-font", toml::Value::String(f)) => match font_family_setting(f) {
+                    Ok(f) => {
+                        s.terminal_font = f;
+                        None
+                    }
+                    Err(why) => Some(why),
+                },
+                ("terminal-font-size", v) => match terminal_font_size(v) {
+                    Some(size) => {
+                        s.terminal_font_size = size;
+                        None
+                    }
+                    None => Some(format!(
+                        "{v} isn't a size from {} to {}",
+                        TERMINAL_FONT_SIZES.start(),
+                        TERMINAL_FONT_SIZES.end()
+                    )),
+                },
                 ("appearance", v) => match v.clone().try_into::<Appearance>() {
                     Ok(a) => {
                         s.appearance = a;
@@ -8942,7 +9002,7 @@ impl Settings {
                     }
                     None
                 }
-                ("home" | "downloads", _) => Some("not text".to_string()),
+                ("home" | "downloads" | "shell" | "terminal-font", _) => Some("not text".to_string()),
                 ("option-as-meta", _) => Some("not true or false".to_string()),
                 _ => Some("not a setting this browser has".to_string()),
             };
@@ -8996,6 +9056,17 @@ fn zoom_level(value: &toml::Value) -> Option<f64> {
 fn zoom_step(level: f64) -> Option<f64> {
     ZOOM_LEVELS.into_iter().find(|l| (l - level).abs() < 1e-9)
 }
+
+fn terminal_font_size(value: &toml::Value) -> Option<u32> {
+    match value {
+        toml::Value::Integer(i) => u32::try_from(*i).ok().and_then(font_size_step),
+        _ => None,
+    }
+}
+
+pub fn font_size_step(size: u32) -> Option<u32> {
+    TERMINAL_FONT_SIZES.contains(&size).then_some(size)
+}
 ```
 
 ### Checking what the user sets
@@ -9013,6 +9084,37 @@ pub fn home_setting(input: &str, loads_folders: bool) -> Result<String, Refused>
         return Ok(String::new());
     }
     address_only(input, loads_folders)
+}
+
+pub fn shell_setting(input: &str) -> Result<String, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Ok(String::new());
+    }
+    if !Path::new(input).is_absolute() {
+        return Err("not a full path".to_string());
+    }
+    Ok(input.to_string())
+}
+
+pub const MAX_FONT_FAMILY: usize = 200;
+
+pub fn font_family_setting(input: &str) -> Result<String, String> {
+    let input = input.trim();
+    if input.len() > MAX_FONT_FAMILY {
+        return Err(format!("a font family's name is at most {MAX_FONT_FAMILY} bytes"));
+    }
+    if input.chars().any(char::is_control) {
+        return Err("not a font family's name".to_string());
+    }
+    Ok(input.to_string())
+}
+
+pub fn font_families(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = names.into_iter().filter(|n| font_family_setting(n).is_ok_and(|f| !f.is_empty() && f == *n)).collect();
+    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    names.dedup();
+    names
 }
 ```
 
@@ -9352,6 +9454,9 @@ pub enum SettingsMessage {
     Zoom { level: f64 },
     Appearance { appearance: Appearance },
     OptionAsMeta { on: bool },
+    Shell { path: String },
+    TerminalFont { family: String },
+    TerminalFontSize { size: u32 },
     ChooseDownloads {},
     CheckLists {},
     Trust { member: Member, link: Link },
@@ -9361,6 +9466,7 @@ pub enum SettingsMessage {
 pub fn parse_settings(raw: &str) -> Option<SettingsMessage> {
     match parse_within(raw, MAX_MESSAGE_BYTES)? {
         SettingsMessage::Zoom { level } => zoom_step(level).map(|level| SettingsMessage::Zoom { level }),
+        SettingsMessage::TerminalFontSize { size } => font_size_step(size).map(|size| SettingsMessage::TerminalFontSize { size }),
         message => Some(message),
     }
 }
@@ -9440,6 +9546,11 @@ pub struct SettingsState {
     pub appearance: Appearance,
     pub option_as_meta: bool,
     pub shows_option_as_meta: bool,
+    pub shell: String,
+    pub terminal_font: String,
+    pub terminal_fonts: Vec<String>,
+    pub terminal_font_size: u32,
+    pub terminal_font_sizes: Vec<u32>,
     pub lists_updated: Option<f64>,
     pub checking: bool,
     pub notice: String,

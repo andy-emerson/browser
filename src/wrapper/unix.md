@@ -95,6 +95,13 @@ pub(super) fn open_pty_handles(master: &dyn MasterPty) -> std::io::Result<(PtyHa
     };
     Ok((handle()?, handle()?, PtyClosing(closer)))
 }
+
+pub(super) fn can_execute(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+}
 ```
 
 `wait` blocks, with no timeout, until the master is ready for `events` or

@@ -2947,4 +2947,41 @@ fn the_terminal_is_told_whether_option_is_meta() {
     assert_eq!(ToPage::OptionAsMeta(true).script(), "window.mako && window.mako.optionAsMeta(true);");
     assert_eq!(ToPage::OptionAsMeta(false).script(), "window.mako && window.mako.optionAsMeta(false);");
 }
+
+#[test]
+fn the_terminal_is_told_its_font() {
+    assert_eq!(
+        ToPage::Font { family: "Liberation Mono".into(), size: 18 }.script(),
+        r#"window.mako && window.mako.font({"family":"Liberation Mono","size":18});"#
+    );
+    assert_eq!(ToPage::Font { family: String::new(), size: 13 }.script(), r#"window.mako && window.mako.font({"family":"","size":13});"#);
+    let odd = ToPage::Font { family: "a'b\"c</script>\u{2028}".into(), size: 9 }.script();
+    let arg = odd.strip_prefix("window.mako && window.mako.font(").and_then(|s| s.strip_suffix(");")).expect("one call");
+    let back: serde_json::Value = serde_json::from_str(arg).expect("its argument is JSON");
+    assert_eq!(back["family"], "a'b\"c</script>\u{2028}", "the name reaches the page as it is");
+}
+
+#[test]
+fn a_shell_must_be_a_program_this_account_can_run() {
+    assert_eq!(runnable_shell(std::path::Path::new("/bin/sh")), Ok(()));
+    assert_eq!(runnable_shell(std::path::Path::new("sh")), Err("isn't a full path".to_string()));
+    assert_eq!(runnable_shell(std::path::Path::new("/no/such/shell")), Err("isn't there".to_string()));
+    assert_eq!(runnable_shell(std::path::Path::new("/tmp")), Err("isn't a file".to_string()));
+    let dir = std::env::temp_dir().join(format!("mako-shell-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = dir.join("not-a-program");
+    std::fs::write(&plain, "#!/bin/sh\necho hi\n").unwrap();
+    assert_eq!(runnable_shell(&plain), Err("isn't a program this account can run".to_string()), "no execute bit");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(runnable_shell(&plain), Ok(()), "control: the same file, executable");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_shell_given_alone_is_the_terminals_shell() {
+    let (pty, rx) = spawn(&["/bin/sh"]);
+    pty.write(b"echo \"shell=[$SHELL]\"\n");
+    assert!(collect(&rx, "shell=[/bin/sh]").contains("shell=[/bin/sh]"));
+}
 ```

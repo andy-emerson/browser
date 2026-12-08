@@ -5562,6 +5562,12 @@ pub fn system_appearance_changed(window: &Window, dark: bool, appearance: mako::
 pub fn appearance_is_dark(_window: &Window) -> bool {
     gtk::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
 }
+
+pub fn monospace_families() -> Vec<String> {
+    use gtk::pango::prelude::FontFamilyExt;
+    let context = gtk::Label::new(None).pango_context();
+    context.list_families().iter().filter(|f| f.is_monospace()).map(|f| f.name().to_string()).collect()
+}
 ```
 
 ## Waking from sleep

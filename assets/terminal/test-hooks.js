@@ -44,6 +44,10 @@
           for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i).translateToString(true));
           return lines.join("\n");
         };
+        mako.options = function () {
+          if (!made) return null;
+          return { fontFamily: made.options.fontFamily, fontSize: made.options.fontSize, cols: made.cols, rows: made.rows };
+        };
       }
     },
   });

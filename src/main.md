@@ -444,6 +444,7 @@ struct Browser {
     history: ui::History,
     settings: ui::SettingsFile,
     settings_notice: (String, String),
+    terminal_fonts: Vec<String>,
     favorites: ui::FavoritesFile,
     lists: Lists,
     downloads: wrapper::Downloads,
@@ -998,6 +999,7 @@ impl Browser {
             history,
             settings: settings_file,
             settings_notice: Default::default(),
+            terminal_fonts: Vec::new(),
             favorites: favorites_file,
             downloads,
             icons,
@@ -3693,6 +3695,7 @@ impl Browser {
                 testlog::event!("terminal-ready", { "entry": id });
                 self.focus_ready_terminal(id);
                 self.tell_option_as_meta(Some(id));
+                self.tell_terminal_font(Some(id));
             }
             TerminalMessage::Input { .. } => testlog::event!("terminal-input", { "entry": id }),
             TerminalMessage::Ack { bytes } => testlog::event!("terminal-drawn", { "entry": id, "bytes": bytes }),
@@ -4508,6 +4511,7 @@ impl Browser {
         });
         if !was {
             self.settings_notice = Default::default();
+            self.terminal_fonts = ui::font_families(wrapper::monospace_families());
         }
         self.settings_window.show(at);
         self.settings_shown = true;
@@ -4635,6 +4639,30 @@ impl Browser {
             M::Zoom { level } => self.change_settings(ui::Settings { zoom: level, ..self.ui.settings.clone() }),
             M::Appearance { appearance } => self.change_settings(ui::Settings { appearance, ..self.ui.settings.clone() }),
             M::OptionAsMeta { on } => self.change_settings(ui::Settings { option_as_meta: on, ..self.ui.settings.clone() }),
+            M::Shell { path } => {
+                let full = ui::shell_setting(&path).map_err(|_| format!("{} isn't a full path", path.trim()));
+                let checked = full.and_then(|shell| match shell.as_str() {
+                    "" => Ok(shell),
+                    p => match viewer::runnable_shell(Path::new(p)) {
+                        Ok(()) => Ok(shell),
+                        Err(why) => Err(format!("{p} {why}")),
+                    },
+                });
+                match checked {
+                    Ok(shell) => self.change_settings(ui::Settings { shell, ..self.ui.settings.clone() }),
+                    Err(why) => {
+                        self.settings_notice = ("shell".to_string(), format!("This can't be the shell: {why}."));
+                        false
+                    }
+                }
+            }
+            M::TerminalFont { family } => match ui::font_family_setting(&family) {
+                Ok(terminal_font) => self.change_settings(ui::Settings { terminal_font, ..self.ui.settings.clone() }),
+                Err(_) => false,
+            },
+            M::TerminalFontSize { size } => {
+                self.change_settings(ui::Settings { terminal_font_size: size, ..self.ui.settings.clone() })
+            }
             M::ChooseDownloads {} => {
                 self.choose_downloads();
                 false
@@ -4721,6 +4749,9 @@ impl Browser {
         if self.ui.settings.option_as_meta != was.option_as_meta {
             self.tell_option_as_meta(None);
         }
+        if (&self.ui.settings.terminal_font, self.ui.settings.terminal_font_size) != (&was.terminal_font, was.terminal_font_size) {
+            self.tell_terminal_font(None);
+        }
         match self.settings.save(&self.ui.settings) {
             ui::Saved::Unchanged => {}
             ui::Saved::Written => testlog::event!("settings-saved", {}),
@@ -4793,6 +4824,19 @@ impl Browser {
             if let Running::Terminal(t) = running {
                 if id.is_none_or(|id| id == page) {
                     let _ = t.view.evaluate_script(&script);
+                }
+            }
+        }
+    }
+
+    fn tell_terminal_font(&self, id: Option<&str>) {
+        let (family, size) = (self.ui.settings.terminal_font.clone(), self.ui.settings.terminal_font_size);
+        let script = ToPage::Font { family: family.clone(), size }.script();
+        for (page, running) in &self.running {
+            if let Running::Terminal(t) = running {
+                if id.is_none_or(|id| id == page) {
+                    let _ = t.view.evaluate_script(&script);
+                    testlog::event!("terminal-font", { "entry": page, "family": family, "size": size });
                 }
             }
         }
@@ -4930,6 +4974,11 @@ impl Browser {
             appearance: s.appearance,
             option_as_meta: s.option_as_meta,
             shows_option_as_meta: ui::SYSTEM == ui::System::Mac,
+            shell: s.shell.clone(),
+            terminal_font: s.terminal_font.clone(),
+            terminal_fonts: self.terminal_fonts.clone(),
+            terminal_font_size: s.terminal_font_size,
+            terminal_font_sizes: ui::TERMINAL_FONT_SIZES.collect(),
             lists_updated,
             checking: !matches!(self.lists.stage, Stage::Idle),
             notice_for: notice.0.clone(),
@@ -4952,6 +5001,8 @@ impl Browser {
             {
                 "open": open, "home": state.home, "downloads": state.downloads, "zoom": state.zoom,
                 "appearance": state.appearance, "option_as_meta": state.option_as_meta, "lists_updated": state.lists_updated,
+                "shell": state.shell, "terminal_font": state.terminal_font, "terminal_fonts": state.terminal_fonts,
+                "terminal_font_size": state.terminal_font_size,
                 "checking": state.checking, "notice": state.notice, "trust": state.trust,
                 "trust_at_launch": state.trust_at_launch, "tab": state.tab,
             },
@@ -7037,7 +7088,21 @@ impl Browser {
         };
         chrome_nav(&view);
         self.container.mark_keyboard(&view, ui::Holder::Terminal);
-        let pty = spawn_shell(id, to);
+        let shell = self.ui.settings.shell.clone();
+        let fell_back = match shell.as_str() {
+            "" => None,
+            p => viewer::runnable_shell(Path::new(p)).err(),
+        };
+        let test = test_shell();
+        let argv = match &test {
+            Some(test) => Some(test.split(' ').map(str::to_string).collect()),
+            None => (!shell.is_empty() && fell_back.is_none()).then(|| vec![shell.clone()]),
+        };
+        let pty = spawn_shell(id, argv, to);
+        if let (Some(why), None) = (fell_back, test) {
+            testlog::event!("shell-fell-back", { "entry": id, "shell": shell, "why": why });
+            self.notify(ui::NoticeKind::ShellFellBack { shell, why, fallback: viewer::default_shell() });
+        }
         self.running
             .insert(id.to_string(), Running::Terminal(TerminalView { gen, view, session: viewer::Terminal::new(pty) }));
         testlog::event!("entry-opened", { "entry": id, "kind": "terminal" });
@@ -7050,10 +7115,10 @@ impl Browser {
 its end.
 
 ```rust
-fn spawn_shell(id: &str, to: &wrapper::ViewSender) -> Option<Pty> {
+fn spawn_shell(id: &str, argv: Option<Vec<String>>, to: &wrapper::ViewSender) -> Option<Pty> {
     let (out, exit) = (to.clone(), to.clone());
-    let program = test_shell();
-    let argv: Option<Vec<&str>> = program.as_deref().map(|p| p.split(' ').collect());
+    testlog::event!("shell-started", { "entry": id, "argv": argv.clone().unwrap_or_else(|| vec![viewer::default_shell()]) });
+    let argv: Option<Vec<&str>> = argv.as_ref().map(|a| a.iter().map(String::as_str).collect());
     let pty = Pty::spawn(
         argv.as_deref(),
         80,
@@ -10608,7 +10673,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             let units: Vec<u16> = serde_json::from_value(message).unwrap_or_default();
             drive_terminal(browser, target, &format!("String.fromCharCode(...{})", serde_json::json!(units)));
         }
-        "paste" | "type" | "screen" => {
+        "paste" | "type" | "screen" | "terminal-options" => {
             let text = serde_json::to_string(message.as_str().unwrap_or("")).unwrap_or_default();
             drive_terminal(browser, target, &text);
         }
@@ -11132,6 +11197,13 @@ fn drive_terminal(browser: &Browser, target: &str, text: &str) {
             let _ = t.view.evaluate_script(&format!(
                 "window.ipc.postMessage(JSON.stringify({{ type: 'input', data: {text} }}));"
             ));
+        }
+        "terminal-options" => {
+            let _ = t.view.evaluate_script_with_callback("JSON.stringify(window.mako.options())", move |json| {
+                let text: String = serde_json::from_str(&json).unwrap_or_default();
+                let options: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                testlog::event!("terminal-options", { "entry": id, "options": options });
+            });
         }
         _ => {
             let _ = t.view.evaluate_script_with_callback("window.mako.screen()", move |screen| {

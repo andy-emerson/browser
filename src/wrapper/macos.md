@@ -7568,6 +7568,20 @@ pub fn system_appearance_changed(_window: &Window, _dark: bool, _appearance: mak
 pub fn appearance_is_dark(window: &Window) -> bool {
     window.theme() == tao::window::Theme::Dark
 }
+
+pub fn monospace_families() -> Vec<String> {
+    use objc2_app_kit::{NSFont, NSFontManager, NSFontTraitMask};
+    let Some(mtm) = MainThreadMarker::new() else { return Vec::new() };
+    let names = NSFontManager::sharedFontManager(mtm).availableFontNamesWithTraits(NSFontTraitMask::FixedPitchFontMask);
+    names
+        .map(|names| names.to_vec())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| NSFont::fontWithName_size(name, 0.0))
+        .filter_map(|font| font.familyName())
+        .map(|family| family.to_string())
+        .collect()
+}
 ```
 
 ## Waking from sleep

@@ -29473,13 +29473,14 @@ GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
 # px, the Human, 2026-12-05), then the taller of its two panels, Trust's:
 # 8 px above and below its two groups, each under a 28 px heading (M6
 # T35), Trust's note, At launch and its four members' rows, and the block
-# lists'. General's panel (General's four rows; Terminal's group is the
-# Mac's only) is shorter, so it shows empty ground under it.
+# lists'. General's panel (General's four rows, then Terminal's Shell and
+# Font; its Option as Meta is the Mac's only) is shorter, so it shows
+# empty ground under it.
 SETTINGS_SIZE = (400, 38 + 8 + 2 * 28 + 6 * 44 + 56 + 8)
 # Its tabs, in order, and the groups each one's panel holds on Linux (M6
 # T35): each a role=group labelled by its heading's id.
 SETTINGS_TABS = ("general", "trust")
-SETTINGS_TAB_GROUPS = {"general": (("general-head", "General"),),
+SETTINGS_TAB_GROUPS = {"general": (("general-head", "General"), ("terminal-head", "Terminal")),
                        "trust": (("trust-head", "Trust"), ("lists-head", "Block lists"))}
 SETTINGS_GROUPS = SETTINGS_TAB_GROUPS["general"] + SETTINGS_TAB_GROUPS["trust"]
 # Which group each of the window's elements sits in on Linux (M6 T35), by
@@ -29490,6 +29491,8 @@ SETTINGS_MEMBERSHIP = {
     "button#choose-downloads": "general-head", "p#downloads-notice": "general-head", "select#zoom": "general-head",
     "select#appearance": "general-head",
     "div#option-row": "terminal-head", "div#terminal-head": "terminal-head", "input#option-as-meta": "terminal-head",
+    "input#shell": "terminal-head", "p#shell-notice": "terminal-head", "select#terminal-font": "terminal-head",
+    "select#terminal-font-size": "terminal-head",
     "div#trust-head": "trust-head", "span#trust-note": "trust-head", "select#trust-blocking": "trust-head",
     "select#trust-site-data": "trust-head", "select#trust-history": "trust-head",
     "select#trust-address-passwords": "trust-head", "select#trust-at-launch": "trust-head",
@@ -29686,14 +29689,16 @@ def inside_all(items, names, place):
 # The window's controls and lines on Linux, by the tab whose panel holds
 # them (the Human, 2026-12-05).
 SETTINGS_TAB_CONTROLS = {
-    "general": ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance"),
+    "general": ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance",
+                "input#shell", "select#terminal-font", "select#terminal-font-size"),
     "trust": ("span#trust-note", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
               "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists", "span#lists-updated"),
 }
 # What Tab goes round on each tab, from the shown tab, on Linux: the tab,
 # then its panel's controls that take the keyboard, in the page's order.
 SETTINGS_TAB_ORDER = {
-    "general": ("button#tab-general", "input#home", "button#choose-downloads", "select#zoom", "select#appearance"),
+    "general": ("button#tab-general", "input#home", "button#choose-downloads", "select#zoom", "select#appearance",
+                "input#shell", "select#terminal-font", "select#terminal-font-size"),
     "trust": ("button#tab-trust", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
               "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists"),
 }
@@ -30162,7 +30167,8 @@ def scenario_settings():
         heads = [f"div#{h}" for h, _ in SETTINGS_TAB_GROUPS[tab]]
         for n, ok, r in inside_all(shown, heads, SETTINGS_PLACE):
             check(f"{label}: the group heading {n} is shown, inside the window, on the {tab.capitalize()} tab", ok, r)
-    orders = {"general": ["div#tabs", "div#general-head", "input#home", "select#appearance"],
+    orders = {"general": ["div#tabs", "div#general-head", "input#home", "select#appearance", "div#terminal-head",
+                          "input#shell", "select#terminal-font"],
               "trust": ["div#tabs", "div#trust-head", "span#trust-note", "select#trust-history",
                         "select#trust-at-launch", "div#lists-head", "button#check-lists"]}
     for tab, shown in (("general", items), ("trust", trust_items)):
@@ -30178,13 +30184,14 @@ def scenario_settings():
           or groups)
     heads = re.findall(r'<div class="group-head" id="([\w-]+)">([^<]*)</div>', page)
     check(f"{label}: ... the headings are labels, not controls, named as asked",
-          [h for h in heads if h[0] != "terminal-head"] == list(SETTINGS_GROUPS)
-          and ("terminal-head", "Terminal") in heads, heads)
+          heads == list(SETTINGS_GROUPS), heads)
     first = seen.get("first") or {}
     check(f"{label}: it starts at the defaults: home the launcher, zoom 1, the system's Downloads folder, Option off, "
+          "the account's shell, the system's monospace font at 13 points, "
           "every member of the trust switch following it, At launch as it was at quit",
           first.get("home") == "" and first.get("zoom") == 1.0 and first.get("downloads") == str(system_folder)
           and first.get("option_as_meta") is False and first.get("trust") == TRUST_DEFAULTS
+          and first.get("shell") == "" and first.get("terminal_font") == "" and first.get("terminal_font_size") == 13
           and first.get("trust_at_launch") == "as-quit", first)
     clear = "rgba(0, 0, 0, 0)"
     check(f"{label}: the ☰ button shows nothing of the window: aria-expanded false, no ground",
@@ -30375,10 +30382,11 @@ def scenario_settings():
     # 7. A damaged value, and a navigator file holding the old settings page.
     bad = WORK / f"settings-bad-{time.time_ns()}"
     bad.mkdir()
-    # A current, version-3 file (the Human, 2026-12-04, Q1, D230), every key there: a
-    # version-1 file is written again at launch, its damage set aside.
-    text = (f'version = 3\nhome = "{SETTINGS_HOME}"\ndownloads = ""\nzoom = 1.3\nappearance = "system"\n'
-            'option-as-meta = false\ntrust-at-launch = "as-quit"\n\n[trust]\nblocking = "follow-trust"\n'
+    # A current, version-4 file (the Human, 2026-12-04, Q1, D230; W1-d), every key there: an
+    # older file is written again at launch, its damage set aside.
+    text = (f'version = 4\nhome = "{SETTINGS_HOME}"\ndownloads = ""\nzoom = 1.3\nappearance = "system"\n'
+            'option-as-meta = false\nshell = ""\nterminal-font = ""\nterminal-font-size = 13\n'
+            'trust-at-launch = "as-quit"\n\n[trust]\nblocking = "follow-trust"\n'
             'history = "follow-trust"\nsite-data = "follow-trust"\naddress-passwords = "follow-trust"\n')
     (bad / "settings.toml").write_text(text)
     write_rows(bad, [("e2", ("e1", FIND_A, "page"), ("e3", "", "settings")), ("e5", ("e4", "", "settings"), None)])
@@ -31778,12 +31786,13 @@ def scenario_notice_launch_reads():
     check(f"{label}: ... and the Sidebar still says the file couldn't be read",
           any("Some settings couldn't be read" in (n or "") and "trust-at-launch" not in (n or "") for n in panes), panes)
 
-    for version, name in [(1, "older"), (3, "current")]:
+    for version, name in [(1, "older"), (4, "current")]:
         run = {}
         data = WORK / f"notice-{name}-{time.time_ns()}"
-        text = 'version = 3\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n\n[trust]\n' \
+        text = 'version = 4\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n' \
+               'shell = ""\nterminal-font = ""\nterminal-font-size = 13\n\n[trust]\n' \
                'address-passwords = "follow-trust"\nblocking = "follow-trust"\nhistory = "follow-trust"\n' \
-               'site-data = "follow-trust"\n' if version == 3 else 'version = 1\nzoom = 1.5\n'
+               'site-data = "follow-trust"\n' if version == 4 else 'version = 1\nzoom = 1.5\n'
         write_unread_launch(data, text)
 
         def run3(st, run=run):
@@ -31800,14 +31809,179 @@ def scenario_notice_launch_reads():
         if version == 1:
             check(f"{label}: a version-1 file without trust-at-launch launches as at quit (trusted), with no notice",
                   addr.get("trust") == "trusted" and added == [], (addr.get("trust"), added))
-            check(f"{label}: ... and is written again at once as version 3, its zoom kept, trust-at-launch as-quit",
-                  written.startswith("version = 3\n") and 'trust-at-launch = "as-quit"' in written and "zoom = 1.5" in written,
+            check(f"{label}: ... and is written again at once as version 4, its zoom kept, trust-at-launch as-quit",
+                  written.startswith("version = 4\n") and 'trust-at-launch = "as-quit"' in written and "zoom = 1.5" in written,
                   written)
         else:
-            check(f"{label}: a version-3 file without trust-at-launch is damaged: untrusted, with the notice",
+            check(f"{label}: a version-4 file without trust-at-launch is damaged: untrusted, with the notice",
                   addr.get("trust") == "untrusted" and added == ["trust-at-launch"], (addr.get("trust"), added))
             check(f"{label}: ... and is left as it is", written == text, written)
 
+
+
+def terminal_options(st, what):
+    """Reads the focused terminal's xterm.js options (a terminal-options
+    step): {fontFamily, fontSize, cols, rows}, or None. The page runs the
+    browser's scripts in the order they were sent, so a read sent after a
+    terminal-font event sees the font that event told."""
+    t = st.send("terminal-options")
+    ev = logged(lambda e: e["event"] == "terminal-options", f"the terminal's options ({what})", after=t)
+    return ev and ev["detail"]["options"]
+
+
+def scenario_terminal_settings():
+    """W1 task 1 (W1-b, W1-c, W1-d): Settings › General › Terminal's Shell,
+    Font and its size, in settings.toml version 4.
+
+    1. A settings.toml (version 4) naming a script as the Shell, Liberation
+       Mono and 20 points: Settings lists the installed monospace families
+       (fontconfig's, through pango); a new terminal runs the script (its
+       marker on screen, and $SHELL naming it), and xterm.js has the font
+       and its size. Then, with the terminal running, the size and the
+       family are changed in Settings: the running terminal takes both
+       (xterm.js's options, and fewer columns at the larger size), and the
+       file holds them.
+    2. The Settings window refuses a Shell that isn't a program the account
+       can run (a file without its execute bit) or isn't a full path, says
+       why, and keeps the old one; a good one is taken and saved.
+    3. A settings.toml whose Shell isn't there: a new terminal runs the
+       account's shell (a command's output comes back), with a notice
+       naming the setting and the shell run instead."""
+    label = "terminal-settings"
+    data = WORK / f"terminal-settings-{time.time_ns()}"
+    data.mkdir()
+    script = data / "w1 shell.sh"  # a space in its path: the path is one argument
+    script.write_text('#!/bin/sh\necho "w1-configured-$((40+2))"\necho "w1-shell=[$SHELL]"\nexec /bin/sh\n')
+    script.chmod(0o755)
+    plain = data / "not-a-program.sh"
+    plain.write_text("#!/bin/sh\necho no\n")
+    plain.chmod(0o644)
+
+    def settings_text(shell, family, size):
+        return (f'version = 4\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
+                f'shell = {json.dumps(shell)}\nterminal-font = {json.dumps(family)}\nterminal-font-size = {size}\n'
+                'trust-at-launch = "as-quit"\n\n[trust]\naddress-passwords = "follow-trust"\nblocking = "follow-trust"\n'
+                'history = "follow-trust"\nsite-data = "follow-trust"\n')
+    first = settings_text(str(script), "Liberation Mono", 20)
+    (data / "settings.toml").write_text(first)
+    seen = {}
+
+    def run1(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        seen["open"] = settings_by_key("for its font list")
+        seen["state"] = seen["open"] and settings_state(t, lambda d: d.get("open") is True, "the state as it opens")
+        if not seen["open"]:
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        if not settings_closed(t, "by Escape"):
+            return
+        opened = new_terminal(st)
+        if not opened:
+            return
+        seen["started"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "shell-started"), None)
+        seen["ready font"] = logged(is_event("terminal-font", entry="e1"), "the font told as the page is ready")
+        seen["screen"] = screen_until(st, lambda t: "w1-configured-42" in t and "w1-shell=[" in t, "the script's marker")
+        seen["options"] = seen["ready font"] and terminal_options(st, "as started")
+        # A change while the terminal runs: the size first, then the family.
+        t = time.time()
+        seen["size step"] = settings_step(st, {"type": "terminal-font-size", "size": 28})
+        seen["size told"] = logged(lambda e: e["event"] == "terminal-font" and e["detail"]["size"] == 28,
+                                   "the new size told to the terminal", after=t)
+        seen["resized"] = logged(lambda e: e["event"] == "terminal-resize", "the terminal fitted again", after=t)
+        seen["bigger"] = seen["size told"] and terminal_options(st, "at 28 points")
+        t = time.time()
+        seen["family step"] = settings_step(st, {"type": "terminal-font", "family": "DejaVu Sans Mono"})
+        seen["family told"] = logged(lambda e: e["event"] == "terminal-font" and e["detail"]["family"] == "DejaVu Sans Mono",
+                                     "the new family told to the terminal", after=t)
+        seen["other family"] = seen["family told"] and terminal_options(st, "in DejaVu Sans Mono")
+        # 2. The Shell in the Settings window.
+        for name, path in (("plain", str(plain)), ("relative", "bin/sh"), ("good", "/bin/sh")):
+            t = time.time()
+            settings_step(st, {"type": "shell", "path": path})
+            seen[f"shell {name}"] = settings_state(t, what=f"the state after the {name} shell")
+        seen["written"] = settings_file(data)
+
+    steps_run(None, run1, data_dir=data)
+    ev = events(CURRENT["log"])
+    state = seen.get("state") or {}
+    fonts = state.get("terminal_fonts") or []
+    check(f"{label}: the Settings window lists the installed monospace families, alphabetically, each once",
+          "DejaVu Sans Mono" in fonts and "Liberation Mono" in fonts and fonts == sorted(set(fonts), key=lambda f: (f.lower(), f)),
+          fonts)
+    check(f"{label}: ... and shows the file's Shell, font and size",
+          (state.get("shell"), state.get("terminal_font"), state.get("terminal_font_size")) == (str(script), "Liberation Mono", 20),
+          state)
+    check(f"{label}: a new terminal starts the Shell setting's program, as one argument (a space in its path)",
+          (seen.get("started") or {}).get("argv") == [str(script)], seen.get("started"))
+    sc = seen.get("screen") or ""
+    check(f"{label}: ... which runs: its marker is on screen, and $SHELL names it",
+          "w1-configured-42" in sc and f"w1-shell=[{script}]" in sc, sc[-400:])
+    ready = (seen.get("ready font") or {}).get("detail") or {}
+    check(f"{label}: the terminal's page is told the font as it is ready",
+          (ready.get("family"), ready.get("size")) == ("Liberation Mono", 20), ready)
+    o = seen.get("options") or {}
+    check(f"{label}: ... and xterm.js has it: Liberation Mono before the system's monospace fonts, at 20",
+          str(o.get("fontFamily", "")).startswith('"Liberation Mono", ') and "monospace" in str(o.get("fontFamily"))
+          and o.get("fontSize") == 20, o)
+    b = seen.get("bigger") or {}
+    check(f"{label}: a size changed in Settings reaches the running terminal: 28 points, fewer columns",
+          bool(seen.get("size told")) and b.get("fontSize") == 28 and isinstance(b.get("cols"), int)
+          and isinstance(o.get("cols"), int) and b["cols"] < o["cols"] and bool(seen.get("resized")), (o, b))
+    f = seen.get("other family") or {}
+    check(f"{label}: ... and so does a family: DejaVu Sans Mono, the size kept",
+          bool(seen.get("family told")) and str(f.get("fontFamily", "")).startswith('"DejaVu Sans Mono", ')
+          and f.get("fontSize") == 28, f)
+    for name, why in (("plain", "isn't a program this account can run"), ("relative", "isn't a full path")):
+        st_ = seen.get(f"shell {name}") or {}
+        check(f"{label}: the Settings window refuses a Shell that {why}, says so, and keeps the old one",
+              "This can't be the shell" in (st_.get("notice") or "") and why in (st_.get("notice") or "")
+              and st_.get("shell") == str(script), st_)
+    good = seen.get("shell good") or {}
+    written = seen.get("written") or ""
+    check(f"{label}: a good Shell is taken", good.get("shell") == "/bin/sh" and not good.get("notice"), good)
+    check(f"{label}: settings.toml holds the changes as version 4",
+          written.startswith("version = 4\n") and 'shell = "/bin/sh"\n' in written
+          and 'terminal-font = "DejaVu Sans Mono"\n' in written and "terminal-font-size = 28\n" in written, written)
+    check(f"{label}: control: no shell fell back in this run",
+          not any(e["event"] == "shell-fell-back" for e in ev))
+
+    # 3. A Shell that isn't there.
+    data3 = WORK / f"terminal-settings-gone-{time.time_ns()}"
+    data3.mkdir()
+    (data3 / "settings.toml").write_text(settings_text("/no/such/shell", "", 13))
+    gone = {}
+
+    def run3(st):
+        if not bar_ready():
+            return
+        opened = new_terminal(st)
+        if not opened:
+            return
+        gone["notice"] = logged(is_event("notice-added", kind="shell-fell-back"), "the shell's notice")
+        gone["started"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "shell-started"), None)
+        st.send("type", "echo fallback-$((2+3))\r")
+        gone["screen"] = screen_until(st, lambda t: "fallback-5" in t.replace("echo fallback-$((2+3))", ""),
+                                      "the account's shell's output")
+        told = logged(is_event("terminal-font", entry="e1"), "the font told as the page is ready")
+        gone["options"] = told and terminal_options(st, "the defaults")
+
+    steps_run(None, run3, data_dir=data3)
+    notice = (gone.get("notice") or {}).get("detail") or {}
+    argv = (gone.get("started") or {}).get("argv") or []
+    check(f"{label}: a Shell that isn't there: the new terminal runs the account's shell",
+          len(argv) == 1 and argv[0] != "/no/such/shell" and "fallback-5" in (gone.get("screen") or ""),
+          (argv, (gone.get("screen") or "")[-200:]))
+    check(f"{label}: ... with a notice naming the setting, why, and the shell run instead",
+          notice.get("acknowledge") is True and "/no/such/shell isn't there" in (notice.get("detail") or "")
+          and bool(argv) and argv[0] in (notice.get("detail") or ""), notice)
+    o3 = gone.get("options") or {}
+    check(f"{label}: ... and at the defaults the terminal has the system's monospace fonts at 13 points",
+          str(o3.get("fontFamily", "")).startswith("ui-monospace") and o3.get("fontSize") == 13, o3)
+    check(f"{label}: ... the file is left as it was (nothing about it was damaged)",
+          settings_file(data3) == settings_text("/no/such/shell", "", 13), settings_file(data3))
 
 REPEAT_TARGET = "http://public.test:8080/nav-target-http"
 REPEAT_PAGE = "https://public.test:8443/nav-repeat?n=12&to=" + REPEAT_TARGET
@@ -41590,6 +41764,7 @@ SCENARIOS = {
     "old-data-folder": scenario_old_data_folder,
     "out-of-range-ids": scenario_out_of_range_ids,
     "terminal": scenario_terminal,
+    "terminal-settings": scenario_terminal_settings,
     "shell-end": scenario_shell_end,
     "address-after-last-terminal": scenario_address_after_last_terminal,
     "paste": scenario_paste,

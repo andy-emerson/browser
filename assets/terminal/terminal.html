@@ -25,6 +25,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 (() => {
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   const colours = getComputedStyle(document.documentElement);
+  const SYSTEM_MONOSPACE = 'ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace';
   const term = new Terminal({
     // The cursor blinks. In xterm.js's DOM renderer, used here, the blink is
     // a CSS animation: there is no timer for it in this page or the browser.
@@ -33,7 +34,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     // active viewer, and hollow otherwise (D176): xterm.js's own focus.
     cursorStyle: "block",
     cursorInactiveStyle: "outline",
-    fontFamily: 'ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace',
+    fontFamily: SYSTEM_MONOSPACE,
     fontSize: 13,
     scrollback: 5000,
     theme: { background: colours.getPropertyValue("--bg").trim(), foreground: colours.getPropertyValue("--fg").trim() },
@@ -117,6 +118,12 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     // The setting Terminal: Option as Meta (D180, D166): xterm.js reads it
     // on the Mac only, where Option otherwise types characters.
     optionAsMeta(on) { term.options.macOptionIsMeta = on === true; },
+    font({ family, size }) {
+      const named = typeof family === "string" && family ? '"' + family.replace(/["\\]/g, "\\$&") + '", ' : "";
+      term.options.fontFamily = named + SYSTEM_MONOSPACE;
+      if (Number.isInteger(size)) term.options.fontSize = size;
+      fitSize();
+    },
   };
 
   new ResizeObserver(fitSize).observe(document.getElementById("term"));

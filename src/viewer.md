@@ -871,6 +871,7 @@ pub enum ToPage {
     Focus,
     Pasted { bytes: usize },
     OptionAsMeta(bool),
+    Font { family: String, size: u32 },
 }
 
 impl ToPage {
@@ -880,6 +881,10 @@ impl ToPage {
             ToPage::Focus => "window.mako && window.mako.focus();".to_string(),
             ToPage::Pasted { .. } => "window.mako.pasted();".to_string(),
             ToPage::OptionAsMeta(on) => format!("window.mako && window.mako.optionAsMeta({on});"),
+            ToPage::Font { family, size } => {
+                let font = serde_json::json!({ "family": family, "size": size });
+                format!("window.mako && window.mako.font({font});")
+            }
         }
     }
 }
@@ -1071,6 +1076,9 @@ fn shell_command(program: Option<&[&str]>) -> CommandBuilder {
         Some(argv) => {
             let mut c = CommandBuilder::new(argv[0]);
             c.args(&argv[1..]);
+            if let [shell] = argv {
+                c.env("SHELL", shell);
+            }
             c
         }
     };
@@ -1097,6 +1105,19 @@ it on its Terminal card (`main.md`, `push_launcher`).
 ```rust
 pub fn default_shell() -> String {
     CommandBuilder::new_default_prog().get_shell()
+}
+
+pub fn runnable_shell(path: &std::path::Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("isn't a full path".to_string());
+    }
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("isn't there".to_string()),
+        Err(e) => Err(format!("can't be reached ({e})")),
+        Ok(m) if !m.is_file() => Err("isn't a file".to_string()),
+        Ok(_) if !can_execute(path) => Err("isn't a program this account can run".to_string()),
+        Ok(_) => Ok(()),
+    }
 }
 ```
 
