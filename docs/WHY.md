@@ -2484,3 +2484,78 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** The familiar question for losing a document's edits; one question per file can say which file it means.
 - **Principles:** Familiarity (TextEdit); D226.
 - **Reopen trigger:** None.
+
+### D249. Links in the terminal (W1)
+- **Question:** Which links in a terminal open, how, and where?
+- **Options:** (a) only links a program marks (OSC 8); (b) marked links and URLs found in the text, opened with ⌘-click (Mac) or Ctrl-click (Linux), in a new lane that is selected; (c) as (b), opening beside the terminal in a split.
+- **Decision** (the Human, 2026-12-07): (b).
+- **Why:** As Terminal.app, iTerm2 and GNOME Terminal do; a plain click still selects text. The link takes the path every typed address takes, so the trust switch, the local-file rules (D88) and every refusal apply unchanged. Over (a): most tools print plain URLs. Over (c): surprising, and a lane may already hold two pages.
+- **Principles:** Familiarity; Security.
+- **Reopen trigger:** a link opened this way reaches something a typed address can't.
+
+### D250. The terminal's shell (W1)
+- **Question:** Can the user choose the shell a terminal runs?
+- **Options:** (a) a Shell setting, empty meaning the account's shell; (b) a shell and its arguments; (c) no setting.
+- **Decision** (the Human, 2026-12-07): (a). A Shell field in Settings › General › Terminal; empty, the default, runs the account's shell. A path that isn't a runnable file falls back to the account's shell with a notice. The chosen shell starts as a login shell, as the account's does.
+- **Why:** It covers people who use another shell, with nothing to learn. Over (b): argument quoting for little gain. Over (c): changing it for every terminal app with `chsh` is the only way, and W1's claim names shell settings.
+- **Principles:** Familiarity.
+- **Reopen trigger:** a shell needs arguments a login shell doesn't take.
+
+### D251. The terminal's font (W1)
+- **Question:** What of the terminal's font can the user set?
+- **Options:** (a) the size, and a family chosen from the installed monospace fonts; (b) the size only; (c) the size, and a family typed by name.
+- **Decision** (the Human, 2026-12-07): (a); (b) was the named fallback had listing fonts been slow to build.
+- **Why:** What every terminal offers. Over (c): a typo silently falls back.
+- **Principles:** Familiarity.
+- **Reopen trigger:** None.
+
+### D252. `settings.toml` version 4 (W1)
+- **Decision** (W1, 2026-12-07, following D230): version 4 adds the terminal's shell, font family and font size. Versions 1–3 are read, and the file is written again at once as version 4. An older file that is complete is moved on silently. An older file missing a key its own version was required to hold launches the safe way, as damage does (D230), and the right pane's notice says what was missing and offers the setting's choices; the answer is saved and the notice doesn't return (the Human, 2026-12-07 23:41).
+- **Why:** The user, not a silent default, decides what a damaged file meant, and until then the browser takes the safer path.
+- **Principles:** Take the safer path; Familiarity.
+- **Changes:** D230 (older versions keep their required keys).
+- **Reopen trigger:** None.
+
+### D253. The table viewer's query engine: a SQL subset of our own (W7; reopens D228)
+- **Question:** What runs the table viewer's queries?
+- **Options:** (a) a subset of our own: the `sqlparser` crate and Arrow's compute kernels; (b) DataFusion, trimmed; (c) Polars, trimmed; (d) a full engine only as an optional part.
+- **Measured** (2026-12-07, stripped release builds over 21.3 MB; `tests/measure/w7.sh` on `w7/t1-measure`): DataFusion 56 with only `sql`, +108.0 MB; Polars at its minimum, +63.7 MB (W6, D228); the subset's sort and filter with `sqlparser`, +7.75 MB (+12.12 MB had it used `arrow_cast::cast`, which it doesn't need).
+- **Decision** (the Human, 2026-12-07 21:17): (a) in the core. A full engine comes later as an optional part (Extensions); whether DataFusion or Polars is open (G42).
+- **Why:** Only the subset fits the 30 MB line. The parser is real SQL grammar, so the subset can grow toward SELECT without being rewritten.
+- **Rejected:** DataFusion and Polars in the core (their size).
+- **Principles:** A lean core.
+- **Reopen trigger:** the subset can't do what people need and no optional part offers it.
+
+### D254. W7 is sort and filter (W7)
+- **Decision** (the Human, 2026-12-07 21:17): W7 sorts from the column headers and filters from the query bar in SQL's WHERE syntax, kept small: comparisons (`=`, `!=`, `<`, `>`, `<=`, `>=`), AND, OR, NOT and parentheses, LIKE for contains, starts with and ends with, and IS NULL for empty cells. Not in W7: SELECT, joins, editing (Table editing, later) and keeping a query over a restart.
+- **Why:** The spreadsheet basics first, within a week, each a step toward SQL.
+- **Principles:** Minimalism.
+- **Reopen trigger:** None.
+
+### D255. The query bar is the filter field (W7)
+- **Question:** The query bar shows the selected cell's value. Does it keep that job?
+- **Options:** (a) the bar becomes the filter field; (b) it shows the cell until clicked into; (c) a second field beside it.
+- **Decision** (the Human, 2026-12-07 21:23): (a). In its place the grid shows values better: the selected cell's row and column are highlighted, and a long value is shown whole.
+- **Why:** One job per control, and the bar is ready for fuller SQL.
+- **Principles:** Simplicity.
+- **Reopen trigger:** None.
+
+### D256. A table is sorted or filtered whole if it fits in memory (W7)
+- **Decision** (the Human, 2026-12-07 21:23 and 21:29): before a sort or filter reads a table whole, its estimated size in memory is compared with the memory available at that moment; if it fits, it is read, and if not, the sort or filter is refused with a notice. There is no fixed cap.
+- **As measured** (W7 task 1): the estimate is the one the viewer can make before reading (Parquet's row-group estimate; Arrow IPC's decoded size; for CSV and NDJSON, its first records decoded and scaled by bytes), and the check asks for 4.5 times it. The worst peak measured was 3.96 times the estimate; 4.5 is headroom chosen above it.
+- **Why:** No arbitrary limit, and no crash from a table that can't fit.
+- **Reopen trigger:** a table that passed the check runs the browser out of memory.
+
+### D257. A sort or filter isn't kept over a restart (W7)
+- **Decision** (the Human, 2026-12-07): the page reopens on its file, unsorted and unfiltered, with an empty bar. Saved queries (D259) are kept; the query in the bar is not.
+- **Reopen trigger:** None.
+
+### D258. Every header sorts; several sorted headers make a multi-sort (W7)
+- **Decision** (the Human, 2026-12-07 21:29): clicking a header cycles its column through ascending, descending and unsorted. Every sorted column applies at once, in the order its header was first clicked, so two sorted headers are a two-column sort. A sorted header shows its arrow and, when more than one is sorted, its number in that order. No modifier keys.
+- **Why:** Every column has a header and every header can sort; nothing else to learn.
+- **Principles:** Simplicity; Familiarity.
+- **Reopen trigger:** None.
+
+### D259. Saved queries (W7)
+- **Decision** (the Human, 2026-12-07 21:23): a query in the bar can be saved under a name, suggested under the bar as one types, and run when chosen; saved queries are kept in `queries.toml`, read and saved as `favorites.toml` is. Their design (one list for every table or one per file; how they are named, chosen and removed) comes to the Human before they are built (W7 task 6).
+- **Reopen trigger:** None.
