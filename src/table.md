@@ -33,7 +33,7 @@ use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use arrow_json::reader::{ArrayDecoder, DecoderContext, DecoderFactory, Tape, TapeElement};
 use arrow_schema::{ArrowError, DataType, Field, FieldRef, Schema, SchemaRef, TimeUnit};
 use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
-use parquet::file::metadata::PageIndexPolicy;
+use parquet::file::metadata::{ColumnChunkMetaData, PageIndexPolicy};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -1751,6 +1751,7 @@ now; an error is its own text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotHeld {
     TooLarge { estimate: u64, available: u64 },
+    Unknown,
     Failed(Error),
 }
 
@@ -1758,6 +1759,7 @@ impl NotHeld {
     pub fn message(&self, file: &str) -> String {
         match self {
             NotHeld::TooLarge { .. } => format!("{file} is too large to sort or filter in the memory available now."),
+            NotHeld::Unknown => format!("{file} can't be sorted or filtered: Mako can't tell how much memory it would need."),
             NotHeld::Failed(e) => e.0.clone(),
         }
     }
@@ -1791,11 +1793,12 @@ unchanged by either, so a refused or failed table still pages as before.
 
 ```rust
 impl Table {
-    pub fn estimate(&mut self) -> Result<u64> {
+    pub fn estimate(&mut self) -> Result<Option<u64>> {
+        let columns = self.schema.fields().len() as u64;
         match &mut self.source {
-            Source::Text(t) => guarded(|| t.estimate()),
-            Source::Parquet(p) => Ok(p.sizes.iter().fold(0u64, |sum, s| sum.saturating_add(*s))),
-            Source::Ipc(i) => guarded(|| i.estimate()),
+            Source::Text(t) => guarded(|| t.estimate(columns).map(Some)),
+            Source::Parquet(p) => guarded(|| p.estimate()),
+            Source::Ipc(i) => guarded(|| i.estimate().map(Some)),
         }
     }
 
@@ -1805,7 +1808,15 @@ impl Table {
     }
 
     pub fn whole_within(&mut self, available: u64) -> std::result::Result<Whole, NotHeld> {
-        let estimate = self.estimate()?;
+        let total = match &mut self.source {
+            Source::Text(t) => guarded(|| t.count())?,
+            Source::Parquet(p) => p.total(),
+            Source::Ipc(i) => i.total(),
+        };
+        too_many_rows(total)?;
+        let Some(estimate) = self.estimate()? else {
+            return Err(NotHeld::Unknown);
+        };
         if !fits(estimate, available) {
             return Err(NotHeld::TooLarge { estimate, available });
         }
@@ -1846,31 +1857,94 @@ Arrow IPC batch by batch as the file has them; each checks that it read
 the rows its file's footer or headers count.
 
 ```rust
-fn held_bytes(batches: &[RecordBatch]) -> Result<u64> {
-    let mut bytes = 0u64;
-    for batch in batches {
-        for column in batch.columns() {
-            bytes = bytes.saturating_add(column.to_data().get_slice_memory_size()? as u64);
+fn not_utf8(file: &File, from: u64) -> Result<u64> {
+    let mut f = file;
+    f.seek(SeekFrom::Start(from))?;
+    let mut reader = BufReader::with_capacity(1 << 20, f);
+    let (mut bad, mut carry) = (0u64, Vec::new());
+    loop {
+        let buf = reader.fill_buf()?;
+        let end = buf.is_empty();
+        let mut bytes = std::mem::take(&mut carry);
+        bytes.extend_from_slice(buf);
+        let n = buf.len();
+        reader.consume(n);
+        let chunks: Vec<_> = bytes.utf8_chunks().collect();
+        for (k, chunk) in chunks.iter().enumerate() {
+            let invalid = chunk.invalid();
+            if !end && k + 1 == chunks.len() && (1..4).contains(&invalid.len()) {
+                carry = invalid.to_vec();
+            } else {
+                bad += invalid.len() as u64;
+            }
+        }
+        if end {
+            return Ok(bad);
         }
     }
-    Ok(bytes)
+}
+
+enum Leaf {
+    Fixed(u64),
+    Bytes(u64),
+}
+
+fn leaf_cost(kind: &DataType) -> Option<Leaf> {
+    Some(match kind {
+        DataType::Null => Leaf::Fixed(0),
+        DataType::Boolean => Leaf::Fixed(1),
+        DataType::FixedSizeBinary(n) => Leaf::Fixed(u64::try_from(*n).ok()?),
+        DataType::Utf8 | DataType::Binary => Leaf::Bytes(4),
+        DataType::LargeUtf8 | DataType::LargeBinary => Leaf::Bytes(8),
+        DataType::Utf8View | DataType::BinaryView => Leaf::Bytes(16),
+        DataType::Dictionary(key, value) => {
+            let key = key.primitive_width()? as u64;
+            match leaf_cost(value)? {
+                Leaf::Fixed(width) => Leaf::Fixed(key + width),
+                Leaf::Bytes(each) => Leaf::Bytes(key + each),
+            }
+        }
+        kind => Leaf::Fixed(kind.primitive_width()? as u64),
+    })
+}
+
+fn leaves(kind: &DataType, out: &mut Vec<DataType>) {
+    match kind {
+        DataType::Struct(fields) => fields.iter().for_each(|f| leaves(f.data_type(), out)),
+        DataType::List(f)
+        | DataType::LargeList(f)
+        | DataType::ListView(f)
+        | DataType::LargeListView(f)
+        | DataType::FixedSizeList(f, _)
+        | DataType::Map(f, _) => leaves(f.data_type(), out),
+        kind => out.push(kind.clone()),
+    }
+}
+
+fn too_many_rows(total: usize) -> std::result::Result<(), NotHeld> {
+    if u32::try_from(total).is_err() {
+        return Err(NotHeld::Failed(Error(format!(
+            "the table has {total} rows, more than the {} a sort or filter can number",
+            u32::MAX
+        ))));
+    }
+    Ok(())
 }
 
 impl Text {
-    fn estimate(&self) -> Result<u64> {
+    fn estimate(&mut self, columns: u64) -> Result<u64> {
         let from = self.checkpoints[0];
-        let size = self.file.metadata()?.len();
-        let fit = self.fit(from, SAMPLE)?;
-        if fit.rows == 0 {
-            if fit.at_end {
-                return Ok(0);
-            }
-            return error(format!("row 0 is too long to read: it would take more than the {} MB one read may hold", BUDGET >> 20));
-        }
-        let sample = held_bytes(&self.decode(from, &fit)?)?;
-        let sampled = (fit.end - from.offset).max(1);
-        let scaled = u128::from(sample) * u128::from(size.saturating_sub(from.offset)) / u128::from(sampled);
-        Ok(u64::try_from(scaled).unwrap_or(u64::MAX))
+        let rows = self.count()? as u64;
+        let bytes = self.file.metadata()?.len().saturating_sub(from.offset);
+        let bad = not_utf8(&self.file, from.offset)?;
+        let fields = bytes.saturating_add(rows);
+        let cost = self.per_byte().saturating_mul(bytes.saturating_add(2 * bad)).saturating_add(16 * fields);
+        let pieces = rows / WHOLE_ROWS as u64 + 2 + 2 * cost / BUDGET as u64;
+        let offsets = rows.saturating_mul(columns).saturating_mul(33) / 8;
+        Ok(offsets
+            .saturating_add(pieces.saturating_mul(columns).saturating_mul(5))
+            .saturating_add(bytes)
+            .saturating_add(2 * bad))
     }
 
     fn whole(&self) -> Result<Vec<RecordBatch>> {
@@ -1894,6 +1968,86 @@ impl Text {
 }
 
 impl ParquetFile {
+    fn estimate(&self) -> Result<Option<u64>> {
+        let mut types = Vec::new();
+        for field in self.meta.schema().fields() {
+            leaves(field.data_type(), &mut types);
+        }
+        let metadata = self.meta.metadata();
+        let columns = metadata.file_metadata().schema_descr().num_columns();
+        if types.len() != columns {
+            return Ok(None);
+        }
+        let groups = metadata.row_groups();
+        let pieces = (self.total() / WHOLE_ROWS + groups.len() + 1) as u64;
+        let mut total = pieces.saturating_mul(columns as u64).saturating_mul(32);
+        for group in groups {
+            for (column, kind) in group.columns().iter().zip(&types) {
+                let values = column.num_values().max(0) as u64;
+                let levels = 1 + 8 * column.column_descr().max_rep_level().max(0) as u64;
+                let size = match leaf_cost(kind) {
+                    None => return Ok(None),
+                    Some(Leaf::Fixed(width)) => values.saturating_mul(width + levels),
+                    Some(Leaf::Bytes(each)) => match self.byte_data(column, group.num_rows())? {
+                        None => return Ok(None),
+                        Some(data) => values.saturating_mul(each + levels).saturating_add(data),
+                    },
+                };
+                total = total.saturating_add(size);
+            }
+        }
+        Ok(Some(total))
+    }
+
+    #[allow(deprecated)]
+    fn byte_data(&self, column: &ColumnChunkMetaData, rows: i64) -> Result<Option<u64>> {
+        use parquet::basic::{Encoding, Type};
+        let values = column.num_values().max(0) as u64;
+        if column.column_type() == Type::FIXED_LEN_BYTE_ARRAY {
+            let width = column.column_descr().type_length().max(0) as u64;
+            return Ok(Some(values.saturating_mul(width)));
+        }
+        if let Some(bytes) = column.unencoded_byte_array_data_bytes() {
+            return Ok(u64::try_from(bytes).ok());
+        }
+        let pages = column.uncompressed_size().max(0) as u64;
+        let mut dictionary = false;
+        for encoding in column.encodings() {
+            match encoding {
+                Encoding::PLAIN | Encoding::RLE | Encoding::BIT_PACKED | Encoding::DELTA_LENGTH_BYTE_ARRAY => {}
+                Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY => dictionary = true,
+                _ => return Ok(None),
+            }
+        }
+        if !dictionary {
+            return Ok(Some(pages));
+        }
+        let Some(longest) = self.longest_in_dictionary(column, rows)? else { return Ok(None) };
+        Ok(Some(pages.saturating_add(values.saturating_mul(longest))))
+    }
+
+    fn longest_in_dictionary(&self, column: &ColumnChunkMetaData, rows: i64) -> Result<Option<u64>> {
+        use parquet::column::page::{Page, PageReader};
+        use parquet::file::serialized_reader::SerializedPageReader;
+        if column.dictionary_page_offset().is_none() || column.uncompressed_size() > BUDGET as i64 {
+            return Ok(None);
+        }
+        let rows = usize::try_from(rows).unwrap_or(0);
+        let mut pages = SerializedPageReader::new(Arc::new(self.file.try_clone()?), column, rows, None)?;
+        let Some(Page::DictionaryPage { buf, num_values, .. }) = pages.get_next_page()? else { return Ok(None) };
+        let (mut at, mut longest) = (0usize, 0u64);
+        for _ in 0..num_values {
+            let Some(&[a, b, c, d]) = buf.get(at..at.saturating_add(4)) else { return Ok(None) };
+            let len = u32::from_le_bytes([a, b, c, d]) as usize;
+            at = at.saturating_add(4).saturating_add(len);
+            if at > buf.len() {
+                return Ok(None);
+            }
+            longest = longest.max(len as u64);
+        }
+        Ok(Some(longest))
+    }
+
     fn whole(&self) -> Result<Vec<RecordBatch>> {
         let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(self.file.try_clone()?, self.meta.clone())
             .with_batch_size(WHOLE_ROWS)
@@ -1943,10 +2097,15 @@ read it.
 ```rust
 pub fn available_memory() -> Result<u64> {
     #[cfg(feature = "test-hooks")]
-    if let Some(bytes) = std::env::var("MAKO_TEST_AVAILABLE_MEMORY").ok().and_then(|s| s.parse::<u64>().ok()) {
+    if let Some(bytes) = hooked_memory(std::env::var("MAKO_TEST_AVAILABLE_MEMORY").ok().as_deref()) {
         return Ok(bytes);
     }
     system_memory()
+}
+
+#[cfg(feature = "test-hooks")]
+fn hooked_memory(value: Option<&str>) -> Option<u64> {
+    value?.trim().parse().ok()
 }
 ```
 
@@ -2265,6 +2424,7 @@ cell, and of a text-held value that doesn't parse (below).
 ```rust
 impl Whole {
     pub fn filtered(&self, filter: &Filter) -> Result<Vec<u32>> {
+        self.check_filter(filter)?;
         guarded(|| {
             let mut kept = Vec::new();
             for (b, start) in self.starts[..self.batches.len()].iter().enumerate() {
@@ -2275,12 +2435,27 @@ impl Whole {
         })
     }
 
+    fn check_filter(&self, filter: &Filter) -> Result<()> {
+        match filter {
+            Filter::Compare { column, value, .. } => {
+                self.check(*column)?;
+                let field = self.schema.field(*column);
+                let shown = field.data_type();
+                let compared = if !self.text || parses(shown) { shown.clone() } else { DataType::Utf8 };
+                literal(&compared, value, field.name()).map(|_| ())
+            }
+            Filter::IsNull { column } => self.check(*column),
+            Filter::Not(inner) => self.check_filter(inner),
+            Filter::And(x, y) | Filter::Or(x, y) => self.check_filter(x).and_then(|_| self.check_filter(y)),
+        }
+    }
+
     fn truth(&self, b: usize, filter: &Filter) -> Result<(BooleanBuffer, BooleanBuffer)> {
         Ok(match filter {
             Filter::Compare { column, op, value } => {
                 self.check(*column)?;
                 let values = self.compared(b, *column)?;
-                let literal = literal(&values, value, self.schema.field(*column).name())?;
+                let literal = literal(values.data_type(), value, self.schema.field(*column).name())?;
                 use arrow_ord::cmp;
                 let compare = match op {
                     Op::Eq => cmp::eq,
@@ -2353,7 +2528,7 @@ fn parsed(column: &ArrayRef, to: &DataType) -> ArrayRef {
     fn each<T: arrow_array::ArrowPrimitiveType>(text: &arrow_array::StringArray, f: impl Fn(&str) -> Option<T::Native>) -> ArrayRef {
         Arc::new(text.iter().map(|v| v.and_then(&f)).collect::<PrimitiveArray<T>>())
     }
-    let Some(text) = column.as_string_opt::<i32>() else { return column.clone() };
+    let Some(text) = column.as_string_opt::<i32>().filter(|_| parses(to)) else { return column.clone() };
     match to {
         DataType::Int64 => each::<Int64Type>(text, Int64Type::parse),
         DataType::Float64 => each::<Float64Type>(text, Float64Type::parse),
@@ -2367,6 +2542,10 @@ fn parsed(column: &ArrayRef, to: &DataType) -> ArrayRef {
         },
         _ => column.clone(),
     }
+}
+
+fn parses(to: &DataType) -> bool {
+    matches!(to, DataType::Int64 | DataType::Float64 | DataType::Date32 | DataType::Boolean | DataType::Timestamp(_, None))
 }
 
 fn parse_bool(text: &str) -> Option<bool> {
@@ -2405,25 +2584,40 @@ column's type, and a column of a type with no such value (a list, a
 struct), is an error naming both.
 
 ```rust
-fn literal(values: &ArrayRef, text: &str, name: &str) -> Result<Scalar<ArrayRef>> {
+fn literal(column: &DataType, text: &str, name: &str) -> Result<Scalar<ArrayRef>> {
     use arrow_array::types::*;
-    use arrow_array::{BooleanArray, LargeStringArray, PrimitiveArray, StringArray, StringViewArray};
+    use arrow_array::{
+        BinaryArray, BinaryViewArray, BooleanArray, FixedSizeBinaryArray, LargeBinaryArray, LargeStringArray, PrimitiveArray,
+        StringArray, StringViewArray,
+    };
     use arrow_cast::parse::{parse_decimal, Parser};
-    let kind = match values.data_type() {
+    let kind = match column {
         DataType::Dictionary(_, v) => v.as_ref().clone(),
         t => t.clone(),
     };
-    let wrong = || Error(format!("{text} can't be compared with {name}, a column of {kind}"));
     fn one<T: ArrowPrimitiveType>(v: Option<T::Native>) -> Option<ArrayRef> {
         Some(Arc::new(PrimitiveArray::<T>::from_iter_values([v?])))
     }
     fn prim<T: ArrowPrimitiveType + Parser>(text: &str) -> Option<ArrayRef> {
         one::<T>(T::parse(text))
     }
+    fn decimal<T: DecimalType>(text: &str, p: u8, s: i8) -> Option<ArrayRef> {
+        let v = parse_decimal::<T>(text, p, s).ok()?;
+        Some(Arc::new(PrimitiveArray::<T>::from_iter_values([v]).with_precision_and_scale(p, s).ok()?))
+    }
+    let bytes = text.as_bytes();
     let value: Option<ArrayRef> = match &kind {
         DataType::Utf8 => Some(Arc::new(StringArray::from(vec![text]))),
         DataType::LargeUtf8 => Some(Arc::new(LargeStringArray::from(vec![text]))),
         DataType::Utf8View => Some(Arc::new(StringViewArray::from(vec![text]))),
+        DataType::Binary => Some(Arc::new(BinaryArray::from(vec![bytes]))),
+        DataType::LargeBinary => Some(Arc::new(LargeBinaryArray::from(vec![bytes]))),
+        DataType::BinaryView => Some(Arc::new(BinaryViewArray::from(vec![bytes]))),
+        DataType::FixedSizeBinary(n) => usize::try_from(*n)
+            .ok()
+            .filter(|&n| n == bytes.len())
+            .and_then(|_| FixedSizeBinaryArray::try_from_iter(std::iter::once(bytes)).ok())
+            .map(|a| Arc::new(a) as ArrayRef),
         DataType::Boolean => parse_bool(text).map(|b| Arc::new(BooleanArray::from(vec![b])) as ArrayRef),
         DataType::Int8 => prim::<Int8Type>(text),
         DataType::Int16 => prim::<Int16Type>(text),
@@ -2433,10 +2627,19 @@ fn literal(values: &ArrayRef, text: &str, name: &str) -> Result<Scalar<ArrayRef>
         DataType::UInt16 => prim::<UInt16Type>(text),
         DataType::UInt32 => prim::<UInt32Type>(text),
         DataType::UInt64 => prim::<UInt64Type>(text),
+        DataType::Float16 => prim::<Float16Type>(text),
         DataType::Float32 => prim::<Float32Type>(text),
         DataType::Float64 => prim::<Float64Type>(text),
         DataType::Date32 => prim::<Date32Type>(text),
         DataType::Date64 => prim::<Date64Type>(text),
+        DataType::Time32(TimeUnit::Second) => prim::<Time32SecondType>(text),
+        DataType::Time32(TimeUnit::Millisecond) => prim::<Time32MillisecondType>(text),
+        DataType::Time64(TimeUnit::Microsecond) => prim::<Time64MicrosecondType>(text),
+        DataType::Time64(TimeUnit::Nanosecond) => prim::<Time64NanosecondType>(text),
+        k if *k == DurationSecondType::DATA_TYPE => prim::<DurationSecondType>(text),
+        k if *k == DurationMillisecondType::DATA_TYPE => prim::<DurationMillisecondType>(text),
+        k if *k == DurationMicrosecondType::DATA_TYPE => prim::<DurationMicrosecondType>(text),
+        k if *k == DurationNanosecondType::DATA_TYPE => prim::<DurationNanosecondType>(text),
         DataType::Timestamp(unit, zone) => {
             let v = timestamp_in(text, *unit, zone.as_deref());
             let zone = zone.clone();
@@ -2447,15 +2650,13 @@ fn literal(values: &ArrayRef, text: &str, name: &str) -> Result<Scalar<ArrayRef>
                 TimeUnit::Nanosecond => one::<TimestampNanosecondType>(v).map(|a| with_zone::<TimestampNanosecondType>(a, zone)),
             }
         }
-        DataType::Decimal128(p, s) => parse_decimal::<Decimal128Type>(text, *p, *s).ok().and_then(|v| {
-            PrimitiveArray::<Decimal128Type>::from_iter_values([v]).with_precision_and_scale(*p, *s).ok().map(|a| Arc::new(a) as ArrayRef)
-        }),
-        DataType::Decimal256(p, s) => parse_decimal::<Decimal256Type>(text, *p, *s).ok().and_then(|v| {
-            PrimitiveArray::<Decimal256Type>::from_iter_values([v]).with_precision_and_scale(*p, *s).ok().map(|a| Arc::new(a) as ArrayRef)
-        }),
-        _ => None,
+        DataType::Decimal32(p, s) => decimal::<Decimal32Type>(text, *p, *s),
+        DataType::Decimal64(p, s) => decimal::<Decimal64Type>(text, *p, *s),
+        DataType::Decimal128(p, s) => decimal::<Decimal128Type>(text, *p, *s),
+        DataType::Decimal256(p, s) => decimal::<Decimal256Type>(text, *p, *s),
+        _ => return error(format!("{name}, a column of {kind}, can't be compared with a value")),
     };
-    value.map(Scalar::new).ok_or_else(wrong)
+    value.map(Scalar::new).ok_or_else(|| Error(format!("{text} can't be compared with {name}, a column of {kind}")))
 }
 
 fn with_zone<T: arrow_array::types::ArrowTimestampType>(array: ArrayRef, zone: Option<Arc<str>>) -> ArrayRef {

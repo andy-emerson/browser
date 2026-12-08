@@ -990,6 +990,16 @@ less than five times in that test (`table.md`, `held_bytes`, has the
 limit).
 
 ```rust
+fn held_bytes(batches: &[RecordBatch]) -> Result<u64> {
+    let mut bytes = 0u64;
+    for batch in batches {
+        for column in batch.columns() {
+            bytes = bytes.saturating_add(column.to_data().get_slice_memory_size()? as u64);
+        }
+    }
+    Ok(bytes)
+}
+
 fn held_whole(path: &Path) -> (Table, Whole) {
     let mut t = Table::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let whole = t.whole_within(u64::MAX).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
@@ -1004,14 +1014,12 @@ fn the_estimate_is_near_what_the_whole_table_holds() {
         let path = dir.join(format!("rule.{ext}"));
         write_rule(format, &path, n, Some(6_000));
         let (mut t, whole) = held_whole(&path);
-        let estimate = t.estimate().unwrap();
+        let estimate = t.estimate().unwrap().unwrap();
         let held = held_bytes(&whole.batches).unwrap();
         let ratio = estimate as f64 / held as f64;
         println!("{ext}: estimate {estimate}, held {held}, ratio {ratio:.3}");
-        match format {
-            Format::Csv | Format::Ndjson => assert!((0.9..1.1).contains(&ratio), "{ext}: {ratio}"),
-            Format::Parquet | Format::Ipc => assert!((1.0..1.5).contains(&ratio), "{ext}: {ratio}"),
-        }
+        let most = if format == Format::Ndjson { 3.0 } else { 2.0 };
+        assert!((1.0..most).contains(&ratio), "{ext}: {ratio}");
         assert_eq!(whole.row_count(), n, "{ext}");
         let rows = whole.rows(&[0, 12_345, (n - 1) as u32]).unwrap();
         assert_eq!(rows, [rule_row(0), rule_row(12_345), rule_row(n - 1)], "{ext}");
@@ -1028,31 +1036,61 @@ fn a_compressed_arrow_file_is_estimated_at_its_decoded_size() {
     batches.iter().for_each(|b| w.write(b).unwrap());
     w.finish().unwrap();
     let (mut t, whole) = held_whole(&path);
-    let (estimate, held) = (t.estimate().unwrap(), held_bytes(&whole.batches).unwrap());
+    let (estimate, held) = (t.estimate().unwrap().unwrap(), held_bytes(&whole.batches).unwrap());
     assert!(std::fs::metadata(&path).unwrap().len() < held / 2, "control: the file is compressed");
     assert!(estimate >= held && (estimate as f64) < held as f64 * 1.5, "estimate {estimate}, held {held}");
 }
 
-fn estimate_and_held(path: &Path, first: &str, then: &str, rows: usize) -> (u64, u64) {
-    let text: String = std::iter::once("n,word\n".to_string())
-        .chain((0..SAMPLE).map(|i| format!("{i},{first}\n")))
-        .chain((0..rows).map(|i| format!("{i},{then}\n")))
-        .collect();
-    std::fs::write(path, text).unwrap();
+fn estimate_and_held(path: &Path) -> (u64, u64) {
     let (mut t, whole) = held_whole(path);
-    (t.estimate().unwrap(), held_bytes(&whole.batches).unwrap())
+    (t.estimate().unwrap().unwrap(), held_bytes(&whole.batches).unwrap())
+}
+
+fn csv_of(columns: usize, first: &str, then: &str, rows: usize) -> String {
+    let header: Vec<String> = (0..columns).map(|c| format!("c{c}")).collect();
+    std::iter::once(header.join(",") + "\n")
+        .chain((0..SAMPLE).map(|_| format!("{first}\n")))
+        .chain((0..rows).map(|_| format!("{then}\n")))
+        .collect()
 }
 
 #[test]
-fn a_csv_whose_later_rows_differ_is_estimated_from_its_first() {
-    let dir = folder("estimate-later");
-    let long = "x".repeat(1000);
-    let (estimate, held) = estimate_and_held(&dir.join("longer.csv"), "a", &long, 20_000);
-    println!("short, then long: estimate {estimate}, held {held}");
-    assert!(estimate > held * 3 / 2, "short rows first: over, estimate {estimate}, held {held}");
-    let (estimate, held) = estimate_and_held(&dir.join("shorter.csv"), &long, "a", 300_000);
-    println!("long, then short: estimate {estimate}, held {held}");
-    assert!(estimate < held && held < estimate * 5, "long rows first: under, by less than 5 times, estimate {estimate}, held {held}");
+fn the_text_estimate_is_never_under_what_is_held() {
+    let dir = folder("estimate-bound");
+    let mut cases: Vec<(String, String)> = Vec::new();
+    for columns in [2, 10, 100] {
+        let full = vec!["x".repeat(20); columns].join(",");
+        cases.push((format!("padded {columns}"), csv_of(columns, &full, "1", 20_000)));
+        cases.push((format!("commas {columns}"), csv_of(columns, &full, &",".repeat(columns - 1), 20_000)));
+    }
+    cases.push(("long, then short".into(), csv_of(2, &format!("1,{}", "x".repeat(1000)), "1,a", 50_000)));
+    cases.push(("short, then long".into(), csv_of(2, "1,a", &format!("1,{}", "x".repeat(1000)), 5_000)));
+    for (name, text) in &cases {
+        let path = dir.join("bound.csv");
+        std::fs::write(&path, text).unwrap();
+        let (estimate, held) = estimate_and_held(&path);
+        println!("{name}: estimate {estimate}, held {held}, ratio {:.2}", estimate as f64 / held as f64);
+        assert!(estimate >= held, "{name}: estimate {estimate}, held {held}");
+    }
+    let keys: Vec<String> = (0..50).map(|k| format!("\"k{k}\": \"{}\"", "v".repeat(10))).collect();
+    let json: String = (0..SAMPLE).map(|_| format!("{{{}}}\n", keys.join(", "))).chain((0..20_000).map(|i| format!("{{\"k0\": {i}}}\n"))).collect();
+    let path = dir.join("missing.ndjson");
+    std::fs::write(&path, json).unwrap();
+    let (estimate, held) = estimate_and_held(&path);
+    println!("JSON missing 49 of 50 keys: estimate {estimate}, held {held}");
+    assert!(estimate >= held, "JSON missing keys: estimate {estimate}, held {held}");
+    let mut bad = b"n,word\n".to_vec();
+    for i in 0..20_000 {
+        bad.extend_from_slice(format!("{i},").as_bytes());
+        bad.extend_from_slice(&[0xFF; 40]);
+        bad.push(b'\n');
+    }
+    let path = dir.join("bad.csv");
+    std::fs::write(&path, bad).unwrap();
+    let (estimate, held) = estimate_and_held(&path);
+    println!("bytes that aren't UTF-8: estimate {estimate}, held {held}");
+    assert!(estimate >= held, "not UTF-8: estimate {estimate}, held {held}");
+    assert_eq!(not_utf8(&File::open(&path).unwrap(), 0).unwrap(), 20_000 * 40);
 }
 ```
 
@@ -1071,7 +1109,7 @@ fn a_table_is_read_whole_only_when_it_fits() {
     let path = dir.join("small.csv");
     write(Format::Csv, &path, &[small_batch()], None);
     let mut t = Table::open(&path).unwrap();
-    let estimate = t.estimate().unwrap();
+    let estimate = t.estimate().unwrap().unwrap();
     assert!(estimate > 0);
     let room = (estimate as f64 * HEADROOM) as u64;
     match t.whole_within(room - 1) {
@@ -1083,20 +1121,17 @@ fn a_table_is_read_whole_only_when_it_fits() {
     }
     assert_eq!(t.whole_within(room + 1).unwrap().row_count(), 3);
     assert_eq!(t.rows(0, 3).unwrap().len(), 3, "the table still reads after a refusal");
+    assert!(too_many_rows(u32::MAX as usize).is_ok());
+    assert!(matches!(too_many_rows(u32::MAX as usize + 1), Err(NotHeld::Failed(_))));
 }
 
 #[cfg(feature = "test-hooks")]
 #[test]
 fn the_test_hook_sets_the_memory_available() {
-    std::env::set_var("MAKO_TEST_AVAILABLE_MEMORY", "7");
-    let available = available_memory();
-    let dir = folder("hook");
-    let path = dir.join("small.csv");
-    write(Format::Csv, &path, &[small_batch()], None);
-    let refused = Table::open(&path).unwrap().whole().err();
-    std::env::remove_var("MAKO_TEST_AVAILABLE_MEMORY");
-    assert_eq!(available, Ok(7));
-    assert!(matches!(refused, Some(NotHeld::TooLarge { available: 7, .. })), "{refused:?}");
+    assert_eq!(hooked_memory(Some("7")), Some(7));
+    assert_eq!(hooked_memory(Some(" 7\n")), Some(7));
+    assert_eq!(hooked_memory(Some("seven")), None);
+    assert_eq!(hooked_memory(None), None);
 }
 
 #[test]
@@ -1242,6 +1277,93 @@ fn a_filter_is_row_numbers_in_three_valued_logic() {
 }
 ```
 
+```rust
+#[test]
+fn a_parquet_file_without_decoded_sizes_is_bounded_or_refused() {
+    use arrow_array::{Decimal128Array, Decimal256Array};
+    use parquet::basic::Encoding;
+    use parquet::file::properties::{EnabledStatistics, WriterProperties};
+    use parquet::schema::types::ColumnPath;
+    let dir = folder("parquet-bound");
+    let n = 20_000;
+    let words: Vec<String> = (0..n).map(|i| format!("{:0500}", i % 7)).collect();
+    let small = Decimal128Array::from_iter_values((0..n).map(|i| (i % 5) as i128)).with_precision_and_scale(20, 2).unwrap();
+    let large = Decimal256Array::from_iter_values((0..n).map(|i| arrow_buffer::i256::from((i % 5) as i64)))
+        .with_precision_and_scale(50, 2)
+        .unwrap();
+    let columns: Vec<(&str, ArrayRef)> =
+        vec![("word", Arc::new(StringArray::from(words))), ("small", Arc::new(small)), ("large", Arc::new(large))];
+    let batch = RecordBatch::try_from_iter(columns).unwrap();
+    let path = dir.join("bound.parquet");
+    let written = |props: WriterProperties| {
+        let mut w = parquet::arrow::ArrowWriter::try_new(File::create(&path).unwrap(), batch.schema(), Some(props)).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        let meta = ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap()).unwrap().metadata().clone();
+        let word = meta.row_group(0).column(0).clone();
+        (word.unencoded_byte_array_data_bytes(), word.encodings().collect::<Vec<_>>())
+    };
+    let quiet = || WriterProperties::builder().set_statistics_enabled(EnabledStatistics::None);
+    let (recorded, encodings) = written(quiet().build());
+    assert!(recorded.is_none() && encodings.contains(&Encoding::RLE_DICTIONARY), "control: {recorded:?} {encodings:?}");
+    let (estimate, held) = estimate_and_held(&path);
+    println!("dictionary, no decoded size: estimate {estimate}, held {held}");
+    assert!(estimate >= held, "dictionary: estimate {estimate}, held {held}");
+    let (recorded, _) = written(WriterProperties::builder().build());
+    assert!(recorded.is_some(), "control");
+    let (estimate, held) = estimate_and_held(&path);
+    println!("dictionary, decoded size recorded: estimate {estimate}, held {held}");
+    assert!(estimate >= held && estimate < 2 * held, "recorded: estimate {estimate}, held {held}");
+    let delta = quiet().set_dictionary_enabled(false).set_column_encoding(ColumnPath::from("word"), Encoding::DELTA_BYTE_ARRAY);
+    let (_, encodings) = written(delta.build());
+    assert!(encodings.contains(&Encoding::DELTA_BYTE_ARRAY), "control: {encodings:?}");
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.estimate().unwrap(), None);
+    let refused = t.whole_within(u64::MAX).err().unwrap();
+    assert_eq!(refused, NotHeld::Unknown);
+    assert_eq!(refused.message("bound.parquet"), "bound.parquet can't be sorted or filtered: Mako can't tell how much memory it would need.");
+}
+
+#[test]
+fn filter_values_are_parsed_for_each_type_or_refused() {
+    use arrow_array::{
+        BinaryArray, Decimal32Array, Decimal64Array, DurationMillisecondArray, FixedSizeBinaryArray, Float32Array, ListArray,
+        Time32SecondArray, Time64NanosecondArray,
+    };
+    let half = arrow_cast::cast(&Float32Array::from(vec![0.5, 1.5, 2.5]), &DataType::Float16).unwrap();
+    let list = ListArray::from_iter_primitive::<arrow_array::types::Int32Type, _, _>(vec![Some(vec![Some(1)]); 3]);
+    let columns: Vec<(&str, ArrayRef)> = vec![
+        ("t32", Arc::new(Time32SecondArray::from(vec![3600, 7200, 10800]))),
+        ("t64", Arc::new(Time64NanosecondArray::from(vec![1, 2_000_000_000, 3_000_000_000]))),
+        ("d32", Arc::new(Decimal32Array::from(vec![150, 250, 350]).with_precision_and_scale(5, 2).unwrap())),
+        ("d64", Arc::new(Decimal64Array::from(vec![150, 250, 350]).with_precision_and_scale(12, 2).unwrap())),
+        ("half", half),
+        ("span", Arc::new(DurationMillisecondArray::from(vec![10, 20, 30]))),
+        ("bin", Arc::new(BinaryArray::from(vec![&b"ab"[..], b"cd", b"ef"]))),
+        ("fixed", Arc::new(FixedSizeBinaryArray::try_from_iter(vec![b"ab", b"cd", b"ef"].into_iter()).unwrap())),
+        ("list", Arc::new(list)),
+    ];
+    let batch = RecordBatch::try_from_iter(columns).unwrap();
+    let whole = Whole::new(batch.schema(), false, vec![batch]).unwrap();
+    let keep = |column: usize, op: Op, value: &str| whole.filtered(&cmp(column, op, value));
+    assert_eq!(keep(0, Op::Gt, "01:30:00").unwrap(), [1, 2]);
+    assert_eq!(keep(1, Op::Lt, "00:00:02.5").unwrap(), [0, 1]);
+    assert_eq!(keep(2, Op::Eq, "2.5").unwrap(), [1]);
+    assert_eq!(keep(3, Op::GtEq, "2.50").unwrap(), [1, 2]);
+    assert_eq!(keep(4, Op::Lt, "2").unwrap(), [0, 1]);
+    assert_eq!(keep(5, Op::Eq, "20").unwrap(), [1]);
+    assert_eq!(keep(6, Op::Gt, "b").unwrap(), [1, 2]);
+    assert_eq!(keep(7, Op::Eq, "cd").unwrap(), [1]);
+    assert!(keep(7, Op::Eq, "cde").is_err(), "a value of another width");
+    let refused = keep(8, Op::Eq, "1").unwrap_err();
+    assert!(refused.0.starts_with("list, a column of List("), "{refused}");
+    assert!(refused.0.ends_with("can't be compared with a value"), "{refused}");
+    let empty = Whole::new(Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, true)])), true, Vec::new()).unwrap();
+    assert!(empty.filtered(&cmp(0, Op::Lt, "five")).is_err(), "an unparsable value is an error on an empty table too");
+    assert_eq!(empty.filtered(&cmp(0, Op::Lt, "5")).unwrap(), Vec::<u32>::new());
+}
+```
+
 A CSV's columns, held as text, compare and sort as the types the grid
 shows them as: the first `SAMPLE` rows make the types (an integer, a
 date, a boolean, a timestamp, text), and the rows after hold values that
@@ -1342,6 +1464,10 @@ fn timing() {
         let again_ms = ms(start);
         assert_eq!((first.len(), last.len()), (50, 50));
         assert_eq!(last[49], rule_row(n - 1));
+        let mut fresh = Table::open(&path).unwrap();
+        let start = Instant::now();
+        fresh.estimate().unwrap().unwrap();
+        let estimate_ms = ms(start);
         let start = Instant::now();
         let whole = t.whole_within(u64::MAX).unwrap();
         let whole_ms = ms(start);
@@ -1354,7 +1480,7 @@ fn timing() {
         assert_eq!((order.len(), kept.len()), (n, 4000));
         println!(
             "{ext:8} {:>4} MB: open + first screen {first_ms:7.1} ms, count {count_ms:7.1} ms, last screen {last_ms:7.1} ms, a screen up {again_ms:5.1} ms, \
-             whole {whole_ms:7.1} ms, sort by text {sort_ms:7.1} ms, filter {filter_ms:5.1} ms",
+             estimate (fresh) {estimate_ms:6.1} ms, whole {whole_ms:7.1} ms, sort by text {sort_ms:7.1} ms, filter {filter_ms:5.1} ms",
             size / 1_000_000
         );
     }
