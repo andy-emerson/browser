@@ -41,7 +41,7 @@ The Chromium track lives in `mako-browser`, with its own plans (C1 first). It us
 
 **Ungated:** W1, W3, W7, W9, W10, W11 and Table editing (W10 needs the Human's Apple developer account). Extensions waits on its design decisions, which come to the Human first; G42 gates only its full SQL engine part.
 
-v1 is the version ready for public release: M4–M6 and W1–W10 (D83 as regrouped 2026-11-27).
+v1 is the version ready for public release: M4–M6, W1–W10 and Extensions (D83 as regrouped 2026-11-27; Extensions added by the Human, 2026-12-07: the ability to take optional parts is v1, each part added later once approved).
 
 ## Milestones
 
@@ -66,7 +66,7 @@ v1 is the version ready for public release: M4–M6 and W1–W10 (D83 as regroup
 | W9 | **Branching history** (D50). | Unit tests; scenarios. | W2 | — | **Not started.** About two days (the Agent's estimate). |
 | W10 | **Signing:** Developer ID and notarization; passkey sign-in works. | A signed build passes Gatekeeper; the passkey step. | — | the Human's Apple developer account | **Not started.** About two days (the Agent's estimate). |
 | W11 | **Developer tools** (D220): a Develop menu hidden until turned on in Settings; Inspect opens the engine's tools for web pages only, never Mako's own; then what a page stored against the trust switch, what the blocker stopped, per-lane disable cache and offline. | Scenarios (the menu hidden by default; Inspect refused on our pages); Mac steps. | W0 | — | **Not started.** |
-| Extensions | **Optional parts** (a lean core): what an optional part of Mako is; the Extensions tab in Settings (D242) and its layout; adding, verifying, turning on and removing a part, with no part in it yet. Its later parts: full Pandoc (D225), a full SQL engine for the table viewer (G42) and drawing Mermaid (D225). | To be planned. | W5 (Settings' tabs) | its design decisions, to be put to the Human; G42 for the SQL engine part only | **Not started.** A milestone of its own (the Human, 2026-12-07), built alongside W1 and W7. |
+| Extensions | **Optional parts** (a lean core): what an optional part of Mako is; the Extensions tab in Settings (D242) and its layout; adding, verifying, turning on and removing a part, with no part in it yet. Only parts the project has approved can be added (the Human, 2026-12-07); how a part is approved and checked is among its design decisions. Its later parts: full Pandoc (D225), a full SQL engine for the table viewer (G42) and drawing Mermaid (D225). | To be planned. | W5 (Settings' tabs) | its design decisions, to be put to the Human; G42 for the SQL engine part only | **Not started.** A milestone of its own (the Human, 2026-12-07), built alongside W1 and W7. |
 | Table editing | **Editing a table:** UPDATE, INSERT and DELETE on an in-memory copy of the table, downloaded (the original never changed, as D226); then typing in cells. | To be planned. | W7 | — | **Later** (the Human, 2026-12-07). |
 | M10 | **Windows:** what the window research doesn't fold into M4; Windows. | To be planned. | M4 | — | **Not started.** Not part of v1 (D89). |
 
@@ -269,7 +269,7 @@ Open entries only. The closed line follows the table.
   - most decisions before D16 have no reopen trigger.
 - **Restructuring WHY.md:** collecting the reopen triggers in one section is still to do.
 - **Form and function,** a principle pair for what we design ourselves: "Do the job well, and look good doing it." To be built into a schematic once there are examples to judge.
-- **Ideas from W5's review** (the Human's): a notice for a failed Markdown download, with a button to reopen the question and try again; where the caret goes after a chosen suggestion is given back on Cancel (left at the end today).
+- **Ideas from W5's review** (the Human's): a notice for a failed Markdown download, with a button to reopen the question and try again; where the caret goes after a chosen suggestion is given back on Cancel (left at the end today). Also from the review: the ☰ submenus switch at once, with no slide (D243); the Human accepted it as built, to revisit.
 - **Ideas for after v1** (2026-11-15): Wasmtime compute workers; a shared model cache; added engines; built-in AI; agent search; Lua. [Human to rule: a persistent store per trusted app is now largely D167's saved store; drop the item?]
 - **Not yet ruled:** the test review's test gaps (2026-11-10 07:52).
 - **Test gaps** named by reviewers: duplicate keys; `view_key` unit tests; the widget guard in a pop-up (B75); the `PressSeen` count on a real Mac.
