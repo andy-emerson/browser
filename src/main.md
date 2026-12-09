@@ -353,9 +353,11 @@ once the loop has ended, when there is no one left to tell.
   Markdown has made this run, the only ones that open as a document ("A
   new document"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
-  hands it to that page's load (`load_user`); and `link_asked`, the
-  question each terminal's notice asks about a link, numbered, with its
-  address (`LinkAsks`, "Terminal messages");
+  hands it to that page's load (`load_user`); `link_asked`, the
+  question each terminal's notice, or a notice for a web page, asks
+  about a link, numbered, with its address (`LinkAsks`, "Terminal
+  messages"); and `file_link_sites`, the sites whose `file:` links open
+  without asking, kept in memory only while trusted (same place);
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
@@ -3807,9 +3809,9 @@ straight away: the terminal's notice names its address, normalised as
 the typed checks give it and shown as `viewer::link_display` shows it
 (the whole host, a password masked, bidi characters as codes), and
 asks, with Open and Dismiss (`ToPage::AskOpen`), logged
-`terminal-link-asked`. Each terminal has at most one question, numbered
-(`LinkAsks`): a new one replaces its own last one, and another
-terminal's is kept apart. The page's answer carries the number and no
+`terminal-link-asked`. Each terminal (and each web page asking about a `file:` link, below)
+has at most one question, numbered (`LinkAsks`): a new one replaces its
+own last one, and another's is kept apart. The page's answer carries the number and no
 address: `open-asked` opens the address kept, if it answers that
 terminal's current question and the terminal still runs
 (`asked_link_answered`); `ask-dismissed` drops it, logged
@@ -3818,6 +3820,34 @@ terminal's current question and the terminal still runs
 the second one live. A terminal that stops forgets its question
 (`stop`). Nothing is remembered: the next click on the same link asks
 again.
+
+A web page's `file:` link the user clicked (`ViewEvent::WebFileLink`:
+WebKit refuses it without asking the browser, so the anchoring script
+reports the click, on Linux) is judged by the same decision
+(`terminal_link_opens`) and asked about with the same numbered questions,
+by the page's id (`web_file_link`; the Human's ruling of 2026-12-08,
+option a: only `file:` links ask; a page's links, redirects and forms
+to the local network open as before, D20). A `file:` link always asks,
+unless it is refused: another host's, one holding a hidden or bidi
+character, or a folder on macOS gets its notice, and a typed refusal is
+refused as typed. The question is a notice in the right pane
+(`ui::NoticeKind::FileLinkAsk`), naming the asking page's site, its
+origin, and the file as `viewer::link_display` shows it, with Open and
+Dismiss (`file_link_answered`). Open opens the address as typed
+(`open_page_link`): in the page's place if it is still the focused
+page, else in a new selected lane, as a terminal's link opens; Dismiss
+opens nothing. Logged `page-file-link-asked`, `-dismissed`, `-opened`
+(with whether in its place), `-refused`, and an answer to an older
+question `-answer-stale`.
+
+Remembering (the Human's (b)): while the switch is trusted, Open keeps
+the asking page's site (`file_link_sites`, logged
+`page-file-link-site-kept`), and that site's next `file:` link opens
+with no question (`page-file-link-remembered`). A flip to untrusted
+forgets every site (`toggle_trust`); untrusted, nothing is kept, so
+every click asks. The set lives in memory only: nothing of it is
+written to disk, and a relaunch starts with none. A page with no
+origin of its own (an opaque one) is never remembered.
 
 A hovered link's `hover-link` gets back what to show
 (`ToPage::LinkTarget`, `hover_link`): `viewer::link_display` of the

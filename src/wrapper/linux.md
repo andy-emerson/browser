@@ -1219,7 +1219,10 @@ anchoring script's world only
 so the page's own world has no `window.webkit` of ours. A message is
 `"<copy> 0"`, `"<copy> 1"`, or `"<copy> 1 <x> <y>"`. A link the pointer is
 on is `"L"` then a tab, the link's address, a tab and its text (D218):
-that is kept for the lane opened behind, and is not a copy's report. The copies whose last
+that is kept for the lane opened behind, and is not a copy's report. A
+web page's `file:` link the user clicked is `"W"`, a tab and its
+address (W1): handed on (`file_link`, as `ViewEvent::WebFileLink`), not
+a copy's report either. The copies whose last
 message was a 1 are kept, except a 1 for a place at least a pixel from
 where the pointer now is on the screen, which was sent before that copy
 saw the pointer move. Where the pointer is comes from the widget's own

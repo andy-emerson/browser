@@ -48,7 +48,11 @@ for these (D20). What is left here is what WebKit doesn't refuse:
   its own untrusted page.
 
 Everything else is allowed: a typed `file:` URL opens, as WebKit opens it,
-and a local page is an ordinary untrusted page.
+and a local page is an ordinary untrusted page. One of WebKit's own
+refusals is turned into a question (W1, the Human's ruling of
+2026-12-08): a web page's `file:` link the user clicks asks before it
+opens (`main.md`, "Terminal messages"); a page's script navigation to
+`file:` is still WebKit's refusal.
 
 ### Checking a navigation
 

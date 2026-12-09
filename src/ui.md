@@ -3856,6 +3856,16 @@ Today's kinds:
   to Always open, takes it away. Text with a space that holds a password
   is refused in either form, and gives no such notice: no setting opens
   it.
+- **`FileLinkAsk`**: a web page's link to a `file:` address, clicked by
+  the user, waits for an answer (W1, the Human's ruling of 2026-12-08;
+  `main.md`, "Terminal messages"). It names the asking page's site (its
+  origin) and the file, as `viewer::link_display` shows it (a password
+  masked, bidi characters as codes), and asks **Open** (`OpenLink`) or
+  **Dismiss** (`DismissLink`); it can't be acknowledged away, nor by
+  Acknowledge all, so it is always answered or replaced. Its condition:
+  its question is still the asking page's current one
+  (`NoticeConditions`' `asks`), so a newer question from the page, its
+  page stopping, or its answer takes it away. One per question.
 
 A kind with a condition tells of a state, so one of it is open at a
 time: adding another while one is open adds nothing (`Notices::add`).
@@ -3948,8 +3958,9 @@ and the user hasn't set it since, `Ui::launch_unread`), whether a
 page has no view: the ids of the navigator's pages, in any lane, with
 neither a view nor an error page in their place, and whether a typed
 address's password opens now (`passwords_open`: the passwords-in-addresses
-member's looser form), and which older file's questions are still
-unanswered (`missing`, the settings' `ask`).
+member's looser form), which older file's questions are still
+unanswered (`missing`, the settings' `ask`), and the link questions still
+waiting, by the terminal or page that asked and their numbers (`asks`).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
