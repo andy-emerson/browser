@@ -19,6 +19,9 @@ view, so it is tested directly (`grid.tests.md`):
 - **Paging**: the rows asked for, read again from where a short read
   stopped, with a row the reader can't read shown as an error and the
   others kept (`fetch`).
+- **Sorting** from the column headers (W7, D258): each header's clicks
+  cycle its column (`Sort`), and the reader pages the rows in the sorted
+  order once the table is read whole (`Sheet`).
 - **The reader**, a thread of its own for each grid, which opens the file,
   answers the page's asks and counts the rows, so nothing slow runs on the
   browser's thread (`Reader`).
@@ -101,7 +104,10 @@ ready, and ask for:
 - `rows`: rows `from` to `to` (`to` excluded), and of each the columns
   `left` to `right` (`right` excluded), all counted from 0;
 - `cell`: the value of row `row` in column `col`, whole as the reader
-  gives it, for the query bar.
+  gives it, for the query bar;
+- `sort`: column `col`'s header was clicked (or pressed: Enter or Space
+  on it), with the selected row, `row`, so the reply can say where that
+  row's data went ("Sorting").
 
 Each ask carries the page's number for it, `seq`, which its reply carries
 back, so the page knows which ask a reply answers.
@@ -210,10 +216,11 @@ pub fn shown(text: &str) -> String {
 
 ## Paging
 
-The grid's reads go through `Source`, the four calls of the reader's
-interface the grid uses (`table.md`, "The interface"), so that the paging
+The grid's reads go through `Source`, the three calls of the reader's
+interface paging uses (`table.md`, "The interface"), so that the paging
 below is tested against a source that misbehaves on purpose
-(`grid.tests.md`), as well as against real files.
+(`grid.tests.md`), as well as against real files (through `Sheet`,
+"Sorting").
 
 ```rust
 pub trait Source {
@@ -221,7 +228,125 @@ pub trait Source {
     fn rows(&mut self, a: usize, b: usize) -> table::Result<Vec<Vec<String>>>;
     fn cell(&mut self, row: usize, col: usize) -> table::Result<Option<Cell>>;
 }
+```
 
+What the page is sent of one row: its cells in the columns asked for, as
+shown, and which of those columns the reader cut (`cut`, by column
+number); or, for a row the reader couldn't read, the reader's error
+(`error`, inert), and no cells.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Line {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub cells: Vec<String>,
+    pub cut: Vec<usize>,
+}
+```
+
+`fetch` reads rows `from` to `to`, columns `left` to `right`, as the
+reader's interface asks its callers to (`table.md`, "The interface", and
+"What the grid must do with the text"):
+
+- **A short read is asked again from where it stopped.** `rows(a, b)`
+  returns at most `table::MAX_ROWS` rows, and fewer when they would pass
+  the reader's memory budget; the rows returned start at `a` and follow
+  each other, so the next read starts after the last one. Only a read
+  that starts at or past the end comes back empty, and that ends the
+  fetch: the lines returned are then fewer than asked, and the page knows
+  the rest are past the end.
+- **A row in error is shown as an error, and the others are kept.** A read
+  that fails is tried again for its first row alone; if that fails too,
+  the row is a line holding the error, and the fetch goes on from the
+  next row. So a row too long to read (the reader's "row N is too long to
+  show") is one error line among the rows around it. Where the reader
+  fails a whole block of rows at once (rows whose bytes that aren't UTF-8,
+  once replaced, would pass the budget; a file changed since it was
+  indexed), each row asked for in that block is an error line: the reader
+  can't say which of them is at fault.
+- **A cut cell is said to be cut.** `rows` gives a cell cut at the
+  reader's `MAX_CHARS` with `…` added, but not that it was cut, which
+  only `cell` says (`Cell::cut`). So each cell that ends in `…` is asked
+  for again by `cell`, which reads it from the rows just read (the
+  reader's window) without reading the file again, and its column is in
+  `cut` when the reader says so. A cell that is the file's own text
+  ending in `…` is asked for too, and isn't cut.
+
+```rust
+pub fn fetch(source: &mut impl Source, from: usize, to: usize, left: usize, right: usize) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let mut at = from;
+    while at < to {
+        let read = match source.rows(at, to) {
+            Err(_) if to - at > 1 => source.rows(at, at + 1),
+            read => read,
+        };
+        match read {
+            Ok(rows) if rows.is_empty() => break,
+            Ok(rows) => {
+                for cells in rows.into_iter().take(to - at) {
+                    lines.push(line(source, at, &cells, left, right));
+                    at += 1;
+                }
+            }
+            Err(e) => {
+                lines.push(Line { error: Some(inert(&e.0)), cells: Vec::new(), cut: Vec::new() });
+                at += 1;
+            }
+        }
+    }
+    lines
+}
+
+fn line(source: &mut impl Source, row: usize, cells: &[String], left: usize, right: usize) -> Line {
+    let mut line = Line { error: None, cells: Vec::new(), cut: Vec::new() };
+    for (col, text) in cells.iter().enumerate().take(right).skip(left) {
+        if text.ends_with('…') && matches!(source.cell(row, col), Ok(Some(Cell { cut: true, .. }))) {
+            line.cut.push(col);
+        }
+        line.cells.push(shown(text));
+    }
+    line
+}
+```
+
+## Sorting
+
+Every column header sorts (W7, D258). A click on a header cycles its
+column ascending, descending, and unsorted again; every sorted column
+applies at once, in the order its header was first clicked, so two
+sorted headers are a two-column sort, the second ordering the first's
+ties. A header that cycles keeps its place among the keys; one unsorted
+and then clicked again goes last. That state is `Sort`, held by the
+reader (`answer`), so a click the reader refuses leaves it as it was.
+The sort itself is `Whole::sorted` (`table.md`, "The whole table"):
+stable, empty cells last in either direction, each column by its type's
+order (a CSV or JSON column by the type the grid shows it as, so a
+number column sorts as numbers).
+
+`Sorts` is a source that can be put in an order: `sort` takes the keys
+(none for the file's own order) and the row selected, by its place in
+the order the page has, and gives that row's place in the new order, so
+the selection stays on the same row's data; or why the table can't be
+held (`NotHeld`), and then the order is unchanged.
+
+`Sheet` is the reader's table and its order. Its first sort reads the
+table whole (`Table::whole`), which first checks that its estimate fits
+in the memory available now (D256); this runs on the reader's thread, as
+every read does, never on the browser's. The whole table is kept while
+any column is sorted, so a second header or a change of direction sorts
+again without reading the file (the timings are `table.md`'s), and is
+dropped once every header is unsorted: paging then reads the file again,
+as before any sort. Sorted, a page of rows is the whole table's rows at
+the row numbers `Whole::sorted` gave, in that order (`Whole::rows`), and
+a cell the one at its row's number. A sort that fails once the table is
+held (an error, not a refusal for memory) keeps the order there was.
+
+Nothing of a sort is saved (D257): the reader and the page hold it, so a
+table opens unsorted, after a restart or when opened again.
+
+```rust
 pub trait Sorts: Source {
     fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld>;
 }
@@ -318,87 +443,6 @@ impl Sort {
 }
 ```
 
-What the page is sent of one row: its cells in the columns asked for, as
-shown, and which of those columns the reader cut (`cut`, by column
-number); or, for a row the reader couldn't read, the reader's error
-(`error`, inert), and no cells.
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Line {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    pub cells: Vec<String>,
-    pub cut: Vec<usize>,
-}
-```
-
-`fetch` reads rows `from` to `to`, columns `left` to `right`, as the
-reader's interface asks its callers to (`table.md`, "The interface", and
-"What the grid must do with the text"):
-
-- **A short read is asked again from where it stopped.** `rows(a, b)`
-  returns at most `table::MAX_ROWS` rows, and fewer when they would pass
-  the reader's memory budget; the rows returned start at `a` and follow
-  each other, so the next read starts after the last one. Only a read
-  that starts at or past the end comes back empty, and that ends the
-  fetch: the lines returned are then fewer than asked, and the page knows
-  the rest are past the end.
-- **A row in error is shown as an error, and the others are kept.** A read
-  that fails is tried again for its first row alone; if that fails too,
-  the row is a line holding the error, and the fetch goes on from the
-  next row. So a row too long to read (the reader's "row N is too long to
-  show") is one error line among the rows around it. Where the reader
-  fails a whole block of rows at once (rows whose bytes that aren't UTF-8,
-  once replaced, would pass the budget; a file changed since it was
-  indexed), each row asked for in that block is an error line: the reader
-  can't say which of them is at fault.
-- **A cut cell is said to be cut.** `rows` gives a cell cut at the
-  reader's `MAX_CHARS` with `…` added, but not that it was cut, which
-  only `cell` says (`Cell::cut`). So each cell that ends in `…` is asked
-  for again by `cell`, which reads it from the rows just read (the
-  reader's window) without reading the file again, and its column is in
-  `cut` when the reader says so. A cell that is the file's own text
-  ending in `…` is asked for too, and isn't cut.
-
-```rust
-pub fn fetch(source: &mut impl Source, from: usize, to: usize, left: usize, right: usize) -> Vec<Line> {
-    let mut lines = Vec::new();
-    let mut at = from;
-    while at < to {
-        let read = match source.rows(at, to) {
-            Err(_) if to - at > 1 => source.rows(at, at + 1),
-            read => read,
-        };
-        match read {
-            Ok(rows) if rows.is_empty() => break,
-            Ok(rows) => {
-                for cells in rows.into_iter().take(to - at) {
-                    lines.push(line(source, at, &cells, left, right));
-                    at += 1;
-                }
-            }
-            Err(e) => {
-                lines.push(Line { error: Some(inert(&e.0)), cells: Vec::new(), cut: Vec::new() });
-                at += 1;
-            }
-        }
-    }
-    lines
-}
-
-fn line(source: &mut impl Source, row: usize, cells: &[String], left: usize, right: usize) -> Line {
-    let mut line = Line { error: None, cells: Vec::new(), cut: Vec::new() };
-    for (col, text) in cells.iter().enumerate().take(right).skip(left) {
-        if text.ends_with('…') && matches!(source.cell(row, col), Ok(Some(Cell { cut: true, .. }))) {
-            line.cut.push(col);
-        }
-        line.cells.push(shown(text));
-    }
-    line
-}
-```
-
 ## The replies
 
 What the reader sends the page, each answering an ask or a step of its
@@ -421,7 +465,16 @@ own:
 - `rows`: the lines of an ask for rows (`fetch`), from its first row and
   column;
 - `cell`: one value, inert and whole as the reader gives it, `None` for a
-  null, whether the reader cut it, or the reader's error for it.
+  null, whether the reader cut it, or the reader's error for it;
+- `sorted`: a `sort` ask done, with the keys now applied (`Key`: a column
+  and whether it is descending, in the order they apply; none when the
+  last header was unsorted) and where the selected row's data now is;
+- `sort-refused`: a `sort` ask refused, with why, from `NotHeld`'s
+  message for the file ("big.csv is too large to sort or filter in the
+  memory available now.", or "big.csv can't be sorted or filtered: Mako
+  can't tell how much memory it would need.", or a read's error), inert:
+  the page keeps its order and its headers' marks, and main says it in a
+  notice (`main.md`, "A table").
 
 `script` is each as the page's own call, `window.mako.take`, with the
 reply as JSON, which is a JavaScript expression: its strings can hold no
@@ -569,6 +622,14 @@ where the grid was a moment ago is no use (the page keeps what it is
 sent, and asks for what it still lacks). The cell is answered first, as
 the user is waiting on the query bar.
 
+A `sort` is answered as it is taken, before the rows and the cell waiting
+with it, and every reply after `sorted` is in the new order: the page
+drops the rows it had when `sorted` comes, and asks again. A cell asked
+for before then is answered in the new order too, which the page knows
+by its `seq` and drops (it asks for the selected cell again). The page
+sends one `sort` at a time and waits for its answer, so the row it sends
+is always a place in the order the reader has.
+
 A CSV or JSON file's rows are counted once the page has been sent the
 first rows it asked for, and only while no ask is waiting: the first
 screen comes before the count, which walks the whole file, and the page
@@ -627,6 +688,9 @@ fn answer(source: &mut impl Sorts, name: &str, counted: bool, asks: &mpsc::Recei
     }
 }
 ```
+
+`sorted` answers one `sort`: the click's next state of `Sort`, kept only
+if the source sorts by it.
 
 ```rust
 fn sorted(source: &mut impl Sorts, sort: &mut Sort, name: &str, seq: u64, col: usize, row: usize) -> Reply {

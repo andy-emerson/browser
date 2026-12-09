@@ -6845,9 +6845,17 @@ The grid's messages: once its page says it is ready, it is sent what the
 reader has replied so far, and from then on each reply as it comes
 (`table_reply`); its background is read, for the outline, as a
 launcher's is. Its asks go to its reader. Each is logged for the tests
-(`grid-ready`, `grid-ask`), and so is each reply (`grid-reply`, what it
-answered and how many lines, not the file's text), whose time the tests
-measure a scroll by.
+(`grid-ready`, `grid-ask`, a header's sort with its column as `sort`),
+and so is each reply (`grid-reply`, what it answered and how many lines,
+a sort's keys and the selected row's new place, a refusal's text; not
+the file's text), whose time the tests measure a scroll by.
+
+A sort the reader refuses (`grid::Reply::SortRefused`: too large for the
+memory available now, Mako can't tell how much memory it would need, or
+the read failed) is said in a notice (`ui::NoticeKind::TableNotSorted`,
+its text the reader's), whether or not the table is still focused when
+the answer comes: a first sort of a large CSV file reads it whole, which
+can take seconds. The grid itself stays as it was.
 
 ```rust
 impl Browser {
@@ -11062,9 +11070,14 @@ in the grid's drawing area are none of the page's own (`strays`: each the
 page draws carries `data-mako`, so markup in a cell's text, if it were
 ever read as markup, would show here); and each element the page draws
 that is on screen, by its `data-mako` (`cell`, `error-row`,
-`row-number`, `letter`, `name`), with its row and column, its text, whether it is
-marked cut or selected, and its rectangle as `[x, y, width, height]` in
+`row-number`, `letter`; a column's header, `name`, and in it its
+`sort-button`, `name-text` and `sort-mark`; and the strip that holds the
+headers, `heads` and `strip`), with its row and column, its text, whether it is
+marked cut or selected, its `aria-sort` (a header's), whether it has the
+focus, and its rectangle as `[x, y, width, height]` in
 the window's coordinates (the view's place added), for the tests to click.
+Every column's header is in the page, in a strip that clips them, so a
+header counts as on screen only where the strip shows it.
 It logs `grid` with the label, or with `grid` null when the focused page
 isn't a table whose page is ready.
 

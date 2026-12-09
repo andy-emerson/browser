@@ -44,6 +44,9 @@ impl Drop for Folder {
 and reads at most `per_read` rows at once; a read whose rows include one
 in error fails whole, with that row's error, as the reader fails a block.
 `cut` names the cells its `cell` says were cut. It records every read.
+It sorts by putting its rows in order by their text, stably, from the
+file's order (`ids`, each row's place in the file), or refuses with
+`refuse` when that is set.
 
 ```rust
 struct Fake {
@@ -585,6 +588,13 @@ fn no_count_before_the_first_rows_are_asked_for() {
 }
 ```
 
+## Sorting
+
+A header's click cycles its column ascending, descending, unsorted;
+every sorted column is a key, in the order its header was first clicked;
+a header keeps its place as it cycles, and a column sorted again after
+it was unsorted goes last.
+
 ```rust
 fn keys(sort: &Sort) -> Vec<(usize, bool)> {
     sort.keys().iter().map(|k| (k.column, k.descending)).collect()
@@ -612,6 +622,12 @@ fn sorted_headers_apply_in_the_order_they_were_first_clicked() {
     assert_eq!(keys(&Sort::default().clicked(0).clicked(1).clicked(2)), [(0, false), (1, false), (2, false)]);
 }
 ```
+
+`answer` sorts as each click comes: the reply says the keys and where
+the selected row's data went, and the rows answered after it are in the
+sorted order. A refusal (too large, or can't tell) leaves the order and
+the keys as they were, and says why, naming the file: the click after it
+is that column's first.
 
 ```rust
 #[test]
@@ -679,6 +695,13 @@ fn a_refused_sort_leaves_the_order_and_the_keys_as_they_were() {
     );
 }
 ```
+
+The reader, given a real CSV file, reads it whole on its first sort and
+pages it in the sorted order: a number column sorts as numbers (9
+before 10, 100 after both), empty cells last in either direction, ties
+in the file's order; a second header sorts the first's ties; the
+selected row's data stays selected; and with every header unsorted, the
+rows are the file's again.
 
 ```rust
 #[test]

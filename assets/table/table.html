@@ -54,7 +54,8 @@ body { display: flex; flex-direction: column; }
 
 /* The grid: the scroller's content is as large as the whole table (up to
    a cap, past which the scroll position is scaled), and the pane, sticky
-   at the scroller's top left, draws only what is in view. Laid out as
+   at the scroller's top left, draws only what is in view (the headers
+   aside, below). Laid out as
    Excel's: cells white (dark: the bar's field) with light lines between
    them; the column letters, the file's names and the row numbers on the
    Sidebar's ground in its muted grey, with its line; the selected cell
@@ -73,6 +74,14 @@ body { display: flex; flex-direction: column; }
 .h.on:not(.num) { box-shadow: inset 0 -2px 0 var(--mark); }
 .h.num.on { box-shadow: inset -2px 0 0 var(--mark); }
 .name { color: var(--text); font-size: 13px; font-weight: 600; text-align: left; }
+/* The file's names, each its column's header and the button that sorts
+   it (W7, D258): one for every column, kept in a strip (#strip in #heads)
+   whose scroll follows the grid's, so each is in the page for Tab to
+   reach; above the cells scrolling under them. The button fills the
+   header and is drawn as it, outlined as the selected cell is when the
+   keyboard brings it the focus. A sorted header's mark (▲ ascending, ▼
+   descending, and its number in the sort when more than one is sorted)
+   sits at its right in the muted grey, the name cut before it. */
 #heads { position: absolute; top: 22px; height: 22px; overflow: hidden; z-index: 1; }
 #strip { position: relative; height: 22px; }
 .name.c { padding: 0; }
@@ -271,6 +280,9 @@ body { display: flex; flex-direction: column; }
     }
     put("corner", "c h", 0, 0, numWidth, "", null, null).style.height = HEAD + "px";
     for (let i = used; i < pool.length; i += 1) pool[i].hidden = true;
+    // The header strip shows the columns the grid shows: its scroll is
+    // the grid's (headsSet, what it was set to, tells this from a scroll
+    // the engine makes to show a header that has the focus).
     heads.style.left = numWidth + "px";
     heads.style.width = Math.max(0, width) + "px";
     if (heads.scrollLeft !== x0) heads.scrollLeft = x0;
@@ -349,6 +361,9 @@ body { display: flex; flex-direction: column; }
     }
   }
 
+  // Column c's header: a columnheader holding a button with the column's
+  // name and its sort mark, placed in the strip at the column's left. Its
+  // title, as the letter's, names the column and its type.
   function head(c) {
     const box = document.createElement("div"), button = document.createElement("button");
     const label = document.createElement("span"), mark = document.createElement("span");
@@ -374,6 +389,7 @@ body { display: flex; flex-direction: column; }
     return { box, mark };
   }
 
+  // Each header's aria-sort and mark, from the keys the reader applied.
   function marks() {
     headers.forEach(({ box, mark }, c) => {
       const at = keys.findIndex((k) => k.column === c);
@@ -387,6 +403,10 @@ body { display: flex; flex-direction: column; }
     });
   }
 
+  // A header's click (or Enter or Space on it) asks the reader to cycle
+  // its column, with the selected row; one ask at a time, so the row is a
+  // place in the order the reader has: a click while one is unanswered
+  // waits its turn.
   function sortBy(c) {
     if (sorting) {
       queued.push(c);
@@ -397,6 +417,11 @@ body { display: flex; flex-direction: column; }
     send({ type: "sort", seq: sortSeq, col: c, row: sel.row });
   }
 
+  // The reader's answer. Sorted: the marks as the reader has them, the
+  // rows held dropped (every reply from now on is in the new order), and
+  // the selection moved to the place its row's data went, which asks for
+  // the rows in view and the cell again. Refused: nothing changes (the
+  // browser says why in a notice).
   function sorted(reply) {
     if (reply.seq !== sortSeq) return;
     sorting = false;
@@ -503,6 +528,8 @@ body { display: flex; flex-direction: column; }
     set = -1;
     render();
   });
+  // The engine scrolls the header strip to show a header that Tab brings
+  // the focus to; the grid follows it, and its scroll sets the strip's.
   heads.addEventListener("scroll", () => {
     if (Math.abs(heads.scrollLeft - headsSet) >= 1) scroller.scrollLeft = heads.scrollLeft;
   });

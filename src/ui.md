@@ -3827,6 +3827,12 @@ Today's kinds:
   to Always open, takes it away. Text with a space that holds a password
   is refused in either form, and gives no such notice: no setting opens
   it.
+- **`TableNotSorted`**: a table's sort was refused (W7, D256): the table
+  is too large to sort in the memory available now, Mako can't tell how
+  much memory it would need, or its whole read failed. Its text is the
+  reader's (`table::NotHeld::message`), naming the file: "big.csv is too
+  large to sort or filter in the memory available now." The grid stays
+  as it was, unsorted or in the order it had. Acknowledge-only.
 
 A kind with a condition tells of a state, so one of it is open at a
 time: adding another while one is open adds nothing (`Notices::add`).

@@ -41079,6 +41079,8 @@ def scenario_local_links_anywhere():
 
 
 def grid_header_click(wid, grid, col, what):
+    """A real click on column `col`'s header (its name) in `grid` (a
+    probe); the time before, or None if it isn't drawn."""
     item = grid_item(grid, "name", None, col)
     if not item:
         check(f"tables: control: {what}: header {col} is drawn to click", False, sorted(grid_cells(grid, "name")))
@@ -41090,6 +41092,11 @@ def grid_header_click(wid, grid, col, what):
 
 
 def grid_sorted(st, entry, after, what, kind="sorted"):
+    """Waits for the reader's answer to a sort (`kind`: sorted, or
+    sort-refused) after `after`; for sorted, also for the rows the page
+    then asks for and the selected cell's value, and probes the grid.
+    Returns {"reply": its detail, and for sorted "grid": the probe, "t":
+    when the rows and cell were both answered}, or None."""
     reply = table_reply(entry, kind, after, f"{what}: {kind}")
     if not reply or kind != "sorted":
         return reply and {"reply": reply["detail"]}
@@ -41099,11 +41106,13 @@ def grid_sorted(st, entry, after, what, kind="sorted"):
 
 
 def grid_column(grid, col, count):
+    """Column `col`'s cells in rows 0 to count - 1, as drawn (None where not)."""
     cells = grid_cells(grid)
     return [cells.get((r, col)) for r in range(count)]
 
 
 def letters_of(c):
+    """Column c's letters, as the page names it (A, B, ... Z, AA)."""
     s, n = "", c + 1
     while n > 0:
         s = chr(65 + (n - 1) % 26) + s
@@ -41117,10 +41126,22 @@ def grid_marks(grid):
     return {c: (marks.get((None, c), ""), (grid_item(grid, "name", None, c) or {}).get("sort")) for _, c in grid_cells(grid, "name")}
 
 
+# Five rows: n has an empty cell, two 9s, and 10 and 100 (which sort
+# before 9 as text); name and city have ties for a second key to order.
 SORT_CSV = "n,name,city\n10,bo,Oslo\n9,ann,Lima\n,cy,Rome\n100,ann,Oslo\n9,dee,Lima\n"
 
 
 def scenario_table_sort():
+    """W7 T3 (D258, D257): every header sorts, a click cycling its column.
+
+    SORT_CSV, typed over the empty view, A1 (n = 10) selected. Real clicks
+    on n's header: ascending (9, 9, 10, 100, then the empty cell: numbers,
+    not text), its mark ▲ and aria-sort ascending; descending (100, 10, 9,
+    9, the empty cell still last), ▼; unsorted, the file's order and no
+    mark. Each time the selection stays on 10's row (A3, A2, A1). Then city
+    and name, in that order: a two-column sort, city's ties ordered by
+    name, the marks ▲1 on city and ▲2 on name. Relaunched, the table opens
+    unsorted, no header marked (a sort isn't kept)."""
     folder = table_folder()
     path = folder / "sort.csv"
     path.write_text(SORT_CSV)
@@ -41193,6 +41214,15 @@ def scenario_table_sort():
 
 
 def scenario_table_sort_keys():
+    """W7 T3: the headers by the keyboard.
+
+    SORT_CSV: a click in the query bar, then Tab reaches the first
+    header's button and Tab again the second's; Enter on it sorts its
+    column ascending, Space descending, Enter again unsorts it, each as a
+    click does (the reader's keys, the mark), the focus staying on it.
+    Then a file of 40 columns: Tab 35 times from the query bar brings the
+    focus to header 34, out of view at first, and the grid scrolls to it:
+    its letter, header and cell are drawn."""
     folder = table_folder()
     path = folder / "keys.csv"
     path.write_text(SORT_CSV)
@@ -41277,6 +41307,15 @@ def scenario_table_sort_keys():
 
 
 def scenario_table_sort_refused():
+    """W7 T3 (D256): a sort refused for memory is a notice, and the grid
+    stays unsorted.
+
+    With MAKO_TEST_AVAILABLE_MEMORY=1 (one byte available), a click on a
+    header of SORT_CSV (big.csv) is answered sort-refused, with the
+    notice "A table couldn't be sorted", acknowledge-only, its text "big.csv
+    is too large to sort or filter in the memory available now.", and the
+    bell counts it; the grid keeps the file's order and no header is
+    marked."""
     folder = table_folder()
     path = folder / "big.csv"
     path.write_text(SORT_CSV)
@@ -41312,6 +41351,16 @@ def scenario_table_sort_refused():
 
 
 def scenario_table_sort_scroll():
+    """W7 T3: a sorted table of a million rows pages in its sorted order.
+
+    table-scroll's CSV of 1,000,000 rows (id, name, score) and the same as
+    Parquet, each sorted by id with two real clicks (ascending, then
+    descending), A1 (id 0) selected. Each click's time to its rows and
+    cell answered is printed (a measurement of this run, not a check; the
+    first includes the whole read). Descending, the selection follows id
+    0 to the last row, numbered 1,000,000; Ctrl+Home shows the file's last
+    row first; and 30 wheel steps down draw the rows below in the sorted
+    order (row r holds id 999,999 - r)."""
     folder = table_folder()
     n = 1_000_000
     csv = folder / "million.csv"

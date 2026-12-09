@@ -1712,10 +1712,11 @@ fn read_at(file: &mut File, offset: u64, len: u64, size: u64) -> Result<Vec<u8>>
 ## The whole table
 
 A sort or a filter needs every row (W7-d), so for them the table is read
-whole, into Rust, once, and kept by the caller as a `Whole`. Nothing
-calls `whole` or `estimate` yet: W7's sort and filter (its tasks 3 and 4)
-are to call them from the grid's reader thread, so that until then
-"off the UI thread" is the design, not something a test has seen. Before anything is read, the table's size in memory is
+whole, into Rust, once, and kept by the caller as a `Whole`. The grid's
+sort calls `whole` (`grid.md`, "Sorting") from the grid's reader thread,
+where the reader's table lives and every read of it is made, never from
+the browser's thread (by construction: no test watches which thread);
+W7's filter (task 4) is to call it the same way. Before anything is read, the table's size in memory is
 estimated from what the file says about itself, and compared with the
 memory the system has available at that moment: if the estimate times
 `HEADROOM` fits, the table is read; if not, the request is refused with
