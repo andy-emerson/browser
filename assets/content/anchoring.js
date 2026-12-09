@@ -459,8 +459,10 @@
   //   guard doesn't hold: the page can change the link's address at the
   //   press before this script notes it, and the click is reported with
   //   the changed address. It is still the user's own click, and the
-  //   question names the address that would open; but on a site Open was
-  //   remembered for while trusted, it opens with no question. The press
+  //   question names the address that would open. Opened with no
+  //   question only if the changed address is a file Open was already
+  //   remembered for, from this site, while trusted (memory is per file):
+  //   the page can't reach any other file this way. The press
   //   noted before the rewrite is forgotten, so it can't vouch for a
   //   later click. Untested: the harness can't order the page's listener
   //   ahead of ours reliably.
