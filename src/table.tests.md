@@ -1105,7 +1105,7 @@ fn the_text_estimate_is_never_under_what_is_held() {
     let (estimate, held) = estimate_and_held(&path);
     println!("JSON nested control characters: estimate {estimate}, held {held}");
     assert!(estimate >= held, "control characters: estimate {estimate}, held {held}");
-    assert_eq!(scan(&File::open(&path).unwrap(), 0).unwrap().control, 20_000 * 51);
+    assert_eq!(scan(&File::open(&path).unwrap(), 0, &Stop::default()).unwrap().control, 20_000 * 51);
     let mut bad = b"n,word\n".to_vec();
     for i in 0..20_000 {
         bad.extend_from_slice(format!("{i},").as_bytes());
@@ -1117,7 +1117,7 @@ fn the_text_estimate_is_never_under_what_is_held() {
     let (estimate, held) = estimate_and_held(&path);
     println!("bytes that aren't UTF-8: estimate {estimate}, held {held}");
     assert!(estimate >= held, "not UTF-8: estimate {estimate}, held {held}");
-    assert_eq!(scan(&File::open(&path).unwrap(), 0).unwrap().not_utf8, 20_000 * 40);
+    assert_eq!(scan(&File::open(&path).unwrap(), 0, &Stop::default()).unwrap().not_utf8, 20_000 * 40);
 }
 ```
 
@@ -2132,5 +2132,70 @@ fn timing() {
             size / 1_000_000
         );
     }
+}
+```
+
+```rust
+#[test]
+fn a_pool_counts_what_reads_in_flight_hold() {
+    let pool = Pool::new();
+    let first = pool.reserve_within(100, 1_000).unwrap();
+    assert_eq!(pool.reserved(), 450);
+    let second = pool.reserve_within(100, 1_000).unwrap();
+    assert_eq!(pool.reserved(), 900);
+    assert_eq!(pool.reserve_within(100, 1_000).unwrap_err(), NotHeld::TooLarge { estimate: 100, available: 100 });
+    drop(first);
+    assert_eq!(pool.reserved(), 450);
+    let third = pool.reserve_within(100, 1_000).unwrap();
+    drop((second, third));
+    assert_eq!(pool.reserved(), 0);
+
+    let dir = folder("pool");
+    let path = dir.0.join("t.csv");
+    std::fs::write(&path, (0..5_000).map(|i| format!("{i},name{i}\n")).fold(String::from("n,name\n"), |s, l| s + &l)).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    let estimate = t.estimate().unwrap().unwrap();
+    let room = (estimate as f64 * HEADROOM).ceil() as u64;
+    let held = pool.reserve_within(estimate, room).unwrap();
+    assert!(matches!(t.whole_in(&pool, room), Err(NotHeld::TooLarge { .. })), "another read's reservation leaves too little");
+    drop(held);
+    assert_eq!(t.whole_in(&pool, room).unwrap().row_count(), 5_000);
+    assert_eq!(pool.reserved(), 0, "a read's reservation ends with it");
+}
+
+#[test]
+fn a_stopped_table_stops_its_walk_and_its_whole_read() {
+    let dir = folder("stop");
+    let path = dir.0.join("t.csv");
+    std::fs::write(&path, (0..50_000).map(|i| format!("{i},name{i}\n")).fold(String::from("n,name\n"), |s, l| s + &l)).unwrap();
+    let mut t = Table::open(&path).unwrap();
+    let stop = Stop::default();
+    t.stop_with(stop.clone());
+    stop.stop();
+    assert_eq!(t.row_count().unwrap_err().0, STOPPED, "the count's walk stops");
+    assert_eq!(t.whole_within(u64::MAX).err(), Some(NotHeld::Failed(Error(STOPPED.into()))));
+    let mut fresh = Table::open(&path).unwrap();
+    assert_eq!(fresh.row_count().unwrap(), 50_000, "control: unstopped, it counts");
+    for format in [Format::Parquet, Format::Ipc] {
+        let typed = dir.0.join(if format == Format::Parquet { "t.parquet" } else { "t.arrow" });
+        write(format, &typed, &[fresh.whole_within(u64::MAX).unwrap().batches[0].clone()], None);
+        let mut t = Table::open(&typed).unwrap();
+        let stop = Stop::default();
+        t.stop_with(stop.clone());
+        stop.stop();
+        assert_eq!(t.whole_within(u64::MAX).err(), Some(NotHeld::Failed(Error(STOPPED.into()))), "{format:?}");
+    }
+}
+
+#[test]
+fn a_sort_s_estimate_counts_its_keys_and_its_order() {
+    let dir = folder("sort-estimate");
+    let path = dir.0.join("people.arrow");
+    write(Format::Ipc, &path, &people(), None);
+    let (_, whole) = held_whole(&path);
+    assert_eq!(whole.sort_estimate(&[]), 7 * 4);
+    let name: u64 = whole.batches.iter().map(|b| b.column(1).get_array_memory_size() as u64).sum();
+    assert_eq!(whole.sort_estimate(&[SortKey { column: 1, descending: false }]), 7 * 4 + name + 7 * 9);
+    assert_eq!(NotHeld::Failed(Error("the file ends early.".into())).message("t.csv"), "t.csv couldn't be sorted or filtered: the file ends early.");
 }
 ```

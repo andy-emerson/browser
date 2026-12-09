@@ -745,3 +745,30 @@ fn the_reader_sorts_a_csv_file_and_pages_it_in_that_order() {
     assert_eq!(rows(12), [["10", "b"], ["9", "a"], ["", "c"], ["100", "a"], ["9", "c"]]);
 }
 ```
+
+```rust
+#[test]
+fn a_dropped_reader_stops_its_whole_read_and_sends_nothing_more() {
+    let folder = Folder::new("dropped");
+    let mut text = String::from("n,name\n");
+    for i in 0..600_000 {
+        text.push_str(&format!("{},name{i}\n", 600_000 - i));
+    }
+    let path = folder.write("big.csv", &text);
+    let started = std::time::Instant::now();
+    let mut whole = Table::open(&path).unwrap();
+    whole.whole_within(u64::MAX).unwrap();
+    let full = started.elapsed();
+    let (reader, replies) = reader(path);
+    assert!(matches!(replies.recv().unwrap(), Reply::Opened { .. }));
+    reader.ask(GridMessage::Sort { seq: 1, col: 0, row: 0 });
+    std::thread::sleep(full / 4);
+    let started = std::time::Instant::now();
+    drop(reader);
+    let after: Vec<Reply> = replies.iter().collect();
+    let stopped = started.elapsed();
+    println!("a whole read and its count: {full:?}; stopped by the drop: {stopped:?}");
+    assert!(after.is_empty(), "nothing is sent once the page is gone: {after:?}");
+    assert!(stopped < full / 2, "the read stops early: {stopped:?} against {full:?}");
+}
+```

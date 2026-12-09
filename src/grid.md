@@ -405,7 +405,8 @@ impl Sorts for Sheet {
             Some((whole, order)) => (whole, Some(order)),
             None => (self.table.whole()?, None),
         };
-        match whole.sorted(keys, None) {
+        let sorted = table::reserve(whole.sort_estimate(keys)).and_then(|_reserved| Ok(whole.sorted(keys, None)?));
+        match sorted {
             Ok(order) => {
                 let place = at.and_then(|at| order.iter().position(|&r| r == at)).unwrap_or(0);
                 self.sorted = Some((whole, order));
@@ -413,7 +414,7 @@ impl Sorts for Sheet {
             }
             Err(e) => {
                 self.sorted = before.map(|order| (whole, order));
-                Err(NotHeld::Failed(e))
+                Err(e)
             }
         }
     }
@@ -549,25 +550,33 @@ pub const MOVED: &str = "Its name now leads to another file.";
 
 pub struct Reader {
     asks: mpsc::Sender<GridMessage>,
+    stop: table::Stop,
 }
 
 impl Reader {
     pub fn open(path: PathBuf, judged: Option<Reach>, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
         let (asks, taken) = mpsc::channel();
-        let (name, answer) = (shown(&file_name(&path)), reply.clone());
+        let (name, answer, stop) = (shown(&file_name(&path)), reply.clone(), table::Stop::default());
+        let stopped = stop.clone();
         let started = std::thread::Builder::new()
             .name("mako-table".into())
-            .spawn(move || serve(&path, judged.as_ref(), &taken, &answer));
+            .spawn(move || serve(&path, judged.as_ref(), stopped, &taken, &answer));
         if let Err(e) = started {
             reply(Reply::Failed { name, message: format!("the file's reader couldn't start: {e}") });
         }
-        Reader { asks }
+        Reader { asks, stop }
     }
 
     pub fn ask(&self, message: GridMessage) {
         // Fails only once the thread has ended (its file couldn't be
         // opened): there is nothing left to answer.
         let _ = self.asks.send(message);
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.stop.stop();
     }
 }
 
@@ -580,7 +589,7 @@ fn file_name(path: &Path) -> String {
 and the thread ends), then answers the asks (`answer`).
 
 ```rust
-fn serve(path: &Path, judged: Option<&Reach>, asks: &mpsc::Receiver<GridMessage>, reply: &impl Fn(Reply)) {
+fn serve(path: &Path, judged: Option<&Reach>, stop: table::Stop, asks: &mpsc::Receiver<GridMessage>, reply: &impl Fn(Reply)) {
     let name = shown(&file_name(path));
     let opened = match judged {
         None => Table::open(path),
@@ -594,6 +603,7 @@ fn serve(path: &Path, judged: Option<&Reach>, asks: &mpsc::Receiver<GridMessage>
         Ok(table) => table,
         Err(e) => return reply(Reply::Failed { name, message: inert(&e.0) }),
     };
+    table.stop_with(stop.clone());
     let rows = match table.format() {
         Format::Csv | Format::Ndjson => None,
         Format::Parquet | Format::Ipc => table.row_count().ok(),
@@ -611,7 +621,11 @@ fn serve(path: &Path, judged: Option<&Reach>, asks: &mpsc::Receiver<GridMessage>
         Format::Ipc => "Arrow",
     };
     reply(Reply::Opened { name: name.clone(), format, columns, rows, limit: table::MAX_CHARS });
-    answer(&mut Sheet::new(table), &name, rows.is_some(), asks, reply);
+    answer(&mut Sheet::new(table), &name, rows.is_some(), asks, &|r| {
+        if !stop.stopped() {
+            reply(r)
+        }
+    });
 }
 ```
 

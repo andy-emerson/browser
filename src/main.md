@@ -11094,9 +11094,10 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
         return { mako: el.dataset.mako, row: el.dataset.row === undefined ? null : Number(el.dataset.row), \
                  col: el.dataset.col === undefined ? null : Number(el.dataset.col), text: el.textContent, \
                  cut: el.classList.contains('cut'), selected: el.classList.contains('selected'), \
-                 sort: el.getAttribute('aria-sort'), focused: document.activeElement === el, \
+                 sort: el.getAttribute('aria-sort'), label: el.getAttribute('aria-label'), \
+                 focused: document.activeElement === el, \
                  rect: [r.x, r.y, r.width, r.height] }; }); \
-    return { name: t('#name'), value: t('#value'), note: t('#note'), status: t('#status'), \
+    return { name: t('#name'), value: t('#value'), note: t('#note'), busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \
              strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, items }; })()";

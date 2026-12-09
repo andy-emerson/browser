@@ -261,6 +261,7 @@ pub struct Table {
     schema: SchemaRef,
     source: Source,
     window: Option<Window>,
+    stop: Stop,
 }
 
 enum Source {
@@ -307,7 +308,7 @@ impl Table {
             if schema.fields().is_empty() {
                 return error("the file has no columns");
             }
-            Ok(Table { format, schema, source, window: None })
+            Ok(Table { format, schema, source, window: None, stop: Stop::default() })
         })
     }
 
@@ -633,6 +634,7 @@ struct Text {
     rows: usize,
     frontier: Mark,
     done: bool,
+    stop: Stop,
 }
 ```
 
@@ -718,6 +720,7 @@ impl Text {
             rows: 0,
             frontier: start,
             done: false,
+            stop: Stop::default(),
         };
         Ok((Arc::new(schema), text))
     }
@@ -771,16 +774,20 @@ impl Text {
         }
         let (mut rows, mut frontier, mut found) = (self.rows, self.frontier, Vec::new());
         let known = self.checkpoints.len();
+        let stop = &self.stop;
         let walked = walk(&self.file, self.frontier, u64::MAX, self.csv, |record| {
             rows += 1;
             frontier = record.end;
             if rows % STRIDE == 0 {
                 found.push(record.end);
             }
-            want >= known + found.len()
+            want >= known + found.len() && !(rows % STRIDE == 0 && stop.stopped())
         })?;
         self.checkpoints.extend(found);
         (self.rows, self.frontier, self.done) = (rows, frontier, walked == Walked::End);
+        if !self.done && want >= self.checkpoints.len() && self.stop.stopped() {
+            return error(STOPPED);
+        }
         Ok(())
     }
 
@@ -1844,7 +1851,7 @@ impl NotHeld {
         match self {
             NotHeld::TooLarge { .. } => format!("{file} is too large to sort or filter in the memory available now."),
             NotHeld::Unknown => format!("{file} can't be sorted or filtered: Mako can't tell how much memory it would need."),
-            NotHeld::Failed(e) => e.0.clone(),
+            NotHeld::Failed(e) => format!("{file} couldn't be sorted or filtered: {}.", e.0.trim_end_matches('.')),
         }
     }
 }
@@ -1942,12 +1949,23 @@ impl Table {
         }
     }
 
+    pub fn stop_with(&mut self, stop: Stop) {
+        if let Source::Text(t) = &mut self.source {
+            t.stop = stop.clone();
+        }
+        self.stop = stop;
+    }
+
     pub fn whole(&mut self) -> std::result::Result<Whole, NotHeld> {
         let available = available_memory()?;
-        self.whole_within(available)
+        self.whole_in(&MEMORY, available)
     }
 
     pub fn whole_within(&mut self, available: u64) -> std::result::Result<Whole, NotHeld> {
+        self.whole_in(&Pool::new(), available)
+    }
+
+    pub fn whole_in(&mut self, pool: &Pool, available: u64) -> std::result::Result<Whole, NotHeld> {
         let total = match &mut self.source {
             Source::Text(t) => guarded(|| t.count())?,
             Source::Parquet(p) => p.total(),
@@ -1957,14 +1975,13 @@ impl Table {
         let Some(estimate) = self.estimate()? else {
             return Err(NotHeld::Unknown);
         };
-        if !fits(estimate, available) {
-            return Err(NotHeld::TooLarge { estimate, available });
-        }
-        let source = &mut self.source;
+        self.stop.check()?;
+        let _reserved = pool.reserve_within(estimate, available)?;
+        let (source, stop) = (&mut self.source, &self.stop);
         let batches = guarded(|| match source {
             Source::Text(t) => t.whole(),
-            Source::Parquet(p) => p.whole(),
-            Source::Ipc(i) => i.whole(),
+            Source::Parquet(p) => p.whole(stop),
+            Source::Ipc(i) => i.whole(stop),
         })?;
         let text = matches!(self.source, Source::Text(_));
         let schema = match batches.first() {
@@ -1995,13 +2012,14 @@ struct Scanned {
     control: u64,
 }
 
-fn scan(file: &File, from: u64) -> Result<Scanned> {
+fn scan(file: &File, from: u64, stop: &Stop) -> Result<Scanned> {
     let mut f = file;
     f.seek(SeekFrom::Start(from))?;
     let mut reader = BufReader::with_capacity(1 << 20, f);
     let mut found = Scanned { not_utf8: 0, control: 0 };
     let mut carry = Vec::new();
     loop {
+        stop.check()?;
         let buf = reader.fill_buf()?;
         let end = buf.is_empty();
         found.control += buf.iter().filter(|&&b| b < 0x20 && b != b'\n').count() as u64;
@@ -2039,7 +2057,7 @@ impl Text {
         let from = self.checkpoints[0];
         let rows = self.count()? as u64;
         let bytes = self.file.metadata()?.len().saturating_sub(from.offset);
-        let scanned = scan(&self.file, from.offset)?;
+        let scanned = scan(&self.file, from.offset, &self.stop)?;
         let escapes = if self.csv { 0 } else { 5 * scanned.control };
         let grown = (2 * scanned.not_utf8).saturating_add(escapes);
         let fields = bytes.saturating_add(rows);
@@ -2055,6 +2073,7 @@ impl Text {
     fn whole(&self) -> Result<Vec<RecordBatch>> {
         let (mut at, mut row, mut batches) = (self.checkpoints[0], 0usize, Vec::new());
         loop {
+            self.stop.check()?;
             let fit = self.fit(at, WHOLE_ROWS)?;
             if fit.rows == 0 {
                 if fit.at_end {
@@ -2231,7 +2250,7 @@ impl ParquetFile {
         Ok((Some(found), window.reads))
     }
 
-    fn whole(&self) -> Result<Vec<RecordBatch>> {
+    fn whole(&self, stop: &Stop) -> Result<Vec<RecordBatch>> {
         let as_dictionary = self.as_dictionary()?;
         let meta = if as_dictionary.contains(&true) {
             let fields: Vec<Field> = self
@@ -2266,6 +2285,7 @@ impl ParquetFile {
                 .with_batch_size(WHOLE_ROWS)
                 .build()?;
             for batch in reader {
+                stop.check()?;
                 batches.push(batch?);
             }
         }
@@ -2703,9 +2723,10 @@ impl IpcFile {
         Ok(total)
     }
 
-    fn whole(&mut self) -> Result<Vec<RecordBatch>> {
+    fn whole(&mut self, stop: &Stop) -> Result<Vec<RecordBatch>> {
         let mut batches = Vec::new();
         for b in 0..self.blocks.len() {
+            stop.check()?;
             self.reader.set_index(b)?;
             let batch = match self.reader.next() {
                 Some(batch) => batch?,
@@ -2740,6 +2761,74 @@ pub fn available_memory() -> Result<u64> {
 #[cfg(feature = "test-hooks")]
 fn hooked_memory(value: Option<&str>) -> Option<u64> {
     value?.trim().parse().ok()
+}
+```
+
+```rust
+#[derive(Debug, Default)]
+pub struct Pool(std::sync::Mutex<u64>);
+
+pub static MEMORY: Pool = Pool::new();
+
+#[derive(Debug)]
+pub struct Reservation<'a>(&'a Pool, u64);
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let mut reserved = self.0.lock();
+        *reserved = reserved.saturating_sub(self.1);
+    }
+}
+
+impl Pool {
+    pub const fn new() -> Pool {
+        Pool(std::sync::Mutex::new(0))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn reserved(&self) -> u64 {
+        *self.lock()
+    }
+
+    pub fn reserve_within(&self, estimate: u64, available: u64) -> std::result::Result<Reservation<'_>, NotHeld> {
+        let mut reserved = self.lock();
+        let available = available.saturating_sub(*reserved);
+        if !fits(estimate, available) {
+            return Err(NotHeld::TooLarge { estimate, available });
+        }
+        let need = (estimate as f64 * HEADROOM).ceil() as u64;
+        *reserved = reserved.saturating_add(need);
+        Ok(Reservation(self, need))
+    }
+}
+
+pub fn reserve(estimate: u64) -> std::result::Result<Reservation<'static>, NotHeld> {
+    MEMORY.reserve_within(estimate, available_memory()?)
+}
+
+pub const STOPPED: &str = "the read was stopped: its page is gone";
+
+#[derive(Debug, Clone, Default)]
+pub struct Stop(Arc<std::sync::atomic::AtomicBool>);
+
+impl Stop {
+    pub fn stop(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.stopped() {
+            return error(STOPPED);
+        }
+        Ok(())
+    }
 }
 ```
 
@@ -2939,6 +3028,21 @@ impl Whole {
 
     pub fn row_count(&self) -> usize {
         self.starts.last().copied().unwrap_or(0)
+    }
+
+    pub fn sort_estimate(&self, keys: &[SortKey]) -> u64 {
+        let rows = self.row_count() as u64;
+        let mut total = rows.saturating_mul(4);
+        for key in keys {
+            let held: u64 = self
+                .batches
+                .iter()
+                .filter(|b| key.column < b.num_columns())
+                .map(|b| b.column(key.column).get_array_memory_size() as u64)
+                .sum();
+            total = total.saturating_add(held).saturating_add(rows.saturating_mul(9));
+        }
+        total
     }
 
     fn locate(&self, row: u32) -> Result<(usize, usize)> {

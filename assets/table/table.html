@@ -51,6 +51,8 @@ body { display: flex; flex-direction: column; }
 #note { flex: none; max-width: 45%; padding: 4px 2px; color: var(--muted); font-size: 12px; font-style: italic;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #note:empty { display: none; }
+#busy { flex: none; padding: 4px 2px; color: var(--muted); font-size: 12px; font-style: italic; white-space: nowrap; }
+#busy:empty { display: none; }
 
 /* The grid: the scroller's content is as large as the whole table (up to
    a cap, past which the scroll position is scaled), and the pane, sticky
@@ -122,6 +124,7 @@ body { display: flex; flex-direction: column; }
   <div id="name" aria-label="Cell"></div>
   <div id="query"><span id="value"></span></div>
   <div id="note"></div>
+  <div id="busy" role="status"></div>
 </div>
 <div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div></div></div></div></div>
 <div id="status" role="status">Opening…</div>
@@ -157,7 +160,7 @@ body { display: flex; flex-direction: column; }
   let vy = 0, set = -1, first = 0, offset = 0;
   const rows = new Map();
   let seq = 0, asked = null, sel = { row: 0, col: 0 }, cellSeq = 0, cellAsked = false;
-  let headers = [], keys = [], sortSeq = 0, sorting = false, headsSet = -1;
+  let headers = [], keys = [], sortSeq = 0, sorting = false, headsSet = -1, sentRow = 0;
   const queued = [];
 
   const fmt = (n) => n.toLocaleString("en-US");
@@ -372,6 +375,7 @@ body { display: flex; flex-direction: column; }
     label.dataset.mako = "name-text";
     mark.dataset.mako = "sort-mark";
     for (const el of [box, button, label, mark]) el.dataset.col = c;
+    mark.setAttribute("aria-hidden", "true");
     box.className = "c h name";
     box.setAttribute("role", "columnheader");
     box.style.left = lefts[c] + "px";
@@ -382,23 +386,34 @@ body { display: flex; flex-direction: column; }
     label.className = "label";
     label.textContent = columns[c].name;
     mark.className = "mark";
+    button.setAttribute("aria-label", columns[c].name);
     button.append(label, mark);
     button.addEventListener("click", () => sortBy(c));
     box.appendChild(button);
     strip.appendChild(box);
-    return { box, mark };
+    return { box, button, mark };
   }
+
+  const ordinal = (n) => {
+    const tens = n % 100, ones = n % 10;
+    const end = tens >= 11 && tens <= 13 ? "th" : ones === 1 ? "st" : ones === 2 ? "nd" : ones === 3 ? "rd" : "th";
+    return `${n}${end}`;
+  };
 
   // Each header's aria-sort and mark, from the keys the reader applied.
   function marks() {
-    headers.forEach(({ box, mark }, c) => {
+    headers.forEach(({ box, button, mark }, c) => {
       const at = keys.findIndex((k) => k.column === c);
       if (at < 0) {
         box.removeAttribute("aria-sort");
+        button.setAttribute("aria-label", columns[c].name);
         mark.textContent = "";
         return;
       }
-      box.setAttribute("aria-sort", keys[at].descending ? "descending" : "ascending");
+      const way = keys[at].descending ? "descending" : "ascending";
+      if (at === 0) box.setAttribute("aria-sort", way);
+      else box.removeAttribute("aria-sort");
+      button.setAttribute("aria-label", `${columns[c].name}, sorted ${way}` + (keys.length > 1 ? `, ${ordinal(at + 1)}` : ""));
       mark.textContent = (keys[at].descending ? "▼" : "▲") + (keys.length > 1 ? String(at + 1) : "");
     });
   }
@@ -414,6 +429,8 @@ body { display: flex; flex-direction: column; }
     }
     sorting = true;
     sortSeq += 1;
+    sentRow = sel.row;
+    $("busy").textContent = "Sorting…";
     send({ type: "sort", seq: sortSeq, col: c, row: sel.row });
   }
 
@@ -425,12 +442,13 @@ body { display: flex; flex-direction: column; }
   function sorted(reply) {
     if (reply.seq !== sortSeq) return;
     sorting = false;
+    $("busy").textContent = "";
     if (reply.type === "sorted") {
       keys = reply.keys;
       marks();
       rows.clear();
       asked = null;
-      select(reply.row, sel.col);
+      select(sel.row === sentRow ? reply.row : sel.row, sel.col);
     }
     if (queued.length) sortBy(queued.shift());
   }

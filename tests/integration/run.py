@@ -41111,6 +41111,10 @@ def grid_column(grid, col, count):
     return [cells.get((r, col)) for r in range(count)]
 
 
+def grid_labels(grid):
+    return {i["col"]: i.get("label") for i in (grid or {}).get("items", []) if i["mako"] == "sort-button"}
+
+
 def letters_of(c):
     """Column c's letters, as the page names it (A, B, ... Z, AA)."""
     s, n = "", c + 1
@@ -41206,8 +41210,13 @@ def scenario_table_sort():
     check(f"{label}: two headers sorted together: city, then name within it, numbered 1 and 2 in that order",
           (s.get("reply") or {}).get("keys") == [{"column": 2, "descending": False}, {"column": 1, "descending": False}]
           and rows == [["9", "ann", "Lima"], ["9", "dee", "Lima"], ["100", "ann", "Oslo"], ["10", "bo", "Oslo"], ["", "cy", "Rome"]]
-          and grid_marks(g) == {0: ("", None), 1: ("▲2", "ascending"), 2: ("▲1", "ascending")},
+          and grid_marks(g) == {0: ("", None), 1: ("▲2", None), 2: ("▲1", "ascending")},
           ((s.get("reply") or {}).get("keys"), rows, grid_marks(g)))
+    check(f"{label}: aria-sort is on the first sorted header alone; each button's name says its sort and its place",
+          grid_labels(g) == {0: "n", 1: "name, sorted ascending, 2nd", 2: "city, sorted ascending, 1st"}
+          and grid_labels((seen.get("asc") or {}).get("grid")).get(0) == "n, sorted ascending"
+          and grid_labels((seen.get("desc") or {}).get("grid")).get(0) == "n, sorted descending",
+          (grid_labels(g), grid_labels((seen.get("asc") or {}).get("grid"))))
     a = seen.get("again") or {}
     check(f"{label}: a sort isn't kept over a restart: relaunched, the file's order and no header marked",
           grid_column(a, 0, 5) == file_n and grid_marks(a) == none, (grid_column(a, 0, 5), grid_marks(a)))
@@ -41235,13 +41244,8 @@ def scenario_table_sort_keys():
         t, opened = table_typed(st, path, "e1", path.name)
         if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
             return
-        g = grid_probe(st, "keys before")
-        letter = grid_item(g, "letter", None, 0)
-        if not letter:
-            check("tables: control: the column letters are drawn", False)
+        if not logged(is_event("focus", page="e1"), "the grid's view given the keyboard", after=t):
             return
-        r = letter["rect"]
-        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] - 15)), "click", "1")
         for n in (1, 2):
             xdo("key", "Tab")
             seen[f"tab {n}"] = focused = next(
@@ -41267,26 +41271,25 @@ def scenario_table_sort_keys():
         t, opened = table_typed(st, wide, "e1", wide.name)
         if not (opened and table_reply("e1", "rows", t, "the wide file's rows") and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
             return
-        g = seen["far before"] = grid_probe(st, "far before")
-        letter = grid_item(g, "letter", None, 0)
-        if not letter:
+        seen["far before"] = grid_probe(st, "far before")
+        if not logged(is_event("focus", page="e1"), "the wide grid's view given the keyboard", after=t):
             return
-        r = letter["rect"]
-        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] - 15)), "click", "1")
+        target = cols - 6
+        t = time.time()
         for _ in range(cols - 5):
             xdo("key", "Tab")
-        t = time.time()
-        seen["far"] = next((g for g in (grid_probe(st, f"far {k}") for k in range(20))
-                            if any(i.get("focused") and i["col"] == cols - 6 for i in (g or {}).get("items", []))), None)
-        if seen["far"]:
-            seen["far rows"] = grid_rows_after("e1", t - 5, "the far columns' cells")
+        ask = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("right", 0) > target,
+                     "the far columns' cells asked for", after=t)
+        answered = ask and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "rows"
+                                  and e["detail"]["seq"] >= ask["detail"]["seq"], "the far columns' cells answered", after=ask["t"])
+        if answered:
             seen["far"] = grid_probe(st, "far drawn")
 
     steps_run(None, drive)
     steps_run(None, far)
     label = "W7 table sort keys"
     focus = lambda g: [(i["mako"], i["col"]) for i in (g or {}).get("items", []) if i.get("focused")]
-    check(f"{label}: Tab from the query bar reaches the first header's button, and Tab again the next",
+    check(f"{label}: Tab reaches the first header's button, and Tab again the next",
           focus(seen.get("tab 1")) == [("sort-button", 0)] and focus(seen.get("tab 2")) == [("sort-button", 1)],
           (focus(seen.get("tab 1")), focus(seen.get("tab 2"))))
     b, f = seen.get("far before") or {}, seen.get("far") or {}
@@ -41406,7 +41409,27 @@ def scenario_table_sort_scroll():
         for fmt, path in (("CSV", csv), ("Parquet", pq)):
             if path is not None:
                 run_one(st, wid, fmt, path)
+        moved(st, wid)
         seen["done"] = True
+
+    def moved(st, wid):
+        t, opened = table_typed(st, csv, "e1", "million.csv again")
+        if not (opened and table_reply("e1", "rows", t, "its first rows") and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+            return
+        g = grid_probe(st, "moved before")
+        t = grid_click(wid, g, 2, 1)
+        if t is None or not table_reply("e1", "cell", t, "B3's value", row=2, col=1):
+            return
+        t = grid_header_click(wid, g, 1, "moved")
+        if t is None or not logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("sort") == 1,
+                                   "the sort by name asked for", after=t):
+            return
+        xdo("key", "Down")
+        m = seen["moved"] = {"busy": grid_probe(st, "moved busy")}
+        reply = table_reply("e1", "sorted", t, "the sort by name")
+        cell = reply and table_reply("e1", "cell", reply["t"], "the selected cell after it", row=3, col=1)
+        m["reply"] = reply and reply["detail"]
+        m["after"] = cell and grid_probe(st, "moved after")
 
     try:
         steps_run(None, drive)
@@ -41417,6 +41440,12 @@ def scenario_table_sort_scroll():
     check(f"{label}: control: both files were sorted and scrolled", seen.get("done") is True and "CSV" in seen and "Parquet" in seen,
           sorted(seen))
     last = n - 1
+    m = seen.get("moved") or {}
+    a = m.get("after") or {}
+    check(f"{label}: while a first sort runs the bar says Sorting…, and a selection moved meanwhile stays where it was moved",
+          (m.get("busy") or {}).get("busy") == "Sorting…" and a.get("busy") == ""
+          and isinstance((m.get("reply") or {}).get("row"), int) and m["reply"]["row"] != 3 and a.get("name") == "B4",
+          ((m.get("busy") or {}).get("busy"), m.get("reply"), a.get("busy"), a.get("name")))
     for fmt in ("CSV", "Parquet"):
         s = seen.get(fmt) or {}
         for step in ("asc", "desc"):
