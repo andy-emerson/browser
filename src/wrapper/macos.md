@@ -2118,11 +2118,11 @@ impl DropTarget {
             .collect();
         let from_view = !source.is_null();
         if !urls.is_empty() {
-            return Some(super::Carried { items: urls, from_view });
+            return Some(super::Carried { items: urls, text: false, from_view });
         }
         let text = pasteboard.stringForType(unsafe { NSPasteboardTypeString }).map(|t| t.to_string());
         let text = text.filter(|t| !t.is_empty())?;
-        Some(super::Carried { items: vec![text], from_view })
+        Some(super::Carried { items: vec![text], text: true, from_view })
     }
 }
 ```

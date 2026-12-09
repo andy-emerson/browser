@@ -933,6 +933,7 @@ pub enum DropRefused {
     Nothing,
     TooLarge,
     Name,
+    Link,
     UnknownShell,
 }
 
@@ -944,6 +945,9 @@ impl DropRefused {
             DropRefused::TooLarge => Some(ToPage::TooLarge),
             DropRefused::Name => Some(ToPage::Notice(format!(
                 "Drop refused: this file's name can't be typed exactly for {name}, so nothing was typed."
+            ))),
+            DropRefused::Link => Some(ToPage::Notice(format!(
+                "Drop refused: this link can't be typed exactly for {name}, so nothing was typed."
             ))),
             DropRefused::UnknownShell => Some(ToPage::Notice(format!(
                 "Drop refused: {name}, this terminal's shell, isn't one Mako can quote a file's name for, so nothing was typed."
@@ -960,22 +964,25 @@ pub enum Selection {
 
 pub const SELECTION_NOT_TEXT: &str = "Paste refused: the selection isn't text.";
 
-pub fn dropped_text(items: &[String], shell: ShellKind) -> Result<String, DropRefused> {
+pub fn dropped_text(items: &[String], dropped_as_text: bool, shell: ShellKind) -> Result<String, DropRefused> {
     let mut text = String::new();
-    let mut last_was_path = false;
+    let mut last_was_word = false;
     for item in items {
         if !text.is_empty() {
             text.push(' ');
         }
         let path = local_file(item);
-        last_was_path = path.is_some();
+        last_was_word = path.is_some() || !dropped_as_text;
+        if last_was_word && shell == ShellKind::Unknown {
+            return Err(DropRefused::UnknownShell);
+        }
         match path {
-            Some(_) if shell == ShellKind::Unknown => return Err(DropRefused::UnknownShell),
             Some(path) => text.push_str(&shell_quote(&path, shell).ok_or(DropRefused::Name)?),
-            None => text.push_str(item),
+            None if dropped_as_text => text.push_str(item),
+            None => text.push_str(&shell_quote(item.as_bytes(), shell).ok_or(DropRefused::Link)?),
         }
     }
-    if last_was_path {
+    if last_was_word {
         text.push(' ');
     }
     if text.trim().is_empty() {

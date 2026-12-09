@@ -275,6 +275,7 @@ never sees the drag. `over` may be called with the same value twice.
 ```rust
 pub struct Carried {
     pub items: Vec<String>,
+    pub text: bool,
     pub from_view: bool,
 }
 
@@ -1104,7 +1105,7 @@ reason sent on; either way its source is told nothing was dropped.
 
 ```rust
 fn terminal_drops(shell: viewer::ShellKind, send: impl Fn(Result<String, viewer::DropRefused>) + 'static) -> Drops {
-    Rc::new(move |c: Carried| match viewer::dropped_text(&c.items, shell) {
+    Rc::new(move |c: Carried| match viewer::dropped_text(&c.items, c.text, shell) {
         Ok(text) => {
             send(Ok(text));
             true

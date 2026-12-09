@@ -161,7 +161,7 @@ fn the_bar_sends_the_first_item_of_any_drop_files_included() {
         AppEvent::BarDropped { item, from_view } => log.borrow_mut().push((item, from_view)),
         other => panic!("not a bar drop: {other:?}"),
     });
-    let carried = |items: &[&str], from_view| Carried { items: items.iter().map(|i| i.to_string()).collect(), from_view };
+    let carried = |items: &[&str], from_view| Carried { items: items.iter().map(|i| i.to_string()).collect(), text: false, from_view };
     assert!(!drops(carried(&[], false)), "take refuses an empty drop");
     assert!(sent.borrow().is_empty(), "nothing is sent for an empty drop");
     for (c, item, from_view) in [

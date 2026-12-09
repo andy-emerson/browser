@@ -2395,9 +2395,10 @@ pub fn guard_drags(
         asked.replace(None);
         w.stop_signal_emission_by_name("drag-data-received");
         let uris: Vec<String> = data.uris().iter().map(|u| u.to_string()).collect();
-        let items = if uris.is_empty() { data.text().map(|t| vec![t.to_string()]).unwrap_or_default() } else { uris };
+        let text = uris.is_empty();
+        let items = if text { data.text().map(|t| vec![t.to_string()]).unwrap_or_default() } else { uris };
         let from_view = ctx.drag_get_source_widget().is_some();
-        let taken = !items.is_empty() && takes(super::Carried { items, from_view });
+        let taken = !items.is_empty() && takes(super::Carried { items, text, from_view });
         ctx.drag_finish(taken, false, time);
     });
 }

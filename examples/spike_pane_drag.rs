@@ -142,10 +142,11 @@ fn native_file_source() -> gtk::Window {
     let files = std::env::var("SPIKE_FILES").unwrap_or_default();
     let folder = std::env::var("SPIKE_FOLDER").unwrap_or_else(|_| "/tmp".into());
     let text = std::env::var("SPIKE_TEXT").ok();
+    let link = std::env::var("SPIKE_LINK").ok();
     let win = gtk::Window::new(gtk::WindowType::Toplevel);
     win.set_title("spike-file-source");
     win.set_decorated(false);
-    win.set_default_size(400, if text.is_some() { 200 } else { 160 });
+    win.set_default_size(400, 160 + 40 * (text.is_some() as i32 + link.is_some() as i32));
     win.move_(500, 420);
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let items = [
@@ -159,6 +160,9 @@ fn native_file_source() -> gtk::Window {
     column.pack_start(&native_text_item("s-native-file-text", "outside file uri as text", uri(&file)), false, false, 0);
     if let Some(text) = text {
         column.pack_start(&native_text_item("s-native-text", "outside native text", text), false, false, 0);
+    }
+    if let Some(link) = link {
+        column.pack_start(&native_item("s-native-link", "outside native link", vec![link]), false, false, 0);
     }
     win.add(&column);
     win.show_all();
