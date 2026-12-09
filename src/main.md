@@ -3091,6 +3091,7 @@ impl Browser {
         let id = key.page.as_str();
         match event {
             ViewEvent::Terminal(TerminalMessage::PasteSelection {}) => self.paste_selection(key),
+            ViewEvent::Terminal(TerminalMessage::OpenLink { url }) => self.open_terminal_link(id, &url),
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
             ViewEvent::TerminalDrop(text) => self.paste_into_terminal(id, "terminal-drop", text),
             ViewEvent::TerminalRefused(to) => self.refuse_in_terminal(id, "terminal-drop-refused", to),
@@ -3840,6 +3841,21 @@ impl Browser {
             running.focus(&self.bar);
             testlog::event!("focus", { "page": id });
         }
+    }
+
+    fn open_terminal_link(&mut self, id: &str, url: &str) {
+        if !matches!(self.running.get(id), Some(Running::Terminal(_))) {
+            return;
+        }
+        if !viewer::terminal_link(url) {
+            testlog::event!("terminal-link-refused", { "entry": id, "url": url });
+            return;
+        }
+        testlog::event!("terminal-link", { "entry": id, "url": url });
+        self.ui.rows.set_tab(ui::Tab::Open);
+        self.ui.rows.new_launcher();
+        self.apply();
+        self.navigate_typed(url, false, None);
     }
 
     fn handle_output(&mut self, id: &str, bytes: Vec<u8>) {

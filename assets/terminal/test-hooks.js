@@ -48,7 +48,16 @@
         };
         mako.options = function () {
           if (!made) return null;
-          return { fontFamily: made.options.fontFamily, fontSize: made.options.fontSize, cols: made.cols, rows: made.rows };
+          const screen = document.querySelector(".xterm-screen");
+          // A link's hover underline, not a program's own (SGR 4) or the
+          // dashed one xterm.js gives every OSC 8 link, which are classes.
+          const spans = document.querySelectorAll('.xterm-rows span:not([class*="xterm-underline-"])');
+          return {
+            fontFamily: made.options.fontFamily, fontSize: made.options.fontSize, cols: made.cols, rows: made.rows,
+            selection: made.getSelection(),
+            linkCursor: screen ? getComputedStyle(screen).cursor : null,
+            linkUnderlined: [...spans].some((s) => getComputedStyle(s).textDecorationLine.includes("underline")),
+          };
         };
       }
     },

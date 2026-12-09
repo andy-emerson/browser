@@ -1299,6 +1299,9 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         "/terminal/addon-fit.js" => {
             (include_bytes!("../../assets/terminal/vendor/addon-fit.js"), "text/javascript", TERMINAL_CSP)
         }
+        "/terminal/addon-web-links.js" => {
+            (include_bytes!("../../assets/terminal/vendor/addon-web-links.js"), "text/javascript", TERMINAL_CSP)
+        }
         "/terminal/xterm.css" => (include_bytes!("../../assets/terminal/vendor/xterm.css"), "text/css", TERMINAL_CSP),
         _ => return None,
     })

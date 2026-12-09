@@ -677,6 +677,68 @@ fn terminal_messages_are_a_closed_set_with_limits() {
 }
 ```
 
+A terminal's link (D249) comes as `open-link` with its address, which
+must be a string, with nothing else; it has the one text limit, so an
+address of exactly `MAX_PASTE_BYTES` parses and one byte more is
+dropped. This fails if the field becomes optional, takes another type,
+or has no limit.
+
+```rust
+#[test]
+fn a_terminal_link_message_carries_one_address_within_the_limit() {
+    let open = |url: &str| Some(TerminalMessage::OpenLink { url: url.into() });
+    assert_eq!(parse_terminal(r#"{"type":"open-link","url":"https://x.test/"}"#), open("https://x.test/"));
+    for raw in [
+        r#"{"type":"open-link"}"#,
+        r#"{"type":"open-link","url":1}"#,
+        r#"{"type":"open-link","url":null}"#,
+        r#"{"type":"open-link","url":"https://x.test/","extra":1}"#,
+    ] {
+        assert_eq!(parse_terminal(raw), None, "{raw}");
+    }
+    let at = format!("https://x.test/{}", "a".repeat(MAX_PASTE_BYTES - "https://x.test/".len()));
+    assert_eq!(parse_terminal(&format!(r#"{{"type":"open-link","url":"{at}"}}"#)), open(&at), "exactly the limit");
+    let over = format!("{at}a");
+    assert_eq!(parse_terminal(&format!(r#"{{"type":"open-link","url":"{over}"}}"#)), None, "one byte over");
+}
+```
+
+Only `http://`, `https://` and `file://` addresses are a terminal's
+links, in any letter case of the scheme; anything else opens nothing
+(`javascript:`, `data:`, `mailto:`, a scheme with no `//`, which the
+address field could read as a search, or a name with no scheme), nor
+does one holding whitespace or a control character, which the address
+field would read as a search or clean. This fails if a scheme is added
+or dropped, the `//` stops being required, or whitespace passes.
+
+```rust
+#[test]
+fn a_terminal_opens_only_web_and_file_links() {
+    for url in ["https://x.test/a?b#c", "http://localhost:8080/", "file:///tmp/a.txt", "HTTPS://X.TEST/", "File:///tmp/", "file://host/tmp/a"] {
+        assert!(terminal_link(url), "{url}");
+    }
+    for url in [
+        "javascript:alert(1)",
+        "JavaScript://%0aalert(1)",
+        "data:text/html,x",
+        "mailto:a@x.test",
+        "ftp://x.test/",
+        "blob:https://x.test/1",
+        "https:x.test",
+        "https:bob@x.test",
+        "x.test/a",
+        "",
+        "https://x.test/a b",
+        "https://x.test/a\tb",
+        "https://x.test/a\nb",
+        "https://x.test/\u{7f}",
+        " https://x.test/",
+    ] {
+        assert!(!terminal_link(url), "{url:?}");
+    }
+}
+```
+
 A paste says whether bracketed paste is on, as `bracketed`, which must be
 there and be `true` or `false`; a paste without it, with another kind of
 value, or with a field more, is dropped. This fails if the field becomes
@@ -3023,6 +3085,7 @@ fn a_session_with_no_shell_drops_pastes_and_tells_the_page_nothing() {
     assert_eq!(t.message(paste("ok", false)).len(), 1, "control: a paste is answered");
     assert_eq!(t.message(paste("a\nb", true)).len(), 1, "control: a bracketed one too");
     assert!(t.message(TerminalMessage::PasteSelection {}).is_empty(), "main reads the selection, not the session");
+    assert!(t.message(TerminalMessage::OpenLink { url: "https://x.test/".into() }).is_empty(), "main opens a link, not the session");
 }
 ```
 

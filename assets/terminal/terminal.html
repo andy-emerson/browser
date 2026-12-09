@@ -13,6 +13,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 #notice { position: absolute; right: 12px; bottom: 12px; max-width: 70%; padding: 8px 12px; border-radius: 8px;
   background: var(--notice-bg); color: var(--notice-fg); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
 [hidden] { display: none !important; }
+/* A link shows as one only while the modifier that opens it is held (D249). */
+#term:not(.mako-link-live) .xterm-screen.xterm-cursor-pointer { cursor: inherit; }
+#term:not(.mako-link-live) .xterm-rows span[style*="underline"]:not([class*="xterm-underline-"]) { text-decoration: none !important; }
 </style>
 </head>
 <body>
@@ -20,12 +23,32 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 <div id="notice" role="status" hidden></div>
 <script src="app://localhost/terminal/xterm.js"></script>
 <script src="app://localhost/terminal/addon-fit.js"></script>
+<script src="app://localhost/terminal/addon-web-links.js"></script>
 <script>
 "use strict";
 (() => {
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   const colours = getComputedStyle(document.documentElement);
   const SYSTEM_MONOSPACE = 'ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace';
+
+  // Links (D249): ⌘-click on the Mac, Ctrl-click on Linux.
+  const MAC = navigator.platform.startsWith("Mac");
+  const LINK = /^(?:https?|file):\/\/[^\s\x00-\x1f\x7f-\x9f]*$/i;
+  const held = (e) => (MAC ? e.metaKey : e.ctrlKey) === true;
+  const area = document.getElementById("term");
+  let overLink = false;
+  let modifier = false;
+  const showLink = () => area.classList.toggle("mako-link-live", overLink && modifier);
+  const modifierHeld = (e) => {
+    modifier = e.key === (MAC ? "Meta" : "Control") ? e.type === "keydown" : held(e);
+    showLink();
+  };
+  const linkHover = (e, uri) => { overLink = LINK.test(uri); modifierHeld(e); };
+  const linkLeave = () => { overLink = false; showLink(); };
+  const openLink = (e, uri) => {
+    if (!held(e) || !LINK.test(uri) || term.hasSelection()) return;
+    send({ type: "open-link", url: uri });
+  };
   const term = new Terminal({
     // The cursor blinks. In xterm.js's DOM renderer, used here, the blink is
     // a CSS animation: there is no timer for it in this page or the browser.
@@ -38,11 +61,12 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     fontSize: 13,
     scrollback: 5000,
     theme: { background: colours.getPropertyValue("--bg").trim(), foreground: colours.getPropertyValue("--fg").trim() },
-    // Links in output open nothing (no dialog, no window).
-    linkHandler: { activate() {} },
+    linkHandler: { activate: openLink, hover: linkHover, leave: linkLeave, allowNonHttpProtocols: true },
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
+  const URL_IN_TEXT = /(?:https?|file):[/]{2}[^\s"'!*(){}|\\^<>`]*[^\s"':,.!?{}|\\^~\[\]`()<>]/i;
+  term.loadAddon(new WebLinksAddon.WebLinksAddon(openLink, { urlRegex: URL_IN_TEXT, hover: linkHover, leave: linkLeave }));
   term.open(document.getElementById("term"));
   const notice = document.getElementById("notice");
 
@@ -59,6 +83,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   };
   const hideNotice = () => { notice.hidden = true; };
   for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, hideNotice, true);
+  for (const ev of ["keydown", "keyup", "mousemove", "mousedown"]) document.addEventListener(ev, modifierHeld, true);
+  window.addEventListener("blur", () => { modifier = false; showLink(); });
 
   // The shell is told the terminal's size only when it changes: xterm.js
   // reports a resize only when the columns or rows differ, and the fit

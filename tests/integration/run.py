@@ -5338,6 +5338,234 @@ def scenario_middle_click_paste():
     check("D222: ... and both run after Enter", "one-10" in after and "two-2" in after, after[-300:])
 
 
+def scenario_terminal_links():
+    """W1 task 4 (D249, Linux): links in a terminal. bash prints, at the
+    top of a cleared screen (a file of raw bytes, `cat`), one link a row:
+
+    0. a URL in the text, https://public.test:8443/tl-plain;
+    1. an OSC 8 link whose shown text is another URL (…/tl-osc-text) and
+       whose target is …/tl-osc;
+    2. an OSC 8 link to `javascript:`, shown as `js-link`;
+    3. a URL the address field refuses, plain HTTP to a public host;
+    4. a file: URL of a page on disk (file_page, ?tl), which a typed
+       address opens on Linux (typed-addresses);
+    5. and 6. an address with a name and password before its host, on
+       the test server's /auth (HTTP Basic), ?n=tl and ?n=tt.
+
+    Then, by real clicks: a plain click on row 0 opens nothing (no
+    terminal-link, no new page, nothing asked of the server), and a plain
+    drag across it selects its text. While Ctrl is held over row 0 the
+    pointer is the hand and the link is underlined; once Ctrl is let go
+    neither. Ctrl-click on row 0 opens a new lane that is selected, at that
+    address (the server asked, the page loaded there) and the terminal
+    keeps running; on row 1 the server gets the target, never the shown
+    text; on row 2 nothing opens. Row 3 opens a new lane whose error page
+    says plain HTTP is refused, as a typed address's does; row 4 opens the
+    file's page (it commits at the file: URL and reports itself). Row 5,
+    untrusted, is refused as a typed password is: the error page, the
+    password-refused notice, and the server never asked; row 6, with the
+    switch flipped to trusted, opens with the name and password sent as
+    the sign-in (the trust switch applies to a link as to a typed address).
+    The terminal row is selected again (the pane's select) before each
+    click after the first lane opens."""
+    import base64
+    reset_server_log()
+    want_auth = "Basic " + base64.b64encode(b"ub-user:ub-pass").decode()
+    fpage = file_page() + "?tl"
+    E = "\x1b"
+    rows = [
+        "https://public.test:8443/tl-plain",
+        f"{E}]8;;https://public.test:8443/tl-osc{E}\\https://public.test:8443/tl-osc-text{E}]8;;{E}\\",
+        f"{E}]8;;javascript:location='https://public.test:8443/tl-js'{E}\\js-link{E}]8;;{E}\\",
+        "http://public.test/tl-http",
+        fpage,
+        "http://ub-user:ub-pass@localhost:8080/auth?n=tl",
+        "http://ub-user:ub-pass@localhost:8080/auth?n=tt",
+    ]
+    links = WORK / f"terminal-links-{time.time_ns()}.txt"
+    links.write_text("\n".join(rows) + "\n")
+    seen = {}
+
+    def cell(rect, opts, row, col):
+        # The middle of a cell: the terminal is inset 8 px left and 6 px
+        # from the top of its view (terminal.html), its cells as the fit
+        # add-on made them from the rest of the view.
+        cw = (rect[2] - 12) / opts["cols"]
+        ch = (rect[3] - 10) / opts["rows"]
+        return str(int(rect[0] + 8 + (col + 0.5) * cw)), str(int(rect[1] + 6 + (row + 0.5) * ch))
+
+    def options(st, what):
+        ev = logged(lambda e: e["event"] == "terminal-options", f"the terminal's options ({what})",
+                    after=st.send("terminal-options"))
+        return ev and ev["detail"]["options"]
+
+    def options_until(st, ok, what):
+        # Read again after each redraw of the terminal until `ok`: the
+        # hover follows the mouse through xterm.js's own link providers,
+        # and the underline and the selection are drawn.
+        last = None
+        for _ in range(20):
+            XCONN.drain()
+            since = XCONN.drawn_count
+            last = options(st, what)
+            if last and ok(last):
+                return last
+            if not drawn_after(TERMINAL_AREA, f"a redraw ({what})", since=since):
+                return last
+        return last
+
+    def ctrl_click(wid, at):
+        t = time.time()
+        xdo("mousemove", "--window", wid, *at)
+        xdo("keydown", "ctrl")
+        xdo("click", "1")
+        xdo("keyup", "ctrl")
+        return t
+
+    def back_to_terminal(st):
+        t = time.time()
+        return handled(st, "pane", {"type": "select", "row": "e2"}) and logged(
+            lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1"], "the terminal shown again", after=t)
+
+    def lane_after(t):
+        # The page a new lane made after t: its entry-opened, or the error
+        # page shown in its launcher's place.
+        e = logged(lambda e: (e["event"] == "entry-opened" and e["detail"]["kind"] == "page")
+                   or (e["event"] == "error-page" and e["detail"]["entry"] not in ("", "e1")),
+                   "a new lane's page", after=t)
+        return e and e["detail"]["entry"]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and new_terminal(st) and screen_until(st, lambda t: t.strip(), "the shell's prompt")):
+            return
+        st.send("type", f"clear; cat '{links}'\r")
+        if not screen_until(st, lambda t: "auth?n=tt" in t and "js-link" in t and t.startswith(rows[0]), "the links"):
+            return
+        opts = options(st, "the size")
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        rect = a and arranged_at(a[-1], 0)
+        if not (opts and rect):
+            check("terminal links: control: the terminal's size and place were read", False, (opts, rect))
+            return
+        at = lambda row, col=4: cell(rect, opts, row, col)
+        # A plain click opens nothing.
+        t = seen["plain"] = time.time()
+        xdo("mousemove", "--window", wid, *at(0), "click", "1")
+        watch_on(t, 1.5)  # the subject: nothing opens
+        seen["plain_end"] = time.time()
+        # A plain drag selects the text.
+        x0, y0 = at(0, 0)
+        x1, _ = at(0, 12)
+        xdo("mousemove", "--window", wid, x0, y0, "mousedown", "1")
+        xdo("mousemove", "--window", wid, x1, y0)
+        xdo("mouseup", "1")
+        seen["selected"] = options_until(st, lambda o: o.get("selection"), "after the drag")
+        xdo("mousemove", "--window", wid, *at(12, 20), "click", "1")  # clears the selection, off any link
+        seen["cleared"] = options_until(st, lambda o: not o.get("selection"), "the selection cleared")
+        # The hover: shown only while Ctrl is held. Over the link first, then
+        # Ctrl pressed there, the mouse not moved.
+        xdo("mousemove", "--window", wid, *at(0, 6))
+        seen["hover_plain"] = options(st, "hovered, no Ctrl")
+        xdo("keydown", "ctrl")
+        seen["hover_ctrl"] = options_until(st, lambda o: o.get("linkCursor") == "pointer" and o.get("linkUnderlined"),
+                                           "hovered with Ctrl")
+        xdo("keyup", "ctrl")
+        seen["hover_up"] = options_until(st, lambda o: o.get("linkCursor") != "pointer" and not o.get("linkUnderlined"),
+                                         "Ctrl let go")
+        # Row 0: a URL in the text.
+        t = seen["t0"] = ctrl_click(wid, at(0))
+        seen["link0"] = logged(is_event("terminal-link", entry="e1"), "row 0's link", after=t)
+        seen["lane0"] = lane_after(t)
+        seen["asked0"] = wait_server(lambda p: p == "/tl-plain", "row 0's address asked for", after=t)
+        seen["loaded0"] = finished("https://public.test:8443/tl-plain", t)
+        seen["arrange0"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == [seen["lane0"]]
+                                  and e["detail"]["selected"] not in (None, "e2"), "the new lane selected", after=t)
+        # Row 1: an OSC 8 link opens its target.
+        if not back_to_terminal(st):
+            return
+        t = seen["t1"] = ctrl_click(wid, at(1))
+        seen["link1"] = logged(lambda e: e["event"] == "terminal-link" and e["t"] >= t, "row 1's link", after=t)
+        seen["asked1"] = wait_server(lambda p: p == "/tl-osc", "row 1's target asked for", after=t)
+        # Row 2: a javascript: OSC 8 link opens nothing.
+        if not back_to_terminal(st):
+            return
+        t = seen["t2"] = ctrl_click(wid, at(2))
+        watch_on(t, 1.5)  # the subject: nothing opens
+        seen["t2_end"] = time.time()
+        # Row 3: refused as typed.
+        t = seen["t3"] = ctrl_click(wid, at(3))
+        seen["refused3"] = logged(lambda e: e["event"] == "error-page" and e["detail"]["entry"] not in ("", "e1")
+                                  and e["detail"]["reason"].startswith("Refused: plain HTTP"), "row 3 refused", after=t)
+        # Row 4: a file: URL opens as typed.
+        if not back_to_terminal(st):
+            return
+        t = seen["t4"] = ctrl_click(wid, at(4))
+        seen["reported4"] = wait_server(lambda p: p == "/report/file-page-loaded?tl", "row 4's file page", after=t)
+        # Row 5: a password, untrusted: refused as typed.
+        if not back_to_terminal(st):
+            return
+        t = seen["t5"] = ctrl_click(wid, at(5))
+        seen["refused5"] = logged(lambda e: e["event"] == "error-page" and "password" in e["detail"]["reason"],
+                                  "row 5 refused", after=t)
+        seen["notice5"] = logged(is_event("notice-added", kind="password-refused"), "the password notice", after=t)
+        watch_on(t, 1.0)  # the subject: /auth?n=tl is never asked for
+        # Row 6: trusted, it opens with the sign-in.
+        if not (back_to_terminal(st) and flip(st, True)):
+            return
+        if not back_to_terminal(st):
+            return
+        t = seen["t6"] = ctrl_click(wid, at(6))
+        seen["asked6"] = wait_until(lambda: next((e for e in server_log() if e["path"] == "/auth?n=tt" and e["t"] >= t
+                                                  and e["auth"] == want_auth), None),
+                                    "row 6 asked for with the sign-in", alive=CURRENT.get("proc"))
+        seen["signed6"] = logged(is_event("typed-sign-in", host="localhost"), "row 6's sign-in answered", after=t)
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log) if log else []
+    srv = server_log()
+    between = lambda a, b, name: [e for e in ev if e["event"] == name and seen.get(a, 0) <= e["t"] < seen.get(b, 0)]
+    plain_opened = between("plain", "plain_end", "terminal-link") + between("plain", "plain_end", "entry-opened")
+    check("D249: a plain click on a URL in a terminal opens nothing (no link, no new page, nothing asked)",
+          bool(seen.get("plain_end")) and not plain_opened
+          and not [e for e in srv if e["path"] == "/tl-plain" and e["t"] < seen.get("plain_end", 0)], plain_opened)
+    sel = (seen.get("selected") or {}).get("selection") or ""
+    check("D249: a plain drag across a URL selects its text", sel.startswith("https://pu"), sel)
+    hp, hc, hu = seen.get("hover_plain") or {}, seen.get("hover_ctrl") or {}, seen.get("hover_up") or {}
+    check("D249: over a link with Ctrl held, the pointer is the hand and the link is underlined",
+          hc.get("linkCursor") == "pointer" and hc.get("linkUnderlined") is True, hc)
+    check("D249: ... and once Ctrl is let go, neither (nor before it was held)",
+          hu.get("linkCursor") not in (None, "pointer") and hu.get("linkUnderlined") is False
+          and hp.get("linkCursor") != "pointer" and hp.get("linkUnderlined") is False, (hp, hu))
+    l0 = seen.get("link0")
+    check("D249: Ctrl-click on a URL in the text opens it in a new lane that is selected, at that address",
+          bool(l0) and l0["detail"]["url"] == "https://public.test:8443/tl-plain" and bool(seen.get("asked0"))
+          and bool(seen.get("loaded0")) and bool(seen.get("arrange0")), (l0, seen.get("lane0"), seen.get("arrange0")))
+    stopped = [e for e in ev if e["event"] == "entry-stopped" and e["detail"]["entry"] == "e1"]
+    check("D249: ... and the terminal keeps running (never stopped)", bool(seen.get("t6")) and not stopped, stopped)
+    l1 = seen.get("link1")
+    text_asked = [e["path"] for e in srv if e["path"] == "/tl-osc-text"]
+    check("D249: Ctrl-click on an OSC 8 link opens its target, never its shown text",
+          bool(l1) and l1["detail"]["url"] == "https://public.test:8443/tl-osc" and bool(seen.get("asked1"))
+          and not text_asked, (l1, text_asked))
+    js = between("t2", "t2_end", "terminal-link") + between("t2", "t2_end", "terminal-link-refused") \
+        + between("t2", "t2_end", "entry-opened") + between("t2", "t2_end", "error-page")
+    check("D249: Ctrl-click on a javascript: OSC 8 link opens nothing (nothing sent, no lane, nothing asked)",
+          bool(seen.get("t2_end")) and not js and not [e for e in srv if e["path"] == "/tl-js"], js)
+    r3 = seen.get("refused3")
+    check("D249: a link the address field refuses (plain HTTP) is refused as typed: its error page, in a new lane",
+          bool(r3) and r3["detail"]["address"] == "http://public.test/tl-http", r3 and r3["detail"])
+    check("D249, D88: a file: link opens as a typed file: address does on Linux (the page reports itself)",
+          bool(seen.get("reported4")) and commits(log, lambda u: u == fpage) != [], commits(log, lambda u: u.startswith("file:")))
+    untrusted = [e for e in srv if e["path"] == "/auth?n=tl"]
+    check("D249: untrusted, a link with a password is refused as typed: the error page, the password notice, "
+          "never asked", bool(seen.get("refused5")) and bool(seen.get("notice5")) and not untrusted,
+          (seen.get("refused5"), seen.get("notice5"), untrusted))
+    a6 = seen.get("asked6")
+    check("D249: trusted, the same link opens with the name and password as its sign-in, as typed",
+          bool(a6) and a6.get("auth") == want_auth and bool(seen.get("signed6")), (a6, seen.get("signed6")))
+
+
 def scenario_pane_and_navigator():
     """M2 and M3: the rows-pane button opens and closes the pane, which leaves
     nothing on screen when closed; New; a refused typed address makes no
@@ -42348,6 +42576,7 @@ SCENARIOS = {
     "terminal-drops": scenario_terminal_drops,
     "terminal-drops-sh": scenario_terminal_drops_sh,
     "middle-click-paste": scenario_middle_click_paste,
+    "terminal-links": scenario_terminal_links,
     "pane-navigator": scenario_pane_and_navigator,
     "navigator-writes": scenario_navigator_writes,
     "page-changes": scenario_page_changes_wait_for_the_user,

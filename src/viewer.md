@@ -593,6 +593,7 @@ pub enum TerminalMessage {
     Resize { cols: u16, rows: u16 },
     Paste { data: String, bracketed: bool },
     PasteSelection {},
+    OpenLink { url: String },
     Ack { bytes: u32 },
 }
 ```
@@ -623,10 +624,25 @@ message is parsed, the limits are applied to what it holds:
 pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
     let message: TerminalMessage = crate::ui::parse_within(raw, 6 * MAX_PASTE_BYTES + 1024)?;
     match &message {
-        TerminalMessage::Input { data } | TerminalMessage::Paste { data, .. } if data.len() > MAX_PASTE_BYTES => None,
+        TerminalMessage::Input { data } | TerminalMessage::Paste { data, .. } | TerminalMessage::OpenLink { url: data }
+            if data.len() > MAX_PASTE_BYTES =>
+        {
+            None
+        }
         TerminalMessage::Resize { cols, rows } if *cols == 0 || *rows == 0 || *cols > 1000 || *rows > 500 => None,
         _ => Some(message),
     }
+}
+```
+
+```rust
+pub const TERMINAL_LINK_SCHEMES: [&str; 3] = ["http", "https", "file"];
+
+pub fn terminal_link(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once(':') else { return false };
+    rest.starts_with("//")
+        && TERMINAL_LINK_SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s))
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 ```
 
@@ -1229,7 +1245,7 @@ impl Terminal {
             (TerminalMessage::Input { data }, Some(pty)) => pty.write(data.as_bytes()),
             (TerminalMessage::Resize { cols, rows }, Some(pty)) => pty.resize(cols, rows),
             (TerminalMessage::Ack { bytes }, Some(pty)) => pty.ack(bytes as usize),
-            (TerminalMessage::PasteSelection {}, Some(_)) => {}
+            (TerminalMessage::PasteSelection {} | TerminalMessage::OpenLink { .. }, Some(_)) => {}
         }
         Vec::new()
     }
