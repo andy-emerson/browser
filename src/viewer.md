@@ -858,10 +858,10 @@ A drop is refused, its source told nothing was dropped (`DropRefused`),
 when its text is only white space, which types nothing; when its text
 is over the paste limit (`MAX_PASTE_BYTES`), which the page would refuse
 anyway, measured here so no larger text is built into the call to the
-page; and when a path's name can't be typed exactly for the shell
-(below). The last two say so in the terminal's notice (`to_page`): the
-page's own too-large notice, as for a paste, or words naming the shell.
-Where the drag started doesn't matter here, unlike on the bar
+page; when a path's name can't be typed exactly for the shell, or the
+shell is one Mako doesn't quote for (below). The last three say so in
+the terminal's notice (`to_page`): the page's own too-large notice, as
+for a paste, or words naming the shell. Where the drag started doesn't matter here, unlike on the bar
 and the launcher (D147): a `file:` link dragged from one of our pages
 becomes a path at the prompt, which runs nothing until the user presses
 Enter.
@@ -875,9 +875,15 @@ and need not be UTF-8.
 
 How a name is quoted depends on the shell (`ShellKind`), known by its
 program's name (`shell_kind`): bash, zsh, ksh and mksh read `$'…'`
-(`Ansi`); fish reads its own escapes (`Fish`); any other (`sh`, `dash`,
-a program the browser doesn't know) is held to what POSIX `sh` reads
-(`Posix`). The shell is the one the terminal started (the Shell setting,
+(`Ansi`); fish reads its own escapes (`Fish`); the known POSIX shells
+(`sh`, `dash`, `ash`, BusyBox's, `yash`, `posh`) read neither, and are
+held to what POSIX `sh` reads (`Posix`). Any other shell (`Unknown`)
+may read quotes in its own way (tcsh and csh expand `!` even inside
+single quotes), so Mako types no file's path for it at all, plain or
+not: the drop is refused, with a notice that the terminal's shell isn't
+one Mako can quote a file's name for, which is the safer path. Dropped
+text still goes to it, through the paste guard, as a paste does. The
+shell is the one the terminal started (the Shell setting,
 the account's, or a test's; `main.md`, "A terminal"), not whatever is
 running in it when the drop comes: a fish started from bash at the
 prompt gets bash's quoting.
@@ -1003,13 +1009,13 @@ fn percent_decode(s: &str) -> Option<Vec<u8>> {
 its bytes, with nothing in it run, or nothing if the shell can't be
 given it exactly. The word is built from three kinds of piece:
 
-- Text in single quotes, holding neither a quote nor a backslash: every
-  one of these shells reads it as it is (`$`, backticks, `"`, `*`, `!`
+- Text in single quotes, holding neither a quote nor a backslash: each
+  shell Mako quotes for (every kind but `Unknown`) reads it as it is (`$`, backticks, `"`, `*`, `!`
   and spaces included). A backslash can't go inside them, since fish
   reads `\\` and `\'` there as escapes: in a name such as
   `x\';echo PWNED;#` the quote would end the word, and fish run the rest.
 - A quote or a backslash, outside the quotes, escaped: `\'` and `\\`,
-  which every one of these shells reads as the character itself.
+  which each of those shells reads as the character itself.
 - Bytes the paste guard would remove or change (a line break, a tab,
   another control character, a hidden character, a space other than the
   plain one: `survives_paste`), or that aren't UTF-8, also outside the
@@ -1018,15 +1024,19 @@ given it exactly. The word is built from three kinds of piece:
   break, and a name with a line break can't end the line and run what
   follows. `$'…'` holds only these escapes, never a quote, so a shell
   that misreads it (`dash` reads `$'…'` as `$` and plain quotes, so a
-  quote in there would end the word) still can't leave it. For `Posix` there is no such escape, and a name needing one
-  isn't quoted at all: its drop is refused.
+  quote in there would end the word) still can't leave it. For `Posix`
+  there is no such escape, and a name needing one isn't quoted at all:
+  its drop is refused.
 
-So a name that needs no escapes is typed exactly in every one of these
-shells; one
-that does is exact in bash, zsh, ksh, mksh and fish, and refused for any
-other. The unit tests run bash, zsh, fish, dash and `sh` on crafted
-names and check each byte comes back and nothing runs; ksh and mksh are
-named from their documentation, not run.
+So for the shells Mako quotes for, a name that needs no escapes is typed
+exactly in each; one that does is exact in bash, zsh, ksh, mksh and
+fish, and refused for the POSIX shells; and for any other shell no name
+is typed. The unit tests run bash, zsh, fish, dash, `sh`, mksh and ksh93
+where installed on crafted names, and check each byte comes back and
+nothing runs; they say which shells they ran, and fail if none of bash,
+zsh, dash or fish was there. The review of 4b5d97f also ran bash, zsh,
+dash, fish, mksh and ksh93, interactive and not, on some 39,000 names,
+and found no break-out (a one-off run, not repeated by the tests).
 
 ```rust
 pub fn shell_quote(name: &[u8], shell: ShellKind) -> Option<String> {

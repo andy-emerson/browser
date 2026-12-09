@@ -1098,7 +1098,8 @@ the shell and where to send what came of it: it takes a drop that makes
 text (`viewer::dropped_text`: a file's quoted path, or the text itself),
 sends that text and says it took it. It refuses a drop that makes none
 silently, and one refused for a reason the user should see (a name the
-shell can't be given exactly, text over the paste limit) with that
+shell can't be given exactly, a file for a shell Mako doesn't quote for,
+text over the paste limit) with that
 reason sent on; either way its source is told nothing was dropped.
 
 ```rust

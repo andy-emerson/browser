@@ -116,7 +116,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // doesn't stop it with Shift held or in X10 mouse mode. While a program
   // has the mouse (mouseTrackingMode), the middle-click is the program's,
   // which xterm.js sends it, and nothing is pasted unless Shift is held;
-  // otherwise Rust is asked.
+  // otherwise Rust is asked. (No scenario covers a middle-click while a
+  // program has the mouse, with Shift or without: unchecked.)
   document.addEventListener("mouseup", (e) => {
     if (e.button !== 1) return;
     e.preventDefault();

@@ -3760,7 +3760,8 @@ paste limit gets the page's too-large notice, and one that isn't text
 (bytes that aren't UTF-8) a notice saying so, each logged
 (`terminal-selection-refused`), before any text reaches the page. A drop
 refused before it reached the page (`TerminalRefused`: a name the shell
-can't be given exactly, or text over the limit; `viewer::dropped_text`)
+can't be given exactly, a file for a shell Mako doesn't quote for, or
+text over the limit; `viewer::dropped_text`)
 shows its notice the same way (`refuse_in_terminal`), logged as
 `terminal-drop-refused`.
 

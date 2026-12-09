@@ -1014,7 +1014,7 @@ fn a_paste_cannot_end_bracketed_paste_early() {
 
 What a drop types (D221; `viewer.md`, "Drops"). A dropped file is its
 path quoted: plain text in single quotes, and a quote or a backslash
-outside them, escaped, in every shell. Several are separated by spaces,
+outside them, escaped, for every shell Mako quotes for. Several are separated by spaces,
 with a space after the last, and a `file:` URL's escapes are decoded
 first.
 
@@ -1063,7 +1063,8 @@ fn a_name_the_guard_would_change_is_escaped_for_the_shell() {
 }
 ```
 
-`shell_kind` reads the shell from its program's name.
+`shell_kind` reads the shell from its program's name: a name not among
+the shells it knows (tcsh, csh, any other program) is `Unknown`.
 
 ```rust
 #[test]
@@ -1096,7 +1097,9 @@ with backslashes, quotes, line breaks, other control and hidden
 characters and bytes that aren't UTF-8. `dash` and `sh` are given only
 names that need no escapes (the others are refused for them), and are
 also given the bash form of every name, which they misread but must not
-run. A shell that isn't installed is skipped, and says so.
+run. mksh and ksh93 are run too where installed. A shell that isn't
+installed is skipped, and says so; the test names the shells it ran,
+and fails if none of bash, zsh, dash or fish was among them.
 
 ```rust
 #[cfg(unix)]
