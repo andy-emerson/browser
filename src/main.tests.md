@@ -462,3 +462,36 @@ fn with_no_data_folder_from_the_system_nothing_is_moved() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 ```
+
+A terminal's link (D249) to a folder, where the engine shows nothing
+for one (`loads_folders` false: the Mac's `wrapper::LOADS_FOLDERS`), is
+the folder's refusal and opens no lane; where the engine shows folders
+(Linux's), it opens as any address. A file in the folder opens either
+way; a link to this machine's name is judged at its plain local
+address, and one to another host is refused before anything else. The
+decision is the same function the browser runs, given the engine's
+answer as a parameter, so this runs on Linux; what stays Mac-only is
+the engine's own answer and the notice on screen. Fails if a folder
+link opens a lane where the engine shows nothing for it, or a file
+is taken for a folder.
+
+```rust
+#[test]
+fn a_terminal_link_to_a_folder_is_refused_where_the_engine_shows_none() {
+    let dir = scratch("terminal-link-folder");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    let folder = url::Url::from_file_path(&dir).unwrap().to_string();
+    let file = url::Url::from_file_path(dir.join("a.txt")).unwrap().to_string();
+    let opens = |u: &str, loads| terminal_link_opens(u, Some("myhost"), loads, false);
+    assert_eq!(opens(&folder, false), TerminalLink::Folder(folder.clone()));
+    assert_eq!(opens(&folder, true), TerminalLink::Open(folder.clone()));
+    assert_eq!(opens(&file, false), TerminalLink::Open(file.clone()));
+    let named = folder.replacen("file://", "file://myhost", 1);
+    assert_eq!(opens(&named, false), TerminalLink::Folder(folder.clone()));
+    assert_eq!(opens(&folder.replacen("file://", "file://otherhost", 1), false), TerminalLink::Refused);
+    assert_eq!(opens("https://x.test/", false), TerminalLink::Open("https://x.test/".into()));
+    assert_eq!(opens("javascript://x", false), TerminalLink::Refused);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```

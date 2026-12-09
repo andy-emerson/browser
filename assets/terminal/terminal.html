@@ -92,7 +92,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   const URL_IN_TEXT = /(?:https?|file):[/]{2}[^\s"'!*(){}|\\^<>`]*[^\s"':,.!?{}|\\^~\[\]`()<>]/i;
-  term.loadAddon(new WebLinksAddon.WebLinksAddon(openLink, { urlRegex: URL_IN_TEXT, hover: linkHover, leave: linkLeave }));
+  const webLinks = { urlRegex: URL_IN_TEXT, hover: linkHover, leave: linkLeave };
+  term.loadAddon(new WebLinksAddon.WebLinksAddon(openLink, webLinks));
   term.open(document.getElementById("term"));
   const notice = document.getElementById("notice");
 

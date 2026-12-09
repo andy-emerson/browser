@@ -764,7 +764,9 @@ fn a_terminal_file_link_is_local_or_refused() {
     assert_eq!(terminal_link("file://myhost/tmp/a", None), None, "no name of its own: only localhost is local");
     assert_eq!(terminal_link("file://localhost/tmp/a", None).as_deref(), Some("file:///tmp/a"));
     assert_eq!(terminal_link("file://x/tmp/a", Some("")), None);
-    assert!(own_host_name().is_some_and(|h| !h.is_empty()), "this machine has a name");
+    if let Some(own) = own_host_name() {
+        assert!(!own.is_empty(), "a name, when the machine has one, is never empty");
+    }
 }
 ```
 

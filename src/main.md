@@ -3872,16 +3872,21 @@ impl Browser {
         if !matches!(self.running.get(id), Some(Running::Terminal(_))) {
             return;
         }
-        let Some(url) = viewer::terminal_link(url, viewer::own_host_name().as_deref()) else {
-            testlog::event!("terminal-link-refused", { "entry": id, "url": url });
-            return;
+        let own = viewer::own_host_name();
+        let passwords = self.maker.looser(ui::Member::AddressPasswords);
+        let url = match terminal_link_opens(url, own.as_deref(), wrapper::LOADS_FOLDERS, passwords) {
+            TerminalLink::Refused => {
+                testlog::event!("terminal-link-refused", { "entry": id, "url": url });
+                return;
+            }
+            TerminalLink::Folder(url) => {
+                let _ = self.user_address(&url, true);
+                self.notify(ui::NoticeKind::Refused(ui::Refused::Folder));
+                return;
+            }
+            TerminalLink::Open(url) => url,
         };
         testlog::event!("terminal-link", { "entry": id, "url": url });
-        let passwords = self.maker.looser(ui::Member::AddressPasswords);
-        if ui::user_address(&url, wrapper::LOADS_FOLDERS, passwords) == Err(ui::Refused::Folder) {
-            self.notify(ui::NoticeKind::Refused(ui::Refused::Folder));
-            return;
-        }
         self.ui.rows.set_tab(ui::Tab::Open);
         self.ui.rows.new_launcher();
         self.apply();
@@ -3893,6 +3898,24 @@ impl Browser {
         if let Some(to) = t.session.output(bytes) {
             let _ = t.view.evaluate_script(&to.script());
         }
+    }
+}
+```
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TerminalLink {
+    Refused,
+    Folder(String),
+    Open(String),
+}
+
+fn terminal_link_opens(url: &str, own_host: Option<&str>, loads_folders: bool, passwords: bool) -> TerminalLink {
+    let Some(url) = viewer::terminal_link(url, own_host) else { return TerminalLink::Refused };
+    if ui::user_address(&url, loads_folders, passwords) == Err(ui::Refused::Folder) {
+        TerminalLink::Folder(url)
+    } else {
+        TerminalLink::Open(url)
     }
 }
 ```
