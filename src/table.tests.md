@@ -1122,7 +1122,8 @@ fn the_text_estimate_is_never_under_what_is_held() {
 ```
 
 A table is read whole only when its estimate times `HEADROOM` fits the
-memory given; otherwise it is refused with the estimate and the figure,
+memory given (the pool's check, `reserve_within`, which every read and
+sort makes); otherwise it is refused with the estimate and the figure,
 and its notice names the file. The row cap is `u32::MAX`. The test hook's
 value is read as bytes (test-hooks builds only; tested through
 `hooked_memory`, so no test changes the process's environment), and the

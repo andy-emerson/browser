@@ -750,10 +750,16 @@ fn the_reader_sorts_a_csv_file_and_pages_it_in_that_order() {
 
 A reader stopped before it starts (its page gone at once) sends
 nothing, not even that the file opened. In a test-hooks build, one
-stopped half way through its first sort's checks sends that the file
-opened and nothing after it, and makes no check past the one that
-stopped it. A sort that panics is answered as refused, every ask of it,
-and the reader goes on to the next.
+stopped half way through its whole read's batches (after the estimate's
+checks and the one before reserving) sends that the file opened and
+nothing after it, and makes no check past the one that stopped it. A
+sort that panics is answered as refused, every ask of it, and the reader
+goes on to the next. In a test-hooks build, a sort that panics after the
+table is held (`Sheet::panic_in_sort`, a fault at the nth sort) leaves
+the rows in the order the earlier sort gave and the keys as they were,
+so the next click adds its column to them; this fails if the table is
+taken out of the sheet before sorting. The test-hooks tests run with
+`cargo test --features test-hooks`.
 
 ```rust
 fn big_csv(folder: &Folder, rows: usize) -> PathBuf {

@@ -1794,9 +1794,13 @@ estimate tests in `table.tests.md`; 20,000-row files):
 | Parquet, the rule table | 1.22 | |
 | Arrow IPC | 1.00 | |
 
-The memory free a sort needs is the estimate times 4.5: about 5.4 to 5.6
-GB for a 1 GB JSON file of those kinds, and about 14 GB for a 1 GB CSV
-file of small numbers (whose values are smaller than their offsets).
+The memory free a first sort needs is the estimate times 4.5 for the
+whole read (about 5.4 to 5.6 GB for a 1 GB JSON file of those kinds, and
+about 14 GB for a 1 GB CSV file of small numbers, whose values are
+smaller than their offsets), and then, with the table held, its own
+estimate (`Whole::sort_estimate`, "Available memory") times 2.0 for the
+sort itself; a later sort of a table already held needs only the
+latter.
 Parquet files a bound can't be found for (`NotHeld::Unknown`, below) are
 refused however much memory there is.
 
@@ -1943,7 +1947,9 @@ page goes): the CSV and JSON walk checks it every 1,024 records, the
 byte scan every megabyte, and a whole read before each batch. In a
 test-hooks build a `Stop` can be made to stop itself at its nth check
 (`Stop::after`) and counts its checks (`Stop::checks`), so the tests can
-stop a read or a sort at a known point. The table's own state is
+stop a read or a sort at a known point; those tests run only in a
+test-hooks build (`cargo test --features test-hooks`, which the manual
+check runs as well as the plain one). `check` is the crate's own. The table's own state is
 unchanged by either, so a refused or failed table still pages as before.
 
 ```rust
@@ -2883,10 +2889,12 @@ join copies them, and a dictionary's ranks and joined values are less)
 plus 9 bytes a row (a parsed number or date and its null bit, or a
 larger text array's wider offsets), and 4 bytes a row for the order.
 
-`SORT_HEADROOM`, 2.0, keeps the reads' proportion (D256's `HEADROOM`,
-4.5, over the reads' worst measured 2.57: 1.75 times) over what a sort
-was measured to take, whose worst is 1.12: 1.12 × 1.75 = 1.96, rounded
-up to 2.0. The sort was measured (`sort_peak_measure` in
+`SORT_HEADROOM`, 2.0, keeps D256's proportion. `HEADROOM`, 4.5, leaves
+1.75 times over the worst whole-process peak measured over a read, a
+sort and a filter together (2.57, the "Filter and sort" column under
+"The whole table"; a read alone peaked at 1.44 at worst); a sort's own
+reservation carries that proportion over the worst peak a sort alone
+was measured to take, 1.12: 1.12 × 1.75 = 1.96, rounded up to 2.0. The sort was measured (`sort_peak_measure` in
 `table.tests.md`; release build, Linux, glibc;
 one sort in a process of its own after the table's whole read, the freed
 heap handed back and the peak reset first; the peak of resident memory
