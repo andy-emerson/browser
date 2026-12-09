@@ -1713,6 +1713,7 @@ fn dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id
         eprintln!("\n*** SKIPPED dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id: not root on Linux, so the PID can't be chosen (needs /proc/sys/kernel/ns_last_pid). NOTHING WAS CHECKED. ***\n");
         return;
     }
+    let _alone = pid_counter_lock();
     let (pty, rx, shell) = interactive_shell();
     let (group, moved) = leave_the_foreground_group_empty(&pty, &rx, shell);
 
@@ -1871,6 +1872,25 @@ before the counter is moved, so it happens as the guard drops: when
 
 ```rust
 const LAST_PID: &str = "/proc/sys/kernel/ns_last_pid";
+
+struct PidCounterLock(std::fs::File);
+
+impl Drop for PidCounterLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the file's own descriptor, open for as long as `self`.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+fn pid_counter_lock() -> PidCounterLock {
+    use std::os::fd::AsRawFd;
+    let path = std::env::temp_dir().join("mako-ns-last-pid.lock");
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    // SAFETY: the file's own descriptor, open for as long as the lock.
+    assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0, "take the PID counter's lock");
+    PidCounterLock(file)
+}
 
 fn last_pid() -> Option<i32> {
     std::fs::read_to_string(LAST_PID).ok().and_then(|t| t.trim().parse::<i32>().ok())
