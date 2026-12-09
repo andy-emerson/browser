@@ -3846,7 +3846,11 @@ and is named as a sandboxed page on its committed site. A click made
 by a key (Return on a focused link) always asks, even from a
 remembered site: it has no press to check the link against, and the
 question names the address that would open. A double click asks
-once: the page's script reports its first click only. A `file:` link always asks, unless it is
+once: the page's script reports its first click only, so a click
+counted as the second of a double click (one soon after a near miss,
+say) does nothing; the user clicks again. The script's known limits,
+the rewrite by `document.open()` among them, are in
+`assets/content/anchoring.js`. A `file:` link always asks, unless it is
 refused, with its notice and `page-file-link-refused`: another host's,
 one holding a hidden or bidi character, a folder on macOS, or one the
 typed checks refuse (logged as a typed refusal is, never as opened).

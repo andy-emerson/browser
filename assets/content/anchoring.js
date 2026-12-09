@@ -447,20 +447,28 @@
   // click that is part of a double click (detail 2 or more) is never
   // reported, so a double click asks once. A click from a key (detail 0)
   // has no press: it is reported as a key's, and the browser always asks
-  // for it. The origin is the
-  // page's own (self.origin: "null" when sandboxed), sent with the page's
-  // address, which the browser checks against the page it holds. Both
-  // systems. Known limits: a link inside a shadow root, or an SVG link,
-  // isn't found by closest() from the event's target, and is left to
-  // WebKit, which refuses it; after document.open() this script puts its
-  // listeners back only once it sees the rewrite, so a page's own capture
-  // listener on the window can run before ours for a while (that can't
-  // forge a report: the event must still be the user's, and the press
-  // noted before the rewrite is forgotten, so a click the page steers
-  // without our seeing its press is refused; untested, as the harness
-  // can't order the page's listener ahead of ours reliably); a tap with no
-  // pointerdown before its click is prevented and not reported, so the
-  // link does nothing (it fails closed).
+  // for it. The origin is the page's own (self.origin: "null" when
+  // sandboxed), sent with the page's address, which the browser checks
+  // against the page it holds. Both systems. Known limits:
+  // - A link inside a shadow root, or an SVG link, isn't found by
+  //   closest() from the event's target, and is left to WebKit, which
+  //   refuses it.
+  // - After document.open() this script puts its listeners back only
+  //   once it sees the rewrite, so a page's own capture listener on the
+  //   window can then run before ours. In that case the swap-at-press
+  //   guard doesn't hold: the page can change the link's address at the
+  //   press before this script notes it, and the click is reported with
+  //   the changed address. It is still the user's own click, and the
+  //   question names the address that would open; but on a site Open was
+  //   remembered for while trusted, it opens with no question. The press
+  //   noted before the rewrite is forgotten, so it can't vouch for a
+  //   later click. Untested: the harness can't order the page's listener
+  //   ahead of ours reliably.
+  // - A tap with no pointerdown before its click is prevented and not
+  //   reported: the link does nothing (it fails closed).
+  // - A click counted as the second of a double click (a click soon
+  //   after a near miss, say) is prevented and not reported: it does
+  //   nothing; click again (it fails closed).
   const linkLane = (el) => {
     const base = document.querySelector('base[target]');
     const named = (el.getAttribute('target') ?? (base ? base.getAttribute('target') : '') ?? '').toLowerCase();
