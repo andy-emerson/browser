@@ -41262,7 +41262,7 @@ def scenario_table_sort_keys():
             xdo("key", "Tab")
             seen[f"tab {n}"] = focused = next(
                 (g for g in (grid_probe(st, f"keys tab {n} {k}") for k in range(20))
-                 if any(i.get("focused") for i in (g or {}).get("items", []))), None)
+                 if any(i.get("focused") and i["col"] == n - 1 for i in (g or {}).get("items", []))), None)
             if not focused:
                 return
         for step, key in [("enter", "Return"), ("space", "space"), ("enter again", "Return")]:
@@ -41292,6 +41292,10 @@ def scenario_table_sort_keys():
             xdo("key", "Tab")
         ask = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("right", 0) > target,
                      "the far columns' cells asked for", after=t)
+        if not ask:
+            st.send("focus-probe", "far lost")
+            seen["far lost"] = grid_probe(st, "far lost")
+            seen["far keyboard"] = logged(lambda e: e["event"] == "focus-probe" and e["detail"]["label"] == "far lost", "where the keyboard is")
         answered = ask and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "rows"
                                   and e["detail"]["seq"] >= ask["detail"]["seq"], "the far columns' cells answered", after=ask["t"])
         if answered:
@@ -41310,7 +41314,10 @@ def scenario_table_sort_keys():
           target not in {c for _, c in grid_cells(b, "letter")} and focus(f) == [("sort-button", target)]
           and grid_cells(f, "letter").get((None, target)) == letters_of(target)
           and grid_cells(f, "name").get((None, target)) == f"column{target}" and grid_cells(f).get((0, target)) == str(target),
-          (sorted(c for _, c in grid_cells(b, "letter")), focus(f), sorted(c for _, c in grid_cells(f, "letter"))))
+          (sorted(c for _, c in grid_cells(b, "letter")), focus(f), sorted(c for _, c in grid_cells(f, "letter")),
+           focus(seen.get("far lost")), sorted(c for _, c in grid_cells(seen.get("far lost"), "letter")),
+           (seen.get("far lost") or {}).get("active"), (seen.get("far lost") or {}).get("document"),
+           (seen.get("far keyboard") or {}).get("detail", {}).get("keyboard")))
     for step, keys, mark in [("enter", [{"column": 1, "descending": False}], ("▲", "ascending")),
                              ("space", [{"column": 1, "descending": True}], ("▼", "descending")),
                              ("enter again", [], ("", None))]:

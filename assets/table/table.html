@@ -555,6 +555,14 @@ body { display: flex; flex-direction: column; }
   });
   // The engine scrolls the header strip to show a header that Tab brings
   // the focus to; the grid follows it, and its scroll sets the strip's.
+  strip.addEventListener("focusin", (e) => {
+    const c = Number(e.target.dataset.col);
+    if (!Number.isInteger(c) || c < 0 || c >= columns.length) return;
+    const l = lefts[c], r = lefts[c + 1], w = scroller.clientWidth - numWidth;
+    if (l < scroller.scrollLeft) scroller.scrollLeft = l;
+    else if (r > scroller.scrollLeft + w) scroller.scrollLeft = Math.min(l, r - w);
+    render();
+  });
   heads.addEventListener("scroll", () => {
     if (Math.abs(heads.scrollLeft - headsSet) >= 1) scroller.scrollLeft = heads.scrollLeft;
   });

@@ -11102,7 +11102,8 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
                  sort: el.getAttribute('aria-sort'), label: el.getAttribute('aria-label'), \
                  focused: document.activeElement === el, \
                  rect: [r.x, r.y, r.width, r.height] }; }); \
-    return { name: t('#name'), value: t('#value'), note: t('#note'), busy: t('#busy'), status: t('#status'), \
+    return { active: document.activeElement ? (document.activeElement.dataset.mako || document.activeElement.id || document.activeElement.tagName) : null, \
+             document: document.hasFocus(), name: t('#name'), value: t('#value'), note: t('#note'), busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \
              strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, items }; })()";
