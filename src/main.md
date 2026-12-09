@@ -11080,7 +11080,11 @@ that is on screen, by its `data-mako` (`cell`, `error-row`,
 headers, `heads` and `strip`), with its row and column, its text, whether it is
 marked cut or selected, its `aria-sort` (a header's) and `aria-label` (a
 header's button), whether it has the focus, and its rectangle as `[x, y, width, height]` in
-the window's coordinates (the view's place added), for the tests to click.
+the window's coordinates (the view's place added), for the tests to click;
+and, for where the keyboard is in the page, the focused element
+(`active`: its `data-mako`, else its id or tag) and whether the document
+has the focus (`document`), so a focus on a header the strip doesn't show
+is still seen.
 Every column's header is in the page, in a strip that clips them, so a
 header counts as on screen only where the strip shows it.
 It logs `grid` with the label, or with `grid` null when the focused page

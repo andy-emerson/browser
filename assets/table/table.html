@@ -553,8 +553,11 @@ body { display: flex; flex-direction: column; }
     set = -1;
     render();
   });
-  // The engine scrolls the header strip to show a header that Tab brings
-  // the focus to; the grid follows it, and its scroll sets the strip's.
+  // A header that Tab brings the focus to: its column is brought into
+  // view in the grid, and drawn, at once, before the engine would scroll
+  // the strip to show it. Following the engine's scroll alone lost it now
+  // and then: the grid's scroll from the Tab before could set the strip
+  // back first, and the strip's own scroll then looked like the page's.
   strip.addEventListener("focusin", (e) => {
     const c = Number(e.target.dataset.col);
     if (!Number.isInteger(c) || c < 0 || c >= columns.length) return;
@@ -563,6 +566,8 @@ body { display: flex; flex-direction: column; }
     else if (r > scroller.scrollLeft + w) scroller.scrollLeft = Math.min(l, r - w);
     render();
   });
+  // Any other scroll the engine makes of the strip: the grid follows it,
+  // and its scroll sets the strip's.
   heads.addEventListener("scroll", () => {
     if (Math.abs(heads.scrollLeft - headsSet) >= 1) scroller.scrollLeft = heads.scrollLeft;
   });

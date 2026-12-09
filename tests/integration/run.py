@@ -41237,7 +41237,9 @@ def scenario_table_sort_keys():
     Then a file of 40 columns: Tab 35 times brings the focus to header
     34, out of view at first, and the grid scrolls to it: once the rows
     for the columns scrolled to are asked for and answered, its letter,
-    header and cell are drawn.
+    header and cell are drawn. If they never are, the check says where
+    the focus and the keyboard are (a focus on header 34 with the grid
+    left at columns 15-29 was how the strip's lost scroll showed).
 
     No click gives the view the keyboard: WebKit can hand a press to the
     page after keys typed after it (a press into the query bar reached
