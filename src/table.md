@@ -1821,10 +1821,6 @@ So the estimate costs about 3 s a gigabyte of CSV or JSON.
 pub const HEADROOM: f64 = 4.5;
 
 const WHOLE_ROWS: usize = 8 * STRIDE;
-
-pub fn fits(estimate: u64, available: u64) -> bool {
-    estimate as f64 * HEADROOM <= available as f64
-}
 ```
 
 `NotHeld` is why a table wasn't read whole: too large (the estimate and
@@ -2860,7 +2856,7 @@ impl Stop {
         self.flag.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         #[cfg(feature = "test-hooks")]
         if let Some((n, _)) = &self.after {
             n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

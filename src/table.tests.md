@@ -1131,9 +1131,10 @@ system's own figure is some memory.
 ```rust
 #[test]
 fn a_table_is_read_whole_only_when_it_fits() {
-    assert!(fits(100, 450));
-    assert!(!fits(100, 449));
-    assert!(fits(0, 0));
+    let pool = Pool::new();
+    assert!(pool.reserve_within(100, 450, HEADROOM).is_ok());
+    assert_eq!(pool.reserve_within(100, 449, HEADROOM).unwrap_err(), NotHeld::TooLarge { estimate: 100, available: 449 });
+    assert!(pool.reserve_within(0, 0, HEADROOM).is_ok());
     let dir = folder("fits");
     let path = dir.join("small.csv");
     write(Format::Csv, &path, &[small_batch()], None);

@@ -780,7 +780,7 @@ fn a_stopped_reader_sends_nothing_not_even_that_it_opened() {
 
 #[cfg(feature = "test-hooks")]
 #[test]
-fn a_reader_stopped_during_its_whole_read_sends_nothing_after_it() {
+fn a_reader_stopped_in_its_whole_read_s_batches_sends_nothing_after_it() {
     let folder = Folder::new("stopped-mid");
     let path = big_csv(&folder, 200_000);
     let run = |stop: table::Stop| {
@@ -798,10 +798,16 @@ fn a_reader_stopped_during_its_whole_read_sends_nothing_after_it() {
     };
     let (all, checks) = run(table::Stop::after(usize::MAX));
     assert_eq!(all, ["opened", "sorted"], "control: unstopped, it sorts");
-    assert!(checks > 6, "control: the read and sort check the stop often: {checks}");
-    let at = checks / 2;
+    let estimating = table::Stop::after(usize::MAX);
+    let mut t = Table::open(&path).unwrap();
+    t.stop_with(estimating.clone());
+    t.estimate().unwrap();
+    let before_batches = estimating.checks() + 1;
+    let batches = 200_000usize.div_ceil(8 * table::STRIDE);
+    assert_eq!(checks, before_batches + batches + 4, "control: the estimate's, one before reserving, one a batch, a sort's four");
+    let at = before_batches + batches / 2;
     let (stopped, made) = run(table::Stop::after(at));
-    assert_eq!(stopped, ["opened"], "stopped at check {at} of {checks}: nothing after it is sent");
+    assert_eq!(stopped, ["opened"], "stopped at check {at} of {checks}, in the batches: nothing after it is sent");
     assert_eq!(made, at, "nothing is read past the check that stopped it");
 }
 
@@ -821,5 +827,36 @@ fn a_sort_that_panics_is_answered_as_refused() {
         [Reply::SortRefused { seq: 1, message: message.clone() }, Reply::SortRefused { seq: 2, message }],
         "every ask is answered, and the reader goes on"
     );
+}
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_sort_that_panics_after_the_table_is_held_leaves_the_order_and_the_keys_as_they_were() {
+    let folder = Folder::new("panic-held");
+    let path = folder.write("t.csv", "n,name\n3,b\n1,c\n2,a\n");
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut sheet = Sheet::new(Table::open(&path).unwrap());
+        sheet.panic_in_sort(2);
+        answer(&mut sheet, "t.csv", true, &taken, &move |r| drop(to.send(r)));
+    });
+    let key = |column| Key { column, descending: false };
+    asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 1, keys: vec![key(0)], row: 2 });
+    asks.send(GridMessage::Sort { seq: 2, col: 1, row: 0 }).unwrap();
+    assert_eq!(
+        replies.recv().unwrap(),
+        Reply::SortRefused { seq: 2, message: format!("t.csv couldn't be sorted or filtered: {PANICKED}.") }
+    );
+    asks.send(GridMessage::Rows { seq: 3, from: 0, to: 3, left: 0, right: 2 }).unwrap();
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["1", "c"], ["2", "a"], ["3", "b"]], "still in the first sort's order, as the page's marks say");
+    asks.send(GridMessage::Sort { seq: 4, col: 1, row: 0 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 4, keys: vec![key(0), key(1)], row: 0 }, "the keys too are as they were");
+    drop(asks);
+    worker.join().unwrap();
 }
 ```

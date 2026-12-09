@@ -378,11 +378,23 @@ pub trait Sorts: Source {
 pub struct Sheet {
     table: Table,
     sorted: Option<(Whole, Vec<u32>)>,
+    #[cfg(feature = "test-hooks")]
+    fault: (usize, Option<usize>),
 }
 
 impl Sheet {
     pub fn new(table: Table) -> Sheet {
-        Sheet { table, sorted: None }
+        Sheet {
+            table,
+            sorted: None,
+            #[cfg(feature = "test-hooks")]
+            fault: (0, None),
+        }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn panic_in_sort(&mut self, call: usize) {
+        self.fault = (0, Some(call));
     }
 }
 
@@ -425,20 +437,37 @@ impl Sorts for Sheet {
             self.sorted = None;
             return Ok(at.map_or(0, |at| at as usize));
         }
-        let (whole, before) = match self.sorted.take() {
-            Some((whole, order)) => (whole, Some(order)),
-            None => (self.table.whole()?, None),
+        let fresh = match self.sorted {
+            Some(_) => None,
+            None => Some(self.table.whole()?),
         };
+        let Some(whole) = fresh.as_ref().or(self.sorted.as_ref().map(|(whole, _)| whole)) else {
+            return Err(NotHeld::Failed(table::Error("no table held to sort".into())));
+        };
+        #[cfg(feature = "test-hooks")]
+        {
+            self.fault.0 += 1;
+            assert!(self.fault.1 != Some(self.fault.0), "a fault put in the sort by the tests");
+        }
         let stop = self.table.stop().clone();
         let sorted = table::reserve_sort(whole.sort_estimate(keys)).and_then(|_reserved| Ok(whole.sorted_until(keys, None, &stop)?));
         match sorted {
             Ok(order) => {
                 let place = at.and_then(|at| order.iter().position(|&r| r == at)).unwrap_or(0);
-                self.sorted = Some((whole, order));
+                match fresh {
+                    Some(whole) => self.sorted = Some((whole, order)),
+                    None => {
+                        if let Some((_, held)) = self.sorted.as_mut() {
+                            *held = order;
+                        }
+                    }
+                }
                 Ok(place)
             }
             Err(e) => {
-                self.sorted = before.filter(|_| !stop.stopped()).map(|order| (whole, order));
+                if stop.stopped() {
+                    self.sorted = None;
+                }
                 Err(e)
             }
         }
