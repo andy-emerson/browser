@@ -6893,6 +6893,10 @@ impl Browser {
                 testlog::event!("grid-ask", { "entry": id, "seq": seq, "filter": text.chars().count(), "row": row });
                 t.reader.ask(message);
             }
+            grid::GridMessage::Cancel { seq } => {
+                testlog::event!("grid-ask", { "entry": id, "seq": seq, "cancel": true });
+                t.reader.cancel(seq);
+            }
         }
     }
 
@@ -6930,6 +6934,7 @@ impl Browser {
             grid::Reply::FilterRefused { seq, message } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "filter-refused", "seq": seq, "message": message });
             }
+            grid::Reply::FilterStopped { seq } => testlog::event!("grid-reply", { "entry": id, "type": "filter-stopped", "seq": seq }),
         }
         let refused = match &reply {
             grid::Reply::SortRefused { message, .. } => Some(ui::NoticeKind::TableNotSorted(message.clone())),
@@ -11129,7 +11134,8 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
     return { active: document.activeElement ? (document.activeElement.dataset.mako || document.activeElement.id || document.activeElement.tagName) : null, \
              document: document.hasFocus(), name: t('#name'), filter: q('#filter') ? q('#filter').value : null, \
              filter_rect: q('#filter') ? (({ x, y, width, height }) => [x, y, width, height])(q('#filter').getBoundingClientRect()) : null, \
-             note: t('#note'), busy: t('#busy'), status: t('#status'), \
+             note: t('#note'), note_whole: q('#note') ? q('#note').scrollWidth <= q('#note').clientWidth && q('#note').scrollHeight <= q('#note').clientHeight : null, \
+             busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \
              strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, items }; })()";

@@ -39930,6 +39930,19 @@ def grid_named(st, label, name, drawn=True, tries=40):
     return None
 
 
+def grid_filled(st, label, tries=40):
+    """Probes until every cell drawn holds text (the wheel may still be
+    scrolling, and the rows it brings into view still on their way, when
+    the first answer comes); that probe, or the last one."""
+    g = None
+    for k in range(tries):
+        g = grid_probe(st, f"{label} {k}")
+        cells = grid_cells(g)
+        if cells and all(cells.values()):
+            break
+    return g
+
+
 def grid_cell_shown(st, entry, after, label, row, col):
     """Probes until cell (row, col) is the selected one and drawn."""
     return grid_named(st, label, f"{letters_of(col)}{row + 1}")
@@ -40098,13 +40111,15 @@ def scenario_table_select():
         t0, opened = table_typed(st, path, "e1", path.name)
         if not (opened and table_reply("e1", "rows", t0, "the first rows")):
             return
-        if grid_click(wid, grid_probe(st, "cancel first"), 0, 0) is None:
+        # B1, not A1 (selected already): its name shows the click has reached
+        # the page, as a click arriving after Ctrl+End would cancel the jump.
+        if grid_click(wid, grid_probe(st, "cancel first"), 0, 1) is None:
             return
-        if not grid_named(st, "cancel A1", "A1"):
+        if not grid_named(st, "cancel B1", "B1"):
             return
         xdo("key", "ctrl+End")
         g = next((g for g in (grid_probe(st, f"cancel after ctrl+End {k}") for k in range(40))
-                  if g and g.get("name") not in ("A1", None)), None)
+                  if g and g.get("name") not in ("B1", None)), None)
         if not g:
             check("tables: control: Ctrl+End moved the selection before the count", False)
             return
@@ -40240,7 +40255,9 @@ def scenario_table_errors():
         if not (opened and table_reply("e1", "rows", t, "the rows") and table_reply("e1", "counted", t, "counted", rows=1100)):
             return
         g = grid_probe(st, "first")
-        if grid_click(wid, g, 0, 0) is None:
+        # B1, not A1 (selected already): its name shows the click has reached
+        # the page before Ctrl+End is pressed.
+        if grid_click(wid, g, 0, 1) is None or not grid_named(st, "errors B1", "B1"):
             return
         t = time.time()
         xdo("key", "ctrl+End")
@@ -40345,9 +40362,12 @@ def scenario_table_scroll():
             return
         s = seen[fmt] = {"probe": grid_probe(st, f"{fmt} first"), "t probe": time.time()}
         g = s["probe"]
-        if grid_click(wid, g, 0, 0) is None:
+        # B1, not A1 (selected already): its name shows that the click has
+        # reached the page, as a click that came after Ctrl+End would cancel
+        # its jump to the end.
+        if grid_click(wid, g, 0, 1) is None:
             return
-        if not grid_named(st, f"{fmt}: A1", "A1"):
+        if not grid_named(st, f"{fmt}: B1", "B1"):
             return
         t, mark = time.time(), table_mark()
         s["t key"] = t
@@ -40372,7 +40392,7 @@ def scenario_table_scroll():
             t = time.time()
             xdo("click", "--repeat", "30", "4")
             if grid_rows_after("e1", t, f"{fmt}: the wheel"):
-                s["wheel"] = grid_probe(st, f"{fmt} wheel")
+                s["wheel"] = grid_filled(st, f"{fmt} wheel")
 
     def drive(st):
         wid = window_id()
@@ -41471,7 +41491,7 @@ def scenario_table_sort_scroll():
             t = time.time()
             xdo("click", "--repeat", "30", "5")
             if grid_rows_after("e1", t, f"{fmt}: the wheel"):
-                s["wheel"] = grid_probe(st, f"{fmt} sorted wheel")
+                s["wheel"] = grid_filled(st, f"{fmt} sorted wheel")
 
     def drive(st):
         wid = window_id()
@@ -41576,7 +41596,9 @@ def scenario_table_filter():
     "3 of 5 rows". A click on n's header sorts within the filter (9, 10,
     100), still 3 of 5. Then `town = 'Oslo'`, Enter: the reader answers
     filter-failed, the bar says "there is no column named town", and the
-    grid and status are unchanged. Escape: the field and the message are
+    grid and status are unchanged. Then `n IN (1, 2) AND name = 'a'`: its
+    longer message is shown whole (wrapped under the bar, nothing cut or
+    scrolled out of sight). Escape: the field and the message are
     cleared, the filter with them: all 5 rows, still sorted by n
     (9, 9, 10, 100, the empty cell last), "5 rows". Relaunched, the field
     is empty and every row is shown (a filter isn't kept)."""
@@ -41609,6 +41631,12 @@ def scenario_table_filter():
             return
         seen["error grid"] = next((p for p in (grid_probe(st, f"filter error shown {k}") for k in range(40))
                                    if (p or {}).get("note")), None)
+        t = grid_filter_typed(st, wid, seen["error grid"], "n IN (1, 2) AND name = 'a'", "filter long error", replace=True)
+        s = seen["long error"] = t and grid_sorted(st, "e1", t, "filter long error", kind="filter-failed")
+        if not s:
+            return
+        seen["long error grid"] = next((p for p in (grid_probe(st, f"filter long error shown {k}") for k in range(40))
+                                        if (p or {}).get("note") == s["reply"].get("message")), None)
         t = time.time()
         xdo("key", "Escape")
         seen["escape"] = grid_sorted(st, "e1", t, "filter escape", kind="filtered")
@@ -41648,6 +41676,12 @@ def scenario_table_filter():
           (e.get("reply") or {}).get("message") == "there is no column named town" and eg.get("note") == "there is no column named town"
           and eg.get("filter") == "town = 'Oslo'" and rows(eg, 3) == rows(sg, 3) and eg.get("status") == sg.get("status"),
           (e.get("reply"), eg.get("note"), eg.get("filter"), rows(eg, 3), eg.get("status")))
+    le = seen.get("long error") or {}
+    lg = seen.get("long error grid") or {}
+    check(f"{label}: a long message is shown whole, wrapped under the bar, not cut",
+          bool((le.get("reply") or {}).get("message")) and lg.get("note") == le["reply"]["message"]
+          and len(lg["note"]) > 80 and lg.get("note_whole") is True,
+          ((le.get("reply") or {}).get("message"), lg.get("note_whole")))
     x = seen.get("escape") or {}
     xg = x.get("grid") or {}
     check(f"{label}: Escape clears the field, its message and the filter; the sort stays",
@@ -41658,6 +41692,70 @@ def scenario_table_filter():
     check(f"{label}: a filter isn't kept over a restart: relaunched, the field is empty and every row shown",
           a.get("filter") == "" and grid_column(a, 0, 5) == ["10", "9", "", "100", "9"] and a.get("status") == "5 rows · 3 columns · CSV",
           (a.get("filter"), grid_column(a, 0, 5), a.get("status")))
+
+
+def scenario_table_filter_cancel():
+    """W7 T4: Escape stops a filter that is still running.
+
+    table-scroll's CSV of 1,000,000 rows (id, name, score). `id > 5`,
+    Enter, and Escape at once, while the reader is still reading the file
+    whole for it: the page asks the browser to cancel it, the reader
+    answers filter-stopped (the time from Escape is printed, a
+    measurement of this run, not a check), then answers the clear; the
+    field is empty, no message, and every row is shown, the file's first
+    rows first."""
+    folder = table_folder()
+    n = 1_000_000
+    csv = folder / "million.csv"
+    with open(csv, "w") as f:
+        f.write("id,name,score\n")
+        f.writelines(f"{r},name{r},{r * 7 % 1000}\n" for r in range(n))
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, csv, "e1", csv.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows")
+                and table_reply("e1", "counted", t, "counted", rows=n, timeout=120) and grid_named(st, "cancel A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "cancel before"), "id > 5", "filter cancel")
+        if t is None:
+            return
+        ask = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "filter" in e["detail"],
+                     "the filter asked for", after=t)
+        if not ask:
+            return
+        escape = time.time()
+        xdo("key", "Escape")
+        seq = ask["detail"]["seq"]
+        seen["cancel"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"].get("cancel") is True
+                                and e["detail"]["seq"] == seq, "the cancel asked for", after=escape)
+        seen["stopped"] = table_reply("e1", "filter-stopped", escape, "the filter stopped", seq=seq, timeout=60)
+        if seen["stopped"]:
+            seen["t"] = seen["stopped"]["t"] - escape
+            print(f"     Escape to filter-stopped: {seen['t']:.2f} s")
+        cleared = table_reply("e1", "filtered", escape, "the clear answered", timeout=60)
+        seen["cleared"] = cleared and cleared["detail"]
+        rows = cleared and grid_rows_after("e1", cleared["t"], "the rows after the clear")
+        seen["after"] = rows and next((p for p in (grid_probe(st, f"cancel after {k}") for k in range(40))
+                                       if (p or {}).get("busy") == "" and selected_text(p)), None)
+
+    try:
+        steps_run(None, drive)
+    finally:
+        for f in folder.iterdir():
+            f.unlink()
+    label = "W7 table filter cancel"
+    check(f"{label}: Escape while a filter runs asks the reader to stop it, and it answers filter-stopped",
+          bool(seen.get("cancel")) and bool(seen.get("stopped")), (bool(seen.get("cancel")), bool(seen.get("stopped"))))
+    g = seen.get("after") or {}
+    check(f"{label}: then the field is empty, no message, and every row is shown in the file's order",
+          (seen.get("cleared") or {}).get("seq", 0) > ((seen.get("stopped") or {}).get("detail") or {}).get("seq", 0)
+          and g.get("filter") == "" and g.get("note") == "" and grid_cells(g).get((0, 0)) == "0"
+          and g.get("status") == "1,000,000 rows · 3 columns · CSV",
+          (seen.get("cleared"), g.get("filter"), g.get("note"), grid_cells(g).get((0, 0)), g.get("status")))
 
 
 def scenario_table_filter_refused():
@@ -42447,6 +42545,7 @@ SCENARIOS = {
     "table-sort-scroll": scenario_table_sort_scroll,
     "table-filter": scenario_table_filter,
     "table-filter-refused": scenario_table_filter_refused,
+    "table-filter-cancel": scenario_table_filter_cancel,
     "markdown-table-links": scenario_markdown_table_links,
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,

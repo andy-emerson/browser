@@ -2411,11 +2411,12 @@ fn a_filter_outside_the_subset_is_an_error_saying_why() {
     assert_eq!(parsed_error("\"last name\" = 'a'"), "there is no column named \"last name\"");
     assert_eq!(parsed_error("nope = \"ann\""), "there is no column named nope");
     assert_eq!(parsed_error("name = \"ann\""), "there is no column named \"ann\" (a value is written in single quotes: 'ann')");
+    assert_eq!(parsed_error("\"ann\" = name"), "there is no column named \"ann\" (a value is written in single quotes: 'ann')");
     assert_eq!(parsed_error("n = name"), "n = name compares two columns: a filter compares a column with a value");
     assert_eq!(parsed_error("n = NULL"), "a comparison with NULL is never true: write n IS NULL, or n IS NOT NULL");
     assert_eq!(parsed_error("NULL != n"), "a comparison with NULL is never true: write n IS NULL, or n IS NOT NULL");
-    let subset = "isn't part of a filter, which compares a column with a value (=, !=, <, >, <=, >=), \
-                  asks IS NULL or IS NOT NULL, and joins these with AND, OR, NOT and parentheses";
+    let subset = "isn't part of a filter: compare a column with a value (= != < > <= >=) or ask IS NULL, \
+                  joined by AND, OR, NOT and parentheses";
     for (text, shown) in [
         ("n IN (1, 2)", "n IN (1, 2)"),
         ("n BETWEEN 1 AND 2", "n BETWEEN 1 AND 2"),
@@ -2501,3 +2502,93 @@ fn a_typed_filter_on_a_csv_file_compares_numbers_and_dates_as_such() {
 }
 ```
 
+```rust
+#[test]
+fn a_column_named_like_a_word_of_sql_s_is_hinted_into_double_quotes() {
+    let schema = Schema::new(vec![
+        Field::new("user", DataType::Utf8, true),
+        Field::new("where", DataType::Int64, true),
+        Field::new("n", DataType::Int64, true),
+    ]);
+    let error = |text: &str| parse_filter(text, &schema).unwrap_err().0;
+    assert!(
+        error("where = 1").ends_with("(where is also a word of SQL's: write the column's name in double quotes, \"where\")"),
+        "{}",
+        error("where = 1")
+    );
+    assert_eq!(parse_filter("\"where\" = 1", &schema).unwrap(), Some(cmp(1, Op::Eq, "1")), "quoted, it is the column");
+    assert_eq!(parse_filter("\"user\" = 'a'", &schema).unwrap(), Some(cmp(0, Op::Eq, "a")));
+    let plain = error("n = 1 AND nope = 2");
+    assert_eq!(plain, "there is no column named nope", "no hint where quoting wouldn't help");
+}
+
+#[test]
+fn a_value_too_long_to_show_is_cut_in_its_error() {
+    let dir = folder("filter-cut");
+    let path = dir.join("t.csv");
+    std::fs::write(&path, "n\n1\n").unwrap();
+    let t = Table::open(&path).unwrap();
+    let long = "x".repeat(200);
+    let message = t.check_filter(&parse_filter(&format!("n = '{long}'"), t.schema()).unwrap().unwrap()).unwrap_err().0;
+    assert_eq!(message, format!("{}… can't be compared with n, a column of Int64", "x".repeat(60)));
+}
+
+#[test]
+fn minus_zero_equals_zero_and_nan_is_above_every_number() {
+    let dir = folder("filter-zero");
+    let path = dir.join("zero.arrow");
+    let x: ArrayRef = Arc::new(Float64Array::from(vec![Some(-0.0), Some(0.0), Some(1.0), Some(f64::NAN), None, Some(-1.0)]));
+    write(Format::Ipc, &path, &[RecordBatch::try_from_iter(vec![("x", x)]).unwrap()], None);
+    let (t, whole) = held_whole(&path);
+    let keep = |text: &str| whole.filtered(&parse_filter(text, t.schema()).unwrap().unwrap()).unwrap();
+    assert_eq!(keep("x = 0"), [0, 1], "-0 = 0, as in SQL");
+    assert_eq!(keep("x = -0"), [0, 1]);
+    assert_eq!(keep("x >= 0"), [0, 1, 2, 3], "NaN is above every number, as in Postgres");
+    assert_eq!(keep("x < 0"), [5]);
+    assert_eq!(keep("x != 0"), [2, 3, 5]);
+    assert_eq!(keep("x = 'NaN'"), [3], "NaN equals NaN, as in Postgres");
+    assert_eq!(keep("x IS NULL"), [4]);
+}
+
+#[test]
+fn a_filter_stops_at_its_stop_and_a_cancel_stops_only_the_work() {
+    let dir = folder("filter-stop");
+    let path = dir.join("t.csv");
+    std::fs::write(&path, "n\n1\n2\n3\n").unwrap();
+    let (t, whole) = held_whole(&path);
+    let filter = parse_filter("n = 1 OR n = 2 OR n = 3 OR n = 4", t.schema()).unwrap().unwrap();
+    let stop = Stop::default();
+    assert_eq!(whole.filtered_until(&filter, &stop).unwrap(), [0, 1, 2]);
+    stop.stop();
+    assert_eq!(whole.filtered_until(&filter, &stop).unwrap_err().0, STOPPED);
+    let reader = Stop::default();
+    let cancel = Stop::default();
+    let either = reader.or(&cancel);
+    assert!(!either.stopped());
+    cancel.stop();
+    assert!(either.stopped() && !reader.stopped(), "a cancel stops the work, not the reader");
+    let either = Stop::default().or(&Stop::default());
+    let gone = Stop::default();
+    let both = gone.or(&Stop::default());
+    gone.stop();
+    assert!(both.stopped() && !either.stopped(), "the reader's stop stops the work too");
+}
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_filter_checks_its_stop_at_every_part_of_its_tree() {
+    let dir = folder("filter-checks");
+    let path = dir.join("t.csv");
+    std::fs::write(&path, "n\n1\n2\n3\n").unwrap();
+    let (t, whole) = held_whole(&path);
+    let filter = parse_filter("n = 1 OR n = 2 OR n = 3 OR n = 4", t.schema()).unwrap().unwrap();
+    let stop = Stop::after(usize::MAX);
+    whole.filtered_until(&filter, &stop).unwrap();
+    assert_eq!(whole.batches.len(), 1, "control: one batch");
+    assert_eq!(stop.checks(), 1 + 7, "one a batch, and one at each of the tree's 3 ORs and 4 comparisons");
+    let stop = Stop::after(4);
+    assert_eq!(whole.filtered_until(&filter, &stop).unwrap_err().0, STOPPED, "stopped inside the batch");
+}
+```

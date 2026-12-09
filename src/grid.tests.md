@@ -121,7 +121,7 @@ impl Sorts for Fake {
         Ok(at.and_then(|at| self.ids.iter().position(|&id| id == at)).unwrap_or(0))
     }
 
-    fn filter(&mut self, text: &str, row: usize) -> Result<Filtered, NotFiltered> {
+    fn filter(&mut self, text: &str, row: usize, _cancel: &table::Stop) -> Result<Filtered, NotFiltered> {
         assert!(!self.panic, "a filter that fails unexpectedly");
         if let Some(refused) = &self.refuse {
             return Err(NotFiltered::NotHeld(refused.clone()));
@@ -129,7 +129,7 @@ impl Sorts for Fake {
         if text == "wrong" {
             return Err(NotFiltered::Wrong(table::Error("\u{202e}wrong".into())));
         }
-        Ok(Filtered { row, rows: self.rows.len(), total: self.rows.len() })
+        Ok(Filtered { row, rows: Some(self.rows.len()), total: Some(self.rows.len()) })
     }
 }
 
@@ -574,7 +574,7 @@ fn waiting_asks_are_answered_as_the_last_of_each_and_the_count_comes_after_the_f
     asks.send(GridMessage::Cell { seq: 4, row: 5, col: 2 }).unwrap();
     let worker = std::thread::spawn(move || {
         let mut fake = Fake::new(10, 100);
-        answer(&mut fake, "t.csv", false, &taken, &move |r| drop(to.send(r)));
+        answer(&mut fake, "t.csv", false, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
         fake
     });
     assert_eq!(replies.recv().unwrap(), Reply::Cell { seq: 4, row: 5, col: 2, text: Some("c5".into()), cut: false, error: None });
@@ -596,7 +596,7 @@ fn no_count_before_the_first_rows_are_asked_for() {
     asks.send(GridMessage::Cell { seq: 1, row: 0, col: 0 }).unwrap();
     drop(asks);
     let mut fake = Fake::new(3, 100);
-    answer(&mut fake, "t.csv", false, &taken, &move |r| drop(to.send(r)));
+    answer(&mut fake, "t.csv", false, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     assert!(!fake.counted);
     assert!(matches!(replies.try_recv(), Ok(Reply::Cell { seq: 1, .. })));
     assert!(replies.try_recv().is_err());
@@ -651,7 +651,7 @@ fn a_sort_is_answered_with_its_keys_and_the_selected_row_s_place() {
     let (to, replies) = mpsc::channel();
     let worker = std::thread::spawn(move || {
         let mut fake = Fake::new(5, 100);
-        answer(&mut fake, "t.csv", true, &taken, &move |r| drop(to.send(r)));
+        answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     });
     asks.send(GridMessage::Sort { seq: 1, col: 0, row: 1 }).unwrap();
     assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 1, keys: vec![Key { column: 0, descending: false }], row: 1 });
@@ -675,7 +675,7 @@ fn a_refused_sort_leaves_the_order_and_the_keys_as_they_were() {
     asks.send(GridMessage::Sort { seq: 1, col: 1, row: 0 }).unwrap();
     asks.send(GridMessage::Rows { seq: 2, from: 0, to: 3, left: 1, right: 2 }).unwrap();
     drop(asks);
-    answer(&mut fake, "t.csv", true, &taken, &move |r| drop(to.send(r)));
+    answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     assert_eq!(
         replies.recv().unwrap(),
         Reply::SortRefused { seq: 1, message: "t.csv is too large to sort or filter in the memory available now.".into() }
@@ -688,7 +688,7 @@ fn a_refused_sort_leaves_the_order_and_the_keys_as_they_were() {
     fake.refuse = Some(NotHeld::Unknown);
     asks.send(GridMessage::Sort { seq: 3, col: 1, row: 0 }).unwrap();
     let worker = std::thread::spawn(move || {
-        answer(&mut fake, "t.parquet", true, &taken, &move |r| drop(to.send(r)));
+        answer(&mut fake, "t.parquet", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
         fake
     });
     assert_eq!(
@@ -702,7 +702,7 @@ fn a_refused_sort_leaves_the_order_and_the_keys_as_they_were() {
     let (to, replies) = mpsc::channel();
     asks.send(GridMessage::Sort { seq: 4, col: 1, row: 0 }).unwrap();
     drop(asks);
-    answer(&mut fake, "t.csv", true, &taken, &move |r| drop(to.send(r)));
+    answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     assert_eq!(
         replies.recv().unwrap(),
         Reply::Sorted { seq: 4, keys: vec![Key { column: 1, descending: false }], row: 0 },
@@ -795,7 +795,7 @@ fn a_stopped_reader_sends_nothing_not_even_that_it_opened() {
     drop(asks);
     let stop = table::Stop::default();
     stop.stop();
-    serve(&path, None, stop, &taken, &move |r| drop(to.send(r)));
+    serve(&path, None, stop, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     assert_eq!(replies.try_iter().collect::<Vec<_>>(), []);
 }
 
@@ -809,7 +809,7 @@ fn a_reader_stopped_during_its_batch_read_sends_nothing_after_it() {
         let (to, replies) = mpsc::channel();
         asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
         drop(asks);
-        serve(&path, None, stop.clone(), &taken, &move |r| drop(to.send(r)));
+        serve(&path, None, stop.clone(), &Cancels::default(), &taken, &move |r| drop(to.send(r)));
         (replies.try_iter().map(|r| match r {
             Reply::Opened { .. } => "opened",
             Reply::Sorted { .. } => "sorted",
@@ -841,7 +841,7 @@ fn a_sort_that_panics_is_answered_as_refused() {
     asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
     asks.send(GridMessage::Sort { seq: 2, col: 0, row: 0 }).unwrap();
     drop(asks);
-    answer(&mut fake, "t.csv", true, &taken, &move |r| drop(to.send(r)));
+    answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     let message = format!("t.csv couldn't be sorted or filtered: {PANICKED}.");
     assert_eq!(
         replies.try_iter().collect::<Vec<_>>(),
@@ -862,7 +862,7 @@ fn a_sort_that_panics_after_the_table_is_held_leaves_the_order_and_the_keys_as_t
     let worker = std::thread::spawn(move || {
         let mut sheet = Sheet::new(Table::open(&path).unwrap());
         sheet.panic_in_sort(2);
-        answer(&mut sheet, "t.csv", true, &taken, &move |r| drop(to.send(r)));
+        answer(&mut sheet, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     });
     let key = |column| Key { column, descending: false };
     asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
@@ -922,11 +922,11 @@ fn a_filter_is_answered_with_n_of_m_and_composes_with_the_sort() {
         row
     };
     assert_eq!(rows(1).len(), 5);
-    assert_eq!(filter(2, "n >= 9", 3), Reply::Filtered { seq: 2, rows: 4, total: 5, row: 2 }, "100's row, fourth, is third of four");
+    assert_eq!(filter(2, "n >= 9", 3), Reply::Filtered { seq: 2, rows: Some(4), total: Some(5), row: 2 }, "100's row, fourth, is third of four");
     assert_eq!(rows(3), [["10", "b"], ["9", "a"], ["100", "a"], ["9", "c"]], "as numbers, in the file's order");
     assert_eq!(sort(4, 0, 2), 3, "sorted within the filter: 100 last");
     assert_eq!(rows(5), [["9", "a"], ["9", "c"], ["10", "b"], ["100", "a"]]);
-    assert_eq!(filter(6, "name = 'a'", 3), Reply::Filtered { seq: 6, rows: 2, total: 5, row: 1 }, "a new filter keeps the sort");
+    assert_eq!(filter(6, "name = 'a'", 3), Reply::Filtered { seq: 6, rows: Some(2), total: Some(5), row: 1 }, "a new filter keeps the sort");
     assert_eq!(rows(7), [["9", "a"], ["100", "a"]]);
     assert_eq!(
         filter(8, "nope = 1", 0),
@@ -938,15 +938,15 @@ fn a_filter_is_answered_with_n_of_m_and_composes_with_the_sort() {
         Reply::FilterFailed { seq: 9, message: "ten can't be compared with n, a column of Int64".into() }
     );
     assert_eq!(rows(10), [["9", "a"], ["100", "a"]]);
-    assert_eq!(filter(11, "", 1), Reply::Filtered { seq: 11, rows: 5, total: 5, row: 3 }, "cleared: still sorted, 100 fourth");
+    assert_eq!(filter(11, "", 1), Reply::Filtered { seq: 11, rows: Some(5), total: Some(5), row: 3 }, "cleared: still sorted, 100 fourth");
     assert_eq!(rows(12), [["9", "a"], ["9", "c"], ["10", "b"], ["100", "a"], ["", "c"]]);
-    assert_eq!(filter(13, "n < 0", 0), Reply::Filtered { seq: 13, rows: 0, total: 5, row: 0 });
+    assert_eq!(filter(13, "n < 0", 0), Reply::Filtered { seq: 13, rows: Some(0), total: Some(5), row: 0 });
     assert_eq!(rows(14), Vec::<Vec<String>>::new());
     assert_eq!(sort(15, 0, 0), 0, "descending, still filtered");
     assert_eq!(sort(16, 0, 0), 0, "unsorted, still filtered");
-    assert_eq!(filter(17, "n IS NULL OR n > 50", 0), Reply::Filtered { seq: 17, rows: 2, total: 5, row: 0 });
+    assert_eq!(filter(17, "n IS NULL OR n > 50", 0), Reply::Filtered { seq: 17, rows: Some(2), total: Some(5), row: 0 });
     assert_eq!(rows(18), [["", "c"], ["100", "a"]], "the file's order");
-    assert_eq!(filter(19, "  ", 1), Reply::Filtered { seq: 19, rows: 5, total: 5, row: 3 }, "unfiltered and unsorted: 100 is the file's fourth");
+    assert_eq!(filter(19, "  ", 1), Reply::Filtered { seq: 19, rows: Some(5), total: Some(5), row: 3 }, "unfiltered and unsorted: 100 is the file's fourth");
     assert_eq!(rows(20), [["10", "b"], ["9", "a"], ["", "c"], ["100", "a"], ["9", "c"]]);
 }
 
@@ -958,12 +958,12 @@ fn a_filter_refused_or_failing_is_answered_and_the_reader_goes_on() {
     asks.send(GridMessage::Filter { seq: 1, text: "wrong".into(), row: 0 }).unwrap();
     asks.send(GridMessage::Filter { seq: 2, text: "right".into(), row: 2 }).unwrap();
     drop(asks);
-    answer(&mut fake, "t.csv", true, &taken, &move |r| drop(to.send(r)));
+    answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     assert_eq!(
         replies.try_iter().collect::<Vec<_>>(),
         [
             Reply::FilterFailed { seq: 1, message: "⟨U+202E⟩wrong".into() },
-            Reply::Filtered { seq: 2, rows: 3, total: 3, row: 2 },
+            Reply::Filtered { seq: 2, rows: Some(3), total: Some(3), row: 2 },
         ],
         "a failure's message is inert"
     );
@@ -972,7 +972,7 @@ fn a_filter_refused_or_failing_is_answered_and_the_reader_goes_on() {
     fake.refuse = Some(NotHeld::TooLarge { estimate: 10, available: 1 });
     asks.send(GridMessage::Filter { seq: 3, text: "n = 1".into(), row: 0 }).unwrap();
     drop(asks);
-    answer(&mut fake, "big.csv", true, &taken, &move |r| drop(to.send(r)));
+    answer(&mut fake, "big.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     assert_eq!(
         replies.try_iter().collect::<Vec<_>>(),
         [Reply::FilterRefused { seq: 3, message: "big.csv is too large to sort or filter in the memory available now.".into() }]
@@ -984,7 +984,7 @@ fn a_filter_refused_or_failing_is_answered_and_the_reader_goes_on() {
     asks.send(GridMessage::Filter { seq: 4, text: "n = 1".into(), row: 0 }).unwrap();
     asks.send(GridMessage::Filter { seq: 5, text: "n = 1".into(), row: 0 }).unwrap();
     drop(asks);
-    answer(&mut fake, "t.csv", true, &taken, &move |r| drop(to.send(r)));
+    answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     let message = format!("t.csv couldn't be sorted or filtered: {FILTER_PANICKED}.");
     assert_eq!(
         replies.try_iter().collect::<Vec<_>>(),
@@ -998,12 +998,12 @@ fn a_sheet_s_filter_is_checked_before_the_table_is_read() {
     let path = folder.write("t.csv", "n,name\n10,b\n9,a\n");
     let mut sheet = Sheet::new(Table::open(&path).unwrap());
     assert_eq!(
-        sheet.filter("n = 1 AND", 0),
+        sheet.filter("n = 1 AND", 0, &table::Stop::default()),
         Err(NotFiltered::Wrong(table::Error("Expected: an expression, found: the end".into()))),
         "a filter that doesn't parse is an error before the table is read"
     );
-    assert_eq!(sheet.filter("", 1), Ok(Filtered { row: 1, rows: 2, total: 2 }), "no filter to clear: the file as it is");
-    assert_eq!(sheet.filter("n > 9", 0), Ok(Filtered { row: 0, rows: 1, total: 2 }));
+    assert_eq!(sheet.filter("", 1, &table::Stop::default()), Ok(Filtered { row: 1, rows: None, total: None }), "no filter to clear: no count is made");
+    assert_eq!(sheet.filter("n > 9", 0, &table::Stop::default()), Ok(Filtered { row: 0, rows: Some(1), total: Some(2) }));
     assert_eq!(sheet.rows(0, 5).unwrap(), [["10", "b"]]);
 }
 ```
@@ -1023,12 +1023,12 @@ fn a_filter_that_panics_after_the_table_is_held_leaves_the_rows_and_the_sort_as_
     let worker = std::thread::spawn(move || {
         let mut sheet = Sheet::new(Table::open(&path).unwrap());
         sheet.panic_in_sort(3);
-        answer(&mut sheet, "t.csv", true, &taken, &move |r| drop(to.send(r)));
+        answer(&mut sheet, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     });
     asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
     assert!(matches!(replies.recv().unwrap(), Reply::Sorted { seq: 1, .. }));
     asks.send(GridMessage::Filter { seq: 2, text: "n > 1".into(), row: 0 }).unwrap();
-    assert_eq!(replies.recv().unwrap(), Reply::Filtered { seq: 2, rows: 2, total: 3, row: 0 });
+    assert_eq!(replies.recv().unwrap(), Reply::Filtered { seq: 2, rows: Some(2), total: Some(3), row: 0 });
     asks.send(GridMessage::Filter { seq: 3, text: "n > 2".into(), row: 0 }).unwrap();
     assert_eq!(
         replies.recv().unwrap(),
@@ -1038,7 +1038,37 @@ fn a_filter_that_panics_after_the_table_is_held_leaves_the_rows_and_the_sort_as_
     let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
     assert_eq!(texts(&lines), [["2", "a"], ["3", "b"]], "still the earlier filter, sorted");
     asks.send(GridMessage::Filter { seq: 5, text: "".into(), row: 0 }).unwrap();
-    assert_eq!(replies.recv().unwrap(), Reply::Filtered { seq: 5, rows: 3, total: 3, row: 1 }, "cleared: 2 is second, sorted");
+    assert_eq!(replies.recv().unwrap(), Reply::Filtered { seq: 5, rows: Some(3), total: Some(3), row: 1 }, "cleared: 2 is second, sorted");
+    drop(asks);
+    worker.join().unwrap();
+}
+```
+
+```rust
+#[test]
+fn a_cancelled_filter_is_answered_as_stopped_and_changes_nothing() {
+    let folder = Folder::new("filter-cancel");
+    let path = folder.write("t.csv", "n,name\n3,b\n1,c\n2,a\n");
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let cancels = std::sync::Arc::new(Cancels::default());
+    let shared = cancels.clone();
+    let worker = std::thread::spawn(move || {
+        let mut sheet = Sheet::new(Table::open(&path).unwrap());
+        answer(&mut sheet, "t.csv", true, &shared, &taken, &move |r| drop(to.send(r)));
+    });
+    asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
+    assert!(matches!(replies.recv().unwrap(), Reply::Sorted { seq: 1, .. }));
+    asks.send(GridMessage::Filter { seq: 2, text: "n > 1".into(), row: 0 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::Filtered { seq: 2, rows: Some(2), total: Some(3), row: 0 });
+    cancels.cancel(3);
+    asks.send(GridMessage::Filter { seq: 3, text: "n > 2".into(), row: 0 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::FilterStopped { seq: 3 }, "cancelled before it started");
+    asks.send(GridMessage::Rows { seq: 4, from: 0, to: 3, left: 0, right: 2 }).unwrap();
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["2", "a"], ["3", "b"]], "the earlier filter, sorted, as it was");
+    asks.send(GridMessage::Filter { seq: 5, text: "n > 2".into(), row: 0 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::Filtered { seq: 5, rows: Some(1), total: Some(3), row: 0 }, "a later filter runs");
     drop(asks);
     worker.join().unwrap();
 }

@@ -126,6 +126,7 @@ pub enum GridMessage {
     Cell { seq: u64, row: usize, col: usize },
     Sort { seq: u64, col: usize, row: usize },
     Filter { seq: u64, text: String, row: usize },
+    Cancel { seq: u64 },
 }
 ```
 
@@ -418,14 +419,14 @@ arrows do (they move the selected cell, D258), so it isn't done.
 ```rust
 pub trait Sorts: Source {
     fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld>;
-    fn filter(&mut self, text: &str, row: usize) -> Result<Filtered, NotFiltered>;
+    fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop) -> Result<Filtered, NotFiltered>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Filtered {
     pub row: usize,
-    pub rows: usize,
-    pub total: usize,
+    pub rows: Option<usize>,
+    pub total: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -436,6 +437,7 @@ pub enum NotFiltered {
 
 pub struct Sheet {
     table: Table,
+    reader: table::Stop,
     held: Option<Held>,
     #[cfg(feature = "test-hooks")]
     fault: (usize, Option<usize>),
@@ -456,6 +458,7 @@ struct Arranged {
 impl Sheet {
     pub fn new(table: Table) -> Sheet {
         Sheet {
+            reader: table.stop().clone(),
             table,
             held: None,
             #[cfg(feature = "test-hooks")]
@@ -485,41 +488,45 @@ impl Sheet {
             self.held = None;
             return Ok(at.map_or(0, |at| at as usize));
         }
-        let fresh = match self.held {
-            Some(_) => None,
-            None => Some(Held { whole: self.table.whole()?, keys: Vec::new(), kept: None, sorted: None }),
-        };
-        let Some(held) = fresh.as_ref().or(self.held.as_ref()) else {
-            return Err(NotHeld::Failed(table::Error("no table held to sort or filter".into())));
-        };
-        #[cfg(feature = "test-hooks")]
-        fault(&mut self.fault);
         let stop = self.table.stop().clone();
-        match held.arranged(keys, filter, &stop) {
-            Ok(arranged) => {
-                let Some(mut held) = fresh.or_else(|| self.held.take()) else {
-                    return Err(NotHeld::Failed(table::Error("no table held to sort or filter".into())));
-                };
-                if let Some(kept) = arranged.kept {
-                    held.kept = kept;
-                }
-                held.keys = keys.to_vec();
-                held.sorted = arranged.sorted;
-                let place = at.and_then(|at| held.order().iter().position(|&r| r == at)).unwrap_or(0);
-                self.held = Some(held);
-                Ok(place)
+        let place = |held: &Held| at.and_then(|at| held.order().iter().position(|&r| r == at)).unwrap_or(0);
+        let made = match &mut self.held {
+            Some(held) => {
+                #[cfg(feature = "test-hooks")]
+                fault(&mut self.fault);
+                held.arranged(keys, filter, &stop).map(|arranged| {
+                    held.apply(keys, arranged);
+                    place(held)
+                })
             }
-            Err(e) => {
-                if stop.stopped() {
-                    self.held = None;
-                }
-                Err(e)
+            None => {
+                let mut held = Held { whole: self.table.whole()?, keys: Vec::new(), kept: None, sorted: None };
+                #[cfg(feature = "test-hooks")]
+                fault(&mut self.fault);
+                held.arranged(keys, filter, &stop).map(|arranged| {
+                    held.apply(keys, arranged);
+                    let at = place(&held);
+                    self.held = Some(held);
+                    at
+                })
             }
+        };
+        if made.is_err() && self.reader.stopped() {
+            self.held = None;
         }
+        made
     }
 }
 
 impl Held {
+    fn apply(&mut self, keys: &[SortKey], arranged: Arranged) {
+        if let Some(kept) = arranged.kept {
+            self.kept = kept;
+        }
+        self.keys = keys.to_vec();
+        self.sorted = arranged.sorted;
+    }
+
     fn order(&self) -> &[u32] {
         self.sorted.as_deref().or(self.kept.as_deref()).unwrap_or_default()
     }
@@ -529,7 +536,7 @@ impl Held {
             None => None,
             Some(None) => Some(None),
             Some(Some(filter)) => {
-                let _reserved = table::reserve_sort(self.whole.filter_estimate())?;
+                let _reserved = table::reserve_sort(self.whole.filter_estimate(filter))?;
                 Some(Some(self.whole.filtered_until(filter, stop)?))
             }
         };
@@ -582,21 +589,20 @@ impl Sorts for Sheet {
         self.arrange(keys, None, row)
     }
 
-    fn filter(&mut self, text: &str, row: usize) -> Result<Filtered, NotFiltered> {
+    fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop) -> Result<Filtered, NotFiltered> {
         let filter = table::parse_filter(text, self.table.schema()).map_err(NotFiltered::Wrong)?;
         if let Some(filter) = &filter {
             self.table.check_filter(filter).map_err(NotFiltered::Wrong)?;
         }
         let keys = self.held.as_ref().map(|h| h.keys.clone()).unwrap_or_default();
         let before = self.held.as_ref().map(|h| h.whole.row_count());
-        let row = self.arrange(&keys, Some(filter.as_ref()), row).map_err(NotFiltered::NotHeld)?;
+        self.table.stop_with(self.reader.or(cancel));
+        let arranged = self.arrange(&keys, Some(filter.as_ref()), row);
+        self.table.stop_with(self.reader.clone());
+        let row = arranged.map_err(NotFiltered::NotHeld)?;
         let (rows, total) = match (&self.held, before) {
-            (Some(held), _) => (held.order().len(), held.whole.row_count()),
-            (None, Some(total)) => (total, total),
-            (None, None) => {
-                let total = self.table.row_count().map_err(|e| NotFiltered::NotHeld(NotHeld::Failed(e)))?;
-                (total, total)
-            }
+            (Some(held), _) => (Some(held.order().len()), Some(held.whole.row_count())),
+            (None, total) => (total, total),
         };
         Ok(Filtered { row, rows, total })
     }
@@ -699,9 +705,10 @@ pub enum Reply {
     Cell { seq: u64, row: usize, col: usize, text: Option<String>, cut: bool, error: Option<String> },
     Sorted { seq: u64, keys: Vec<Key>, row: usize },
     SortRefused { seq: u64, message: String },
-    Filtered { seq: u64, rows: usize, total: usize, row: usize },
+    Filtered { seq: u64, rows: Option<usize>, total: Option<usize>, row: usize },
     FilterFailed { seq: u64, message: String },
     FilterRefused { seq: u64, message: String },
+    FilterStopped { seq: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -761,20 +768,60 @@ pub const MOVED: &str = "Its name now leads to another file.";
 pub struct Reader {
     asks: mpsc::Sender<GridMessage>,
     stop: table::Stop,
+    cancels: std::sync::Arc<Cancels>,
+}
+
+#[derive(Debug, Default)]
+pub struct Cancels {
+    up_to: std::sync::atomic::AtomicU64,
+    running: std::sync::Mutex<Option<(u64, table::Stop)>>,
+}
+
+impl Cancels {
+    fn running(&self) -> std::sync::MutexGuard<'_, Option<(u64, table::Stop)>> {
+        self.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn cancel(&self, seq: u64) {
+        self.up_to.fetch_max(seq, std::sync::atomic::Ordering::SeqCst);
+        if let Some((at, stop)) = self.running().as_ref() {
+            if *at <= seq {
+                stop.stop();
+            }
+        }
+    }
+
+    fn start(&self, seq: u64) -> table::Stop {
+        let stop = table::Stop::default();
+        *self.running() = Some((seq, stop.clone()));
+        if self.up_to.load(std::sync::atomic::Ordering::SeqCst) >= seq {
+            stop.stop();
+        }
+        stop
+    }
+
+    fn end(&self) {
+        *self.running() = None;
+    }
 }
 
 impl Reader {
     pub fn open(path: PathBuf, judged: Option<Reach>, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
         let (asks, taken) = mpsc::channel();
         let (name, answer, stop) = (shown(&file_name(&path)), reply.clone(), table::Stop::default());
-        let stopped = stop.clone();
+        let (stopped, cancels) = (stop.clone(), std::sync::Arc::new(Cancels::default()));
+        let cancelled = cancels.clone();
         let started = std::thread::Builder::new()
             .name("mako-table".into())
-            .spawn(move || serve(&path, judged.as_ref(), stopped, &taken, &answer));
+            .spawn(move || serve(&path, judged.as_ref(), stopped, &cancelled, &taken, &answer));
         if let Err(e) = started {
             reply(Reply::Failed { name, message: format!("the file's reader couldn't start: {e}") });
         }
-        Reader { asks, stop }
+        Reader { asks, stop, cancels }
+    }
+
+    pub fn cancel(&self, seq: u64) {
+        self.cancels.cancel(seq);
     }
 
     pub fn ask(&self, message: GridMessage) {
@@ -799,7 +846,14 @@ fn file_name(path: &Path) -> String {
 and the thread ends), then answers the asks (`answer`).
 
 ```rust
-fn serve(path: &Path, judged: Option<&Reach>, stop: table::Stop, asks: &mpsc::Receiver<GridMessage>, reply: &impl Fn(Reply)) {
+fn serve(
+    path: &Path,
+    judged: Option<&Reach>,
+    stop: table::Stop,
+    cancels: &Cancels,
+    asks: &mpsc::Receiver<GridMessage>,
+    reply: &impl Fn(Reply),
+) {
     let reply = &|r| {
         if !stop.stopped() {
             reply(r)
@@ -836,7 +890,7 @@ fn serve(path: &Path, judged: Option<&Reach>, stop: table::Stop, asks: &mpsc::Re
         Format::Ipc => "Arrow",
     };
     reply(Reply::Opened { name: name.clone(), format, columns, rows, limit: table::MAX_CHARS });
-    answer(&mut Sheet::new(table), &name, rows.is_some(), asks, reply);
+    answer(&mut Sheet::new(table), &name, rows.is_some(), cancels, asks, reply);
 }
 ```
 
@@ -865,7 +919,14 @@ page can't ask far down the file before it knows the count, so what
 waits is the rows around the first screen.
 
 ```rust
-fn answer(source: &mut impl Sorts, name: &str, counted: bool, asks: &mpsc::Receiver<GridMessage>, reply: &impl Fn(Reply)) {
+fn answer(
+    source: &mut impl Sorts,
+    name: &str,
+    counted: bool,
+    cancels: &Cancels,
+    asks: &mpsc::Receiver<GridMessage>,
+    reply: &impl Fn(Reply),
+) {
     let (mut counted, mut sent_rows, mut sort) = (counted, false, Sort::default());
     loop {
         let first = if counted || !sent_rows {
@@ -892,10 +953,11 @@ fn answer(source: &mut impl Sorts, name: &str, counted: bool, asks: &mpsc::Recei
                 GridMessage::Cell { .. } => cell = Some(ask),
                 GridMessage::Sort { seq, col, row } => reply(sorted(source, &mut sort, name, seq, col, row)),
                 GridMessage::Filter { seq, text, row } => {
-                    let done = filtered(source, name, seq, &text, row);
-                    counted |= matches!(done, Reply::Filtered { .. });
+                    let done = filtered(source, cancels, name, seq, &text, row);
+                    counted |= matches!(done, Reply::Filtered { total: Some(_), .. });
                     reply(done);
                 }
+                GridMessage::Cancel { seq } => cancels.cancel(seq),
                 GridMessage::Ready {} => {}
             }
         }
@@ -945,11 +1007,14 @@ fn sorted(source: &mut impl Sorts, sort: &mut Sort, name: &str, seq: u64, col: u
 ```rust
 pub const FILTER_PANICKED: &str = "the filter failed unexpectedly";
 
-fn filtered(source: &mut impl Sorts, name: &str, seq: u64, text: &str, row: usize) -> Reply {
-    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.filter(text, row)));
+fn filtered(source: &mut impl Sorts, cancels: &Cancels, name: &str, seq: u64, text: &str, row: usize) -> Reply {
+    let cancel = cancels.start(seq);
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.filter(text, row, &cancel)));
+    cancels.end();
     let done = done.unwrap_or_else(|_| Err(NotFiltered::NotHeld(NotHeld::Failed(table::Error(FILTER_PANICKED.into())))));
     match done {
         Ok(Filtered { row, rows, total }) => Reply::Filtered { seq, rows, total, row },
+        Err(_) if cancel.stopped() => Reply::FilterStopped { seq },
         Err(NotFiltered::Wrong(e)) => Reply::FilterFailed { seq, message: inert(&e.0) },
         Err(NotFiltered::NotHeld(e)) => Reply::FilterRefused { seq, message: inert(&e.message(name)) },
     }

@@ -2836,6 +2836,7 @@ pub const STOPPED: &str = "the read was stopped: its page is gone";
 #[derive(Debug, Clone, Default)]
 pub struct Stop {
     flag: Arc<std::sync::atomic::AtomicBool>,
+    also: Option<Arc<std::sync::atomic::AtomicBool>>,
     #[cfg(feature = "test-hooks")]
     after: Option<(Arc<std::sync::atomic::AtomicUsize>, usize)>,
 }
@@ -2843,7 +2844,7 @@ pub struct Stop {
 impl Stop {
     #[cfg(feature = "test-hooks")]
     pub fn after(checks: usize) -> Stop {
-        Stop { flag: Arc::default(), after: Some((Arc::default(), checks)) }
+        Stop { flag: Arc::default(), also: None, after: Some((Arc::default(), checks)) }
     }
 
     #[cfg(feature = "test-hooks")]
@@ -2855,6 +2856,15 @@ impl Stop {
         self.flag.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    pub fn or(&self, other: &Stop) -> Stop {
+        Stop {
+            flag: other.flag.clone(),
+            also: Some(self.flag.clone()),
+            #[cfg(feature = "test-hooks")]
+            after: self.after.clone(),
+        }
+    }
+
     pub fn stopped(&self) -> bool {
         #[cfg(feature = "test-hooks")]
         if let Some((n, at)) = &self.after {
@@ -2863,6 +2873,7 @@ impl Stop {
             }
         }
         self.flag.load(std::sync::atomic::Ordering::Relaxed)
+            || self.also.as_ref().is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     pub(crate) fn check(&self) -> Result<()> {
@@ -3302,29 +3313,54 @@ impl Whole {
             let mut kept = Vec::new();
             for (b, start) in self.starts[..self.batches.len()].iter().enumerate() {
                 stop.check()?;
-                let (yes, _) = self.truth(b, filter)?;
+                let mut columns = std::collections::HashMap::new();
+                let (yes, _) = self.truth(b, filter, &mut columns, stop)?;
+                drop(columns);
                 kept.extend(yes.set_indices().map(|i| (start + i) as u32));
             }
             Ok(kept)
         })
     }
 
-    pub fn filter_estimate(&self) -> u64 {
+    pub fn filter_estimate(&self, filter: &Filter) -> u64 {
+        let mut used = Vec::new();
+        filter.columns(&mut used);
         let rows = self.row_count() as u64;
         let widest = self
             .batches
             .iter()
-            .flat_map(|b| b.columns().iter().map(|c| c.get_array_memory_size() as u64))
+            .map(|b| {
+                used.iter()
+                    .filter(|&&c| c < b.num_columns())
+                    .map(|&c| b.column(c).get_array_memory_size() as u64)
+                    .fold(0u64, u64::saturating_add)
+            })
             .max()
             .unwrap_or(0);
-        rows.saturating_mul(4).saturating_add(widest.saturating_mul(2))
+        rows.saturating_mul(12).saturating_add(widest.saturating_mul(2))
     }
 
-    fn truth(&self, b: usize, filter: &Filter) -> Result<(BooleanBuffer, BooleanBuffer)> {
+    fn column_in(&self, b: usize, col: usize, columns: &mut std::collections::HashMap<usize, ArrayRef>) -> Result<ArrayRef> {
+        self.check(col)?;
+        if let Some(values) = columns.get(&col) {
+            return Ok(values.clone());
+        }
+        let values = unsigned_zero(self.compared(b, col)?);
+        columns.insert(col, values.clone());
+        Ok(values)
+    }
+
+    fn truth(
+        &self,
+        b: usize,
+        filter: &Filter,
+        columns: &mut std::collections::HashMap<usize, ArrayRef>,
+        stop: &Stop,
+    ) -> Result<(BooleanBuffer, BooleanBuffer)> {
+        stop.check()?;
         Ok(match filter {
             Filter::Compare { column, op, value } => {
-                self.check(*column)?;
-                let values = self.compared(b, *column)?;
+                let values = self.column_in(b, *column, columns)?;
                 let literal = literal(values.data_type(), value, self.schema.field(*column).name())?;
                 use arrow_ord::cmp;
                 let compare = match op {
@@ -3340,24 +3376,54 @@ impl Whole {
                 (result.values() & &valid, &!result.values() & &valid)
             }
             Filter::IsNull { column } => {
-                self.check(*column)?;
-                let values = self.compared(b, *column)?;
+                let values = self.column_in(b, *column, columns)?;
                 let valid = validity(values.logical_nulls().as_ref(), values.len());
                 (!&valid, valid)
             }
             Filter::Not(inner) => {
-                let (yes, no) = self.truth(b, inner)?;
+                let (yes, no) = self.truth(b, inner, columns, stop)?;
                 (no, yes)
             }
             Filter::And(x, y) => {
-                let ((xy, xn), (yy, yn)) = (self.truth(b, x)?, self.truth(b, y)?);
+                let ((xy, xn), (yy, yn)) = (self.truth(b, x, columns, stop)?, self.truth(b, y, columns, stop)?);
                 (&xy & &yy, &xn | &yn)
             }
             Filter::Or(x, y) => {
-                let ((xy, xn), (yy, yn)) = (self.truth(b, x)?, self.truth(b, y)?);
+                let ((xy, xn), (yy, yn)) = (self.truth(b, x, columns, stop)?, self.truth(b, y, columns, stop)?);
                 (&xy | &yy, &xn & &yn)
             }
         })
+    }
+}
+
+impl Filter {
+    fn columns(&self, used: &mut Vec<usize>) {
+        match self {
+            Filter::Compare { column, .. } | Filter::IsNull { column } => {
+                if !used.contains(column) {
+                    used.push(*column);
+                }
+            }
+            Filter::Not(inner) => inner.columns(used),
+            Filter::And(x, y) | Filter::Or(x, y) => {
+                x.columns(used);
+                y.columns(used);
+            }
+        }
+    }
+}
+
+fn unsigned_zero(values: ArrayRef) -> ArrayRef {
+    use arrow_array::types::{Float16Type, Float32Type, Float64Type};
+    use arrow_array::{ArrowNativeTypeOp, ArrowPrimitiveType};
+    fn plus<T: ArrowPrimitiveType>(values: &ArrayRef) -> ArrayRef {
+        Arc::new(values.as_primitive::<T>().unary::<_, T>(|x| if x.is_zero() { T::Native::ZERO } else { x }))
+    }
+    match values.data_type() {
+        DataType::Float16 => plus::<Float16Type>(&values),
+        DataType::Float32 => plus::<Float32Type>(&values),
+        DataType::Float64 => plus::<Float64Type>(&values),
+        _ => values,
     }
 }
 
@@ -3608,7 +3674,9 @@ fn literal(column: &DataType, text: &str, name: &str) -> Result<Scalar<ArrayRef>
         DataType::Decimal256(p, s) => decimal::<Decimal256Type>(text, *p, *s),
         _ => return error(format!("{name}, a column of {kind}, can't be compared with a value")),
     };
-    value.map(Scalar::new).ok_or_else(|| Error(format!("{text} can't be compared with {name}, a column of {kind}")))
+    value
+        .map(|v| Scalar::new(unsigned_zero(v)))
+        .ok_or_else(|| Error(format!("{} can't be compared with {name}, a column of {kind}", cut_text(text))))
 }
 
 fn with_zone<T: arrow_array::types::ArrowTimestampType>(array: ArrayRef, zone: Option<Arc<str>>) -> ArrayRef {
@@ -3661,6 +3729,21 @@ per term, 1,600 terms overflowed it.
 
 ```rust
 pub fn parse_filter(text: &str, schema: &Schema) -> Result<Option<Filter>> {
+    let message = match parse_text(text, schema) {
+        Err(Error(message)) => message,
+        parsed => return parsed,
+    };
+    match quoted_keywords(text, schema) {
+        Some((name, fixed)) if parse_text(&fixed, schema).is_ok() => error(format!(
+            "{message} ({} is also a word of SQL's: write the column's name in double quotes, \"{}\")",
+            cut_text(&name),
+            cut_text(&name)
+        )),
+        _ => error(message),
+    }
+}
+
+fn parse_text(text: &str, schema: &Schema) -> Result<Option<Filter>> {
     use sqlparser::dialect::GenericDialect;
     use sqlparser::keywords::Keyword;
     use sqlparser::parser::Parser;
@@ -3677,6 +3760,28 @@ pub fn parse_filter(text: &str, schema: &Schema) -> Result<Option<Filter>> {
         return error(format!("the filter's condition ends before {}", cut_text(&next.to_string())));
     }
     filter_of(&expr, schema).map(Some)
+}
+
+fn quoted_keywords(text: &str, schema: &Schema) -> Option<(String, String)> {
+    use sqlparser::dialect::GenericDialect;
+    use sqlparser::keywords::Keyword;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+    let tokens = Tokenizer::new(&GenericDialect {}, text).tokenize().ok()?;
+    let named = |t: &Token| match t {
+        Token::Word(w) if w.quote_style.is_none() && w.keyword != Keyword::NoKeyword => {
+            schema.fields().iter().any(|f| *f.name() == w.value).then(|| w.value.clone())
+        }
+        _ => None,
+    };
+    let first = tokens.iter().find_map(named)?;
+    let fixed = tokens
+        .iter()
+        .map(|t| match named(t) {
+            Some(name) => format!("\"{name}\""),
+            None => t.to_string(),
+        })
+        .collect();
+    Some((first, fixed))
 }
 
 fn unparsed(e: sqlparser::parser::ParserError) -> Error {
@@ -3784,11 +3889,19 @@ fn comparison(
             return error(format!("a comparison with NULL is never true: write {id} IS NULL, or {id} IS NOT NULL"));
         }
         (Side::Column(a), Side::Column(b)) => {
-            column_named(a, schema)?;
-            if b.quote_style == Some('"') && column_named(b, schema).is_err() {
-                return error(format!("there is no column named {} (a value is written in single quotes: '{}')", cut_text(&b.to_string()), cut_text(&b.value)));
+            for id in [a, b] {
+                match column_named(id, schema) {
+                    Err(_) if id.quote_style == Some('"') => {
+                        return error(format!(
+                            "there is no column named {} (a value is written in single quotes: '{}')",
+                            cut_text(&id.to_string()),
+                            cut_text(&id.value)
+                        ));
+                    }
+                    Err(e) => return Err(e),
+                    Ok(_) => {}
+                }
             }
-            column_named(b, schema)?;
             return error(format!("{} compares two columns: a filter compares a column with a value", cut_text(&expr.to_string())));
         }
         _ => return unsupported(expr),
@@ -3819,8 +3932,8 @@ impl Op {
 
 fn unsupported<T>(expr: &sqlparser::ast::Expr) -> Result<T> {
     error(format!(
-        "{} isn't part of a filter, which compares a column with a value (=, !=, <, >, <=, >=), \
-         asks IS NULL or IS NOT NULL, and joins these with AND, OR, NOT and parentheses",
+        "{} isn't part of a filter: compare a column with a value (= != < > <= >=) or ask IS NULL, \
+         joined by AND, OR, NOT and parentheses",
         cut_text(&expr.to_string())
     ))
 }

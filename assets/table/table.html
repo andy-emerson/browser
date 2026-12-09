@@ -50,8 +50,9 @@ body { display: flex; flex-direction: column; }
   background: var(--field); color: var(--text); font: inherit; unicode-bidi: isolate; }
 #filter:focus-visible { outline: 2px solid var(--mark); outline-offset: -1px; }
 #filter::placeholder { color: var(--quiet); }
-#note { flex: none; max-width: 45%; padding: 4px 2px; color: var(--muted); font-size: 12px; font-style: italic;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#note { flex: none; max-height: calc(3 * 1.4em + 6px); padding: 2px 6px 4px 108px; overflow-y: auto;
+  background: var(--chrome); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; font-style: italic;
+  white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
 #note:empty { display: none; }
 /* "Sorting…" or "Filtering…" while a header's sort or a filter is asked
    for and not yet answered, quiet as the message is. */
@@ -128,9 +129,9 @@ body { display: flex; flex-direction: column; }
   <div id="name" aria-label="Cell"></div>
   <input id="filter" type="text" spellcheck="false" autocomplete="off" aria-label="Filter"
     aria-describedby="note" placeholder="Filter, as SQL's WHERE: city = 'Oslo' AND n > 5">
-  <div id="note" aria-live="polite"></div>
   <div id="busy" role="status"></div>
 </div>
+<div id="note" aria-live="polite"></div>
 <div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div></div></div></div></div>
 <div id="status" role="status">Opening…</div>
 <main id="failed" hidden>
@@ -169,7 +170,7 @@ body { display: flex; flex-direction: column; }
   // whole: the table's row count, M (total is what is shown, N, while a
   // filter is set); applied: the filter the reader applied ("" for none);
   // sentFilter: the one last asked for.
-  let whole = null, applied = "", sentFilter = "";
+  let whole = null, applied = "", sentFilter = "", sentKind = "";
   const queued = [];
 
   const fmt = (n) => n.toLocaleString("en-US");
@@ -448,6 +449,7 @@ body { display: flex; flex-direction: column; }
     changing = true;
     sortSeq += 1;
     sentRow = sel.row;
+    sentKind = next.filter !== undefined ? "filter" : "sort";
     if (next.filter !== undefined) {
       sentFilter = next.filter;
       $("busy").textContent = "Filtering…";
@@ -479,18 +481,20 @@ body { display: flex; flex-direction: column; }
     } else if (reply.type === "filtered") {
       applied = sentFilter.trim() === "" ? "" : sentFilter;
       $("note").textContent = "";
-      total = reply.rows;
-      whole = reply.total;
-      end = null;
-      loaded = 0;
-      countError = null;
-      wantEnd = false;
+      if (typeof reply.rows === "number" && typeof reply.total === "number") {
+        total = reply.rows;
+        whole = reply.total;
+        end = null;
+        loaded = 0;
+        countError = null;
+        wantEnd = false;
+      }
       rows.clear();
       asked = null;
       status();
       layout();
       select(sel.row === sentRow ? reply.row : sel.row, sel.col);
-    } else if (reply.type === "filter-failed") {
+    } else if (reply.type === "filter-failed" && !queued.some((q) => q.filter !== undefined)) {
       $("note").textContent = reply.message;
     }
     if (queued.length) change(queued.shift());
@@ -513,7 +517,7 @@ body { display: flex; flex-direction: column; }
   }
 
   function failed(reply, heading) {
-    for (const id of ["bar", "grid", "status"]) $(id).hidden = true;
+    for (const id of ["bar", "note", "grid", "status"]) $(id).hidden = true;
     if (heading) $("failed-heading").textContent = heading;
     $("failed-file").textContent = reply.name;
     $("failed-message").textContent = reply.message;
@@ -571,6 +575,7 @@ body { display: flex; flex-direction: column; }
         case "filtered":
         case "filter-failed":
         case "filter-refused":
+        case "filter-stopped":
           changed(reply);
           break;
         default:
@@ -633,13 +638,13 @@ body { display: flex; flex-direction: column; }
   // Escape, anywhere on the page, clears it.
   document.addEventListener("keydown", (e) => {
     if (!columns.length || e.altKey) return;
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && !e.isComposing) {
       e.preventDefault();
       clearFilter();
       return;
     }
     if (e.target === filter) {
-      if (e.key === "Enter") {
+      if (e.key === "Enter" && !e.isComposing) {
         e.preventDefault();
         applyFilter();
       }
@@ -671,15 +676,22 @@ body { display: flex; flex-direction: column; }
   // filter cleared if one is applied or asked for (else any waiting is
   // dropped).
   const filter = $("filter");
+  const filtering = () => changing && sentKind === "filter";
+  function wanted() {
+    for (let i = queued.length - 1; i >= 0; i -= 1) if (queued[i].filter !== undefined) return queued[i].filter;
+    return filtering() ? sentFilter : applied;
+  }
   function applyFilter() {
     const text = filter.value;
-    if (text.trim() === applied.trim() && $("note").textContent === "") return;
+    if (text.trim() === wanted().trim() && $("note").textContent === "") return;
     filterBy(text);
   }
   function clearFilter() {
     filter.value = "";
     $("note").textContent = "";
-    if (applied !== "" || (changing && sentFilter !== "")) filterBy("");
+    const running = filtering() && sentFilter.trim() !== "";
+    if (running) send({ type: "cancel", seq: sortSeq });
+    if (applied !== "" || running) filterBy("");
     else for (let i = queued.length - 1; i >= 0; i -= 1) if (queued[i].filter !== undefined) queued.splice(i, 1);
   }
 
