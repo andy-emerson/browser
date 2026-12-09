@@ -2135,6 +2135,17 @@ fn timing() {
 }
 ```
 
+Reads and sorts in flight reserve memory in a pool, so two tables read
+at once can't each count the same free memory: a third reservation that
+the first two leave too little room for is refused, and fits once one
+ends; a table's whole read is refused while another's reservation
+leaves too little, read once it ends, and its own reservation ends with
+it. A stopped table stops its count's walk and its whole read, in each
+format, as an error (`STOPPED`), and a table not stopped counts as
+before. A sort's estimate is its order (4 bytes a row) and, for each
+key, the column as held and 9 bytes a row; and a failed read's message
+is a sentence naming the file.
+
 ```rust
 #[test]
 fn a_pool_counts_what_reads_in_flight_hold() {

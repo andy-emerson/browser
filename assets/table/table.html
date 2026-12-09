@@ -51,6 +51,8 @@ body { display: flex; flex-direction: column; }
 #note { flex: none; max-width: 45%; padding: 4px 2px; color: var(--muted); font-size: 12px; font-style: italic;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #note:empty { display: none; }
+/* "Sorting…" while a header's sort is asked for and not yet answered,
+   quiet as the note is. */
 #busy { flex: none; padding: 4px 2px; color: var(--muted); font-size: 12px; font-style: italic; white-space: nowrap; }
 #busy:empty { display: none; }
 
@@ -400,7 +402,10 @@ body { display: flex; flex-direction: column; }
     return `${n}${end}`;
   };
 
-  // Each header's aria-sort and mark, from the keys the reader applied.
+  // Each header's aria-sort (the first sorted header's alone: ARIA has
+  // one sorted column), its button's name for assistive technology (its
+  // sort and its place among the keys), and its mark (hidden from that,
+  // as the name says it), from the keys the reader applied.
   function marks() {
     headers.forEach(({ box, button, mark }, c) => {
       const at = keys.findIndex((k) => k.column === c);
@@ -421,7 +426,8 @@ body { display: flex; flex-direction: column; }
   // A header's click (or Enter or Space on it) asks the reader to cycle
   // its column, with the selected row; one ask at a time, so the row is a
   // place in the order the reader has: a click while one is unanswered
-  // waits its turn.
+  // waits its turn. sentRow is that row, so the answer can tell whether
+  // the selection moved meanwhile; the bar says Sorting… until then.
   function sortBy(c) {
     if (sorting) {
       queued.push(c);
@@ -436,7 +442,8 @@ body { display: flex; flex-direction: column; }
 
   // The reader's answer. Sorted: the marks as the reader has them, the
   // rows held dropped (every reply from now on is in the new order), and
-  // the selection moved to the place its row's data went, which asks for
+  // the selection moved to the place its row's data went (or, if the user
+  // moved it while the sort ran, left where they put it), which asks for
   // the rows in view and the cell again. Refused: nothing changes (the
   // browser says why in a notice).
   function sorted(reply) {

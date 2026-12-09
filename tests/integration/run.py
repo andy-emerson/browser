@@ -41112,6 +41112,7 @@ def grid_column(grid, col, count):
 
 
 def grid_labels(grid):
+    """Each drawn header button's accessible name: {col: aria-label}."""
     return {i["col"]: i.get("label") for i in (grid or {}).get("items", []) if i["mako"] == "sort-button"}
 
 
@@ -41144,8 +41145,11 @@ def scenario_table_sort():
     9, the empty cell still last), ▼; unsorted, the file's order and no
     mark. Each time the selection stays on 10's row (A3, A2, A1). Then city
     and name, in that order: a two-column sort, city's ties ordered by
-    name, the marks ▲1 on city and ▲2 on name. Relaunched, the table opens
-    unsorted, no header marked (a sort isn't kept)."""
+    name, the marks ▲1 on city and ▲2 on name, aria-sort on city alone,
+    and the buttons named "city, sorted ascending, 1st" and "name, sorted
+    ascending, 2nd" (n's, sorted alone, "n, sorted ascending", then
+    "descending"). Relaunched, the table opens unsorted, no header marked
+    (a sort isn't kept)."""
     folder = table_folder()
     path = folder / "sort.csv"
     path.write_text(SORT_CSV)
@@ -41225,13 +41229,21 @@ def scenario_table_sort():
 def scenario_table_sort_keys():
     """W7 T3: the headers by the keyboard.
 
-    SORT_CSV: a click in the query bar, then Tab reaches the first
-    header's button and Tab again the second's; Enter on it sorts its
+    SORT_CSV, opened from the bar, which hands the grid's view the
+    keyboard: Tab reaches the first header's button and Tab again the
+    second's; Enter on it sorts its
     column ascending, Space descending, Enter again unsorts it, each as a
     click does (the reader's keys, the mark), the focus staying on it.
-    Then a file of 40 columns: Tab 35 times from the query bar brings the
-    focus to header 34, out of view at first, and the grid scrolls to it:
-    its letter, header and cell are drawn."""
+    Then a file of 40 columns: Tab 35 times brings the focus to header
+    34, out of view at first, and the grid scrolls to it: once the rows
+    for the columns scrolled to are asked for and answered, its letter,
+    header and cell are drawn.
+
+    No click gives the view the keyboard: WebKit can hand a press to the
+    page after keys typed after it (a press into the query bar reached
+    the page about 0.6 and 1.1 s after GTK had it, in two logged runs,
+    after Enter), and a press there takes the focus off the header, as
+    any click on the page's ground does."""
     folder = table_folder()
     path = folder / "keys.csv"
     path.write_text(SORT_CSV)
@@ -41363,7 +41375,12 @@ def scenario_table_sort_scroll():
     first includes the whole read). Descending, the selection follows id
     0 to the last row, numbered 1,000,000; Ctrl+Home shows the file's last
     row first; and 30 wheel steps down draw the rows below in the sorted
-    order (row r holds id 999,999 - r)."""
+    order (row r holds id 999,999 - r).
+
+    Then the CSV again, B3 selected by a click: a click on name's header,
+    and Down as soon as the sort is asked for. While it runs the bar says
+    Sorting…; once answered it says nothing, and the selection is B4,
+    where Down put it, not where name2's row went."""
     folder = table_folder()
     n = 1_000_000
     csv = folder / "million.csv"

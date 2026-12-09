@@ -1836,7 +1836,9 @@ text for the user, given the file's name as the grid shows it
 (`grid::shown`): too large names the file and says it is too large to
 sort or filter in the memory available now; unknown, that it can't be
 sorted or filtered as Mako can't tell how much memory it would need; an
-error is its own text.
+error, that it couldn't be sorted or filtered, and the error. The texts
+say "sort or filter" though only the sort calls them yet: the filter (W7
+task 4) is the next to, and gives the same refusals.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1934,8 +1936,13 @@ doesn't say enough to bound it:
   decompression stops at those lengths, so this is an upper bound on the
   buffers.
 
-`whole` asks the system for the memory available (`available_memory`);
-`whole_within` takes the figure, for the tests. The table's own state is
+`whole` asks the system for the memory available (`available_memory`)
+and reserves in the process's `MEMORY` (below); `whole_in` takes the
+figure and the pool, and `whole_within` the figure alone, with a pool of
+its own, for the tests. A read stops, as an error (`STOPPED`), once the
+table's `Stop` is set (`stop_with`; the grid sets it when its page goes):
+the CSV and JSON walk checks it every 1,024 records, the byte scan every
+megabyte, and a whole read before each batch. The table's own state is
 unchanged by either, so a refused or failed table still pages as before.
 
 ```rust
@@ -2831,6 +2838,19 @@ impl Stop {
     }
 }
 ```
+
+What is available is the system's, so two tables read whole at once
+would each see the memory the other is about to take. So each whole read
+and each sort reserves what the check asked for (its estimate times
+`HEADROOM`) in a `Pool`, the process's `MEMORY`, for as long as it runs
+(`Reservation`, dropped when it ends, failed or not), and the check is
+against what is available less what is reserved. The reservation is
+conservative: while a read runs, what it has taken already shows in
+both the system's figure and the reservation. `Whole::sort_estimate` is
+what a sort can allocate: for each key column, its arrays as held (a
+join copies them, and a dictionary's ranks and joined values are less)
+plus 9 bytes a row (a parsed number or date and its null bit, or a
+larger text array's wider offsets), and 4 bytes a row for the order.
 
 **Linux:** `MemAvailable` from `/proc/meminfo`, the kernel's estimate of
 what can be allocated without swapping. It is the whole machine's, so it

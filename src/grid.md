@@ -333,8 +333,14 @@ held (`NotHeld`), and then the order is unchanged.
 
 `Sheet` is the reader's table and its order. Its first sort reads the
 table whole (`Table::whole`), which first checks that its estimate fits
-in the memory available now (D256); this runs on the reader's thread, as
-every read does, never on the browser's. The whole table is kept while
+in the memory available now, less what other tables' reads and sorts
+have reserved (D256; `table.md`, "Available memory"); this runs on the
+reader's thread, as every read does, never on the browser's. Every sort,
+the first and each after it, first reserves what it can allocate
+(`Whole::sort_estimate`: its key columns joined or parsed, and the
+order), checked against the memory available then, so a further key
+column on a table held whole can still be refused for memory; the
+reservation ends with the sort. The whole table is kept while
 any column is sorted, so a second header or a change of direction sorts
 again without reading the file (the timings are `table.md`'s), and is
 dropped once every header is unsorted: paging then reads the file again,
@@ -345,6 +351,18 @@ held (an error, not a refusal for memory) keeps the order there was.
 
 Nothing of a sort is saved (D257): the reader and the page hold it, so a
 table opens unsorted, after a restart or when opened again.
+
+The page shows "Sorting…" in the query bar from a header's ask until its
+answer, as a first sort of a large file takes seconds (no timer: set as
+the ask goes, cleared as the answer comes). If the selection was moved
+while the sort ran, it stays where it was moved (that place, in the new
+order) rather than going to where the row selected at the click went.
+Only the first sorted header has `aria-sort` (ARIA allows one); each
+header's button is named for assistive technology with its sort and its
+place among the keys ("name, sorted ascending, 2nd"), and the visible
+mark is hidden from it. The headers are each a Tab stop: one stop for
+all, with the arrow keys moving between them, would change what the
+arrows do (they move the selected cell, D258), so it isn't done.
 
 ```rust
 pub trait Sorts: Source {
@@ -525,9 +543,16 @@ answers the page's asks one at a time, sending each reply through
 which main hands to the page). So opening the file, counting its rows,
 and a read far down a file not walked yet (`table.md`: a few hundred
 milliseconds for 100 MB) never hold up the browser's thread. The asks
-come through a channel (`ask`); dropping the `Reader` closes it, and the
-thread ends once it has finished what it is doing (a count, a read), and
-closes the file.
+come through a channel (`ask`); dropping the `Reader` (its page closed or
+reloaded) closes it and stops the reader (`table::Stop`): a count's walk,
+a byte scan or a whole read in progress ends at its next check (each
+1,024 records, each megabyte, each batch; measured in
+`a_dropped_reader_stops_its_whole_read_and_sends_nothing_more`: 2 to 5 ms
+after the drop, against 0.65 s for the read), nothing more is sent, and
+the thread ends and closes the file. Its replies would be dropped anyway,
+as a closed or reloaded view's events are (`main.md`, "A table"); not
+sending them also keeps a stopped read's error from being sent as a
+refusal.
 
 If the thread can't be started, the page is told the file couldn't be
 opened, with the system's error.

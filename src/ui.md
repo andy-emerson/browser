@@ -3831,7 +3831,8 @@ Today's kinds:
   is too large to sort in the memory available now, Mako can't tell how
   much memory it would need, or its whole read failed. Its text is the
   reader's (`table::NotHeld::message`), naming the file: "big.csv is too
-  large to sort or filter in the memory available now." The grid stays
+  large to sort or filter in the memory available now.", or for a failed
+  read "big.csv couldn't be sorted or filtered: " and the error. The grid stays
   as it was, unsorted or in the order it had. Acknowledge-only.
 
 A kind with a condition tells of a state, so one of it is open at a

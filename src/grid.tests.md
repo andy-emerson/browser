@@ -746,6 +746,11 @@ fn the_reader_sorts_a_csv_file_and_pages_it_in_that_order() {
 }
 ```
 
+A reader dropped while its first sort reads a table whole (its page
+closed) stops the read and sends nothing more: the thread ends, closing
+the channel, well within half the time the read and count take, which
+the test measures first and prints with the time to stop.
+
 ```rust
 #[test]
 fn a_dropped_reader_stops_its_whole_read_and_sends_nothing_more() {

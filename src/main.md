@@ -6855,7 +6855,11 @@ memory available now, Mako can't tell how much memory it would need, or
 the read failed) is said in a notice (`ui::NoticeKind::TableNotSorted`,
 its text the reader's), whether or not the table is still focused when
 the answer comes: a first sort of a large CSV file reads it whole, which
-can take seconds. The grid itself stays as it was.
+can take seconds. The grid itself stays as it was. A refusal from a
+table's earlier view (the page closed or reloaded since) never gets
+here: its reader sends nothing once stopped (`grid.md`, "The reader"),
+and an event from a view that is no longer the page's is dropped as
+stale before it is handled.
 
 ```rust
 impl Browser {
@@ -11064,7 +11068,8 @@ fn log_focus_probe(browser: &Browser, label: String) {
 
 `grid` logs what the focused table's grid shows (W6), read by a script of
 the browser's own (`GRID`), not the grid page's: the query bar's cell
-name, value and note; the count's status; whether the grid shows its
+name, value and note, and whether it says a sort is running (`busy`); the
+count's status; whether the grid shows its
 error page, and that page's heading, file and message; how many elements
 in the grid's drawing area are none of the page's own (`strays`: each the
 page draws carries `data-mako`, so markup in a cell's text, if it were
@@ -11073,8 +11078,8 @@ that is on screen, by its `data-mako` (`cell`, `error-row`,
 `row-number`, `letter`; a column's header, `name`, and in it its
 `sort-button`, `name-text` and `sort-mark`; and the strip that holds the
 headers, `heads` and `strip`), with its row and column, its text, whether it is
-marked cut or selected, its `aria-sort` (a header's), whether it has the
-focus, and its rectangle as `[x, y, width, height]` in
+marked cut or selected, its `aria-sort` (a header's) and `aria-label` (a
+header's button), whether it has the focus, and its rectangle as `[x, y, width, height]` in
 the window's coordinates (the view's place added), for the tests to click.
 Every column's header is in the page, in a strip that clips them, so a
 header counts as on screen only where the strip shows it.
