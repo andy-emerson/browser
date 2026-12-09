@@ -33626,6 +33626,54 @@ def terminal_options(st, what):
     return ev and ev["detail"]["options"]
 
 
+def scenario_launcher_shell():
+    """The Mac run of 7934902: the launcher's Terminal card names the shell
+    a terminal made now would run, the Shell setting's when it is set
+    (Settings › General › Terminal), and follows the setting as it
+    changes. No test shell is named for this run (MAKO_TEST_SHELL unset),
+    so the browser's own choice is what shows:
+
+    1. At launch, with the Shell field empty, the empty view's launcher
+       names the account's shell (not dash).
+    2. The Shell set to /usr/bin/dash: the launcher showing is sent its
+       state again, naming dash.
+    3. A launcher made then (New) names dash too.
+    4. The Shell emptied: the launcher names the account's shell again."""
+    seen = {}
+
+    def shells(after, entry):
+        return logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == entry and e["t"] >= after,
+                      f"the launcher {entry!r}'s state", after=after)
+
+    def drive(st):
+        if not bar_ready():
+            return
+        seen["start"] = shells(0, "")
+        t = time.time()
+        if not settings_step(st, {"type": "shell", "path": "/usr/bin/dash"}):
+            return
+        seen["set"] = shells(t, "")
+        t = time.time()
+        if handled(st, "bar", {"type": "new"}):
+            seen["new"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] != "" and e["t"] >= t,
+                                 "the new launcher's state", after=t)
+        t = time.time()
+        if settings_step(st, {"type": "shell", "path": ""}):
+            seen["emptied"] = logged(lambda e: e["event"] == "launcher-state" and e["t"] >= t, "a launcher's state again",
+                                     after=t)
+
+    steps_run(None, drive)
+    sh = lambda k: ((seen.get(k) or {}).get("detail") or {}).get("shell")
+    start = sh("start")
+    check("launcher shell: at launch, with no Shell set, the Terminal card names the account's shell",
+          bool(start) and start != "dash", start)
+    check("launcher shell: the Shell set to /usr/bin/dash, the launcher showing names dash at once",
+          sh("set") == "dash", sh("set"))
+    check("launcher shell: a launcher made then names dash too", sh("new") == "dash", sh("new"))
+    check("launcher shell: the Shell emptied, the launcher names the account's shell again",
+          bool(sh("emptied")) and sh("emptied") == start, (sh("emptied"), start))
+
+
 def scenario_terminal_settings():
     """W1 task 1 (W1-b, W1-c, W1-d): Settings › General › Terminal's Shell,
     Font and its size, in settings.toml version 4.
@@ -43571,6 +43619,7 @@ SCENARIOS = {
     "out-of-range-ids": scenario_out_of_range_ids,
     "terminal": scenario_terminal,
     "terminal-settings": scenario_terminal_settings,
+    "launcher-shell": scenario_launcher_shell,
     "older-settings": scenario_older_settings,
     "shell-end": scenario_shell_end,
     "address-after-last-terminal": scenario_address_after_last_terminal,

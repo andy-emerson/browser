@@ -5324,6 +5324,9 @@ impl Browser {
         if (&self.ui.settings.terminal_font, self.ui.settings.terminal_font_size) != (&was.terminal_font, was.terminal_font_size) {
             self.tell_terminal_font(None);
         }
+        if self.ui.settings.shell != was.shell {
+            self.push_launchers();
+        }
         match self.settings.save(&self.ui.settings) {
             ui::Saved::Unchanged => {}
             ui::Saved::Written => testlog::event!("settings-saved", {}),
@@ -7714,6 +7717,12 @@ impl Browser {
 }
 ```
 
+```rust
+fn settings_shell(shell: &str) -> Option<String> {
+    (!shell.is_empty() && viewer::runnable_shell(Path::new(shell)).is_ok()).then(|| shell.to_string())
+}
+```
+
 `spawn_shell` starts the shell, the program and arguments given or the
 account's shell, with the view's sender for its output and its end.
 
@@ -9259,6 +9268,10 @@ impl Browser {
         if pane {
             self.push_pane();
         }
+        self.push_launchers();
+    }
+
+    fn push_launchers(&self) {
         let launchers: Vec<String> =
             self.running.iter().filter(|(_, r)| matches!(r, Running::Launcher(_))).map(|(id, _)| id.clone()).collect();
         for id in launchers {
@@ -9286,7 +9299,9 @@ so it always serializes.
 impl Browser {
     fn push_launcher(&self, id: &str) {
         let Some(Running::Launcher(l)) = self.running.get(id) else { return };
-        let program = test_shell().and_then(|p| p.split(' ').next().map(str::to_string)).unwrap_or_else(viewer::default_shell);
+        let program = test_shell()
+            .and_then(|p| p.split(' ').next().map(str::to_string))
+            .unwrap_or_else(|| settings_shell(&self.ui.settings.shell).unwrap_or_else(viewer::default_shell));
         let folder = viewer::start_folder().map(|f| ui::folder_shown(&f, dirs::home_dir().as_deref())).unwrap_or_default();
         let state = self.ui.launcher(&ui::shell_shown(&program), &folder);
         testlog::event!("launcher-state", {
