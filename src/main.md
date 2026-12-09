@@ -11163,12 +11163,15 @@ headers, `heads` and `strip`; and `full`, the box showing the selected
 cell's whole value), with its row and column, its text, whether it is
 marked cut, selected or banded (`band`: in the selected cell's row or
 column), its `aria-sort` (a header's), `aria-label` (a header's button)
-and `aria-hidden` (`hidden`), whether it has the focus, its sizes
+and `aria-hidden` (`hidden`), its `role`, how often the page has
+measured it (`measures`: the box's `data-measures`), whether it has the focus, its sizes
 (`size`: `[scrollWidth, scrollHeight, clientWidth, clientHeight,
 scrollTop]`, so a test sees the box scroll), and its rectangle as `[x, y, width, height]` in
 the window's coordinates (the view's place added), for the tests to click;
 the status region's text, which a screen reader reads for the selected
-cell (`said`); the length of the text selected in the page (`chosen`);
+cell (`said`), and how many changes to it a mutation observer has seen
+since the first probe of the page installed it (`saidChanges`), so a
+test can tell it isn't set again with the same text; the length of the text selected in the page (`chosen`);
 the pane's size (`view`: `[width, height]`), so a test can tell the box
 stays in it;
 and, for where the keyboard is in the page, the focused element

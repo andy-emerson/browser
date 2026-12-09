@@ -39816,13 +39816,16 @@ def scenario_quit_command():
 #   selected cell's name, its value, and the note beside it), `status`
 #   (the count), `failed`, `heading`, `file` and `message` (the error
 #   page), `said` (the status region a screen reader reads for the
-#   selected cell), `chosen` (the length of the text selected), `view`
+#   selected cell), `saidChanges` (the changes to it a mutation observer
+#   has seen since the first probe), `chosen` (the length of the text
+#   selected), `view`
 #   (the pane's width and height), `strays` (elements in the drawing area
 #   that aren't the page's own), and `items`, each element drawn in view:
 #   {mako ("cell", "error-row", "row-number", "letter", "name", "corner",
 #   "full": the box showing the selected cell's whole value, and the
 #   headers' parts), row, col, text, cut, selected, band (in the selected
-#   cell's row or column), hidden (aria-hidden), size (scroll and client
+#   cell's row or column), hidden (aria-hidden), role, measures (the
+#   box's measurings), size (scroll and client
 #   width and height, and scrollTop), rect (window coordinates)}. `grid`
 #   is null when the focused page isn't such a table.
 #
@@ -42325,13 +42328,16 @@ def scenario_table_look():
     A click on B4: every drawn cell in row 4 and column B but B4 is
     banded, no other is, B4 alone selected; no box (its value fits); the
     status region says "B4, n3"; the screen shows the band in --chrome and
-    a cell outside it in --field; B9's cut mark, in the band, is drawn in
+    a cell outside it in --field, the band's lines and those facing its
+    left and top edges in --line, and other lines in --grid; B9's cut mark, in the band, is drawn in
     --muted, which is at least 3:1 against both greys, light and dark (read
     from the page's own values). Down and Right (C5): the band follows. A
     click on B3: the box shows the medium value whole at the cell, wider
     than it, not scrolling. Down three times and Right (C6): the box shows
     the long value whole, 480 px wide, scrolling within itself, inside the
-    data area, hidden from assistive technology; the region says the
+    data area, a region named "C6, whole value", hidden from assistive
+    technology; a wheel step down and back over column A moves the grid
+    and the box, which isn't measured again; the region says the
     name, the first 200 characters and the length, not the whole value.
     Enter puts the focus in the box (no longer aria-hidden), Page Down
     scrolls it, Ctrl+A selects its text, and Escape gives the focus back
@@ -42342,7 +42348,8 @@ def scenario_table_look():
     box scroll it to its end and then the grid. C11: the region says
     "C11, empty". C6 again, two clicks on id's header sort descending:
     the selection follows its row to 294, banded and boxed there. Ctrl+Up:
-    C1, rows asked for as the grid scrolls, banded, no box.
+    C1, rows asked for as the grid scrolls, banded, no box; Up there (the
+    same cell, answered again) leaves the status region untouched.
 
     edge.csv: 300 rows and 30 columns, the last cell's value LOOK_LONG.
     Ctrl+End selects AD300 at the grid's bottom right: the box is moved

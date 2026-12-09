@@ -112,9 +112,12 @@ body { display: flex; flex-direction: column; }
    Sidebar's ground so the eye finds them across the grid: one step off
    the cells' white (dark: the bar's field), lighter than the headers'
    selected grey. Its lines are the Sidebar's, a step darker than the
-   grid's, so they show on it as the grid's do on white. A background
-   colour, so a cut cell's corner mark (a background image) still shows
-   on it. */
+   grid's, so they show on it as the grid's do on white: its own right
+   and bottom lines, and those of the cells facing its left and top
+   edges (.edge-r: the column before the selected one; .edge-b: the row
+   above it), so all four sides of the band are drawn alike. A
+   background colour, so a cut cell's corner mark (a background image)
+   still shows on it. */
 .band, .edge-b { border-bottom-color: var(--line); }
 .band, .edge-r { border-right-color: var(--line); }
 .band { background-color: var(--chrome); }
@@ -165,6 +168,10 @@ body { display: flex; flex-direction: column; }
   <div id="busy" role="status"></div>
 </div>
 <div id="note" aria-live="polite"></div>
+<!-- #full, the box with the selected cell's whole value: a region,
+     named for its cell (showCell), so a screen reader says the name when
+     the box takes the focus; data-measures counts its measurings (place),
+     for the tests: once per answer, cell width and pane size. -->
 <div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" data-measures="0" hidden></div></div></div></div></div>
 <!-- The selected cell's name and value, for a screen reader (the box
      shows the value, and is hidden from it as a copy until it has the
@@ -368,7 +375,10 @@ body { display: flex; flex-direction: column; }
   // doesn't show that value all: its text was cut for the grid
   // (grid::shown, at GRID_CHARS), or is wider than the cell. Whether it
   // shows and its size are measured once for each answer, cell width and
-  // pane size (fit), the box laid out first so it is moved left or up
+  // pane size (fit, counted in its data-measures), and only once the
+  // cell's row is here (at.ready): before, the cell is drawn empty, and a
+  // short value would flash in the box after a jump. The box is laid out
+  // first so it is moved left or up
   // only as far as it must be to stay in the data area; a render that
   // only scrolls just moves it, reading no layout.
   function place(at) {
@@ -452,6 +462,8 @@ body { display: flex; flex-direction: column; }
       cellSeq += 1;
       send({ type: "cell", seq: cellSeq, row: sel.row, col: sel.col });
     } else {
+      // No cell selected (a filter left no row): an answer still on its
+      // way for the cell selected before is dropped, by its seq.
       cellSeq += 1;
       held = null;
       $("said").textContent = "";
@@ -786,8 +798,10 @@ body { display: flex; flex-direction: column; }
   // waiting on the count: the user has chosen another cell. The box is
   // the cell, zoomed (the Human, 2026-12-09): a click or drag inside it
   // selects its text, as in the cell, and selects no other cell; the
-  // focus stays with the grid. A click outside it takes the focus from
-  // it if Enter, F2 or a double-click had put it there.
+  // focus stays with the grid; like any click, it cancels a jump to the
+  // end still waiting. A click outside it takes the focus from it (the
+  // engine's own: the page under it takes no focus) if Enter, F2 or a
+  // double-click had put it there.
   pane.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !columns.length) return;
     const full = $("full");
