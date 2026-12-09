@@ -11121,6 +11121,10 @@ fn log_focus_probe(browser: &Browser, label: String) {
 }
 ```
 
+`grid-hold` arms the grid readers' hold (`grid::hold`, `grid.md`, "The
+reader"): the next stop check of any table's reader waits, and logs
+`grid-held` as it starts to, until `grid-release` lets it go.
+
 `grid-key` dispatches a keydown on the focused table's filter field,
 with the `key`, `keyCode` and `isComposing` (`composing`) given, as an
 input method's would come, and logs `grid-key` with what the event

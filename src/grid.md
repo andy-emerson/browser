@@ -976,7 +976,14 @@ refusal.
 
 In a test-hooks build, `Reader::open_stopped` opens a reader under a
 given stop (one with a hook), so a test can hold a filter in its work
-and cancel it through the reader, as the page does.
+and cancel it through the reader, as the page does. Every reader a
+test-hooks build opens runs under a stop whose hook is `hold::at_check`:
+a scenario arms the hold (`hold::arm`, main's `grid-hold` step), the
+reader's next stop check, in whatever it is doing, says so (main logs
+`grid-held`) and waits on a condition variable until `hold::release`
+(`grid-release`). So a scenario can hold a filter while the user types
+and see what the page does when it comes back. No timer is involved,
+and a plain build has none of it.
 
 If the thread can't be started, the page is told the file couldn't be
 opened, with the system's error.
