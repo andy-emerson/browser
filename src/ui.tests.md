@@ -6954,7 +6954,14 @@ condition, goes while it still holds, or a state's notice is doubled.
 #[test]
 fn a_notice_goes_when_its_condition_ends() {
     let not_opened = |page: &str, name: &str| NoticeKind::PageNotOpened { page: page.into(), name: name.into() };
-    let unread = NoticeConditions { trusted: false, launch_unread: true, unopened: vec!["e1".into(), "e2".into()], passwords_open: false, missing: vec![] };
+    let unread = NoticeConditions {
+        trusted: false,
+        launch_unread: true,
+        unopened: vec!["e1".into(), "e2".into()],
+        passwords_open: false,
+        missing: vec![],
+        asks: vec![],
+    };
     let mut n = Notices::default();
     let tal = n.add(NoticeKind::TrustAtLaunch, "10:00".into()).expect("added");
     let page = n.add(not_opened("e1", "a.test"), "10:01".into()).expect("added");
@@ -7029,6 +7036,7 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::SignInSent { site: "s".into(), name: "n".into() },
         NoticeKind::ShellFellBack { shell: "/x".into(), why: "isn't there".into(), fallback: "/bin/sh".into() },
         NoticeKind::SettingMissing(Missing::TrustAtLaunch),
+        NoticeKind::FileLinkAsk { page: "e1".into(), seq: 1, site: "s".into(), shown: "f".into() },
     ];
     let which = |k: &NoticeKind| match k {
         NoticeKind::TrustAtLaunch => 0,
@@ -7040,8 +7048,9 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::SignInSent { .. } => 6,
         NoticeKind::ShellFellBack { .. } => 7,
         NoticeKind::SettingMissing(_) => 8,
+        NoticeKind::FileLinkAsk { .. } => 9,
     };
-    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..9).collect::<Vec<_>>(), "one of each kind");
+    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..10).collect::<Vec<_>>(), "one of each kind");
     let mut checked = 0;
     for kind in every.iter().filter(|k| k.actions().contains(&NoticeAction::Settings)) {
         let want = match kind {
@@ -16035,5 +16044,36 @@ fn a_markdown_pages_views_share_its_place_by_mode() {
     assert_eq!(preview, Some(Rect { y: 44 + MARKDOWN_BAR_HEIGHT, height: 700 - MARKDOWN_BAR_HEIGHT, ..place }));
     let short = Rect { height: 10, ..place };
     assert_eq!(markdown_places(short, Mode::Preview), (Some(short), Some(Rect { y: 54, height: 0, ..short })));
+}
+```
+
+A web page's link to a file asks with a notice (W1, the Human's ruling
+of 2026-12-08) that names the site and the file, offers Open and
+Dismiss, can't be acknowledged away unanswered, and holds only while
+its question is the asking page's current one. Fails if it could be
+cleared by Acknowledge all, or outlives its question.
+
+```rust
+#[test]
+fn a_file_link_question_is_a_notice_with_open_and_dismiss_while_it_is_current() {
+    let kind = NoticeKind::FileLinkAsk {
+        page: "e1".into(),
+        seq: 4,
+        site: "https://x.test".into(),
+        shown: "file:///tmp/a.html".into(),
+    };
+    assert_eq!(kind.actions(), &[NoticeAction::OpenLink, NoticeAction::DismissLink]);
+    assert_eq!(kind.label(NoticeAction::OpenLink), "Open");
+    assert!(!kind.acknowledge_only());
+    assert_eq!(kind.detail(), "https://x.test links to file:///tmp/a.html. Open it?");
+    let now = |asks: Vec<(String, u64)>| NoticeConditions { asks, ..Default::default() };
+    assert!(kind.relevant(&now(vec![("e1".into(), 4)])));
+    assert!(!kind.relevant(&now(vec![("e1".into(), 5)])), "a newer question replaced it");
+    assert!(!kind.relevant(&now(vec![])), "answered, or its page gone");
+    let mut notices = Notices::default();
+    let id = notices.add(kind, "12:00".into()).unwrap();
+    assert_eq!(notices.acknowledge_all(), 0);
+    assert!(!notices.acknowledge(id));
+    assert_eq!(notices.act(id, NoticeAction::DismissLink), Some(NoticeAction::DismissLink));
 }
 ```

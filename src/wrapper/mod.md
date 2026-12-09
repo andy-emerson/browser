@@ -546,6 +546,7 @@ pub enum ViewEvent {
     Background([u8; 3]),
     OpenBehind(String),
     LinkLabel { url: String, title: String },
+    WebFileLink(String),
     Found(ui::FindAnswer),
     Selection(String),
     Icon(Option<Vec<u8>>),
@@ -1560,10 +1561,15 @@ pub fn build_content_view(
     report_clicks(&view, to);
     report_dialogs(&view, to);
     let titled = to.clone();
-    crate::wrapper::guard_presses(&view, move |url, title| {
-        note_link_title(&titled.key, url, title);
-        titled.send(ViewEvent::LinkLabel { url: url.to_string(), title: title.to_string() });
-    });
+    let filed = to.clone();
+    crate::wrapper::guard_presses(
+        &view,
+        move |url, title| {
+            note_link_title(&titled.key, url, title);
+            titled.send(ViewEvent::LinkLabel { url: url.to_string(), title: title.to_string() });
+        },
+        move |url| filed.send(ViewEvent::WebFileLink(url.to_string())),
+    );
     Ok(view)
 }
 ```

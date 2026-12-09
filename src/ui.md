@@ -3891,6 +3891,7 @@ pub enum NoticeKind {
     SignInSent { site: String, name: String },
     ShellFellBack { shell: String, why: String, fallback: String },
     SettingMissing(Missing),
+    FileLinkAsk { page: String, seq: u64, site: String, shown: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3900,6 +3901,8 @@ pub enum NoticeAction {
     Settings,
     KeepSafe,
     UseDefault,
+    OpenLink,
+    DismissLink,
 }
 
 impl NoticeAction {
@@ -3909,6 +3912,8 @@ impl NoticeAction {
             NoticeAction::Settings => "Settings",
             NoticeAction::KeepSafe => "Keep the safer setting",
             NoticeAction::UseDefault => "Use the default",
+            NoticeAction::OpenLink => "Open",
+            NoticeAction::DismissLink => "Dismiss",
         }
     }
 }
@@ -3954,6 +3959,7 @@ pub struct NoticeConditions {
     pub unopened: Vec<String>,
     pub passwords_open: bool,
     pub missing: Vec<Missing>,
+    pub asks: Vec<(String, u64)>,
 }
 
 impl NoticeKind {
@@ -3968,6 +3974,7 @@ impl NoticeKind {
             NoticeKind::SignInSent { .. } => "Sent a sign-in typed in an address",
             NoticeKind::ShellFellBack { .. } => "The Shell setting couldn't be run",
             NoticeKind::SettingMissing(_) => "A setting was missing",
+            NoticeKind::FileLinkAsk { .. } => "A page links to a file on this computer",
         }
     }
 
@@ -3991,6 +3998,7 @@ impl NoticeKind {
                 m.name(),
                 m.safer_label()
             ),
+            NoticeKind::FileLinkAsk { site, shown, .. } => format!("{site} links to {shown}. Open it?"),
         }
     }
 
@@ -3999,6 +4007,7 @@ impl NoticeKind {
             NoticeKind::TrustAtLaunch => &[NoticeAction::TrustNow, NoticeAction::Settings],
             NoticeKind::PasswordRefused => &[NoticeAction::Settings],
             NoticeKind::SettingMissing(_) => &[NoticeAction::KeepSafe, NoticeAction::UseDefault],
+            NoticeKind::FileLinkAsk { .. } => &[NoticeAction::OpenLink, NoticeAction::DismissLink],
             _ => &[],
         }
     }
@@ -4028,14 +4037,19 @@ impl NoticeKind {
             | NoticeKind::ShellEnded(_)
             | NoticeKind::ErrorPageUnshown { .. }
             | NoticeKind::SignInSent { .. }
-            | NoticeKind::ShellFellBack { .. } => SettingsTab::General,
+            | NoticeKind::ShellFellBack { .. }
+            | NoticeKind::FileLinkAsk { .. } => SettingsTab::General,
         }
     }
 
     pub fn has_condition(&self) -> bool {
         matches!(
             self,
-            NoticeKind::TrustAtLaunch | NoticeKind::PageNotOpened { .. } | NoticeKind::PasswordRefused | NoticeKind::SettingMissing(_)
+            NoticeKind::TrustAtLaunch
+                | NoticeKind::PageNotOpened { .. }
+                | NoticeKind::PasswordRefused
+                | NoticeKind::SettingMissing(_)
+                | NoticeKind::FileLinkAsk { .. }
         )
     }
 
@@ -4052,6 +4066,7 @@ impl NoticeKind {
             NoticeKind::PageNotOpened { page, .. } => now.unopened.contains(page),
             NoticeKind::PasswordRefused => !now.passwords_open,
             NoticeKind::SettingMissing(m) => now.missing.contains(m),
+            NoticeKind::FileLinkAsk { page, seq, .. } => now.asks.iter().any(|(p, s)| p == page && s == seq),
             _ => true,
         }
     }
@@ -4067,6 +4082,7 @@ impl NoticeKind {
             NoticeKind::SignInSent { .. } => "sign-in-sent",
             NoticeKind::ShellFellBack { .. } => "shell-fell-back",
             NoticeKind::SettingMissing(_) => "setting-missing",
+            NoticeKind::FileLinkAsk { .. } => "file-link-ask",
         }
     }
 }

@@ -3141,6 +3141,164 @@ class Port80Auth:
         self.httpd.server_close()
 
 
+def scenario_page_file_links():
+    """W1 (the Human's ruling of 2026-12-08, option a; D20 unchanged): a
+    web page's link to a file: address, which WebKit refuses without asking
+    the browser, asks first when the user clicks it: the anchoring script
+    reports the user's own click (Linux), and a notice (file-link-ask)
+    names the page's site and the file, with Open and Dismiss. One run,
+    starting untrusted, on public.test pages (/link?to=…, a link that
+    fills the window), each link to the file page with its own query, so
+    whether it opened is seen from outside (/report/file-page-loaded?…):
+
+    1. Untrusted: a click asks; Dismiss opens nothing. A second click asks
+       again; Open opens the file page in the page's place.
+    2. Untrusted asks every time: a third click asks again (dismissed).
+    3. Trusted: a click asks; Open opens it and keeps the site; the next
+       click from the same site opens with no question.
+    4. Untrusted again (the flip forgets): a click asks again.
+
+    Then, each in a run of its own: a page's script navigation to a file:
+    address is still refused (no question, nothing loads); a page's link
+    to the local network still opens with no question (D20)."""
+    from urllib.parse import quote
+    reset_server_log()
+    fpage = file_page()
+    link = lambda tag: "https://public.test:8443/link?to=" + quote(f"{fpage}?{tag}", safe="")
+    seen = {}
+
+    def report(tag):
+        return [e for e in server_log() if e["path"] == f"/report/file-page-loaded?{tag}"]
+
+    def click_page(wid, what):
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        r = a and arranged_at(a[-1], 0)
+        if not r:
+            return None
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200), "click", "1")
+        return t
+
+    def to_link_page(st, tag):
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": link(tag)}):
+            return False
+        return bool(logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == link(tag), f"the link page ({tag})", after=t))
+
+    def asked(t, what):
+        a = logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
+        n = a and logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                         f"{what}'s notice", after=t)
+        return a, n
+
+    def act(st, n, action, what):
+        t = st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": action})
+        return logged(is_event("notice-action", id=n["detail"]["id"], action=action), f"{what}: {action}", after=t)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the first link page to load")):
+            return
+        # 1. Untrusted: Dismiss, then Open.
+        t = seen["t1"] = click_page(wid, "first click")
+        a, n = seen["a1"], seen["n1"] = asked(t, "the first click")
+        if not (a and n and act(st, n, "dismiss-link", "first")):
+            return
+        seen["dismissed1"] = logged(lambda e: e["event"] == "page-file-link-dismissed" and e["t"] >= t, "dismissed", after=t)
+        watch_on(t, 1.5)  # the subject: nothing opens
+        seen["t1_end"] = time.time()
+        t = seen["t2"] = click_page(wid, "second click")
+        a, n = seen["a2"], seen["n2"] = asked(t, "the second click")
+        if not (a and n and act(st, n, "open-link", "second")):
+            return
+        seen["opened2"] = wait_server(lambda p: p == "/report/file-page-loaded?pf1", "the file page opened", after=t)
+        # 2. Untrusted asks every time.
+        if not to_link_page(st, "pf2"):
+            return
+        t = seen["t3"] = click_page(wid, "third click")
+        a, n = seen["a3"], seen["n3"] = asked(t, "the third click")
+        if not (a and n and act(st, n, "dismiss-link", "third")):
+            return
+        # 3. Trusted: Open keeps the site; the next click opens unasked.
+        if not flip(st, True):
+            return
+        if not to_link_page(st, "pf3"):
+            return
+        t = seen["t4"] = click_page(wid, "trusted click")
+        a, n = seen["a4"], seen["n4"] = asked(t, "the trusted click")
+        if not (a and n and act(st, n, "open-link", "trusted")):
+            return
+        seen["kept4"] = logged(lambda e: e["event"] == "page-file-link-site-kept" and e["t"] >= t, "the site kept", after=t)
+        seen["opened4"] = wait_server(lambda p: p == "/report/file-page-loaded?pf3", "opened, trusted", after=t)
+        if not to_link_page(st, "pf4"):
+            return
+        t = seen["t5"] = click_page(wid, "trusted second click")
+        seen["remembered5"] = logged(lambda e: e["event"] == "page-file-link-remembered" and e["t"] >= t,
+                                     "opened without asking", after=t)
+        seen["opened5"] = wait_server(lambda p: p == "/report/file-page-loaded?pf4", "opened, remembered", after=t)
+        seen["t5_end"] = time.time()
+        # 4. Untrusted again: asks.
+        if not flip(st, False):
+            return
+        if not to_link_page(st, "pf5"):
+            return
+        t = seen["t6"] = click_page(wid, "untrusted again")
+        a, n = seen["a6"], seen["n6"] = asked(t, "after the flip")
+        if a and n:
+            act(st, n, "dismiss-link", "after the flip")
+
+    log = steps_run(link("pf1"), drive)
+    ev = events(log) if log else []
+    n1 = (seen.get("n1") or {}).get("detail") or {}
+    check("page file links: a click on a public page's file: link asks, naming the site and the file",
+          bool(seen.get("a1")) and n1.get("title") == "A page links to a file on this computer"
+          and n1.get("detail", "").startswith("https://public.test:8443 links to " + fpage + "?pf1"), n1)
+    early = [e for e in server_log() if e["path"].startswith("/report/file-page-loaded?pf1")
+             and e["t"] < seen.get("t1_end", 0)]
+    check("page file links: Dismiss opens nothing", bool(seen.get("dismissed1")) and bool(seen.get("t1_end")) and not early,
+          early)
+    opened = [e["detail"] for e in ev if e["event"] == "page-file-link-opened" and e["t"] >= seen.get("t2", float("inf"))][:1]
+    check("page file links: Open opens it, as typed, in the page's place",
+          bool(seen.get("opened2")) and bool(opened) and opened[0].get("here") is True
+          and commits(log, lambda u: u == fpage + "?pf1") != [], opened)
+    kept_untrusted = [e for e in ev if e["event"] == "page-file-link-site-kept" and e["t"] < seen.get("t4", float("inf"))]
+    check("page file links: untrusted, Open is never remembered, and the next click asks again",
+          bool(seen.get("a3")) and not kept_untrusted, kept_untrusted)
+    check("page file links: trusted, Open keeps the site, and its next file: link opens with no question",
+          bool(seen.get("kept4")) and bool(seen.get("opened4")) and bool(seen.get("remembered5"))
+          and bool(seen.get("opened5"))
+          and not [e for e in ev if e["event"] == "page-file-link-asked"
+                   and seen.get("t5", float("inf")) <= e["t"] < seen.get("t5_end", 0)],
+          (seen.get("kept4"), seen.get("remembered5")))
+    check("page file links: flipped to untrusted, the site is forgotten and the link asks again", bool(seen.get("a6")),
+          seen.get("a6"))
+    # A script's navigation to a file: address: still refused, no question.
+    reset_server_log()
+    log = steps_run("https://public.test:8443/nav?to=" + quote(fpage + "?pfjs", safe=""),
+                    until(lambda: "/report/nav-ran" in paths(), "the page's script to run"))
+    watch_on(time.time(), 1.5)
+    ev = events(log) if log else []
+    check("page file links: a page's script navigation to file: is still refused, with no question",
+          "/report/nav-ran" in paths() and not [e for e in ev if e["event"] == "page-file-link-asked"]
+          and not report("pfjs") and not commits(log, lambda u: u.startswith("file:")), paths())
+    # A page's link to the local network: opens, with no question (D20).
+    reset_server_log()
+    local = "http://localhost:8080/pf-local"
+    loc = {}
+
+    def drive_local(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the local link page to load")):
+            return
+        loc["t"] = click_page(wid, "local click")
+        loc["committed"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["url"] == local, "the local page",
+                                  after=loc["t"])
+    log = steps_run("https://public.test:8443/link?to=" + quote(local, safe=""), drive_local)
+    ev = events(log) if log else []
+    check("page file links: a public page's link to the local network still opens with no question (D20)",
+          bool(loc.get("committed")) and not [e for e in ev if e["event"] == "page-file-link-asked"], loc)
+
+
 def scenario_typed_password():
     """A password typed before the host is a member of the trust switch (the
     Human, 2026-12-04, rulings a1 and b1), shown with the test server's
@@ -42941,6 +43099,7 @@ SCENARIOS = {
     "plain-http": scenario_plain_http,
     "typed": scenario_typed_addresses,
     "typed-password": scenario_typed_password,
+    "page-file-links": scenario_page_file_links,
     "pdf": scenario_pdf,
     "address": scenario_address_field,
     "chrome-lock": scenario_chrome_lock,

@@ -429,6 +429,29 @@
   };
   if (topLevel) for (const type of ['click', 'auxclick']) listen(type, fileLink);
 
+  // A web page's link to a file: address (W1, the Human's ruling of
+  // 2026-12-08): WebKit refuses it without asking the browser, so the
+  // user's own plain click on one, in the top-level page, is reported and
+  // its default prevented; the browser asks before it opens. Linux only.
+  const webFileLink = (e) => {
+    const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.makoGuard;
+    if (!handler || navigator.platform.startsWith('Mac') || !/^https?:$/.test(location.protocol)) return;
+    if (e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+    const el = e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
+    if (!el) return;
+    const named = (el.getAttribute('target') || '').toLowerCase();
+    if (named !== '' && named !== '_self' && named !== '_top') return;
+    const href = linkHref(el);
+    if (!href || !/^file:/i.test(href)) return;
+    e.preventDefault();
+    try {
+      handler.postMessage('W\t' + href);
+    } catch (err) {
+      // The handler went: the link does what WebKit does with it.
+    }
+  };
+  if (topLevel) listen('click', webFileLink);
+
   // A rewrite: document.open() empties the document (a change of its
   // children, which this observer sees once the page's script has run)
   // and takes every listener away. If the engine then runs this script

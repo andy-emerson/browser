@@ -413,6 +413,7 @@ struct Browser {
     proxy: EventLoopProxy<AppEvent>,
     selection_asked: u64,
     link_asked: LinkAsks,
+    file_link_sites: std::collections::HashSet<String>,
     menus: wrapper::MenuBar,
     bar: WebView,
     pane: WebView,
@@ -978,6 +979,7 @@ impl Browser {
             proxy,
             selection_asked: 0,
             link_asked: LinkAsks::default(),
+            file_link_sites: Default::default(),
             menus,
             bar,
             pane,
@@ -1677,6 +1679,7 @@ impl Browser {
             unopened,
             passwords_open: self.maker.looser(ui::Member::AddressPasswords),
             missing: self.ui.settings.ask.clone(),
+            asks: self.link_asked.current(),
         }
     }
 
@@ -1852,6 +1855,10 @@ impl Browser {
                         }
                     }
                     ui::NoticeAction::Settings => self.open_settings(tab),
+                    ui::NoticeAction::OpenLink | ui::NoticeAction::DismissLink => {
+                        let Some(ui::NoticeKind::FileLinkAsk { page, seq, site, .. }) = kind else { return };
+                        self.file_link_answered(&page, seq, &site, action == ui::NoticeAction::OpenLink);
+                    }
                     ui::NoticeAction::KeepSafe | ui::NoticeAction::UseDefault => {
                         let Some(ui::NoticeKind::SettingMissing(missing)) = kind else { return };
                         let safe = action == ui::NoticeAction::KeepSafe;
@@ -3137,6 +3144,7 @@ impl Browser {
             ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
             ViewEvent::OpenBehind(url) => self.open_behind(id, &url, &wrapper::take_link_title(key, &url)),
             ViewEvent::LinkLabel { url, title } => self.name_unvisited(id, &url, &title),
+            ViewEvent::WebFileLink(url) => self.web_file_link(id, &url),
             ViewEvent::OpenMarkdown { file, asked } => self.open_markdown_here(id, &file, asked),
             ViewEvent::OpenAsTable => self.open_as_table(id),
             ViewEvent::OpenWeb(url) => self.open_web_lane(&url),
@@ -3953,7 +3961,8 @@ impl Browser {
             }
             TerminalLink::Open(url) | TerminalLink::Typed(url, _) => url,
         };
-        self.open_link_lane(id, &url);
+        testlog::event!("terminal-link", { "entry": id, "url": url });
+        self.open_link_lane(&url);
     }
 
     fn asked_link_answered(&mut self, id: &str, seq: u64, open: bool) {
@@ -3966,16 +3975,68 @@ impl Browser {
             return;
         }
         if matches!(self.running.get(id), Some(Running::Terminal(_))) {
-            self.open_link_lane(id, &url);
+            testlog::event!("terminal-link", { "entry": id, "url": url });
+            self.open_link_lane(&url);
         }
     }
 
-    fn open_link_lane(&mut self, id: &str, url: &str) {
-        testlog::event!("terminal-link", { "entry": id, "url": url });
+    fn open_link_lane(&mut self, url: &str) {
         self.ui.rows.set_tab(ui::Tab::Open);
         self.ui.rows.new_launcher();
         self.apply();
         self.navigate_typed(url, false, None);
+    }
+
+    fn web_file_link(&mut self, id: &str, url: &str) {
+        let Some(Running::Page(p)) = self.running.get(id) else { return };
+        let site = p.nav.borrow().committed().and_then(|u| url::Url::parse(u).ok()).map(|u| u.origin().ascii_serialization());
+        let site = site.filter(|s| s != "null").unwrap_or_default();
+        match self.link_decision(url) {
+            TerminalLink::Refused => {
+                testlog::event!("page-file-link-refused", { "entry": id, "url": url });
+                self.notify(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other)));
+            }
+            TerminalLink::Folder(url) => {
+                let _ = self.user_address(&url, true);
+                self.notify(ui::NoticeKind::Refused(ui::Refused::Folder));
+            }
+            TerminalLink::Ask(url) if self.maker.trusted.get() && !site.is_empty() && self.file_link_sites.contains(&site) => {
+                testlog::event!("page-file-link-remembered", { "entry": id, "url": url, "site": site });
+                self.open_page_link(id, &url);
+            }
+            TerminalLink::Ask(url) => {
+                let shown = viewer::link_display(&url);
+                let seq = self.link_asked.ask(id, url.clone());
+                testlog::event!("page-file-link-asked", { "entry": id, "url": url, "seq": seq, "site": site });
+                self.notify(ui::NoticeKind::FileLinkAsk { page: id.to_string(), seq, site, shown });
+            }
+            TerminalLink::Open(url) | TerminalLink::Typed(url, _) => self.open_page_link(id, &url),
+        }
+    }
+
+    fn file_link_answered(&mut self, page: &str, seq: u64, site: &str, open: bool) {
+        let Some(url) = self.link_asked.answer(page, seq) else {
+            testlog::event!("page-file-link-answer-stale", { "entry": page, "seq": seq });
+            return;
+        };
+        if !open {
+            testlog::event!("page-file-link-dismissed", { "entry": page, "url": url });
+            return;
+        }
+        if self.maker.trusted.get() && !site.is_empty() && self.file_link_sites.insert(site.to_string()) {
+            testlog::event!("page-file-link-site-kept", { "site": site });
+        }
+        self.open_page_link(page, &url);
+    }
+
+    fn open_page_link(&mut self, page: &str, url: &str) {
+        let here = self.focused().as_deref() == Some(page);
+        testlog::event!("page-file-link-opened", { "entry": page, "url": url, "here": here });
+        if here {
+            self.navigate_typed(url, false, None);
+        } else {
+            self.open_link_lane(url);
+        }
     }
 
     fn handle_output(&mut self, id: &str, bytes: Vec<u8>) {
@@ -4043,6 +4104,12 @@ impl LinkAsks {
 
     fn forget(&mut self, terminal: &str) {
         self.asked.remove(terminal);
+    }
+
+    fn current(&self) -> Vec<(String, u64)> {
+        let mut asks: Vec<(String, u64)> = self.asked.iter().map(|(id, (seq, _))| (id.clone(), *seq)).collect();
+        asks.sort();
+        asks
     }
 }
 
@@ -9173,6 +9240,9 @@ impl Browser {
         self.maker.trusted.set(trusted);
         self.ui.rows.set_trusted(trusted);
         testlog::event!("trust-changed", { "trusted": trusted });
+        if !trusted {
+            self.file_link_sites.clear();
+        }
         self.save();
         self.end_web_pages(true);
     }
