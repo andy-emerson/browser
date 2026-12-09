@@ -3327,7 +3327,8 @@ def scenario_page_file_links_more():
     Then, each a run of its own, nothing asked: the page's own script
     clicking its file: link (click() and dispatchEvent); a real click on
     a file: link inside a frame (an https page, so only the script's
-    top-level guard stops it); and a file: link to another host, or one
+    top-level guard stops it; the framed page reporting its own click is
+    the control that the click reached it); and a file: link to another host, or one
     whose host holds a right-to-left override, refused with no question."""
     from urllib.parse import quote
     reset_server_log()
@@ -3568,16 +3569,21 @@ def scenario_page_file_links_cases():
     link pages (each to the file page with its own query):
 
     1. The page's script swaps the link's address as it is pressed (from
-       one file: address to another): nothing is asked and nothing opens.
+       one file: address to another): nothing is asked and nothing opens;
+       nor when it moves what was pressed into another link (&move=), so
+       the click lands on a link other than the one pressed.
     2. A link under the page's <base target=_blank> asks with a new lane;
        one with target=_parent asks with none; one with a download
        attribute asks like any link.
     3. A sandboxed page (CSP sandbox, its origin opaque): asked, named as
        a sandboxed page on its site; trusted, Open keeps no site, and the
-       next click asks again.
+       next click asks again. Then, on a site Open has kept, Return on
+       the focused link (a key's click) still asks.
     4. A report whose origin isn't the page's (the web-file-link test
        step, as a report from a page the view has left would be) is
-       dropped, and one whose address isn't file: is dropped too."""
+       dropped, and one whose address isn't file: is dropped too; a
+       sandboxed ("null") one naming another page's address is dropped,
+       and one naming this page's, a fragment added, is asked about."""
     from urllib.parse import quote
     reset_server_log()
     fpage = file_page()
@@ -6000,7 +6006,9 @@ def scenario_terminal_links():
     Open, opens nothing; a press begun on Open, released after another
     question replaced it (the open-link step), opens nothing; F6, Tab,
     Shift+Tab, Space opens it; again, Open opens it. Row 6 (its password masked in
-    the question) opens by the keyboard, F6 then Return. Two asks
+    the question) opens by the keyboard, F6 then Return; asked first while
+    trusted and the switch flipped to untrusted before Open, Open checks
+    again and refuses the password, with no lane. Two asks
     back to back (the open-link step twice, no click): the second
     replaces the first with no dismissal, and Open opens the second.
     Rows 0 and 1, public, never ask. Hovering row 0 (a URL in the text)

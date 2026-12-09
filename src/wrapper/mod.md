@@ -281,7 +281,19 @@ pub struct Carried {
 }
 
 pub type Drops = Rc<dyn Fn(Carried) -> bool>;
+```
 
+`WebFileLink` is a web page's `file:` link the user clicked, as the
+anchoring script reports it through `makoGuard` on both systems (W1):
+`W`, then, each after a tab, the page's origin as its script saw it
+(`self.origin`, `null` when sandboxed), the page's address without its
+fragment, `1` if the link names another window or `0`, `p` if the
+click came from a press or `k` from a key, and the link's address,
+last, so it may hold tabs of its own. `web_file_link` reads that form
+and nothing else, for both systems' handlers; what it holds is judged
+by main.
+
+```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebFileLink {
     pub url: String,
@@ -474,8 +486,10 @@ What a page's view or shell reports:
   the navigation policy has already allowed; the page itself didn't
   navigate. The lane waits unloaded until it is selected (D218).
 - `WebFileLink`: a web page's `file:` link the user clicked, which
-  WebKit would refuse without asking: its address, the page's origin as
-  its script saw it, and whether the link names another window. The
+  WebKit would refuse without asking (`WebFileLink`, above: its
+  address, the page's origin and address as its script saw them,
+  whether the link names another window, and whether a key clicked
+  it). The
   anchoring script reports the click and prevents it (`linux.md`, "The
   guard at the widget"; `macos.md`, "A local page's links out of its
   folder"), and main asks before it opens (W1).

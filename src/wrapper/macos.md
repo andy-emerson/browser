@@ -1015,8 +1015,8 @@ only a viewer's file, which runs nothing, opens from outside the folder
 (`file-link`).
 
 The same handler hears a web page's `file:` link (W1): a `W` message,
-the page's origin, `1` or `0` for a link naming another window, and the
-address, each after a tab. It is heard only from a remembered content
+read by the function both systems share (`wrapper::web_file_link`,
+`mod.md`). It is heard only from a remembered content
 view's main frame showing an `http:` or `https:` page, logged
 (`file-link`, how `web`), and handed to that view's callback (`FileLinks`'
 `web`), which `guard_presses` sets: on macOS that is all it does, since

@@ -438,14 +438,22 @@
   // (its target, or the page's <base target>), which opens in a new lane.
   // A download attribute is ignored. Return on a focused link gives the
   // engine's click, trusted, and is reported too, for keyboard users.
-  // The address is the one pressed: the link and its address are noted
-  // at the user's press (pointerdown), and a click whose link or address
-  // isn't that one, as when the page swaps the address as it is pressed,
-  // is prevented and not reported. The origin is the page's own
-  // (self.origin: "null" when sandboxed), which the browser checks
-  // against the page it holds. Both systems. Known limits: a link inside
-  // a shadow root, or an SVG link, isn't found by closest() from the
-  // event's target, and is left to WebKit, which refuses it.
+  // The address is the one pressed: the link, its address and its target
+  // are noted at the user's press (pointerdown), and a click whose link
+  // or address isn't that one, as when the page swaps the address or
+  // moves what was pressed into another link, is prevented and not
+  // reported. A click from a key (detail 0) has no press: it is reported
+  // as a key's, and the browser always asks for it. The origin is the
+  // page's own (self.origin: "null" when sandboxed), sent with the page's
+  // address, which the browser checks against the page it holds. Both
+  // systems. Known limits: a link inside a shadow root, or an SVG link,
+  // isn't found by closest() from the event's target, and is left to
+  // WebKit, which refuses it; after document.open() this script puts its
+  // listeners back only once it sees the rewrite, so a page's own capture
+  // listener on the window can run before ours for a while (that can't
+  // forge a report: the event must still be the user's); a tap with no
+  // pointerdown before its click is prevented and not reported, so the
+  // link does nothing (it fails closed).
   const linkLane = (el) => {
     const base = document.querySelector('base[target]');
     const named = (el.getAttribute('target') ?? (base ? base.getAttribute('target') : '') ?? '').toLowerCase();
