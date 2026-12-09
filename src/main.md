@@ -11189,7 +11189,7 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
     const t = (s) => (q(s) ? q(s).textContent : null); const pane = q('#pane'); \
     const box = pane ? pane.getBoundingClientRect() : null; const heads = q('#heads'); \
     const inside = (r, b) => r.width > 0 && r.height > 0 && r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom; \
-    const items = [...document.querySelectorAll('#pane [data-mako]')].filter((el) => { \
+    const items = [...document.querySelectorAll('#pane [data-mako], #full')].filter((el) => { \
         const r = el.getBoundingClientRect(); \
         return inside(r, box) && (el === heads || !heads.contains(el) || inside(r, heads.getBoundingClientRect())); }) \
       .map((el) => { const r = el.getBoundingClientRect(); \
@@ -11216,7 +11216,7 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
              busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \
-             said: t('#said'), saidChanges: (() => { const s = q('#said'); if (!s) return null; \
+             said: t('#said'), boxMeasures: q('#full') ? Number(q('#full').dataset.measures) : null, saidChanges: (() => { const s = q('#said'); if (!s) return null; \
                  if (!s.makoCount) { s.makoCount = { n: 0 }; new MutationObserver((m) => { s.makoCount.n += m.length; }) \
                  .observe(s, { childList: true, characterData: true, subtree: true }); } return s.makoCount.n; })(), chosen: String(getSelection()).length, view: pane ? [pane.clientWidth, pane.clientHeight] : null, \
              strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, items }; })()";

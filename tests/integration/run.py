@@ -42398,10 +42398,11 @@ def scenario_table_look():
         g = seen["click"] = look_cell(st, t, "look click", 3, 1)
         seen["click pixels"] = band_pixels(wid, g, 3, 1)
         cells = {(i["row"], i["col"]): i["rect"] for i in (g or {}).get("items", []) if i["mako"] == "cell"}
-        if all(k in cells for k in ((1, 1), (1, 0), (1, 2))):
-            b, l, o = cells[(1, 1)], cells[(1, 0)], cells[(1, 2)]
+        if all(k in cells for k in ((1, 1), (1, 0), (2, 3), (1, 2))):
+            b, l, a, o = cells[(1, 1)], cells[(1, 0)], cells[(2, 3)], cells[(1, 2)]
             seen["lines"] = window_pixels(wid, [(int(b[0] + b[2]) - 4, int(b[1] + b[3]) - 1),
                                                 (int(l[0] + l[2]) - 1, int(l[1]) + 10),
+                                                (int(a[0] + a[2]) - 4, int(a[1] + a[3]) - 1),
                                                 (int(o[0] + o[2]) - 4, int(o[1] + o[3]) - 1)])
         cut = grid_item(g, "cell", 8, 1)
         if cut:
@@ -42492,6 +42493,11 @@ def scenario_table_look():
         t, opened = table_typed(st, edge, "e1", edge.name)
         if not (opened and table_reply("e1", "rows", t, "edge rows") and table_reply("e1", "counted", t, "edge counted", rows=300)):
             return
+        seen["edge before"] = grid_named(st, "look edge before", "A1")
+        t = time.time()
+        xdo("key", "ctrl+Down")
+        rows = grid_rows_after("e1", t, "look jump")
+        seen["jump"] = rows and look_cell(st, t, "look jump", 299, 0)
         mark = table_mark()
         seen["edge"] = look_keys(st, ["ctrl+End"], 299, 29, "look edge")
         seen["edge pixels"] = band_pixels(wid, seen["edge"], 299, 29)
@@ -42591,8 +42597,9 @@ def scenario_table_look():
           and grid_full_inside(g, full), (row, g.get("name"), full.get("rect")))
     lw, gw = table_var("line"), table_var("grid")
     as_rgb = lambda h: h and "rgb({},{},{})".format(*(int(h[i:i + 2], 16) for i in (1, 3, 5)))
-    check(f"{label}: the band's lines are --line on its own edges and on its neighbours' facing it; others --grid",
-          seen.get("lines") == [as_rgb(lw), as_rgb(lw), as_rgb(gw)], (seen.get("lines"), lw, gw))
+    check(f"{label}: the band's lines are --line: its own (B2's bottom), its left edge (A2's right), its top edge (D3's "
+          "bottom, the row above B4, outside the band); a line elsewhere (C2's bottom) is --grid",
+          seen.get("lines") == [as_rgb(lw), as_rgb(lw), as_rgb(lw), as_rgb(gw)], (seen.get("lines"), lw, gw))
     g, s1, s2 = seen.get("long") or {}, seen.get("scrolled") or {}, seen.get("scrolled back") or {}
     m = [(grid_item(x, "full", None, None) or {}).get("measures") for x in (g, s1, s2)]
     check(f"{label}: the box is measured once for its value, cell width and pane: scrolling the grid moves it, measuring nothing",
@@ -42607,6 +42614,11 @@ def scenario_table_look():
           t2.get("said") == t1.get("said") == "C1, short299" and t1.get("saidChanges") is not None
           and t2.get("saidChanges") == t1.get("saidChanges") and (a.get("saidChanges") or 0) > (b.get("saidChanges") or 0),
           (t1.get("saidChanges"), t2.get("saidChanges"), b.get("saidChanges"), a.get("saidChanges")))
+    t2, j = seen.get("edge before") or {}, seen.get("jump") or {}
+    check(f"{label}: Ctrl+Down to A300 (a short value, its value answered before its row): the box is never measured "
+          "for it (no flash of the short value): it waits for the row",
+          j.get("name") == "A300" and t2.get("boxMeasures") == 0 and j.get("boxMeasures") == 0
+          and grid_item(j, "full", None, None) is None, (j.get("name"), t2.get("boxMeasures"), j.get("boxMeasures")))
     g = seen.get("top") or {}
     check(f"{label}: Ctrl+Up scrolls to C1: the rows that come are banded, and its short value has no box",
           g.get("name") == "C1" and g.get("said") == "C1, short299" and grid_bands(g, 0, 2)

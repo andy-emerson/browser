@@ -172,7 +172,7 @@ body { display: flex; flex-direction: column; }
      named for its cell (showCell), so a screen reader says the name when
      the box takes the focus; data-measures counts its measurings (place),
      for the tests: once per answer, cell width and pane size. -->
-<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" data-measures="0" hidden></div></div></div></div></div>
+<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div></div></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" data-measures="0" hidden></div></div>
 <!-- The selected cell's name and value, for a screen reader (the box
      shows the value, and is hidden from it as a copy until it has the
      focus). -->
@@ -333,7 +333,7 @@ body { display: flex; flex-direction: column; }
       const y = HEAD + (r - first) * ROW - offset;
       const line = rows.get(r);
       if (line && line.error !== null) {
-        put("error-row", "c error-row", numWidth, y, Math.max(width, 0), `Error: ${line.error}`, r, null);
+        put("error-row", "c error-row" + (r === sel.row - 1 ? " edge-b" : ""), numWidth, y, Math.max(width, 0), `Error: ${line.error}`, r, null);
         continue;
       }
       for (let c = c0; c < c1; c += 1) {
@@ -804,11 +804,6 @@ body { display: flex; flex-direction: column; }
   // double-click had put it there.
   pane.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !columns.length) return;
-    const full = $("full");
-    if (full.contains(e.target)) {
-      wantEnd = false;
-      return;
-    }
     const box = pane.getBoundingClientRect();
     const x = e.clientX - box.left, y = e.clientY - box.top;
     if (y < HEAD || x < numWidth) return;
@@ -1026,6 +1021,19 @@ body { display: flex; flex-direction: column; }
     $("full").removeAttribute("tabindex");
   });
   $("full").addEventListener("dblclick", openBox);
+  $("full").addEventListener("pointerdown", (e) => {
+    if (e.button === 0) wantEnd = false;
+  });
+  $("full").addEventListener("wheel", (e) => {
+    const full = $("full");
+    const unit = e.deltaMode === 1 ? ROW : e.deltaMode === 2 ? full.clientHeight : 1;
+    const dy = e.deltaY * unit, dx = e.deltaX * unit;
+    const more = dy > 0 ? full.scrollTop + full.clientHeight < full.scrollHeight - 1 : dy < 0 && full.scrollTop > 0;
+    if (more && dx === 0) return;
+    e.preventDefault();
+    scroller.scrollTop += dy;
+    scroller.scrollLeft += dx;
+  }, { passive: false });
 
   // Nothing dropped on this page is taken (the browser refuses a drag from
   // outside before the page sees it); this keeps one started in the page
