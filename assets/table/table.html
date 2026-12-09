@@ -776,10 +776,11 @@ body { display: flex; flex-direction: column; }
 
   // A click selects the cell under it (and asks nothing again if it is
   // the selected one). Like a key, it cancels a jump to the end still
-  // waiting on the count: the user has chosen another cell. The box
-  // doesn't hide the cells under it from a click, except on its scroll
-  // bar, and inside it while it has the focus, where a click and drag
-  // selects its text; a click elsewhere then takes the focus from it.
+  // waiting on the count: the user has chosen another cell. The box is
+  // the cell, zoomed (the Human, 2026-12-09): a click or drag inside it
+  // selects its text, as in the cell, and selects no other cell; the
+  // focus stays with the grid. A click outside it takes the focus from
+  // it if Enter, F2 or a double-click had put it there.
   pane.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !columns.length) return;
     const full = $("full");
@@ -989,7 +990,8 @@ body { display: flex; flex-direction: column; }
   }
 
   // The box takes the focus (Enter, F2, or a double-click on it), shown
-  // to assistive technology while it has it.
+  // to assistive technology while it has it; giving it up, it loses its
+  // tabindex, so a click in it never takes the focus from the grid.
   function openBox() {
     const full = $("full");
     full.tabIndex = -1;

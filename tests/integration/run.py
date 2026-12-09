@@ -42336,8 +42336,9 @@ def scenario_table_look():
     Enter puts the focus in the box (no longer aria-hidden), Page Down
     scrolls it, Ctrl+A selects its text, and Escape gives the focus back
     to the grid without touching the filter: Right then asks for D6, and
-    no filter ask is sent. A click on the box away from C6 (on D9's place)
-    selects D9. Back at C6 (Left and Up three times), wheel steps over the
+    no filter ask is sent. A drag inside the box selects its text and no
+    other cell (the focus stays with the grid: Right then asks for D6).
+    Back at C6 (Left), wheel steps over the
     box scroll it to its end and then the grid. C11: the region says
     "C11, empty". C6 again, two clicks on id's header sort descending:
     the selection follows its row to 294, banded and boxed there. Ctrl+Up:
