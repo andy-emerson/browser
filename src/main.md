@@ -10672,6 +10672,14 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "focus-probe" => log_focus_probe(browser, message.as_str().unwrap_or("").to_string()),
         "grid" => log_grid(browser, message.as_str().unwrap_or("").to_string()),
         "grid-key" => grid_key(browser, &message),
+        "grid-hold" => {
+            testlog::event!("grid-hold", { "armed": true });
+            grid::hold::arm(|| testlog::event!("grid-held", {}));
+        }
+        "grid-release" => {
+            grid::hold::release();
+            testlog::event!("grid-release", {});
+        }
         "hold-pane" => {
             let hold = message.as_bool().unwrap_or(false);
             browser.pane_held.set(hold);

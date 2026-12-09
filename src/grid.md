@@ -1039,7 +1039,11 @@ impl Cancels {
 
 impl Reader {
     pub fn open(path: PathBuf, judged: Option<Reach>, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
-        Reader::start(path, judged, table::Stop::default(), reply)
+        #[cfg(not(feature = "test-hooks"))]
+        let stop = table::Stop::default();
+        #[cfg(feature = "test-hooks")]
+        let stop = table::Stop::hooked(|_| hold::at_check());
+        Reader::start(path, judged, stop, reply)
     }
 
     #[cfg(feature = "test-hooks")]
@@ -1273,6 +1277,46 @@ fn filtered(source: &mut impl Sorts, cancels: &Cancels, name: &str, seq: u64, te
         Err(NotFiltered::Asked(asked)) => Reply::FilterAsked { seq, asked },
         Err(NotFiltered::Wrong(e)) => Reply::FilterFailed { seq, message: inert(&e.0) },
         Err(NotFiltered::NotHeld(e)) => Reply::FilterRefused { seq, message: inert(&e.message(name)) },
+    }
+}
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub mod hold {
+    use std::sync::{Condvar, Mutex};
+
+    type Held = Box<dyn Fn() + Send>;
+
+    struct Gate {
+        armed: Option<Held>,
+        held: bool,
+    }
+
+    static GATE: Mutex<Gate> = Mutex::new(Gate { armed: None, held: false });
+    static OPEN: Condvar = Condvar::new();
+
+    fn gate() -> std::sync::MutexGuard<'static, Gate> {
+        GATE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn arm(on_held: impl Fn() + Send + 'static) {
+        gate().armed = Some(Box::new(on_held));
+    }
+
+    pub fn release() {
+        gate().held = false;
+        OPEN.notify_all();
+    }
+
+    pub(super) fn at_check() {
+        let mut gate = gate();
+        let Some(on_held) = gate.armed.take() else { return };
+        gate.held = true;
+        on_held();
+        while gate.held {
+            gate = OPEN.wait(gate).unwrap_or_else(|e| e.into_inner());
+        }
     }
 }
 ```

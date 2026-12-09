@@ -42062,6 +42062,99 @@ def scenario_table_filter_keys():
           bool(seen.get("real")) and seen.get("asks") == [1], seen.get("asks"))
 
 
+def scenario_table_filter_typing():
+    """W7 T4: a filter that comes back doesn't overwrite what the user has
+    typed meanwhile.
+
+    The grid-hold step holds the next filter in its reader (at its next
+    stop check) until grid-release. A CSV with a text zip column, Compare
+    as text chosen for it first (so a filter on zip comes back rewritten,
+    `zip > 5` as `zip > '5'`). Then:
+    - `n > 9`, held, Enter; while held, ` AND n < 50` typed after it;
+      released: the filter runs, and the field still holds
+      `n > 9 AND n < 50`.
+    - `zip > 5`, held, Enter; while held, `zip > 7` typed in its place and
+      Enter (a newer filter waits), then `zip > 5` typed back; released:
+      both run, and the field holds `zip > 5`, not the first's rewrite
+      `zip > '5'`, which a page with no check for the waiting filter
+      would have put there."""
+    folder = table_folder()
+    path = folder / "typing.csv"
+    path.write_text("zip,n\n" + "".join(f"{'N/A' if i == 2 else 10 + i},{i}\n" for i in range(60)))
+    seen = {}
+
+    def field(st, what, text):
+        return next((p for p in (grid_probe(st, f"{what} {k}") for k in range(150)) if (p or {}).get("filter") == text), None)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "typing A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "typing before"), "zip > 1", "typing ask")
+        if not (t and table_reply("e1", "filter-asked", t, "zip asked about")):
+            return
+        if not next((p for p in (grid_probe(st, f"typing asked {k}") for k in range(60)) if (p or {}).get("note_buttons")), None):
+            return
+        xdo("key", "Tab")
+        xdo("key", "Tab")
+        if not next((p for p in (grid_probe(st, f"typing text tab {k}") for k in range(60)) if (p or {}).get("active") == "choice"), None):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        if not (table_reply("e1", "filtered", t, "compared as text") and field(st, "typing rewritten", "zip > '1'")):
+            return
+        # One: more typed while the filter is held.
+        t = time.time()
+        st.send("grid-hold")
+        if not logged(is_event("grid-hold"), "the hold armed", after=t):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "typing one"), "n > 9", "typing one", replace=True)
+        if not (t and logged(is_event("grid-held"), "the filter held", after=t)):
+            return
+        xdo("key", "End")
+        xdo("type", " AND n < 50")
+        if not field(st, "typing one more", "n > 9 AND n < 50"):
+            return
+        r = time.time()
+        st.send("grid-release")
+        one = table_reply("e1", "filtered", r, "the held filter answered")
+        seen["one"] = one and next((p for p in (grid_probe(st, f"typing one after {k}") for k in range(40)) if (p or {}).get("busy") == ""), None)
+        # Two: a newer filter waiting, and the sent text typed back.
+        t = time.time()
+        st.send("grid-hold")
+        if not logged(is_event("grid-hold"), "the hold armed again", after=t):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "typing two"), "zip > 5", "typing two", replace=True)
+        if not (t and logged(is_event("grid-held"), "the second filter held", after=t)):
+            return
+        xdo("key", "ctrl+a")
+        xdo("type", "zip > 7")
+        if not field(st, "typing two newer", "zip > 7"):
+            return
+        xdo("key", "Return")
+        xdo("key", "ctrl+a")
+        xdo("type", "zip > 5")
+        if not field(st, "typing two back", "zip > 5"):
+            return
+        r = time.time()
+        st.send("grid-release")
+        first = table_reply("e1", "filtered", r, "the held filter answered")
+        second = first and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "filtered"
+                                  and e["detail"]["seq"] > first["detail"]["seq"], "the waiting filter answered", after=first["t"])
+        seen["two"] = second and next((p for p in (grid_probe(st, f"typing two after {k}") for k in range(40)) if (p or {}).get("busy") == ""), None)
+
+    steps_run(None, drive)
+    label = "W7 table filter typing"
+    o, w = seen.get("one") or {}, seen.get("two") or {}
+    check(f"{label}: what the user typed while a filter ran stays in the field when it comes back",
+          o.get("filter") == "n > 9 AND n < 50", o.get("filter"))
+    check(f"{label}: with a newer filter waiting, the first's rewrite doesn't replace the field, even holding the text it sent",
+          w.get("filter") == "zip > 5", w.get("filter"))
+
+
 def scenario_table_filter_refused():
     """W7 T4 (D256): a filter refused for memory is a notice, and the grid
     stays as it was.
@@ -42854,6 +42947,7 @@ SCENARIOS = {
     "table-filter-like": scenario_table_filter_like,
     "table-filter-loud": scenario_table_filter_loud,
     "table-filter-keys": scenario_table_filter_keys,
+    "table-filter-typing": scenario_table_filter_typing,
     "markdown-table-links": scenario_markdown_table_links,
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,
