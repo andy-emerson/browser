@@ -2887,8 +2887,11 @@ join copies them, and a dictionary's ranks and joined values are less)
 plus 9 bytes a row (a parsed number or date and its null bit, or a
 larger text array's wider offsets), and 4 bytes a row for the order.
 
-`SORT_HEADROOM`, 1.5, is chosen above what a sort was measured to take
-(`sort_peak_measure` in `table.tests.md`; release build, Linux, glibc;
+`SORT_HEADROOM`, 2.0, keeps the reads' proportion (D256's `HEADROOM`,
+4.5, over the reads' worst measured 2.57: 1.75 times) over what a sort
+was measured to take, whose worst is 1.12: 1.12 × 1.75 = 1.96, rounded
+up to 2.0. The sort was measured (`sort_peak_measure` in
+`table.tests.md`; release build, Linux, glibc;
 one sort in a process of its own after the table's whole read, the freed
 heap handed back and the peak reset first; the peak of resident memory
 above where it was, over `sort_estimate`), on the files the read's peak
@@ -2910,7 +2913,8 @@ the allocator keeps counts most; on the million-row tables the worst is
 0.88. Run with every key set in one process, the peaks read lower (to
 0): the allocator served the sort from memory the read had freed, so
 each set runs alone. As with the reads' 4.5, these are some files on one
-machine, not a proof, and nothing has been measured on a Mac.
+machine, not a proof: the measurement is glibc's on Linux, and macOS's
+allocator is unmeasured.
 
 **Linux:** `MemAvailable` from `/proc/meminfo`, the kernel's estimate of
 what can be allocated without swapping. It is the whole machine's, so it

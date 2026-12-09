@@ -340,7 +340,7 @@ the first and each after it, first reserves what it can allocate
 (`Whole::sort_estimate`: its key columns joined or parsed, and the
 order), checked against the memory available then, so a further key
 column on a table held whole can still be refused for memory; the
-reservation ends with the sort. A sort reserves 1.5 times its estimate
+reservation ends with the sort. A sort reserves 2.0 times its estimate
 (`table::SORT_HEADROOM`, measured in `table.md`), where a read reserves
 4.5 times its own (D256). The whole table is kept while
 any column is sorted, so a second header or a change of direction sorts
