@@ -42201,6 +42201,374 @@ def scenario_table_filter_refused():
           (grid_column(g, 0, 5), g.get("status")))
 
 
+def table_greys(dark=False):
+    """The table page's --chrome and --field greys, light (its first
+    definitions) or dark (its second), as window_pixels gives them."""
+    css = (ROOT / "assets" / "table" / "table.html").read_text()
+    out = {}
+    for name in ("chrome", "field"):
+        found = re.findall(r"--" + name + r":\s*#([0-9a-fA-F]{6})", css)
+        h = found[1 if dark else 0] if len(found) > 1 else None
+        out[name] = h and "rgb({},{},{})".format(*(int(h[i:i + 2], 16) for i in (0, 2, 4)))
+    return out
+
+
+def band_pixels(wid, grid, row, col, dark=False):
+    """Waits for the screen to show (row, col)'s band: a point near the
+    top left of a cell in its row and one in its column in the --chrome
+    grey, and of a cell in neither in the --field grey. Returns what the
+    three points showed last (None if the cells aren't drawn)."""
+    rects = {(i["row"], i["col"]): i["rect"] for i in (grid or {}).get("items", []) if i["mako"] == "cell"}
+    # The second row and column drawn: the first may be partly under the
+    # headers or the row numbers.
+    rows = sorted({r for r, _ in rects if r != row})
+    cols = sorted({c for _, c in rects if c != col})
+    other_row = rows[1] if len(rows) > 1 else None
+    other_col = cols[1] if len(cols) > 1 else None
+    want = [(row, other_col), (other_row, col), (other_row, other_col)]
+    if not all(k in rects for k in want):
+        return None
+    points = [(int(rects[k][0]) + 3, int(rects[k][1]) + 3) for k in want]
+    greys = table_greys(dark)
+    good = [greys["chrome"], greys["chrome"], greys["field"]]
+    return shows(lambda: window_pixels(wid, points), lambda v: v == good, f"the band drawn at ({row}, {col})")
+
+
+def grid_bands(grid, row, col):
+    """Whether every drawn cell is marked as (row, col)'s selection asks:
+    selected alone at (row, col), banded in its row and column elsewhere,
+    and neither outside them; and some of the band is drawn each way."""
+    cells = [i for i in (grid or {}).get("items", []) if i["mako"] == "cell"]
+    right = all(i.get("selected") == (i["row"] == row and i["col"] == col)
+                and i.get("band") == ((i["row"] == row) != (i["col"] == col)) for i in cells)
+    across = any(i.get("band") and i["row"] == row for i in cells)
+    down = any(i.get("band") and i["col"] == col for i in cells)
+    return right and across and down
+
+
+def grid_full_inside(grid, full):
+    """Whether the full value's box lies in the grid's data area: right of
+    the row numbers, under the headers, within the pane (the corner is at
+    the pane's top left, as wide as the row numbers and as tall as the
+    headers)."""
+    corner = grid_item(grid, "corner", None, None)
+    view = (grid or {}).get("view")
+    if not (corner and view and full):
+        return False
+    cx, cy, cw, ch = corner["rect"]
+    x, y, w, h = full["rect"]
+    return x >= cx + cw - 0.5 and y >= cy + ch - 0.5 and x + w <= cx + view[0] + 0.5 and y + h <= cy + view[1] + 0.5
+
+
+LOOK_MEDIUM = "a medium value longer than its column: " + "one two three four five " * 3
+LOOK_LONG = "a long value " + " ".join(f"word{i}" for i in range(600))
+LOOK_CUT = "c" * 10050
+
+
+def luminance(hexa):
+    """WCAG's relative luminance of a #rrggbb grey."""
+    def ch(v):
+        v /= 255
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (int(hexa[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+
+
+def contrast(a, b):
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def table_var(name, dark=False):
+    """The table page's --name, light (its first definition) or dark (its second)."""
+    found = re.findall(r"--" + name + r":\s*(#[0-9a-fA-F]{6})", (ROOT / "assets" / "table" / "table.html").read_text())
+    return found[1 if dark else 0] if len(found) > 1 else None
+
+
+def look_cell(st, after, label, row, col):
+    """Waits for the reader's answer for cell (row, col) after `after`, then probes."""
+    if not table_reply("e1", "cell", after, f"the value of ({row}, {col}) ({label})", row=row, col=col):
+        return None
+    return grid_probe(st, label)
+
+
+def look_keys(st, keys, row, col, label):
+    t = time.time()
+    for k in keys:
+        xdo("key", k)
+    return look_cell(st, t, label, row, col)
+
+
+def look_focus(st, label, want):
+    """Probes until the page's focused element is `want` (by its data-mako or id)."""
+    g = next((g for g in (grid_probe(st, f"{label} {k}") for k in range(40)) if (g or {}).get("active") == want), None)
+    if not g:
+        check(f"tables: control: {label}: the focus on {want}", False)
+    return g
+
+
+def scenario_table_look():
+    """W7 T5: the selected cell's row and column are highlighted, and its
+    whole value is shown, read aloud, and reachable by keys and mouse.
+
+    look.csv: 300 rows and 6 columns (id 1 to 300, name, note and three
+    more); row 2's name is LOOK_MEDIUM, row 5's note LOOK_LONG, row 8's
+    name LOOK_CUT (past the reader's 10,000 characters, so marked cut), and
+    row 10's note empty. Filtered by `id > 0` first (all 300 rows, "300 of
+    300"), so the box's keys are seen not to touch the filter.
+
+    A click on B4: every drawn cell in row 4 and column B but B4 is
+    banded, no other is, B4 alone selected; no box (its value fits); the
+    status region says "B4, n3"; the screen shows the band in --chrome and
+    a cell outside it in --field; B9's cut mark, in the band, is drawn in
+    --muted, which is at least 3:1 against both greys, light and dark (read
+    from the page's own values). Down and Right (C5): the band follows. A
+    click on B3: the box shows the medium value whole at the cell, wider
+    than it, not scrolling. Down three times and Right (C6): the box shows
+    the long value whole, 480 px wide, scrolling within itself, inside the
+    data area, hidden from assistive technology; the region says the
+    name, the first 200 characters and the length, not the whole value.
+    Enter puts the focus in the box (no longer aria-hidden), Page Down
+    scrolls it, Ctrl+A selects its text, and Escape gives the focus back
+    to the grid without touching the filter: Right then asks for D6, and
+    no filter ask is sent. A click on the box away from C6 (on D9's place)
+    selects D9. Back at C6 (Left and Up three times), wheel steps over the
+    box scroll it to its end and then the grid. C11: the region says
+    "C11, empty". C6 again, two clicks on id's header sort descending:
+    the selection follows its row to 294, banded and boxed there. Ctrl+Up:
+    C1, rows asked for as the grid scrolls, banded, no box.
+
+    edge.csv: 300 rows and 30 columns, the last cell's value LOOK_LONG.
+    Ctrl+End selects AD300 at the grid's bottom right: the box is moved
+    left and up from the cell to stay in the data area. error.csv: its
+    last row longer than one CSV read may hold; Ctrl+End selects it, and
+    the region says "B4, Error: …".
+
+    Relaunched with GTK_THEME=Adwaita:dark, C6 clicked: the band in the
+    dark --chrome and a cell outside it in the dark --field. Screenshots,
+    for the reader's eyes (no check reads them): table-look-band,
+    table-look-long, table-look-edge and table-look-long-dark."""
+    folder = table_folder()
+    path = folder / "look.csv"
+    lines = ["id,name,note,d,e,f"]
+    for r in range(300):
+        name = {2: LOOK_MEDIUM, 8: LOOK_CUT}.get(r, f"n{r}")
+        note = {5: LOOK_LONG, 10: ""}.get(r, f"short{r}")
+        lines.append(f"{r + 1},{name},{note},d{r},e{r},f{r}")
+    path.write_text("\n".join(lines) + "\n")
+    edge = folder / "edge.csv"
+    edge.write_text(",".join(f"c{c}" for c in range(30)) + "\n" + "".join(
+        ",".join(LOOK_LONG if (r, c) == (299, 29) else f"r{r}c{c}" for c in range(30)) + "\n" for r in range(300)))
+    error = folder / "error.csv"
+    with open(error, "wb") as f:
+        f.write(b"n,word\n0,a\n1,b\n2,c\n3," + b"x" * (33 << 20) + b"\n")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=300)
+                and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+            return
+        g = grid_probe(st, "look before")
+        t = grid_filter_typed(st, wid, g, "id > 0", "look filter")
+        s = t and grid_sorted(st, "e1", t, "look filter", kind="filtered")
+        if not s:
+            return
+        g = s["grid"]
+        mark = table_mark()
+        t = grid_click(wid, g, 3, 1)
+        if t is None:
+            return
+        g = seen["click"] = look_cell(st, t, "look click", 3, 1)
+        seen["click pixels"] = band_pixels(wid, g, 3, 1)
+        cut = grid_item(g, "cell", 8, 1)
+        if cut:
+            r = cut["rect"]
+            seen["cut pixel"] = window_pixels(wid, [(int(r[0] + r[2]) - 3, int(r[1]) + 1)])
+            seen["cut item"] = cut
+        table_shot("table-look-band", mark)
+        seen["keys"] = look_keys(st, ["Down", "Right"], 4, 2, "look keys")
+        t = grid_click(wid, seen["keys"], 2, 1)
+        if t is None:
+            return
+        seen["medium"] = look_cell(st, t, "look medium", 2, 1)
+        mark = table_mark()
+        g = seen["long"] = look_keys(st, ["Down", "Down", "Down", "Right"], 5, 2, "look long")
+        seen["pixels"] = band_pixels(wid, g, 5, 2)
+        table_shot("table-look-long", mark)
+        xdo("key", "Return")
+        g = seen["open"] = look_focus(st, "look open", "full")
+        if not g:
+            return
+        xdo("key", "Next")
+        seen["paged"] = next((g for g in (grid_probe(st, f"look paged {k}") for k in range(40))
+                              if ((grid_item(g, "full", None, None) or {}).get("size") or [0] * 5)[4] > 0), None)
+        xdo("key", "ctrl+a")
+        seen["chosen"] = next((g for g in (grid_probe(st, f"look chosen {k}") for k in range(40))
+                               if (g or {}).get("chosen", 0) > 0), None)
+        t = time.time()
+        xdo("key", "Escape")
+        seen["closed"] = look_focus(st, "look closed", "BODY")
+        xdo("key", "Right")
+        seen["after escape"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "row" in e["detail"]
+                                      and "col" in e["detail"],
+                                      "the next cell asked for after Escape in the box", after=t)
+        seen["asks after escape"] = [e["detail"] for e in events(CURRENT.get("log")) if e["event"] == "grid-ask" and e["t"] >= t]
+        g = look_keys(st, ["Left"], 5, 2, "look back")
+        full = grid_item(g, "full", None, None)
+        cell = grid_item(g, "cell", 8, 3)
+        if not (full and cell):
+            check("tables: control: the box and D9 drawn", False)
+            return
+        t = time.time()
+        r = cell["rect"]
+        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+        seen["box click"] = look_cell(st, t, "look box click", 8, 3)
+        g = look_keys(st, ["Left", "Up", "Up", "Up"], 5, 2, "look wheel")
+        full = grid_item(g, "full", None, None)
+        if not full:
+            return
+        r = full["rect"]
+        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)))
+        steps = []
+        for k in range(80):
+            xdo("click", "5")
+            p = grid_probe(st, f"look wheel {k}")
+            box = grid_item(p, "full", None, None)
+            steps.append((box and box["size"][4], min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=None)))
+            if steps[-1][1]:
+                break
+        seen["wheel"] = steps
+        g = look_keys(st, ["ctrl+Up"], 0, 2, "look wheel back")
+        seen["empty"] = look_keys(st, ["Down"] * 10, 10, 2, "look empty")
+        g = look_keys(st, ["Up"] * 5, 5, 2, "look back again")
+        for step in ("asc", "desc"):
+            t = grid_header_click(wid, g, 0, f"look sort {step}")
+            if t is None:
+                return
+            s = seen[step] = grid_sorted(st, "e1", t, f"look sort {step}")
+            if not s:
+                return
+            g = s["grid"]
+        seen["desc cell"] = look_cell(st, t, "look sorted", 294, 2)
+        seen["top"] = look_keys(st, ["ctrl+Up"], 0, 2, "look top")
+        t, opened = table_typed(st, edge, "e1", edge.name)
+        if not (opened and table_reply("e1", "rows", t, "edge rows") and table_reply("e1", "counted", t, "edge counted", rows=300)):
+            return
+        mark = table_mark()
+        seen["edge"] = look_keys(st, ["ctrl+End"], 299, 29, "look edge")
+        seen["edge pixels"] = band_pixels(wid, seen["edge"], 299, 29)
+        table_shot("table-look-edge", mark)
+        t, opened = table_typed(st, error, "e1", error.name)
+        if not (opened and table_reply("e1", "rows", t, "error rows")):
+            return
+        seen["error"] = look_keys(st, ["ctrl+End"], 3, 1, "look error")
+
+    def dark(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows (dark)")
+                and table_reply("e1", "cell", t, "A1's value (dark)", row=0, col=0)):
+            return
+        mark = table_mark()
+        t = grid_click(wid, grid_probe(st, "look dark"), 5, 2)
+        g = t is not None and look_cell(st, t, "look dark long", 5, 2)
+        if g:
+            seen["dark pixels"] = band_pixels(wid, g, 5, 2, dark=True)
+            table_shot("table-look-long-dark", mark)
+
+    steps_run(None, drive)
+    steps_run(None, dark, extra={"GTK_THEME": "Adwaita:dark"})
+    label = "W7 table look"
+    g = seen.get("click") or {}
+    check(f"{label}: a click on B4 bands its row and column, B4 alone selected; its short value fits, so no box; "
+          "the status region names it and says its value",
+          grid_bands(g, 3, 1) and grid_item(g, "full", None, None) is None and g.get("said") == "B4, n3",
+          (g.get("name"), g.get("said"), [(i["row"], i["col"]) for i in g.get("items", []) if i.get("band")][:12]))
+    for key, dark in (("click pixels", False), ("pixels", False), ("dark pixels", True)):
+        greys = table_greys(dark)
+        check(f"{label}: {key}: the band is drawn in the {'dark' if dark else 'light'} --chrome grey, a cell outside it in "
+              "the --field grey (read from the screen)",
+              seen.get(key) == [greys["chrome"], greys["chrome"], greys["field"]], (seen.get(key), greys))
+    muted = table_var("muted")
+    want = muted and "rgb({},{},{})".format(*(int(muted[i:i + 2], 16) for i in (1, 3, 5)))
+    check(f"{label}: a cut cell in the band keeps its corner mark, drawn in --muted",
+          (seen.get("cut item") or {}).get("cut") is True and (seen.get("cut item") or {}).get("band") is True
+          and seen.get("cut pixel") == [want], (seen.get("cut pixel"), want))
+    ratios = {(d, ground): round(contrast(table_var("muted", d), table_var(ground, d)), 2)
+              for d in (False, True) for ground in ("field", "chrome")}
+    check(f"{label}: the cut mark's grey is at least 3:1 against the cells' and the band's grounds, light and dark",
+          all(v >= 3 for v in ratios.values()), ratios)
+    g = seen.get("keys") or {}
+    check(f"{label}: Down and Right move the band with the selection (C5)",
+          g.get("name") == "C5" and grid_bands(g, 4, 2) and g.get("said") == "C5, short4", (g.get("name"), g.get("said")))
+    g = seen.get("medium") or {}
+    full, cell = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 2, 1) or {}
+    check(f"{label}: a value longer than its cell shows whole in a box at the cell, wider than it, not scrolling",
+          full.get("text") == LOOK_MEDIUM and bool(cell) and abs(full["rect"][0] - cell["rect"][0]) < 1
+          and abs(full["rect"][1] - cell["rect"][1]) < 1 and full["rect"][2] > cell["rect"][2]
+          and full["size"][1] <= full["size"][3] and grid_full_inside(g, full),
+          (full.get("rect"), full.get("size"), cell.get("rect")))
+    g = seen.get("long") or {}
+    full = grid_item(g, "full", None, None) or {}
+    check(f"{label}: a very long value shows whole in the box, 480 px wide, which scrolls within itself, stays in the "
+          "grid's data area, and is hidden from assistive technology",
+          g.get("name") == "C6" and grid_bands(g, 5, 2) and full.get("text") == LOOK_LONG and abs(full["rect"][2] - 480) < 1
+          and full["size"][1] > full["size"][3] and grid_full_inside(g, full) and full.get("hidden") == "true",
+          (g.get("name"), full.get("rect"), full.get("size"), full.get("hidden")))
+    said = g.get("said") or ""
+    check(f"{label}: the status region says the name, the first 200 characters and the length, not the whole value",
+          said == f"C6, {LOOK_LONG[:200]}…, {len(LOOK_LONG):,} characters", said[:60] + " … " + said[-40:])
+    o = seen.get("open") or {}
+    p = seen.get("paged") or {}
+    check(f"{label}: Enter puts the focus in the box, no longer hidden from assistive technology, and Page Down scrolls it",
+          (grid_item(o, "full", None, None) or {}).get("hidden") is None and bool(p), (grid_item(o, "full", None, None) or {}).get("hidden"))
+    c = seen.get("chosen") or {}
+    check(f"{label}: Ctrl+A in the box selects its text", c.get("chosen") == len(LOOK_LONG), c.get("chosen"))
+    a = (seen.get("after escape") or {}).get("detail") or {}
+    asks = seen.get("asks after escape") or []
+    check(f"{label}: Escape in the box gives the focus back to the grid and leaves the filter: Right then asks for D6, no filter ask",
+          bool(seen.get("closed")) and (a.get("row"), a.get("col")) == (5, 3) and not any("filter" in x for x in asks)
+          and (seen.get("closed") or {}).get("status", "").startswith("300 of 300 rows"),
+          (a, asks[:4], (seen.get("closed") or {}).get("status")))
+    b = seen.get("box click") or {}
+    check(f"{label}: a click on the box away from its cell selects the cell under it (D9)",
+          b.get("name") == "D9" and grid_bands(b, 8, 3), b.get("name"))
+    w = seen.get("wheel") or []
+    scrolled = [x for x, _ in w if x]
+    check(f"{label}: the wheel over the box scrolls the box to its end, then the grid",
+          bool(w) and bool(scrolled) and bool(w[-1][1]) and w[-1][0] in (None, max(scrolled)), w[-6:])
+    e = seen.get("empty") or {}
+    check(f"{label}: an empty cell is said empty", e.get("said") == "C11, empty", e.get("said"))
+    s = seen.get("desc") or {}
+    g = seen.get("desc cell") or {}
+    row = (s.get("reply") or {}).get("row")
+    full = grid_item(g, "full", None, None) or {}
+    check(f"{label}: sorted descending by id, the selection follows its row to 294, banded there, its value boxed whole",
+          row == 294 and g.get("name") == "C295" and grid_bands(g, 294, 2) and full.get("text") == LOOK_LONG
+          and grid_full_inside(g, full), (row, g.get("name"), full.get("rect")))
+    g = seen.get("top") or {}
+    check(f"{label}: Ctrl+Up scrolls to C1: the rows that come are banded, and its short value has no box",
+          g.get("name") == "C1" and g.get("said") == "C1, short299" and grid_bands(g, 0, 2)
+          and grid_item(g, "full", None, None) is None, (g.get("name"), g.get("said")))
+    g = seen.get("edge") or {}
+    full, cell = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 299, 29) or {}
+    check(f"{label}: at the grid's bottom right the box is moved left and up from its cell to stay in the data area",
+          full.get("text") == LOOK_LONG and bool(cell) and full["rect"][0] < cell["rect"][0] - 1
+          and full["rect"][1] < cell["rect"][1] - 1 and grid_full_inside(g, full), (full.get("rect"), cell.get("rect"), g.get("view")))
+    greys = table_greys()
+    check(f"{label}: edge pixels: the band at the bottom right drawn in --chrome, a cell outside it in --field",
+          seen.get("edge pixels") == [greys["chrome"], greys["chrome"], greys["field"]], seen.get("edge pixels"))
+    g = seen.get("error") or {}
+    check(f"{label}: a cell the reader can't read is said as its error", (g.get("said") or "").startswith("B4, Error: "),
+          (g.get("said") or "")[:80])
+
+
 def scenario_markdown_table_links():
     """D232 as extended (the Human, 2026-12-04 20:29 and 22:41): a
     Markdown page's link to a table file opens in the grid, wherever the
@@ -42949,6 +43317,7 @@ SCENARIOS = {
     "table-filter-loud": scenario_table_filter_loud,
     "table-filter-keys": scenario_table_filter_keys,
     "table-filter-typing": scenario_table_filter_typing,
+    "table-look": scenario_table_look,
     "markdown-table-links": scenario_markdown_table_links,
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,

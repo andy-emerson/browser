@@ -11185,6 +11185,9 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
         return { mako: el.dataset.mako, row: el.dataset.row === undefined ? null : Number(el.dataset.row), \
                  col: el.dataset.col === undefined ? null : Number(el.dataset.col), text: el.textContent, \
                  cut: el.classList.contains('cut'), selected: el.classList.contains('selected'), \
+                 band: el.classList.contains('band'), \
+                 size: [el.scrollWidth, el.scrollHeight, el.clientWidth, el.clientHeight, el.scrollTop], \
+                 hidden: el.getAttribute('aria-hidden'), \
                  sort: el.getAttribute('aria-sort'), label: el.getAttribute('aria-label'), \
                  focused: document.activeElement === el, \
                  rect: [r.x, r.y, r.width, r.height] }; }); \
@@ -11201,6 +11204,7 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
              busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \
+             said: t('#said'), chosen: String(getSelection()).length, view: pane ? [pane.clientWidth, pane.clientHeight] : null, \
              strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, items }; })()";
 
 #[cfg(feature = "test-hooks")]

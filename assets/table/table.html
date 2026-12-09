@@ -107,10 +107,16 @@ body { display: flex; flex-direction: column; }
 .mark { flex: none; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .mark:empty { display: none; }
 .selected { outline: 2px solid var(--mark); outline-offset: -2px; }
+.band { background-color: var(--chrome); border-color: var(--line); }
+#full { position: absolute; z-index: 2; width: max-content; padding: 0 6px 1px; line-height: 21px; white-space: pre-wrap;
+  overflow-wrap: anywhere; overflow: hidden auto; background: var(--field); outline: 2px solid var(--mark); outline-offset: -2px;
+  user-select: text; unicode-bidi: isolate; }
+#full:focus { outline-width: 3px; outline-offset: -3px; }
+.sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A value the reader cut shows as cut: its text ends in the reader's
    ellipsis, and the cell is marked in its corner, a small triangle in a
    quiet grey. */
-.cut { background-image: linear-gradient(225deg, var(--quiet) 5px, transparent 5px); }
+.cut { background-image: linear-gradient(225deg, var(--muted) 5px, transparent 5px); }
 /* A row the reader couldn't read: one cell across the row, its error in
    the muted grey and italic, on light diagonal stripes, so it reads as
    no data at a glance. */
@@ -140,7 +146,8 @@ body { display: flex; flex-direction: column; }
   <div id="busy" role="status"></div>
 </div>
 <div id="note" aria-live="polite"></div>
-<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div></div></div></div></div>
+<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div><div id="full" data-mako="full" aria-hidden="true" hidden></div></div></div></div></div>
+<div id="said" class="sr" role="status"></div>
 <div id="status" role="status">Opening…</div>
 <main id="failed" hidden>
   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
@@ -160,6 +167,7 @@ body { display: flex; flex-direction: column; }
   // Past that (about 360,000 rows) the scroll position is scaled to the
   // rows, so a file of any length scrolls end to end.
   const ROW = 22, HEAD = 2 * ROW, MAX_HEIGHT = 8000000;
+  const FULL_WIDTH = 480, FULL_ROWS = 10, SAID_CHARS = 200;
   // How many rows and columns beyond those in view are asked for, and the
   // most one ask may hold (grid::MAX_ASK_ROWS, grid::MAX_ASK_COLUMNS).
   const MARGIN_ROWS = 20, MARGIN_COLS = 2, MAX_ROWS = 200, MAX_COLS = 100;
@@ -182,6 +190,7 @@ body { display: flex; flex-direction: column; }
   // with a sort's.
   let whole = null, applied = "", sentFilter = "", sentKind = "", filterLines = [];
   const queued = [];
+  let cellSeq = 0, held = null, fit = null, limit = 0, paneW = 0, paneH = 0;
 
   const fmt = (n) => n.toLocaleString("en-US");
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
@@ -221,8 +230,10 @@ body { display: flex; flex-direction: column; }
     const height = HEAD + Math.min(count() * ROW, MAX_HEIGHT);
     content.style.height = Math.max(height, scroller.clientHeight) + "px";
     content.style.width = Math.max(numWidth + lefts[columns.length], scroller.clientWidth) + "px";
-    pane.style.width = scroller.clientWidth + "px";
-    pane.style.height = scroller.clientHeight + "px";
+    paneW = scroller.clientWidth;
+    paneH = scroller.clientHeight;
+    pane.style.width = paneW + "px";
+    pane.style.height = paneH + "px";
   }
 
   const span = () => ({
@@ -279,6 +290,7 @@ body { display: flex; flex-direction: column; }
     let c1 = c0;
     while (c1 < columns.length && lefts[c1] < x0 + width) c1 += 1;
     used = 0;
+    let at = null;
     for (let r = first; r < last; r += 1) {
       const y = HEAD + (r - first) * ROW - offset;
       const line = rows.get(r);
@@ -287,10 +299,12 @@ body { display: flex; flex-direction: column; }
         continue;
       }
       for (let c = c0; c < c1; c += 1) {
+        const here = r === sel.row && c === sel.col;
         const cls = "c" + (columns[c].numeric ? " num" : "") + (line && line.cut.has(c) ? " cut" : "")
-          + (r === sel.row && c === sel.col ? " selected" : "");
+          + (here ? " selected" : r === sel.row || c === sel.col ? " band" : "");
         const text = line ? line.cells.get(c) ?? "" : "";
-        put("cell", cls, numWidth + lefts[c] - x0, y, lefts[c + 1] - lefts[c], text, r, c);
+        const el = put("cell", cls, numWidth + lefts[c] - x0, y, lefts[c + 1] - lefts[c], text, r, c);
+        if (held && r === held.row && c === held.col) at = { el, x: numWidth + lefts[c] - x0, y, w: lefts[c + 1] - lefts[c] };
       }
     }
     for (let r = first; r < last; r += 1) {
@@ -304,6 +318,7 @@ body { display: flex; flex-direction: column; }
     }
     put("corner", "c h", 0, 0, numWidth, "", null, null).style.height = HEAD + "px";
     for (let i = used; i < pool.length; i += 1) pool[i].hidden = true;
+    place(at);
     // The header strip shows the columns the grid shows: its scroll is
     // the grid's (headsSet, what it was set to, tells this from a scroll
     // the engine makes to show a header that has the focus).
@@ -312,6 +327,42 @@ body { display: flex; flex-direction: column; }
     if (heads.scrollLeft !== x0) heads.scrollLeft = x0;
     headsSet = heads.scrollLeft;
     ask(first, first + screenRows, c0, c1);
+  }
+
+  function place(at) {
+    const box = $("full");
+    if (!at || !held || !held.text) {
+      fit = null;
+      hideBox();
+      return;
+    }
+    const text = at.el.textContent;
+    if (!fit || fit.seq !== held.seq || fit.w !== at.w || fit.text !== text || fit.paneW !== paneW || fit.paneH !== paneH) {
+      fit = { seq: held.seq, w: at.w, text, paneW, paneH, show: text !== held.text || at.el.scrollWidth > at.el.clientWidth };
+      if (fit.show) {
+        box.hidden = false;
+        box.style.minWidth = Math.max(0, Math.min(at.w, paneW - numWidth)) + "px";
+        box.style.maxWidth = Math.max(0, Math.min(Math.max(at.w, FULL_WIDTH), paneW - numWidth)) + "px";
+        box.style.maxHeight = Math.max(ROW, Math.min(FULL_ROWS * ROW, paneH - HEAD)) + "px";
+        box.style.textAlign = columns[held.col].numeric ? "right" : "";
+        fit.bw = box.offsetWidth;
+        fit.bh = box.offsetHeight;
+      }
+    }
+    if (!fit.show) {
+      hideBox();
+      return;
+    }
+    box.hidden = false;
+    box.style.left = clamp(at.x, numWidth, paneW - fit.bw) + "px";
+    box.style.top = clamp(at.y, HEAD, paneH - fit.bh) + "px";
+  }
+
+  function hideBox() {
+    const box = $("full");
+    if (box.hidden) return;
+    if (document.activeElement === box) box.blur();
+    box.hidden = true;
   }
 
   // Asks Rust for the rows and columns in view and a margin around them,
@@ -353,6 +404,13 @@ body { display: flex; flex-direction: column; }
     else if (r > scroller.scrollLeft + w) scroller.scrollLeft = Math.min(l, r - w);
     $("name").textContent = n > 0 ? letters(sel.col) + (sel.row + 1) : letters(sel.col);
     named = n > 0;
+    if (named) {
+      cellSeq += 1;
+      send({ type: "cell", seq: cellSeq, row: sel.row, col: sel.col });
+    } else {
+      held = null;
+      $("said").textContent = "";
+    }
     render();
   }
 
@@ -484,6 +542,7 @@ body { display: flex; flex-direction: column; }
   // Refused: nothing changes (the browser says why in a notice).
   function changed(reply) {
     if (reply.seq !== sortSeq) return;
+    if (reply.type === "sorted" || reply.type === "filtered") forget();
     changing = false;
     $("busy").textContent = "";
     if (reply.type === "sorted") {
@@ -528,6 +587,7 @@ body { display: flex; flex-direction: column; }
   function opened(reply) {
     columns = reply.columns;
     format = reply.format;
+    limit = reply.limit;
     total = typeof reply.rows === "number" ? reply.rows : null;
     lefts = [0];
     for (const c of columns) {
@@ -539,6 +599,34 @@ body { display: flex; flex-direction: column; }
     status();
     layout();
     select(0, 0);
+  }
+
+  function showCell(reply) {
+    const text = typeof reply.text === "string" ? reply.text : null;
+    const box = $("full");
+    if (!held || held.row !== reply.row || held.col !== reply.col || held.text !== text) box.scrollTop = 0;
+    if (!held || held.text !== text) box.textContent = text ?? "";
+    held = { seq: reply.seq, row: reply.row, col: reply.col, text };
+    box.setAttribute("aria-label", `${letters(reply.col)}${reply.row + 1}, whole value`);
+    let said;
+    if (typeof reply.error === "string") said = `Error: ${reply.error}`;
+    else if (text === null || text === "") said = "empty";
+    else {
+      const chars = Array.from(text);
+      said = chars.length <= SAID_CHARS ? text
+        : `${chars.slice(0, SAID_CHARS).join("")}…, ${reply.cut ? "more than " : ""}${fmt(reply.cut ? limit : chars.length)} characters`;
+    }
+    said = `${letters(reply.col)}${reply.row + 1}, ${said}`;
+    if ($("said").textContent !== said) $("said").textContent = said;
+    render();
+  }
+
+  // The rows' data changed (a sort or a filter): the value held is no
+  // longer the cell's, so the box goes until the selected cell's comes.
+  function forget() {
+    held = null;
+    fit = null;
+    hideBox();
   }
 
   function failed(reply, heading) {
@@ -595,6 +683,9 @@ body { display: flex; flex-direction: column; }
           else render();
           break;
         }
+        case "cell":
+          if (reply.seq === cellSeq) showCell(reply);
+          break;
         case "sorted":
         case "sort-refused":
         case "filtered":
@@ -644,6 +735,13 @@ body { display: flex; flex-direction: column; }
   // the end still waiting on the count: the user has chosen another cell.
   pane.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !columns.length) return;
+    const full = $("full");
+    if (full.contains(e.target)) {
+      if (document.activeElement === full) return;
+      const b = full.getBoundingClientRect();
+      if (e.clientX >= b.left + full.clientLeft + full.clientWidth) return;
+    }
+    if (document.activeElement === full && !full.contains(e.target)) full.blur();
     const box = pane.getBoundingClientRect();
     const x = e.clientX - box.left, y = e.clientY - box.top;
     if (y < HEAD || x < numWidth) return;
@@ -651,7 +749,7 @@ body { display: flex; flex-direction: column; }
     const col = columnAt(x - numWidth + scroller.scrollLeft);
     if (row < count() && x - numWidth + scroller.scrollLeft < lefts[columns.length]) {
       wantEnd = false;
-      select(row, col);
+      if (row !== sel.row || col !== sel.col) select(row, col);
     }
   });
 
@@ -665,6 +763,23 @@ body { display: flex; flex-direction: column; }
   document.addEventListener("keydown", (e) => {
     if (!columns.length || e.altKey) return;
     const composing = e.isComposing || e.keyCode === 229;
+    const full = $("full");
+    if (e.target === full) {
+      if (e.key === "Escape" || e.key === "Enter" || e.key === "F2") {
+        e.preventDefault();
+        full.blur();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        getSelection().selectAllChildren(full);
+      }
+      return;
+    }
+    if ((e.key === "Enter" || e.key === "F2") && !composing && !full.hidden
+        && (e.target === document.body || e.target === document.documentElement)) {
+      e.preventDefault();
+      openBox();
+      return;
+    }
     if (e.key === "Escape" && !composing) {
       e.preventDefault();
       clearFilter();
@@ -823,6 +938,15 @@ body { display: flex; flex-direction: column; }
     if (applied !== "" || running) filterBy("");
     else for (let i = queued.length - 1; i >= 0; i -= 1) if (queued[i].filter !== undefined) queued.splice(i, 1);
   }
+
+  function openBox() {
+    const full = $("full");
+    full.tabIndex = -1;
+    full.removeAttribute("aria-hidden");
+    full.focus();
+  }
+  $("full").addEventListener("blur", () => $("full").setAttribute("aria-hidden", "true"));
+  $("full").addEventListener("dblclick", openBox);
 
   // Nothing dropped on this page is taken (the browser refuses a drag from
   // outside before the page sees it); this keeps one started in the page
