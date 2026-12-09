@@ -1828,6 +1828,17 @@ process has PID", and in none of 24 without it, nor in 18 once the counter
 was put back). The rewind still spans the start of one program;
 a process another test starts in that moment can still take a freed PID.
 
+The counter is the PID namespace's, shared by every process on the
+machine, so two runs of this test at once (two test runs side by side,
+or another worktree's) could still collide: one run's rewind let a
+process take the PID the other had just freed, between its freeing and
+its check ("control: no process has PID 3457", 1 of 8 runs of the suite
+four at a time). So the test holds an exclusive lock, a `flock` on
+`mako-ns-last-pid.lock` in the system's temporary folder
+(`pid_counter_lock`), for its whole run: one run at a time frees, checks
+and rewinds (10 of 10 runs four at a time once it did). A build without
+the lock (an older branch) running beside it still doesn't take it.
+
 ```rust
 fn start_unrelated_with_pid(
     want: i32,
