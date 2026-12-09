@@ -6341,7 +6341,19 @@ def scenario_terminal_links():
             if o:
                 ox, oy = o["askButtons"]["open"]
                 xdo("mousemove", "--window", wid, str(int(rect[0] + ox)), str(int(rect[1] + oy)))
+                tm = time.time()
                 xdo("mousedown", "1")
+                # The page's own word that the press reached Open, before
+                # the question is replaced: under load the X press can
+                # reach the page after the next step's question, and a
+                # press that begins on the new Open rightly opens it.
+                seen["press_down"] = logged(
+                    lambda e: e["event"] == "ipc-dropped" and e["detail"]["page"] == "/terminal.html"
+                    and e["detail"]["len"] == len('{"type":"test-open-pressed-x"}') and e["t"] >= tm,
+                    "the press on Open", after=tm)
+                if not seen["press_down"]:
+                    xdo("mouseup", "1")
+                    return
                 t2 = st.send("open-link", f"file://{fpath}?press")
                 seen["press_asked"] = logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t2
                                              and e["detail"]["url"].endswith("?press"), "the replacing question", after=t2)
@@ -6538,6 +6550,9 @@ def scenario_terminal_links():
           "opens nothing", bool(seen.get("dbl_asked")) and bool(seen.get("tdbl_end")) and not dbl_open
           and "?dbl" in ((seen.get("dbl_still") or {}).get("notice") or ""), (dbl_open, seen.get("dbl_still")))
     press_open = between("tpress", "tpress_end", "terminal-link") + [e for e in server_log() if e["path"].endswith("?press")]
+    pd, pa = seen.get("press_down"), seen.get("press_asked")
+    check("D249: control: the press reached Open before its question was replaced",
+          bool(pd) and bool(pa) and pd["t"] < pa["t"], (pd, pa))
     check("D249: a press that began on Open before its question was replaced opens nothing when released",
           bool(seen.get("press_asked")) and bool(seen.get("tpress_end")) and not press_open
           and "?press" in ((seen.get("press_still") or {}).get("notice") or ""), (press_open, seen.get("press_still")))
