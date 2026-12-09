@@ -6885,6 +6885,10 @@ impl Browser {
                 testlog::event!("grid-ask", { "entry": id, "seq": seq, "sort": col, "row": row });
                 t.reader.ask(message);
             }
+            grid::GridMessage::Filter { seq, ref text, row } => {
+                testlog::event!("grid-ask", { "entry": id, "seq": seq, "filter": text.chars().count(), "row": row });
+                t.reader.ask(message);
+            }
         }
     }
 
@@ -6913,9 +6917,19 @@ impl Browser {
             grid::Reply::SortRefused { seq, message } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "sort-refused", "seq": seq, "message": message });
             }
+            grid::Reply::Filtered { seq, rows, total, row } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "filtered", "seq": seq, "rows": rows, "total": total, "row": row });
+            }
+            grid::Reply::FilterFailed { seq, message } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "filter-failed", "seq": seq, "message": message });
+            }
+            grid::Reply::FilterRefused { seq, message } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "filter-refused", "seq": seq, "message": message });
+            }
         }
         let refused = match &reply {
-            grid::Reply::SortRefused { message, .. } => Some(message.clone()),
+            grid::Reply::SortRefused { message, .. } => Some(ui::NoticeKind::TableNotSorted(message.clone())),
+            grid::Reply::FilterRefused { message, .. } => Some(ui::NoticeKind::TableNotFiltered(message.clone())),
             _ => None,
         };
         match &mut t.pending {
@@ -6924,8 +6938,8 @@ impl Browser {
                 let _ = t.view.evaluate_script(&reply.script());
             }
         }
-        if let Some(message) = refused {
-            self.notify(ui::NoticeKind::TableNotSorted(message));
+        if let Some(kind) = refused {
+            self.notify(kind);
         }
     }
 }
@@ -11107,7 +11121,9 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
                  focused: document.activeElement === el, \
                  rect: [r.x, r.y, r.width, r.height] }; }); \
     return { active: document.activeElement ? (document.activeElement.dataset.mako || document.activeElement.id || document.activeElement.tagName) : null, \
-             document: document.hasFocus(), name: t('#name'), value: t('#value'), note: t('#note'), busy: t('#busy'), status: t('#status'), \
+             document: document.hasFocus(), name: t('#name'), filter: q('#filter') ? q('#filter').value : null, \
+             filter_rect: q('#filter') ? (({ x, y, width, height }) => [x, y, width, height])(q('#filter').getBoundingClientRect()) : null, \
+             note: t('#note'), busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \
              strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, items }; })()";
@@ -11130,12 +11146,20 @@ fn log_grid(browser: &mut Browser, label: String) {
     };
     let _ = view.evaluate_script_with_callback(GRID, move |json| {
         let mut grid: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-        if let Some(items) = grid.get_mut("items").and_then(|i| i.as_array_mut()) {
-            for item in items {
-                if let Some([x, y, ..]) = item.get_mut("rect").and_then(|r| r.as_array_mut()).map(Vec::as_mut_slice) {
-                    *x = serde_json::json!(x.as_f64().unwrap_or(0.0) + place.x as f64);
-                    *y = serde_json::json!(y.as_f64().unwrap_or(0.0) + place.y as f64);
+        let mut rects: Vec<&mut serde_json::Value> = Vec::new();
+        if let Some(map) = grid.as_object_mut() {
+            for (key, value) in map.iter_mut() {
+                match (key.as_str(), value) {
+                    ("filter_rect", rect) => rects.push(rect),
+                    ("items", serde_json::Value::Array(items)) => rects.extend(items.iter_mut().filter_map(|i| i.get_mut("rect"))),
+                    _ => {}
                 }
+            }
+        }
+        for rect in rects {
+            if let Some([x, y, ..]) = rect.as_array_mut().map(Vec::as_mut_slice) {
+                *x = serde_json::json!(x.as_f64().unwrap_or(0.0) + place.x as f64);
+                *y = serde_json::json!(y.as_f64().unwrap_or(0.0) + place.y as f64);
             }
         }
         testlog::event!("grid", { "label": label, "entry": id, "grid": grid });

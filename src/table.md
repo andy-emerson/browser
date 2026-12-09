@@ -3281,10 +3281,15 @@ cell, and of a text-held value that doesn't parse (below).
 ```rust
 impl Whole {
     pub fn filtered(&self, filter: &Filter) -> Result<Vec<u32>> {
-        self.check_filter(filter)?;
+        self.filtered_until(filter, &Stop::default())
+    }
+
+    pub fn filtered_until(&self, filter: &Filter, stop: &Stop) -> Result<Vec<u32>> {
+        check_filter(&self.schema, self.text, filter)?;
         guarded(|| {
             let mut kept = Vec::new();
             for (b, start) in self.starts[..self.batches.len()].iter().enumerate() {
+                stop.check()?;
                 let (yes, _) = self.truth(b, filter)?;
                 kept.extend(yes.set_indices().map(|i| (start + i) as u32));
             }
@@ -3292,19 +3297,15 @@ impl Whole {
         })
     }
 
-    fn check_filter(&self, filter: &Filter) -> Result<()> {
-        match filter {
-            Filter::Compare { column, value, .. } => {
-                self.check(*column)?;
-                let field = self.schema.field(*column);
-                let shown = field.data_type();
-                let compared = if !self.text || parses(shown) { shown.clone() } else { DataType::Utf8 };
-                literal(&compared, value, field.name()).map(|_| ())
-            }
-            Filter::IsNull { column } => self.check(*column),
-            Filter::Not(inner) => self.check_filter(inner),
-            Filter::And(x, y) | Filter::Or(x, y) => self.check_filter(x).and_then(|_| self.check_filter(y)),
-        }
+    pub fn filter_estimate(&self) -> u64 {
+        let rows = self.row_count() as u64;
+        let widest = self
+            .batches
+            .iter()
+            .flat_map(|b| b.columns().iter().map(|c| c.get_array_memory_size() as u64))
+            .max()
+            .unwrap_or(0);
+        rows.saturating_mul(4).saturating_add(widest.saturating_mul(2))
     }
 
     fn truth(&self, b: usize, filter: &Filter) -> Result<(BooleanBuffer, BooleanBuffer)> {
@@ -3345,6 +3346,33 @@ impl Whole {
                 (&xy | &yy, &xn & &yn)
             }
         })
+    }
+}
+
+impl Table {
+    pub fn check_filter(&self, filter: &Filter) -> Result<()> {
+        check_filter(&self.schema, matches!(self.source, Source::Text(_)), filter)
+    }
+}
+
+fn check_filter(schema: &Schema, text: bool, filter: &Filter) -> Result<()> {
+    match filter {
+        Filter::Compare { column, value, .. } => {
+            let field = field_at(schema, *column)?;
+            let shown = field.data_type();
+            let compared = if !text || parses(shown) { shown.clone() } else { DataType::Utf8 };
+            literal(&compared, value, field.name()).map(|_| ())
+        }
+        Filter::IsNull { column } => field_at(schema, *column).map(|_| ()),
+        Filter::Not(inner) => check_filter(schema, text, inner),
+        Filter::And(x, y) | Filter::Or(x, y) => check_filter(schema, text, x).and_then(|_| check_filter(schema, text, y)),
+    }
+}
+
+fn field_at(schema: &Schema, column: usize) -> Result<&Field> {
+    match schema.fields().get(column) {
+        Some(field) => Ok(field),
+        None => error(format!("no column {column}: the table has {}", schema.fields().len())),
     }
 }
 
@@ -3573,5 +3601,197 @@ fn literal(column: &DataType, text: &str, name: &str) -> Result<Scalar<ArrayRef>
 
 fn with_zone<T: arrow_array::types::ArrowTimestampType>(array: ArrayRef, zone: Option<Arc<str>>) -> ArrayRef {
     Arc::new(array.as_primitive::<T>().clone().with_timezone_opt(zone))
+}
+```
+
+```rust
+pub fn parse_filter(text: &str, schema: &Schema) -> Result<Option<Filter>> {
+    use sqlparser::dialect::GenericDialect;
+    use sqlparser::keywords::Keyword;
+    use sqlparser::parser::Parser;
+    use sqlparser::tokenizer::Token;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let dialect = GenericDialect {};
+    let mut parser = Parser::new(&dialect).try_with_sql(text).map_err(unparsed)?;
+    let _ = parser.parse_keyword(Keyword::WHERE);
+    let expr = parser.parse_expr().map_err(unparsed)?;
+    let next = parser.peek_token().token;
+    if next != Token::EOF {
+        return error(format!("the filter's condition ends before {}", cut_text(&next.to_string())));
+    }
+    filter_of(&expr, schema).map(Some)
+}
+
+fn unparsed(e: sqlparser::parser::ParserError) -> Error {
+    use sqlparser::parser::ParserError;
+    match e {
+        ParserError::TokenizerError(s) | ParserError::ParserError(s) => Error(s.replace("found: EOF", "found: the end")),
+        ParserError::RecursionLimitExceeded => Error("the filter is nested too deeply".into()),
+    }
+}
+
+fn filter_of(expr: &sqlparser::ast::Expr, schema: &Schema) -> Result<Filter> {
+    use sqlparser::ast::{BinaryOperator, Expr, UnaryOperator};
+    let inner = |e: &Expr| filter_of(e, schema).map(Box::new);
+    match expr {
+        Expr::Nested(e) => filter_of(e, schema),
+        Expr::UnaryOp { op: UnaryOperator::Not, expr } => Ok(Filter::Not(inner(expr)?)),
+        Expr::BinaryOp { op: op @ (BinaryOperator::And | BinaryOperator::Or), .. } => {
+            let mut terms = Vec::new();
+            let mut at = expr;
+            while let Expr::BinaryOp { left, op: next, right } = at {
+                if next != op {
+                    break;
+                }
+                terms.push(right.as_ref());
+                at = left;
+            }
+            terms.push(at);
+            terms.reverse();
+            let terms = terms.into_iter().map(|t| filter_of(t, schema)).collect::<Result<Vec<_>>>()?;
+            Ok(balanced(terms, *op == BinaryOperator::And))
+        }
+        Expr::BinaryOp { left, op, right } => {
+            let op = match op {
+                BinaryOperator::Eq => Op::Eq,
+                BinaryOperator::NotEq => Op::NotEq,
+                BinaryOperator::Lt => Op::Lt,
+                BinaryOperator::LtEq => Op::LtEq,
+                BinaryOperator::Gt => Op::Gt,
+                BinaryOperator::GtEq => Op::GtEq,
+                _ => return unsupported(expr),
+            };
+            comparison(expr, left, op, right, schema)
+        }
+        Expr::IsNull(e) => Ok(Filter::IsNull { column: column_side(expr, e, schema)? }),
+        Expr::IsNotNull(e) => Ok(Filter::Not(Box::new(Filter::IsNull { column: column_side(expr, e, schema)? }))),
+        Expr::Like { .. } | Expr::ILike { .. } => like(expr, schema),
+        _ => unsupported(expr),
+    }
+}
+
+fn balanced(mut terms: Vec<Filter>, and: bool) -> Filter {
+    if terms.len() == 1 {
+        return terms.remove(0);
+    }
+    let right = terms.split_off(terms.len() / 2);
+    let (x, y) = (Box::new(balanced(terms, and)), Box::new(balanced(right, and)));
+    if and { Filter::And(x, y) } else { Filter::Or(x, y) }
+}
+
+enum Side<'a> {
+    Column(&'a sqlparser::ast::Ident),
+    Value { text: String, quoted: bool },
+    Null,
+    Other,
+}
+
+fn side(expr: &sqlparser::ast::Expr) -> Side<'_> {
+    use sqlparser::ast::{Expr, UnaryOperator, Value};
+    match expr {
+        Expr::Identifier(id) => Side::Column(id),
+        Expr::Nested(e) => side(e),
+        Expr::Value(v) => match &v.value {
+            Value::Number(n, _) => Side::Value { text: n.clone(), quoted: false },
+            Value::SingleQuotedString(s) => Side::Value { text: s.clone(), quoted: true },
+            Value::Boolean(b) => Side::Value { text: b.to_string(), quoted: false },
+            Value::Null => Side::Null,
+            _ => Side::Other,
+        },
+        Expr::UnaryOp { op, expr } => match (op, expr.as_ref()) {
+            (UnaryOperator::Minus, Expr::Value(v)) => match &v.value {
+                Value::Number(n, _) => Side::Value { text: format!("-{n}"), quoted: false },
+                _ => Side::Other,
+            },
+            (UnaryOperator::Plus, Expr::Value(v)) => match &v.value {
+                Value::Number(n, _) => Side::Value { text: n.clone(), quoted: false },
+                _ => Side::Other,
+            },
+            _ => Side::Other,
+        },
+        _ => Side::Other,
+    }
+}
+
+fn comparison(
+    expr: &sqlparser::ast::Expr,
+    left: &sqlparser::ast::Expr,
+    op: Op,
+    right: &sqlparser::ast::Expr,
+    schema: &Schema,
+) -> Result<Filter> {
+    let (id, text, quoted, op) = match (side(left), side(right)) {
+        (Side::Column(id), Side::Value { text, quoted }) => (id, text, quoted, op),
+        (Side::Value { text, quoted }, Side::Column(id)) => (id, text, quoted, op.flipped()),
+        (Side::Column(id), Side::Null) | (Side::Null, Side::Column(id)) => {
+            return error(format!("a comparison with NULL is never true: write {id} IS NULL, or {id} IS NOT NULL"));
+        }
+        (Side::Column(a), Side::Column(b)) => {
+            column_named(a, schema)?;
+            if b.quote_style == Some('"') && column_named(b, schema).is_err() {
+                return error(format!("there is no column named {} (a value is written in single quotes: '{}')", cut_text(&b.to_string()), cut_text(&b.value)));
+            }
+            column_named(b, schema)?;
+            return error(format!("{} compares two columns: a filter compares a column with a value", cut_text(&expr.to_string())));
+        }
+        _ => return unsupported(expr),
+    };
+    let column = column_named(id, schema)?;
+    let value = value_for(schema.field(column).data_type(), text, quoted)?;
+    Ok(Filter::Compare { column, op, value })
+}
+
+fn column_side(expr: &sqlparser::ast::Expr, e: &sqlparser::ast::Expr, schema: &Schema) -> Result<usize> {
+    match side(e) {
+        Side::Column(id) => column_named(id, schema),
+        _ => unsupported(expr),
+    }
+}
+
+impl Op {
+    fn flipped(self) -> Op {
+        match self {
+            Op::Lt => Op::Gt,
+            Op::LtEq => Op::GtEq,
+            Op::Gt => Op::Lt,
+            Op::GtEq => Op::LtEq,
+            same => same,
+        }
+    }
+}
+
+fn unsupported<T>(expr: &sqlparser::ast::Expr) -> Result<T> {
+    error(format!(
+        "{} isn't part of a filter, which compares a column with a value (=, !=, <, >, <=, >=), \
+         asks IS NULL or IS NOT NULL, and joins these with AND, OR, NOT and parentheses",
+        cut_text(&expr.to_string())
+    ))
+}
+
+fn cut_text(text: &str) -> String {
+    const SHOWN: usize = 60;
+    match text.char_indices().nth(SHOWN) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_string(),
+    }
+}
+```
+
+```rust
+fn column_named(id: &sqlparser::ast::Ident, schema: &Schema) -> Result<usize> {
+    match schema.fields().iter().position(|f| *f.name() == id.value) {
+        Some(at) => Ok(at),
+        None => error(format!("there is no column named {}", cut_text(&id.to_string()))),
+    }
+}
+
+fn value_for(_column: &DataType, text: String, _quoted: bool) -> Result<String> {
+    Ok(text)
+}
+
+fn like(expr: &sqlparser::ast::Expr, _schema: &Schema) -> Result<Filter> {
+    error(format!("{}: LIKE isn't in the filter yet", cut_text(&expr.to_string())))
 }
 ```

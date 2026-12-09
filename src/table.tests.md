@@ -2318,3 +2318,173 @@ fn a_stopped_read_and_sort_end_at_the_check_that_stopped_them() {
     }
 }
 ```
+
+```rust
+fn filter_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("n", DataType::Int64, true),
+        Field::new("name", DataType::Utf8, true),
+        Field::new("first name", DataType::Utf8, true),
+        Field::new("day", DataType::Date32, true),
+        Field::new("ok", DataType::Boolean, true),
+    ])
+}
+
+fn parsed_filter(text: &str) -> Result<Option<Filter>> {
+    parse_filter(text, &filter_schema())
+}
+
+fn parsed_error(text: &str) -> String {
+    match parsed_filter(text) {
+        Err(Error(message)) => message,
+        Ok(f) => panic!("{text:?} parsed: {f:?}"),
+    }
+}
+
+#[test]
+fn a_filter_s_text_is_parsed_into_its_tree() {
+    let p = |text: &str| parsed_filter(text).unwrap_or_else(|e| panic!("{text:?}: {e}")).unwrap_or_else(|| panic!("{text:?}: no filter"));
+    assert_eq!(parsed_filter("").unwrap(), None);
+    assert_eq!(parsed_filter("  \t").unwrap(), None, "blank is no filter");
+    for (text, op) in [
+        ("n = 5", Op::Eq),
+        ("n != 5", Op::NotEq),
+        ("n <> 5", Op::NotEq),
+        ("n < 5", Op::Lt),
+        ("n <= 5", Op::LtEq),
+        ("n > 5", Op::Gt),
+        ("n >= 5", Op::GtEq),
+    ] {
+        assert_eq!(p(text), cmp(0, op, "5"), "{text}");
+    }
+    assert_eq!(p("5 < n"), cmp(0, Op::Gt, "5"), "a value first: the comparison turned round");
+    assert_eq!(p("5 >= n"), cmp(0, Op::LtEq, "5"));
+    assert_eq!(p("5 = n"), cmp(0, Op::Eq, "5"));
+    assert_eq!(p("n = -3"), cmp(0, Op::Eq, "-3"));
+    assert_eq!(p("n = +3"), cmp(0, Op::Eq, "3"));
+    assert_eq!(p("n > 2.5"), cmp(0, Op::Gt, "2.5"));
+    assert_eq!(p("(n) = (5)"), cmp(0, Op::Eq, "5"));
+    assert_eq!(p("name = 'ann'"), cmp(1, Op::Eq, "ann"));
+    assert_eq!(p("name = 'it''s'"), cmp(1, Op::Eq, "it's"), "a quote in a value is doubled");
+    assert_eq!(p("name = ''"), cmp(1, Op::Eq, ""));
+    assert_eq!(p("\"first name\" = 'Ann'"), cmp(2, Op::Eq, "Ann"), "a name with a space, in double quotes");
+    assert_eq!(p("day >= '2024-01-31'"), cmp(3, Op::GtEq, "2024-01-31"));
+    assert_eq!(p("ok = true"), cmp(4, Op::Eq, "true"));
+    assert_eq!(p("ok = FALSE"), cmp(4, Op::Eq, "false"));
+    assert_eq!(p("name IS NULL"), Filter::IsNull { column: 1 });
+    assert_eq!(p("name IS NOT NULL"), Filter::Not(Box::new(Filter::IsNull { column: 1 })));
+    let one = || Box::new(cmp(0, Op::Eq, "1"));
+    let ann = || Box::new(cmp(1, Op::Eq, "a"));
+    let two = || Box::new(cmp(0, Op::Eq, "2"));
+    assert_eq!(p("NOT n = 1"), Filter::Not(one()));
+    assert_eq!(p("not n = 1"), Filter::Not(one()), "keywords in any case");
+    assert_eq!(p("n = 1 AND name = 'a' OR n = 2"), Filter::Or(Box::new(Filter::And(one(), ann())), two()), "AND before OR");
+    assert_eq!(p("n = 1 AND (name = 'a' OR n = 2)"), Filter::And(one(), Box::new(Filter::Or(ann(), two()))));
+    assert_eq!(p("NOT (n = 1 OR name = 'a')"), Filter::Not(Box::new(Filter::Or(one(), ann()))));
+    assert_eq!(p("NOT n = 1 AND n = 2"), Filter::And(Box::new(Filter::Not(one())), two()), "NOT before AND");
+    assert_eq!(p("WHERE n = 1"), *one(), "a leading WHERE is allowed");
+    assert_eq!(p("  n = 1  "), *one());
+}
+
+#[test]
+fn a_filter_outside_the_subset_is_an_error_saying_why() {
+    let error = parsed_error("n =");
+    assert!(error.starts_with("Expected: an expression, found: the end"), "{error}");
+    assert!(parsed_error("n = 'open").contains("Unterminated string literal"), "{}", parsed_error("n = 'open"));
+    assert_eq!(parsed_error("n = 1 ORDER BY n"), "the filter's condition ends before ORDER");
+    assert_eq!(parsed_error("n = 1 n = 2"), "the filter's condition ends before n");
+    assert_eq!(parsed_error("x = 1"), "there is no column named x");
+    assert_eq!(parsed_error("first name = 'a'"), "the filter's condition ends before name");
+    assert_eq!(parsed_error("\"last name\" = 'a'"), "there is no column named \"last name\"");
+    assert_eq!(parsed_error("nope = \"ann\""), "there is no column named nope");
+    assert_eq!(parsed_error("name = \"ann\""), "there is no column named \"ann\" (a value is written in single quotes: 'ann')");
+    assert_eq!(parsed_error("n = name"), "n = name compares two columns: a filter compares a column with a value");
+    assert_eq!(parsed_error("n = NULL"), "a comparison with NULL is never true: write n IS NULL, or n IS NOT NULL");
+    assert_eq!(parsed_error("NULL != n"), "a comparison with NULL is never true: write n IS NULL, or n IS NOT NULL");
+    let subset = "isn't part of a filter, which compares a column with a value (=, !=, <, >, <=, >=), \
+                  asks IS NULL or IS NOT NULL, and joins these with AND, OR, NOT and parentheses";
+    for (text, shown) in [
+        ("n IN (1, 2)", "n IN (1, 2)"),
+        ("n BETWEEN 1 AND 2", "n BETWEEN 1 AND 2"),
+        ("upper(name) = 'A'", "upper(name) = 'A'"),
+        ("n + 1 = 2", "n + 1 = 2"),
+        ("ok", "ok"),
+        ("1 = 1", "1 = 1"),
+        ("-n = 1", "-n = 1"),
+        ("n = 1 + 1", "n = 1 + 1"),
+        ("(n = 1) = (n = 2)", "(n = 1) = (n = 2)"),
+        ("5 IS NULL", "5 IS NULL"),
+        ("n = 1 AND n IN (2)", "n IN (2)"),
+    ] {
+        assert_eq!(parsed_error(text), format!("{shown} {subset}"), "{text}");
+    }
+    let long = format!("n IN ({})", vec!["1"; 40].join(", "));
+    assert!(parsed_error(&long).starts_with(&format!("{}… isn't part", &long[..60])), "a long fragment is cut");
+    assert_eq!(parsed_error("name LIKE 'a%'"), "name LIKE 'a%': LIKE isn't in the filter yet");
+    assert_eq!(parsed_error("name NOT LIKE 'a%'"), "name NOT LIKE 'a%': LIKE isn't in the filter yet");
+    assert_eq!(parsed_error("name ILIKE 'a%'"), "name ILIKE 'a%': LIKE isn't in the filter yet");
+    let deep = format!("{}n = 1{}", "(".repeat(100), ")".repeat(100));
+    assert_eq!(parsed_error(&deep), "the filter is nested too deeply");
+}
+```
+
+```rust
+#[test]
+fn a_value_not_of_its_column_s_type_is_an_error_before_the_table_is_read() {
+    let dir = folder("filter-type");
+    let path = dir.join("t.csv");
+    std::fs::write(&path, "n,day,name\n1,2024-01-02,a\n2,2024-01-03,b\n").unwrap();
+    let t = Table::open(&path).unwrap();
+    let check = |text: &str| t.check_filter(&parse_filter(text, t.schema()).unwrap().unwrap());
+    assert_eq!(check("n < 'five'").unwrap_err().0, "five can't be compared with n, a column of Int64");
+    assert_eq!(check("day = '2024-02-30'").unwrap_err().0, "2024-02-30 can't be compared with day, a column of Date32");
+    assert!(check("n < 5 AND day >= '2024-01-03' AND name = 'b'").is_ok());
+}
+```
+
+```rust
+#[test]
+fn the_longest_filter_a_page_can_send_runs_on_a_default_stack() {
+    let dir = folder("filter-long");
+    let path = dir.join("t.csv");
+    std::fs::write(&path, "n,name\n1,a\n2,b\n3,c\n").unwrap();
+    let mut text = String::from("n=3");
+    while text.len() + 7 < crate::ui::MAX_MESSAGE_BYTES {
+        text.push_str(" OR n=9");
+    }
+    let (t, whole) = held_whole(&path);
+    let schema = t.schema().clone();
+    let (kept, wrapped) = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let filter = parse_filter(&text, &schema).unwrap().unwrap();
+            let kept = whole.filtered(&filter).unwrap();
+            drop(filter);
+            (kept, parse_filter(&format!("({text}) = 1"), &schema).map(|_| ()))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(kept, [2]);
+    assert!(wrapped.unwrap_err().0.ends_with("parentheses"), "a long condition compared with a value is refused");
+}
+```
+
+```rust
+#[test]
+fn a_typed_filter_on_a_csv_file_compares_numbers_and_dates_as_such() {
+    let dir = folder("filter-csv");
+    let path = dir.join("t.csv");
+    std::fs::write(&path, "n,day,name\n10,2024-01-02,b\n9,2024-01-10,a\n,2023-12-31,c\n100,,a\n9,2024-01-05,c\n").unwrap();
+    let (t, whole) = held_whole(&path);
+    let keep = |text: &str| whole.filtered(&parse_filter(text, t.schema()).unwrap().unwrap()).unwrap();
+    assert_eq!(keep("n < 10"), [1, 4], "as numbers: not 10 or 100");
+    assert_eq!(keep("n >= 10"), [0, 3]);
+    assert_eq!(keep("n IS NULL"), [2]);
+    assert_eq!(keep("day > '2024-01-02'"), [1, 4], "as dates");
+    assert_eq!(keep("day IS NULL OR name = 'b'"), [0, 3]);
+    assert_eq!(keep("NOT (n = 9)"), [0, 3], "an empty n is neither 9 nor not");
+    assert_eq!(keep("name = 'a' AND n > 9"), [3]);
+}
+```
+

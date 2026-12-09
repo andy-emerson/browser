@@ -3868,6 +3868,7 @@ pub enum NoticeKind {
     PasswordRefused,
     SignInSent { site: String, name: String },
     TableNotSorted(String),
+    TableNotFiltered(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3916,6 +3917,7 @@ impl NoticeKind {
             NoticeKind::PasswordRefused => "A password in an address was refused",
             NoticeKind::SignInSent { .. } => "Sent a sign-in typed in an address",
             NoticeKind::TableNotSorted(_) => "A table couldn't be sorted",
+            NoticeKind::TableNotFiltered(_) => "A table couldn't be filtered",
         }
     }
 
@@ -3928,7 +3930,7 @@ impl NoticeKind {
             NoticeKind::ErrorPageUnshown { reason, .. } => reason.clone(),
             NoticeKind::PasswordRefused => "An address typed with a password before its host isn't opened. Passwords in addresses, in Settings, chooses when it is.".to_string(),
             NoticeKind::SignInSent { site, name } => format!("Sent your sign-in to {site} as {name}"),
-            NoticeKind::TableNotSorted(text) => text.clone(),
+            NoticeKind::TableNotSorted(text) | NoticeKind::TableNotFiltered(text) => text.clone(),
         }
     }
 
@@ -3955,7 +3957,8 @@ impl NoticeKind {
             | NoticeKind::ShellEnded(_)
             | NoticeKind::ErrorPageUnshown { .. }
             | NoticeKind::SignInSent { .. }
-            | NoticeKind::TableNotSorted(_) => SettingsTab::General,
+            | NoticeKind::TableNotSorted(_)
+            | NoticeKind::TableNotFiltered(_) => SettingsTab::General,
         }
     }
 
@@ -3989,6 +3992,7 @@ impl NoticeKind {
             NoticeKind::PasswordRefused => "password-refused",
             NoticeKind::SignInSent { .. } => "sign-in-sent",
             NoticeKind::TableNotSorted(_) => "table-not-sorted",
+            NoticeKind::TableNotFiltered(_) => "table-not-filtered",
         }
     }
 }

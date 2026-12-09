@@ -61,6 +61,8 @@ parquet = { version = "60", default-features = false, features = ["arrow", "snap
 arrow-buffer = "60"
 arrow-ord = "60"
 arrow-select = "60"
+arrow-string = "60"
+sqlparser = "0.64"
 # The estimate's own read of a Parquet dictionary page (src/table.md,
 # "Reading page headers"), decompressed with at most the size its header
 # gives: Parquet's own decoders read GZIP, Brotli and LZ4 frames to the

@@ -39912,11 +39912,27 @@ def table_shot(name, since):
     screenshot(name)
 
 
+def selected_text(grid):
+    """The selected cell's text as drawn, or None when none is drawn."""
+    return next((i["text"] for i in (grid or {}).get("items", []) if i["mako"] == "cell" and i.get("selected")), None)
+
+
+def grid_named(st, label, name, drawn=True, tries=40):
+    """Probes until the name box says `name` (the page has taken the key or
+    click) and, with `drawn`, the selected cell is drawn; that probe, or
+    None (a failed check) if it never does."""
+    g = None
+    for k in range(tries):
+        g = grid_probe(st, f"{label} {k}")
+        if g and g.get("name") == name and (not drawn or selected_text(g) is not None):
+            return g
+    check(f"tables: control: {label}: {name} selected and drawn", False, g and (g.get("name"), selected_text(g)))
+    return None
+
+
 def grid_cell_shown(st, entry, after, label, row, col):
-    """Waits for the reader's answer for cell (row, col), then probes."""
-    if not table_reply(entry, "cell", after, f"the value of ({row}, {col}) ({label})", row=row, col=col):
-        return None
-    return grid_probe(st, label)
+    """Probes until cell (row, col) is the selected one and drawn."""
+    return grid_named(st, label, f"{letters_of(col)}{row + 1}")
 
 
 def scenario_table_open():
@@ -39957,7 +39973,6 @@ def scenario_table_open():
                 return
             rows = table_reply("e1", "rows", t, f"{path.name}'s first rows")
             counted = table_reply("e1", "counted", t, f"{path.name} counted", rows=3) if opened["detail"]["rows"] is None else None
-            table_reply("e1", "cell", t, f"{path.name}: A1's value", row=0, col=0)
             seen[fmt] = {"opened": opened["detail"], "rows": rows and rows["detail"], "counted": counted and counted["detail"],
                          "grid": grid_probe(st, f"open {fmt}"),
                          "bar": logged(lambda e: e["event"] == "address" and e["detail"]["url"] == "file://" + str(path),
@@ -39996,8 +40011,8 @@ def scenario_table_open():
               (grid_cells(g, "letter"), grid_cells(g, "name"), grid_cells(g, "row-number")))
         check(f"{label}: {fmt}: the rows' values in their cells", grid_cells(g) == want, grid_cells(g))
         check(f"{label}: {fmt}: the status gives the count", g.get("status") == f"3 rows · 3 columns · {fmt}", g.get("status"))
-        check(f"{label}: {fmt}: the query bar shows A1, the cell selected first, and its value",
-              g.get("name") == "A1" and g.get("value") == "1", (g.get("name"), g.get("value")))
+        check(f"{label}: {fmt}: the name box shows A1, the cell selected first, drawn selected",
+              g.get("name") == "A1" and selected_text(g) == "1", (g.get("name"), selected_text(g)))
         check(f"{label}: {fmt}: the bar shows the file's address, and the pane its name",
               bool(s.get("bar")) and bool(s.get("pane")))
     ev = events(log)
@@ -40024,8 +40039,8 @@ def scenario_table_open():
 
 
 def scenario_table_select():
-    """W6 T3: a cell is selected by a click and by the keys, and the query
-    bar shows its value.
+    """W6 T3: a cell is selected by a click and by the keys, and the name
+    box names it.
 
     A CSV of 300 rows and 6 columns (row r, column c holds "r<r>c<c>").
     A click on the cell of row 3 (shown "4"), column B selects it: it is
@@ -40063,14 +40078,14 @@ def scenario_table_select():
             seen[key] = grid_cell_shown(st, "e1", t, key, row, col)
         t = time.time()
         xdo("key", "Next")
-        e = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "row" in e["detail"]
-                   and e["detail"]["row"] > 10, "the cell a screen lower asked for", after=t)
-        if e:
-            seen["page row"] = e["detail"]["row"]
-            seen["Next"] = grid_cell_shown(st, "e1", t, "Next", e["detail"]["row"], cols - 1)
+        g = next((g for g in (grid_probe(st, f"Next {k}") for k in range(40))
+                  if g and g.get("name", "")[1:].isdigit() and int(g["name"][1:]) > 11 and selected_text(g) is not None), None)
+        if g:
+            row = seen["page row"] = int(g["name"][1:]) - 1
+            seen["Next"] = g
             t = time.time()
             xdo("key", "Up")
-            seen["Up"] = grid_cell_shown(st, "e1", t, "Up", e["detail"]["row"] - 1, cols - 1)
+            seen["Up"] = grid_cell_shown(st, "e1", t, "Up", row - 1, cols - 1)
         t, mark = time.time(), table_mark()
         xdo("key", "ctrl+Home")
         seen["ctrl+Home"] = grid_cell_shown(st, "e1", t, "ctrl+Home", 0, 0)
@@ -40085,21 +40100,21 @@ def scenario_table_select():
             return
         if grid_click(wid, grid_probe(st, "cancel first"), 0, 0) is None:
             return
-        t = time.time()
-        xdo("key", "ctrl+End")
-        if not logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("row", 0) > 0,
-                      "Ctrl+End's cell asked for", after=t):
+        if not grid_named(st, "cancel A1", "A1"):
             return
-        g = grid_probe(st, "cancel after ctrl+End")
+        xdo("key", "ctrl+End")
+        g = next((g for g in (grid_probe(st, f"cancel after ctrl+End {k}") for k in range(40))
+                  if g and g.get("name") not in ("A1", None)), None)
+        if not g:
+            check("tables: control: Ctrl+End moved the selection before the count", False)
+            return
         shown = sorted(r for r, c in grid_cells(g) if c == 1)
         if not shown:
             check("tables: control: cells drawn after Ctrl+End", False, g and g.get("name"))
             return
         seen["cancel row"] = row = shown[0]
         t = grid_click(wid, g, row, 1)
-        seen["cancel click"] = t and logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1"
-                                            and e["detail"].get("row") == row and e["detail"].get("col") == 1,
-                                            "the clicked cell asked for", after=t)
+        seen["cancel click"] = t and grid_named(st, "the clicked cell", f"B{row + 1}") and {"t": time.time()}
         seen["cancel counted"] = table_reply("e1", "counted", t0, "counted, held back", rows=300, timeout=WAIT + 4)
         seen["cancel"] = seen["cancel counted"] and grid_probe(st, "cancel counted")
 
@@ -40108,22 +40123,22 @@ def scenario_table_select():
     label = "W6 table select"
     g = seen.get("click") or {}
     item = grid_item(g, "cell", 3, 1) or {}
-    check(f"{label}: a click selects the cell, drawn selected, and the query bar names it and shows its value",
-          item.get("selected") is True and g.get("name") == "B4" and g.get("value") == "r3c1"
-          and sum(1 for i in g.get("items", []) if i.get("selected")) == 1, (item, g.get("name"), g.get("value")))
+    check(f"{label}: a click selects the cell, drawn selected, and the name box names it",
+          item.get("selected") is True and g.get("name") == "B4" and selected_text(g) == "r3c1"
+          and sum(1 for i in g.get("items", []) if i.get("selected")) == 1, (item, g.get("name"), selected_text(g)))
     for key, name, value in [("Down", "B5", "r4c1"), ("Right", "C5", "r4c2"), ("Home", "A5", "r4c0"), ("End", "F5", "r4c5"),
                              ("ctrl+Home", "A1", "r0c0")]:
         s = seen.get(key) or {}
-        check(f"{label}: {key} selects {name} and the query bar shows {value}",
-              s.get("name") == name and s.get("value") == value
+        check(f"{label}: {key} selects {name}, {value}, and the name box names it",
+              s.get("name") == name and selected_text(s) == value
               and (grid_item(s, "cell", int(name[1:]) - 1, ord(name[0]) - 65) or {}).get("selected") is True,
-              (s.get("name"), s.get("value")))
+              (s.get("name"), selected_text(s)))
     row = seen.get("page row")
     s, u = seen.get("Next") or {}, seen.get("Up") or {}
     check(f"{label}: Page Down moves a screen down, the row in view, and Up one back",
-          isinstance(row, int) and row > 20 and s.get("name") == f"F{row + 1}" and s.get("value") == f"r{row}c5"
+          isinstance(row, int) and row > 20 and s.get("name") == f"F{row + 1}" and selected_text(s) == f"r{row}c5"
           and grid_item(s, "cell", row, 5) is not None
-          and u.get("name") == f"F{row}" and u.get("value") == f"r{row - 1}c5", (row, s.get("name"), u.get("name")))
+          and u.get("name") == f"F{row}" and selected_text(u) == f"r{row - 1}c5", (row, s.get("name"), u.get("name")))
     row, clicked, counted = seen.get("cancel row"), seen.get("cancel click"), seen.get("cancel counted")
     check(f"{label}: control: Ctrl+End and the click came before the held-back count",
           bool(clicked) and bool(counted) and counted["t"] > clicked["t"], (clicked and clicked["t"], counted and counted["t"]))
@@ -40142,9 +40157,7 @@ def scenario_table_inert():
     characters, longer than the reader's 10,000. The grid shows the markup
     as its text, with no element made of it (`strays` 0), the override as
     ⟨U+202E⟩ and the controls as their symbols (␇ ␛ ␊), each cell one
-    line; the long value is drawn cut. Selected, the override's cell shows
-    the same in the query bar, and the long one its text with a note that
-    it was cut. A file whose name holds an override and a bell is named in
+    line; the long value is drawn cut. A file whose name holds an override and a bell is named in
     the pane with their stand-ins (odd⟨U+202E⟩name␇.csv)."""
     folder = table_folder()
     path = folder / "odd.csv"
@@ -40163,10 +40176,6 @@ def scenario_table_inert():
         if not (opened and table_reply("e1", "rows", t, "the rows") and table_reply("e1", "counted", t, "counted", rows=4)):
             return
         g = seen["grid"] = grid_probe(st, "shown")
-        t = grid_click(wid, g, 1, 1)
-        seen["bidi"] = t and grid_cell_shown(st, "e1", t, "bidi", 1, 1)
-        t = grid_click(wid, g, 3, 1)
-        seen["long"] = t and grid_cell_shown(st, "e1", t, "long", 3, 1)
         t, opened = table_typed(st, named, "e1", "the oddly named file",
                                 address="file://" + urllib.parse.quote(str(named)))
         seen["title"] = opened and logged(lambda e: e["event"] == "pane" and ("e1", "odd⟨U+202E⟩name␇.csv") in [
@@ -40187,13 +40196,6 @@ def scenario_table_inert():
     check(f"{label}: a value longer than the reader's 10,000 characters is drawn cut",
           item.get("cut") is True and item.get("text") == "x" * 200 + "…"
           and not any(i.get("cut") for i in g.get("items", []) if i is not item), item.get("cut"))
-    b = seen.get("bidi") or {}
-    check(f"{label}: the override's cell, selected, shows the same in the query bar",
-          b.get("name") == "B2" and b.get("value") == "abc⟨U+202E⟩def" and b.get("note") == "", (b.get("value"), b.get("note")))
-    lg = seen.get("long") or {}
-    check(f"{label}: the cut value, selected, shows the reader's 10,000 characters with a note that it was cut",
-          lg.get("value") == "x" * 10000 + "…" and "cut" in (lg.get("note") or "") and "10,000" in (lg.get("note") or ""),
-          ((lg.get("value") or "")[-5:], len(lg.get("value") or ""), lg.get("note")))
     check(f"{label}: a file's name in the pane shows its override and bell as their stand-ins",
           bool(seen.get("title")))
 
@@ -40244,19 +40246,19 @@ def scenario_table_errors():
         xdo("key", "ctrl+End")
         last = logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "rows"
                       and e["detail"]["from"] + e["detail"]["lines"] == 1100, "the last rows answered", after=t)
-        seen["end"] = last and grid_cell_shown(st, "e1", t, "end", 1099, 1)
+        seen["end"] = last and grid_named(st, "end", "B1100", drawn=False)
+        if not seen["end"]:
+            return
         for _ in range(2):
-            t = time.time()
+            before = grid_probe(st, "a screen up, before")
             xdo("key", "Prior")
-            if not logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "cell",
-                          "the cell a screen up answered", after=t):
+            if not next((g for g in (grid_probe(st, f"a screen up {k}") for k in range(40))
+                         if g and g.get("name") != (before or {}).get("name")), None):
                 return
         t = time.time()
         xdo("key", "Prior")
         r = grid_rows_after("e1", t, "the rows around the block's edge")
-        seen["edge"] = r and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1"
-                                    and e["detail"]["type"] == "cell", "the third cell up answered", after=t) \
-            and grid_probe(st, "edge")
+        seen["edge"] = r and grid_probe(st, "edge")
         t, failed = table_typed(st, bad, "e1", bad.name, kind="failed")
         seen[bad.name] = failed and {"reply": failed["detail"], "grid": grid_probe(st, bad.name)}
         # A JSON file opens as text; Open as Table, from the ☰ menu's View, asks
@@ -40283,8 +40285,7 @@ def scenario_table_errors():
     end = seen.get("end") or {}
     errs_end = {i["row"]: i["text"] for i in end.get("items", []) if i["mako"] == "error-row"}
     check(f"{label}: Ctrl+End goes to the last cell, its row shown as an error row",
-          end.get("name") == "B1100" and (end.get("note") or "").startswith("Error: "),
-          (end.get("name"), end.get("note")))
+          end.get("name") == "B1100" and 1099 in errs_end, (end.get("name"), sorted(errs_end)))
     check(f"{label}: the row too long to read is the only error row, with the reader's error",
           list(errs_end) == [1099] and "too long to show" in errs_end[1099], errs_end)
     g = seen.get("edge") or {}
@@ -40318,7 +40319,7 @@ def scenario_table_scroll():
     A CSV of 1,000,000 rows (row r: r, "name<r>", r*7 mod 1000) and the
     same as Parquet. For each: Ctrl+End selects the last cell (C1000000); the grid
     asks for the rows at the end, and the reader answers; the last row's
-    values are drawn, numbered 1000000, and the query bar names it. The
+    values are drawn, numbered 1000000, and the name box names it. The
     CSV's count is held back 5 s (MAKO_TEST_COUNT_DELAY_MS), so its first
     probe and its Ctrl+End both come before it: the probe sees
     "counting…", and the key goes to the end once the count comes. The
@@ -40346,8 +40347,7 @@ def scenario_table_scroll():
         g = s["probe"]
         if grid_click(wid, g, 0, 0) is None:
             return
-        # The CSV's reader is held in its count, so A1's value waits for it.
-        if fmt == "Parquet" and not table_reply("e1", "cell", t, f"{fmt}: A1's value", row=0, col=0):
+        if not grid_named(st, f"{fmt}: A1", "A1"):
             return
         t, mark = time.time(), table_mark()
         s["t key"] = t
@@ -40360,8 +40360,7 @@ def scenario_table_scroll():
         print(f"     {fmt}: Ctrl+End to the last row's rows answered: {s['latency']:.2f} s")
         s["counted"] = next((e for e in events(CURRENT["log"]) if e["event"] == "grid-reply" and e["detail"]["entry"] == "e1"
                              and e["detail"]["type"] == "counted" and e["t"] >= first["t"]), None)
-        cell = table_reply("e1", "cell", t, f"{fmt}: the last row's value", row=n - 1)
-        s["end"] = cell and grid_probe(st, f"{fmt} end")
+        s["end"] = grid_named(st, f"{fmt} end", "C1000000")
         if fmt == "Parquet":
             table_shot("table-scroll-end", mark)
         # The wheel: 30 steps up, past the rows already here.
@@ -40396,11 +40395,11 @@ def scenario_table_scroll():
         g = s.get("end") or {}
         cells = grid_cells(g)
         last = n - 1
-        check(f"{label}: {fmt}: Ctrl+End shows the last row's values, numbered 1,000,000, named in the query bar",
+        check(f"{label}: {fmt}: Ctrl+End shows the last row's values, numbered 1,000,000, named in the name box",
               cells.get((last, 0)) == str(last) and cells.get((last, 1)) == f"name{last}"
               and cells.get((last, 2)) == str(last * 7 % 1000)
               and grid_cells(g, "row-number").get((last, None)) == "1000000" and g.get("name") == "C1000000"
-              and g.get("value") == str(last * 7 % 1000) and g.get("status") == f"1,000,000 rows · 3 columns · {fmt}",
+              and selected_text(g) == str(last * 7 % 1000) and g.get("status") == f"1,000,000 rows · 3 columns · {fmt}",
               ({k: v for k, v in cells.items() if k[0] == last}, g.get("name"), g.get("status")))
         lat = s.get("latency")
         check(f"{label}: {fmt}: the end's rows are answered within {bound} s of the key",
@@ -41092,17 +41091,21 @@ def grid_header_click(wid, grid, col, what):
 
 
 def grid_sorted(st, entry, after, what, kind="sorted"):
-    """Waits for the reader's answer to a sort (`kind`: sorted, or
-    sort-refused) after `after`; for sorted, also for the rows the page
-    then asks for and the selected cell's value, and probes the grid.
-    Returns {"reply": its detail, and for sorted "grid": the probe, "t":
-    when the rows and cell were both answered}, or None."""
+    """Waits for the reader's answer to a sort or filter (`kind`: sorted,
+    sort-refused, filtered, filter-failed or filter-refused) after
+    `after`; for sorted and filtered, also for the rows the page then asks
+    for, and probes the grid once the selected cell is drawn. Returns
+    {"reply": its detail, and for sorted and filtered "grid": the probe,
+    "t": when the rows were answered}, or None."""
     reply = table_reply(entry, kind, after, f"{what}: {kind}")
-    if not reply or kind != "sorted":
+    if not reply or kind not in ("sorted", "filtered"):
         return reply and {"reply": reply["detail"]}
     rows = grid_rows_after(entry, reply["t"], what)
-    cell = rows and table_reply(entry, "cell", reply["t"], f"{what}: the selected cell", row=reply["detail"]["row"])
-    return cell and {"reply": reply["detail"], "grid": grid_probe(st, what), "t": max(rows["t"], cell["t"])}
+    if not rows:
+        return None
+    g = next((g for g in (grid_probe(st, f"{what} {k}") for k in range(40))
+              if g and g.get("busy") == "" and (reply["detail"].get("rows") == 0 or selected_text(g) is not None)), None)
+    return g and {"reply": reply["detail"], "grid": g, "t": rows["t"]}
 
 
 def grid_column(grid, col, count):
@@ -41162,7 +41165,7 @@ def scenario_table_sort():
             return
         t, opened = table_typed(st, path, "e1", path.name)
         if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=5)
-                and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+                and grid_named(st, "sort A1", "A1")):
             return
         g = seen["before"] = grid_probe(st, "sort before")
         for step, col in [("asc", 0), ("desc", 0), ("off", 0), ("city", 2), ("city name", 1)]:
@@ -41206,8 +41209,8 @@ def scenario_table_sort():
               f"{ {'asc': 'ascending, as numbers, the empty cell last', 'desc': 'descending, the empty cell still last', 'off': 'unsorted, the file order'}[step] }; "
               f"its mark {marks[0][0] or 'none'}; the selected row's value stays selected",
               (s.get("reply") or {}).get("keys") == keys and grid_column(g, 0, 5) == n and grid_marks(g) == marks
-              and g.get("name") == name and g.get("value") == value,
-              ((s.get("reply") or {}).get("keys"), grid_column(g, 0, 5), grid_marks(g), g.get("name"), g.get("value")))
+              and g.get("name") == name and selected_text(g) == value,
+              ((s.get("reply") or {}).get("keys"), grid_column(g, 0, 5), grid_marks(g), g.get("name"), selected_text(g)))
     s = seen.get("city name") or {}
     g = s.get("grid") or {}
     rows = [[grid_cells(g).get((r, c)) for c in range(3)] for r in range(5)]
@@ -41230,12 +41233,12 @@ def scenario_table_sort_keys():
     """W7 T3: the headers by the keyboard.
 
     SORT_CSV, opened from the bar, which hands the grid's view the
-    keyboard: Tab reaches the first header's button and Tab again the
-    second's; Enter on it sorts its
+    keyboard: Tab reaches the filter field, Tab again the first header's
+    button and Tab again the second's; Enter on it sorts its
     column ascending, Space descending, Enter again unsorts it, each as a
     click does (the reader's keys, the mark), the focus staying on it.
-    Then a file of 40 columns: Tab 35 times brings the focus to header
-    34, out of view at first, and the grid scrolls to it: once the rows
+    Then a file of 40 columns: Tab 36 times (the filter field first)
+    brings the focus to header 34, out of view at first, and the grid scrolls to it: once the rows
     for the columns scrolled to are asked for and answered, its letter,
     header and cell are drawn. If they never are, the check says where
     the focus and the keyboard are (a focus on header 34 with the grid
@@ -41263,9 +41266,14 @@ def scenario_table_sort_keys():
         if not (wid and bar_ready()):
             return
         t, opened = table_typed(st, path, "e1", path.name)
-        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "A1 first", "A1")):
             return
         if not logged(is_event("focus", page="e1"), "the grid's view given the keyboard", after=t):
+            return
+        xdo("key", "Tab")
+        seen["tab 0"] = next((g for g in (grid_probe(st, f"keys tab 0 {k}") for k in range(40))
+                              if (g or {}).get("active") == "filter"), None)
+        if not seen["tab 0"]:
             return
         for n in (1, 2):
             xdo("key", "Tab")
@@ -41290,14 +41298,14 @@ def scenario_table_sort_keys():
         if not (wid and bar_ready()):
             return
         t, opened = table_typed(st, wide, "e1", wide.name)
-        if not (opened and table_reply("e1", "rows", t, "the wide file's rows") and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+        if not (opened and table_reply("e1", "rows", t, "the wide file's rows") and grid_named(st, "A1 first", "A1")):
             return
         seen["far before"] = grid_probe(st, "far before")
         if not logged(is_event("focus", page="e1"), "the wide grid's view given the keyboard", after=t):
             return
         target = cols - 6
         t = time.time()
-        for _ in range(cols - 5):
+        for _ in range(cols - 4):
             xdo("key", "Tab")
         on = next((g for g in (grid_probe(st, f"far focus {k}") for k in range(30))
                    if (g or {}).get("active") == "sort-button"
@@ -41318,7 +41326,7 @@ def scenario_table_sort_keys():
         if not (wid and bar_ready()):
             return
         t, opened = table_typed(st, wide, "e1", wide.name)
-        if not (opened and table_reply("e1", "rows", t, "the wide file's rows") and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+        if not (opened and table_reply("e1", "rows", t, "the wide file's rows") and grid_named(st, "A1 first", "A1")):
             return
         g = seen["partial before"] = grid_probe(st, "partial before")
         heads = [i for i in (g or {}).get("items", []) if i["mako"] == "name"]
@@ -41340,9 +41348,10 @@ def scenario_table_sort_keys():
     steps_run(None, partial)
     label = "W7 table sort keys"
     focus = lambda g: [(i["mako"], i["col"]) for i in (g or {}).get("items", []) if i.get("focused")]
-    check(f"{label}: Tab reaches the first header's button, and Tab again the next",
-          focus(seen.get("tab 1")) == [("sort-button", 0)] and focus(seen.get("tab 2")) == [("sort-button", 1)],
-          (focus(seen.get("tab 1")), focus(seen.get("tab 2"))))
+    check(f"{label}: Tab reaches the filter field, Tab again the first header's button, and Tab again the next",
+          (seen.get("tab 0") or {}).get("active") == "filter"
+          and focus(seen.get("tab 1")) == [("sort-button", 0)] and focus(seen.get("tab 2")) == [("sort-button", 1)],
+          ((seen.get("tab 0") or {}).get("active"), focus(seen.get("tab 1")), focus(seen.get("tab 2"))))
     b, f = seen.get("far before") or {}, seen.get("far") or {}
     target = cols - 6
     check(f"{label}: Tab to a header out of view scrolls the grid to it: its column's letter, header and cells are drawn",
@@ -41387,7 +41396,7 @@ def scenario_table_sort_refused():
         if not (wid and bar_ready()):
             return
         t, opened = table_typed(st, path, "e1", path.name)
-        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "A1 first", "A1")):
             return
         t = grid_header_click(wid, grid_probe(st, "refused before"), 0, "refused")
         if t is None:
@@ -41439,7 +41448,7 @@ def scenario_table_sort_scroll():
     def run_one(st, wid, fmt, path):
         t, opened = table_typed(st, path, "e1", path.name)
         if not (opened and table_reply("e1", "rows", t, f"{fmt}: the first rows")
-                and table_reply("e1", "cell", t, f"{fmt}: A1's value", row=0, col=0)):
+                and grid_named(st, f"{fmt}: A1", "A1")):
             return
         g = grid_probe(st, f"{fmt} sort scroll before")
         s = seen[fmt] = {}
@@ -41454,8 +41463,7 @@ def scenario_table_sort_scroll():
         t = time.time()
         xdo("key", "ctrl+Home")
         top = grid_rows_after("e1", t, f"{fmt}: Ctrl+Home")
-        cell = top and table_reply("e1", "cell", t, f"{fmt}: A1's value, sorted", row=0, col=0)
-        s["top"] = g = cell and grid_probe(st, f"{fmt} sorted top")
+        s["top"] = g = top and grid_named(st, f"{fmt} sorted top", "A1")
         item = grid_item(g, "cell", 0, 1)
         if item:
             r = item["rect"]
@@ -41477,11 +41485,11 @@ def scenario_table_sort_scroll():
 
     def moved(st, wid):
         t, opened = table_typed(st, csv, "e1", "million.csv again")
-        if not (opened and table_reply("e1", "rows", t, "its first rows") and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+        if not (opened and table_reply("e1", "rows", t, "its first rows") and grid_named(st, "A1 first", "A1")):
             return
         g = grid_probe(st, "moved before")
         t = grid_click(wid, g, 2, 1)
-        if t is None or not table_reply("e1", "cell", t, "B3's value", row=2, col=1):
+        if t is None or not grid_named(st, "B3 clicked", "B3"):
             return
         t = grid_header_click(wid, g, 1, "moved")
         if t is None or not logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("sort") == 1,
@@ -41490,9 +41498,9 @@ def scenario_table_sort_scroll():
         xdo("key", "Down")
         m = seen["moved"] = {"busy": grid_probe(st, "moved busy")}
         reply = table_reply("e1", "sorted", t, "the sort by name")
-        cell = reply and table_reply("e1", "cell", reply["t"], "the selected cell after it", row=3, col=1)
+        rows = reply and grid_rows_after("e1", reply["t"], "the rows after it")
         m["reply"] = reply and reply["detail"]
-        m["after"] = cell and grid_probe(st, "moved after")
+        m["after"] = rows and grid_named(st, "moved after", "B4")
 
     try:
         steps_run(None, drive)
@@ -41519,18 +41527,182 @@ def scenario_table_sort_scroll():
         check(f"{label}: {fmt}: sorted by id descending, the selected row (A1, id 0) follows its data to the end, numbered 1,000,000",
               (s.get("desc") or {}).get("keys") == [{"column": 0, "descending": True}] and (s.get("desc") or {}).get("row") == last
               and cells.get((last, 0)) == "0" and cells.get((last, 1)) == "name0"
-              and grid_cells(g, "row-number").get((last, None)) == "1000000" and g.get("name") == "A1000000" and g.get("value") == "0",
-              (s.get("desc"), {k: v for k, v in cells.items() if k[0] == last}, g.get("name"), g.get("value")))
+              and grid_cells(g, "row-number").get((last, None)) == "1000000" and g.get("name") == "A1000000" and selected_text(g) == "0",
+              (s.get("desc"), {k: v for k, v in cells.items() if k[0] == last}, g.get("name"), selected_text(g)))
         top = grid_cells(s.get("top") or {})
         check(f"{label}: {fmt}: Ctrl+Home pages to the sorted top: the file's last row first",
               top.get((0, 0)) == str(last) and top.get((0, 1)) == f"name{last}" and top.get((1, 0)) == str(last - 1)
-              and (s.get("top") or {}).get("value") == str(last),
+              and selected_text(s.get("top")) == str(last),
               {k: v for k, v in top.items() if k[0] < 2})
         w = s.get("wheel") or {}
         rows_w = sorted({r for r, _ in grid_cells(w)})
         check(f"{label}: {fmt}: 30 wheel steps down from the top draw the rows below it in the sorted order",
               bool(rows_w) and rows_w[-1] > 40 and all(grid_cells(w).get((r, 0)) == str(last - r) for r in rows_w),
               rows_w[:2] + rows_w[-2:])
+
+
+def grid_filter_typed(st, wid, g, text, what, replace=False):
+    """Clicks the filter field (from probe `g`), waits for its focus (a
+    first click in a view just opened can reach its page a second or more
+    after GTK has it), types `text` (after Ctrl+A, with `replace`), waits
+    until the field holds it, and presses Enter. Returns the time before
+    Enter, or None."""
+    r = (g or {}).get("filter_rect")
+    if not r:
+        check(f"tables: control: {what}: the filter field is drawn", False, g and sorted(g))
+        return None
+    click_at(wid, r)
+    if not next((p for p in (grid_probe(st, f"{what} focus {k}") for k in range(150)) if (p or {}).get("active") == "filter"), None):
+        check(f"tables: control: {what}: the filter field has the focus", False)
+        return None
+    if replace:
+        xdo("key", "ctrl+a")
+    xdo("type", text)
+    if not next((p for p in (grid_probe(st, f"{what} typed {k}") for k in range(40)) if (p or {}).get("filter") == text), None):
+        check(f"tables: control: {what}: the filter field holds what was typed", False, text)
+        return None
+    t = time.time()
+    xdo("key", "Return")
+    return t
+
+
+def scenario_table_filter():
+    """W7 T4 (D254, D255, D257): the query bar is the filter field.
+
+    SORT_CSV (n, name, city). A click in the field and
+    `n >= 10 OR name = 'dee'`, Enter: the reader keeps 3 of the 5 rows
+    (numbers compared as numbers: 10 and 100, and dee's 9), the grid shows
+    them in the file's order numbered 1 to 3, and the status says
+    "3 of 5 rows". A click on n's header sorts within the filter (9, 10,
+    100), still 3 of 5. Then `town = 'Oslo'`, Enter: the reader answers
+    filter-failed, the bar says "there is no column named town", and the
+    grid and status are unchanged. Escape: the field and the message are
+    cleared, the filter with them: all 5 rows, still sorted by n
+    (9, 9, 10, 100, the empty cell last), "5 rows". Relaunched, the field
+    is empty and every row is shown (a filter isn't kept)."""
+    folder = table_folder()
+    path = folder / "filter.csv"
+    path.write_text(SORT_CSV)
+    data = WORK / f"table-filter-data-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=5)
+                and grid_named(st, "filter A1", "A1")):
+            return
+        g = grid_probe(st, "filter before")
+        t = grid_filter_typed(st, wid, g, "n >= 10 OR name = 'dee'", "filter")
+        s = seen["filter"] = t and grid_sorted(st, "e1", t, "filter", kind="filtered")
+        if not s:
+            return
+        t = grid_header_click(wid, s["grid"], 0, "filter sort")
+        s = seen["sort"] = t and grid_sorted(st, "e1", t, "filter sort")
+        if not s:
+            return
+        t = grid_filter_typed(st, wid, s["grid"], "town = 'Oslo'", "filter error", replace=True)
+        s = seen["error"] = t and grid_sorted(st, "e1", t, "filter error", kind="filter-failed")
+        if not s:
+            return
+        seen["error grid"] = next((p for p in (grid_probe(st, f"filter error shown {k}") for k in range(40))
+                                   if (p or {}).get("note")), None)
+        t = time.time()
+        xdo("key", "Escape")
+        seen["escape"] = grid_sorted(st, "e1", t, "filter escape", kind="filtered")
+        seen["end"] = True
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            opened = logged(is_event("entry-opened", entry="e1", kind="table"), "e1 a table after a relaunch", after=t)
+            if opened and table_reply("e1", "counted", t, "counted after a relaunch", rows=5):
+                seen["again"] = grid_named(st, "filter relaunched", "A1")
+
+    steps_run(None, drive, data_dir=data)
+    steps_run(None, relaunch, data_dir=data)
+    label = "W7 table filter"
+    check(f"{label}: control: the filter, the sort, the error and Escape were each answered", seen.get("end") is True, sorted(seen))
+    rows = lambda g, n: [[grid_cells(g).get((r, c)) for c in range(3)] for r in range(n)]
+    f = seen.get("filter") or {}
+    g = f.get("grid") or {}
+    kept = [["10", "bo", "Oslo"], ["100", "ann", "Oslo"], ["9", "dee", "Lima"]]
+    check(f"{label}: a filter typed in the bar keeps the rows it matches, numbers as numbers, in the file's order, numbered 1 to 3",
+          (f.get("reply") or {}).get("rows") == 3 and (f.get("reply") or {}).get("total") == 5 and rows(g, 4)[:3] == kept
+          and grid_cells(g).get((3, 0)) is None and grid_cells(g, "row-number") == {(0, None): "1", (1, None): "2", (2, None): "3"},
+          (f.get("reply"), rows(g, 4), grid_cells(g, "row-number")))
+    check(f"{label}: the status says N of M rows", g.get("status") == "3 of 5 rows · 3 columns · CSV", g.get("status"))
+    s = seen.get("sort") or {}
+    sg = s.get("grid") or {}
+    check(f"{label}: a header sorts within the filter",
+          (s.get("reply") or {}).get("keys") == [{"column": 0, "descending": False}]
+          and rows(sg, 3) == [["9", "dee", "Lima"], ["10", "bo", "Oslo"], ["100", "ann", "Oslo"]]
+          and sg.get("status") == "3 of 5 rows · 3 columns · CSV", (rows(sg, 3), sg.get("status")))
+    e = seen.get("error") or {}
+    eg = seen.get("error grid") or {}
+    check(f"{label}: a filter naming no column is answered in the bar, and nothing else changes",
+          (e.get("reply") or {}).get("message") == "there is no column named town" and eg.get("note") == "there is no column named town"
+          and eg.get("filter") == "town = 'Oslo'" and rows(eg, 3) == rows(sg, 3) and eg.get("status") == sg.get("status"),
+          (e.get("reply"), eg.get("note"), eg.get("filter"), rows(eg, 3), eg.get("status")))
+    x = seen.get("escape") or {}
+    xg = x.get("grid") or {}
+    check(f"{label}: Escape clears the field, its message and the filter; the sort stays",
+          (x.get("reply") or {}).get("rows") == 5 and xg.get("filter") == "" and xg.get("note") == ""
+          and grid_column(xg, 0, 5) == ["9", "9", "10", "100", ""] and xg.get("status") == "5 rows · 3 columns · CSV",
+          (x.get("reply"), xg.get("filter"), xg.get("note"), grid_column(xg, 0, 5), xg.get("status")))
+    a = seen.get("again") or {}
+    check(f"{label}: a filter isn't kept over a restart: relaunched, the field is empty and every row shown",
+          a.get("filter") == "" and grid_column(a, 0, 5) == ["10", "9", "", "100", "9"] and a.get("status") == "5 rows · 3 columns · CSV",
+          (a.get("filter"), grid_column(a, 0, 5), a.get("status")))
+
+
+def scenario_table_filter_refused():
+    """W7 T4 (D256): a filter refused for memory is a notice, and the grid
+    stays as it was.
+
+    With MAKO_TEST_AVAILABLE_MEMORY=1 (one byte available), `n > 9` typed
+    in the bar of SORT_CSV (big.csv) and Enter is answered filter-refused,
+    with the notice "A table couldn't be filtered", acknowledge-only, its
+    text "big.csv is too large to sort or filter in the memory available
+    now.", and the bell counts it; the grid keeps every row, "5 rows"."""
+    folder = table_folder()
+    path = folder / "big.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=5)
+                and grid_named(st, "refused A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "filter refused before"), "n > 9", "filter refused")
+        if t is None:
+            return
+        seen["refused"] = grid_sorted(st, "e1", t, "filter refused", kind="filter-refused")
+        seen["notice"] = logged(is_event("notice-added", kind="table-not-filtered"), "the refusal's notice", after=t)
+        seen["bell"] = bell_at(t, 1, "the bell to count 1")
+        seen["after"] = next((p for p in (grid_probe(st, f"filter refused after {k}") for k in range(40))
+                              if (p or {}).get("busy") == ""), None)
+
+    steps_run(None, drive, extra={"MAKO_TEST_AVAILABLE_MEMORY": "1"})
+    label = "W7 table filter refused"
+    text = "big.csv is too large to sort or filter in the memory available now."
+    n = (seen.get("notice") or {}).get("detail") or {}
+    check(f"{label}: with too little memory the reader refuses the filter, and says so in an acknowledge-only notice",
+          ((seen.get("refused") or {}).get("reply") or {}).get("message") == text
+          and n.get("detail") == text and n.get("title") == "A table couldn't be filtered" and n.get("acknowledge") is True
+          and bool(seen.get("bell")), (seen.get("refused"), n))
+    g = seen.get("after") or {}
+    check(f"{label}: the grid stays as it was: every row, in the file's order",
+          grid_column(g, 0, 5) == ["10", "9", "", "100", "9"] and g.get("status") == "5 rows · 3 columns · CSV",
+          (grid_column(g, 0, 5), g.get("status")))
 
 
 def scenario_markdown_table_links():
@@ -42273,6 +42445,8 @@ SCENARIOS = {
     "table-sort-keys": scenario_table_sort_keys,
     "table-sort-refused": scenario_table_sort_refused,
     "table-sort-scroll": scenario_table_sort_scroll,
+    "table-filter": scenario_table_filter,
+    "table-filter-refused": scenario_table_filter_refused,
     "markdown-table-links": scenario_markdown_table_links,
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,
