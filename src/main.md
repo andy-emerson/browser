@@ -4063,8 +4063,8 @@ impl Browser {
             TerminalLink::Ask(url) | TerminalLink::Open(url) => return Some(url),
             TerminalLink::Refused => {
                 testlog::event!(what, { "entry": entry, "url": url, "again": true });
-                if page {
-                    self.notify(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other)));
+                if let Some(kind) = outright_refusal_notice(page) {
+                    self.notify(kind);
                 }
             }
             TerminalLink::Folder(url) => {
@@ -4270,6 +4270,10 @@ impl LinkAsks {
         asks.sort();
         asks
     }
+}
+
+fn outright_refusal_notice(page: bool) -> Option<ui::NoticeKind> {
+    page.then_some(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other)))
 }
 
 fn reaches_past_a_page(url: &str) -> bool {

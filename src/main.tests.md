@@ -565,3 +565,24 @@ fn a_terminal_question_counts_only_its_own_current_answer() {
     assert_eq!(normal, TerminalLink::Ask("http://127.0.0.1/x".into()), "asked about, and opened, as normalised");
 }
 ```
+
+A link refused outright (`viewer::terminal_link`) when it is judged
+again at Open says so as it did when first judged: a web page's
+`file:` link with the page-link notice, a terminal's link with no
+notice, only its log. On Linux a terminal's question can't reach this
+branch today: what `terminal_link` reads, the address and the
+machine's name, doesn't change between a question and its answer
+unless the machine is renamed, so the rule is checked here. Fails if a
+terminal link's second refusal shows a notice, or a page's shows none.
+
+```rust
+#[test]
+fn a_link_refused_outright_again_tells_as_it_did_first() {
+    assert_eq!(outright_refusal_notice(false), None, "a terminal's link: the log only");
+    assert_eq!(
+        outright_refusal_notice(true),
+        Some(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other))),
+        "a page's file: link: its notice"
+    );
+}
+```
