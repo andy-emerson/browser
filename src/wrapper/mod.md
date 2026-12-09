@@ -550,7 +550,7 @@ pub enum ViewEvent {
     Background([u8; 3]),
     OpenBehind(String),
     LinkLabel { url: String, title: String },
-    WebFileLink(String),
+    WebFileLink { url: String, origin: String, new_lane: bool },
     Found(ui::FindAnswer),
     Selection(String),
     Icon(Option<Vec<u8>>),
@@ -1572,7 +1572,9 @@ pub fn build_content_view(
             note_link_title(&titled.key, url, title);
             titled.send(ViewEvent::LinkLabel { url: url.to_string(), title: title.to_string() });
         },
-        move |url| filed.send(ViewEvent::WebFileLink(url.to_string())),
+        move |url, origin, new_lane| {
+            filed.send(ViewEvent::WebFileLink { url: url.to_string(), origin: origin.to_string(), new_lane })
+        },
     );
     Ok(view)
 }

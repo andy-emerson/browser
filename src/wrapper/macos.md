@@ -1343,7 +1343,7 @@ empty title until the page loads. The design, and what to check on a
 Mac, are in the Mac list (M5, "T3 Q37").
 
 ```rust
-pub fn guard_presses(_view: &WebView, _note: impl Fn(&str, &str) + 'static, _file_link: impl Fn(&str) + 'static) {}
+pub fn guard_presses(_view: &WebView, _note: impl Fn(&str, &str) + 'static, _file_link: impl Fn(&str, &str, bool) + 'static) {}
 ```
 
 ## Keeping the focus

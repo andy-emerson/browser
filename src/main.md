@@ -1858,8 +1858,8 @@ impl Browser {
                     }
                     ui::NoticeAction::Settings => self.open_settings(tab),
                     ui::NoticeAction::OpenLink | ui::NoticeAction::DismissLink => {
-                        let Some(ui::NoticeKind::FileLinkAsk { page, seq, site, .. }) = kind else { return };
-                        self.file_link_answered(&page, seq, &site, action == ui::NoticeAction::OpenLink);
+                        let Some(ui::NoticeKind::FileLinkAsk { page, seq, .. }) = kind else { return };
+                        self.file_link_answered(&page, seq, action == ui::NoticeAction::OpenLink);
                     }
                     ui::NoticeAction::KeepSafe | ui::NoticeAction::UseDefault => {
                         let Some(ui::NoticeKind::SettingMissing(missing)) = kind else { return };
@@ -3146,7 +3146,7 @@ impl Browser {
             ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
             ViewEvent::OpenBehind(url) => self.open_behind(id, &url, &wrapper::take_link_title(key, &url)),
             ViewEvent::LinkLabel { url, title } => self.name_unvisited(id, &url, &title),
-            ViewEvent::WebFileLink(url) => self.web_file_link(id, &url),
+            ViewEvent::WebFileLink { url, origin, new_lane } => self.web_file_link(id, &url, &origin, new_lane),
             ViewEvent::OpenMarkdown { file, asked } => self.open_markdown_here(id, &file, asked),
             ViewEvent::OpenAsTable => self.open_as_table(id),
             ViewEvent::OpenWeb(url) => self.open_web_lane(&url),
@@ -3273,6 +3273,9 @@ impl Browser {
 
     fn committed(&mut self, id: &str, user: bool, url: &str) {
         self.loads.insert(id.to_string());
+        if self.link_asked.forget(id) {
+            testlog::event!("page-file-link-forgotten", { "entry": id });
+        }
         let other_site = self.ui.rows.page(id).is_some_and(|p| !ui::same_site(&p.url, url));
         let appended = self.history.commit(id, url, self.maker.looser(ui::Member::History), visit_time());
         self.appended(id, appended);
@@ -4017,50 +4020,72 @@ impl Browser {
         self.navigate_typed(url, false, None);
     }
 
-    fn web_file_link(&mut self, id: &str, url: &str) {
+    fn web_file_link(&mut self, id: &str, url: &str, origin: &str, new_lane: bool) {
         let Some(Running::Page(p)) = self.running.get(id) else { return };
-        let site = p.nav.borrow().committed().and_then(|u| url::Url::parse(u).ok()).map(|u| u.origin().ascii_serialization());
-        let site = site.filter(|s| s != "null").unwrap_or_default();
+        let committed = p.nav.borrow().committed().and_then(|u| url::Url::parse(u).ok()).map(|u| u.origin().ascii_serialization());
+        let Some(committed) = committed.filter(|c| origin == "null" || c == origin) else {
+            testlog::event!("page-file-link-stale", { "entry": id, "url": url, "origin": origin });
+            return;
+        };
+        let remember = (origin != "null").then(|| origin.to_string());
+        let site = if origin == "null" { format!("A sandboxed page on {committed}") } else { committed };
         match self.link_decision(url) {
             TerminalLink::Refused => {
                 testlog::event!("page-file-link-refused", { "entry": id, "url": url });
                 self.notify(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other)));
             }
             TerminalLink::Folder(url) => {
+                testlog::event!("page-file-link-refused", { "entry": id, "url": url, "why": "Folder" });
                 let _ = self.user_address(&url, true);
                 self.notify(ui::NoticeKind::Refused(ui::Refused::Folder));
             }
-            TerminalLink::Ask(url) if self.maker.trusted.get() && !site.is_empty() && self.file_link_sites.contains(&site) => {
-                testlog::event!("page-file-link-remembered", { "entry": id, "url": url, "site": site });
-                self.open_page_link(id, &url);
+            TerminalLink::Typed(url, why) => {
+                testlog::event!("page-file-link-refused", { "entry": id, "url": url, "why": format!("{why:?}") });
+                let _ = self.user_address(&url, true);
+                self.notify(ui::NoticeKind::Refused(why));
+            }
+            TerminalLink::Ask(url)
+                if self.maker.trusted.get() && remember.as_ref().is_some_and(|r| self.file_link_sites.contains(r)) =>
+            {
+                testlog::event!("page-file-link-remembered", { "entry": id, "url": url, "site": remember });
+                self.open_page_link(id, &url, new_lane);
             }
             TerminalLink::Ask(url) => {
                 let shown = viewer::link_display(&url);
-                let seq = self.link_asked.ask(id, url.clone());
-                testlog::event!("page-file-link-asked", { "entry": id, "url": url, "seq": seq, "site": site });
+                let seq = self.link_asked.ask_page(id, url.clone(), new_lane, remember.clone());
+                testlog::event!(
+                    "page-file-link-asked",
+                    { "entry": id, "url": url, "seq": seq, "site": site, "remember": remember, "new_lane": new_lane },
+                );
                 self.notify(ui::NoticeKind::FileLinkAsk { page: id.to_string(), seq, site, shown });
             }
-            TerminalLink::Open(url) | TerminalLink::Typed(url, _) => self.open_page_link(id, &url),
+            TerminalLink::Open(url) => self.open_page_link(id, &url, new_lane),
         }
     }
 
-    fn file_link_answered(&mut self, page: &str, seq: u64, site: &str, open: bool) {
-        let Some(url) = self.link_asked.answer(page, seq) else {
+    fn file_link_answered(&mut self, page: &str, seq: u64, open: bool) {
+        let Some(asked) = self.link_asked.answer_full(page, seq) else {
             testlog::event!("page-file-link-answer-stale", { "entry": page, "seq": seq });
             return;
         };
         if !open {
-            testlog::event!("page-file-link-dismissed", { "entry": page, "url": url });
+            testlog::event!("page-file-link-dismissed", { "entry": page, "url": asked.url });
             return;
         }
-        if self.maker.trusted.get() && !site.is_empty() && self.file_link_sites.insert(site.to_string()) {
-            testlog::event!("page-file-link-site-kept", { "site": site });
+        if !matches!(self.running.get(page), Some(Running::Page(_))) {
+            testlog::event!("page-file-link-answer-stale", { "entry": page, "seq": seq });
+            return;
         }
-        self.open_page_link(page, &url);
+        if let Some(site) = asked.remember.filter(|_| self.maker.trusted.get()) {
+            if self.file_link_sites.insert(site.clone()) {
+                testlog::event!("page-file-link-site-kept", { "site": site });
+            }
+        }
+        self.open_page_link(page, &asked.url, asked.new_lane);
     }
 
-    fn open_page_link(&mut self, page: &str, url: &str) {
-        let here = self.focused().as_deref() == Some(page);
+    fn open_page_link(&mut self, page: &str, url: &str, new_lane: bool) {
+        let here = !new_lane && self.focused().as_deref() == Some(page);
         testlog::event!("page-file-link-opened", { "entry": page, "url": url, "here": here });
         if here {
             self.navigate_typed(url, false, None);
@@ -4114,30 +4139,46 @@ fn terminal_link_opens(url: &str, own_host: Option<&str>, loads_folders: bool, p
 #[derive(Default)]
 struct LinkAsks {
     last: u64,
-    asked: HashMap<String, (u64, String)>,
+    asked: HashMap<String, Asked>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Asked {
+    seq: u64,
+    url: String,
+    new_lane: bool,
+    remember: Option<String>,
 }
 
 impl LinkAsks {
     fn ask(&mut self, terminal: &str, url: String) -> u64 {
+        self.ask_page(terminal, url, true, None)
+    }
+
+    fn ask_page(&mut self, asker: &str, url: String, new_lane: bool, remember: Option<String>) -> u64 {
         self.last += 1;
-        self.asked.insert(terminal.to_string(), (self.last, url));
+        self.asked.insert(asker.to_string(), Asked { seq: self.last, url, new_lane, remember });
         self.last
     }
 
-    fn answer(&mut self, terminal: &str, seq: u64) -> Option<String> {
-        if self.asked.get(terminal).is_some_and(|(s, _)| *s == seq) {
-            self.asked.remove(terminal).map(|(_, url)| url)
+    fn answer(&mut self, asker: &str, seq: u64) -> Option<String> {
+        self.answer_full(asker, seq).map(|a| a.url)
+    }
+
+    fn answer_full(&mut self, asker: &str, seq: u64) -> Option<Asked> {
+        if self.asked.get(asker).is_some_and(|a| a.seq == seq) {
+            self.asked.remove(asker)
         } else {
             None
         }
     }
 
-    fn forget(&mut self, terminal: &str) {
-        self.asked.remove(terminal);
+    fn forget(&mut self, asker: &str) -> bool {
+        self.asked.remove(asker).is_some()
     }
 
     fn current(&self) -> Vec<(String, u64)> {
-        let mut asks: Vec<(String, u64)> = self.asked.iter().map(|(id, (seq, _))| (id.clone(), *seq)).collect();
+        let mut asks: Vec<(String, u64)> = self.asked.iter().map(|(id, a)| (id.clone(), a.seq)).collect();
         asks.sort();
         asks
     }

@@ -439,13 +439,14 @@
     if (e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
     const el = e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
     if (!el) return;
-    const named = (el.getAttribute('target') || '').toLowerCase();
-    if (named !== '' && named !== '_self' && named !== '_top') return;
     const href = linkHref(el);
     if (!href || !/^file:/i.test(href)) return;
+    const base = document.querySelector('base[target]');
+    const named = (el.getAttribute('target') ?? (base ? base.getAttribute('target') : '') ?? '').toLowerCase();
+    const newLane = named !== '' && named !== '_self' && named !== '_top' && named !== '_parent';
     e.preventDefault();
     try {
-      handler.postMessage('W\t' + href);
+      handler.postMessage('W\t' + location.origin + '\t' + (newLane ? '1' : '0') + '\t' + href);
     } catch (err) {
       // The handler went: the link does what WebKit does with it.
     }

@@ -555,8 +555,12 @@ fn a_terminal_question_counts_only_its_own_current_answer() {
     assert_eq!(asks.answer("e3", second), None, "another terminal's number");
     assert_eq!(asks.answer("e1", second).as_deref(), Some("http://localhost/b"));
     assert_eq!(asks.answer("e1", second), None, "once");
-    asks.forget("e3");
+    assert!(asks.forget("e3"), "a stopped terminal's question is forgotten");
+    assert!(!asks.forget("e3"), "and only once");
     assert_eq!(asks.answer("e3", other), None, "a stopped terminal's question is gone");
+    let page = asks.ask_page("e5", "file:///tmp/a".into(), true, Some("https://x.test".into()));
+    let asked = asks.answer_full("e5", page).expect("the page's current question");
+    assert!(asked.new_lane && asked.remember.as_deref() == Some("https://x.test") && asked.url == "file:///tmp/a");
     let normal = terminal_link_opens("http://2130706433/x", None, true, false);
     assert_eq!(normal, TerminalLink::Ask("http://127.0.0.1/x".into()), "asked about, and opened, as normalised");
 }

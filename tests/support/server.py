@@ -2631,8 +2631,28 @@ def make_handler(port):
                     "fetch('/report/link-clicked', { keepalive: true }));"
                     "for (const m of document.querySelectorAll('video, audio')) m.addEventListener('loadedmetadata', () => "
                     "fetch('/report/media-ready', { keepalive: true }));"
-                    "</script>"
+                    + ("" if q.get("synthetic") != ["1"] else
+                       # &synthetic=1 (W1): once loaded, the page's own
+                       # script clicks the link, by click() and by
+                       # dispatchEvent, then reports that it did.
+                       "addEventListener('load', () => { const a = document.getElementById('a');"
+                       " a.click(); a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));"
+                       " fetch('/report/synthetic-clicked', { keepalive: true }); });")
+                    + "</script>"
                 )
+                self._send(200, "text/html", body.encode())
+                return
+            if path == "/frame-link":
+                # /frame-link?to=<url> (W1): a frame (srcdoc) filling the
+                # window, holding one link to <url> that fills it.
+                from urllib.parse import parse_qs, urlsplit
+                import html
+                to = parse_qs(urlsplit(self.path).query).get("to", [""])[0]
+                inner = ("<style>a{position:fixed;inset:0;display:block;background:#efe}</style>"
+                         f'<a href="{html.escape(to, quote=True)}">frame link</a>')
+                body = ("<!doctype html><title>frame link</title>"
+                        "<style>iframe{position:fixed;inset:0;width:100%;height:100%;border:0}</style>"
+                        f'<iframe srcdoc="{html.escape(inner, quote=True)}"></iframe>')
                 self._send(200, "text/html", body.encode())
                 return
             if path == "/no-content":
