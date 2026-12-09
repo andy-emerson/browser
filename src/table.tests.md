@@ -1658,6 +1658,53 @@ fn a_dictionary_page_decompresses_to_its_header_size_or_not_at_all() {
         assert!(decompressed(codec, &stored, 1 << 20).is_none(), "{codec:?}: a bomb claiming 1 MB");
         println!("{codec:?} bomb refused in {:?}", started.elapsed());
     }
+    let snappy = snap::raw::Encoder::new().compress_vec(&zeros[..64 << 20]).unwrap();
+    assert!(decompressed(Compression::SNAPPY, &snappy, 1 << 20).is_none(), "Snappy holding 64 MB, claiming 1 MB");
+    let mut huge = Vec::new();
+    varint(u64::from(u32::MAX), &mut huge);
+    huge.extend([0u8; 16]);
+    assert!(decompressed(Compression::SNAPPY, &huge, 1 << 20).is_none(), "Snappy's length field 4 GB - 1");
+    let block = lz4_flex::block::compress(&zeros);
+    assert!(decompressed(Compression::LZ4_RAW, &block, 1 << 20).is_none(), "a raw LZ4 block of 100 MB");
+    let mut hadoop = (100u32 << 20).to_be_bytes().to_vec();
+    hadoop.extend((block.len() as u32).to_be_bytes());
+    hadoop.extend(&block);
+    assert!(hadoop_blocks(&hadoop, 1 << 20).is_empty(), "Hadoop's framing claiming 100 MB is not taken");
+    assert!(decompressed(Compression::LZ4, &hadoop, 1 << 20).is_none(), "LZ4 in Hadoop's framing claiming 100 MB");
+    let large = brotli_large_window(&zeros[..1 << 20]);
+    assert_eq!(large[0] & 0x7F, 0x11, "control: a large-window stream");
+    let mut whole = Vec::new();
+    brotli::Decompressor::new(&large[..], 4096).read_to_end(&mut whole).unwrap();
+    assert_eq!(whole.len(), 1 << 20, "control: Brotli's own reader takes it");
+    assert!(decompressed(Compression::BROTLI(BrotliLevel::default()), &large, 1 << 20).is_none(), "a large-window Brotli stream");
+}
+
+fn brotli_large_window(bytes: &[u8]) -> Vec<u8> {
+    let params = brotli::enc::BrotliEncoderParams { large_window: true, lgwin: 30, quality: 9, ..Default::default() };
+    let mut out = Vec::new();
+    brotli::BrotliCompress(&mut &bytes[..], &mut out, &params).unwrap();
+    out
+}
+
+#[test]
+#[ignore]
+fn brotli_large_window_peak() {
+    use parquet::basic::{BrotliLevel, Compression};
+    let stream = brotli_large_window(&vec![0u8; 1 << 30]);
+    // Writing 5 to clear_refs starts the peak afresh from what is resident
+    // now, so the gigabyte the stream was made from doesn't count.
+    let fresh = || std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    fresh();
+    let base = resident_peak();
+    assert!(decompressed(Compression::BROTLI(BrotliLevel::default()), &stream, 1 << 20).is_none());
+    let refused = resident_peak() - base;
+    fresh();
+    let base = resident_peak();
+    let mut reader = brotli::Decompressor::new(&stream[..], 4096);
+    let mut out = Vec::new();
+    let _ = (&mut reader).take((1 << 20) + 1).read_to_end(&mut out);
+    let taken = resident_peak() - base;
+    println!("brotli large window, a {}-byte stream: refused with {} KB more resident at peak; Brotli's own reader, stopped at 1 MB of output, {} MB", stream.len(), refused >> 10, taken >> 20);
 }
 
 #[test]

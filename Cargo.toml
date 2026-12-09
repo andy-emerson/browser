@@ -64,9 +64,11 @@ arrow-select = "60"
 # The estimate's own read of a Parquet dictionary page (src/table.md,
 # "Reading page headers"), decompressed with at most the size its header
 # gives: Parquet's own decoders read GZIP, Brotli and LZ4 frames to the
-# end before checking. The versions and features Parquet already has.
+# end before checking; Brotli's large-window streams (not in RFC 7932,
+# which Parquet names) are refused. The versions and features Parquet
+# already has.
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-brotli = { version = "9", default-features = false, features = ["std"] }
+brotli-decompressor = { version = "6.2", default-features = false, features = ["std"] }
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame"] }
 snap = "1"
 zstd = { version = "0.14", default-features = false }
@@ -123,6 +125,9 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 muda = { version = "0.21.2", default-features = false }
 
 [dev-dependencies]
+# Test-only: Brotli streams to decode (src/table.tests.md). Already in
+# the tree through parquet.
+brotli = { version = "9", default-features = false, features = ["std"] }
 regex = "1"
 # Test-only: fast substring search of the built binary (tests/test_hooks.rs).
 # Already in the tree through regex.

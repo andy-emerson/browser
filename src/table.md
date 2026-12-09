@@ -2344,7 +2344,14 @@ fn decompressed(codec: parquet::basic::Compression, stored: &[u8], decoded: usiz
             Some(out)
         }
         Compression::GZIP(_) => bounded(&mut flate2::read::MultiGzDecoder::new(stored)),
-        Compression::BROTLI(_) => bounded(&mut brotli::Decompressor::new(stored, 4096)),
+        Compression::BROTLI(_) => {
+            if stored.first().is_some_and(|b| b & 0x7F == 0x11) {
+                return None;
+            }
+            let mut reader = brotli_decompressor::Decompressor::new(stored, 4096);
+            reader.set_parameter(brotli_decompressor::BrotliDecoderParameter::BROTLI_DECODER_PARAM_LARGE_WINDOW, 0);
+            bounded(&mut reader)
+        }
         Compression::ZSTD(_) => bounded(&mut zstd::stream::read::Decoder::with_buffer(stored).ok()?),
         Compression::LZ4_RAW => {
             let mut out = vec![0u8; decoded];
@@ -2352,34 +2359,42 @@ fn decompressed(codec: parquet::basic::Compression, stored: &[u8], decoded: usiz
             Some(out)
         }
         Compression::LZ4 => {
-            let mut out = vec![0u8; decoded];
-            let (mut input, mut filled) = (stored, 0usize);
-            let hadoop = loop {
-                if input.is_empty() {
-                    break filled == decoded;
+            let blocks = hadoop_blocks(stored, decoded);
+            if !blocks.is_empty() {
+                let mut out = vec![0u8; decoded];
+                let mut filled = 0;
+                for (block, want) in blocks {
+                    raw(block, &mut out[filled..filled + want])?;
+                    filled += want;
                 }
-                let Some((head, rest)) = input.split_at_checked(8) else { break false };
-                let size = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
-                let (want, have) = (size(&head[..4]), size(&head[4..]));
-                let (Some(block), Some(slot)) = (rest.get(..have), filled.checked_add(want).and_then(|e| out.get_mut(filled..e))) else {
-                    break false;
-                };
-                if raw(block, slot).is_none() {
-                    break false;
-                }
-                (filled, input) = (filled + want, &rest[have..]);
-            };
-            if hadoop {
                 return Some(out);
             }
             if let Some(framed) = bounded(&mut lz4_flex::frame::FrameDecoder::new(stored)) {
                 return Some(framed);
             }
+            let mut out = vec![0u8; decoded];
             raw(stored, &mut out)?;
             Some(out)
         }
         _ => None,
     }
+}
+
+fn hadoop_blocks(mut input: &[u8], decoded: usize) -> Vec<(&[u8], usize)> {
+    let (mut blocks, mut total) = (Vec::new(), 0usize);
+    while !input.is_empty() {
+        let Some((head, rest)) = input.split_at_checked(8) else { return Vec::new() };
+        let size = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
+        let (want, have) = (size(&head[..4]), size(&head[4..]));
+        let Some(block) = rest.get(..have) else { return Vec::new() };
+        total = match total.checked_add(want).filter(|&t| t <= decoded) {
+            Some(total) => total,
+            None => return Vec::new(),
+        };
+        blocks.push((block, want));
+        input = &rest[have..];
+    }
+    if total == decoded { blocks } else { Vec::new() }
 }
 
 #[derive(Clone)]
