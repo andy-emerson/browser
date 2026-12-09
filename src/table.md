@@ -3128,6 +3128,7 @@ pub enum Op {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Filter {
     Compare { column: usize, op: Op, value: String },
+    Like { column: usize, pattern: String },
     IsNull { column: usize },
     Not(Box<Filter>),
     And(Box<Filter>, Box<Filter>),
@@ -3433,6 +3434,13 @@ impl Whole {
                 let valid = validity(result.nulls(), result.len());
                 (result.values() & &valid, &!result.values() & &valid)
             }
+            Filter::Like { column, pattern } => {
+                let values = self.column_in(b, *column, columns)?;
+                let pattern = literal(values.data_type(), pattern, self.schema.field(*column).name())?;
+                let result = arrow_string::like::like(&values, &pattern)?;
+                let valid = validity(result.nulls(), result.len());
+                (result.values() & &valid, &!result.values() & &valid)
+            }
             Filter::IsNull { column } => {
                 let values = self.column_in(b, *column, columns)?;
                 let valid = validity(values.logical_nulls().as_ref(), values.len());
@@ -3457,7 +3465,7 @@ impl Whole {
 impl Filter {
     fn columns(&self, used: &mut Vec<usize>) {
         match self {
-            Filter::Compare { column, .. } | Filter::IsNull { column } => {
+            Filter::Compare { column, .. } | Filter::Like { column, .. } | Filter::IsNull { column } => {
                 if !used.contains(column) {
                     used.push(*column);
                 }
@@ -3524,6 +3532,7 @@ fn check_filter(schema: &Schema, text: bool, filter: &Filter) -> Result<()> {
             let compared = if !text || parses(shown) { shown.clone() } else { DataType::Utf8 };
             literal(&compared, value, field.name()).map(|_| ())
         }
+        Filter::Like { column, .. } => likes_text(field_at(schema, *column)?),
         Filter::IsNull { column } => field_at(schema, *column).map(|_| ()),
         Filter::Not(inner) => check_filter(schema, text, inner),
         Filter::And(x, y) | Filter::Or(x, y) => check_filter(schema, text, x).and_then(|_| check_filter(schema, text, y)),
@@ -3917,7 +3926,14 @@ fn filter_of(expr: &sqlparser::ast::Expr, schema: &Schema) -> Result<Filter> {
         }
         Expr::IsNull(e) => Ok(Filter::IsNull { column: column_side(expr, e, schema)? }),
         Expr::IsNotNull(e) => Ok(Filter::Not(Box::new(Filter::IsNull { column: column_side(expr, e, schema)? }))),
-        Expr::Like { .. } | Expr::ILike { .. } => like(expr, schema),
+        Expr::Like { negated, any: false, expr: e, pattern, escape_char } => {
+            let like = like(expr, e, pattern, escape_char.as_deref(), schema)?;
+            Ok(if *negated { Filter::Not(Box::new(like)) } else { like })
+        }
+        Expr::ILike { .. } => error(format!(
+            "{}: ILIKE isn't part of a filter; LIKE matches case exactly",
+            cut_text(&expr.to_string())
+        )),
         _ => unsupported(expr),
     }
 }
@@ -4055,9 +4071,18 @@ is a few lines here:
 
 ```rust
 fn column_named(id: &sqlparser::ast::Ident, schema: &Schema) -> Result<usize> {
-    match schema.fields().iter().position(|f| *f.name() == id.value) {
-        Some(at) => Ok(at),
-        None => error(format!("there is no column named {}", cut_text(&id.to_string()))),
+    let names = schema.fields().iter().map(|f| f.name());
+    let found: Vec<usize> = match id.quote_style {
+        Some(_) => names.enumerate().filter(|(_, n)| **n == id.value).map(|(at, _)| at).collect(),
+        None => names.enumerate().filter(|(_, n)| n.to_lowercase() == id.value.to_lowercase()).map(|(at, _)| at).collect(),
+    };
+    match found[..] {
+        [at] => Ok(at),
+        [] => error(format!("there is no column named {}", cut_text(&id.to_string()))),
+        [..] => {
+            let names: Vec<String> = found.iter().map(|&at| format!("\"{}\"", cut_text(schema.field(at).name()))).collect();
+            error(format!("{} names {}: put the one meant in double quotes", cut_text(&id.value), names.join(" and ")))
+        }
     }
 }
 
@@ -4065,7 +4090,69 @@ fn value_for(_column: &DataType, text: String, _quoted: bool) -> Result<String> 
     Ok(text)
 }
 
-fn like(expr: &sqlparser::ast::Expr, _schema: &Schema) -> Result<Filter> {
-    error(format!("{}: LIKE isn't in the filter yet", cut_text(&expr.to_string())))
+fn like(
+    expr: &sqlparser::ast::Expr,
+    column: &sqlparser::ast::Expr,
+    pattern: &sqlparser::ast::Expr,
+    escape: Option<&sqlparser::ast::Expr>,
+    schema: &Schema,
+) -> Result<Filter> {
+    let (Side::Column(id), Side::Value { text, quoted: true }) = (side(column), side(pattern)) else {
+        return error(format!(
+            "{}: LIKE takes a column and a pattern in single quotes",
+            cut_text(&expr.to_string())
+        ));
+    };
+    let column = column_named(id, schema)?;
+    likes_text(schema.field(column))?;
+    let pattern = match escape.map(side) {
+        None => text,
+        Some(Side::Value { text: e, quoted: true }) if e.chars().count() == 1 => escaped(&text, e.chars().next().unwrap_or('\\')),
+        Some(_) => return error("ESCAPE takes one character in single quotes"),
+    };
+    Ok(Filter::Like { column, pattern })
+}
+
+fn likes_text(field: &Field) -> Result<()> {
+    let kind = match field.data_type() {
+        DataType::Dictionary(_, v) => v.as_ref().clone(),
+        t => t.clone(),
+    };
+    if matches!(kind, DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View) {
+        return Ok(());
+    }
+    let what = match kind {
+        k if k.is_numeric() => "number".to_string(),
+        DataType::Boolean => "true or false".to_string(),
+        DataType::Date32 | DataType::Date64 => "date".to_string(),
+        DataType::Timestamp(..) => "timestamp".to_string(),
+        DataType::Time32(_) | DataType::Time64(_) => "time".to_string(),
+        k => k.to_string(),
+    };
+    error(format!("{} is a {what} column; LIKE only works on text", cut_text(field.name())))
+}
+
+fn escaped(pattern: &str, escape: char) -> String {
+    if escape == '\\' {
+        return pattern.to_string();
+    }
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c == escape => match chars.next() {
+                Some(n @ ('%' | '_')) => {
+                    out.push('\\');
+                    out.push(n);
+                }
+                Some('\\') => out.push_str("\\\\"),
+                Some(n) => out.push(n),
+                None => out.push(escape),
+            },
+            '\\' => out.push_str("\\\\"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 ```

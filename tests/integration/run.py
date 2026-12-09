@@ -41833,6 +41833,58 @@ def scenario_table_filter_message():
           a.get("note") == "" and a.get("grid_top") == b.get("grid_top"), (a.get("note"), a.get("grid_top"), b.get("grid_top")))
 
 
+def scenario_table_filter_like():
+    """W7 T4 (the Human's rulings of 2026-12-09 on LIKE and column names).
+
+    SORT_CSV. `name LIKE '%n%' AND city NOT LIKE 'O%'`: 1 of 5 rows, ann
+    in Lima (case exactly: no capital matches). `n LIKE '9%'`: answered in
+    the bar, "n is a number column; LIKE only works on text". `NAME =
+    'bo'`: a bare name matches its column in any case: 1 of 5, bo."""
+    folder = table_folder()
+    path = folder / "like.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=5)
+                and grid_named(st, "like A1", "A1")):
+            return
+        g = grid_probe(st, "like before")
+        for step, text, kind, replace in [("like", "name LIKE '%n%' AND city NOT LIKE 'O%'", "filtered", False),
+                                          ("number", "n LIKE '9%'", "filter-failed", True),
+                                          ("case", "NAME = 'bo'", "filtered", True)]:
+            t = grid_filter_typed(st, wid, g, text, f"like {step}", replace=replace)
+            got = seen[step] = t and grid_sorted(st, "e1", t, f"like {step}", kind=kind)
+            if not got:
+                return
+            g = got.get("grid") or grid_probe(st, f"like {step} after")
+            if kind == "filter-failed":
+                got["grid"] = next((p for p in (grid_probe(st, f"like {step} shown {k}") for k in range(40)) if (p or {}).get("note")), None)
+                g = got["grid"] or g
+
+    steps_run(None, drive)
+    label = "W7 table filter like"
+    rows = lambda g, n: [[grid_cells(g).get((r, c)) for c in range(3)] for r in range(n)]
+    lk = seen.get("like") or {}
+    check(f"{label}: LIKE and NOT LIKE match text with % and case exactly",
+          (lk.get("reply") or {}).get("rows") == 1 and rows(lk.get("grid"), 1) == [["9", "ann", "Lima"]]
+          and (lk.get("grid") or {}).get("status") == "1 of 5 rows · 3 columns · CSV",
+          (lk.get("reply"), rows(lk.get("grid"), 1), (lk.get("grid") or {}).get("status")))
+    nb = seen.get("number") or {}
+    message = "n is a number column; LIKE only works on text"
+    check(f"{label}: LIKE on a number column is answered in the bar, naming its type",
+          (nb.get("reply") or {}).get("message") == message and (nb.get("grid") or {}).get("note") == message,
+          (nb.get("reply"), (nb.get("grid") or {}).get("note")))
+    cs = seen.get("case") or {}
+    check(f"{label}: a bare column name matches its column in any case",
+          (cs.get("reply") or {}).get("rows") == 1 and rows(cs.get("grid"), 1) == [["10", "bo", "Oslo"]],
+          (cs.get("reply"), rows(cs.get("grid"), 1)))
+
+
 def scenario_table_filter_refused():
     """W7 T4 (D256): a filter refused for memory is a notice, and the grid
     stays as it was.
@@ -42622,6 +42674,7 @@ SCENARIOS = {
     "table-filter-refused": scenario_table_filter_refused,
     "table-filter-cancel": scenario_table_filter_cancel,
     "table-filter-message": scenario_table_filter_message,
+    "table-filter-like": scenario_table_filter_like,
     "markdown-table-links": scenario_markdown_table_links,
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,

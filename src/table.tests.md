@@ -2385,6 +2385,12 @@ fn a_filter_s_text_is_parsed_into_its_tree() {
     assert_eq!(p("ok = true"), cmp(4, Op::Eq, "true"));
     assert_eq!(p("ok = FALSE"), cmp(4, Op::Eq, "false"));
     assert_eq!(p("name IS NULL"), Filter::IsNull { column: 1 });
+    let like = |pattern: &str| Filter::Like { column: 1, pattern: pattern.into() };
+    assert_eq!(p("name LIKE 'a%'"), like("a%"));
+    assert_eq!(p("name NOT LIKE 'a%'"), Filter::Not(Box::new(like("a%"))));
+    assert_eq!(p("name LIKE '%!%' ESCAPE '!'"), like("%\\%"), "ESCAPE's character becomes Arrow's backslash");
+    assert_eq!(p("name LIKE 'a\\b!!' ESCAPE '!'"), like("a\\\\b!"), "a backslash is literal under another escape");
+    assert_eq!(p("name LIKE '%\\_' ESCAPE '\\'"), like("%\\_"));
     assert_eq!(p("name IS NOT NULL"), Filter::Not(Box::new(Filter::IsNull { column: 1 })));
     let one = || Box::new(cmp(0, Op::Eq, "1"));
     let ann = || Box::new(cmp(1, Op::Eq, "a"));
@@ -2434,9 +2440,13 @@ fn a_filter_outside_the_subset_is_an_error_saying_why() {
     }
     let long = format!("n IN ({})", vec!["1"; 40].join(", "));
     assert!(parsed_error(&long).starts_with(&format!("{}… isn't part", &long[..60])), "a long fragment is cut");
-    assert_eq!(parsed_error("name LIKE 'a%'"), "name LIKE 'a%': LIKE isn't in the filter yet");
-    assert_eq!(parsed_error("name NOT LIKE 'a%'"), "name NOT LIKE 'a%': LIKE isn't in the filter yet");
-    assert_eq!(parsed_error("name ILIKE 'a%'"), "name ILIKE 'a%': LIKE isn't in the filter yet");
+    assert_eq!(parsed_error("name ILIKE 'a%'"), "name ILIKE 'a%': ILIKE isn't part of a filter; LIKE matches case exactly");
+    assert_eq!(parsed_error("n LIKE '1%'"), "n is a number column; LIKE only works on text");
+    assert_eq!(parsed_error("day LIKE '2024%'"), "day is a date column; LIKE only works on text");
+    assert_eq!(parsed_error("ok NOT LIKE 't%'"), "ok is a true or false column; LIKE only works on text");
+    assert_eq!(parsed_error("name LIKE name"), "name LIKE name: LIKE takes a column and a pattern in single quotes");
+    assert_eq!(parsed_error("'a' LIKE name"), "'a' LIKE name: LIKE takes a column and a pattern in single quotes");
+    assert_eq!(parsed_error("name LIKE 'a' ESCAPE '!!'"), "ESCAPE takes one character in single quotes");
     let deep = format!("{}n = 1{}", "(".repeat(100), ")".repeat(100));
     assert_eq!(parsed_error(&deep), "the filter is nested too deeply");
 }
@@ -2640,5 +2650,56 @@ fn a_filter_parses_each_column_it_names_once_a_batch() {
     assert_eq!(whole.parses(), 1, "one column, four parts: parsed once");
     whole.filtered(&parse("n = 1 OR m = 2 OR n = 3 OR m = 4")).unwrap();
     assert_eq!(whole.parses(), 3, "two columns: twice more");
+}
+```
+
+```rust
+#[test]
+fn like_matches_text_case_exactly_with_its_wildcards_and_escapes() {
+    let dir = folder("filter-like");
+    let names = vec![Some("Ann"), Some("ann"), Some("bob"), None, Some("50%"), Some("a_b"), Some("axb")];
+    let plain: ArrayRef = Arc::new(StringArray::from(names.clone()));
+    let keys = arrow_array::Int32Array::from((0..names.len() as i32).collect::<Vec<_>>());
+    let dictionary: ArrayRef = Arc::new(arrow_array::DictionaryArray::new(keys, Arc::new(StringArray::from(names))));
+    let csv = dir.join("names.csv");
+    std::fs::write(&csv, "name,k\nAnn,0\nann,1\nbob,2\n,3\n50%,4\na_b,5\naxb,6\n").unwrap();
+    let mut files = vec![("csv", csv)];
+    for (name, x) in [("plain", plain), ("dictionary", dictionary)] {
+        let path = dir.join(format!("{name}.arrow"));
+        write(Format::Ipc, &path, &[RecordBatch::try_from_iter(vec![("name", x)]).unwrap()], None);
+        files.push((name, path));
+    }
+    for (name, path) in files {
+        let (t, whole) = held_whole(&path);
+        let keep = |text: &str| whole.filtered(&parse_filter(text, t.schema()).unwrap().unwrap()).unwrap();
+        assert_eq!(keep("name LIKE 'a%'"), [1, 5, 6], "{name}: starts with, case exactly");
+        assert_eq!(keep("name LIKE 'A%'"), [0], "{name}");
+        assert_eq!(keep("name LIKE '%b'"), [2, 5, 6], "{name}: ends with");
+        assert_eq!(keep("name LIKE '%n%'"), [0, 1], "{name}: contains");
+        assert_eq!(keep("name LIKE '_nn'"), [0, 1], "{name}: one character");
+        assert_eq!(keep("name NOT LIKE 'a%'"), [0, 2, 4], "{name}: an empty cell is neither");
+        assert_eq!(keep("name LIKE 'a_b'"), [5, 6], "{name}: _ is any one character");
+        assert_eq!(keep("name LIKE 'a\\_b'"), [5], "{name}: \\_ is a literal _");
+        assert_eq!(keep("name LIKE 'a!_b' ESCAPE '!'"), [5], "{name}: as is !_ under ESCAPE '!'");
+        assert_eq!(keep("name LIKE '%\\%'"), [4], "{name}: \\% is a literal %");
+        assert_eq!(keep("name LIKE '%#%' ESCAPE '#'"), [4], "{name}");
+    }
+}
+
+#[test]
+fn a_bare_column_name_ignores_case_and_a_quoted_one_matches_exactly() {
+    let schema = Schema::new(vec![
+        Field::new("Name", DataType::Utf8, true),
+        Field::new("city", DataType::Utf8, true),
+        Field::new("CITY", DataType::Utf8, true),
+    ]);
+    let parse = |text: &str| parse_filter(text, &schema);
+    assert_eq!(parse("name = 'a'").unwrap(), Some(cmp(0, Op::Eq, "a")));
+    assert_eq!(parse("NAME = 'a'").unwrap(), Some(cmp(0, Op::Eq, "a")));
+    assert_eq!(parse("\"Name\" = 'a'").unwrap(), Some(cmp(0, Op::Eq, "a")));
+    assert_eq!(parse("\"name\" = 'a'").unwrap_err().0, "there is no column named \"name\"");
+    assert_eq!(parse("city = 'x'").unwrap_err().0, "city names \"city\" and \"CITY\": put the one meant in double quotes");
+    assert_eq!(parse("\"CITY\" = 'x'").unwrap(), Some(cmp(2, Op::Eq, "x")));
+    assert_eq!(parse("\"city\" IS NULL").unwrap(), Some(Filter::IsNull { column: 1 }));
 }
 ```
