@@ -435,7 +435,7 @@
   // its default prevented; the browser asks before it opens. Linux only.
   const webFileLink = (e) => {
     const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.makoGuard;
-    if (!handler || navigator.platform.startsWith('Mac') || !/^https?:$/.test(location.protocol)) return;
+    if (!handler || !/^https?:$/.test(location.protocol)) return;
     if (e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
     const el = e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
     if (!el) return;
