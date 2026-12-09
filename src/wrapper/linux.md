@@ -1263,7 +1263,7 @@ press held back still reaches those.
 ```rust
 const GUARD_HANDLER: &str = "makoGuard";
 
-pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_link: impl Fn(&str, &str, bool) + 'static) {
+pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_link: impl Fn(super::WebFileLink) + 'static) {
     use javascriptcore::ValueExt;
     use webkit2gtk::{LoadEvent, UserContentManagerExt};
     let webview = view.webview();
@@ -1284,10 +1284,9 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
             }
             return;
         }
-        if let Some(rest) = text.strip_prefix("W\t") {
-            let mut parts = rest.splitn(3, '\t');
-            if let (Some(origin), Some(lane @ ("0" | "1")), Some(href)) = (parts.next(), parts.next(), parts.next()) {
-                file_link(href, origin, lane == "1");
+        if text.starts_with("W\t") {
+            if let Some(link) = super::web_file_link(&text) {
+                file_link(link);
             }
             return;
         }

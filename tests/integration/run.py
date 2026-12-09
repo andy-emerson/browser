@@ -3175,6 +3175,9 @@ def scenario_page_file_links():
         r = a and arranged_at(a[-1], 0)
         if not r:
             return None
+        # From another place: a page loaded under a still pointer holds
+        # the press back (the click guard, D135) until the pointer moves.
+        xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
         t = time.time()
         xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200), "click", "1")
         return t
@@ -3183,7 +3186,11 @@ def scenario_page_file_links():
         t = time.time()
         if not handled(st, "bar", {"type": "navigate", "input": link(tag)}):
             return False
-        return bool(logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == link(tag), f"the link page ({tag})", after=t))
+        # Its own commit first, then a finish after it: a finish reported
+        # for the load before can carry the new address.
+        c = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                   and e["detail"]["url"] == link(tag), f"the link page ({tag})", after=t)
+        return bool(c and logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == link(tag), f"the link page ({tag})", after=c["t"]))
 
     def asked(t, what):
         a = logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
@@ -3336,6 +3343,9 @@ def scenario_page_file_links_more():
         r = page_rect()
         if not r:
             return None
+        # From another place: a page loaded under a still pointer holds
+        # the press back (the click guard, D135) until the pointer moves.
+        xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
         t = time.time()
         xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200), "click", "1")
         return t
@@ -3344,7 +3354,11 @@ def scenario_page_file_links_more():
         t = time.time()
         if not handled(st, "bar", {"type": "navigate", "input": url}):
             return False
-        return bool(logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == url, f"{url} loaded", after=t))
+        # Its own commit first, then a finish after it: a finish reported
+        # for the load before can carry the new address.
+        c = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                   and e["detail"]["url"] == url, f"{url} loaded", after=t)
+        return bool(c and logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == url, f"{url} loaded", after=c["t"]))
 
     def asked(t, what):
         a = logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
@@ -3357,6 +3371,21 @@ def scenario_page_file_links_more():
         return logged(lambda e: e["event"] in ("notice-action", "notice-refused") and e["detail"]["id"] == nid
                       and e["t"] >= t, f"the notice's {action} handled", after=t)
 
+    def press_button(st, wid, nid, action, event, after, what):
+        # A real click on the notice's button, once it shows; if its
+        # answer isn't heard within 5 s, read the pane again and click
+        # once more, saying so (a click lost while the window regains the
+        # keyboard under load, seen with --jobs 2).
+        for attempt in (1, 2):
+            shown = notices_until(st, f"pfm {what} {attempt}", lambda i: visible(i, f"notice-act-{nid}-{action}"))
+            t = click_item(wid, shown.get(f"notice-act-{nid}-{action}"))
+            heard = t and logged(lambda e: e["event"] == event and e["t"] >= after, f"{what} heard", after=t,
+                                 timeout=5 if attempt == 1 else WAIT)
+            if heard or attempt == 2:
+                return heard, shown
+            print(f"page file links: {what}: the real click wasn't heard; clicking once more", flush=True)
+        return None, {}
+
     def drive(st):
         wid = window_id()
         if not (wid and bar_ready() and logged(loaded("e1"), "the link page")):
@@ -3366,28 +3395,33 @@ def scenario_page_file_links_more():
         a, nid = asked(t, "the first click")
         if not (a and nid and handled(st, "bar", {"type": "toggle-right-pane"})):
             return
-        line = notices_until(st, "pfm line", lambda i: visible(i, f"notice-line-{nid}"))
+        # The line once the pane has opened and laid it out at its own
+        # width (the pane's first read can come while it is still opening,
+        # its line drawn as wide as the window).
+        line = notices_until(st, "pfm line", lambda i: visible(i, f"notice-line-{nid}")
+                             and i[f"notice-line-{nid}"]["rect"][2] < 400)
         click_item(wid, line.get(f"notice-line-{nid}"))
-        shown = seen["shown1"] = notices_until(st, "pfm buttons", lambda i: visible(i, f"notice-act-{nid}-open-link")
-                                               and visible(i, f"notice-act-{nid}-dismiss-link"))
-        t = click_item(wid, shown.get(f"notice-act-{nid}-dismiss-link"))
-        seen["dismissed1"] = t and logged(lambda e: e["event"] == "page-file-link-dismissed" and e["t"] >= t,
-                                          "a real click on Dismiss", after=t)
+        seen["shown1"] = notices_until(st, "pfm buttons", lambda i: visible(i, f"notice-act-{nid}-open-link")
+                                       and visible(i, f"notice-act-{nid}-dismiss-link"))
+        seen["dismissed1"], _ = press_button(st, wid, nid, "dismiss-link", "page-file-link-dismissed", t, "Dismiss")
         if not seen["dismissed1"]:
             return
+        t = seen["dismissed1"]["t"]
         watch_on(t, 1.0)  # the subject: nothing opens
         seen["t1_end"] = time.time()
         t = click_page(wid)
         a, nid = asked(t, "the second click")
         if not (a and nid):
             return
-        line = notices_until(st, "pfm line 2", lambda i: visible(i, f"notice-line-{nid}"))
+        # The line once the pane has opened and laid it out at its own
+        # width (the pane's first read can come while it is still opening,
+        # its line drawn as wide as the window).
+        line = notices_until(st, "pfm line 2", lambda i: visible(i, f"notice-line-{nid}")
+                             and i[f"notice-line-{nid}"]["rect"][2] < 400)
         click_item(wid, line.get(f"notice-line-{nid}"))
-        shown = notices_until(st, "pfm open", lambda i: visible(i, f"notice-act-{nid}-open-link"))
-        t = click_item(wid, shown.get(f"notice-act-{nid}-open-link"))
-        seen["opened1"] = t and logged(lambda e: e["event"] == "page-file-link-opened" and e["t"] >= t,
-                                       "a real click on Open", after=t)
-        seen["report1"] = t and wait_server(lambda p: p == "/report/file-page-loaded?pfm1", "opened", after=t)
+        seen["opened1"], _ = press_button(st, wid, nid, "open-link", "page-file-link-opened", t, "Open")
+        seen["report1"] = seen["opened1"] and wait_server(lambda p: p == "/report/file-page-loaded?pfm1", "opened",
+                                                          after=t)
         handled(st, "bar", {"type": "toggle-right-pane"})
         # 2. target=_blank: a new selected lane.
         if not to_page(st, link("pfm2", "&target=_blank")):
@@ -3481,12 +3515,30 @@ def scenario_page_file_links_more():
         wid = window_id()
         if not (wid and bar_ready() and logged(loaded("e1"), "the frame page")):
             return
+        # The framed page loaded (its own request), then a real click on it.
+        if not wait_server(lambda p: p.startswith("/link?to="), "the framed page asked for"):
+            return
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        r = a and arranged_at(a[-1], 0)
+        # The pointer brought onto the frame and left still, then moved
+        # to where it clicks: the click guard holds back a press while the
+        # page under a still pointer has changed (D135), which a frame
+        # that loaded under it has; a move to a new place ends that hold.
+        # The subject here is the click, not the hold.
+        xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
+        watch_on(time.time(), 1.0)
         fr["t"] = click_page(wid)
+        # Control: the click reached the framed page (its own listener
+        # reports it).
+        fr["clicked"] = fr["t"] and wait_server(lambda p: p == "/report/link-clicked", "the framed page's click",
+                                                after=fr["t"])
         watch_on(fr["t"] or time.time(), 1.5)
     log = steps_run("https://public.test:8443/frame-link?to=" + quote(f"{fpage}?pffrm", safe=""), drive_frame)
     ev = events(log) if log else []
+    check("page file links: control: the real click reached the framed page (it reported its own click)",
+          bool(fr.get("clicked")), fr)
     check("page file links: a real click on a file: link in a frame asks nothing and opens nothing",
-          bool(fr.get("t")) and not [e for e in ev if e["event"].startswith("page-file-link")]
+          bool(fr.get("clicked")) and not [e for e in ev if e["event"].startswith("page-file-link")]
           and not [p for p in paths() if p.endswith("?pffrm")], [e["event"] for e in ev if e["event"].startswith("page-")])
     # Another host, and a host with a right-to-left override: refused.
     rf = {}
@@ -3537,6 +3589,9 @@ def scenario_page_file_links_cases():
         r = a and arranged_at(a[-1], 0)
         if not r:
             return None
+        # From another place: a page loaded under a still pointer holds
+        # the press back (the click guard, D135) until the pointer moves.
+        xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
         t = time.time()
         xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200), "click", "1")
         return t
@@ -3545,7 +3600,11 @@ def scenario_page_file_links_cases():
         t = time.time()
         if not handled(st, "bar", {"type": "navigate", "input": url}):
             return False
-        return bool(logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == url, f"{url} loaded", after=t))
+        # Its own commit first, then a finish after it: a finish reported
+        # for the load before can carry the new address.
+        c = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                   and e["detail"]["url"] == url, f"{url} loaded", after=t)
+        return bool(c and logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == url, f"{url} loaded", after=c["t"]))
 
     def asked(t, what):
         return logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
@@ -3566,6 +3625,14 @@ def scenario_page_file_links_cases():
         seen["swapped"] = wait_server(lambda p: p == "/report/swapped", "the page's swap", after=t)
         watch_on(t, 1.5)  # the subject: nothing asked, nothing opens
         seen["t1_end"] = time.time()
+        # 1b. The pressed part moved into another link as it is pressed:
+        # the click lands on a link other than the one pressed.
+        if not to_page(st, link("pfc-m", "&move=" + quote(f"{fpage}?pfc-moved", safe=""))):
+            return
+        t = seen["t1m"] = click_page(wid)
+        seen["moved"] = wait_server(lambda p: p == "/report/moved", "the page's move", after=t)
+        watch_on(t, 1.5)  # the subject: nothing asked, nothing opens
+        seen["t1m_end"] = time.time()
         # 2. <base target=_blank>, target=_parent, download.
         for key, extra in [("base", "&base=_blank"), ("parent", "&target=_parent"), ("download", "&download=1")]:
             if not to_page(st, link(f"pfc-{key}", extra)):
@@ -3589,14 +3656,44 @@ def scenario_page_file_links_cases():
         t = click_page(wid)
         seen["sbx2"] = asked(t, "the sandboxed page again")
         dismiss_last(st, t)
+        # 3b. Trusted, a remembered site: a click opens unasked, but Return
+        # on the focused link (the engine's click, from a key) asks.
+        if not to_page(st, link("pfc-k1")):
+            return
+        t = seen["tk1"] = click_page(wid)
+        n = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                   "pfc-k1's notice", after=t)
+        if not n:
+            return
+        st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "open-link"})
+        seen["kept_k"] = logged(lambda e: e["event"] == "page-file-link-site-kept" and e["t"] >= t, "the site kept",
+                                after=t)
+        if not to_page(st, link("pfc-k2")):
+            return
+        t = seen["tk"] = time.time()
+        xdo("key", "Tab")
+        xdo("key", "Return")
+        seen["keyed"] = asked(t, "Return on the focused link")
+        dismiss_last(st, t)
         # 4. Reports the page couldn't have sent.
         t = seen["t4"] = st.send("web-file-link", {"url": f"{fpage}?pfc-stale", "origin": "https://other.test:8443"})
         seen["stale"] = logged(lambda e: e["event"] == "page-file-link-stale" and e["t"] >= t, "dropped (origin)", after=t)
         t = st.send("web-file-link", {"url": "https://public.test:8443/pfc-notfile", "origin": "https://public.test:8443"})
         seen["notfile"] = logged(lambda e: e["event"] == "page-file-link-not-file" and e["t"] >= t, "dropped (not file:)",
                                  after=t)
+        # A sandboxed report ("null") is taken only from the page whose
+        # address it names.
+        t = st.send("web-file-link", {"url": f"{fpage}?pfc-null-other", "origin": "null",
+                                      "page": "https://other.test:8443/x"})
+        seen["null_other"] = logged(lambda e: e["event"] == "page-file-link-stale" and e["t"] >= t,
+                                    "dropped (null, another page)", after=t)
         watch_on(seen["t4"], 1.0)
         seen["t4_end"] = time.time()
+        page = [e["detail"]["url"] for e in events(CURRENT["log"]) if e["event"] == "page-load"
+                and e["detail"]["started"] and e["detail"]["entry"] == "e1"][-1]
+        t = st.send("web-file-link", {"url": f"{fpage}?pfc-null-same", "origin": "null", "page": page + "#x"})
+        seen["null_same"] = asked(t, "null, this page")
+        dismiss_last(st, t)
 
     log = steps_run(link("pfc-a", "&swap=" + quote(f"{fpage}?pfc-b", safe="")), drive)
     ev = events(log) if log else []
@@ -3604,12 +3701,23 @@ def scenario_page_file_links_cases():
     check("page file links: an address swapped by the page as the link is pressed asks nothing and opens nothing",
           bool(seen.get("swapped")) and bool(seen.get("t1_end")) and not in1
           and not [p for p in paths() if p in ("/report/file-page-loaded?pfc-a", "/report/file-page-loaded?pfc-b")], in1)
+    in1m = [e for e in ev if e["event"].startswith("page-file-link")
+            and seen.get("t1m", 0) <= e["t"] < seen.get("t1m_end", 0)]
+    check("page file links: a click that lands on another link than the one pressed asks nothing and opens nothing",
+          bool(seen.get("moved")) and bool(seen.get("t1m_end")) and not in1m
+          and not [p for p in paths() if p in ("/report/file-page-loaded?pfc-m", "/report/file-page-loaded?pfc-moved")],
+          in1m)
     d = lambda k: ((seen.get(k) or {}).get("detail") or {})
+    remembered_k = [e for e in ev if e["event"] == "page-file-link-remembered" and e["t"] >= seen.get("tk", float("inf"))]
+    check("page file links: on a remembered site, Return on a focused file: link still asks (keyboard clicks always "
+          "ask)", bool(seen.get("kept_k")) and bool(seen.get("keyed")) and not remembered_k, (d("keyed"), remembered_k))
+    check("page file links: a sandboxed (null) report is taken only from the page it names, its fragment aside",
+          bool(seen.get("null_other")) and bool(seen.get("null_same")), (seen.get("null_other"), d("null_same")))
     check("page file links: under <base target=_blank> a file: link asks with a new lane; target=_parent with none; "
           "a download attribute asks as any link", d("base").get("new_lane") is True
           and d("parent").get("new_lane") is False and bool(seen.get("download")) and d("download").get("new_lane") is False,
           (d("base"), d("parent"), d("download")))
-    kept = [e for e in ev if e["event"] == "page-file-link-site-kept"]
+    kept = [e for e in ev if e["event"] == "page-file-link-site-kept" and e["t"] < seen.get("tk1", 0)]
     check("page file links: a sandboxed page is asked, named as one, never remembered, and asks again",
           d("sbx").get("site", "").startswith("A sandboxed page on https://public.test:8443")
           and d("sbx").get("remember") is None and bool(seen.get("sbx_opened")) and not kept and bool(seen.get("sbx2")),
@@ -6202,6 +6310,24 @@ def scenario_terminal_links():
             return
         if not back_to_terminal(st):
             return
+        # Asked while trusted, the switch flipped to untrusted before Open:
+        # Open checks again, and the password is refused, with no lane.
+        t = seen["t6f"] = ctrl_click(wid, at(6, 6))
+        if logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, "row 6 asked (trusted)", after=t):
+            if not (flip(st, False) and back_to_terminal(st)):
+                return
+            o = options_until(st, lambda o: (o.get("askButtons") or {}).get("open"), "row 6's question, untrusted now")
+            if o:
+                bx, by = o["askButtons"]["open"]
+                tf = time.time()
+                xdo("mousemove", "--window", wid, str(int(rect[0] + bx)), str(int(rect[1] + by)), "click", "1")
+                seen["again6"] = logged(lambda e: e["event"] == "terminal-link-refused" and e["t"] >= tf
+                                        and e["detail"].get("again") is True, "refused again at Open", after=tf)
+                seen["again6_notice"] = logged(is_event("notice-added", kind="password-refused"), "its notice", after=tf)
+                watch_on(tf, 1.0)  # the subject: no lane
+                seen["t6f_end"] = time.time()
+            if not (flip(st, True) and back_to_terminal(st)):
+                return
         # By the keyboard: F6 to the question's Open, then Return.
         t = seen["t6"] = ctrl_click(wid, at(6))
         seen["q6"] = logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, "row 6 asked", after=t)
@@ -6330,6 +6456,11 @@ def scenario_terminal_links():
     check("D249: ... and Shift+Tab moves back to Open (Shift alone doesn't leave the question), Space opens it, "
           "and nothing reaches the shell", bool(seen.get("st_opened")) and not st_typed, st_typed)
     dbl_open = between("tdbl", "tdbl_end", "terminal-link") + [e for e in server_log() if e["path"].endswith("?dbl")]
+    open_presses = [e["detail"]["len"] for e in ev if e["event"] == "ipc-dropped"
+                    and e["detail"]["page"] == "/terminal.html"
+                    and seen.get("tdbl", float("inf")) <= e["t"] < seen.get("tdbl_end", 0)]
+    check("D249: control: the double-click's second press landed on Open, as a double click's (count 2)",
+          len('{"type":"test-open-pressed-2"}') in open_presses, open_presses)
     da = seen.get("dbl_asked")
     check("D249: control: the double-click's question came before its second press (250 ms after the first)",
           bool(da) and da["t"] < seen.get("tdbl", 0) + 0.25, da and round(da["t"] - seen.get("tdbl", 0), 3))
@@ -6348,6 +6479,10 @@ def scenario_terminal_links():
           "it and isn't typed", bool(seen.get("typed4")) and bool(st4.get("notice")) and bool(seen.get("esc4"))
           and bool(seen.get("t4esc_end")) and not esc_typed, (st4.get("notice"), seen.get("esc4"), esc_typed))
     check("D249: a click elsewhere in the terminal dismisses the question", bool(seen.get("click4")), seen.get("click4"))
+    lane6f = between("t6f", "t6f_end", "entry-opened") + between("t6f", "t6f_end", "terminal-link")
+    check("D249: asked while trusted, then flipped untrusted: Open checks again and refuses the password, no lane",
+          bool(seen.get("again6")) and bool(seen.get("again6_notice")) and bool(seen.get("t6f_end")) and not lane6f,
+          (seen.get("again6"), lane6f))
     q6n = (seen.get("question6") or {}).get("notice") or ""
     check("D249: the question masks a password (ub-user:•••@), never shows it",
           "ub-user:•••@localhost:8080/auth?n=tt" in q6n and "ub-pass" not in q6n, q6n)

@@ -3146,7 +3146,7 @@ impl Browser {
             ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
             ViewEvent::OpenBehind(url) => self.open_behind(id, &url, &wrapper::take_link_title(key, &url)),
             ViewEvent::LinkLabel { url, title } => self.name_unvisited(id, &url, &title),
-            ViewEvent::WebFileLink { url, origin, new_lane } => self.web_file_link(id, &url, &origin, new_lane),
+            ViewEvent::WebFileLink(link) => self.web_file_link(id, link),
             ViewEvent::OpenMarkdown { file, asked } => self.open_markdown_here(id, &file, asked),
             ViewEvent::OpenAsTable => self.open_as_table(id),
             ViewEvent::OpenWeb(url) => self.open_web_lane(&url),
@@ -4036,10 +4036,33 @@ impl Browser {
             testlog::event!("terminal-link-dismissed", { "entry": id, "url": url });
             return;
         }
-        if matches!(self.running.get(id), Some(Running::Terminal(_))) {
-            testlog::event!("terminal-link", { "entry": id, "url": url });
-            self.open_link_lane(&url);
+        if !matches!(self.running.get(id), Some(Running::Terminal(_))) {
+            return;
         }
+        let Some(url) = self.decided_again(id, &url, false) else { return };
+        testlog::event!("terminal-link", { "entry": id, "url": url });
+        self.open_link_lane(&url);
+    }
+
+    fn decided_again(&mut self, entry: &str, url: &str, page: bool) -> Option<String> {
+        let what = if page { "page-file-link-refused" } else { "terminal-link-refused" };
+        match self.link_decision(url) {
+            TerminalLink::Ask(url) | TerminalLink::Open(url) => return Some(url),
+            TerminalLink::Refused => {
+                testlog::event!(what, { "entry": entry, "url": url, "again": true });
+                self.notify(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other)));
+            }
+            TerminalLink::Folder(url) => {
+                testlog::event!(what, { "entry": entry, "url": url, "why": "Folder", "again": true });
+                let _ = self.user_address(&url, true);
+                self.notify(ui::NoticeKind::Refused(ui::Refused::Folder));
+            }
+            TerminalLink::Typed(url, why) => {
+                testlog::event!(what, { "entry": entry, "url": url, "why": format!("{why:?}"), "again": true });
+                self.refuse_link_as_typed(&url, why);
+            }
+        }
+        None
     }
 
     fn open_link_lane(&mut self, url: &str) {
@@ -4055,15 +4078,24 @@ impl Browser {
         self.notify(if password { ui::NoticeKind::PasswordRefused } else { ui::NoticeKind::Refused(why) });
     }
 
-    fn web_file_link(&mut self, id: &str, url: &str, origin: &str, new_lane: bool) {
+    fn web_file_link(&mut self, id: &str, link: wrapper::WebFileLink) {
+        let (url, origin, new_lane) = (link.url.as_str(), link.origin.as_str(), link.new_lane);
         if !url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
             testlog::event!("page-file-link-not-file", { "entry": id, "url": url });
             return;
         }
         let Some(Running::Page(p)) = self.running.get(id) else { return };
-        let committed = p.nav.borrow().committed().and_then(|u| url::Url::parse(u).ok()).map(|u| u.origin().ascii_serialization());
-        let Some(committed) = committed.filter(|c| origin == "null" || c == origin) else {
-            testlog::event!("page-file-link-stale", { "entry": id, "url": url, "origin": origin });
+        let address = p.nav.borrow().committed().and_then(|u| url::Url::parse(u).ok());
+        let without_fragment = |u: &str| u.split('#').next().unwrap_or_default().to_string();
+        let sent_by_this_page = |a: &url::Url| {
+            if origin == "null" {
+                without_fragment(a.as_str()) == without_fragment(&link.page)
+            } else {
+                a.origin().ascii_serialization() == origin
+            }
+        };
+        let Some(committed) = address.filter(sent_by_this_page).map(|a| a.origin().ascii_serialization()) else {
+            testlog::event!("page-file-link-stale", { "entry": id, "url": url, "origin": origin, "page": link.page });
             return;
         };
         let remember = (origin != "null").then(|| origin.to_string());
@@ -4083,7 +4115,9 @@ impl Browser {
                 self.refuse_link_as_typed(&url, why);
             }
             TerminalLink::Ask(url)
-                if self.maker.trusted.get() && remember.as_ref().is_some_and(|r| self.file_link_sites.contains(r)) =>
+                if !link.keyed
+                    && self.maker.trusted.get()
+                    && remember.as_ref().is_some_and(|r| self.file_link_sites.contains(r)) =>
             {
                 testlog::event!("page-file-link-remembered", { "entry": id, "url": url, "site": remember });
                 self.open_page_link(id, &url, new_lane);
@@ -4114,12 +4148,13 @@ impl Browser {
             testlog::event!("page-file-link-answer-stale", { "entry": page, "seq": seq });
             return;
         }
+        let Some(url) = self.decided_again(page, &asked.url, true) else { return };
         if let Some(site) = asked.remember.filter(|_| self.maker.trusted.get()) {
             if self.file_link_sites.insert(site.clone()) {
                 testlog::event!("page-file-link-site-kept", { "site": site });
             }
         }
-        self.open_page_link(page, &asked.url, asked.new_lane);
+        self.open_page_link(page, &url, asked.new_lane);
     }
 
     fn open_page_link(&mut self, page: &str, url: &str, new_lane: bool) {
@@ -11231,7 +11266,8 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "web-file-link" => {
             let field = |k: &str| message.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
             if let Some(id) = browser.focused() {
-                browser.web_file_link(&id, &field("url"), &field("origin"), false);
+                let (url, origin, page) = (field("url"), field("origin"), field("page"));
+                browser.web_file_link(&id, wrapper::WebFileLink { url, origin, page, new_lane: false, keyed: false });
             }
         }
         "paste" | "type" | "screen" | "terminal-options" | "open-link" => {

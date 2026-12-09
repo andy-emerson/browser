@@ -828,3 +828,37 @@ fn a_files_download_reads_it_afresh_with_its_permissions() {
     assert_eq!(std::fs::read(&file).unwrap(), b"# Two\r\n", "the original is never written");
 }
 ```
+
+A web page's `file:` link report (`W`, then the page's origin, the
+page's address, `1` or `0` for a new lane, `p` for a press or `k` for a
+key, and the link's address, each after a tab) reads only in that form;
+the link's address may hold tabs of its own, being last. Fails if a
+field is read out of place or a malformed report is taken.
+
+```rust
+#[test]
+fn a_web_file_link_report_reads_only_in_its_form() {
+    let link = web_file_link("W\thttps://x.test\thttps://x.test/a\t1\tk\tfile:///tmp/a\tb").expect("a report");
+    assert_eq!(
+        link,
+        WebFileLink {
+            url: "file:///tmp/a\tb".into(),
+            origin: "https://x.test".into(),
+            page: "https://x.test/a".into(),
+            new_lane: true,
+            keyed: true,
+        }
+    );
+    let pressed = web_file_link("W\tnull\thttps://x.test/\t0\tp\tfile:///x").expect("a report");
+    assert!(!pressed.new_lane && !pressed.keyed && pressed.origin == "null");
+    for bad in [
+        "W\thttps://x.test\t1\tfile:///x",
+        "W\thttps://x.test\thttps://x.test/\t2\tp\tfile:///x",
+        "W\thttps://x.test\thttps://x.test/\t1\tq\tfile:///x",
+        "L\thttps://x.test\thttps://x.test/\t1\tp\tfile:///x",
+        "",
+    ] {
+        assert_eq!(web_file_link(bad), None, "{bad:?}");
+    }
+}
+```

@@ -282,6 +282,31 @@ pub struct Carried {
 
 pub type Drops = Rc<dyn Fn(Carried) -> bool>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebFileLink {
+    pub url: String,
+    pub origin: String,
+    pub page: String,
+    pub new_lane: bool,
+    pub keyed: bool,
+}
+
+pub fn web_file_link(message: &str) -> Option<WebFileLink> {
+    let mut parts = message.strip_prefix("W\t")?.splitn(5, '\t');
+    let (origin, page, lane, how, url) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let new_lane = match lane {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    let keyed = match how {
+        "p" => false,
+        "k" => true,
+        _ => return None,
+    };
+    Some(WebFileLink { url: url.to_string(), origin: origin.to_string(), page: page.to_string(), new_lane, keyed })
+}
+
 #[derive(Clone)]
 pub struct Takes {
     pub take: Drops,
@@ -552,7 +577,7 @@ pub enum ViewEvent {
     Background([u8; 3]),
     OpenBehind(String),
     LinkLabel { url: String, title: String },
-    WebFileLink { url: String, origin: String, new_lane: bool },
+    WebFileLink(WebFileLink),
     Found(ui::FindAnswer),
     Selection(String),
     Icon(Option<Vec<u8>>),
@@ -1574,9 +1599,7 @@ pub fn build_content_view(
             note_link_title(&titled.key, url, title);
             titled.send(ViewEvent::LinkLabel { url: url.to_string(), title: title.to_string() });
         },
-        move |url, origin, new_lane| {
-            filed.send(ViewEvent::WebFileLink { url: url.to_string(), origin: origin.to_string(), new_lane })
-        },
+        move |link| filed.send(ViewEvent::WebFileLink(link)),
     );
     Ok(view)
 }

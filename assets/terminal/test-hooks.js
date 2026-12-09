@@ -77,6 +77,15 @@
   document.addEventListener("DOMContentLoaded", () => {
     const notice = document.getElementById("notice");
     if (!notice) return;
+    // A press on the question's Open, with its click count, told the
+    // same way ({"type":"test-open-pressed-<detail>"}), so a test can
+    // see where a press landed.
+    const open = document.getElementById("ask-open");
+    if (open) {
+      open.addEventListener("mousedown", (e) => {
+        window.ipc.postMessage(JSON.stringify({ type: "test-open-pressed-" + e.detail }));
+      }, true);
+    }
     new MutationObserver(() => {
       if (!notice.hidden) window.ipc.postMessage(JSON.stringify({ type: "test-notice" }));
     }).observe(notice, { attributes: true, attributeFilter: ["hidden"] });

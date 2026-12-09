@@ -446,12 +446,19 @@
   // against the page it holds. Both systems. Known limits: a link inside
   // a shadow root, or an SVG link, isn't found by closest() from the
   // event's target, and is left to WebKit, which refuses it.
+  const linkLane = (el) => {
+    const base = document.querySelector('base[target]');
+    const named = (el.getAttribute('target') ?? (base ? base.getAttribute('target') : '') ?? '').toLowerCase();
+    return named !== '' && named !== '_self' && named !== '_top' && named !== '_parent';
+  };
   let pressedLink = null;
   let pressedHref = null;
+  let pressedLane = false;
   const pressLink = (e) => {
     const el = e.button === 0 && e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
     pressedLink = el;
     pressedHref = el ? linkHref(el) : null;
+    pressedLane = el ? linkLane(el) : false;
   };
   const webFileLink = (e) => {
     const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.makoGuard;
@@ -461,16 +468,16 @@
     if (!el) return;
     const href = linkHref(el);
     if (!href || !/^file:/i.test(href)) return;
-    if (e.detail !== 0 && (el !== pressedLink || href !== pressedHref)) {
+    const keyed = e.detail === 0;
+    if (!keyed && (el !== pressedLink || href !== pressedHref)) {
       e.preventDefault();
       return;
     }
-    const base = document.querySelector('base[target]');
-    const named = (el.getAttribute('target') ?? (base ? base.getAttribute('target') : '') ?? '').toLowerCase();
-    const newLane = named !== '' && named !== '_self' && named !== '_top' && named !== '_parent';
+    const newLane = keyed ? linkLane(el) : pressedLane;
+    const page = location.href.split('#')[0];
     e.preventDefault();
     try {
-      handler.postMessage('W\t' + self.origin + '\t' + (newLane ? '1' : '0') + '\t' + href);
+      handler.postMessage(['W', self.origin, page, newLane ? '1' : '0', keyed ? 'k' : 'p', href].join('\t'));
     } catch (err) {
       // The handler went: the link does what WebKit does with it.
     }

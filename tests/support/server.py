@@ -2628,16 +2628,24 @@ def make_handler(port):
                 if q.get("download") == ["1"]:
                     tattr += " download"
                 swap = q.get("swap", [""])[0]
+                # &move=<url>: a second link, to <url>, under the first;
+                # as the first is pressed, the page moves what was pressed
+                # into the second and takes the first away, so the click
+                # lands on another link than the one pressed.
+                move = q.get("move", [""])[0]
+                moved = (f'<a id="d" href="{html.escape(move, quote=True)}" style="z-index:-1"></a>' if move else "")
                 csp = {"Content-Security-Policy": "sandbox allow-scripts"} if q.get("sandbox") == ["1"] else None
                 inner = q.get("inner", [""])[0]
                 src = html.escape(q.get("src", [""])[0], quote=True)
                 content = {"": "link", "img": f'<img src="{src}">', "video": f'<video src="{src}"></video>',
                            "audio": f'<audio controls src="{src}"></audio>'}[inner]
+                if move:
+                    content = '<span id="s" style="display:block;width:100%;height:100%">link</span>'
                 body = (
                     f"<!doctype html><title>link</title>{bhead}"
                     "<style>a { position: fixed; inset: 0; display: block; background: #eef; }"
                     " a > * { display: block; width: 100%; height: 100%; }</style>"
-                    f'<a id="a" href="{html.escape(to, quote=True)}"{tattr}>{content}</a><script>'
+                    f'<a id="a" href="{html.escape(to, quote=True)}"{tattr}>{content}</a>{moved}<script>'
                     "document.getElementById('a').addEventListener('click', () => "
                     "fetch('/report/link-clicked', { keepalive: true }));"
                     "for (const m of document.querySelectorAll('video, audio')) m.addEventListener('loadedmetadata', () => "
@@ -2649,6 +2657,10 @@ def make_handler(port):
                        "addEventListener('load', () => { const a = document.getElementById('a');"
                        " a.click(); a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));"
                        " fetch('/report/synthetic-clicked', { keepalive: true }); });")
+                    + ("" if not move else
+                       "document.getElementById('a').addEventListener('pointerdown', () => {"
+                       " document.getElementById('d').appendChild(document.getElementById('s'));"
+                       " document.getElementById('a').remove(); fetch('/report/moved', { keepalive: true }); });")
                     + ("" if not swap else
                        "document.getElementById('a').addEventListener('pointerdown', (e) => {"
                        f" e.currentTarget.href = {json.dumps(swap)}; fetch('/report/swapped', {{ keepalive: true }}); }});")

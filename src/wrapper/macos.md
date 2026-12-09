@@ -1040,7 +1040,7 @@ class declares no protocol, as the navigation delegates here don't, on
 the reading that WebKit calls its selector without asking.
 
 ```rust
-type WebLinkHeard = Box<dyn Fn(&str, &str, bool)>;
+type WebLinkHeard = Box<dyn Fn(super::WebFileLink)>;
 
 struct FileLinks {
     navigate: Rc<dyn Fn(String) -> bool>,
@@ -1081,19 +1081,16 @@ define_class!(
             };
             let body: Option<Retained<AnyObject>> = unsafe { msg_send![message, body] };
             let Some(text) = body.as_deref().and_then(|b| b.downcast_ref::<NSString>()).map(|t| t.to_string()) else { return };
-            if let Some(rest) = text.strip_prefix("W\t") {
-                let mut parts = rest.splitn(3, '\t');
-                let (Some(origin), Some(lane @ ("0" | "1")), Some(url)) = (parts.next(), parts.next(), parts.next()) else {
-                    return;
-                };
+            if text.starts_with("W\t") {
+                let Some(link) = super::web_file_link(&text) else { return };
                 let sender: Option<Retained<WKWebView>> = unsafe { msg_send![message, webView] };
                 let links = sender.as_deref().and_then(file_links_of);
                 let page = sender.as_deref().map(current_url_of).unwrap_or_default();
                 let heard = main && links.is_some() && (page.starts_with("http:") || page.starts_with("https:"));
-                crate::testlog::event!("file-link", { "url": url, "how": "web", "heard": heard });
+                crate::testlog::event!("file-link", { "url": link.url, "how": "web", "heard": heard });
                 let Some(links) = links.filter(|_| heard) else { return };
                 if let Some(web) = links.web.borrow().as_ref() {
-                    web(url, origin, lane == "1");
+                    web(link);
                 }
                 return;
             }
@@ -1377,7 +1374,7 @@ empty title until the page loads. The design, and what to check on a
 Mac, are in the Mac list (M5, "T3 Q37").
 
 ```rust
-pub fn guard_presses(view: &WebView, _note: impl Fn(&str, &str) + 'static, file_link: impl Fn(&str, &str, bool) + 'static) {
+pub fn guard_presses(view: &WebView, _note: impl Fn(&str, &str) + 'static, file_link: impl Fn(super::WebFileLink) + 'static) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     if let Some(links) = file_links_of(&webview) {
         *links.web.borrow_mut() = Some(Box::new(file_link));
