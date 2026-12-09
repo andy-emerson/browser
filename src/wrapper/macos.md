@@ -1035,10 +1035,12 @@ class declares no protocol, as the navigation delegates here don't, on
 the reading that WebKit calls its selector without asking.
 
 ```rust
+type WebLinkHeard = Box<dyn Fn(&str, &str, bool)>;
+
 struct FileLinks {
     navigate: Rc<dyn Fn(String) -> bool>,
     refuse: Box<dyn Fn(String)>,
-    web: RefCell<Option<Box<dyn Fn(&str, &str, bool)>>>,
+    web: RefCell<Option<WebLinkHeard>>,
 }
 
 thread_local! {
