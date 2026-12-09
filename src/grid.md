@@ -112,11 +112,16 @@ ready, and ask for:
   on it), with the selected row, `row`, so the reply can say where that
   row's data went ("Sorting and filtering");
 - `filter`: the filter field's `text`, entered (Enter) or cleared
-  (Escape: empty text), with the selected row, `row`, as for `sort`. Its
-  length is bounded only by the message's;
+  (Escape: empty text), with the selected row, `row`, as for `sort`, and
+  the choices the user just made in the message line (`choose`, none
+  unless a button was pressed: a column and `numbers`, `text`, `number`
+  or `forget`). Its length is bounded only by the message's;
 - `cancel`: stop the filter asked for as `seq` (Escape while it runs).
-  Main gives it to the reader at once (`Reader::cancel`), not through
-  the queue the reader takes asks from, which waits while a filter runs.
+  Main passes it on only for the filter it last saw asked
+  (`TableView::filtering`, `main.md`) and gives it to the reader at once
+  (`Reader::cancel`; `Reader::ask` does the same with one), not through
+  the queue the reader takes asks from, which waits while a filter
+  runs.
 
 Each ask carries the page's number for it, `seq`, which its reply carries
 back, so the page knows which ask a reply answers.
@@ -348,6 +353,30 @@ true of. Sort and filter compose: the rows a filter keeps are sorted by
 the headers' keys, a new filter keeps the sort, and a sort keeps the
 filter. Empty text clears the filter.
 
+The filter solves loudly (the Human's principle, 2026-12-09): a value
+of another kind than its column is asked about, not refused and not
+guessed (`table.md`, "The filter's text"). The reader answers such a
+filter `filter-asked`, one question a column, and runs nothing; the
+page shows each question in the message line under the bar with its
+choices as buttons, and a button asks for the filter again with the
+choice (`choose`). `Sheet` keeps each column's choice for the page's
+life (`choices`: in the reader, so never saved, and gone when the page
+is), applies it to every later filter on the column, and says so each
+time in `filtered` (`Said`), where the page shows it with a Change
+button that forgets it and asks again. A choice that rewrites the value
+(quotes put on or taken off) comes back as the text that ran
+(`Filtered::text`), which the page puts in the field, so the field
+always holds what ran.
+
+A cell that doesn't read as its column's inferred type (`table.md`,
+"Comparing text-held values") is left out of a filter's comparisons and
+sorted last; the reader counts such cells in each column a filter
+compares or a sort orders by (`unread`, kept per column, as the table
+doesn't change) and sends the counts (`Unread`) with `filtered` and
+`sorted`, which the page says in the message line ("2 cells in price
+aren't numbers: left out", "… sorted last"). Treating such a column as
+text instead isn't offered.
+
 `Sorts` is a source that can be put in an order and filtered: `sort`
 takes the keys (none for the file's own order) and the row selected, by
 its place in the order the page has, and gives that row's place in the
@@ -358,7 +387,8 @@ gives that row's place (the first row's if the filter drops it) with how
 many rows are kept and how many the table has (`Filtered`: N of M); or
 why not (`NotFiltered`): the text is wrong (`Wrong`: it doesn't parse,
 names no column, or holds a value its column's type can't read, all
-found before the table is read), or the table can't be held (`NotHeld`).
+found before the table is read), it needs a choice (`Asked`, above), or
+the table can't be held (`NotHeld`).
 Either way the rows and their order are unchanged. A filter whose
 cancel was asked for (`Cancels`, below) stops at its next check and
 leaves them unchanged too. `Filtered`'s counts are none only for a clear
@@ -405,7 +435,9 @@ keys the reader keeps and the marks and count the page shows still
 describe. Stopped (its page gone), the table is dropped instead; a
 cancelled filter leaves it held. In a test-hooks build, `panic_in_sort`
 puts a fault in the nth sort or filter that gets as far as holding its
-table.
+table, and `use_pool` gives the sheet a memory pool of its own in place
+of the process's `MEMORY` (every whole read and reservation the sheet
+makes goes to its pool), so a test can see its reservations alone.
 
 Escape while a filter runs cancels it (`cancel`, above): its whole read,
 its filter and its sort run under the reader's stop or the filter's own
@@ -827,7 +859,8 @@ own:
   null, whether the reader cut it, or the reader's error for it;
 - `sorted`: a `sort` ask done, with the keys now applied (`Key`: a column
   and whether it is descending, in the order they apply; none when the
-  last header was unsorted) and where the selected row's data now is;
+  last header was unsorted), where the selected row's data now is, and
+  the key columns' cells that didn't read as their type (`unread`);
 - `sort-refused`: a `sort` ask refused, with why, from `NotHeld`'s
   message for the file ("big.csv is too large to sort or filter in the
   memory available now.", or "big.csv can't be sorted or filtered: Mako
@@ -836,8 +869,14 @@ own:
   notice (`main.md`, "A table");
 - `filtered`: a `filter` ask done (or a filter cleared), with the rows
   now shown (`rows`, N), the table's (`total`, M; both none for a clear
-  with no table held) and where the selected row's data now is; the page
-  shows "N of M rows" while a filter is set;
+  with no table held), where the selected row's data now is, the text
+  that ran (`text`, inert), each column's choice applied (`said`, with
+  the rows left out when compared as numbers) and the compared columns'
+  unread cells (`unread`); the page shows "N of M rows" while a filter
+  is set;
+- `filter-asked`: a `filter` ask that needs a choice (`asked`: each
+  column, its name, which mismatch, `text-number` or `number-text`, and
+  the value), run not at all;
 - `filter-failed`: a `filter` ask whose text is wrong, with why, inert:
   the bar says it, and nothing else changes;
 - `filter-refused`: a `filter` ask refused, with why, as `sort-refused`
@@ -1075,9 +1114,10 @@ and asks again. The page sends one `sort` or `filter` at a time and
 waits for its answer, so the row it sends is always a place in the
 order the reader has. Once a filter is answered with counts, the rows
 are not counted again (below): the `filtered` reply has given the
-table's count, and a count then would be the filter's. A `cancel` that
-comes through the queue (main doesn't send one there) is taken as main's
-is.
+table's count, and a count then would be the filter's. A `cancel`
+never comes through the queue in the browser (`Reader::ask` routes it
+to `Cancels`); the queue's arm for it, which does the same, keeps the
+match whole and serves tests that send one straight to the queue.
 
 A CSV or JSON file's rows are counted once the page has been sent the
 first rows it asked for, and only while no ask is waiting: the first
@@ -1155,7 +1195,11 @@ fn answer(
 if the source sorts by it. `filtered` answers one `filter`, under its
 own cancel (`Cancels::start`); a panic on its path is caught as a
 sort's is, and a filter that ended in an error after its cancel was set
-is answered `filter-stopped`.
+is answered `filter-stopped`. `Sheet::filter` puts its reader's own
+stop back on the table on every path out, a panic in the work included
+(caught, put back, and resumed for `filtered` to answer). A sort's
+answer carries the unread cells of its key columns (`Sorts::unread`),
+counted after the sort.
 
 ```rust
 pub const PANICKED: &str = "the sort failed unexpectedly";

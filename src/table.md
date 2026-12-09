@@ -1952,7 +1952,9 @@ under its reader's stop or its own cancel (`grid.md`, "Sorting and
 filtering"), and setting the one made sets the cancel, never the
 reader's. In a
 test-hooks build a `Stop` can be made to stop itself at its nth check
-(`Stop::after`) and counts its checks (`Stop::checks`), so the tests can
+(`Stop::after`) and counts its checks (`Stop::checks`), or call a hook
+at each (`Stop::hooked`: a test holds a filter there while it cancels
+it from another thread), so the tests can
 stop a read or a sort at a known point; those tests run only in a
 test-hooks build (`cargo test --features test-hooks`): the manual check
 runs them in its macOS step 5, and its Linux step 2 only builds that
@@ -3096,8 +3098,9 @@ IPC by their footers' counts, CSV and JSON by the walk's.
 A sort is a list of row numbers in order; a filter, a list of the row
 numbers it keeps, in the file's order. Neither copies a value. A sort
 key is a column and its direction; a filter is a tree of comparisons of a
-column with a value, `IS NULL`, and `NOT`, `AND` and `OR`: what the filter
-bar's subset of SQL's WHERE (W7-b) is turned into.
+column with a value (as the column's type, or a text column as numbers),
+`LIKE`, `IS NULL`, and `NOT`, `AND` and `OR`: what the filter bar's
+subset of SQL's WHERE (D254) is turned into ("The filter's text").
 
 ```rust
 pub struct Whole {
@@ -3325,9 +3328,10 @@ the grid's reader passes its stop), checking the stop before each batch
 and at every part of the filter's tree within it, so a stop or a cancel
 ends a long filter within one comparison. In a batch each column the
 filter names is made ready to compare once (`column_in`: parsed, for a
-text-held column, and with -0.0 made 0.0, below) and shared by every
-comparison of it, so a run of 2,000 `OR`s on one column parses it once
-a batch, not 2,000 times. What a filter holds beyond the table is one
+text-held column, or as numbers for `CompareNumbers`, and with NaN and
+-0.0 made canonical, below) and shared by every comparison of it, so a
+run of 2,000 `OR`s on one column parses it once a batch, not 2,000
+times; a test-hooks build counts the preparations (`Whole::parses`). What a filter holds beyond the table is one
 batch's compared columns and its bitmaps, and the row numbers kept.
 `filter_estimate` is what a filter reserves before it runs (`grid.md`,
 "Sorting and filtering"): 12 bytes a row for the row numbers kept (4 a
@@ -3346,13 +3350,18 @@ rows where it is true and those where it is false, and only the rows
 where the whole filter is true are kept. `IS NULL` is true of an empty
 cell, and of a text-held value that doesn't parse (below).
 
-Floating-point values compare as SQL compares them, with Arrow's
-kernels' one exception mended: those order by IEEE 754's total order, in
-which -0.0 is below 0.0, so `x = 0` would miss a -0.0 and `x >= 0` drop
-it. Both the column (`unsigned_zero`, in `column_in`) and the value
-(`literal`) have -0.0 made 0.0 before comparing. NaN is left as Arrow's
-total order has it, which is PostgreSQL's: NaN equals NaN and is above
-every other number, so `x >= 0` keeps it and `x = 'NaN'` finds it.
+Floating-point values compare and sort as SQL has them, with Arrow's
+kernels' exceptions mended: those order by IEEE 754's total order, in
+which -0.0 is below 0.0 and a NaN with its sign bit set (as x86 makes
+0.0/0.0, and numpy and pandas write) below every number, and two NaNs
+with different payloads differ. So `canonical` makes every NaN the
+ordinary NaN and -0.0 0.0, in every column a filter or a sort compares
+(`compared`, so the sort's keys too, dictionaries of floats included)
+and in a filter's value (`literal`). It copies a column only when one
+of its values needs it. Then `x = 0` keeps -0.0, ties between -0.0 and
+0.0 keep the file's order, and NaN is as PostgreSQL has it: equal to
+NaN and above every other number, so `x >= 0` keeps it, `x = 'NaN'`
+finds every NaN, and an ascending sort puts them after every number.
 
 ```rust
 impl Whole {
@@ -3703,8 +3712,13 @@ filter compares it as that type, so `num < 5` compares numbers, not text
 when it is compared or sorted, and drops it after: an integer, a float,
 a date, a boolean (`true` or `false` in any case, as CSV's reader reads
 them) or a timestamp with no zone (read as CSV's reader reads it, as
-UTC). A value that doesn't parse as its column's type is empty: it sorts
-last and matches no comparison. Columns of any other type (text, and
+UTC). A value that doesn't parse as its column's type (an `N/A` or a
+`1,234` past the rows the type was inferred from) is empty: it sorts
+last and matches no comparison. That isn't silent: `Whole::unread`
+counts such cells in a column (empty cells aside), and the grid says
+the count in its message line for each column a filter compares or a
+sort orders by ("2 cells in price aren't numbers: left out", or
+"sorted last"; `grid.md`). Columns of any other type (text, and
 JSON's lists and objects, shown as JSON) compare as text. Parquet and
 Arrow columns are stored typed, and compare as they are.
 
@@ -3883,14 +3897,49 @@ expression); `filter_of` takes from it only:
   come first (`5 < n`), and the comparison is turned round (`n > 5`). A
   date or time is written as text, `'2024-01-31'`; what a value means is
   its column's type's (`literal`, above);
+- `LIKE` and `NOT LIKE` (`NOT` of `LIKE`) of a text column with a
+  pattern in single quotes: `%` any run of characters, `_` any one, case
+  exactly (the Human, 2026-12-09, question 1 (a): standard SQL, Arrow's
+  `like`). A backslash makes the next `%` or `_` literal (`'50\%'`), as
+  in PostgreSQL and Arrow; `ESCAPE 'c'` names another character, turned
+  into the backslash (`escaped`). `ILIKE` isn't part of the filter and
+  says so. LIKE on a column that isn't text is an error naming its kind,
+  "year is a number column; LIKE only works on text" (question 3 (a), as
+  PostgreSQL; `likes_text`);
 - `IS NULL` and `IS NOT NULL` (`NOT` of `IS NULL`), on a column;
 - `AND`, `OR`, `NOT` and parentheses, with SQL's precedence (`NOT`, then
   `AND`, then `OR`).
 
-A column is named as it is in the file; a name with a space or other
-characters SQL doesn't allow in a bare name is put in double quotes
-(`"first name"`). Text in double quotes is therefore always a column's
-name, as in SQL, never a value.
+A column is named as SQL names one (question 4 (b)): a bare name
+matches its column whatever the case (`name` finds `Name`); a name in
+double quotes matches only as written, and is how a name with a space
+or other characters SQL doesn't allow bare is written (`"first name"`).
+A bare name that matches two columns differing only in case is an error
+naming both and asking for double quotes (`column_named`). Text in
+double quotes is therefore always a column's name, as in SQL, never a
+value.
+
+A value of another kind than its column is neither refused nor guessed
+at (question 2, closed by the Human's principle "solve loudly",
+2026-12-09): `value_for` finds a number written bare against a text
+column (`zip > 80000`, which as text compares in dictionary order) and
+a number in quotes against a number column (`age = '5'`), and asks
+(`Asked`, one a column whatever the comparisons on it), and nothing
+runs until the page answers. The answers (`Choice`) are a column's, kept
+by the page's reader for the page's life (`Choices`, never saved):
+compare as numbers (`Filter::CompareNumbers`: the column's text parsed
+a row at a time, `as_numbers`, what isn't a number left out of the
+comparison and counted, `Whole::not_numbers`), compare as text (the
+value put in quotes in the text), or use the number (the quotes taken
+off). A later filter on the column applies its answer without asking,
+and the answer is said each time (`Said`), so it stays in view and can
+be changed. The rewrites are made in the text the user typed, at the
+values' places as sqlparser gives them (`rewritten`; a sign written
+apart from its number goes with it), so the text returned (`FilterRead`)
+is the text that runs, and the page shows it. A quoted value that
+isn't a number against a number column isn't asked about: it is the
+column type's error, as before (`literal`). `parse_filter` reads with
+no answers and gives a question as its error.
 
 Anything else is an error, in words for the bar: what doesn't parse
 (sqlparser's own message, "the end" for the end of the text), what is
@@ -4173,21 +4222,10 @@ fn cut_text(text: &str) -> String {
 }
 ```
 
-Four questions about the filter wait on the Human's ruling (W7). Their
-answers go in three functions, the two about LIKE in one, so the ruling
-is a few lines here:
-
-- `column_named`: whether a bare column name ignores case, as SQL's do.
-  For now a name matches only as written.
-- `value_for`: whether a value of another kind than its column is
-  allowed (`name = 5` against a text column; `n = '5'` against a
-  number). For now every value is passed on as written, and parsed to
-  its column's type by the filter (`literal`), quoted or not, so
-  `name > 5` compares text.
-- `like`: `LIKE` (and `NOT LIKE`, `ILIKE`), whether it ignores case,
-  and what it does on a column that isn't text. For now each is an
-  error saying `LIKE` isn't in the filter yet; `arrow-string`, whose
-  kernels it is to use, is in `Cargo.toml` for it.
+The four questions the Human ruled on 2026-12-09 are each answered in
+one place: a column name's case in `column_named`, a value of another
+kind in `value_for` (with the types after it), and LIKE's case and its
+columns in `like` and `likes_text`.
 
 ```rust
 fn column_named(id: &sqlparser::ast::Ident, schema: &Schema) -> Result<usize> {

@@ -64,8 +64,8 @@ arrow-select = "60"
 # The filter's text (src/table.md, "The filter's text"; D253): SQL read
 # by sqlparser's generic dialect, with its default features (std, and
 # recursive-protection, which grows the stack of its own recursive
-# parse). Its LIKE is to use arrow-string's kernels, the version of the
-# Arrow crates above; nothing uses them until the Human rules on LIKE.
+# parse). LIKE runs on arrow-string's kernels, the version of the Arrow
+# crates above.
 arrow-string = "60"
 sqlparser = "0.64"
 # The estimate's own read of a Parquet dictionary page (src/table.md,

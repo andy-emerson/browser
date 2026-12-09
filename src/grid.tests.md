@@ -1095,6 +1095,12 @@ fn a_cancelled_filter_is_answered_as_stopped_and_changes_nothing() {
 }
 ```
 
+In a test-hooks build, a filter cancelled from another thread while a
+stop hook holds it inside its work (after its reservation) is answered
+`filter-stopped`; its reservation, in the sheet's own pool, is
+released, and the rows the earlier filter kept, sorted, are as they
+were.
+
 ```rust
 #[cfg(feature = "test-hooks")]
 #[test]
@@ -1145,6 +1151,15 @@ fn a_filter_cancelled_while_it_runs_stops_and_leaves_the_table_and_the_memory_as
     worker.join().unwrap();
 }
 ```
+
+Through the reader, on a CSV file: a number against a text column is
+asked about and nothing runs; compared as numbers it runs, saying the
+row left out; the answer is kept for a later filter on the column; a
+`forget` asks again; compared as text, the text that ran comes back
+quoted. Two number columns with quoted values are asked about, one
+question each; used as numbers, the text comes back unquoted, and
+price's cell that isn't a number is counted, for the filter and for a
+sort by price.
 
 ```rust
 #[test]

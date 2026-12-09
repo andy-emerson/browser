@@ -58,6 +58,7 @@ body { display: flex; flex-direction: column; }
   background: var(--chrome); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; font-style: italic;
   white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
 #note:empty { display: none; }
+/* A choice in the message line: a small button in the bar's greys. */
 #note .choice { margin: 1px 0 1px 4px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--field);
   color: var(--text); font: inherit; font-style: normal; }
 #note .choice:focus-visible { outline: 2px solid var(--mark); outline-offset: -1px; }
@@ -176,7 +177,9 @@ body { display: flex; flex-direction: column; }
   let headers = [], keys = [], sortSeq = 0, changing = false, headsSet = -1, sentRow = 0;
   // whole: the table's row count, M (total is what is shown, N, while a
   // filter is set); applied: the filter the reader applied ("" for none);
-  // sentFilter: the one last asked for.
+  // sentFilter: the one last asked for; sentKind: what is being asked
+  // (a sort or a filter); filterLines: the last filter's notes, said again
+  // with a sort's.
   let whole = null, applied = "", sentFilter = "", sentKind = "", filterLines = [];
   const queued = [];
 
@@ -471,10 +474,14 @@ body { display: flex; flex-direction: column; }
   // rows held dropped (every reply from now on is in the new order), and
   // the selection moved to the place its row's data went (or, if the user
   // moved it while the sort ran, left where they put it), which asks for
-  // the rows in view again. Filtered: the same, with the rows shown (N)
-  // and the table's (M) for the status, and the message cleared. Failed:
-  // the bar says why, and nothing else changes. Refused: nothing changes
-  // (the browser says why in a notice).
+  // the rows in view again, and the message line says the filter's notes
+  // and the key columns' unread cells. Filtered: the same, with the rows
+  // shown (N) and the table's (M) for the status, the field set to the
+  // text that ran, and the message line saying each column's choice
+  // applied (with Change, asking again from the text the user sent) and
+  // the unread cells. Failed: the line says why. Asked: the line asks,
+  // with its choices; nothing runs. Either way nothing else changes.
+  // Refused: nothing changes (the browser says why in a notice).
   function changed(reply) {
     if (reply.seq !== sortSeq) return;
     changing = false;
@@ -689,7 +696,8 @@ body { display: flex; flex-direction: column; }
     select(row, col);
   }, true);
 
-  // Enter (not while an input method is composing): the field's text,
+  // Enter (not while an input method is composing: isComposing, or the
+  // keyCode 229 WebKit can give the Enter that commits): the field's text,
   // unless it is the filter last asked for (waiting, running or applied:
   // wanted) and no message is showing. Escape: the field and its message
   // emptied; a filter running is cancelled (the reader stops it and
@@ -725,6 +733,11 @@ body { display: flex; flex-direction: column; }
       text: `${plural(u.count, "cell", "cells")} in ${u.name} ${u.count === 1 ? "isn't" : "aren't"} ${u.kind}: ${what}.`, buttons: [] }));
   }
   // The message line: a text, or lines, each a text and its buttons.
+  // The buttons are real buttons, after the field in the Tab order, and
+  // the line is a polite live region, so a question is announced and its
+  // choices reached from the keyboard. Its left edge is the field's (no
+  // fixed indent), and it is a Tab stop of its own only while its text
+  // overflows its three lines, so it can be scrolled from the keyboard.
   function say(message) {
     const note = $("note");
     const lines = typeof message === "string" ? (message === "" ? [] : [{ text: message, buttons: [] }]) : message;

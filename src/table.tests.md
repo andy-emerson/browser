@@ -2321,12 +2321,13 @@ fn a_stopped_read_and_sort_end_at_the_check_that_stopped_them() {
 
 The filter's text (`table.md`, "The filter's text"), against five
 columns of the types a filter meets: each comparison, a value first,
-signs, quotes, a name in double quotes, dates and booleans as text, IS
-NULL and IS NOT NULL, and NOT, AND, OR and parentheses with SQL's
-precedence. Then each error, with its words: text that doesn't parse,
-text after the condition, no such column (and the single-quotes hint),
-two columns, NULL, every form outside the subset (cut when long), LIKE
-(pending the Human's ruling), and nesting too deep. A value its column
+signs, quotes, a name in double quotes, dates and booleans as text,
+LIKE, NOT LIKE and ESCAPE, IS NULL and IS NOT NULL, and NOT, AND, OR and
+parentheses with SQL's precedence. Then each error, with its words: text
+that doesn't parse, text after the condition, no such column (and the
+single-quotes hint), two columns, NULL, every form outside the subset
+(cut when long), ILIKE, LIKE on a column that isn't text or without a
+quoted pattern, a long ESCAPE, and nesting too deep. A value its column
 can't read is an error from the `Table`, before it is read whole. The
 longest text a page can send runs on a default 2 MiB stack, and is
 refused, without overflowing, when the whole of it is compared with a
@@ -2520,6 +2521,10 @@ stop, and a cancel stops the work, not the reader (`Stop::or`). In a
 test-hooks build, a filter checks its stop at every part of its tree,
 and stops inside a batch.
 
+Every NaN (its sign bit set, another payload) is one NaN, and -0.0 is
+0.0, in a filter and in a sort alike, for a plain column and a
+dictionary of floats.
+
 ```rust
 #[test]
 fn a_column_named_like_a_word_of_sql_s_is_hinted_into_double_quotes() {
@@ -2636,6 +2641,9 @@ fn a_filter_checks_its_stop_at_every_part_of_its_tree() {
 }
 ```
 
+In a test-hooks build, a filter prepares each column it names once a
+batch, whatever the number of comparisons of it.
+
 ```rust
 #[cfg(feature = "test-hooks")]
 #[test]
@@ -2652,6 +2660,12 @@ fn a_filter_parses_each_column_it_names_once_a_batch() {
     assert_eq!(whole.parses(), 3, "two columns: twice more");
 }
 ```
+
+LIKE over a CSV file's text, plain text and dictionary text: starts
+with, ends with, contains, one character, NOT LIKE leaving an empty cell
+out, case exactly, the backslash and ESCAPE making % and _ literal.
+Then a column name's case: bare names in any case, quoted ones exactly,
+and a bare name matching two columns.
 
 ```rust
 #[test]
@@ -2703,6 +2717,15 @@ fn a_bare_column_name_ignores_case_and_a_quoted_one_matches_exactly() {
     assert_eq!(parse("\"city\" IS NULL").unwrap(), Some(Filter::IsNull { column: 1 }));
 }
 ```
+
+Solving loudly: each mismatch asked about (one question a column, and
+`parse_filter` answering with it), each choice applied and said, the
+text rewritten to what runs (signs apart from their numbers, lines), a
+quoted value fitting a text column and a number a number column. A text
+column compared as numbers leaves out what isn't a number and counts
+it; a quoted non-number against a number column is the type's error. A
+text-held column's cells that don't read as its inferred type are
+counted, past the rows it was inferred from.
 
 ```rust
 #[test]
