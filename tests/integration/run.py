@@ -33627,18 +33627,27 @@ def terminal_options(st, what):
 
 
 def scenario_launcher_shell():
-    """The Mac run of 7934902: the launcher's Terminal card names the shell
-    a terminal made now would run, the Shell setting's when it is set
-    (Settings › General › Terminal), and follows the setting as it
-    changes. No test shell is named for this run (MAKO_TEST_SHELL unset),
-    so the browser's own choice is what shows:
+    """The launcher's Terminal card names the shell a terminal made now
+    would run, the Shell setting's when it is set and runnable (Settings
+    › General › Terminal), and follows the setting as it changes. No test
+    shell is named for these runs (MAKO_TEST_SHELL unset), so the
+    browser's own choice is what shows. The account's shell is read here
+    as the browser reads it: no SHELL in its environment, so the account's
+    entry (its program's file name).
 
     1. At launch, with the Shell field empty, the empty view's launcher
-       names the account's shell (not dash).
+       names the account's shell.
     2. The Shell set to /usr/bin/dash: the launcher showing is sent its
        state again, naming dash.
-    3. A launcher made then (New) names dash too.
-    4. The Shell emptied: the launcher names the account's shell again."""
+    3. A launcher made then (New) names dash, and its Terminal button
+       starts /usr/bin/dash.
+    4. The Shell emptied: a launcher made then names the account's shell
+       again.
+    5. A run of its own, its settings.toml naming /bin/fsh, which isn't
+       there: the card names the account's shell, as a terminal would
+       run it."""
+    import pwd
+    account = os.path.basename(pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh")
     seen = {}
 
     def shells(after, entry):
@@ -33657,22 +33666,45 @@ def scenario_launcher_shell():
         if handled(st, "bar", {"type": "new"}):
             seen["new"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] != "" and e["t"] >= t,
                                  "the new launcher's state", after=t)
-        t = time.time()
+            entry = seen["new"] and seen["new"]["detail"]["entry"]
+            pressed = entry and press_terminal_button(st, "the new launcher's Terminal button")
+            seen["started"] = pressed and logged(lambda e: e["event"] == "shell-started" and e["t"] >= pressed,
+                                                 "the terminal's shell started", after=pressed)
+        # The launcher became a terminal: a new one shows the card again.
         if settings_step(st, {"type": "shell", "path": ""}):
-            seen["emptied"] = logged(lambda e: e["event"] == "launcher-state" and e["t"] >= t, "a launcher's state again",
-                                     after=t)
+            t = time.time()
+            if handled(st, "bar", {"type": "new"}):
+                seen["emptied"] = logged(lambda e: e["event"] == "launcher-state" and e["t"] >= t,
+                                         "a new launcher's state", after=t)
 
     steps_run(None, drive)
     sh = lambda k: ((seen.get(k) or {}).get("detail") or {}).get("shell")
-    start = sh("start")
-    check("launcher shell: at launch, with no Shell set, the Terminal card names the account's shell",
-          bool(start) and start != "dash", start)
+    check(f"launcher shell: at launch, with no Shell set, the Terminal card names the account's shell ({account})",
+          sh("start") == account, sh("start"))
     check("launcher shell: the Shell set to /usr/bin/dash, the launcher showing names dash at once",
           sh("set") == "dash", sh("set"))
-    check("launcher shell: a launcher made then names dash too", sh("new") == "dash", sh("new"))
-    check("launcher shell: the Shell emptied, the launcher names the account's shell again",
-          bool(sh("emptied")) and sh("emptied") == start, (sh("emptied"), start))
+    started = (seen.get("started") or {}).get("detail") or {}
+    check("launcher shell: a launcher made then names dash, and its Terminal button starts /usr/bin/dash",
+          sh("new") == "dash" and started.get("argv") == ["/usr/bin/dash"], (sh("new"), started))
+    check("launcher shell: the Shell emptied, a launcher made then names the account's shell again",
+          sh("emptied") == account, sh("emptied"))
+    # 5. A Shell set to a program that isn't there.
+    data = WORK / f"launcher-shell-{time.time_ns()}"
+    data.mkdir()
+    (data / "settings.toml").write_text(
+        'version = 4\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
+        'shell = "/bin/fsh"\nterminal-font = ""\nterminal-font-size = 13\n'
+        'trust-at-launch = "as-quit"\n\n[trust]\naddress-passwords = "follow-trust"\nblocking = "follow-trust"\n'
+        'history = "follow-trust"\nsite-data = "follow-trust"\n')
+    missing = {}
 
+    def drive_missing(st):
+        if bar_ready():
+            missing["state"] = shells(0, "")
+    steps_run(None, drive_missing, data_dir=data)
+    got = ((missing.get("state") or {}).get("detail") or {}).get("shell")
+    check(f"launcher shell: a Shell that isn't there (/bin/fsh): the card names the account's shell ({account}), "
+          "as a terminal would run it", got == account, got)
 
 def scenario_terminal_settings():
     """W1 task 1 (W1-b, W1-c, W1-d): Settings › General › Terminal's Shell,

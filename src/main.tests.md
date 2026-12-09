@@ -586,3 +586,20 @@ fn a_link_refused_outright_again_tells_as_it_did_first() {
     );
 }
 ```
+
+The Shell setting's program (`settings_shell`), which a new terminal
+runs and the launcher's Terminal card names: none when it is empty, the
+program when this account can run it, and why not when it can't (the
+terminal then runs the account's shell, with a notice; the card names
+the account's shell). Fails if an unrunnable Shell is taken, or an
+empty one is read as a reason.
+
+```rust
+#[test]
+fn the_shell_setting_is_run_only_when_it_can_be() {
+    assert_eq!(settings_shell(""), Ok(None));
+    assert_eq!(settings_shell("/bin/sh"), Ok(Some("/bin/sh".to_string())));
+    assert!(settings_shell("/bin/fsh-not-here").is_err());
+    assert!(settings_shell("bin/sh").is_err(), "not a full path");
+}
+```

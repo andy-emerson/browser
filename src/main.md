@@ -7679,16 +7679,14 @@ other.
 impl Browser {
     fn open_terminal(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender) -> bool {
         let shell = self.ui.settings.shell.clone();
-        let fell_back = match shell.as_str() {
-            "" => None,
-            p => viewer::runnable_shell(Path::new(p)).err(),
-        };
+        let chosen = settings_shell(&shell);
+        let fell_back = chosen.as_ref().err().cloned();
         let test = test_shell();
         let test_argv: Option<Vec<&str>> = test.as_deref().map(|t| t.split(' ').collect());
-        let program = match &test_argv {
-            Some(argv) => viewer::Program::Run(argv),
-            None if !shell.is_empty() && fell_back.is_none() => viewer::Program::Shell(&shell),
-            None => viewer::Program::Account,
+        let program = match (&test_argv, &chosen) {
+            (Some(argv), _) => viewer::Program::Run(argv),
+            (None, Ok(Some(p))) => viewer::Program::Shell(p),
+            (None, _) => viewer::Program::Account,
         };
         let runs = match program {
             viewer::Program::Account => viewer::default_shell(),
@@ -7723,8 +7721,11 @@ named, as `open_terminal` chooses it (which also says why when it
 can't). The launcher's Terminal card names the same (`push_launcher`).
 
 ```rust
-fn settings_shell(shell: &str) -> Option<String> {
-    (!shell.is_empty() && viewer::runnable_shell(Path::new(shell)).is_ok()).then(|| shell.to_string())
+fn settings_shell(shell: &str) -> Result<Option<String>, String> {
+    if shell.is_empty() {
+        return Ok(None);
+    }
+    viewer::runnable_shell(Path::new(shell)).map(|()| Some(shell.to_string()))
 }
 ```
 
@@ -9310,7 +9311,7 @@ impl Browser {
         let Some(Running::Launcher(l)) = self.running.get(id) else { return };
         let program = test_shell()
             .and_then(|p| p.split(' ').next().map(str::to_string))
-            .unwrap_or_else(|| settings_shell(&self.ui.settings.shell).unwrap_or_else(viewer::default_shell));
+            .unwrap_or_else(|| settings_shell(&self.ui.settings.shell).ok().flatten().unwrap_or_else(viewer::default_shell));
         let folder = viewer::start_folder().map(|f| ui::folder_shown(&f, dirs::home_dir().as_deref())).unwrap_or_default();
         let state = self.ui.launcher(&ui::shell_shown(&program), &folder);
         testlog::event!("launcher-state", {
