@@ -807,8 +807,13 @@ pub fn link_display(url: &str) -> String {
 }
 
 pub fn link_refusal(url: &str) -> &'static str {
+    let scheme = url.split_once(':').map(|(s, _)| s);
     if url.chars().any(|c| c.is_whitespace() || c.is_control() || is_hidden(c)) {
         "It holds a space, a control character, or a hidden or bidi character."
+    } else if scheme.is_some_and(|s| TERMINAL_LINK_SCHEMES.iter().any(|t| s.eq_ignore_ascii_case(t)))
+        && !url.split_once(':').is_some_and(|(_, rest)| rest.starts_with("//"))
+    {
+        "It has no // after its scheme."
     } else if url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
         "It names a file on another computer."
     } else {

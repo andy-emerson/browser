@@ -203,7 +203,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
       (document.activeElement === openButton ? dismissButton : openButton).focus();
     } else if (
       notice.contains(document.activeElement)
-      && !["Enter", " ", "Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"].includes(e.key)
+      && !["Enter", " ", "Shift", "Control", "Alt", "AltGraph", "Meta", "OS", "Super", "Hyper", "Fn", "FnLock", "CapsLock", "NumLock"]
+        .includes(e.key)
     ) {
       term.focus();
     }

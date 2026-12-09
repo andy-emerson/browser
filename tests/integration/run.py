@@ -3510,6 +3510,115 @@ def scenario_page_file_links_more():
           (rf, asked_any))
 
 
+def scenario_page_file_links_cases():
+    """The review of t4b's second round, on Linux, one run on public.test
+    link pages (each to the file page with its own query):
+
+    1. The page's script swaps the link's address as it is pressed (from
+       one file: address to another): nothing is asked and nothing opens.
+    2. A link under the page's <base target=_blank> asks with a new lane;
+       one with target=_parent asks with none; one with a download
+       attribute asks like any link.
+    3. A sandboxed page (CSP sandbox, its origin opaque): asked, named as
+       a sandboxed page on its site; trusted, Open keeps no site, and the
+       next click asks again.
+    4. A report whose origin isn't the page's (the web-file-link test
+       step, as a report from a page the view has left would be) is
+       dropped, and one whose address isn't file: is dropped too."""
+    from urllib.parse import quote
+    reset_server_log()
+    fpage = file_page()
+    link = lambda tag, extra="": "https://public.test:8443/link?to=" + quote(f"{fpage}?{tag}", safe="") + extra
+    seen = {}
+
+    def click_page(wid):
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        r = a and arranged_at(a[-1], 0)
+        if not r:
+            return None
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200), "click", "1")
+        return t
+
+    def to_page(st, url):
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url}):
+            return False
+        return bool(logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == url, f"{url} loaded", after=t))
+
+    def asked(t, what):
+        return logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
+
+    def dismiss_last(st, t):
+        n = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                   "the notice", after=t)
+        if n:
+            st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "dismiss-link"})
+        return n
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the swapping link page")):
+            return
+        # 1. Swapped as pressed.
+        t = seen["t1"] = click_page(wid)
+        seen["swapped"] = wait_server(lambda p: p == "/report/swapped", "the page's swap", after=t)
+        watch_on(t, 1.5)  # the subject: nothing asked, nothing opens
+        seen["t1_end"] = time.time()
+        # 2. <base target=_blank>, target=_parent, download.
+        for key, extra in [("base", "&base=_blank"), ("parent", "&target=_parent"), ("download", "&download=1")]:
+            if not to_page(st, link(f"pfc-{key}", extra)):
+                return
+            t = click_page(wid)
+            seen[key] = asked(t, key)
+            dismiss_last(st, t)
+        # 3. A sandboxed page.
+        if not (flip(st, True) and to_page(st, link("pfc-sbx", "&sandbox=1"))):
+            return
+        t = click_page(wid)
+        seen["sbx"] = asked(t, "the sandboxed page")
+        n = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                   "the sandboxed page's notice", after=t)
+        if not n:
+            return
+        st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "open-link"})
+        seen["sbx_opened"] = wait_server(lambda p: p == "/report/file-page-loaded?pfc-sbx", "opened", after=t)
+        if not to_page(st, link("pfc-sbx2", "&sandbox=1")):
+            return
+        t = click_page(wid)
+        seen["sbx2"] = asked(t, "the sandboxed page again")
+        dismiss_last(st, t)
+        # 4. Reports the page couldn't have sent.
+        t = seen["t4"] = st.send("web-file-link", {"url": f"{fpage}?pfc-stale", "origin": "https://other.test:8443"})
+        seen["stale"] = logged(lambda e: e["event"] == "page-file-link-stale" and e["t"] >= t, "dropped (origin)", after=t)
+        t = st.send("web-file-link", {"url": "https://public.test:8443/pfc-notfile", "origin": "https://public.test:8443"})
+        seen["notfile"] = logged(lambda e: e["event"] == "page-file-link-not-file" and e["t"] >= t, "dropped (not file:)",
+                                 after=t)
+        watch_on(seen["t4"], 1.0)
+        seen["t4_end"] = time.time()
+
+    log = steps_run(link("pfc-a", "&swap=" + quote(f"{fpage}?pfc-b", safe="")), drive)
+    ev = events(log) if log else []
+    in1 = [e for e in ev if e["event"].startswith("page-file-link") and seen.get("t1", 0) <= e["t"] < seen.get("t1_end", 0)]
+    check("page file links: an address swapped by the page as the link is pressed asks nothing and opens nothing",
+          bool(seen.get("swapped")) and bool(seen.get("t1_end")) and not in1
+          and not [p for p in paths() if p in ("/report/file-page-loaded?pfc-a", "/report/file-page-loaded?pfc-b")], in1)
+    d = lambda k: ((seen.get(k) or {}).get("detail") or {})
+    check("page file links: under <base target=_blank> a file: link asks with a new lane; target=_parent with none; "
+          "a download attribute asks as any link", d("base").get("new_lane") is True
+          and d("parent").get("new_lane") is False and bool(seen.get("download")) and d("download").get("new_lane") is False,
+          (d("base"), d("parent"), d("download")))
+    kept = [e for e in ev if e["event"] == "page-file-link-site-kept"]
+    check("page file links: a sandboxed page is asked, named as one, never remembered, and asks again",
+          d("sbx").get("site", "").startswith("A sandboxed page on https://public.test:8443")
+          and d("sbx").get("remember") is None and bool(seen.get("sbx_opened")) and not kept and bool(seen.get("sbx2")),
+          (d("sbx"), kept))
+    after4 = [e for e in ev if e["event"] in ("page-file-link-asked", "notice-added")
+              and seen.get("t4", 0) <= e["t"] < seen.get("t4_end", 0)]
+    check("page file links: a report whose origin isn't the page's, or whose address isn't file:, is dropped",
+          bool(seen.get("stale")) and bool(seen.get("notfile")) and not after4, after4)
+
+
 def scenario_typed_password():
     """A password typed before the host is a member of the trust switch (the
     Human, 2026-12-04, rulings a1 and b1), shown with the test server's
@@ -5775,7 +5884,9 @@ def scenario_terminal_links():
     full address, with Open and Dismiss, each pressed by a real click:
     row 4: a key typed goes to the shell and the question stays, Escape
     dismisses and isn't typed; a click elsewhere dismisses; Dismissed
-    opens nothing; F6, Tab, Space dismisses; a Ctrl double-click on a
+    opens nothing; F6, Tab, Space dismisses (this passes without the
+    Shift+Tab fix too; the Shift+Tab case below is the one that guards
+    it); a Ctrl double-click on a
     link printed under where Open shows asks, and its second press, on
     Open, opens nothing; a press begun on Open, released after another
     question replaced it (the open-link step), opens nothing; F6, Tab,
@@ -5973,8 +6084,12 @@ def scenario_terminal_links():
         seen["t2_end"] = time.time()
         # Row 3: refused as typed.
         t = seen["t3"] = ctrl_click(wid, at(3))
-        seen["refused3"] = logged(lambda e: e["event"] == "error-page" and e["detail"]["entry"] not in ("", "e1")
-                                  and e["detail"]["reason"].startswith("Refused: plain HTTP"), "row 3 refused", after=t)
+        seen["refused3"] = logged(lambda e: e["event"] == "terminal-link-refused" and e["t"] >= t, "row 3 refused",
+                                  after=t)
+        seen["notice3"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "refused"
+                                 and e["t"] >= t, "row 3's notice", after=t)
+        watch_on(t, 1.0)  # the subject: no lane is made
+        seen["t3_end"] = time.time()
         # Row 4: a file: URL opens as typed.
         if not back_to_terminal(st):
             return
@@ -6077,8 +6192,8 @@ def scenario_terminal_links():
         if not back_to_terminal(st):
             return
         t = seen["t5"] = ctrl_click(wid, at(5))
-        seen["refused5"] = logged(lambda e: e["event"] == "error-page" and "password" in e["detail"]["reason"],
-                                  "row 5 refused", after=t)
+        seen["refused5"] = logged(lambda e: e["event"] == "terminal-link-refused" and e["t"] >= t, "row 5 refused",
+                                  after=t)
         seen["notice5"] = logged(is_event("notice-added", kind="password-refused"), "the password notice", after=t)
         watch_on(t, 1.0)  # the subject: /auth?n=tl is never asked for
         # Row 6: trusted, it opens with the sign-in.
@@ -6160,15 +6275,20 @@ def scenario_terminal_links():
         + between("t2", "t2_end", "entry-opened") + between("t2", "t2_end", "error-page")
     check("D249: Ctrl-click on a javascript: OSC 8 link opens nothing (nothing sent, no lane, nothing asked)",
           bool(seen.get("t2_end")) and not js and not [e for e in srv if e["path"] == "/tl-js"], js)
-    r3 = seen.get("refused3")
-    check("D249: a link the address field refuses (plain HTTP) is refused as typed: its error page, in a new lane",
-          bool(r3) and r3["detail"]["address"] == "http://public.test/tl-http", r3 and r3["detail"])
+    r3, n3 = seen.get("refused3"), (seen.get("notice3") or {}).get("detail") or {}
+    lane3 = between("t3", "t3_end", "entry-opened") + between("t3", "t3_end", "error-page")
+    check("D249: a link the address field refuses (plain HTTP) is refused as typed, with its notice, and no lane is made",
+          bool(r3) and r3["detail"]["url"] == "http://public.test/tl-http" and "PlainHttp" in r3["detail"]["why"]
+          and n3.get("detail", "").startswith("Refused: plain HTTP") and bool(seen.get("t3_end")) and not lane3,
+          (r3 and r3["detail"], n3, lane3))
     check("D249, D88: a file: link opens as a typed file: address does on Linux (the page reports itself)",
           bool(seen.get("reported4")) and commits(log, lambda u: u == fpage) != [], commits(log, lambda u: u.startswith("file:")))
     untrusted = [e for e in srv if e["path"] == "/auth?n=tl"]
-    check("D249: untrusted, a link with a password is refused as typed: the error page, the password notice, "
-          "never asked", bool(seen.get("refused5")) and bool(seen.get("notice5")) and not untrusted,
-          (seen.get("refused5"), seen.get("notice5"), untrusted))
+    lane5 = [e for e in ev if e["event"] in ("entry-opened", "error-page")
+             and seen.get("t5", float("inf")) <= e["t"] < seen.get("t5", 0) + 1.0]
+    check("D249: untrusted, a link with a password is refused as typed: the password notice, no lane, never asked",
+          bool(seen.get("refused5")) and bool(seen.get("notice5")) and not untrusted and not lane5,
+          (seen.get("refused5"), seen.get("notice5"), untrusted, lane5))
     a6 = seen.get("asked6")
     check("D249: trusted, the same link opens with the name and password as its sign-in, as typed",
           bool(a6) and a6.get("auth") == want_auth and bool(seen.get("signed6")), (a6, seen.get("signed6")))
@@ -6209,6 +6329,9 @@ def scenario_terminal_links():
     check("D249: ... and Shift+Tab moves back to Open (Shift alone doesn't leave the question), Space opens it, "
           "and nothing reaches the shell", bool(seen.get("st_opened")) and not st_typed, st_typed)
     dbl_open = between("tdbl", "tdbl_end", "terminal-link") + [e for e in server_log() if e["path"].endswith("?dbl")]
+    da = seen.get("dbl_asked")
+    check("D249: control: the double-click's question came before its second press (250 ms after the first)",
+          bool(da) and da["t"] < seen.get("tdbl", 0) + 0.25, da and round(da["t"] - seen.get("tdbl", 0), 3))
     check("D249: a Ctrl double-click on a link under Open: the question shows, and the second press, on Open, "
           "opens nothing", bool(seen.get("dbl_asked")) and bool(seen.get("tdbl_end")) and not dbl_open
           and "?dbl" in ((seen.get("dbl_still") or {}).get("notice") or ""), (dbl_open, seen.get("dbl_still")))
@@ -6229,9 +6352,11 @@ def scenario_terminal_links():
           "ub-user:•••@localhost:8080/auth?n=tt" in q6n and "ub-pass" not in q6n, q6n)
     race_asks = [e["detail"]["url"][-6:] for e in ev if e["event"] == "terminal-link-asked"
                  and seen.get("trace", float("inf")) <= e["t"] < seen.get("race_end", 0)]
-    race_dismissed = between("trace", "race_end", "terminal-link-dismissed")
+    race_dismissed = between("trace", "race_end", "terminal-link-dismissed") \
+        + between("trace", "race_end", "terminal-link-answer-stale")
     ro = seen.get("race_opened")
-    check("D249: two asks back to back: the second replaces the first with no dismissal, and Open opens the second",
+    check("D249: two asks back to back: the second replaces the first with no dismissal (none heard, stale or not), "
+          "and Open opens the second",
           race_asks == ["?raceA", "?raceB"] and not race_dismissed and bool(ro)
           and ro["detail"]["url"].endswith("?raceB"), (race_asks, race_dismissed, ro and ro["detail"]))
     l7 = seen.get("link7")
@@ -43312,6 +43437,7 @@ SCENARIOS = {
     "typed-password": scenario_typed_password,
     "page-file-links": scenario_page_file_links,
     "page-file-links-more": scenario_page_file_links_more,
+    "page-file-links-cases": scenario_page_file_links_cases,
     "pdf": scenario_pdf,
     "address": scenario_address_field,
     "chrome-lock": scenario_chrome_lock,

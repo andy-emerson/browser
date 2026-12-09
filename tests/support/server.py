@@ -2618,12 +2618,23 @@ def make_handler(port):
                 to = q.get("to", [""])[0]
                 target = q.get("target", [""])[0]
                 tattr = f' target="{html.escape(target, quote=True)}"' if target else ""
+                # W1: &base=<name> gives the page <base target>; &download=1
+                # gives the link a download attribute; &swap=<url> has the
+                # page's script change the link's address as it is pressed;
+                # &sandbox=1 serves the page sandboxed (CSP), its origin
+                # opaque.
+                base = q.get("base", [""])[0]
+                bhead = f'<base target="{html.escape(base, quote=True)}">' if base else ""
+                if q.get("download") == ["1"]:
+                    tattr += " download"
+                swap = q.get("swap", [""])[0]
+                csp = {"Content-Security-Policy": "sandbox allow-scripts"} if q.get("sandbox") == ["1"] else None
                 inner = q.get("inner", [""])[0]
                 src = html.escape(q.get("src", [""])[0], quote=True)
                 content = {"": "link", "img": f'<img src="{src}">', "video": f'<video src="{src}"></video>',
                            "audio": f'<audio controls src="{src}"></audio>'}[inner]
                 body = (
-                    "<!doctype html><title>link</title>"
+                    f"<!doctype html><title>link</title>{bhead}"
                     "<style>a { position: fixed; inset: 0; display: block; background: #eef; }"
                     " a > * { display: block; width: 100%; height: 100%; }</style>"
                     f'<a id="a" href="{html.escape(to, quote=True)}"{tattr}>{content}</a><script>'
@@ -2638,21 +2649,24 @@ def make_handler(port):
                        "addEventListener('load', () => { const a = document.getElementById('a');"
                        " a.click(); a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));"
                        " fetch('/report/synthetic-clicked', { keepalive: true }); });")
+                    + ("" if not swap else
+                       "document.getElementById('a').addEventListener('pointerdown', (e) => {"
+                       f" e.currentTarget.href = {json.dumps(swap)}; fetch('/report/swapped', {{ keepalive: true }}); }});")
                     + "</script>"
                 )
-                self._send(200, "text/html", body.encode())
+                self._send(200, "text/html", body.encode(), csp)
                 return
             if path == "/frame-link":
-                # /frame-link?to=<url> (W1): a frame (srcdoc) filling the
-                # window, holding one link to <url> that fills it.
+                # /frame-link?to=<url> (W1): a frame filling the window,
+                # holding this server's /link?to=<url>, an https page.
                 from urllib.parse import parse_qs, urlsplit
                 import html
                 to = parse_qs(urlsplit(self.path).query).get("to", [""])[0]
-                inner = ("<style>a{position:fixed;inset:0;display:block;background:#efe}</style>"
-                         f'<a href="{html.escape(to, quote=True)}">frame link</a>')
+                from urllib.parse import quote
+                inner = "/link?to=" + quote(to, safe="")
                 body = ("<!doctype html><title>frame link</title>"
                         "<style>iframe{position:fixed;inset:0;width:100%;height:100%;border:0}</style>"
-                        f'<iframe srcdoc="{html.escape(inner, quote=True)}"></iframe>')
+                        f'<iframe src="{html.escape(inner, quote=True)}"></iframe>')
                 self._send(200, "text/html", body.encode())
                 return
             if path == "/no-content":

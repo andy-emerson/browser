@@ -4007,7 +4007,12 @@ impl Browser {
                 let _ = t.view.evaluate_script(&ToPage::AskOpen { seq, text }.script());
                 return;
             }
-            TerminalLink::Open(url) | TerminalLink::Typed(url, _) => url,
+            TerminalLink::Typed(url, why) => {
+                testlog::event!("terminal-link-refused", { "entry": id, "url": url, "why": format!("{why:?}") });
+                self.refuse_link_as_typed(&url, why);
+                return;
+            }
+            TerminalLink::Open(url) => url,
         };
         testlog::event!("terminal-link", { "entry": id, "url": url });
         self.open_link_lane(&url);
@@ -4035,7 +4040,17 @@ impl Browser {
         self.navigate_typed(url, false, None);
     }
 
+    fn refuse_link_as_typed(&mut self, url: &str, why: ui::Refused) {
+        let _ = self.user_address(url, true);
+        let password = why == ui::Refused::Policy(viewer::Reason::Credentials) && ui::password_would_open(url, wrapper::LOADS_FOLDERS);
+        self.notify(if password { ui::NoticeKind::PasswordRefused } else { ui::NoticeKind::Refused(why) });
+    }
+
     fn web_file_link(&mut self, id: &str, url: &str, origin: &str, new_lane: bool) {
+        if !url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+            testlog::event!("page-file-link-not-file", { "entry": id, "url": url });
+            return;
+        }
         let Some(Running::Page(p)) = self.running.get(id) else { return };
         let committed = p.nav.borrow().committed().and_then(|u| url::Url::parse(u).ok()).map(|u| u.origin().ascii_serialization());
         let Some(committed) = committed.filter(|c| origin == "null" || c == origin) else {
@@ -4056,8 +4071,7 @@ impl Browser {
             }
             TerminalLink::Typed(url, why) => {
                 testlog::event!("page-file-link-refused", { "entry": id, "url": url, "why": format!("{why:?}") });
-                let _ = self.user_address(&url, true);
-                self.notify(ui::NoticeKind::Refused(why));
+                self.refuse_link_as_typed(&url, why);
             }
             TerminalLink::Ask(url)
                 if self.maker.trusted.get() && remember.as_ref().is_some_and(|r| self.file_link_sites.contains(r)) =>
@@ -11204,6 +11218,12 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "paste" if message.is_array() => {
             let units: Vec<u16> = serde_json::from_value(message).unwrap_or_default();
             drive_terminal(browser, target, &format!("String.fromCharCode(...{})", serde_json::json!(units)));
+        }
+        "web-file-link" => {
+            let field = |k: &str| message.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            if let Some(id) = browser.focused() {
+                browser.web_file_link(&id, &field("url"), &field("origin"), false);
+            }
         }
         "paste" | "type" | "screen" | "terminal-options" | "open-link" => {
             let text = serde_json::to_string(message.as_str().unwrap_or("")).unwrap_or_default();

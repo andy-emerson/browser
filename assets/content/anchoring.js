@@ -439,6 +439,13 @@
   // A download attribute is ignored. Return on a focused link gives the
   // engine's click, trusted, and is reported too, for keyboard users.
   // Both systems.
+  let pressedLink = null;
+  let pressedHref = null;
+  const pressLink = (e) => {
+    const el = e.button === 0 && e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
+    pressedLink = el;
+    pressedHref = el ? linkHref(el) : null;
+  };
   const webFileLink = (e) => {
     const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.makoGuard;
     if (!handler || !/^https?:$/.test(location.protocol)) return;
@@ -447,17 +454,24 @@
     if (!el) return;
     const href = linkHref(el);
     if (!href || !/^file:/i.test(href)) return;
+    if (e.detail !== 0 && (el !== pressedLink || href !== pressedHref)) {
+      e.preventDefault();
+      return;
+    }
     const base = document.querySelector('base[target]');
     const named = (el.getAttribute('target') ?? (base ? base.getAttribute('target') : '') ?? '').toLowerCase();
     const newLane = named !== '' && named !== '_self' && named !== '_top' && named !== '_parent';
     e.preventDefault();
     try {
-      handler.postMessage('W\t' + location.origin + '\t' + (newLane ? '1' : '0') + '\t' + href);
+      handler.postMessage('W\t' + self.origin + '\t' + (newLane ? '1' : '0') + '\t' + href);
     } catch (err) {
       // The handler went: the link does what WebKit does with it.
     }
   };
-  if (topLevel) listen('click', webFileLink);
+  if (topLevel) {
+    listen('pointerdown', pressLink);
+    listen('click', webFileLink);
+  }
 
   // A rewrite: document.open() empties the document (a change of its
   // children, which this observer sees once the page's script has run)

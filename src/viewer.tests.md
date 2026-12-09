@@ -818,6 +818,9 @@ fn a_terminal_link_is_shown_whole_where_it_matters() {
     assert!(link_refusal(hidden_pw).contains("hidden or bidi"));
     assert!(link_refusal("file://other/a").contains("another computer"));
     assert!(link_refusal("mailto:a@x.test").contains("Only web and file"));
+    for no_slashes in ["file:/tmp/x", "file:x", "https:x.test", "HTTP:x"] {
+        assert!(link_refusal(no_slashes).contains("no //"), "{no_slashes}");
+    }
     assert_eq!(link_display("http://2130706433/x"), "http://127.0.0.1/x", "the host as the engine reads it");
     assert_eq!(link_display("https://evil\u{202E}tset.x/"), "https://evil⟨U+202E⟩tset.x/", "unparsed, shown escaped");
     let unparsed = format!("https://{host}\u{202E}/{}", "p".repeat(400));
