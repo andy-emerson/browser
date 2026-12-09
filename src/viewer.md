@@ -655,11 +655,14 @@ else a program marks (`javascript:`, `data:`, `mailto:`, …) is not made
 a link: the page never sends it, and main, which can't trust the page
 to have checked, refuses it again and opens nothing. The `//` is
 required: `https:x.test` and `https:bob@x.test`, which the address
-field reads in ways of its own (a host, or a name and password to
-refuse), are no links. An address holding white space or a control character
-isn't a link either: the address field reads text with a space as a
-search (`https://x.test/a b`) and drops control characters, and a link
-is never searched for.
+field reads in ways of its own (a host; a name and password, refused
+while the trust switch's Passwords in addresses member is at its safer
+form), are no links. An address holding white space or a control
+character isn't a link either: the address field reads text with a
+space as a search (`https://x.test/a b`), and a link is never searched
+for; the URL parser drops a tab or a line break and percent-encodes
+other control characters, so the address opened wouldn't be the one
+the terminal showed.
 
 A `file://` link names a host, or none. With none it opens as given.
 `localhost`, and this machine's own name (`own_host_name`, compared
@@ -669,8 +672,13 @@ are this machine: the link opens as the plain local address,
 checks read it as any typed local address. Any other host is refused,
 and opens nothing: GIO would open the same path on this machine, while
 the address's own checks (`Url::to_file_path`, which a folder's check
-uses) read it as another machine's. The page can't know the machine's
-name, so such a link still shows as one on hover; only Rust refuses it.
+uses) read it as another machine's. The host is read up to the first
+`/`, so a local host written with nothing after it but a query or a
+fragment (`file://localhost?q`, `file://myhost#x`), or with a trailing
+dot (`file://localhost./tmp`), is taken as another host and refused:
+safe, if stricter than a typed address. The page can't know the
+machine's name, so such a link still shows as one on hover; only Rust
+refuses it.
 
 ```rust
 pub const TERMINAL_LINK_SCHEMES: [&str; 3] = ["http", "https", "file"];
@@ -939,8 +947,7 @@ anyway, measured here so no larger text is built into the call to the
 page; when a path's name or a link can't be typed exactly for the shell
 (`Name`, `Link`), or the shell is one Mako doesn't quote for and the
 drop holds a path or a link (`UnknownShell`, `UnknownShellLink`,
-below). The last four say
-so in the terminal's notice (`to_page`): the page's own too-large
+below). All but the first say so in the terminal's notice (`to_page`): the page's own too-large
 notice, as for a paste, or words naming the shell. Where the drag started doesn't matter here, unlike on the bar
 and the launcher (D147): a `file:` link dragged from one of our pages
 becomes a path at the prompt, which runs nothing until the user presses

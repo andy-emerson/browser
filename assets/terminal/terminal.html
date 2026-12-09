@@ -46,9 +46,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // link selects and opens nothing; a plain click selects as before. The
   // address goes to Rust, which checks it again (a file:// link to
   // another machine, which this page can't tell, is refused there) and
-  // opens it as a typed address in a new lane. Any other OSC 8 link (javascript:, data:, ...)
-  // opens nothing and never shows as a link on hover, though xterm.js
-  // still draws its dashed underline.
+  // opens it as a typed address in a new lane. Any other OSC 8 link
+  // (javascript:, data:, ...) opens nothing and never shows as a link on
+  // hover, though xterm.js still draws its dashed underline.
   //
   // The hover shows (CSS, above) while the pointer is over a link that
   // opens and the modifier is held: held is read from every key and mouse

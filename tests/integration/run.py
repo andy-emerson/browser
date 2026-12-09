@@ -5374,13 +5374,18 @@ def scenario_terminal_links():
     4. a file: URL of a page on disk (file_page, ?tl), which a typed
        address opens on Linux (typed-addresses);
     5. and 6. an address with a name and password before its host, on
-       the test server's /auth (HTTP Basic), ?n=tl and ?n=tt.
+       the test server's /auth (HTTP Basic), ?n=tl and ?n=tt;
+    7. and 8. (printed by bash, which has the machine's name as
+       $HOSTNAME) OSC 8 file: links as `ls --hyperlink` writes them: to
+       this machine by its name (the file page, ?osc), and to another
+       host, other.invalid.
 
     Then, by real clicks: a plain click on row 0 opens nothing (no
     terminal-link, no new page, nothing asked of the server), and a plain
     drag across it selects its text. While Ctrl is held over row 0 the
     pointer is the hand and the link is underlined; once Ctrl is let go
-    neither. Ctrl-click on row 0 opens a new lane that is selected, at that
+    neither. A drag across row 0 with Ctrl held selects its text and opens
+    nothing. Ctrl-click on row 0 opens a new lane that is selected, at that
     address (the server asked, the page loaded there) and the terminal
     keeps running; on row 1 the server gets the target, never the shown
     text; on row 2 nothing opens. Row 3 opens a new lane whose error page
@@ -5390,6 +5395,8 @@ def scenario_terminal_links():
     password-refused notice, and the server never asked; row 6, with the
     switch flipped to trusted, opens with the name and password sent as
     the sign-in (the trust switch applies to a link as to a typed address).
+    Row 7 opens the file page at the plain local address (file:///…?osc);
+    row 8 is refused (terminal-link-refused) and no lane opens.
     The terminal row is selected again (the pane's select) before each
     click after the first lane opens."""
     import base64

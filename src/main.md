@@ -3776,12 +3776,16 @@ it to have; a `file://` link to another host) opens nothing, logged
 (`terminal-link-refused`). Any other is logged (`terminal-link`), as
 the address it opens (a `file://` link to this machine's name or
 `localhost` as the plain local address). One the engine would show
-nothing for, a folder on macOS (`ui::Refused::Folder`), gets the folder
-notice and no lane, as the same address typed gets the notice and
-changes nothing; it is asked of `ui::user_address`, which logs nothing,
-so a refusal is logged once. Any other is opened as New and then the
-address typed would open it: a new lane, placed and selected as New's is, with the
-pane on its Open tab (as `open_lane` does), its launcher built, and the
+nothing for, a folder on macOS (`ui::Refused::Folder`), gets no lane,
+and is logged and told as the same address typed is: the `navigation`
+refusal (`user_address`) and the folder notice, and no
+`terminal-link`, which is logged only for a link that opens. The
+decision is `terminal_link_opens`, given the engine's answer
+(`wrapper::LOADS_FOLDERS`) as a parameter, so its test runs on Linux
+(`main.tests.md`); the folder refusal itself happens only on the Mac.
+Any other link is opened as New and then the address typed would open
+it: a new lane, placed and selected as New's is, with the pane on its
+Open tab (as `open_lane` does), its launcher built, and the
 address typed over that launcher (`navigate_typed`, as Home's address
 is typed). So it takes every check a typed address takes and nothing
 else: never a search (a link always has a scheme and `//`, and no
