@@ -3834,6 +3834,10 @@ Today's kinds:
   large to sort or filter in the memory available now.", or for a failed
   read "big.csv couldn't be sorted or filtered: " and the error. The grid stays
   as it was, unsorted or in the order it had. Acknowledge-only.
+- **`TableNotFiltered`**: a table's filter was refused (W7, D256), for
+  the same reasons and with the same texts as `TableNotSorted`. The grid
+  stays as it was: its rows, its order, and the bar's text. A filter
+  whose text is wrong isn't a notice; the grid's bar says it.
 
 A kind with a condition tells of a state, so one of it is open at a
 time: adding another while one is open adds nothing (`Notices::add`).

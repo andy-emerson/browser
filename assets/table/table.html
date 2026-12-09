@@ -35,12 +35,12 @@ body { display: flex; flex-direction: column; }
 [hidden] { display: none !important; }
 
 /* The query bar, where Excel's formula bar is: the selected cell's name in
-   a box of its own on the left, its value, read-only (queries are W7), in
-   a field filling the rest, and a note on it. On the Sidebar's ground, the
-   two fields white (dark: the bar's field), edged in the Sidebar's line. The
-   bar is one line high whatever the value, so the grid under it never
-   moves; a value longer than the line wraps inside it, and the rest is
-   scrolled to. */
+   a box of its own on the left, the filter field filling the rest (W7,
+   D255: the bar is the filter field, and no longer shows the cell's
+   value), and the filter's message on it. On the Sidebar's ground, the
+   two fields white (dark: the bar's field), edged in the Sidebar's line;
+   the focused field outlined as a focused header is. The bar is one line
+   high, so the grid under it never moves. */
 #bar { flex: none; display: flex; align-items: stretch; gap: 6px; height: calc(1.4em + 15px); padding: 3px 6px;
   background: var(--chrome); border-bottom: 1px solid var(--line); }
 #name { flex: none; width: 96px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 5px;
@@ -53,8 +53,8 @@ body { display: flex; flex-direction: column; }
 #note { flex: none; max-width: 45%; padding: 4px 2px; color: var(--muted); font-size: 12px; font-style: italic;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #note:empty { display: none; }
-/* "Sorting…" while a header's sort is asked for and not yet answered,
-   quiet as the note is. */
+/* "Sorting…" or "Filtering…" while a header's sort or a filter is asked
+   for and not yet answered, quiet as the message is. */
 #busy { flex: none; padding: 4px 2px; color: var(--muted); font-size: 12px; font-style: italic; white-space: nowrap; }
 #busy:empty { display: none; }
 
@@ -166,6 +166,9 @@ body { display: flex; flex-direction: column; }
   const rows = new Map();
   let seq = 0, asked = null, sel = { row: 0, col: 0 }, named = false;
   let headers = [], keys = [], sortSeq = 0, changing = false, headsSet = -1, sentRow = 0;
+  // whole: the table's row count, M (total is what is shown, N, while a
+  // filter is set); applied: the filter the reader applied ("" for none);
+  // sentFilter: the one last asked for.
   let whole = null, applied = "", sentFilter = "";
   const queued = [];
 
@@ -422,10 +425,12 @@ body { display: flex; flex-direction: column; }
   }
 
   // A header's click (or Enter or Space on it) asks the reader to cycle
-  // its column, with the selected row; one ask at a time, so the row is a
-  // place in the order the reader has: a click while one is unanswered
-  // waits its turn. sentRow is that row, so the answer can tell whether
-  // the selection moved meanwhile; the bar says Sorting… until then.
+  // its column, and Enter in the filter field (or Escape) to filter, each
+  // with the selected row; one ask at a time, so the row is a place in the
+  // order the reader has: a click or filter while one is unanswered waits
+  // its turn, and a newer filter replaces one waiting. sentRow is that
+  // row, so the answer can tell whether the selection moved meanwhile; the
+  // bar says Sorting… or Filtering… until then.
   function sortBy(c) {
     change({ sort: c });
   }
@@ -457,8 +462,10 @@ body { display: flex; flex-direction: column; }
   // rows held dropped (every reply from now on is in the new order), and
   // the selection moved to the place its row's data went (or, if the user
   // moved it while the sort ran, left where they put it), which asks for
-  // the rows in view and the cell again. Refused: nothing changes (the
-  // browser says why in a notice).
+  // the rows in view again. Filtered: the same, with the rows shown (N)
+  // and the table's (M) for the status, and the message cleared. Failed:
+  // the bar says why, and nothing else changes. Refused: nothing changes
+  // (the browser says why in a notice).
   function changed(reply) {
     if (reply.seq !== sortSeq) return;
     changing = false;
@@ -621,7 +628,9 @@ body { display: flex; flex-direction: column; }
   // cell, Page Up and Page Down by a screen, Home and End to the row's
   // first and last column; with Ctrl (or Command), the arrows to the
   // table's edge, and Home and End to its first and last cell. The end of
-  // a CSV or JSON file not yet counted is gone to once it is.
+  // a CSV or JSON file not yet counted is gone to once it is. In the
+  // filter field the keys are the field's, and Enter applies the filter;
+  // Escape, anywhere on the page, clears it.
   document.addEventListener("keydown", (e) => {
     if (!columns.length || e.altKey) return;
     if (e.key === "Escape") {
@@ -657,6 +666,10 @@ body { display: flex; flex-direction: column; }
     select(row, col);
   }, true);
 
+  // Enter: the field's text, unless it is the filter applied and no
+  // message is showing. Escape: the field and its message emptied, and the
+  // filter cleared if one is applied or asked for (else any waiting is
+  // dropped).
   const filter = $("filter");
   function applyFilter() {
     const text = filter.value;

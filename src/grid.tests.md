@@ -46,7 +46,9 @@ in error fails whole, with that row's error, as the reader fails a block.
 `cut` names the cells its `cell` says were cut. It records every read.
 It sorts by putting its rows in order by their text, stably, from the
 file's order (`ids`, each row's place in the file), or refuses with
-`refuse` when that is set.
+`refuse` when that is set. It filters by keeping every row, except that
+the text `wrong` is wrong (its message holds a right-to-left override,
+to see that the reply's is inert), and refuses as it sorts.
 
 ```rust
 struct Fake {
@@ -880,6 +882,18 @@ fn a_sort_that_panics_after_the_table_is_held_leaves_the_order_and_the_keys_as_t
 }
 ```
 
+The reader, given a real CSV file, filters it from the bar's text and
+answers with N of M and the selected row's place: numbers compared as
+numbers, the file's order kept; a sort then orders only the rows kept, a
+new filter keeps the sort, and clearing the filter keeps it too. A
+wrong filter (no such column, a value its column can't read) is
+answered as failed and changes nothing. No count the reader sends is a
+filter's. Then, through `answer` and `Fake`: a failure's message is
+inert and the reader goes on; a refusal for memory names the file; a
+panic is answered as refused, every ask of it. A `Sheet` checks a
+filter's text before reading the table whole, and clearing a filter
+none was set on reads nothing whole.
+
 ```rust
 #[test]
 fn a_filter_is_answered_with_n_of_m_and_composes_with_the_sort() {
@@ -993,6 +1007,10 @@ fn a_sheet_s_filter_is_checked_before_the_table_is_read() {
     assert_eq!(sheet.rows(0, 5).unwrap(), [["10", "b"]]);
 }
 ```
+
+In a test-hooks build, a filter that panics after the table is held
+leaves the rows the earlier filter kept, in the sort's order, and the
+next filter works from them.
 
 ```rust
 #[cfg(feature = "test-hooks")]

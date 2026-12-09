@@ -6845,17 +6845,21 @@ The grid's messages: once its page says it is ready, it is sent what the
 reader has replied so far, and from then on each reply as it comes
 (`table_reply`); its background is read, for the outline, as a
 launcher's is. Its asks go to its reader. Each is logged for the tests
-(`grid-ready`, `grid-ask`, a header's sort with its column as `sort`),
-and so is each reply (`grid-reply`, what it answered and how many lines,
-a sort's keys and the selected row's new place, a refusal's text; not
-the file's text), whose time the tests measure a scroll by.
+(`grid-ready`, `grid-ask`, a header's sort with its column as `sort`, a
+filter with the length of its text as `filter`, not the text), and so
+is each reply (`grid-reply`, what it answered and how many lines, a
+sort's keys and the selected row's new place, a filter's rows kept and
+the table's, a failure's or refusal's text; not the file's text), whose
+time the tests measure a scroll by.
 
-A sort the reader refuses (`grid::Reply::SortRefused`: too large for the
-memory available now, Mako can't tell how much memory it would need, or
-the read failed) is said in a notice (`ui::NoticeKind::TableNotSorted`,
-its text the reader's), whether or not the table is still focused when
-the answer comes: a first sort of a large CSV file reads it whole, which
-can take seconds. The grid itself stays as it was. A refusal from a
+A sort or a filter the reader refuses (`grid::Reply::SortRefused`,
+`FilterRefused`: too large for the memory available now, Mako can't tell
+how much memory it would need, or the read failed) is said in a notice
+(`ui::NoticeKind::TableNotSorted`, `TableNotFiltered`, its text the
+reader's), whether or not the table is still focused when the answer
+comes: a first sort or filter of a large CSV file reads it whole, which
+can take seconds. A filter whose text is wrong
+(`grid::Reply::FilterFailed`) is no notice: the page's bar says it. The grid itself stays as it was. A refusal from a
 table's earlier view (the page closed or reloaded since) never gets
 here: its reader sends nothing once stopped (`grid.md`, "The reader"),
 and an event from a view that is no longer the page's is dropped as
@@ -11081,8 +11085,10 @@ fn log_focus_probe(browser: &Browser, label: String) {
 ```
 
 `grid` logs what the focused table's grid shows (W6), read by a script of
-the browser's own (`GRID`), not the grid page's: the query bar's cell
-name, value and note, and whether it says a sort is running (`busy`); the
+the browser's own (`GRID`), not the grid page's: the bar's cell name,
+the filter field's text (`filter`) and rectangle (`filter_rect`, in the
+window's coordinates, for the tests to click), the bar's message
+(`note`), and whether it says a sort or filter is running (`busy`); the
 count's status; whether the grid shows its
 error page, and that page's heading, file and message; how many elements
 in the grid's drawing area are none of the page's own (`strays`: each the

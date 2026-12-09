@@ -1,8 +1,10 @@
 # Table: reading a file for the grid
 
 This module is the table viewer's reading layer (W6, D228 as the Human
-ruled it on 2026-12-01: Apache Arrow's readers, not Polars, and no SQL
-yet). It opens one file and answers what the grid asks of it:
+ruled it on 2026-12-01: Apache Arrow's readers, not Polars; W7's sort
+and filter, D253: a subset of SQL's WHERE read by `sqlparser` and run by
+Arrow's kernels, no query engine). It opens one file and answers what
+the grid asks of it:
 
 - the columns, names and types, as the file gives them;
 - how many rows there are;
@@ -1720,10 +1722,10 @@ fn read_at(file: &mut File, offset: u64, len: u64, size: u64) -> Result<Vec<u8>>
 
 A sort or a filter needs every row (W7-d), so for them the table is read
 whole, into Rust, once, and kept by the caller as a `Whole`. The grid's
-sort calls `whole` (`grid.md`, "Sorting") from the grid's reader thread,
-where the reader's table lives and every read of it is made, never from
-the browser's thread (by construction: no test watches which thread);
-W7's filter (task 4) is to call it the same way. Before anything is read, the table's size in memory is
+sort and filter call `whole` (`grid.md`, "Sorting and filtering") from
+the grid's reader thread, where the reader's table lives and every read
+of it is made, never from the browser's thread (by construction: no test
+watches which thread). Before anything is read, the table's size in memory is
 estimated from what the file says about itself, and compared with the
 memory the system has available at that moment: if the estimate times
 `HEADROOM` fits, the table is read; if not, the request is refused with
@@ -1836,9 +1838,9 @@ text for the user, given the file's name as the grid shows it
 (`grid::shown`): too large names the file and says it is too large to
 sort or filter in the memory available now; unknown, that it can't be
 sorted or filtered as Mako can't tell how much memory it would need; an
-error, that it couldn't be sorted or filtered, and the error. The texts
-say "sort or filter" though only the sort calls them yet: the filter (W7
-task 4) is the next to, and gives the same refusals.
+error, that it couldn't be sorted or filtered, and the error. The sort
+and the filter give the same refusals, so the texts say "sort or
+filter".
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3269,8 +3271,18 @@ impl Whole {
 
 `filtered` first checks every value against its column's type
 (`check_filter`), so a value that doesn't parse is an error even on a
-table with no rows, and then works a batch at a time, so what it holds
-beyond the table is one batch's comparison and the row numbers kept. A filter is SQL's
+table with no rows, and then works a batch at a time, checking the stop
+before each (`filtered_until`; the grid's reader passes its own), so
+what it holds beyond the table is one batch's comparison and the row
+numbers kept. `filter_estimate` is what a filter reserves before it
+runs (`grid.md`, "Sorting and filtering"): 4 bytes a row for the rows
+kept, and twice the widest column of any one batch for that batch's
+comparison (a text-held column parsed to numbers can be larger than its
+text). That bound is reasoned from what the code holds, not measured.
+The same check is made on the `Table`, before it is read whole
+(`Table::check_filter`, with the columns the grid shows and whether they
+are held as text), so a wrong value is answered at once, not after a
+read of the whole file, and not as a refusal for memory. A filter is SQL's
 three-valued logic: a comparison with an empty cell is neither true nor
 false, `NOT` of that is still not true, `AND` is false where either side
 is and `OR` true where either is. So each part gives two bitmaps, the
@@ -3604,6 +3616,49 @@ fn with_zone<T: arrow_array::types::ArrowTimestampType>(array: ArrayRef, zone: O
 }
 ```
 
+### The filter's text
+
+What the user types in the grid's bar (W7, D254: SQL's WHERE, kept
+small) becomes a `Filter` here, against the columns the grid shows.
+`sqlparser`'s generic dialect reads the text as one SQL expression (an
+optional leading `WHERE` is allowed, and nothing may follow the
+expression); `filter_of` takes from it only:
+
+- a comparison, `=`, `!=` or `<>`, `<`, `<=`, `>`, `>=`, of a column with
+  a value: a number (a leading `-` or `+` included), text in single
+  quotes (`'it''s'` for a quote in it), `TRUE` or `FALSE`. The value may
+  come first (`5 < n`), and the comparison is turned round (`n > 5`). A
+  date or time is written as text, `'2024-01-31'`; what a value means is
+  its column's type's (`literal`, above);
+- `IS NULL` and `IS NOT NULL` (`NOT` of `IS NULL`), on a column;
+- `AND`, `OR`, `NOT` and parentheses, with SQL's precedence (`NOT`, then
+  `AND`, then `OR`).
+
+A column is named as it is in the file; a name with a space or other
+characters SQL doesn't allow in a bare name is put in double quotes
+(`"first name"`). Text in double quotes is therefore always a column's
+name, as in SQL, never a value.
+
+Anything else is an error, in words for the bar: what doesn't parse
+(sqlparser's own message, "the end" for the end of the text), what is
+left after the expression, a column that isn't there (and, for a
+double-quoted name compared with a column, that a value is written in
+single quotes), a comparison with `NULL` (never true: use `IS NULL`), a
+comparison of two columns, and any other form (a function, `IN`,
+`BETWEEN`, arithmetic), named with the part that isn't part of a filter,
+cut at 60 characters. Blank text is no filter (`None`).
+
+A run of `AND`s, or of `OR`s, is one level of the parsed expression per
+term; it is collected without recursion and built back as a balanced
+tree (`balanced`), which means the same as both are associative in SQL's
+three-valued logic. So every recursion here and in `Whole::truth` is
+at most as deep as the nesting (which sqlparser bounds with its default
+limit of 50 recursions: deeper is "nested too deeply") times the
+logarithm of the longest run, and the
+longest text a page can send parses, filters and drops on Rust's default
+2 MiB thread stack in a debug build (`table.tests.md`). Built one level
+per term, 1,600 terms overflowed it.
+
 ```rust
 pub fn parse_filter(text: &str, schema: &Schema) -> Result<Option<Filter>> {
     use sqlparser::dialect::GenericDialect;
@@ -3778,6 +3833,21 @@ fn cut_text(text: &str) -> String {
     }
 }
 ```
+
+Four of the filter's behaviours wait on the Human's ruling (W7), kept
+to three functions so the ruling is a few lines here:
+
+- `column_named`: whether a bare column name ignores case, as SQL's do.
+  For now a name matches only as written.
+- `value_for`: whether a value of another kind than its column is
+  allowed (`name = 5` against a text column; `n = '5'` against a
+  number). For now every value is passed on as written, and parsed to
+  its column's type by the filter (`literal`), quoted or not, so
+  `name > 5` compares text.
+- `like`: `LIKE` (and `NOT LIKE`, `ILIKE`), whether it ignores case,
+  and what it does on a column that isn't text. For now each is an
+  error saying `LIKE` isn't in the filter yet; `arrow-string`, whose
+  kernels it is to use, is in `Cargo.toml` for it.
 
 ```rust
 fn column_named(id: &sqlparser::ast::Ident, schema: &Schema) -> Result<usize> {

@@ -19,9 +19,10 @@ view, so it is tested directly (`grid.tests.md`):
 - **Paging**: the rows asked for, read again from where a short read
   stopped, with a row the reader can't read shown as an error and the
   others kept (`fetch`).
-- **Sorting** from the column headers (W7, D258): each header's clicks
-  cycle its column (`Sort`), and the reader pages the rows in the sorted
-  order once the table is read whole (`Sheet`).
+- **Sorting and filtering**: sorting from the column headers (W7, D258),
+  each header's clicks cycling its column (`Sort`), and filtering from
+  the bar (D254, D255); once the table is read whole, the reader pages
+  the rows a filter keeps, in the sorted order (`Sheet`).
 - **The reader**, a thread of its own for each grid, which opens the file,
   answers the page's asks and counts the rows, so nothing slow runs on the
   browser's thread (`Reader`).
@@ -104,10 +105,14 @@ ready, and ask for:
 - `rows`: rows `from` to `to` (`to` excluded), and of each the columns
   `left` to `right` (`right` excluded), all counted from 0;
 - `cell`: the value of row `row` in column `col`, whole as the reader
-  gives it, for the query bar;
+  gives it (the page no longer asks for one: the bar, which showed it,
+  is the filter field, D255);
 - `sort`: column `col`'s header was clicked (or pressed: Enter or Space
   on it), with the selected row, `row`, so the reply can say where that
-  row's data went ("Sorting").
+  row's data went ("Sorting and filtering");
+- `filter`: the filter field's `text`, entered (Enter) or cleared
+  (Escape: empty text), with the selected row, `row`, as for `sort`. Its
+  length is bounded only by the message's.
 
 Each ask carries the page's number for it, `seq`, which its reply carries
 back, so the page knows which ask a reply answers.
@@ -196,7 +201,7 @@ pub fn inert(text: &str) -> String {
 
 A grid's cell is a column wide, so it is sent at most `GRID_CHARS`
 characters of its inert text, and `…` after them when there was more
-(`shown`); the query bar is sent the whole value (`Reply::Cell`). Column
+(`shown`); a `cell` ask is answered with the whole value (`Reply::Cell`). Column
 names and the file's name are shown the same way, and a column's type
 (the tooltip over its name), which names a nested column's fields, is
 sent inert. This is only the display's cut, and not the reader's
@@ -221,7 +226,7 @@ The grid's reads go through `Source`, the three calls of the reader's
 interface paging uses (`table.md`, "The interface"), so that the paging
 below is tested against a source that misbehaves on purpose
 (`grid.tests.md`), as well as against real files (through `Sheet`,
-"Sorting").
+"Sorting and filtering").
 
 ```rust
 pub trait Source {
@@ -312,7 +317,7 @@ fn line(source: &mut impl Source, row: usize, cells: &[String], left: usize, rig
 }
 ```
 
-## Sorting
+## Sorting and filtering
 
 Every column header sorts (W7, D258). A click on a header cycles its
 column ascending, descending, and unsorted again; every sorted column
@@ -326,57 +331,82 @@ stable, empty cells last in either direction, each column by its type's
 order (a CSV or JSON column by the type the grid shows it as, so a
 number column sorts as numbers).
 
-`Sorts` is a source that can be put in an order: `sort` takes the keys
-(none for the file's own order) and the row selected, by its place in
-the order the page has, and gives that row's place in the new order, so
-the selection stays on the same row's data; or why the table can't be
-held (`NotHeld`), and then the order is unchanged.
+The bar is the filter field (D255): a condition in SQL's WHERE syntax,
+kept small (D254; `table.md`, "The filter's text"), keeps the rows it is
+true of. Sort and filter compose: the rows a filter keeps are sorted by
+the headers' keys, a new filter keeps the sort, and a sort keeps the
+filter. Empty text clears the filter.
 
-`Sheet` is the reader's table and its order. Its first sort reads the
+`Sorts` is a source that can be put in an order and filtered: `sort`
+takes the keys (none for the file's own order) and the row selected, by
+its place in the order the page has, and gives that row's place in the
+new order, so the selection stays on the same row's data; or why the
+table can't be held (`NotHeld`), and then the order is unchanged.
+`filter` takes the field's text and the row selected the same way, and
+gives that row's place (the first row's if the filter drops it) with how
+many rows are kept and how many the table has (`Filtered`: N of M); or
+why not (`NotFiltered`): the text is wrong (`Wrong`: it doesn't parse,
+names no column, or holds a value its column's type can't read, all
+found before the table is read), or the table can't be held (`NotHeld`).
+Either way the rows and their order are unchanged.
+
+`Sheet` is the reader's table, its sort keys, the rows its filter kept
+and their order (`Held`, while any is set). Its first sort or filter reads the
 table whole (`Table::whole`), which first checks that its estimate fits
 in the memory available now, less what other tables' reads and sorts
 have reserved (D256; `table.md`, "Available memory"); this runs on the
-reader's thread, as every read does, never on the browser's. Every sort,
+reader's thread, as every read does, never on the browser's. A filter
+first reserves what it can allocate (`Whole::filter_estimate`), and
+keeps the rows it is true of, in the file's order. Every sort,
 the first and each after it, first reserves what it can allocate
 (`Whole::sort_estimate`: its key columns joined or parsed, and the
 order), checked against the memory available then, so a further key
 column on a table held whole can still be refused for memory; the
 reservation ends with the sort. A sort reserves 2.0 times its estimate
 (`table::SORT_HEADROOM`, measured in `table.md`), where a read reserves
-4.5 times its own (D256). The whole table is kept while
-any column is sorted, so a second header or a change of direction sorts
-again without reading the file (the timings are `table.md`'s), and is
-dropped once every header is unsorted: paging then reads the file again,
-as before any sort. Sorted, a page of rows is the whole table's rows at
-the row numbers `Whole::sorted` gave, in that order (`Whole::rows`), and
-a cell the one at its row's number. `sort` matches what the sheet
-holds: a table held is sorted where it is held, and its order replaced
-only once the new one is made; with none, the table is read whole and
-held, with its order, only once that order is made, so a sort
+4.5 times its own (D256); a filter reserves the same 2.0 times. A sort
+with a filter sorts only the rows kept; a new filter is sorted by the
+keys there are. The whole table is kept while
+any column is sorted or a filter is set, so a second header, a change of
+direction or another filter works again without reading the file (the
+timings are `table.md`'s), and is dropped once every header is unsorted
+and the filter cleared: paging then reads the file again, as before any
+sort. Held, a page of rows is the whole table's rows at the row numbers
+the sort or the filter gave, in that order (`Whole::rows`), and a cell
+the one at its row's number. The table held is sorted and filtered where it
+is held, and its rows and order replaced only once the new ones are
+made (`Held::arranged`, then `Sheet::arrange`); with none held, the
+table is read whole and held, with its rows and order, only once they
+are made, so a sort or filter
 that fails or panics part way (an error, a refusal for memory, or a
-fault) leaves the table and the order there were, which the keys the
-reader keeps and the marks the page shows still describe. Stopped, the
-table is dropped instead.
+fault) leaves the table, the rows and the order there were, which the
+keys the reader keeps and the marks and count the page shows still
+describe. Stopped, the table is dropped instead. In a test-hooks build,
+`panic_in_sort` puts a fault in the nth sort or filter made with the
+table held.
 
-Nothing of a sort is saved (D257): the reader and the page hold it, so a
-table opens unsorted, after a restart or when opened again.
+Nothing of a sort or a filter is saved (D257): the reader and the page
+hold it, so a table opens unsorted and unfiltered, with an empty field,
+after a restart or when opened again.
 
-The page shows "Sorting…" in the query bar from a header's ask until its
-answer, as a first sort of a large file takes seconds (no timer: set as
-the ask goes, cleared as the answer comes). Every ask is answered, sorted
-or refused. A panic in the table's own reading or sorting is caught
+The page shows "Sorting…" or "Filtering…" in the bar from a header's
+ask, or a filter's, until its answer, as a first one on a large file
+takes seconds (no timer: set as the ask goes, cleared as the answer
+comes). Every ask is answered: sorted or refused, filtered, failed or
+refused. A panic in the table's own reading or sorting is caught
 there (`table.md`, "No panics") and answered as the reader's failure
 ("… couldn't be sorted or filtered: the file could not be read (the
 reader failed: …)"); one elsewhere on the sort's path (the estimate,
 the memory reading, the grid's own code) is caught here and answered as
-"the sort failed unexpectedly" (`PANICKED`). The small parts of
+"the sort failed unexpectedly" (`PANICKED`), or for a filter "the
+filter failed unexpectedly" (`FILTER_PANICKED`). The small parts of
 `Whole::sorted_until` outside its own guard (its stop checks, the list
 of row numbers it starts from and the check that they are in the table)
 are caught here too. Either way the reader goes on, and the table, its
-order and the keys stay as they were (below). If the selection was moved
-to another row while the sort ran, it stays on that row's place (in the
-new order) rather than going to where the row selected at the click
-went; a move within the row (another
+rows, its order and the keys stay as they were (above). If the selection
+was moved to another row while the sort ran, it stays on that row's
+place (in the new order) rather than going to where the row selected at
+the click went; a move within the row (another
 column) doesn't count.
 Only the first sorted header has `aria-sort` (ARIA allows one); each
 header's button is named for assistive technology with its sort and its
@@ -613,8 +643,9 @@ own:
   its name as shown, its Arrow type, and whether that type is a number's,
   which the page aligns right), its row count when the file's footer
   gives it (Parquet and Arrow IPC; `rows`, none for CSV and JSON until
-  counted), and the reader's cut, `limit` (`table::MAX_CHARS`), for the
-  query bar's note;
+  counted), and the reader's cut, `limit` (`table::MAX_CHARS`), which
+  the page no longer shows (the bar's note on a cut value went with the
+  cell's value, D255);
 - `failed`: the file couldn't be opened (a bad, truncated or wrong-format
   file, a file not there), with the reader's error: the page shows its
   error page instead of the grid;
@@ -635,7 +666,14 @@ own:
   memory available now.", or "big.csv can't be sorted or filtered: Mako
   can't tell how much memory it would need.", or a read's error), inert:
   the page keeps its order and its headers' marks, and main says it in a
-  notice (`main.md`, "A table").
+  notice (`main.md`, "A table");
+- `filtered`: a `filter` ask done (or a filter cleared), with the rows
+  now shown (`rows`, N), the table's (`total`, M) and where the selected
+  row's data now is; the page shows "N of M rows" while a filter is set;
+- `filter-failed`: a `filter` ask whose text is wrong, with why, inert:
+  the bar says it, and nothing else changes;
+- `filter-refused`: a `filter` ask refused, with why, as `sort-refused`
+  is, and said in a notice the same way.
 
 `script` is each as the page's own call, `window.mako.take`, with the
 reply as JSON, which is a JavaScript expression: its strings can hold no
@@ -806,16 +844,17 @@ fn serve(path: &Path, judged: Option<&Reach>, stop: table::Stop, asks: &mpsc::Re
 together, and only the last ask for rows and the last for a cell of them
 are answered: the page asks again as the user scrolls, and a reply to
 where the grid was a moment ago is no use (the page keeps what it is
-sent, and asks for what it still lacks). The cell is answered first, as
-the user is waiting on the query bar.
+sent, and asks for what it still lacks). A cell is answered before the
+rows.
 
-A `sort` is answered as it is taken, before the rows and the cell waiting
-with it, and every reply after `sorted` is in the new order: the page
-drops the rows it had when `sorted` comes, and asks again. A cell asked
-for before then is answered in the new order too, which the page knows
-by its `seq` and drops (it asks for the selected cell again). The page
-sends one `sort` at a time and waits for its answer, so the row it sends
-is always a place in the order the reader has.
+A `sort` or a `filter` is answered as it is taken, before the rows and
+the cell waiting with it, and every reply after `sorted` or `filtered`
+is in the new order: the page drops the rows it had when either comes,
+and asks again. The page sends one `sort` or `filter` at a time and
+waits for its answer, so the row it sends is always a place in the
+order the reader has. Once a filter is answered, the rows are not
+counted again (below): the `filtered` reply has given the table's count,
+and a count then would be the filter's.
 
 A CSV or JSON file's rows are counted once the page has been sent the
 first rows it asked for, and only while no ask is waiting: the first
@@ -823,7 +862,7 @@ screen comes before the count, which walks the whole file, and the page
 shows the count as "counting…" until then. The count is one call that
 can't be broken off, so an ask that comes during it waits for it; the
 page can't ask far down the file before it knows the count, so what
-waits is the selected cell's value and the rows around the first screen.
+waits is the rows around the first screen.
 
 ```rust
 fn answer(source: &mut impl Sorts, name: &str, counted: bool, asks: &mpsc::Receiver<GridMessage>, reply: &impl Fn(Reply)) {
@@ -882,7 +921,8 @@ fn answer(source: &mut impl Sorts, name: &str, counted: bool, asks: &mpsc::Recei
 ```
 
 `sorted` answers one `sort`: the click's next state of `Sort`, kept only
-if the source sorts by it.
+if the source sorts by it. `filtered` answers one `filter`; a panic on
+its path is caught as a sort's is.
 
 ```rust
 pub const PANICKED: &str = "the sort failed unexpectedly";

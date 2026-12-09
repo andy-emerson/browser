@@ -2319,6 +2319,19 @@ fn a_stopped_read_and_sort_end_at_the_check_that_stopped_them() {
 }
 ```
 
+The filter's text (`table.md`, "The filter's text"), against five
+columns of the types a filter meets: each comparison, a value first,
+signs, quotes, a name in double quotes, dates and booleans as text, IS
+NULL and IS NOT NULL, and NOT, AND, OR and parentheses with SQL's
+precedence. Then each error, with its words: text that doesn't parse,
+text after the condition, no such column (and the single-quotes hint),
+two columns, NULL, every form outside the subset (cut when long), LIKE
+(pending the Human's ruling), and nesting too deep. A value its column
+can't read is an error from the `Table`, before it is read whole. The
+longest text a page can send runs on a default 2 MiB stack, and is
+refused, without overflowing, when the whole of it is compared with a
+value. Through the text, a CSV file's columns compare as their types.
+
 ```rust
 fn filter_schema() -> Schema {
     Schema::new(vec![
