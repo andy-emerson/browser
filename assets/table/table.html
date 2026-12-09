@@ -115,7 +115,8 @@ body { display: flex; flex-direction: column; }
    grid's, so they show on it as the grid's do on white: its own right
    and bottom lines, and those of the cells facing its left and top
    edges (.edge-r: the column before the selected one; .edge-b: the row
-   above it), so all four sides of the band are drawn alike. A
+   above it, an error row there included), so all four sides of the
+   band are drawn alike. A
    background colour, so a cut cell's corner mark (a background image)
    still shows on it. */
 .band, .edge-b { border-bottom-color: var(--line); }
@@ -170,8 +171,13 @@ body { display: flex; flex-direction: column; }
 <div id="note" aria-live="polite"></div>
 <!-- #full, the box with the selected cell's whole value: a region,
      named for its cell (showCell), so a screen reader says the name when
-     the box takes the focus; data-measures counts its measurings (place),
-     for the tests: once per answer, cell width and pane size. -->
+     the box takes the focus. It sits in #grid, beside the scroller, not in
+     the pane: the pane is the grid (role="grid"), whose children are its
+     rows, and a region there would break that tree; the pane is at
+     #grid's top left, so the box is placed in the same coordinates.
+     data-measures counts its measurings (place), for the tests. It is in
+     every build: the page is one bundled file for both, and a counter in
+     an attribute costs nothing a user meets. -->
 <div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div></div></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" data-measures="0" hidden></div></div>
 <!-- The selected cell's name and value, for a screen reader (the box
      shows the value, and is hidden from it as a copy until it has the
@@ -374,11 +380,12 @@ body { display: flex; flex-direction: column; }
   // element and place in the pane, null when it isn't drawn), if the cell
   // doesn't show that value all: its text was cut for the grid
   // (grid::shown, at GRID_CHARS), or is wider than the cell. Whether it
-  // shows and its size are measured once for each answer, cell width and
-  // pane size (fit, counted in its data-measures), and only once the
-  // cell's row is here (at.ready): before, the cell is drawn empty, and a
-  // short value would flash in the box after a jump. The box is laid out
-  // first so it is moved left or up
+  // shows and its size are measured once for each answer, cell width,
+  // drawn text (rows arriving change it) and pane size (fit, counted in
+  // its data-measures). The box is hidden whenever the cell's row isn't
+  // here (at.ready false): the cell is drawn empty then, and a short value
+  // would flash in the box after a jump. The box is laid out first so it
+  // is moved left or up
   // only as far as it must be to stay in the data area; a render that
   // only scrolls just moves it, reading no layout.
   function place(at) {
@@ -796,11 +803,11 @@ body { display: flex; flex-direction: column; }
   // A click selects the cell under it (and asks nothing again if it is
   // the selected one). Like a key, it cancels a jump to the end still
   // waiting on the count: the user has chosen another cell. The box is
-  // the cell, zoomed (the Human, 2026-12-09): a click or drag inside it
-  // selects its text, as in the cell, and selects no other cell; the
-  // focus stays with the grid; like any click, it cancels a jump to the
-  // end still waiting. A click outside it takes the focus from it (the
-  // engine's own: the page under it takes no focus) if Enter, F2 or a
+  // the cell, zoomed (the Human, 2026-12-09): it lies outside the pane,
+  // so a click or drag inside it never reaches here; it selects its text,
+  // as in the cell, and the focus stays with the grid (its own listeners,
+  // below). A click outside it takes the focus from it (the engine's
+  // own: the page under it takes no focus) if Enter, F2 or a
   // double-click had put it there.
   pane.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !columns.length) return;
@@ -1021,6 +1028,12 @@ body { display: flex; flex-direction: column; }
     $("full").removeAttribute("tabindex");
   });
   $("full").addEventListener("dblclick", openBox);
+  // A click in the box cancels a jump to the end still waiting, as any
+  // click does. (A jump waits only for a CSV's or JSON file's count, and
+  // the reader answers the box's value only after counting, so no test
+  // stages the two together.) The wheel over the box scrolls it, and once
+  // it can't scroll further that way, the grid: the box isn't inside the
+  // scroller, so the engine doesn't pass the wheel on by itself.
   $("full").addEventListener("pointerdown", (e) => {
     if (e.button === 0) wantEnd = false;
   });

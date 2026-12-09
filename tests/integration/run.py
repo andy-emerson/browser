@@ -39816,7 +39816,8 @@ def scenario_quit_command():
 #   selected cell's name, its value, and the note beside it), `status`
 #   (the count), `failed`, `heading`, `file` and `message` (the error
 #   page), `said` (the status region a screen reader reads for the
-#   selected cell), `saidChanges` (the changes to it a mutation observer
+#   selected cell), `boxMeasures` (the box's measurings, shown or
+#   not), `saidChanges` (the changes to it a mutation observer
 #   has seen since the first probe), `chosen` (the length of the text
 #   selected), `view`
 #   (the pane's width and height), `strays` (elements in the drawing area
@@ -42328,8 +42329,10 @@ def scenario_table_look():
     A click on B4: every drawn cell in row 4 and column B but B4 is
     banded, no other is, B4 alone selected; no box (its value fits); the
     status region says "B4, n3"; the screen shows the band in --chrome and
-    a cell outside it in --field, the band's lines and those facing its
-    left and top edges in --line, and other lines in --grid; B9's cut mark, in the band, is drawn in
+    a cell outside it in --field, and the lines in --line: the band's own
+    (B2's bottom), its left edge (A2's right) and its top edge (D3's
+    bottom: the row above B4, outside the band); a line elsewhere (C2's
+    bottom) in --grid; B9's cut mark, in the band, is drawn in
     --muted, which is at least 3:1 against both greys, light and dark (read
     from the page's own values). Down and Right (C5): the band follows. A
     click on B3: the box shows the medium value whole at the cell, wider
@@ -42352,7 +42355,9 @@ def scenario_table_look():
     same cell, answered again) leaves the status region untouched.
 
     edge.csv: 300 rows and 30 columns, the last cell's value LOOK_LONG.
-    Ctrl+End selects AD300 at the grid's bottom right: the box is moved
+    Ctrl+Down selects A300, a short value whose row isn't here yet: its
+    value is answered before its row, and the box is never measured for
+    it (boxMeasures stays 0: no flash of the box). Ctrl+End selects AD300 at the grid's bottom right: the box is moved
     left and up from the cell to stay in the data area. error.csv: its
     last row longer than one CSV read may hold; Ctrl+End selects it, and
     the region says "B4, Error: …".

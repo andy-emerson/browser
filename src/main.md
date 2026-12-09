@@ -11156,7 +11156,7 @@ error page, and that page's heading, file and message; how many elements
 in the grid's drawing area are none of the page's own (`strays`: each the
 page draws carries `data-mako`, so markup in a cell's text, if it were
 ever read as markup, would show here); and each element the page draws
-that is on screen, by its `data-mako` (`cell`, `error-row`,
+that is on screen (in the pane, and the box `#full` beside it), by its `data-mako` (`cell`, `error-row`,
 `row-number`, `letter`; a column's header, `name`, and in it its
 `sort-button`, `name-text` and `sort-mark`; the strip that holds the
 headers, `heads` and `strip`; and `full`, the box showing the selected
@@ -11169,7 +11169,8 @@ measured it (`measures`: the box's `data-measures`), whether it has the focus, i
 scrollTop]`, so a test sees the box scroll), and its rectangle as `[x, y, width, height]` in
 the window's coordinates (the view's place added), for the tests to click;
 the status region's text, which a screen reader reads for the selected
-cell (`said`), and how many changes to it a mutation observer has seen
+cell (`said`), how often the page has measured the box, shown or not
+(`boxMeasures`), and how many changes to it a mutation observer has seen
 since the first probe of the page installed it (`saidChanges`), so a
 test can tell it isn't set again with the same text; the length of the text selected in the page (`chosen`);
 the pane's size (`view`: `[width, height]`), so a test can tell the box
