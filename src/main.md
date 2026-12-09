@@ -410,6 +410,7 @@ struct Browser {
     keys: ui::KeyWindows,
     proxy: EventLoopProxy<AppEvent>,
     selection_asked: u64,
+    link_asked: Option<(String, String)>,
     menus: wrapper::MenuBar,
     bar: WebView,
     pane: WebView,
@@ -974,6 +975,7 @@ impl Browser {
             lists,
             proxy,
             selection_asked: 0,
+            link_asked: None,
             menus,
             bar,
             pane,
@@ -3093,6 +3095,8 @@ impl Browser {
         match event {
             ViewEvent::Terminal(TerminalMessage::PasteSelection {}) => self.paste_selection(key),
             ViewEvent::Terminal(TerminalMessage::OpenLink { url }) => self.open_terminal_link(id, &url),
+            ViewEvent::Terminal(TerminalMessage::OpenAsked {}) => self.asked_link_answered(id, true),
+            ViewEvent::Terminal(TerminalMessage::AskDismissed {}) => self.asked_link_answered(id, false),
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
             ViewEvent::TerminalDrop(text) => self.paste_into_terminal(id, "terminal-drop", text),
             ViewEvent::TerminalRefused(to) => self.refuse_in_terminal(id, "terminal-drop-refused", to),
@@ -3888,13 +3892,35 @@ impl Browser {
                 self.notify(ui::NoticeKind::Refused(ui::Refused::Folder));
                 return;
             }
+            TerminalLink::Ask(url) => {
+                let Some(Running::Terminal(t)) = self.running.get(id) else { return };
+                testlog::event!("terminal-link-asked", { "entry": id, "url": url });
+                let _ = t.view.evaluate_script(&ToPage::AskOpen(url.clone()).script());
+                self.link_asked = Some((id.to_string(), url));
+                return;
+            }
             TerminalLink::Open(url) => url,
         };
+        self.open_link_lane(id, &url);
+    }
+
+    fn asked_link_answered(&mut self, id: &str, open: bool) {
+        let Some(url) = self.link_asked.take_if(|(asker, _)| asker == id).map(|(_, url)| url) else { return };
+        if !open {
+            testlog::event!("terminal-link-dismissed", { "entry": id, "url": url });
+            return;
+        }
+        if matches!(self.running.get(id), Some(Running::Terminal(_))) {
+            self.open_link_lane(id, &url);
+        }
+    }
+
+    fn open_link_lane(&mut self, id: &str, url: &str) {
         testlog::event!("terminal-link", { "entry": id, "url": url });
         self.ui.rows.set_tab(ui::Tab::Open);
         self.ui.rows.new_launcher();
         self.apply();
-        self.navigate_typed(&url, false, None);
+        self.navigate_typed(url, false, None);
     }
 
     fn handle_output(&mut self, id: &str, bytes: Vec<u8>) {
@@ -3911,16 +3937,22 @@ impl Browser {
 enum TerminalLink {
     Refused,
     Folder(String),
+    Ask(String),
     Open(String),
 }
 
 fn terminal_link_opens(url: &str, own_host: Option<&str>, loads_folders: bool, passwords: bool) -> TerminalLink {
     let Some(url) = viewer::terminal_link(url, own_host) else { return TerminalLink::Refused };
-    if ui::user_address(&url, loads_folders, passwords) == Err(ui::Refused::Folder) {
-        TerminalLink::Folder(url)
-    } else {
-        TerminalLink::Open(url)
+    match ui::user_address(&url, loads_folders, passwords) {
+        Err(ui::Refused::Folder) => TerminalLink::Folder(url),
+        Ok(_) if reaches_past_a_page(&url) => TerminalLink::Ask(url),
+        _ => TerminalLink::Open(url),
     }
+}
+
+fn reaches_past_a_page(url: &str) -> bool {
+    let Ok(url) = url::Url::parse(url) else { return true };
+    !ui::page_may_hand(url.as_str()) || url.host().is_some_and(|h| viewer::is_local_network(&h))
 }
 ```
 

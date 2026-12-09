@@ -13,6 +13,13 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 #notice { position: absolute; right: 12px; bottom: 12px; max-width: 70%; padding: 8px 12px; border-radius: 8px;
   background: var(--notice-bg); color: var(--notice-fg); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
 [hidden] { display: none !important; }
+#notice-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
+#notice-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+#notice-actions button { font: inherit; padding: 3px 12px; border-radius: 6px; border: 1px solid #5a5a5a;
+  background: #3a3a3a; color: var(--notice-fg); }
+#link-target { position: absolute; left: 8px; bottom: 8px; max-width: 60%; padding: 3px 8px; border-radius: 6px;
+  background: var(--notice-bg); color: var(--notice-fg); font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI",
+  system-ui, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 /* A link shows as one only while the modifier that opens it is held
    (D249), as in Terminal.app and iTerm2: xterm.js shows the hand and
    underlines a link on any hover, so its pointer class on the screen and
@@ -26,7 +33,11 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 </head>
 <body>
 <div id="term"></div>
-<div id="notice" role="status" hidden></div>
+<div id="notice" role="status" hidden>
+<div id="notice-text"></div>
+<div id="notice-actions" hidden><button id="ask-open" type="button">Open</button><button id="ask-dismiss" type="button">Dismiss</button></div>
+</div>
+<div id="link-target" role="status" hidden></div>
 <script src="app://localhost/terminal/xterm.js"></script>
 <script src="app://localhost/terminal/addon-fit.js"></script>
 <script src="app://localhost/terminal/addon-web-links.js"></script>
@@ -69,8 +80,15 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     modifier = e.key === (MAC ? "Meta" : "Control") ? e.type === "keydown" : held(e);
     showLink();
   };
-  const linkHover = (e, uri) => { overLink = LINK.test(uri); modifierHeld(e); };
-  const linkLeave = () => { overLink = false; showLink(); };
+  const target = document.getElementById("link-target");
+  const capped = (s) => (s.length > 300 ? s.slice(0, 200) + "…" + s.slice(-99) : s);
+  const linkHover = (e, uri) => {
+    overLink = LINK.test(uri);
+    target.textContent = overLink ? capped(uri) : "";
+    target.hidden = !overLink;
+    modifierHeld(e);
+  };
+  const linkLeave = () => { overLink = false; target.hidden = true; showLink(); };
   const openLink = (e, uri) => {
     if (!held(e) || !LINK.test(uri) || term.hasSelection()) return;
     send({ type: "open-link", url: uri });
@@ -104,12 +122,38 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // phase, before the action itself runs; a paste hides it as it starts
   // (paste, below), so a paste that is too large again shows its notice
   // afresh.
+  const noticeText = document.getElementById("notice-text");
+  const actions = document.getElementById("notice-actions");
+  let asking = false;
   const showNotice = (text) => {
-    notice.textContent = text;
+    noticeText.textContent = text;
+    actions.hidden = true;
     notice.hidden = false;
   };
-  const hideNotice = () => { notice.hidden = true; };
-  for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, hideNotice, true);
+  const hideNotice = () => {
+    notice.hidden = true;
+    if (asking) {
+      asking = false;
+      send({ type: "ask-dismissed" });
+    }
+  };
+  document.addEventListener("pointerdown", (e) => { if (!(asking && notice.contains(e.target))) hideNotice(); }, true);
+  document.addEventListener("keydown", hideNotice, true);
+  const ask = (url) => {
+    hideNotice();
+    const where = /^file:/i.test(url) ? "a file on this computer" : "this computer or your local network";
+    noticeText.textContent = "This link leads to " + where + ":\n" + url;
+    actions.hidden = false;
+    notice.hidden = false;
+    asking = true;
+  };
+  document.getElementById("ask-open").addEventListener("click", () => {
+    if (!asking) return;
+    asking = false;
+    notice.hidden = true;
+    send({ type: "open-asked" });
+  });
+  document.getElementById("ask-dismiss").addEventListener("click", () => { hideNotice(); term.focus(); });
   for (const ev of ["keydown", "keyup", "mousemove", "mousedown"]) document.addEventListener(ev, modifierHeld, true);
   window.addEventListener("blur", () => { modifier = false; showLink(); });
 
@@ -200,6 +244,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     // A paste or drop Rust refused: the too-large notice, or its words.
     tooLarge() { hideNotice(); tooLarge(); },
     notice(text) { if (typeof text === "string") { hideNotice(); showNotice(text); } },
+    ask(url) { if (typeof url === "string") ask(url); },
     focus() { term.focus(); },
     // The setting Terminal: Option as Meta (D180, D166): xterm.js reads it
     // on the Mac only, where Option otherwise types characters.

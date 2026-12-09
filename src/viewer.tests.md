@@ -688,6 +688,9 @@ or has no limit.
 fn a_terminal_link_message_carries_one_address_within_the_limit() {
     let open = |url: &str| Some(TerminalMessage::OpenLink { url: url.into() });
     assert_eq!(parse_terminal(r#"{"type":"open-link","url":"https://x.test/"}"#), open("https://x.test/"));
+    assert_eq!(parse_terminal(r#"{"type":"open-asked"}"#), Some(TerminalMessage::OpenAsked {}));
+    assert_eq!(parse_terminal(r#"{"type":"ask-dismissed"}"#), Some(TerminalMessage::AskDismissed {}));
+    assert_eq!(parse_terminal(r#"{"type":"open-asked","url":"https://x.test/"}"#), None, "the answer names no address");
     for raw in [
         r#"{"type":"open-link"}"#,
         r#"{"type":"open-link","url":1}"#,

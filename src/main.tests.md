@@ -485,13 +485,48 @@ fn a_terminal_link_to_a_folder_is_refused_where_the_engine_shows_none() {
     let file = url::Url::from_file_path(dir.join("a.txt")).unwrap().to_string();
     let opens = |u: &str, loads| terminal_link_opens(u, Some("myhost"), loads, false);
     assert_eq!(opens(&folder, false), TerminalLink::Folder(folder.clone()));
-    assert_eq!(opens(&folder, true), TerminalLink::Open(folder.clone()));
-    assert_eq!(opens(&file, false), TerminalLink::Open(file.clone()));
+    assert_eq!(opens(&folder, true), TerminalLink::Ask(folder.clone()));
+    assert_eq!(opens(&file, false), TerminalLink::Ask(file.clone()));
     let named = folder.replacen("file://", "file://myhost", 1);
     assert_eq!(opens(&named, false), TerminalLink::Folder(folder.clone()));
     assert_eq!(opens(&folder.replacen("file://", "file://otherhost", 1), false), TerminalLink::Refused);
     assert_eq!(opens("https://x.test/", false), TerminalLink::Open("https://x.test/".into()));
     assert_eq!(opens("javascript://x", false), TerminalLink::Refused);
     let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+A terminal's link that would reach what a page's link may not is asked
+about before it opens (the Human's ruling on D249): a `file:` address
+(`ui::page_may_hand`, D147) or one on this machine or the local network
+(`viewer::is_local_network`, D20, D223), the scheme in any letter case.
+A public web address opens straight away, and a refusal stays a
+refusal: a password before a local host, with the member at its safer
+form, isn't asked about but goes on to be refused as typed. Fails if a
+local or file link opens unasked, or a public one is asked about.
+
+```rust
+#[test]
+fn a_terminal_link_past_a_pages_reach_is_asked_about() {
+    let opens = |u: &str| terminal_link_opens(u, Some("myhost"), true, false);
+    for url in [
+        "http://localhost:8080/x",
+        "https://192.168.1.1/",
+        "http://router/",
+        "https://printer.local/",
+        "http://[::1]:3000/",
+        "https://10.0.0.2/",
+        "FILE:///tmp/a.txt",
+        "file://localhost/tmp/a.txt",
+    ] {
+        assert!(matches!(opens(url), TerminalLink::Ask(_)), "{url}: {:?}", opens(url));
+    }
+    for url in ["https://x.test/", "https://8.8.8.8/", "HTTPS://Example.COM/a"] {
+        assert!(matches!(opens(url), TerminalLink::Open(_)), "{url}: {:?}", opens(url));
+    }
+    let creds = "http://u:p@localhost:8080/";
+    assert_eq!(opens(creds), TerminalLink::Open(creds.into()), "refused as typed, not asked about");
+    assert_eq!(terminal_link_opens(creds, None, true, true), TerminalLink::Ask(creds.into()), "the looser form asks");
+    assert_eq!(opens("http://x.test/"), TerminalLink::Open("http://x.test/".into()), "plain HTTP: refused as typed");
 }
 ```

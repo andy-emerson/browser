@@ -597,6 +597,8 @@ pub enum TerminalMessage {
     Paste { data: String, bracketed: bool },
     PasteSelection {},
     OpenLink { url: String },
+    OpenAsked {},
+    AskDismissed {},
     Ack { bytes: u32 },
 }
 ```
@@ -1269,6 +1271,7 @@ pub enum ToPage {
     Paste(String),
     TooLarge,
     Notice(String),
+    AskOpen(String),
 }
 
 impl ToPage {
@@ -1285,6 +1288,7 @@ impl ToPage {
             ToPage::Paste(text) => format!("window.mako && window.mako.paste({});", serde_json::Value::from(text.as_str())),
             ToPage::TooLarge => "window.mako && window.mako.tooLarge();".to_string(),
             ToPage::Notice(text) => format!("window.mako && window.mako.notice({});", serde_json::Value::from(text.as_str())),
+            ToPage::AskOpen(url) => format!("window.mako && window.mako.ask({});", serde_json::Value::from(url.as_str())),
         }
     }
 }
@@ -1329,7 +1333,13 @@ impl Terminal {
             (TerminalMessage::Input { data }, Some(pty)) => pty.write(data.as_bytes()),
             (TerminalMessage::Resize { cols, rows }, Some(pty)) => pty.resize(cols, rows),
             (TerminalMessage::Ack { bytes }, Some(pty)) => pty.ack(bytes as usize),
-            (TerminalMessage::PasteSelection {} | TerminalMessage::OpenLink { .. }, Some(_)) => {}
+            (
+                TerminalMessage::PasteSelection {}
+                | TerminalMessage::OpenLink { .. }
+                | TerminalMessage::OpenAsked {}
+                | TerminalMessage::AskDismissed {},
+                Some(_),
+            ) => {}
         }
         Vec::new()
     }

@@ -5425,6 +5425,7 @@ def scenario_terminal_links():
                         "printf '\\e]8;;file://other.invalid%s\\e\\\\osc-other\\e]8;;\\e\\\\\\n' "
                         f"'{fpath}'\n")
     seen = {}
+    st_box, wid_box, rect_box = [None], [None], [None]
 
     def cell(rect, opts, row, col):
         # The middle of a cell: the terminal is inset 8 px left and 6 px
@@ -5467,6 +5468,19 @@ def scenario_terminal_links():
         return handled(st, "pane", {"type": "select", "row": "e2"}) and logged(
             lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1"], "the terminal shown again", after=t)
 
+    def answer(t, which, what):
+        # The question a link asked after t, answered by a real click on
+        # its Open or Dismiss button, read from the page where it shows.
+        asked = logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, f"{what} asked about", after=t)
+        o = asked and options_until(st_box[0], lambda o: o.get("notice") and (o.get("askButtons") or {}).get(which),
+                                    f"{what}'s question shown")
+        if not o:
+            return None, o
+        bx, by = o["askButtons"][which]
+        xdo("mousemove", "--window", wid_box[0], str(int(rect_box[0][0] + bx)), str(int(rect_box[0][1] + by)),
+            "click", "1")
+        return asked, o
+
     def lane_after(t):
         # The page a new lane made after t: its entry-opened, or the error
         # page shown in its launcher's place.
@@ -5489,6 +5503,13 @@ def scenario_terminal_links():
             check("terminal links: control: the terminal's size and place were read", False, (opts, rect))
             return
         at = lambda row, col=4: cell(rect, opts, row, col)
+        st_box[0], wid_box[0], rect_box[0] = st, wid, rect
+        # Hovering a link shows its target: row 1's, not its shown text.
+        xdo("mousemove", "--window", wid, *at(1, 6))
+        seen["target1"] = options_until(st, lambda o: o.get("linkTarget") == "https://public.test:8443/tl-osc",
+                                        "row 1's target shown on hover")
+        xdo("mousemove", "--window", wid, *at(20, 60))
+        seen["target_gone"] = options_until(st, lambda o: o.get("linkTarget") is None, "the target gone off the link")
         # A plain click opens nothing.
         t = seen["plain"] = time.time()
         xdo("mousemove", "--window", wid, *at(0), "click", "1")
@@ -5553,7 +5574,16 @@ def scenario_terminal_links():
         # Row 4: a file: URL opens as typed.
         if not back_to_terminal(st):
             return
-        t = seen["t4"] = ctrl_click(wid, at(4))
+        t = seen["t4d"] = ctrl_click(wid, at(4))
+        seen["asked4d"], seen["question4"] = answer(t, "dismiss", "row 4")
+        seen["dismissed4"] = logged(lambda e: e["event"] == "terminal-link-dismissed" and e["t"] >= t,
+                                    "row 4's question dismissed", after=t)
+        watch_on(t, 1.5)  # the subject: nothing opens, asked or dismissed
+        seen["t4d_end"] = time.time()
+        # Another cell of the link: xterm.js hovers nothing when the mouse
+        # comes back to the cell it last hovered, after leaving the screen.
+        t = seen["t4"] = ctrl_click(wid, at(4, 7))
+        seen["asked4"], _ = answer(t, "open", "row 4 again")
         seen["reported4"] = wait_server(lambda p: p == "/report/file-page-loaded?tl", "row 4's file page", after=t)
         # Row 5: a password, untrusted: refused as typed.
         if not back_to_terminal(st):
@@ -5569,6 +5599,7 @@ def scenario_terminal_links():
         if not back_to_terminal(st):
             return
         t = seen["t6"] = ctrl_click(wid, at(6))
+        seen["q6"], _ = answer(t, "open", "row 6")
         seen["asked6"] = wait_until(lambda: next((e for e in server_log() if e["path"] == "/auth?n=tt" and e["t"] >= t
                                                   and e["auth"] == want_auth), None),
                                     "row 6 asked for with the sign-in", alive=CURRENT.get("proc"))
@@ -5577,6 +5608,7 @@ def scenario_terminal_links():
         if not back_to_terminal(st):
             return
         t = seen["t7"] = ctrl_click(wid, at(7))
+        answer(t, "open", "row 7")
         seen["link7"] = logged(lambda e: e["event"] == "terminal-link" and e["t"] >= t, "row 7's link", after=t)
         seen["reported7"] = wait_server(lambda p: p == "/report/file-page-loaded?osc", "row 7's file page", after=t)
         # Row 8: one to another host is refused, and opens nothing.
@@ -5631,6 +5663,29 @@ def scenario_terminal_links():
     a6 = seen.get("asked6")
     check("D249: trusted, the same link opens with the name and password as its sign-in, as typed",
           bool(a6) and a6.get("auth") == want_auth and bool(seen.get("signed6")), (a6, seen.get("signed6")))
+    tg, tgo = seen.get("target1") or {}, seen.get("target_gone") or {}
+    check("D249 (the Human, 2026-12-08): hovering an OSC 8 link shows its target address, not its shown text, "
+          "and leaving it hides it", tg.get("linkTarget") == "https://public.test:8443/tl-osc"
+          and "linkTarget" in tgo and tgo.get("linkTarget") is None, (tg.get("linkTarget"), tgo.get("linkTarget")))
+    q4 = seen.get("question4") or {}
+    early4 = between("t4d", "t4d_end", "terminal-link") + between("t4d", "t4d_end", "entry-opened")
+    check("D249: a file: link asks first, its notice naming the full target with Open and Dismiss, "
+          "and Dismiss opens nothing",
+          bool(seen.get("asked4d")) and fpage in (q4.get("notice") or "") and bool(seen.get("dismissed4"))
+          and bool(seen.get("t4d_end")) and not early4
+          and not [e for e in srv if e["path"] == "/report/file-page-loaded?tl" and e["t"] < seen.get("t4d_end", 0)],
+          (q4.get("notice"), early4))
+    a4 = seen.get("asked4")
+    opened4 = [e for e in ev if e["event"] == "terminal-link" and a4 and e["t"] >= a4["t"]][:1]
+    check("D249: ... and Open opens it, once asked, in a new lane (the page reports itself)",
+          bool(a4) and bool(opened4) and opened4[0]["detail"]["url"] == fpage and bool(seen.get("reported4")),
+          (a4 and a4["detail"], opened4))
+    q6 = seen.get("q6")
+    check("D249: a local-machine link (trusted, with its sign-in) asks first, and opens on Open",
+          bool(q6) and q6["detail"]["url"].startswith("http://ub-user:ub-pass@localhost:8080/auth?n=tt")
+          and bool(seen.get("asked6")), q6 and q6["detail"])
+    asked_public = [e["detail"]["url"] for e in ev if e["event"] == "terminal-link-asked" and "public.test" in e["detail"]["url"]]
+    check("D249: a public https link never asks (rows 0 and 1 opened straight away)", not asked_public, asked_public)
     cs = (seen.get("ctrl_selected") or {}).get("selection") or ""
     ctrl_opened = between("ctrl_drag", "ctrl_drag_end", "terminal-link") + between("ctrl_drag", "ctrl_drag_end", "entry-opened")
     check("D249: a drag with Ctrl held across a link selects its text and opens nothing",

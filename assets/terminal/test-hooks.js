@@ -58,6 +58,13 @@
             selection: made.getSelection(),
             linkCursor: screen ? getComputedStyle(screen).cursor : null,
             linkUnderlined: [...spans].some((s) => getComputedStyle(s).textDecorationLine.includes("underline")),
+            linkTarget: (() => { const t = document.getElementById("link-target"); return t && !t.hidden ? t.textContent : null; })(),
+            notice: (() => { const n = document.getElementById("notice"); return n && !n.hidden ? n.innerText : null; })(),
+            askButtons: (() => {
+              const r = (id) => { const b = document.getElementById(id); if (!b || !b.offsetParent) return null;
+                const x = b.getBoundingClientRect(); return [x.left + x.width / 2, x.top + x.height / 2]; };
+              return { open: r("ask-open"), dismiss: r("ask-dismiss") };
+            })(),
           };
         };
       }
