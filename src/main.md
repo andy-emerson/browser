@@ -3751,8 +3751,18 @@ primary selection (`wrapper::read_selection`, which on Linux has GTK
 read it, and calls back when the text comes) and sends the text back to
 itself as `TerminalSelection`, by the terminal's view key, so text that
 comes after the terminal was closed or replaced is a stale event, and
-dropped (`is_current`). An empty selection, or none (the Mac's), pastes
-nothing.
+dropped (`is_current`). Each click is numbered (`selection_asked`), and
+only the reply to the latest is pasted (`selection_read`): one that
+comes late, after another click, is logged (`terminal-selection-stale`)
+and dropped, so an old selection never lands after a newer one. An
+empty selection, or none (the Mac's), pastes nothing; one over the
+paste limit gets the page's too-large notice, and one that isn't text
+(bytes that aren't UTF-8) a notice saying so, each logged
+(`terminal-selection-refused`), before any text reaches the page. A drop
+refused before it reached the page (`TerminalRefused`: a name the shell
+can't be given exactly, or text over the limit; `viewer::dropped_text`)
+shows its notice the same way (`refuse_in_terminal`), logged as
+`terminal-drop-refused`.
 
 ```rust
 impl Browser {
@@ -7214,7 +7224,10 @@ for a disk mounted later. A test hook naming another program
 (`test_shell`, under "Test hooks") comes before either: the integration
 tests use it to run a known shell or a test program, and no setting is
 checked then. What is started is logged (`shell-started`, its program
-and arguments, and whether it is a login shell). It starts at 80 by 24, which is also xterm.js's own size
+and arguments, and whether it is a login shell). The program is settled
+before the terminal's view is built, since the view quotes a dropped
+file's name for it (`wrapper::build_terminal`, `viewer::shell_kind`):
+the test hook's program, the setting's, or the account's shell. It starts at 80 by 24, which is also xterm.js's own size
 before the page fits it; the page reports its size whenever that changes,
 once it has loaded too (`assets/terminal/terminal.html`). The shell's output
 and its end are sent as events with the view's key. A shell that couldn't

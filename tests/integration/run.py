@@ -5018,13 +5018,14 @@ def scenario_terminal_drops():
 
     1. A file whose name holds a quote, spaces, `$(...)`, backticks and a
        line break, dropped after a typed `ls -d `: its path shows at the
-       prompt quoted (`$'...'`, the line break as `\\x0A`), followed by a
-       space, and nothing runs (no `uid=` from the backticks' `id`, no new
-       prompt); then `; echo status-$?` and Enter: ls finds the file (status 0)
-       and the backticks and `$(...)` never ran.
+       prompt quoted (single quotes, the quote outside them as `\\'`, the
+       line break as `$'\\x0A'`), followed by a space, and nothing runs
+       (no `uid=` from the backticks' `id`, no new prompt); then
+       `; echo status-$?` and Enter: ls finds the file (status 0) and the
+       backticks and `$(...)` never ran.
     2. Two files at once, after `ls -d `: both paths, single-quoted, in
-       order, separated by a space, a quote inside the second closed and
-       escaped; Enter: ls finds both.
+       order, separated by a space, the quote in the second outside the
+       quotes, escaped; Enter: ls finds both.
     3. Two lines of text: the paste goes bracketed (its markers' 12 bytes
        more than the cleaned text) and waits at the prompt, neither line
        run; Enter runs both.
@@ -5273,7 +5274,9 @@ def scenario_middle_click_paste():
     paste gives the page the clipboard's text: what the code before task
     3 pasted); none of it reaches the shell as typed input (no
     terminal-input between the click and Enter); and it waits at the
-    prompt: neither line runs before Enter; both run after it."""
+    prompt: neither line runs before Enter; both run after it. Then a
+    selection of bytes that aren't UTF-8 (served as UTF8_STRING) is
+    refused, with the terminal's notice, and nothing is pasted."""
     TEXT = "echo one-$((5+5))\necho two-$((1+1))"
     primary = Clipboard(primary=True)
     clip = Clipboard()
@@ -7060,6 +7063,10 @@ def scenario_test_hooks():
 #                                 terminal types, or the primary selection a
 #                                 middle-click asked for, handed to its page
 #                                 to paste (its paste event follows)
+#   terminal-drop-refused {entry}; terminal-selection-refused {entry};
+#   terminal-selection-stale {entry}   a drop or a selection refused before
+#                                 reaching the page (its notice follows), or
+#                                 a selection's reply for an older click
 #   address        {url, domain, notice, terminal}   for the focused page
 #   layout         {width, height, bar, content}     content: the applied
 #                                 bounds of the selected row's first (left,

@@ -394,9 +394,11 @@ What a page's view or shell reports:
 - `Terminal`: a validated message from a terminal view's page.
 - `TerminalDrop`: the text a drop from outside onto a terminal types
   (`terminal_drops`, below; D221), for its page to paste.
-- `TerminalSelection`: the primary selection's text, read for a
-  terminal's middle-click (`read_selection`, by platform; D222), for its
-  page to paste.
+- `TerminalRefused`: a drop onto a terminal refused before it reached
+  the page, with the notice its page is to show, if any (D221).
+- `TerminalSelection`: what reading the primary selection gave, for a
+  terminal's middle-click (`read_selection`, by platform; D222), with the
+  number of the click it answers (`asked`), for its page to paste.
 - `Launcher`: a validated message from a launcher view's page (D118).
 - `Grid`: a validated message from a table's grid page (W6; `grid.md`).
 - `TableReply`: a table's reader answered, or opened its file or counted
@@ -1064,6 +1066,10 @@ What the drop carried becomes text (`terminal_drops`), which goes to main
 as `TerminalDrop`, and from there to the page, which pastes it as it
 pastes the clipboard (`main.md`, "Terminal messages"): the paste guard
 stands between a drop and the shell as between a paste and the shell.
+`shell` is the program the terminal runs, whose name says how a file's
+name is quoted (`viewer::shell_kind`), and is named in the notice of a
+drop refused for it; a refused drop goes to main as `TerminalRefused`,
+with what the page is to show.
 
 ```rust
 pub fn build_terminal(container: &Container, to: &ViewSender, shell: &str) -> wry::Result<WebView> {
@@ -1088,10 +1094,12 @@ pub fn build_terminal(container: &Container, to: &ViewSender, shell: &str) -> wr
 ```
 
 `terminal_drops` is what a terminal does with a drag from outside, given
-where to send the text it types: it takes a drop that makes text
-(`viewer::dropped_text`: a file's quoted path, or the text itself),
-sends that text and says it took it, and refuses a drop that makes none,
-so its source is told nothing was dropped.
+the shell and where to send what came of it: it takes a drop that makes
+text (`viewer::dropped_text`: a file's quoted path, or the text itself),
+sends that text and says it took it. It refuses a drop that makes none
+silently, and one refused for a reason the user should see (a name the
+shell can't be given exactly, text over the paste limit) with that
+reason sent on; either way its source is told nothing was dropped.
 
 ```rust
 fn terminal_drops(shell: viewer::ShellKind, send: impl Fn(Result<String, viewer::DropRefused>) + 'static) -> Drops {

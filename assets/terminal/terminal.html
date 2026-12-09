@@ -112,8 +112,11 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // can read: WebKit's own middle-click paste gives the paste event the
   // clipboard's text instead. So it is stopped here, at the button's
   // release, and Rust asked for the selection, which comes back through
-  // window.mako.paste. WebKit's paste is stopped always; Rust is asked
-  // only while no program has the mouse, or with Shift held.
+  // window.mako.paste. WebKit's paste is stopped always, since xterm.js
+  // doesn't stop it with Shift held or in X10 mouse mode. While a program
+  // has the mouse (mouseTrackingMode), the middle-click is the program's,
+  // which xterm.js sends it, and nothing is pasted unless Shift is held;
+  // otherwise Rust is asked.
   document.addEventListener("mouseup", (e) => {
     if (e.button !== 1) return;
     e.preventDefault();
@@ -122,8 +125,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 
   // A drop from outside never reaches the page: Rust takes it natively and
   // gives the page its text (window.mako.paste, below). A drag that starts
-  // in the page itself does reach it on Linux, and is stopped here, so nothing is
-  // dropped into xterm.js's text area.
+  // in the page itself does reach it on Linux, and is stopped here, so
+  // nothing is dropped into xterm.js's text area.
   for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
 
   const decoder = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));

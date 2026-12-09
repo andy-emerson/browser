@@ -852,9 +852,16 @@ as its `file:` URL, a link) or one text (`wrapper::Carried`). A local
 shell (`shell_quote`); anything else, a link or text, is itself, as it
 is, and the paste guard cleans it. The items are joined by single
 spaces, and a path at the end is followed by one, so the cursor waits
-after it, ready for the next argument. A drop whose text is only white
-space types nothing, and is refused, so its source is told nothing was
-dropped. Where the drag started doesn't matter here, unlike on the bar
+after it, ready for the next argument.
+
+A drop is refused, its source told nothing was dropped (`DropRefused`),
+when its text is only white space, which types nothing; when its text
+is over the paste limit (`MAX_PASTE_BYTES`), which the page would refuse
+anyway, measured here so no larger text is built into the call to the
+page; and when a path's name can't be typed exactly for the shell
+(below). The last two say so in the terminal's notice (`to_page`): the
+page's own too-large notice, as for a paste, or words naming the shell.
+Where the drag started doesn't matter here, unlike on the bar
 and the launcher (D147): a `file:` link dragged from one of our pages
 becomes a path at the prompt, which runs nothing until the user presses
 Enter.
@@ -865,6 +872,20 @@ remove (text such as `file:///a` + line break + `b` is text, not the path
 `/ab`), and no query, fragment or broken `%` escape. Its escapes are
 decoded to bytes, not to a string, since a file's name on Linux is bytes
 and need not be UTF-8.
+
+How a name is quoted depends on the shell (`ShellKind`), known by its
+program's name (`shell_kind`): bash, zsh, ksh and mksh read `$'…'`
+(`Ansi`); fish reads its own escapes (`Fish`); any other (`sh`, `dash`,
+a program the browser doesn't know) is held to what POSIX `sh` reads
+(`Posix`). The shell is the one the terminal started (the Shell setting,
+the account's, or a test's; `main.md`, "A terminal"), not whatever is
+running in it when the drop comes: a fish started from bash at the
+prompt gets bash's quoting.
+
+`Selection` is what a read of the primary selection gives, for a
+middle-click (D222; `main.md`, "Terminal messages"): its text, or that
+it isn't text (bytes that aren't UTF-8), which the terminal's notice
+says in the words of `SELECTION_NOT_TEXT`.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -971,7 +992,34 @@ fn percent_decode(s: &str) -> Option<Vec<u8>> {
 }
 ```
 
-`shell_quote` quotes a name for the shell.
+`shell_quote` gives a name as one word the shell reads back as exactly
+its bytes, with nothing in it run, or nothing if the shell can't be
+given it exactly. The word is built from three kinds of piece:
+
+- Text in single quotes, holding neither a quote nor a backslash: every
+  one of these shells reads it as it is (`$`, backticks, `"`, `*`, `!`
+  and spaces included). A backslash can't go inside them, since fish
+  reads `\\` and `\'` there as escapes: in a name such as
+  `x\';echo PWNED;#` the quote would end the word, and fish run the rest.
+- A quote or a backslash, outside the quotes, escaped: `\'` and `\\`,
+  which every one of these shells reads as the character itself.
+- Bytes the paste guard would remove or change (a line break, a tab,
+  another control character, a hidden character, a space other than the
+  plain one: `survives_paste`), or that aren't UTF-8, also outside the
+  quotes: `$'\xHH'` for `Ansi`, fish's `\XHH` for `Fish`, each byte its
+  two hex digits. So the word holds nothing the guard touches and no line
+  break, and a name with a line break can't end the line and run what
+  follows. `$'…'` holds only these escapes, never a quote, so a shell
+  that misreads it (`dash` reads `$'…'` as `$` and plain quotes, so a
+  quote in there would end the word) still can't leave it. For `Posix` there is no such escape, and a name needing one
+  isn't quoted at all: its drop is refused.
+
+So a name that needs no escapes is typed exactly in every one of these
+shells; one
+that does is exact in bash, zsh, ksh, mksh and fish, and refused for any
+other. The unit tests run bash, zsh, fish, dash and `sh` on crafted
+names and check each byte comes back and nothing runs; ksh and mksh are
+named from their documentation, not run.
 
 ```rust
 pub fn shell_quote(name: &[u8], shell: ShellKind) -> Option<String> {
@@ -1085,7 +1133,9 @@ is text for the page to paste as it pastes the clipboard, through the
 paste guard: what a drop typed (`dropped_text`, D221) or the primary
 selection a middle-click asked for (D222), sent by main
 (`main.md`, "Terminal messages"); it goes as a JSON string, so no text
-can end the call.
+can end the call. `TooLarge` shows the page's own notice for a paste
+over the limit, and `Notice` a notice in the words given, for a drop or
+a selection refused before it reached the page.
 
 ```rust
 use base64::Engine as _;

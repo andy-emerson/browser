@@ -2406,7 +2406,11 @@ pub fn guard_drags(
 ## The primary selection
 
 `read_selection` reads the primary selection, what a middle-click pastes
-(D222), and hands its text to `done` when GTK has it.
+(D222), and hands what it holds to `done` when GTK has it: first as
+`UTF8_STRING`, whose bytes are the text if they are UTF-8 and otherwise
+`NotText`; if the owner offers no `UTF8_STRING` (an older program's
+`STRING` only), as any text GTK can convert; nothing if there is no
+selection, or none GTK can read as text.
 
 ```rust
 pub fn read_selection(done: impl FnOnce(Option<mako::viewer::Selection>) + 'static) {
