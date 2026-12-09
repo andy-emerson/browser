@@ -1896,11 +1896,34 @@ impl Drop for PidCounterLock {
 
 fn pid_counter_lock() -> PidCounterLock {
     use std::os::fd::AsRawFd;
-    let path = std::env::temp_dir().join("mako-ns-last-pid.lock");
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    // SAFETY: the file's own descriptor, open for as long as the lock.
-    assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0, "take the PID counter's lock");
-    PidCounterLock(file)
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    const PATH: &str = "/tmp/mako-ns-last-pid.lock";
+    const TRIES: usize = 1_200;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(PATH)
+        .unwrap_or_else(|e| panic!("open the PID counter's lock {PATH} (a symbolic link there isn't followed): {e}"));
+    let meta = file.metadata().unwrap_or_else(|e| panic!("read {PATH}'s metadata: {e}"));
+    // SAFETY: geteuid can't fail.
+    let me = unsafe { libc::geteuid() };
+    assert!(
+        meta.is_file() && meta.uid() == me,
+        "{PATH} isn't a file of this user's (uid {}, not {me}): remove it, or find who made it",
+        meta.uid()
+    );
+    for _ in 0..TRIES {
+        // SAFETY: the file's own descriptor, open for as long as the lock.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return PidCounterLock(file);
+        }
+        let error = std::io::Error::last_os_error();
+        assert_eq!(error.raw_os_error(), Some(libc::EWOULDBLOCK), "take the PID counter's lock {PATH}: {error}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the PID counter's lock {PATH} was held by another process for {} s: is a test run stuck?", TRIES / 10)
 }
 
 fn last_pid() -> Option<i32> {
@@ -1939,9 +1962,13 @@ counter can't be written (not root).
 ```rust
 #[test]
 fn the_pid_counter_is_put_back_when_the_start_panics() {
-    let Some(before) = last_pid() else {
+    if last_pid().is_none() {
         eprintln!("\n*** SKIPPED the_pid_counter_is_put_back_when_the_start_panics: can't read {LAST_PID}. NOTHING WAS CHECKED. ***\n");
         return;
+    }
+    let _alone = pid_counter_lock();
+    let Some(before) = last_pid() else {
+        panic!("{LAST_PID} could be read, and then not");
     };
     let to = before.saturating_sub(10_000).max(1);
     let ended = std::panic::catch_unwind(|| with_pid_counter_at::<()>(to, || panic!("between the rewind and the putting back")));

@@ -786,7 +786,7 @@ fn a_stopped_reader_sends_nothing_not_even_that_it_opened() {
 
 #[cfg(feature = "test-hooks")]
 #[test]
-fn a_reader_stopped_in_its_whole_read_s_batches_sends_nothing_after_it() {
+fn a_reader_stopped_during_its_batch_read_sends_nothing_after_it() {
     let folder = Folder::new("stopped-mid");
     let path = big_csv(&folder, 200_000);
     let run = |stop: table::Stop| {

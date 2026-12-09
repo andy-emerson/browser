@@ -445,41 +445,47 @@ impl Sorts for Sheet {
             self.sorted = None;
             return Ok(at.map_or(0, |at| at as usize));
         }
-        let fresh = match self.sorted {
-            Some(_) => None,
-            None => Some(self.table.whole()?),
-        };
-        let Some(whole) = fresh.as_ref().or(self.sorted.as_ref().map(|(whole, _)| whole)) else {
-            return Err(NotHeld::Failed(table::Error("no table held to sort".into())));
-        };
-        #[cfg(feature = "test-hooks")]
-        {
-            self.fault.0 += 1;
-            assert!(self.fault.1 != Some(self.fault.0), "a fault put in the sort by the tests");
-        }
         let stop = self.table.stop().clone();
-        let sorted = table::reserve_sort(whole.sort_estimate(keys)).and_then(|_reserved| Ok(whole.sorted_until(keys, None, &stop)?));
-        match sorted {
-            Ok(order) => {
-                let place = at.and_then(|at| order.iter().position(|&r| r == at)).unwrap_or(0);
-                match fresh {
-                    Some(whole) => self.sorted = Some((whole, order)),
-                    None => {
-                        if let Some((_, held)) = self.sorted.as_mut() {
-                            *held = order;
-                        }
-                    }
-                }
-                Ok(place)
+        let place = |order: &[u32]| at.and_then(|at| order.iter().position(|&r| r == at)).unwrap_or(0);
+        let made = match &mut self.sorted {
+            Some((whole, held)) => {
+                #[cfg(feature = "test-hooks")]
+                fault(&mut self.fault);
+                ordered(whole, keys, &stop).map(|order| {
+                    let at = place(&order);
+                    *held = order;
+                    at
+                })
             }
-            Err(e) => {
-                if stop.stopped() {
-                    self.sorted = None;
-                }
-                Err(e)
+            None => {
+                let whole = self.table.whole()?;
+                #[cfg(feature = "test-hooks")]
+                fault(&mut self.fault);
+                ordered(&whole, keys, &stop).map(|order| {
+                    let at = place(&order);
+                    self.sorted = Some((whole, order));
+                    at
+                })
             }
+        };
+        if made.is_err() && stop.stopped() {
+            self.sorted = None;
         }
+        made
     }
+}
+```
+
+```rust
+fn ordered(whole: &Whole, keys: &[SortKey], stop: &table::Stop) -> Result<Vec<u32>, NotHeld> {
+    let _reserved = table::reserve_sort(whole.sort_estimate(keys))?;
+    Ok(whole.sorted_until(keys, None, stop)?)
+}
+
+#[cfg(feature = "test-hooks")]
+fn fault((calls, at): &mut (usize, Option<usize>)) {
+    *calls += 1;
+    assert!(*at != Some(*calls), "a fault put in the sort by the tests");
 }
 ```
 
