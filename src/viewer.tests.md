@@ -714,8 +714,9 @@ or dropped, the `//` stops being required, or whitespace passes.
 ```rust
 #[test]
 fn a_terminal_opens_only_web_and_file_links() {
-    for url in ["https://x.test/a?b#c", "http://localhost:8080/", "file:///tmp/a.txt", "HTTPS://X.TEST/", "File:///tmp/", "file://host/tmp/a"] {
-        assert!(terminal_link(url), "{url}");
+    let link = |u: &str| terminal_link(u, Some("myhost"));
+    for url in ["https://x.test/a?b#c", "http://localhost:8080/", "file:///tmp/a.txt", "HTTPS://X.TEST/", "File:///tmp/"] {
+        assert_eq!(link(url).as_deref(), Some(url), "{url}");
     }
     for url in [
         "javascript:alert(1)",
@@ -734,8 +735,36 @@ fn a_terminal_opens_only_web_and_file_links() {
         "https://x.test/\u{7f}",
         " https://x.test/",
     ] {
-        assert!(!terminal_link(url), "{url:?}");
+        assert_eq!(link(url), None, "{url:?}");
     }
+}
+```
+
+A `file://` link names a host, or none. No host, `localhost` and this
+machine's own name (as `ls --hyperlink` writes it) are this machine,
+and the link opens as the plain local address, `file:///` and the path,
+query and all; any other host is refused, since GIO would open the same
+path on this machine while the address's checks read it as remote.
+Without a name of its own, only no host and `localhost` are local.
+This fails if another host is opened, or the machine's own name isn't
+made the plain local address.
+
+```rust
+#[test]
+fn a_terminal_file_link_is_local_or_refused() {
+    let link = |u: &str| terminal_link(u, Some("MyHost"));
+    assert_eq!(link("file:///tmp/a").as_deref(), Some("file:///tmp/a"));
+    assert_eq!(link("file://localhost/tmp/a").as_deref(), Some("file:///tmp/a"));
+    assert_eq!(link("FILE://LOCALHOST/tmp/a").as_deref(), Some("file:///tmp/a"));
+    assert_eq!(link("file://myhost/tmp/a%20b?x#y").as_deref(), Some("file:///tmp/a%20b?x#y"));
+    assert_eq!(link("file://myhost").as_deref(), Some("file:///"));
+    for url in ["file://otherhost/tmp/a", "file://myhost.example/tmp/a", "file://127.0.0.1/tmp/a", "file://myhos/tmp"] {
+        assert_eq!(link(url), None, "{url}");
+    }
+    assert_eq!(terminal_link("file://myhost/tmp/a", None), None, "no name of its own: only localhost is local");
+    assert_eq!(terminal_link("file://localhost/tmp/a", None).as_deref(), Some("file:///tmp/a"));
+    assert_eq!(terminal_link("file://x/tmp/a", Some("")), None);
+    assert!(own_host_name().is_some_and(|h| !h.is_empty()), "this machine has a name");
 }
 ```
 
@@ -1281,7 +1310,9 @@ refused, saying so. Dropped text still goes, through the paste guard.
 fn a_file_dropped_on_a_shell_mako_doesnt_know_is_refused() {
     let tcsh = shell_kind("/usr/bin/tcsh");
     assert_eq!(dropped_text(&["file:///tmp/plain".to_string()], false, tcsh), Err(DropRefused::UnknownShell));
-    assert_eq!(dropped_text(&["https://x.test/a".to_string()], false, tcsh), Err(DropRefused::UnknownShell));
+    assert_eq!(dropped_text(&["https://x.test/a".to_string()], false, tcsh), Err(DropRefused::UnknownShellLink));
+    let notice = DropRefused::UnknownShellLink.to_page("/usr/bin/tcsh");
+    assert!(matches!(notice, Some(ToPage::Notice(ref t)) if t.contains("tcsh") && t.contains("a link")), "{notice:?}");
     assert_eq!(shell_quote(b"/tmp/plain", tcsh), None);
     assert_eq!(dropped_text(&["echo hi!".to_string()], true, tcsh), Ok("echo hi!".into()));
     let notice = DropRefused::UnknownShell.to_page("/usr/bin/tcsh");

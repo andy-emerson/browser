@@ -661,11 +661,33 @@ isn't a link either: the address field reads such text as a search
 ```rust
 pub const TERMINAL_LINK_SCHEMES: [&str; 3] = ["http", "https", "file"];
 
-pub fn terminal_link(url: &str) -> bool {
-    let Some((scheme, rest)) = url.split_once(':') else { return false };
-    rest.starts_with("//")
+pub fn terminal_link(url: &str, own_host: Option<&str>) -> Option<String> {
+    let (scheme, rest) = url.split_once(':')?;
+    let ok = rest.starts_with("//")
         && TERMINAL_LINK_SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s))
-        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+    if !ok {
+        return None;
+    }
+    if !scheme.eq_ignore_ascii_case("file") {
+        return Some(url.to_string());
+    }
+    let after = &rest[2..];
+    let (host, path) = after.find('/').map_or((after, ""), |at| after.split_at(at));
+    if host.is_empty() {
+        return Some(url.to_string());
+    }
+    let local = host.eq_ignore_ascii_case("localhost")
+        || own_host.is_some_and(|own| !own.is_empty() && host.eq_ignore_ascii_case(own));
+    local.then(|| format!("file://{}", if path.is_empty() { "/" } else { path }))
+}
+
+pub fn own_host_name() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer is valid for its length, which is what is passed.
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+    let end = buf.iter().position(|&b| b == 0)?;
+    ok.then(|| String::from_utf8(buf[..end].to_vec()).ok()).flatten().filter(|h| !h.is_empty())
 }
 ```
 
@@ -963,6 +985,7 @@ pub enum DropRefused {
     Name,
     Link,
     UnknownShell,
+    UnknownShellLink,
 }
 
 impl DropRefused {
@@ -979,6 +1002,9 @@ impl DropRefused {
             ))),
             DropRefused::UnknownShell => Some(ToPage::Notice(format!(
                 "Drop refused: {name}, this terminal's shell, isn't one Mako can quote a file's name for, so nothing was typed."
+            ))),
+            DropRefused::UnknownShellLink => Some(ToPage::Notice(format!(
+                "Drop refused: {name}, this terminal's shell, isn't one Mako can quote a link for, so nothing was typed."
             ))),
         }
     }
@@ -1002,7 +1028,7 @@ pub fn dropped_text(items: &[String], dropped_as_text: bool, shell: ShellKind) -
         let path = local_file(item);
         last_was_word = path.is_some() || !dropped_as_text;
         if last_was_word && shell == ShellKind::Unknown {
-            return Err(DropRefused::UnknownShell);
+            return Err(if path.is_some() { DropRefused::UnknownShell } else { DropRefused::UnknownShellLink });
         }
         match path {
             Some(path) => text.push_str(&shell_quote(&path, shell).ok_or(DropRefused::Name)?),

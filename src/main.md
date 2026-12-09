@@ -3866,15 +3866,20 @@ impl Browser {
         if !matches!(self.running.get(id), Some(Running::Terminal(_))) {
             return;
         }
-        if !viewer::terminal_link(url) {
+        let Some(url) = viewer::terminal_link(url, viewer::own_host_name().as_deref()) else {
             testlog::event!("terminal-link-refused", { "entry": id, "url": url });
             return;
-        }
+        };
         testlog::event!("terminal-link", { "entry": id, "url": url });
+        let passwords = self.maker.looser(ui::Member::AddressPasswords);
+        if ui::user_address(&url, wrapper::LOADS_FOLDERS, passwords) == Err(ui::Refused::Folder) {
+            self.notify(ui::NoticeKind::Refused(ui::Refused::Folder));
+            return;
+        }
         self.ui.rows.set_tab(ui::Tab::Open);
         self.ui.rows.new_launcher();
         self.apply();
-        self.navigate_typed(url, false, None);
+        self.navigate_typed(&url, false, None);
     }
 
     fn handle_output(&mut self, id: &str, bytes: Vec<u8>) {

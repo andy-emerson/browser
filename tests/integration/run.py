@@ -5408,6 +5408,15 @@ def scenario_terminal_links():
     ]
     links = WORK / f"terminal-links-{time.time_ns()}.txt"
     links.write_text("\n".join(rows) + "\n")
+    # Rows 7 and 8, by bash, which knows the machine's name as the browser
+    # does ($HOSTNAME): OSC 8 file: links as `ls --hyperlink` writes them,
+    # to this machine (the file page, ?osc) and to another host.
+    fpath = fpage[len("file://"):].split("?")[0]
+    osc_file = WORK / f"terminal-links-{time.time_ns()}.sh"
+    osc_file.write_text("printf '\\e]8;;file://%s%s\\e\\\\osc-file\\e]8;;\\e\\\\\\n' \"$HOSTNAME\" "
+                        f"'{fpath}?osc'\n"
+                        "printf '\\e]8;;file://other.invalid%s\\e\\\\osc-other\\e]8;;\\e\\\\\\n' "
+                        f"'{fpath}'\n")
     seen = {}
 
     def cell(rect, opts, row, col):
@@ -5463,8 +5472,8 @@ def scenario_terminal_links():
         wid = window_id()
         if not (wid and new_terminal(st) and screen_until(st, lambda t: t.strip(), "the shell's prompt")):
             return
-        st.send("type", f"clear; cat '{links}'\r")
-        if not screen_until(st, lambda t: "auth?n=tt" in t and "js-link" in t and t.startswith(rows[0]), "the links"):
+        st.send("type", f"clear; cat '{links}'; bash '{osc_file}'\r")
+        if not screen_until(st, lambda t: "osc-other" in t and "js-link" in t and t.startswith(rows[0]), "the links"):
             return
         opts = options(st, "the size")
         a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
@@ -5497,6 +5506,19 @@ def scenario_terminal_links():
         xdo("keyup", "ctrl")
         seen["hover_up"] = options_until(st, lambda o: o.get("linkCursor") != "pointer" and not o.get("linkUnderlined"),
                                          "Ctrl let go")
+        # A drag with Ctrl held selects, and opens nothing.
+        t = seen["ctrl_drag"] = time.time()
+        xdo("mousemove", "--window", wid, x0, y0)
+        xdo("keydown", "ctrl")
+        xdo("mousedown", "1")
+        xdo("mousemove", "--window", wid, x1, y0)
+        xdo("mouseup", "1")
+        xdo("keyup", "ctrl")
+        seen["ctrl_selected"] = options_until(st, lambda o: o.get("selection"), "after the Ctrl-drag")
+        watch_on(t, 1.5)  # the subject: nothing opens
+        seen["ctrl_drag_end"] = time.time()
+        xdo("mousemove", "--window", wid, *at(12, 20), "click", "1")
+        options_until(st, lambda o: not o.get("selection"), "the selection cleared again")
         # Row 0: a URL in the text.
         t = seen["t0"] = ctrl_click(wid, at(0))
         seen["link0"] = logged(is_event("terminal-link", entry="e1"), "row 0's link", after=t)
@@ -5544,6 +5566,20 @@ def scenario_terminal_links():
                                                   and e["auth"] == want_auth), None),
                                     "row 6 asked for with the sign-in", alive=CURRENT.get("proc"))
         seen["signed6"] = logged(is_event("typed-sign-in", host="localhost"), "row 6's sign-in answered", after=t)
+        # Row 7: an OSC 8 file: link to this machine, by its name, opens.
+        if not back_to_terminal(st):
+            return
+        t = seen["t7"] = ctrl_click(wid, at(7))
+        seen["link7"] = logged(lambda e: e["event"] == "terminal-link" and e["t"] >= t, "row 7's link", after=t)
+        seen["reported7"] = wait_server(lambda p: p == "/report/file-page-loaded?osc", "row 7's file page", after=t)
+        # Row 8: one to another host is refused, and opens nothing.
+        if not back_to_terminal(st):
+            return
+        t = seen["t8"] = ctrl_click(wid, at(8))
+        seen["refused8"] = logged(lambda e: e["event"] == "terminal-link-refused" and e["t"] >= t, "row 8 refused",
+                                  after=t)
+        watch_on(t, 1.5)  # the subject: no lane opens
+        seen["t8_end"] = time.time()
 
     log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log) if log else []
@@ -5588,6 +5624,19 @@ def scenario_terminal_links():
     a6 = seen.get("asked6")
     check("D249: trusted, the same link opens with the name and password as its sign-in, as typed",
           bool(a6) and a6.get("auth") == want_auth and bool(seen.get("signed6")), (a6, seen.get("signed6")))
+    cs = (seen.get("ctrl_selected") or {}).get("selection") or ""
+    ctrl_opened = between("ctrl_drag", "ctrl_drag_end", "terminal-link") + between("ctrl_drag", "ctrl_drag_end", "entry-opened")
+    check("D249: a drag with Ctrl held across a link selects its text and opens nothing",
+          cs.startswith("https://pu") and bool(seen.get("ctrl_drag_end")) and not ctrl_opened, (cs, ctrl_opened))
+    l7 = seen.get("link7")
+    check("D249: an OSC 8 file: link naming this machine (as ls --hyperlink writes it) opens as the local address",
+          bool(l7) and l7["detail"]["url"] == "file://" + fpath + "?osc" and bool(seen.get("reported7"))
+          and commits(log, lambda u: u == "file://" + fpath + "?osc") != [], l7 and l7["detail"])
+    r8 = seen.get("refused8")
+    late8 = between("t8", "t8_end", "entry-opened") + between("t8", "t8_end", "terminal-link")
+    check("D249: an OSC 8 file: link to another host is refused and opens nothing",
+          bool(r8) and r8["detail"]["url"].startswith("file://other.invalid/") and bool(seen.get("t8_end")) and not late8,
+          (r8 and r8["detail"], late8))
 
 
 def scenario_pane_and_navigator():
