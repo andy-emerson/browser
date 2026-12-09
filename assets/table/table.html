@@ -37,10 +37,10 @@ body { display: flex; flex-direction: column; }
 /* The query bar, where Excel's formula bar is: the selected cell's name in
    a box of its own on the left, the filter field filling the rest (W7,
    D255: the bar is the filter field, and no longer shows the cell's
-   value), and the filter's message on it. On the Sidebar's ground, the
+   value); the filter's message goes under it. On the Sidebar's ground, the
    two fields white (dark: the bar's field), edged in the Sidebar's line;
    the focused field outlined as a focused header is. The bar is one line
-   high, so the grid under it never moves. */
+   high; the grid under it moves down only while a message shows. */
 #bar { flex: none; display: flex; align-items: stretch; gap: 6px; height: calc(1.4em + 15px); padding: 3px 6px;
   background: var(--chrome); border-bottom: 1px solid var(--line); }
 #name { flex: none; width: 96px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 5px;
@@ -50,6 +50,10 @@ body { display: flex; flex-direction: column; }
   background: var(--field); color: var(--text); font: inherit; unicode-bidi: isolate; }
 #filter:focus-visible { outline: 2px solid var(--mark); outline-offset: -1px; }
 #filter::placeholder { color: var(--quiet); }
+/* The filter's message (an error, in words): a line of its own under the
+   bar, shown only when there is one, wrapped rather than cut, its left
+   edge under the filter field, three lines at most and then scrolled, so
+   a long message can be read whole and the bar keeps its one line. */
 #note { flex: none; max-height: calc(3 * 1.4em + 6px); padding: 2px 6px 4px 108px; overflow-y: auto;
   background: var(--chrome); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; font-style: italic;
   white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
@@ -671,10 +675,13 @@ body { display: flex; flex-direction: column; }
     select(row, col);
   }, true);
 
-  // Enter: the field's text, unless it is the filter applied and no
-  // message is showing. Escape: the field and its message emptied, and the
-  // filter cleared if one is applied or asked for (else any waiting is
-  // dropped).
+  // Enter (not while an input method is composing): the field's text,
+  // unless it is the filter last asked for (waiting, running or applied:
+  // wanted) and no message is showing. Escape: the field and its message
+  // emptied; a filter running is cancelled (the reader stops it and
+  // answers filter-stopped), and the filter cleared if one is applied or
+  // running (else any waiting is dropped). A failure answered once Escape
+  // has queued the clear isn't shown.
   const filter = $("filter");
   const filtering = () => changing && sentKind === "filter";
   function wanted() {

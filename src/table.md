@@ -1946,7 +1946,11 @@ takes the pool and how to ask, and `whole_within` a fixed figure, with a
 pool of its own, for the tests. A read stops, as an error (`STOPPED`),
 once the table's `Stop` is set (`stop_with`; the grid sets it when its
 page goes): the CSV and JSON walk checks it every 1,024 records, the
-byte scan every megabyte, and a whole read before each batch. In a
+byte scan every megabyte, and a whole read before each batch. `Stop::or`
+makes a stop that is set when either of two is: the grid's filter runs
+under its reader's stop or its own cancel (`grid.md`, "Sorting and
+filtering"), and setting the one made sets the cancel, never the
+reader's. In a
 test-hooks build a `Stop` can be made to stop itself at its nth check
 (`Stop::after`) and counts its checks (`Stop::checks`), so the tests can
 stop a read or a sort at a known point; those tests run only in a
@@ -3282,14 +3286,21 @@ impl Whole {
 
 `filtered` first checks every value against its column's type
 (`check_filter`), so a value that doesn't parse is an error even on a
-table with no rows, and then works a batch at a time, checking the stop
-before each (`filtered_until`; the grid's reader passes its own), so
-what it holds beyond the table is one batch's comparison and the row
-numbers kept. `filter_estimate` is what a filter reserves before it
-runs (`grid.md`, "Sorting and filtering"): 4 bytes a row for the rows
-kept, and twice the widest column of any one batch for that batch's
-comparison (a text-held column parsed to numbers can be larger than its
-text). That bound is reasoned from what the code holds, not measured.
+table with no rows, and then works a batch at a time (`filtered_until`;
+the grid's reader passes its stop), checking the stop before each batch
+and at every part of the filter's tree within it, so a stop or a cancel
+ends a long filter within one comparison. In a batch each column the
+filter names is made ready to compare once (`column_in`: parsed, for a
+text-held column, and with -0.0 made 0.0, below) and shared by every
+comparison of it, so a run of 2,000 `OR`s on one column parses it once
+a batch, not 2,000 times. What a filter holds beyond the table is one
+batch's compared columns and its bitmaps, and the row numbers kept.
+`filter_estimate` is what a filter reserves before it runs (`grid.md`,
+"Sorting and filtering"): 12 bytes a row for the row numbers kept (4 a
+row, up to three times that while the list doubles as it grows), and
+twice the columns the filter names in the batch where they are largest
+(a text-held column parsed to numbers can be larger than its text).
+That bound is reasoned from what the code holds, not measured.
 The same check is made on the `Table`, before it is read whole
 (`Table::check_filter`, with the columns the grid shows and whether they
 are held as text), so a wrong value is answered at once, not after a
@@ -3300,6 +3311,14 @@ is and `OR` true where either is. So each part gives two bitmaps, the
 rows where it is true and those where it is false, and only the rows
 where the whole filter is true are kept. `IS NULL` is true of an empty
 cell, and of a text-held value that doesn't parse (below).
+
+Floating-point values compare as SQL compares them, with Arrow's
+kernels' one exception mended: those order by IEEE 754's total order, in
+which -0.0 is below 0.0, so `x = 0` would miss a -0.0 and `x >= 0` drop
+it. Both the column (`unsigned_zero`, in `column_in`) and the value
+(`literal`) have -0.0 made 0.0 before comparing. NaN is left as Arrow's
+total order has it, which is PostgreSQL's: NaN equals NaN and is above
+every other number, so `x >= 0` keeps it and `x = 'NaN'` finds it.
 
 ```rust
 impl Whole {
@@ -3711,10 +3730,15 @@ Anything else is an error, in words for the bar: what doesn't parse
 (sqlparser's own message, "the end" for the end of the text), what is
 left after the expression, a column that isn't there (and, for a
 double-quoted name compared with a column, that a value is written in
-single quotes), a comparison with `NULL` (never true: use `IS NULL`), a
-comparison of two columns, and any other form (a function, `IN`,
-`BETWEEN`, arithmetic), named with the part that isn't part of a filter,
-cut at 60 characters. Blank text is no filter (`None`).
+single quotes, on either side), a comparison with `NULL` (never true:
+use `IS NULL`), a comparison of two columns, and any other form (a
+function, `IN`, `BETWEEN`, arithmetic), named with the part that isn't
+part of a filter, cut at 60 characters, and the subset in a few words.
+A column whose name is also a word of SQL's (`where`, `user`) can't be
+written bare: when an error's text would parse with such names in double
+quotes (`quoted_keywords`, by sqlparser's own tokens), the error says
+so, naming the column. A value echoed in a type's error (`literal`) is
+cut at 60 characters too. Blank text is no filter (`None`).
 
 A run of `AND`s, or of `OR`s, is one level of the parsed expression per
 term; it is collected without recursion and built back as a balanced
@@ -3947,8 +3971,9 @@ fn cut_text(text: &str) -> String {
 }
 ```
 
-Four of the filter's behaviours wait on the Human's ruling (W7), kept
-to three functions so the ruling is a few lines here:
+Four questions about the filter wait on the Human's ruling (W7). Their
+answers go in three functions, the two about LIKE in one, so the ruling
+is a few lines here:
 
 - `column_named`: whether a bare column name ignores case, as SQL's do.
   For now a name matches only as written.

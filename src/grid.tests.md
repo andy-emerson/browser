@@ -892,7 +892,8 @@ filter's. Then, through `answer` and `Fake`: a failure's message is
 inert and the reader goes on; a refusal for memory names the file; a
 panic is answered as refused, every ask of it. A `Sheet` checks a
 filter's text before reading the table whole, and clearing a filter
-none was set on reads nothing whole.
+none was set on reads nothing and counts nothing (no counts in its
+answer).
 
 ```rust
 #[test]
@@ -1043,6 +1044,10 @@ fn a_filter_that_panics_after_the_table_is_held_leaves_the_rows_and_the_sort_as_
     worker.join().unwrap();
 }
 ```
+
+A filter cancelled before it starts (its cancel taken first) is
+answered `filter-stopped`, the sorted rows the earlier filter kept stay
+as they were, and the next filter runs.
 
 ```rust
 #[test]

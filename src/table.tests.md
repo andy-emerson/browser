@@ -2502,6 +2502,14 @@ fn a_typed_filter_on_a_csv_file_compares_numbers_and_dates_as_such() {
 }
 ```
 
+A column named like a word of SQL's gets the hint to double-quote it
+when quoting makes the text parse, and none where it wouldn't help; a
+value too long to show is cut in its type's error; -0.0 equals 0 and
+NaN sorts above every number, as in PostgreSQL; a filter stops at its
+stop, and a cancel stops the work, not the reader (`Stop::or`). In a
+test-hooks build, a filter checks its stop at every part of its tree,
+and stops inside a batch.
+
 ```rust
 #[test]
 fn a_column_named_like_a_word_of_sql_s_is_hinted_into_double_quotes() {

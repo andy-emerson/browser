@@ -6846,10 +6846,12 @@ reader has replied so far, and from then on each reply as it comes
 (`table_reply`); its background is read, for the outline, as a
 launcher's is. Its asks go to its reader. Each is logged for the tests
 (`grid-ready`, `grid-ask`, a header's sort with its column as `sort`, a
-filter with the length of its text as `filter`, not the text), and so
+filter with the length of its text as `filter`, not the text, and a
+cancel as `cancel`), and so
 is each reply (`grid-reply`, what it answered and how many lines, a
 sort's keys and the selected row's new place, a filter's rows kept and
-the table's, a failure's or refusal's text; not the file's text), whose
+the table's, a failure's or refusal's text, a stopped filter's seq; not
+the file's text), whose
 time the tests measure a scroll by.
 
 A sort or a filter the reader refuses (`grid::Reply::SortRefused`,
@@ -11093,7 +11095,9 @@ fn log_focus_probe(browser: &Browser, label: String) {
 the browser's own (`GRID`), not the grid page's: the bar's cell name,
 the filter field's text (`filter`) and rectangle (`filter_rect`, in the
 window's coordinates, for the tests to click), the bar's message
-(`note`), and whether it says a sort or filter is running (`busy`); the
+(`note`) and whether it is shown whole (`note_whole`: nothing of it cut
+or scrolled out of its box), and whether it says a sort or filter is
+running (`busy`); the
 count's status; whether the grid shows its
 error page, and that page's heading, file and message; how many elements
 in the grid's drawing area are none of the page's own (`strays`: each the

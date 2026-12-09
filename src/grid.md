@@ -106,13 +106,17 @@ ready, and ask for:
   `left` to `right` (`right` excluded), all counted from 0;
 - `cell`: the value of row `row` in column `col`, whole as the reader
   gives it (the page no longer asks for one: the bar, which showed it,
-  is the filter field, D255);
+  is the filter field, D255; left for W7's task 5, which shows long
+  values in the grid, to use or remove);
 - `sort`: column `col`'s header was clicked (or pressed: Enter or Space
   on it), with the selected row, `row`, so the reply can say where that
   row's data went ("Sorting and filtering");
 - `filter`: the filter field's `text`, entered (Enter) or cleared
   (Escape: empty text), with the selected row, `row`, as for `sort`. Its
-  length is bounded only by the message's.
+  length is bounded only by the message's;
+- `cancel`: stop the filter asked for as `seq` (Escape while it runs).
+  Main gives it to the reader at once (`Reader::cancel`), not through
+  the queue the reader takes asks from, which waits while a filter runs.
 
 Each ask carries the page's number for it, `seq`, which its reply carries
 back, so the page knows which ask a reply answers.
@@ -349,7 +353,11 @@ many rows are kept and how many the table has (`Filtered`: N of M); or
 why not (`NotFiltered`): the text is wrong (`Wrong`: it doesn't parse,
 names no column, or holds a value its column's type can't read, all
 found before the table is read), or the table can't be held (`NotHeld`).
-Either way the rows and their order are unchanged.
+Either way the rows and their order are unchanged. A filter whose
+cancel was asked for (`Cancels`, below) stops at its next check and
+leaves them unchanged too. `Filtered`'s counts are none only for a clear
+with no table held, where the page has the count already or is still
+waiting on it, and no count is made for it.
 
 `Sheet` is the reader's table, its sort keys, the rows its filter kept
 and their order (`Held`, while any is set). Its first sort or filter reads the
@@ -358,7 +366,13 @@ in the memory available now, less what other tables' reads and sorts
 have reserved (D256; `table.md`, "Available memory"); this runs on the
 reader's thread, as every read does, never on the browser's. A filter
 first reserves what it can allocate (`Whole::filter_estimate`), and
-keeps the rows it is true of, in the file's order. Every sort,
+keeps the rows it is true of, in the file's order. Two things a
+filter holds aren't in any reservation: the rows a filter kept stay held
+(4 bytes a row) while the next sort reserves only its own estimate, and
+a table held stays held while a later filter or sort reserves its own.
+Both are memory already in use, which the system's figure of what is
+available, read just before each reservation, has already taken off.
+Every sort,
 the first and each after it, first reserves what it can allocate
 (`Whole::sort_estimate`: its key columns joined or parsed, and the
 order), checked against the memory available then, so a further key
@@ -382,9 +396,18 @@ are made, so a sort or filter
 that fails or panics part way (an error, a refusal for memory, or a
 fault) leaves the table, the rows and the order there were, which the
 keys the reader keeps and the marks and count the page shows still
-describe. Stopped, the table is dropped instead. In a test-hooks build,
-`panic_in_sort` puts a fault in the nth sort or filter made with the
-table held.
+describe. Stopped (its page gone), the table is dropped instead; a
+cancelled filter leaves it held. In a test-hooks build, `panic_in_sort`
+puts a fault in the nth sort or filter that gets as far as holding its
+table.
+
+Escape while a filter runs cancels it (`cancel`, above): its whole read,
+its filter and its sort run under the reader's stop or the filter's own
+(`table::Stop::or`), `Cancels` holds the filter running and the highest
+seq cancelled, so a cancel that comes before its filter starts stops it
+as it starts, and the filter is answered `filter-stopped`. The page then
+asks for the clear it queued. No timer is involved: the stop is checked
+where the read and the filter already check it.
 
 Nothing of a sort or a filter is saved (D257): the reader and the page
 hold it, so a table opens unsorted and unfiltered, with an empty field,
@@ -651,7 +674,7 @@ own:
   gives it (Parquet and Arrow IPC; `rows`, none for CSV and JSON until
   counted), and the reader's cut, `limit` (`table::MAX_CHARS`), which
   the page no longer shows (the bar's note on a cut value went with the
-  cell's value, D255);
+  cell's value, D255; left for task 5, as `cell` is);
 - `failed`: the file couldn't be opened (a bad, truncated or wrong-format
   file, a file not there), with the reader's error: the page shows its
   error page instead of the grid;
@@ -674,12 +697,14 @@ own:
   the page keeps its order and its headers' marks, and main says it in a
   notice (`main.md`, "A table");
 - `filtered`: a `filter` ask done (or a filter cleared), with the rows
-  now shown (`rows`, N), the table's (`total`, M) and where the selected
-  row's data now is; the page shows "N of M rows" while a filter is set;
+  now shown (`rows`, N), the table's (`total`, M; both none for a clear
+  with no table held) and where the selected row's data now is; the page
+  shows "N of M rows" while a filter is set;
 - `filter-failed`: a `filter` ask whose text is wrong, with why, inert:
   the bar says it, and nothing else changes;
 - `filter-refused`: a `filter` ask refused, with why, as `sort-refused`
-  is, and said in a notice the same way.
+  is, and said in a notice the same way;
+- `filter-stopped`: a `filter` ask cancelled: nothing changes.
 
 `script` is each as the page's own call, `window.mako.take`, with the
 reply as JSON, which is a JavaScript expression: its strings can hold no
@@ -906,9 +931,11 @@ the cell waiting with it, and every reply after `sorted` or `filtered`
 is in the new order: the page drops the rows it had when either comes,
 and asks again. The page sends one `sort` or `filter` at a time and
 waits for its answer, so the row it sends is always a place in the
-order the reader has. Once a filter is answered, the rows are not
-counted again (below): the `filtered` reply has given the table's count,
-and a count then would be the filter's.
+order the reader has. Once a filter is answered with counts, the rows
+are not counted again (below): the `filtered` reply has given the
+table's count, and a count then would be the filter's. A `cancel` that
+comes through the queue (main doesn't send one there) is taken as main's
+is.
 
 A CSV or JSON file's rows are counted once the page has been sent the
 first rows it asked for, and only while no ask is waiting: the first
@@ -983,8 +1010,10 @@ fn answer(
 ```
 
 `sorted` answers one `sort`: the click's next state of `Sort`, kept only
-if the source sorts by it. `filtered` answers one `filter`; a panic on
-its path is caught as a sort's is.
+if the source sorts by it. `filtered` answers one `filter`, under its
+own cancel (`Cancels::start`); a panic on its path is caught as a
+sort's is, and a filter that ended in an error after its cancel was set
+is answered `filter-stopped`.
 
 ```rust
 pub const PANICKED: &str = "the sort failed unexpectedly";
