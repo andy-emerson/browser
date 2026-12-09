@@ -61,14 +61,23 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // (javascript:, data:, ...) opens nothing and never shows as a link on
   // hover, though xterm.js still draws its dashed underline.
   //
-  // The hover shows (CSS, above) while the pointer is over a link that
+  // Hovering a link that opens shows its target address (#link-target,
+  // lower left), with or without the modifier, so an OSC 8 link whose
+  // text differs from where it leads can be read before a click (the
+  // Human, 2026-12-08). It is plain text on one line, and an address over
+  // 300 characters is cut in the middle. Leaving the link hides it.
+  //
+  // The pointer and underline show (CSS, above) while the pointer is over a link that
   // opens and the modifier is held: held is read from every key and mouse
   // event; for the modifier's own key, from whether it went down or up,
   // since its own event may report the modifiers as they were before it
   // (GTK's does). Leaving
   // the window lets it go. A known limit (seen once on Linux): a row
   // xterm.js draws again while it is hovered loses its hover underline
-  // until the mouse moves; the hand stays.
+  // until the mouse moves; the hand stays. Another (seen once): after the
+  // mouse leaves the screen (over the notice, say), xterm.js hovers
+  // nothing if it comes back to the very cell it last hovered, so a
+  // Ctrl-click there does nothing until the mouse moves a cell.
   const MAC = navigator.platform.startsWith("Mac");
   const LINK = /^(?:https?|file):\/\/[^\s\x00-\x1f\x7f-\x9f]*$/i;
   const held = (e) => (MAC ? e.metaKey : e.ctrlKey) === true;
@@ -122,6 +131,13 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // phase, before the action itself runs; a paste hides it as it starts
   // (paste, below), so a paste that is too large again shows its notice
   // afresh.
+  // The notice also asks about a link that reaches a file or this
+  // machine or the local network (ask, called by Rust; main.md,
+  // "Terminal messages"): it names the full address, with Open and
+  // Dismiss. Open sends `open-asked`, which carries no address: Rust
+  // opens the one it asked about. Dismiss, a key, or a click anywhere but
+  // the notice, sends `ask-dismissed`, and nothing opens. A click on the
+  // notice itself leaves it while it asks, so its buttons can be pressed.
   const noticeText = document.getElementById("notice-text");
   const actions = document.getElementById("notice-actions");
   let asking = false;

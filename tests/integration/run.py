@@ -5398,7 +5398,14 @@ def scenario_terminal_links():
     Row 7 opens the file page at the plain local address (file:///…?osc);
     row 8 is refused (terminal-link-refused) and no lane opens.
     The terminal row is selected again (the pane's select) before each
-    click after the first lane opens."""
+    click after the first lane opens.
+
+    The Human's ruling of 2026-12-08: hovering row 1 shows its target
+    (…/tl-osc), not its text, and leaving it hides it. A link to a file
+    or to this machine asks first, in the terminal's notice, naming the
+    full address, with Open and Dismiss, each pressed by a real click:
+    row 4 Dismissed opens nothing; row 4 again, Open opens it; rows 6
+    and 7 open on Open. Rows 0 and 1, public, never ask."""
     import base64
     reset_server_log()
     want_auth = "Basic " + base64.b64encode(b"ub-user:ub-pass").decode()

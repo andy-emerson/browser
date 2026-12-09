@@ -353,7 +353,9 @@ once the loop has ended, when there is no one left to tell.
   Markdown has made this run, the only ones that open as a document ("A
   new document"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
-  hands it to that page's load (`load_user`);
+  hands it to that page's load (`load_user`); and `link_asked`, the one
+  terminal link a terminal's notice asks about, with that terminal
+  ("Terminal messages");
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
@@ -3787,8 +3789,23 @@ refusal (`user_address`) and the folder notice, and no
 decision is `terminal_link_opens`, given the engine's answer
 (`wrapper::LOADS_FOLDERS`) as a parameter, so its test runs on Linux
 (`main.tests.md`); the folder refusal itself happens only on the Mac.
-Any other link is opened as New and then the address typed would open
-it: a new lane, placed and selected as New's is, with the pane on its
+A link the typed checks take that reaches what a page's link may not
+(`reaches_past_a_page`, with the tests the browser already applies to
+pages: `ui::page_may_hand` for a `file:` address, D147, and
+`viewer::is_local_network` for a host on this machine or the local
+network, D20, D223; the Human's ruling, 2026-12-08) is not opened
+straight away: the terminal's notice names its full address and asks,
+with Open and Dismiss (`ToPage::AskOpen`), logged `terminal-link-asked`.
+Main keeps the one address asked about, with the terminal that asked
+(`link_asked`); a new question replaces it. The page's answer carries no
+address: `open-asked` opens the address kept, if that terminal asked
+it and still runs (`asked_link_answered`); `ask-dismissed` (Dismiss, a
+key, a click elsewhere) drops it, logged `terminal-link-dismissed`.
+Nothing is remembered: the next click on the same link asks again. A
+link the typed checks refuse is never asked about: it goes on to be
+refused as typed, below. Every link that opens, asked about or not
+(`open_link_lane`), is logged `terminal-link` and opened as New and
+then the address typed would open it: a new lane, placed and selected as New's is, with the pane on its
 Open tab (as `open_lane` does), its launcher built, and the
 address typed over that launcher (`navigate_typed`, as Home's address
 is typed). So it takes every check a typed address takes and nothing
@@ -3931,6 +3948,15 @@ impl Browser {
     }
 }
 ```
+
+`terminal_link_opens` is the decision, apart from the browser so it is
+tested on its own (`main.tests.md`): the link refused
+(`viewer::terminal_link`), a folder the engine shows nothing for, a
+question, or the address to open. A password before a local host is a
+question only when the trust switch's member would let it load; at the
+safer form it is refused as typed. `reaches_past_a_page` reads the
+address as the URL parser does, so the scheme's letter case doesn't
+matter.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -574,7 +574,12 @@ accepted (D7). A terminal view may say it is ready, and send:
   it;
 - `open-link`: the address of a link the user ⌘-clicked (Mac) or
   Ctrl-clicked (Linux) in the terminal (D249, below), which main opens
-  (`main.md`, "Terminal messages"); the session ignores it too;
+  or asks about (`main.md`, "Terminal messages"); the session ignores it
+  too;
+- `open-asked` and `ask-dismissed`: the user's answer to the question a
+  link asked (Open, or Dismiss or any other action), carrying no
+  address: main acts on the one it asked about; the session ignores
+  them;
 - `ack`: how many bytes of output the view has drawn. The shell's output is
   paused while too much of it is sent but not yet drawn (below), and
   these acknowledgements let it continue.
@@ -649,7 +654,11 @@ selects text. The page finds them with xterm.js's own link support
 (`assets/terminal/terminal.html`) and sends the address; main opens it
 by the path every typed address takes, so the trust switch, the
 local-file rules (D88) and every refusal apply as they do to an address
-typed.
+typed. Hovering a link shows its target address, so an OSC 8 link whose
+text says one thing and leads to another can be read before a click;
+and a link that would reach what a page's link may not, a `file:`
+address or this machine or the local network, asks before it opens
+(the Human, 2026-12-08; `main.md`, "Terminal messages").
 
 Only web and file addresses are links: `http://`, `https://` and
 `file://`, the scheme in any letter case (`terminal_link`). Anything
@@ -1256,7 +1265,10 @@ selection a middle-click asked for (D222), sent by main
 (`main.md`, "Terminal messages"); it goes as a JSON string, so no text
 can end the call. `TooLarge` shows the page's own notice for a paste
 over the limit, and `Notice` a notice in the words given, for a drop or
-a selection refused before it reached the page.
+a selection refused before it reached the page. `AskOpen` is the
+question a link reaching past a page's reach asks (`main.md`,
+"Terminal messages"): the page shows its full address with Open and
+Dismiss; the address goes as a JSON string.
 
 ```rust
 use base64::Engine as _;
