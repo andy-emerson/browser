@@ -2211,6 +2211,18 @@ fn a_sort_s_estimate_counts_its_keys_and_its_order() {
 }
 ```
 
+A sort's own peak (`SORT_HEADROOM`), not run by default: the file
+`MAKO_PEAK_FILE` names is read whole, the freed heap is handed back
+(`malloc_trim`) and the peak reset (`clear_refs`, 5), and one set of
+keys (`MAKO_PEAK_KEYS`, by its number) is sorted; the peak above the
+resident memory before it, over `sort_estimate`, is printed. Each set
+runs in a process of its own: run together, a sort is served from what
+an earlier one freed and reads low. The files are `peak_fixtures`'s:
+
+```text
+for f in $MAKO_PEAK_DIR/*; do for k in 0 1 2 3 4; do MAKO_PEAK_KEYS=$k MAKO_PEAK_FILE=$f cargo test --release --lib table::tests::sort_peak_measure -- --ignored --nocapture | grep "sort peak"; done; done
+```
+
 ```rust
 fn resident_now() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -2265,6 +2277,11 @@ fn sort_peak_measure() {
     }
 }
 ```
+
+In a test-hooks build, a read and a sort stopped at a known check (half
+way through the checks an unstopped one makes, and at each of a
+two-key sort's five) end there, as `STOPPED`, having made no check
+after it: nothing is read or sorted past the point the stop was seen.
 
 ```rust
 #[cfg(feature = "test-hooks")]

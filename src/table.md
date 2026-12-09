@@ -1936,13 +1936,18 @@ doesn't say enough to bound it:
   decompression stops at those lengths, so this is an upper bound on the
   buffers.
 
-`whole` asks the system for the memory available (`available_memory`)
-and reserves in the process's `MEMORY` (below); `whole_in` takes the
-figure and the pool, and `whole_within` the figure alone, with a pool of
-its own, for the tests. A read stops, as an error (`STOPPED`), once the
-table's `Stop` is set (`stop_with`; the grid sets it when its page goes):
-the CSV and JSON walk checks it every 1,024 records, the byte scan every
-megabyte, and a whole read before each batch. The table's own state is
+`whole` reserves in the process's `MEMORY` (below), asking the system
+for the memory available (`available_memory`) just before it reserves,
+after the count and the estimate's byte scan, which can take seconds, so
+a read that ended meanwhile is counted as what it holds; `whole_in`
+takes the pool and how to ask, and `whole_within` a fixed figure, with a
+pool of its own, for the tests. A read stops, as an error (`STOPPED`),
+once the table's `Stop` is set (`stop_with`; the grid sets it when its
+page goes): the CSV and JSON walk checks it every 1,024 records, the
+byte scan every megabyte, and a whole read before each batch. In a
+test-hooks build a `Stop` can be made to stop itself at its nth check
+(`Stop::after`) and counts its checks (`Stop::checks`), so the tests can
+stop a read or a sort at a known point. The table's own state is
 unchanged by either, so a refused or failed table still pages as before.
 
 ```rust
@@ -2870,16 +2875,42 @@ impl Stop {
 
 What is available is the system's, so two tables read whole at once
 would each see the memory the other is about to take. So each whole read
-and each sort reserves what the check asked for (its estimate times
-`HEADROOM`) in a `Pool`, the process's `MEMORY`, for as long as it runs
-(`Reservation`, dropped when it ends, failed or not), and the check is
-against what is available less what is reserved. The reservation is
+and each sort reserves what its check asked for in a `Pool`, the
+process's `MEMORY`, for as long as it runs (`Reservation`, dropped when
+it ends, failed or not), and the check is against what is available less
+what is reserved: a read its estimate times `HEADROOM`, a sort its own
+estimate (below) times `SORT_HEADROOM`. The reservation is
 conservative: while a read runs, what it has taken already shows in
 both the system's figure and the reservation. `Whole::sort_estimate` is
 what a sort can allocate: for each key column, its arrays as held (a
 join copies them, and a dictionary's ranks and joined values are less)
 plus 9 bytes a row (a parsed number or date and its null bit, or a
 larger text array's wider offsets), and 4 bytes a row for the order.
+
+`SORT_HEADROOM`, 1.5, is chosen above what a sort was measured to take
+(`sort_peak_measure` in `table.tests.md`; release build, Linux, glibc;
+one sort in a process of its own after the table's whole read, the freed
+heap handed back and the peak reset first; the peak of resident memory
+above where it was, over `sort_estimate`), on the files the read's peak
+was measured on, by 29 sets of keys:
+
+| File | Keys | Peak ÷ estimate |
+|---|---|---|
+| Parquet, 150,000 distinct 500-byte values (plain) | id | 1.12 |
+| the same | word; word, id | 0.77; 0.76 |
+| CSV, the rule table, 1,000,000 rows | id; price; name | 0.88; 0.74; 0.65 |
+| the same | day, name; day, price, name | 0.51; 0.45 |
+| JSON, the rule table | id; price; name | 0.82; 0.68; 0.60 |
+| Parquet, the rule table | id; price; name; day, name | 0.64; 0.63; 0.63; 0.57 |
+| Arrow IPC, the rule table | any of five | 0.20 to 0.28 |
+| Parquet, 1 KB values as a dictionary, 1 and 2 row groups | word; word, id; id | 0.17; 0.22 to 0.23; 0.60 to 0.63 |
+
+The worst, 1.12, is a small table's (3.6 MB over 3.2 MB), where what
+the allocator keeps counts most; on the million-row tables the worst is
+0.88. Run with every key set in one process, the peaks read lower (to
+0): the allocator served the sort from memory the read had freed, so
+each set runs alone. As with the reads' 4.5, these are some files on one
+machine, not a proof, and nothing has been measured on a Mac.
 
 **Linux:** `MemAvailable` from `/proc/meminfo`, the kernel's estimate of
 what can be allocated without swapping. It is the whole machine's, so it

@@ -748,6 +748,13 @@ fn the_reader_sorts_a_csv_file_and_pages_it_in_that_order() {
 }
 ```
 
+A reader stopped before it starts (its page gone at once) sends
+nothing, not even that the file opened. In a test-hooks build, one
+stopped half way through its first sort's checks sends that the file
+opened and nothing after it, and makes no check past the one that
+stopped it. A sort that panics is answered as refused, every ask of it,
+and the reader goes on to the next.
+
 ```rust
 fn big_csv(folder: &Folder, rows: usize) -> PathBuf {
     let mut text = String::from("n,name\n");

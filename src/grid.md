@@ -340,7 +340,9 @@ the first and each after it, first reserves what it can allocate
 (`Whole::sort_estimate`: its key columns joined or parsed, and the
 order), checked against the memory available then, so a further key
 column on a table held whole can still be refused for memory; the
-reservation ends with the sort. The whole table is kept while
+reservation ends with the sort. A sort reserves 1.5 times its estimate
+(`table::SORT_HEADROOM`, measured in `table.md`), where a read reserves
+4.5 times its own (D256). The whole table is kept while
 any column is sorted, so a second header or a change of direction sorts
 again without reading the file (the timings are `table.md`'s), and is
 dropped once every header is unsorted: paging then reads the file again,
@@ -354,9 +356,13 @@ table opens unsorted, after a restart or when opened again.
 
 The page shows "Sorting…" in the query bar from a header's ask until its
 answer, as a first sort of a large file takes seconds (no timer: set as
-the ask goes, cleared as the answer comes). If the selection was moved
-while the sort ran, it stays where it was moved (that place, in the new
-order) rather than going to where the row selected at the click went.
+the ask goes, cleared as the answer comes). Every ask is answered, sorted
+or refused: a panic on the sort's path is caught and answered as a
+refusal ("the sort failed unexpectedly", `PANICKED`), and the reader
+goes on. If the selection was moved to another row while the sort ran,
+it stays on that row's place (in the new order) rather than going to
+where the row selected at the click went; a move within the row (another
+column) doesn't count.
 Only the first sorted header has `aria-sort` (ARIA allows one); each
 header's button is named for assistive technology with its sort and its
 place among the keys ("name, sorted ascending, 2nd"), and the visible
@@ -546,11 +552,13 @@ and a read far down a file not walked yet (`table.md`: a few hundred
 milliseconds for 100 MB) never hold up the browser's thread. The asks
 come through a channel (`ask`); dropping the `Reader` (its page closed or
 reloaded) closes it and stops the reader (`table::Stop`): a count's walk,
-a byte scan or a whole read in progress ends at its next check (each
-1,024 records, each megabyte, each batch; measured in
-`a_dropped_reader_stops_its_whole_read_and_sends_nothing_more`: 2 to 5 ms
-after the drop, against 0.65 s for the read), nothing more is sent, and
-the thread ends and closes the file. Its replies would be dropped anyway,
+a byte scan, a whole read or a sort in progress ends at its next check
+(each 1,024 records, each megabyte, each batch; a sort before and after
+each key column's join and the sort itself), the table it held is
+dropped, nothing more is sent (no reply of any kind, the file's opening
+included, once stopped), and the thread ends and closes the file. What
+isn't interrupted: the file's open and its sample read (at most a
+megabyte or so), and a sort's own ordering once it has begun. Its replies would be dropped anyway,
 as a closed or reloaded view's events are (`main.md`, "A table"); not
 sending them also keeps a stopped read's error from being sent as a
 refusal.

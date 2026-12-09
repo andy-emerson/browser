@@ -41245,7 +41245,14 @@ def scenario_table_sort_keys():
     page after keys typed after it (a press into the query bar reached
     the page about 0.6 and 1.1 s after GTK had it, in two logged runs,
     after Enter), and a press there takes the focus off the header, as
-    any click on the page's ground does."""
+    any click on the page's ground does.
+
+    The far check waits for the focus on header 34 before it waits for
+    the rows that show it (a probe could land before the last Tab). Then
+    the wide file again: a real click on the first header only partly in
+    view (the page's right edge from the arrangement) sorts that column,
+    so whatever scrolling the press's focus causes doesn't lose the click
+    (whether WebKitGTK focuses a button on a press isn't checked here)."""
     folder = table_folder()
     path = folder / "keys.csv"
     path.write_text(SORT_CSV)
