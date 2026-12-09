@@ -494,6 +494,8 @@ body { display: flex; flex-direction: column; }
       asked = null;
       select(sel.row === sentRow ? reply.row : sel.row, sel.col);
     } else if (reply.type === "filtered") {
+      // The field takes the text that ran (raw), unless the user has
+      // changed it since the ask or a newer filter waits.
       const ranFrom = sentFilter;
       if (typeof reply.text === "string") {
         if (filter.value === ranFrom && !queued.some((q) => q.filter !== undefined)) filter.value = reply.text;
@@ -708,7 +710,10 @@ body { display: flex; flex-direction: column; }
   const filtering = () => changing && sentKind === "filter";
   const plural = (n, one, many) => `${fmt(n)} ${n === 1 ? one : many}`;
   // A choice's button: the filter asked again, with the choice for its
-  // column.
+  // column; a filter waiting is dropped (the choice supersedes it).
+  // Change (forget) also puts back in the field the text the user typed
+  // before a rewrite, and clears the line it said, so a later sort
+  // doesn't say the forgotten choice again.
   const choose = (label, text, column, choice) => ({
     label,
     act: () => {
@@ -792,6 +797,7 @@ body { display: flex; flex-direction: column; }
     note.scrollTop = 0;
     if (lines.length && note.scrollHeight > note.clientHeight) note.tabIndex = 0;
     else note.removeAttribute("tabindex");
+    // A button that had the focus is gone with the line: the field takes it.
     if (hadFocus) filter.focus();
   }
   function wanted() {

@@ -114,8 +114,8 @@ ready, and ask for:
 - `filter`: the filter field's `text`, entered (Enter) or cleared
   (Escape: empty text), with the selected row, `row`, as for `sort`, and
   the choices the user just made in the message line (`choose`, none
-  unless a button was pressed: a column and `numbers`, `text`, `number`
-  or `forget`). Its length is bounded only by the message's;
+  unless a button was pressed: a column and `numbers`, `booleans`,
+  `text`, `number` or `forget`). Its length is bounded only by the message's;
 - `cancel`: stop the filter asked for as `seq` (Escape while it runs).
   Main passes it on only for the filter it last saw asked
   (`TableView::filtering`, `main.md`) and gives it to the reader at once
@@ -365,17 +365,24 @@ is), applies it to every later filter on the column, and says so each
 time in `filtered` (`Said`), where the page shows it with a Change
 button that forgets it and asks again. A choice that rewrites the value
 (quotes put on or taken off) comes back as the text that ran
-(`Filtered::text`), which the page puts in the field, so the field
-always holds what ran.
+(`Filtered::text`, raw: only messages are made inert), which the page
+puts in the field, unless the user has changed the field since the ask
+or another filter is waiting, so the field holds what ran. Change puts
+back the text the user typed before the rewrite and asks again.
 
 A cell that doesn't read as its column's inferred type (`table.md`,
-"Comparing text-held values") is left out of a filter's comparisons and
-sorted last; the reader counts such cells in each column a filter
-compares or a sort orders by (`unread`, kept per column, as the table
-doesn't change) and sends the counts (`Unread`) with `filtered` and
-`sorted`, which the page says in the message line ("2 cells in price
-aren't numbers: left out", "… sorted last"). Treating such a column as
-text instead isn't offered.
+"Comparing text-held values"), or as the kind a choice compares a text
+column as, is empty to a filter's comparisons and sorted last. The
+reader marks such cells in each column a filter compares or a sort
+orders by (`unreadable`: a mask a column and kind, 1 bit a row, kept by
+the sheet as the table doesn't change, made under the filter's cancel)
+and sends the counts (`Unread`, and a choice's `Said`) with `filtered`
+and `sorted`: for a filter, all such cells and those of them in rows
+it kept, so the page can say which were left out with their rows and
+which were read as empty and kept (by `IS NULL`, or an `OR` that found
+the row another way): "2 cells in price aren't numbers: left out",
+"… 1 left out, 1 read as empty", or for a sort "… sorted last".
+Treating such a column as text instead isn't offered.
 
 `Sorts` is a source that can be put in an order and filtered: `sort`
 takes the keys (none for the file's own order) and the row selected, by
@@ -888,13 +895,13 @@ own:
 - `filtered`: a `filter` ask done (or a filter cleared), with the rows
   now shown (`rows`, N), the table's (`total`, M; both none for a clear
   with no table held), where the selected row's data now is, the text
-  that ran (`text`, inert), each column's choice applied (`said`, with
-  the rows left out when compared as numbers) and the compared columns'
-  unread cells (`unread`); the page shows "N of M rows" while a filter
+  that ran (`text`, raw), each column's choice applied (`said`, with the
+  cells that didn't read as the chosen kind and how many of them are in
+  kept rows) and the compared columns' unread cells (`unread`, likewise); the page shows "N of M rows" while a filter
   is set;
 - `filter-asked`: a `filter` ask that needs a choice (`asked`: each
-  column, its name, which mismatch, `text-number` or `number-text`, and
-  the value), run not at all;
+  column, its name, which mismatch, `text-number`, `text-boolean` or
+  `number-text`, and the value), run not at all;
 - `filter-failed`: a `filter` ask whose text is wrong, with why, inert:
   the bar says it, and nothing else changes;
 - `filter-refused`: a `filter` ask refused, with why, as `sort-refused`
@@ -966,6 +973,10 @@ megabyte or so), and a sort's own ordering once it has begun. Its replies would 
 as a closed or reloaded view's events are (`main.md`, "A table"); not
 sending them also keeps a stopped read's error from being sent as a
 refusal.
+
+In a test-hooks build, `Reader::open_stopped` opens a reader under a
+given stop (one with a hook), so a test can hold a filter in its work
+and cancel it through the reader, as the page does.
 
 If the thread can't be started, the page is told the file couldn't be
 opened, with the system's error.

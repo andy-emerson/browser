@@ -463,6 +463,9 @@ fn with_no_data_folder_from_the_system_nothing_is_moved() {
 }
 ```
 
+A table's cancel from its page is passed to the reader only for the
+filter the page last asked for.
+
 ```rust
 #[test]
 fn a_table_s_cancel_is_passed_on_only_for_the_filter_last_asked() {

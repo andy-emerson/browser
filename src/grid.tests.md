@@ -1158,8 +1158,11 @@ row left out; the answer is kept for a later filter on the column; a
 `forget` asks again; compared as text, the text that ran comes back
 quoted. Two number columns with quoted values are asked about, one
 question each; used as numbers, the text comes back unquoted, and
-price's cell that isn't a number is counted, for the filter and for a
-sort by price.
+price's cell that isn't a number is counted, left out by one filter and
+kept (read as empty) by one with `IS NULL`, and for a sort by price.
+`true` against the text column is asked about and, compared as true or
+false, finds nothing (no zip is either) and counts every cell. The text
+that ran comes back raw, a tab a tab.
 
 ```rust
 #[test]
@@ -1218,6 +1221,12 @@ fn a_value_that_doesnt_fit_is_asked_about_and_the_answer_is_kept_for_its_column(
     assert_eq!(text, "zip\t= '1'", "the text that ran comes back raw, a tab a tab");
 }
 ```
+
+A cancel asked of the `Reader` reaches its cancels before `ask`
+returns, not through the reader's queue, and the filter it names is
+answered stopped. In a test-hooks build, a filter cancelled through the
+reader while a stop hook holds it in its work stops, and leaves the
+rows the earlier filter kept.
 
 ```rust
 #[test]

@@ -719,8 +719,9 @@ web view, the reader that holds the file (`grid::Reader`), and the
 reader's replies held until the grid's page is ready (`pending`, `None`
 once it is), as a terminal's session holds its shell's output, and the
 seq of the filter its page last asked for (`filtering`): a cancel from
-the page is passed to the reader only for that filter, so a page can't
-cancel one it never asked for.
+the page is passed to the reader only for that filter
+(`cancels_filter`), so a page can't cancel one it never asked for, nor
+an earlier one.
 
 ```rust
 struct TableView {
@@ -11111,6 +11112,13 @@ fn log_focus_probe(browser: &Browser, label: String) {
     }
 }
 ```
+
+`grid-key` dispatches a keydown on the focused table's filter field,
+with the `key`, `keyCode` and `isComposing` (`composing`) given, as an
+input method's would come, and logs `grid-key` with what the event
+held once dispatched (`result`), so a scenario can see Enter ignored
+while composing. A person's keys come through `xdotool`; no input
+method runs in the test display.
 
 `grid` logs what the focused table's grid shows (W6), read by a script of
 the browser's own (`GRID`), not the grid page's: the bar's cell name,

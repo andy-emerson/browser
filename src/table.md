@@ -3330,7 +3330,7 @@ the grid's reader passes its stop), checking the stop before each batch
 and at every part of the filter's tree within it, so a stop or a cancel
 ends a long filter within one comparison. In a batch each column the
 filter names is made ready to compare once (`column_in`: parsed, for a
-text-held column, or as numbers for `CompareNumbers`, and with NaN and
+text-held column, or as another kind for `CompareAs`, and with NaN and
 -0.0 made canonical, below) and shared by every comparison of it, so a
 run of 2,000 `OR`s on one column parses it once a batch, not 2,000
 times; a test-hooks build counts the preparations (`Whole::parses`). What a filter holds beyond the table is one
@@ -3360,7 +3360,9 @@ with different payloads differ. So `canonical` makes every NaN the
 ordinary NaN and -0.0 0.0, in every column a filter or a sort compares
 (`compared`, so the sort's keys too, dictionaries of floats included)
 and in a filter's value (`literal`). It copies a column only when one
-of its values needs it. Then `x = 0` keeps -0.0, ties between -0.0 and
+of its values needs it, and a dictionary only once however many
+batches share it (`Whole::mended`, keyed by the dictionary; the sort's
+ranks then still see one dictionary). Then `x = 0` keeps -0.0, ties between -0.0 and
 0.0 keep the file's order, and NaN is as PostgreSQL has it: equal to
 NaN and above every other number, so `x >= 0` keeps it, `x = 'NaN'`
 finds every NaN, and an ascending sort puts them after every number.
@@ -3804,11 +3806,15 @@ a date, a boolean (`true` or `false` in any case, as CSV's reader reads
 them) or a timestamp with no zone (read as CSV's reader reads it, as
 UTC). A value that doesn't parse as its column's type (an `N/A` or a
 `1,234` past the rows the type was inferred from) is empty: it sorts
-last and matches no comparison. That isn't silent: `Whole::unread`
-counts such cells in a column (empty cells aside), and the grid says
-the count in its message line for each column a filter compares or a
-sort orders by ("2 cells in price aren't numbers: left out", or
-"sorted last"; `grid.md`). Columns of any other type (text, and
+last and matches no comparison (it is true of `IS NULL`). That isn't
+silent: `Whole::unreadable` marks such cells in a column, and the grid
+says how many there are in its message line, for each column a filter
+compares or a sort orders by, split for a filter into those in rows it
+left out and those in rows it kept ("2 cells in price aren't numbers:
+left out", "… 1 left out, 1 read as empty", "… sorted last";
+`grid.md`). One rule for blank cells holds in every count: a cell that
+is empty or only spaces is empty, never counted as unread (`blanks`),
+in plain text and dictionary text alike. Columns of any other type (text, and
 JSON's lists and objects, shown as JSON) compare as text. Parquet and
 Arrow columns are stored typed, and compare as they are.
 
@@ -3990,9 +3996,13 @@ expression); `filter_of` takes from it only:
 - `LIKE` and `NOT LIKE` (`NOT` of `LIKE`) of a text column with a
   pattern in single quotes: `%` any run of characters, `_` any one, case
   exactly (the Human, 2026-12-09, question 1 (a): standard SQL, Arrow's
-  `like`). A backslash makes the next `%` or `_` literal (`'50\%'`), as
-  in PostgreSQL and Arrow; `ESCAPE 'c'` names another character, turned
-  into the backslash (`escaped`). `ILIKE` isn't part of the filter and
+  `like`). The escape character is the backslash, or the one `ESCAPE 'c'`
+  names, as in PostgreSQL: before `%`, `_` or itself it makes that
+  character literal (`'50\%'`); before any other character it is that
+  character; at the end of the pattern it is an error, "the LIKE
+  pattern ends with its escape character" (PostgreSQL's rule; Arrow
+  would take it as a literal backslash). `escaped` turns the pattern
+  into Arrow's form, the backslash as its escape. `ILIKE` isn't part of the filter and
   says so. LIKE on a column that isn't text is an error naming its kind,
   "year is a number column; LIKE only works on text" (question 3 (a), as
   PostgreSQL; `likes_text`);
@@ -4012,16 +4022,18 @@ value.
 A value of another kind than its column is neither refused nor guessed
 at (question 2, closed by the Human's principle "solve loudly",
 2026-12-09): `value_for` finds a number written bare against a text
-column (`zip > 80000`, which as text compares in dictionary order) and
-a number in quotes against a number column (`age = '5'`), and asks
+column (`zip > 80000`, which as text compares in dictionary order), a
+bare `true` or `false` against a text column (which as text is the
+word), and a number in quotes against a number column (`age = '5'`),
+and asks
 (`Asked`, one a column whatever the comparisons on it), and nothing
 runs until the page answers. The answers (`Choice`) are a column's, kept
 by the page's reader for the page's life (`Choices`, never saved):
-compare as numbers (`Filter::CompareNumbers`: the column's text parsed
-a row at a time, `as_numbers`, what isn't a number left out of the
-comparison and counted, `Whole::not_numbers`), compare as text (the
-value put in quotes in the text), or use the number (the quotes taken
-off). A later filter on the column applies its answer without asking,
+compare as numbers, or as true or false (`Filter::CompareAs`, its
+`ReadAs`: the column's text read a row at a time, `read_as`, what
+doesn't read left out of the comparison and marked for counting,
+`Whole::unreadable`), compare as text (the value put in quotes in the
+text), or use the number (the quotes taken off). A later filter on the column applies its answer without asking,
 and the answer is said each time (`Said`), so it stays in view and can
 be changed. The rewrites are made in the text the user typed, at the
 values' places as sqlparser gives them (`rewritten`; a sign written
