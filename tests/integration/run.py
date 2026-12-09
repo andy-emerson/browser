@@ -3574,13 +3574,16 @@ def scenario_page_file_links_cases():
     1. The page's script swaps the link's address as it is pressed (from
        one file: address to another): nothing is asked and nothing opens;
        nor when it moves what was pressed into another link (&move=), so
-       the click lands on a link other than the one pressed.
+       the click lands on a link other than the one pressed. A real double
+       click on a file: link asks once.
     2. A link under the page's <base target=_blank> asks with a new lane;
        one with target=_parent asks with none; one with a download
        attribute asks like any link.
     3. A sandboxed page (CSP sandbox, its origin opaque): asked, named as
        a sandboxed page on its site; trusted, Open keeps no site, and the
-       next click asks again. Then, on a site Open has kept, Return on
+       next click asks again. A sandboxed page that changed its address
+       by pushState (&push=1) has its report dropped. Then, on a site Open
+       has kept, Return on
        the focused link (a key's click) still asks.
     4. A report whose origin isn't the page's (the web-file-link test
        step, as a report from a page the view has left would be) is

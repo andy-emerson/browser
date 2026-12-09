@@ -3845,7 +3845,8 @@ changes its address by `pushState` is refused, which fails closed),
 and is named as a sandboxed page on its committed site. A click made
 by a key (Return on a focused link) always asks, even from a
 remembered site: it has no press to check the link against, and the
-question names the address that would open. A `file:` link always asks, unless it is
+question names the address that would open. A double click asks
+once: the page's script reports its first click only. A `file:` link always asks, unless it is
 refused, with its notice and `page-file-link-refused`: another host's,
 one holding a hidden or bidi character, a folder on macOS, or one the
 typed checks refuse (logged as a typed refusal is, never as opened).
@@ -3898,7 +3899,9 @@ a refusal on an error page in its page's place; a link has no page of
 its own to put one in, so its reason is a notice. An answer to a
 question is judged again before anything opens (`decided_again`): a
 link refused since it asked (the switch flipped to untrusted, say,
-which a password needed) is refused then, the same way, with no lane. Every link that opens, asked about or not
+which a password needed) is refused then, the same way, with no lane;
+a terminal's link refused outright is logged only, as at its first
+judging. Every link that opens, asked about or not
 (`open_link_lane`), is logged `terminal-link` and opened as New and
 then the address typed would open it: a new lane, placed and selected
 as New's is, with the pane on its Open tab (as `open_lane` does), its launcher built, and the

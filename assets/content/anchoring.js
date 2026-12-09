@@ -442,8 +442,12 @@
   // are noted at the user's press (pointerdown), and a click whose link
   // or address isn't that one, as when the page swaps the address or
   // moves what was pressed into another link, is prevented and not
-  // reported. A click from a key (detail 0) has no press: it is reported
-  // as a key's, and the browser always asks for it. The origin is the
+  // reported. A press vouches for one click only: each click from a
+  // press forgets it, and so does a rewrite (document.open(), below). A
+  // click that is part of a double click (detail 2 or more) is never
+  // reported, so a double click asks once. A click from a key (detail 0)
+  // has no press: it is reported as a key's, and the browser always asks
+  // for it. The origin is the
   // page's own (self.origin: "null" when sandboxed), sent with the page's
   // address, which the browser checks against the page it holds. Both
   // systems. Known limits: a link inside a shadow root, or an SVG link,
@@ -451,7 +455,10 @@
   // WebKit, which refuses it; after document.open() this script puts its
   // listeners back only once it sees the rewrite, so a page's own capture
   // listener on the window can run before ours for a while (that can't
-  // forge a report: the event must still be the user's); a tap with no
+  // forge a report: the event must still be the user's, and the press
+  // noted before the rewrite is forgotten, so a click the page steers
+  // without our seeing its press is refused; untested, as the harness
+  // can't order the page's listener ahead of ours reliably); a tap with no
   // pointerdown before its click is prevented and not reported, so the
   // link does nothing (it fails closed).
   const linkLane = (el) => {
@@ -530,6 +537,7 @@
     scrolling = false;
     keying = false;
     pressed = false;
+    // The noted press of a link is forgotten too (see webFileLink).
     forgetPress();
     take(null);
     if (here) tell(true);

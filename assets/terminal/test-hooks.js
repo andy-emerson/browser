@@ -11,8 +11,9 @@
 // when the page's notice comes on screen, with a message that isn't a
 // terminal message ({"type":"test-notice"}), so the browser drops it and
 // logs it as ipc-dropped, with the page and its length (a press on the
-// question's Open is told the same way, {"type":"test-open-pressed-<n>"},
-// n its click count, so a test can see where a press landed): the page's one
+// question's Open is told the same way, {"type":"test-open-pressed-x…"},
+// one x for each click of its count, so its length tells a single press
+// from a double click's second): the page's one
 // notice, for a paste that is too large, never reaches Rust otherwise.
 //
 // The page keeps its terminal to itself, so this reaches it by watching two
