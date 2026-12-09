@@ -2744,7 +2744,7 @@ fn a_value_that_doesnt_fit_its_column_is_asked_about_or_settled_by_the_column_s_
     assert_eq!(parse_filter("zip > 80000", &schema).unwrap_err().0, r.asked[0].to_string(), "parse_filter answers with the question");
     let numbers = Choices::from([(0, Choice::Numbers)]);
     let r = read("zip > 80000", &numbers);
-    assert_eq!(r.filter, Some(Filter::CompareNumbers { column: 0, op: Op::Gt, value: "80000".into() }));
+    assert_eq!(r.filter, Some(Filter::CompareAs { column: 0, op: Op::Gt, value: "80000".into(), kind: ReadAs::Numbers }));
     assert_eq!((r.text.as_str(), r.said), ("zip > 80000", vec![Said { column: 0, choice: Choice::Numbers, value: "80000".into() }]));
     let text = Choices::from([(0, Choice::Text)]);
     let r = read("zip > 80000 AND zip < -5", &text);
@@ -2776,7 +2776,8 @@ fn a_text_column_compared_as_numbers_leaves_out_what_isn_t_a_number_and_counts_i
     let filter = read_filter("zip > 80000", t.schema(), &numbers).unwrap().filter.unwrap();
     t.check_filter(&filter).unwrap();
     assert_eq!(whole.filtered(&filter).unwrap(), [1, 4, 5], "as numbers; N/A and the empty cell left out");
-    assert_eq!(whole.not_numbers(0, &Stop::default()).unwrap(), 1, "N/A, not the empty cell");
+    let bad = whole.unreadable(0, Some(ReadAs::Numbers), &Stop::default()).unwrap();
+    assert_eq!(bad.iter().collect::<Vec<_>>(), [true, false, false, false, false, false], "N/A, not the empty cell");
     let age = dir.join("age.csv");
     std::fs::write(&age, "age\n1\n2\n").unwrap();
     let t = Table::open(&age).unwrap();
@@ -2796,7 +2797,53 @@ fn cells_that_don_t_read_as_their_column_s_type_are_counted() {
     std::fs::write(&path, text).unwrap();
     let (t, whole) = held_whole(&path);
     assert_eq!(t.schema().field(0).data_type(), &DataType::Int64, "control: price is read as numbers");
-    assert_eq!(whole.unread(0, &Stop::default()).unwrap(), 2, "N/A and 1,234; not the empty cell");
-    assert_eq!(whole.unread(1, &Stop::default()).unwrap(), 1, "soon");
+    let count = |col| whole.unreadable(col, None, &Stop::default()).unwrap().count_set_bits();
+    assert_eq!(count(0), 2, "N/A and 1,234; not the empty cell");
+    assert_eq!(count(1), 1, "soon");
+}
+```
+
+```rust
+#[test]
+fn a_like_pattern_may_not_end_in_its_escape_character() {
+    let schema = Schema::new(vec![Field::new("name", DataType::Utf8, true)]);
+    let error = |text: &str| parse_filter(text, &schema).unwrap_err().0;
+    let like = |text: &str| match parse_filter(text, &schema).unwrap() {
+        Some(Filter::Like { pattern, .. }) => pattern,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(error("name LIKE 'a\\'"), "the LIKE pattern ends with its escape character", "a trailing backslash, as PostgreSQL");
+    assert_eq!(error("name LIKE 'a!' ESCAPE '!'"), "the LIKE pattern ends with its escape character");
+    assert_eq!(like("name LIKE 'a\\\\'"), "a\\\\", "an escaped backslash is a backslash");
+    assert_eq!(like("name LIKE '\\a'"), "a", "an escape before another character is that character, as PostgreSQL");
+    assert_eq!(like("name LIKE '!a' ESCAPE '!'"), "a");
+}
+
+#[test]
+fn a_blank_cell_is_never_counted_and_a_dictionary_counts_as_plain_text_does() {
+    let values = vec![Some("1"), Some(""), Some("  "), None, Some("x")];
+    let plain: ArrayRef = Arc::new(StringArray::from(values.clone()));
+    let keys = arrow_array::Int32Array::from((0..values.len() as i32).collect::<Vec<_>>());
+    let dictionary: ArrayRef = Arc::new(arrow_array::DictionaryArray::new(keys, Arc::new(StringArray::from(values))));
+    for array in [plain, dictionary] {
+        let (_, bad) = read_as(&array, ReadAs::Numbers);
+        assert_eq!(bad, [false, false, false, false, true], "{:?}", array.data_type());
+        assert_eq!(blanks(&array), [false, true, true, true, false]);
+    }
+}
+
+#[test]
+fn a_shared_dictionary_of_floats_is_mended_once() {
+    let dictionary = Arc::new(Float64Array::from(vec![-0.0, 1.0]));
+    let batch = |keys: Vec<i32>| {
+        let x: ArrayRef = Arc::new(arrow_array::DictionaryArray::new(arrow_array::Int32Array::from(keys), dictionary.clone()));
+        RecordBatch::try_from_iter(vec![("x", x)]).unwrap()
+    };
+    let batches = vec![batch(vec![0, 1]), batch(vec![1, 0])];
+    let whole = Whole::new(batches[0].schema(), false, batches).unwrap();
+    let values = |b| whole.compared(b, 0).unwrap().as_any_dictionary_opt().map(|d| d.values().clone()).unwrap();
+    let (first, second) = (values(0), values(1));
+    assert!(Arc::ptr_eq(&first, &second), "one dictionary, mended once, shared by both batches");
+    assert_eq!(first.as_primitive::<arrow_array::types::Float64Type>().value(0).to_bits(), 0.0f64.to_bits(), "-0.0 mended to 0.0");
 }
 ```

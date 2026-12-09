@@ -730,6 +730,10 @@ struct TableView {
     pending: Option<Vec<grid::Reply>>,
     filtering: u64,
 }
+
+fn cancels_filter(filtering: u64, seq: u64) -> bool {
+    filtering != 0 && seq == filtering
+}
 ```
 
 A launcher's running view holds its generation and the web view, and in a
@@ -6904,7 +6908,7 @@ impl Browser {
             }
             grid::GridMessage::Cancel { seq } => {
                 testlog::event!("grid-ask", { "entry": id, "seq": seq, "cancel": true, "asked": t.filtering });
-                if seq == t.filtering {
+                if cancels_filter(t.filtering, seq) {
                     t.reader.cancel(seq);
                 }
             }
@@ -6939,8 +6943,8 @@ impl Browser {
             }
             grid::Reply::Filtered { seq, rows, total, row, said, unread, .. } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "filtered", "seq": seq, "rows": rows, "total": total, "row": row,
-                    "said": said.iter().map(|s| (s.column, s.choice, s.left_out)).collect::<Vec<_>>(),
-                    "unread": unread.iter().map(|u| (u.column, u.count)).collect::<Vec<_>>() });
+                    "said": said.iter().map(|s| (s.column, s.choice, s.unread, s.kept)).collect::<Vec<_>>(),
+                    "unread": unread.iter().map(|u| (u.column, u.count, u.kept)).collect::<Vec<_>>() });
             }
             grid::Reply::FilterAsked { seq, asked } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "filter-asked", "seq": seq,
@@ -10666,6 +10670,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "ui-rects" => log_ui_rects(browser, message.as_str().unwrap_or("").to_string()),
         "focus-probe" => log_focus_probe(browser, message.as_str().unwrap_or("").to_string()),
         "grid" => log_grid(browser, message.as_str().unwrap_or("").to_string()),
+        "grid-key" => grid_key(browser, &message),
         "hold-pane" => {
             let hold = message.as_bool().unwrap_or(false);
             browser.pane_held.set(hold);
@@ -11168,6 +11173,30 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \
              strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, items }; })()";
+
+#[cfg(feature = "test-hooks")]
+fn grid_key(browser: &mut Browser, message: &serde_json::Value) {
+    let label = message.get("label").and_then(|l| l.as_str()).unwrap_or("").to_string();
+    let init = serde_json::json!({
+        "key": message.get("key").and_then(|k| k.as_str()).unwrap_or(""),
+        "keyCode": message.get("keyCode").and_then(|k| k.as_u64()).unwrap_or(0),
+        "isComposing": message.get("composing").and_then(|c| c.as_bool()).unwrap_or(false),
+        "bubbles": true,
+        "cancelable": true,
+    });
+    let Some(Running::Table(t)) = browser.focused().and_then(|id| browser.running.get(&id)) else {
+        testlog::event!("grid-key", { "label": label, "sent": false });
+        return;
+    };
+    let script = format!(
+        "(() => {{ const f = document.getElementById('filter'); if (!f) return null; \
+         const e = new KeyboardEvent('keydown', {init}); const sent = f.dispatchEvent(e); \
+         return {{ sent, keyCode: e.keyCode, composing: e.isComposing }}; }})()"
+    );
+    let _ = t.view.evaluate_script_with_callback(&script, move |done| {
+        testlog::event!("grid-key", { "label": label, "sent": true, "result": done });
+    });
+}
 
 #[cfg(feature = "test-hooks")]
 fn log_grid(browser: &mut Browser, label: String) {

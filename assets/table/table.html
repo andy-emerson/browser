@@ -496,7 +496,7 @@ body { display: flex; flex-direction: column; }
     } else if (reply.type === "filtered") {
       const ranFrom = sentFilter;
       if (typeof reply.text === "string") {
-        filter.value = reply.text;
+        if (filter.value === ranFrom && !queued.some((q) => q.filter !== undefined)) filter.value = reply.text;
         sentFilter = reply.text;
       }
       applied = sentFilter.trim() === "" ? "" : sentFilter;
@@ -709,28 +709,58 @@ body { display: flex; flex-direction: column; }
   const plural = (n, one, many) => `${fmt(n)} ${n === 1 ? one : many}`;
   // A choice's button: the filter asked again, with the choice for its
   // column.
-  const choose = (label, text, column, choice) => ({ label, act: () => change({ filter: text, choose: [{ column, choice }] }) });
+  const choose = (label, text, column, choice) => ({
+    label,
+    act: () => {
+      if (choice === "forget") {
+        filter.value = text;
+        filterLines = [];
+      }
+      for (let i = queued.length - 1; i >= 0; i -= 1) if (queued[i].filter !== undefined) queued.splice(i, 1);
+      change({ filter: text, choose: [{ column, choice }] });
+    },
+  });
   function askedLines(asked, text) {
-    return (Array.isArray(asked) ? asked : []).map((a) => a.mismatch === "text-number"
-      ? { text: `${a.name} holds text, so ${a.value} would be compared as text (dictionary order).`,
-          buttons: [choose("Compare as numbers", text, a.column, "numbers"), choose("Compare as text", text, a.column, "text")] }
-      : { text: `${a.name} holds numbers; '${a.value}' is text.`, buttons: [choose(`Use the number ${a.value}`, text, a.column, "number")] });
+    return (Array.isArray(asked) ? asked : []).map((a) => {
+      if (a.mismatch === "text-number") {
+        return { text: `${a.name} holds text, so ${a.value} would be compared as text (dictionary order).`,
+                 buttons: [choose("Compare as numbers", text, a.column, "numbers"), choose("Compare as text", text, a.column, "text")] };
+      }
+      if (a.mismatch === "text-boolean") {
+        return { text: `${a.name} holds text, so ${a.value} would be compared as the text '${a.value}'.`,
+                 buttons: [choose("Compare as true or false", text, a.column, "booleans"), choose("Compare as text", text, a.column, "text")] };
+      }
+      return { text: `${a.name} holds numbers; '${a.value}' is text.`, buttons: [choose(`Use the number ${a.value}`, text, a.column, "number")] };
+    });
   }
   function saidLines(said, ranFrom) {
     return (Array.isArray(said) ? said : []).map((s) => {
       const change = choose("Change", ranFrom, s.column, "forget");
-      if (s.choice === "numbers") {
-        const out = typeof s.left_out === "number" && s.left_out > 0
-          ? ` (${plural(s.left_out, "row isn't a number", "rows aren't numbers")}: left out)` : "";
-        return { text: `${s.name} compared as numbers${out}.`, buttons: [change] };
+      if (s.choice === "numbers" || s.choice === "booleans") {
+        const what = s.choice === "numbers" ? ["a number", "numbers"] : ["true or false", "true or false"];
+        const out = typeof s.unread === "number" && s.unread > 0
+          ? ` (${unreadText(s.unread, s.kept || 0, what, "left out")})` : "";
+        return { text: `${s.name} compared as ${s.choice === "numbers" ? "numbers" : "true or false"}${out}.`, buttons: [change] };
       }
       if (s.choice === "text") return { text: `${s.name} compared as text: ${s.value} became '${s.value}'.`, buttons: [change] };
       return { text: `${s.name}: '${s.value}' used as the number ${s.value}.`, buttons: [change] };
     });
   }
-  function unreadLines(unread, what) {
+  // N cells that aren't the kind: those left out of the result, and
+  // those in it (read as empty, as IS NULL or an OR found them).
+  function unreadText(count, kept, what, out, name) {
+    const left = count - kept;
+    const where = name === undefined ? "" : ` in ${name}`;
+    const head = `${plural(count, "cell", "cells")}${where} ${count === 1 ? `isn't ${what[0]}` : `aren't ${what[1]}`}`;
+    if (kept === 0) return `${head}: ${out}`;
+    if (left === 0) return `${head}: read as empty`;
+    return `${head}: ${fmt(left)} ${out}, ${fmt(kept)} read as empty`;
+  }
+  const one = { numbers: "a number", dates: "a date", times: "a time", "true or false": "true or false" };
+  function unreadLines(unread, out) {
     return (Array.isArray(unread) ? unread : []).map((u) => ({
-      text: `${plural(u.count, "cell", "cells")} in ${u.name} ${u.count === 1 ? "isn't" : "aren't"} ${u.kind}: ${what}.`, buttons: [] }));
+      text: `${unreadText(u.count, u.kept || 0, [one[u.kind] || u.kind, u.kind], out, u.name)}.`,
+      buttons: [] }));
   }
   // The message line: a text, or lines, each a text and its buttons.
   // The buttons are real buttons, after the field in the Tab order, and
@@ -740,6 +770,7 @@ body { display: flex; flex-direction: column; }
   // overflows its three lines, so it can be scrolled from the keyboard.
   function say(message) {
     const note = $("note");
+    const hadFocus = note.contains(document.activeElement);
     const lines = typeof message === "string" ? (message === "" ? [] : [{ text: message, buttons: [] }]) : message;
     note.replaceChildren(...lines.map((line) => {
       const div = document.createElement("div");
@@ -761,6 +792,7 @@ body { display: flex; flex-direction: column; }
     note.scrollTop = 0;
     if (lines.length && note.scrollHeight > note.clientHeight) note.tabIndex = 0;
     else note.removeAttribute("tabindex");
+    if (hadFocus) filter.focus();
   }
   function wanted() {
     for (let i = queued.length - 1; i >= 0; i -= 1) if (queued[i].filter !== undefined) return queued[i].filter;

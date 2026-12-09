@@ -41571,7 +41571,11 @@ def grid_filter_typed(st, wid, g, text, what, replace=False):
     if not r:
         check(f"tables: control: {what}: the filter field is drawn", False, g and sorted(g))
         return None
-    click_at(wid, r)
+    # A field that has the focus already (the page gives it back after a
+    # choice) isn't clicked: a click WebKit hands the page late would land
+    # after Ctrl+A and undo its selection.
+    if (grid_probe(st, f"{what} has focus") or {}).get("active") != "filter":
+        click_at(wid, r)
     # click_at leaves the pointer at (600, 780), outside a window made
     # narrower, where the keys would follow it: back over the field.
     xdo("mousemove", "--window", wid, str(int(r[0] + 4)), str(int(r[1] + r[3] / 2)))
@@ -41898,8 +41902,10 @@ def scenario_table_filter_loud():
     saying so with the row left out and [Change]. `zip >= 90001`: not
     asked again, the answer kept for zip. Tab, Enter on Change: asked
     again; Tab twice, Enter on Compare as text: the bar's text becomes
-    `zip >= '90001'`, what ran. `price > 0`: "1 cell in price isn't
-    numbers: left out." in the same line."""
+    `zip >= '90001'`, what ran, and the focus goes back to the field; Tab,
+    Enter on Change: the field holds `zip >= 90001` again, as typed, and
+    the question is back. `price > 0`: "1 cell in price isn't a number:
+    left out." in the same line."""
     folder = table_folder()
     path = folder / "loud.csv"
     lines = ["zip,price"] + [f"{'N/A' if i == 3 else 79990 + i},{i}" for i in range(1010)] + ["90001,N/A"]
@@ -41955,6 +41961,17 @@ def scenario_table_filter_loud():
         t = time.time()
         xdo("key", "Return")
         seen["text"] = grid_sorted(st, "e1", t, "loud text", kind="filtered")
+        if not note_with(st, "loud text note", lambda p: "compared as text" in (p.get("note") or "")):
+            return
+        focus = note_with(st, "loud text field", lambda p: p.get("active") == "filter")
+        if not focus:
+            return
+        if not key_until(st, "Tab", "loud text change tab", lambda p: p.get("active") == "choice"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        if table_reply("e1", "filter-asked", t, "asked again after Change of the rewrite"):
+            seen["change back"] = note_with(st, "loud change back", lambda p: len(p.get("note_buttons") or []) == 2)
         t = grid_filter_typed(st, wid, (seen.get("text") or {}).get("grid"), "price > 0", "loud price", replace=True)
         seen["price"] = t and grid_sorted(st, "e1", t, "loud price", kind="filtered")
         seen["price note"] = seen["price"] and note_with(st, "loud price note", lambda p: "price" in (p.get("note") or ""))
@@ -41970,7 +41987,7 @@ def scenario_table_filter_loud():
     n = seen.get("numbers") or {}
     nn = seen.get("numbers note") or {}
     check(f"{label}: compared as numbers: the rows that are, the one that isn't left out and said so, with Change",
-          (n.get("reply") or {}).get("rows") == 1000 and nn.get("note") == "zip compared as numbers (1 row isn't a number: left out). Change"
+          (n.get("reply") or {}).get("rows") == 1000 and nn.get("note") == "zip compared as numbers (1 cell isn't a number: left out). Change"
           and nn.get("filter") == "zip > 80000", ((n.get("reply") or {}).get("rows"), nn.get("note"), nn.get("filter")))
     k = seen.get("kept") or {}
     check(f"{label}: the answer is kept for the column: a later filter on it isn't asked about, and says so",
@@ -41983,7 +42000,66 @@ def scenario_table_filter_loud():
           tg.get("filter") == "zip >= '90001'" and "compared as text" in (tg.get("note") or ""), (tg.get("filter"), tg.get("note")))
     pn = seen.get("price note") or {}
     check(f"{label}: a cell that isn't its column's type is said, with its count",
-          "1 cell in price isn't numbers: left out." in (pn.get("note") or ""), pn.get("note"))
+          "1 cell in price isn't a number: left out." in (pn.get("note") or ""), pn.get("note"))
+    ch = seen.get("change back") or {}
+    check(f"{label}: Change after a rewrite puts back the text the user typed, and asks again",
+          ch.get("filter") == "zip >= 90001" and (ch.get("note_buttons") or []) == ["Compare as numbers", "Compare as text"],
+          (ch.get("filter"), ch.get("note_buttons")))
+
+
+def scenario_table_filter_keys():
+    """W7 T4: Enter while an input method is composing doesn't filter.
+
+    SORT_CSV; `n > 9` typed in the field, no Enter. A keydown of Enter
+    with isComposing (the grid-key hook dispatches it on the field), then
+    one with keyCode 229 (WebKit's for the Enter that commits a
+    composition): no filter is asked for. Then a real Enter: it is, as
+    the first filter asked (seq 1), so neither keydown asked for one (had
+    one, the real Enter's would be later, or none, its text already
+    asked)."""
+    folder = table_folder()
+    path = folder / "keys.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def key(st, label, **detail):
+        t = st.send("grid-key", {"label": label, "key": "Enter", **detail})
+        return logged(lambda e: e["event"] == "grid-key" and e["detail"]["label"] == label, f"the {label} keydown dispatched", after=t)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "keys A1", "A1")):
+            return
+        g = grid_probe(st, "keys before")
+        r = g and g.get("filter_rect")
+        if not r:
+            return
+        click_at(wid, r)
+        xdo("mousemove", "--window", wid, str(int(r[0] + 4)), str(int(r[1] + r[3] / 2)))
+        if not next((p for p in (grid_probe(st, f"keys focus {k}") for k in range(150)) if (p or {}).get("active") == "filter"), None):
+            return
+        xdo("type", "n > 9")
+        if not next((p for p in (grid_probe(st, f"keys typed {k}") for k in range(150)) if (p or {}).get("filter") == "n > 9"), None):
+            return
+        t0 = time.time()
+        seen["composing"] = key(st, "composing", composing=True)
+        seen["229"] = key(st, "keyCode 229", keyCode=229)
+        t = time.time()
+        xdo("key", "Return")
+        seen["real"] = logged(lambda e: e["event"] == "grid-ask" and "filter" in e["detail"], "the real Enter's filter asked for", after=t)
+        seen["asks"] = [e["detail"]["seq"] for e in events(CURRENT["log"]) if e["event"] == "grid-ask" and "filter" in e["detail"] and e["t"] >= t0]
+
+    steps_run(None, drive)
+    label = "W7 table filter keys"
+    parse = lambda e: json.loads(((e or {}).get("detail") or {}).get("result") or "null") or {}
+    c, k = parse(seen.get("composing")), parse(seen.get("229"))
+    check(f"{label}: control: the keydowns were dispatched as composing, and with keyCode 229",
+          c.get("composing") is True and k.get("keyCode") == 229, (c, k))
+    check(f"{label}: Enter while composing (either way) asks for no filter: the real Enter's is the first, seq 1",
+          bool(seen.get("real")) and seen.get("asks") == [1], seen.get("asks"))
 
 
 def scenario_table_filter_refused():
@@ -42777,6 +42853,7 @@ SCENARIOS = {
     "table-filter-message": scenario_table_filter_message,
     "table-filter-like": scenario_table_filter_like,
     "table-filter-loud": scenario_table_filter_loud,
+    "table-filter-keys": scenario_table_filter_keys,
     "markdown-table-links": scenario_markdown_table_links,
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,

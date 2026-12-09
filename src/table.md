@@ -3108,6 +3108,7 @@ pub struct Whole {
     text: bool,
     batches: Vec<RecordBatch>,
     starts: Vec<usize>,
+    mended: std::sync::Mutex<Vec<(ArrayRef, ArrayRef)>>,
     #[cfg(feature = "test-hooks")]
     parses: std::sync::atomic::AtomicUsize,
 }
@@ -3131,7 +3132,7 @@ pub enum Op {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Filter {
     Compare { column: usize, op: Op, value: String },
-    CompareNumbers { column: usize, op: Op, value: String },
+    CompareAs { column: usize, op: Op, value: String, kind: ReadAs },
     Like { column: usize, pattern: String },
     IsNull { column: usize },
     Not(Box<Filter>),
@@ -3160,6 +3161,7 @@ impl Whole {
             text,
             batches,
             starts,
+            mended: Default::default(),
             #[cfg(feature = "test-hooks")]
             parses: Default::default(),
         })
@@ -3407,59 +3409,68 @@ impl Whole {
         self.parses.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn column_in(&self, b: usize, col: usize, numbers: bool, columns: &mut std::collections::HashMap<(usize, bool), ArrayRef>) -> Result<ArrayRef> {
+    fn column_in(
+        &self,
+        b: usize,
+        col: usize,
+        kind: Option<ReadAs>,
+        columns: &mut std::collections::HashMap<(usize, Option<ReadAs>), ArrayRef>,
+    ) -> Result<ArrayRef> {
         self.check(col)?;
-        if let Some(values) = columns.get(&(col, numbers)) {
+        if let Some(values) = columns.get(&(col, kind)) {
             return Ok(values.clone());
         }
-        let values = match numbers {
-            false => self.compared(b, col)?,
-            true => as_numbers(&self.compared(b, col)?).0,
+        let values = match kind {
+            None => self.compared(b, col)?,
+            Some(kind) => read_as(&self.compared(b, col)?, kind).0,
         };
         #[cfg(feature = "test-hooks")]
         self.parses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        columns.insert((col, numbers), values.clone());
+        columns.insert((col, kind), values.clone());
         Ok(values)
     }
 
-    pub fn unread(&self, col: usize, stop: &Stop) -> Result<usize> {
+    pub fn unreadable(&self, col: usize, kind: Option<ReadAs>, stop: &Stop) -> Result<BooleanBuffer> {
         self.check(col)?;
-        if !self.text || !parses(self.schema.field(col).data_type()) {
-            return Ok(0);
+        let mut bad = arrow_buffer::BooleanBufferBuilder::new(self.row_count());
+        if kind.is_none() && (!self.text || !parses(self.schema.field(col).data_type())) {
+            bad.append_n(self.row_count(), false);
+            return Ok(bad.finish());
         }
-        let mut count = 0;
         for b in 0..self.batches.len() {
             stop.check()?;
-            let parsed = self.compared(b, col)?;
-            if let Some(text) = self.batches[b].column(col).as_string_opt::<i32>() {
-                count += text.iter().enumerate().filter(|&(i, v)| v.is_some_and(|v| !v.is_empty()) && parsed.is_null(i)).count();
+            let batch = guarded(|| {
+                Ok(match kind {
+                    Some(kind) => read_as(&self.compared(b, col)?, kind).1,
+                    None => {
+                        let parsed = self.compared(b, col)?;
+                        let blanks = blanks(self.batches[b].column(col));
+                        (0..parsed.len()).map(|i| !blanks[i] && parsed.is_null(i)).collect()
+                    }
+                })
+            })?;
+            for x in batch {
+                bad.append(x);
             }
         }
-        Ok(count)
-    }
-
-    pub fn not_numbers(&self, col: usize, stop: &Stop) -> Result<usize> {
-        self.check(col)?;
-        let mut count = 0;
-        for b in 0..self.batches.len() {
-            stop.check()?;
-            count += guarded(|| Ok(as_numbers(&self.compared(b, col)?).1))?;
-        }
-        Ok(count)
+        Ok(bad.finish())
     }
 
     fn truth(
         &self,
         b: usize,
         filter: &Filter,
-        columns: &mut std::collections::HashMap<(usize, bool), ArrayRef>,
+        columns: &mut std::collections::HashMap<(usize, Option<ReadAs>), ArrayRef>,
         stop: &Stop,
     ) -> Result<(BooleanBuffer, BooleanBuffer)> {
         stop.check()?;
         Ok(match filter {
-            Filter::Compare { column, op, value } | Filter::CompareNumbers { column, op, value } => {
-                let numbers = matches!(filter, Filter::CompareNumbers { .. });
-                let values = self.column_in(b, *column, numbers, columns)?;
+            Filter::Compare { column, op, value } | Filter::CompareAs { column, op, value, .. } => {
+                let kind = match filter {
+                    Filter::CompareAs { kind, .. } => Some(*kind),
+                    _ => None,
+                };
+                let values = self.column_in(b, *column, kind, columns)?;
                 let literal = literal(values.data_type(), value, self.schema.field(*column).name())?;
                 use arrow_ord::cmp;
                 let compare = match op {
@@ -3475,14 +3486,14 @@ impl Whole {
                 (result.values() & &valid, &!result.values() & &valid)
             }
             Filter::Like { column, pattern } => {
-                let values = self.column_in(b, *column, false, columns)?;
+                let values = self.column_in(b, *column, None, columns)?;
                 let pattern = literal(values.data_type(), pattern, self.schema.field(*column).name())?;
                 let result = arrow_string::like::like(&values, &pattern)?;
                 let valid = validity(result.nulls(), result.len());
                 (result.values() & &valid, &!result.values() & &valid)
             }
             Filter::IsNull { column } => {
-                let values = self.column_in(b, *column, false, columns)?;
+                let values = self.column_in(b, *column, None, columns)?;
                 let valid = validity(values.logical_nulls().as_ref(), values.len());
                 (!&valid, valid)
             }
@@ -3512,7 +3523,7 @@ impl Filter {
     fn columns(&self, used: &mut Vec<usize>) {
         match self {
             Filter::Compare { column, .. }
-            | Filter::CompareNumbers { column, .. }
+            | Filter::CompareAs { column, .. }
             | Filter::Like { column, .. }
             | Filter::IsNull { column } => {
                 if !used.contains(column) {
@@ -3528,20 +3539,19 @@ impl Filter {
     }
 }
 
-fn as_numbers(values: &ArrayRef) -> (ArrayRef, usize) {
-    use arrow_array::types::Float64Type;
-    use arrow_array::Float64Array;
-    use arrow_cast::parse::Parser;
-    fn each<'a>(text: impl Iterator<Item = Option<&'a str>>) -> (ArrayRef, usize) {
-        let mut not = 0;
-        let numbers: Float64Array = text
-            .map(|v| {
-                let n = v.and_then(|v| Float64Type::parse(v.trim()));
-                not += usize::from(v.is_some_and(|v| !v.trim().is_empty()) && n.is_none());
-                n
-            })
-            .collect();
-        (canonical(Arc::new(numbers)), not)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadAs {
+    Numbers,
+    Booleans,
+}
+
+fn blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
+fn blanks(values: &ArrayRef) -> Vec<bool> {
+    fn each<'a>(text: impl Iterator<Item = Option<&'a str>>) -> Vec<bool> {
+        text.map(|v| v.is_none_or(blank)).collect()
     }
     if let Some(text) = values.as_string_opt::<i32>() {
         return each(text.iter());
@@ -3553,27 +3563,103 @@ fn as_numbers(values: &ArrayRef) -> (ArrayRef, usize) {
         return each(text.iter());
     }
     if let Some(dictionary) = values.as_any_dictionary_opt() {
-        let (parsed, _) = as_numbers(dictionary.values());
-        let parsed = parsed.as_primitive::<Float64Type>();
-        let given = dictionary.values().logical_nulls();
+        let own = blanks(dictionary.values());
         let nulls = dictionary.keys().logical_nulls();
-        let mut not = 0;
-        let numbers: Float64Array = dictionary
+        return dictionary
             .normalized_keys()
             .into_iter()
             .enumerate()
-            .map(|(row, key)| {
-                if nulls.as_ref().is_some_and(|n| n.is_null(row)) || key >= parsed.len() || given.as_ref().is_some_and(|g| g.is_null(key)) {
-                    return None;
-                }
-                let n = (!parsed.is_null(key)).then(|| parsed.value(key));
-                not += usize::from(n.is_none());
-                n
-            })
+            .map(|(row, key)| nulls.as_ref().is_some_and(|n| n.is_null(row)) || own.get(key).copied().unwrap_or(true))
             .collect();
-        return (Arc::new(numbers), not);
     }
-    (Arc::new(Float64Array::new_null(values.len())), 0)
+    (0..values.len()).map(|i| values.is_null(i)).collect()
+}
+
+fn read_as(values: &ArrayRef, kind: ReadAs) -> (ArrayRef, Vec<bool>) {
+    use arrow_array::types::Float64Type;
+    use arrow_array::{BooleanArray, Float64Array};
+    use arrow_cast::parse::Parser;
+    let blanks = blanks(values);
+    let read: ArrayRef = match values.as_any_dictionary_opt() {
+        Some(dictionary) => {
+            let (own, _) = read_as(dictionary.values(), kind);
+            let nulls = dictionary.keys().logical_nulls();
+            let keys = dictionary.normalized_keys();
+            let mended: ArrayRef = match kind {
+                ReadAs::Numbers => {
+                    let own = own.as_primitive::<Float64Type>();
+                    let numbers: Float64Array = keys
+                        .iter()
+                        .enumerate()
+                        .map(|(row, &key)| {
+                            let null = nulls.as_ref().is_some_and(|n| n.is_null(row)) || key >= own.len() || own.is_null(key);
+                            (!null).then(|| own.value(key))
+                        })
+                        .collect();
+                    Arc::new(numbers)
+                }
+                ReadAs::Booleans => {
+                    let own = own.as_boolean();
+                    let booleans: BooleanArray = keys
+                        .iter()
+                        .enumerate()
+                        .map(|(row, &key)| {
+                            let null = nulls.as_ref().is_some_and(|n| n.is_null(row)) || key >= own.len() || own.is_null(key);
+                            (!null).then(|| own.value(key))
+                        })
+                        .collect();
+                    Arc::new(booleans)
+                }
+            };
+            let bad = (0..mended.len()).map(|i| !blanks[i] && mended.is_null(i)).collect();
+            return (mended, bad);
+        }
+        None => {
+            fn each<'a>(text: impl Iterator<Item = Option<&'a str>>, kind: ReadAs) -> ArrayRef {
+                match kind {
+                    ReadAs::Numbers => {
+                        let numbers: Float64Array = text.map(|v| v.and_then(|v| Float64Type::parse(v.trim()))).collect();
+                        canonical(Arc::new(numbers))
+                    }
+                    ReadAs::Booleans => Arc::new(text.map(|v| v.and_then(|v| parse_bool(v.trim()))).collect::<BooleanArray>()),
+                }
+            }
+            if let Some(t) = values.as_string_opt::<i32>() {
+                each(t.iter(), kind)
+            } else if let Some(t) = values.as_string_opt::<i64>() {
+                each(t.iter(), kind)
+            } else if let Some(t) = values.as_string_view_opt() {
+                each(t.iter(), kind)
+            } else {
+                each(std::iter::repeat_n(None, values.len()), kind)
+            }
+        }
+    };
+    let bad = (0..read.len()).map(|i| !blanks[i] && read.is_null(i)).collect();
+    (read, bad)
+}
+
+impl Whole {
+    fn mended(&self, column: ArrayRef) -> ArrayRef {
+        let Some(dictionary) = column.as_any_dictionary_opt() else { return canonical(column) };
+        let values = dictionary.values();
+        if !matches!(values.data_type(), DataType::Float16 | DataType::Float32 | DataType::Float64) {
+            return column;
+        }
+        let mut mended = self.mended.lock().unwrap_or_else(|e| e.into_inner());
+        let own = match mended.iter().find(|(given, _)| Arc::ptr_eq(given, values)) {
+            Some((_, own)) => own.clone(),
+            None => {
+                let own = canonical(values.clone());
+                mended.push((values.clone(), own.clone()));
+                own
+            }
+        };
+        if Arc::ptr_eq(&own, values) {
+            return column;
+        }
+        dictionary.with_values(own)
+    }
 }
 
 fn canonical(values: ArrayRef) -> ArrayRef {
@@ -3629,10 +3715,14 @@ fn check_filter(schema: &Schema, text: bool, filter: &Filter) -> Result<()> {
             let compared = if !text || parses(shown) { shown.clone() } else { DataType::Utf8 };
             literal(&compared, value, field.name()).map(|_| ())
         }
-        Filter::CompareNumbers { column, value, .. } => {
+        Filter::CompareAs { column, value, kind, .. } => {
             let field = field_at(schema, *column)?;
             likes_text(field)?;
-            literal(&DataType::Float64, value, field.name()).map(|_| ())
+            let to = match kind {
+                ReadAs::Numbers => DataType::Float64,
+                ReadAs::Booleans => DataType::Boolean,
+            };
+            literal(&to, value, field.name()).map(|_| ())
         }
         Filter::Like { column, .. } => likes_text(field_at(schema, *column)?),
         Filter::IsNull { column } => field_at(schema, *column).map(|_| ()),
@@ -3727,7 +3817,7 @@ impl Whole {
     fn compared(&self, b: usize, col: usize) -> Result<ArrayRef> {
         let column = self.batches[b].column(col);
         if !self.text {
-            return Ok(canonical(column.clone()));
+            return Ok(self.mended(column.clone()));
         }
         Ok(canonical(parsed(column, self.schema.field(col).data_type())))
     }
@@ -4182,7 +4272,7 @@ fn comparison(
     let column = column_named(id, schema)?;
     Ok(match value_for(r, column, value)? {
         Valued::As(value) => Filter::Compare { column, op, value },
-        Valued::Numbers(value) => Filter::CompareNumbers { column, op, value },
+        Valued::Read(value, kind) => Filter::CompareAs { column, op, value, kind },
     })
 }
 
@@ -4253,11 +4343,17 @@ fn value_for(r: &Reading, column: usize, (text, quoted, span, signed): (String, 
     let text_column = matches!(kind, DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View);
     let choice = r.choices.get(&column).copied();
     let mut found = r.found.borrow_mut();
-    if text_column && !quoted && number_literal(&text) {
+    let bare = match () {
+        _ if quoted => None,
+        _ if number_literal(&text) => Some((Mismatch::TextNumber, ReadAs::Numbers, Choice::Numbers)),
+        _ if parse_bool(&text).is_some() => Some((Mismatch::TextBoolean, ReadAs::Booleans, Choice::Booleans)),
+        _ => None,
+    };
+    if let (true, Some((mismatch, kind, read))) = (text_column, bare) {
         return Ok(match choice {
-            Some(Choice::Numbers) => {
-                found.said.push(Said { column, choice: Choice::Numbers, value: text.clone() });
-                Valued::Numbers(text)
+            Some(c) if c == read => {
+                found.said.push(Said { column, choice: c, value: text.clone() });
+                Valued::Read(text, kind)
             }
             Some(Choice::Text) => {
                 found.edits.push(Edit { span, signed, with: format!("'{text}'") });
@@ -4265,7 +4361,7 @@ fn value_for(r: &Reading, column: usize, (text, quoted, span, signed): (String, 
                 Valued::As(text)
             }
             _ => {
-                found.asked.push(Asked { column, name: field.name().clone(), mismatch: Mismatch::TextNumber, value: text.clone() });
+                found.asked.push(Asked { column, name: field.name().clone(), mismatch, value: text.clone() });
                 Valued::As(text)
             }
         });
@@ -4289,12 +4385,13 @@ fn value_for(r: &Reading, column: usize, (text, quoted, span, signed): (String, 
 
 enum Valued {
     As(String),
-    Numbers(String),
+    Read(String, ReadAs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     Numbers,
+    Booleans,
     Text,
     Number,
 }
@@ -4304,6 +4401,7 @@ pub type Choices = std::collections::HashMap<usize, Choice>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mismatch {
     TextNumber,
+    TextBoolean,
     NumberText,
 }
 
@@ -4320,6 +4418,7 @@ impl std::fmt::Display for Asked {
         let (name, value) = (cut_text(&self.name), cut_text(&self.value));
         match self.mismatch {
             Mismatch::TextNumber => write!(f, "{name} holds text, so {value} would be compared as text (dictionary order)"),
+            Mismatch::TextBoolean => write!(f, "{name} holds text, so {value} would be compared as the text '{value}'"),
             Mismatch::NumberText => write!(f, "{name} holds numbers; '{value}' is text"),
         }
     }
@@ -4436,8 +4535,8 @@ fn like(
     let column = column_named(id, schema)?;
     likes_text(schema.field(column))?;
     let pattern = match escape.map(side) {
-        None => text,
-        Some(Side::Value { text: e, quoted: true, .. }) if e.chars().count() == 1 => escaped(&text, e.chars().next().unwrap_or('\\')),
+        None => escaped(&text, '\\')?,
+        Some(Side::Value { text: e, quoted: true, .. }) if e.chars().count() == 1 => escaped(&text, e.chars().next().unwrap_or('\\'))?,
         Some(_) => return error("ESCAPE takes one character in single quotes"),
     };
     Ok(Filter::Like { column, pattern })
@@ -4462,27 +4561,23 @@ fn likes_text(field: &Field) -> Result<()> {
     error(format!("{} is a {what} column; LIKE only works on text", cut_text(field.name())))
 }
 
-fn escaped(pattern: &str, escape: char) -> String {
-    if escape == '\\' {
-        return pattern.to_string();
-    }
+fn escaped(pattern: &str, escape: char) -> Result<String> {
     let mut out = String::with_capacity(pattern.len());
     let mut chars = pattern.chars();
     while let Some(c) = chars.next() {
         match c {
             c if c == escape => match chars.next() {
-                Some(n @ ('%' | '_')) => {
+                Some(n @ ('%' | '_' | '\\')) => {
                     out.push('\\');
                     out.push(n);
                 }
-                Some('\\') => out.push_str("\\\\"),
                 Some(n) => out.push(n),
-                None => out.push(escape),
+                None => return error("the LIKE pattern ends with its escape character"),
             },
             '\\' => out.push_str("\\\\"),
             c => out.push(c),
         }
     }
-    out
+    Ok(out)
 }
 ```

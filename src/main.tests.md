@@ -462,3 +462,13 @@ fn with_no_data_folder_from_the_system_nothing_is_moved() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 ```
+
+```rust
+#[test]
+fn a_table_s_cancel_is_passed_on_only_for_the_filter_last_asked() {
+    assert!(cancels_filter(4, 4));
+    assert!(!cancels_filter(4, 3), "an earlier filter");
+    assert!(!cancels_filter(4, 5), "one never asked for");
+    assert!(!cancels_filter(0, 0), "none asked yet");
+}
+```

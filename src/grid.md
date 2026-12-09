@@ -31,7 +31,7 @@ view, so it is tested directly (`grid.tests.md`):
 reader, and passes the page's asks to it and its replies to the page.
 
 ```rust
-use crate::table::{self, Cell, Choice, Filter, Format, Mismatch, NotHeld, SortKey, Table, Whole};
+use crate::table::{self, Cell, Choice, Filter, Format, Mismatch, NotHeld, ReadAs, SortKey, Table, Whole};
 use crate::viewer::markdown::Reach;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -490,6 +490,7 @@ pub struct Unread {
     pub name: String,
     pub kind: &'static str,
     pub count: usize,
+    pub kept: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -503,6 +504,7 @@ pub struct Chosen {
 #[serde(rename_all = "kebab-case")]
 pub enum Chose {
     Numbers,
+    Booleans,
     Text,
     Number,
     Forget,
@@ -524,7 +526,8 @@ pub struct Said {
     pub name: String,
     pub choice: &'static str,
     pub value: String,
-    pub left_out: Option<usize>,
+    pub unread: Option<usize>,
+    pub kept: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -546,7 +549,7 @@ pub struct Sheet {
     table: Table,
     reader: table::Stop,
     choices: table::Choices,
-    unread: std::collections::HashMap<usize, usize>,
+    unread: std::collections::HashMap<(usize, Option<ReadAs>), arrow_buffer::BooleanBuffer>,
     pool: &'static table::Pool,
     held: Option<Held>,
     #[cfg(feature = "test-hooks")]
@@ -710,43 +713,48 @@ impl Source for Sheet {
     }
 }
 
+impl Sheet {
+    fn unread_in(&mut self, column: usize, kind: Option<ReadAs>, filtered: bool, stop: &table::Stop) -> Option<Unread> {
+        let held = self.held.as_ref()?;
+        let bad = match self.unread.get(&(column, kind)) {
+            Some(bad) => bad.clone(),
+            None => {
+                let bad = held.whole.unreadable(column, kind, stop).ok()?;
+                self.unread.insert((column, kind), bad.clone());
+                bad
+            }
+        };
+        let count = bad.count_set_bits();
+        let kept = match (filtered, &held.kept) {
+            (true, Some(kept)) => kept.iter().filter(|&&r| (r as usize) < bad.len() && bad.value(r as usize)).count(),
+            _ => 0,
+        };
+        let field = held.whole.schema().fields().get(column)?;
+        let what = match (kind, field.data_type()) {
+            (Some(ReadAs::Numbers), _) | (None, arrow_schema::DataType::Int64 | arrow_schema::DataType::Float64) => "numbers",
+            (Some(ReadAs::Booleans), _) | (None, arrow_schema::DataType::Boolean) => "true or false",
+            (None, arrow_schema::DataType::Date32) => "dates",
+            _ => "times",
+        };
+        (count > 0).then(|| Unread { column, name: shown(field.name()), kind: what, count, kept })
+    }
+}
+
 impl Sorts for Sheet {
     fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld> {
         self.arrange(keys, None, row)
     }
 
     fn unread(&mut self, columns: &[usize]) -> Vec<Unread> {
-        let Some(held) = &self.held else { return Vec::new() };
-        let mut unread = Vec::new();
-        for &column in columns {
-            let count = match self.unread.get(&column) {
-                Some(&count) => count,
-                None => match held.whole.unread(column, &self.reader) {
-                    Ok(count) => {
-                        self.unread.insert(column, count);
-                        count
-                    }
-                    Err(_) => continue,
-                },
-            };
-            let Some(field) = held.whole.schema().fields().get(column) else { continue };
-            let kind = match field.data_type() {
-                arrow_schema::DataType::Int64 | arrow_schema::DataType::Float64 => "numbers",
-                arrow_schema::DataType::Date32 => "dates",
-                arrow_schema::DataType::Boolean => "true or false",
-                _ => "times",
-            };
-            if count > 0 {
-                unread.push(Unread { column, name: shown(field.name()), kind, count });
-            }
-        }
-        unread
+        let stop = self.reader.clone();
+        columns.iter().filter_map(|&column| self.unread_in(column, None, false, &stop)).collect()
     }
 
     fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop, choose: &[Chosen]) -> Result<Filtered, NotFiltered> {
         for chosen in choose {
             match chosen.choice {
                 Chose::Numbers => self.choices.insert(chosen.column, Choice::Numbers),
+                Chose::Booleans => self.choices.insert(chosen.column, Choice::Booleans),
                 Chose::Text => self.choices.insert(chosen.column, Choice::Text),
                 Chose::Number => self.choices.insert(chosen.column, Choice::Number),
                 Chose::Forget => self.choices.remove(&chosen.column),
@@ -761,6 +769,7 @@ impl Sorts for Sheet {
                 name: name(a.column),
                 mismatch: match a.mismatch {
                     Mismatch::TextNumber => "text-number",
+                    Mismatch::TextBoolean => "text-boolean",
                     Mismatch::NumberText => "number-text",
                 },
                 value: shown(&a.value),
@@ -781,22 +790,31 @@ impl Sorts for Sheet {
             (Some(held), _) => (Some(held.order().len()), Some(held.whole.row_count())),
             (None, total) => (total, total),
         };
+        let counting = self.reader.or(cancel);
         let mut said = Vec::new();
         for s in &read.said {
-            let left_out = match (s.choice, &self.held) {
-                (Choice::Numbers, Some(held)) => Some(held.whole.not_numbers(s.column, &self.reader).map_err(NotFiltered::Wrong)?),
+            let read_as = match s.choice {
+                Choice::Numbers => Some(ReadAs::Numbers),
+                Choice::Booleans => Some(ReadAs::Booleans),
                 _ => None,
             };
+            let counted = read_as.and_then(|kind| self.unread_in(s.column, Some(kind), true, &counting));
             let choice = match s.choice {
                 Choice::Numbers => "numbers",
+                Choice::Booleans => "booleans",
                 Choice::Text => "text",
                 Choice::Number => "number",
             };
-            said.push(Said { column: s.column, name: name(s.column), choice, value: shown(&s.value), left_out });
+            let (unread, kept) = match (read_as, counted) {
+                (Some(_), Some(u)) => (Some(u.count), Some(u.kept)),
+                (Some(_), None) => (Some(0), Some(0)),
+                _ => (None, None),
+            };
+            said.push(Said { column: s.column, name: name(s.column), choice, value: shown(&s.value), unread, kept });
         }
-        let numbers: Vec<usize> = read.said.iter().filter(|s| s.choice == Choice::Numbers).map(|s| s.column).collect();
-        let named: Vec<usize> = filter.iter().flat_map(|f| f.named()).filter(|c| !numbers.contains(c)).collect();
-        let unread = self.unread(&named);
+        let read_as: Vec<usize> = read.said.iter().filter(|s| matches!(s.choice, Choice::Numbers | Choice::Booleans)).map(|s| s.column).collect();
+        let named: Vec<usize> = filter.iter().flat_map(|f| f.named()).filter(|c| !read_as.contains(c)).collect();
+        let unread = named.iter().filter_map(|&column| self.unread_in(column, None, true, &counting)).collect();
         Ok(Filtered { row, rows, total, text: read.text, said, unread })
     }
 }
@@ -1010,8 +1028,17 @@ impl Cancels {
 
 impl Reader {
     pub fn open(path: PathBuf, judged: Option<Reach>, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
+        Reader::start(path, judged, table::Stop::default(), reply)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn open_stopped(path: PathBuf, stop: table::Stop, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
+        Reader::start(path, None, stop, reply)
+    }
+
+    fn start(path: PathBuf, judged: Option<Reach>, stop: table::Stop, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
         let (asks, taken) = mpsc::channel();
-        let (name, answer, stop) = (shown(&file_name(&path)), reply.clone(), table::Stop::default());
+        let (name, answer) = (shown(&file_name(&path)), reply.clone());
         let (stopped, cancels) = (stop.clone(), std::sync::Arc::new(Cancels::default()));
         let cancelled = cancels.clone();
         let started = std::thread::Builder::new()
@@ -1230,7 +1257,7 @@ fn filtered(source: &mut impl Sorts, cancels: &Cancels, name: &str, seq: u64, te
     cancels.end();
     let done = done.unwrap_or_else(|_| Err(NotFiltered::NotHeld(NotHeld::Failed(table::Error(FILTER_PANICKED.into())))));
     match done {
-        Ok(Filtered { row, rows, total, text, said, unread }) => Reply::Filtered { seq, rows, total, row, text: inert(&text), said, unread },
+        Ok(Filtered { row, rows, total, text, said, unread }) => Reply::Filtered { seq, rows, total, row, text, said, unread },
         Err(_) if cancel.stopped() => Reply::FilterStopped { seq },
         Err(NotFiltered::Asked(asked)) => Reply::FilterAsked { seq, asked },
         Err(NotFiltered::Wrong(e)) => Reply::FilterFailed { seq, message: inert(&e.0) },
