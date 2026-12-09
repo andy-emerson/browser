@@ -2808,7 +2808,8 @@ fn cells_that_don_t_read_as_their_column_s_type_are_counted() {
 
 LIKE's escapes as PostgreSQL has them: a pattern ending in its escape
 character, the backslash or ESCAPE's, is an error; an escaped backslash
-is a backslash; an escape before another character is that character.
+is a backslash; an escape before another character is that character;
+`ESCAPE ''` has none.
 A blank cell (empty or spaces) is never counted, in plain text or a
 dictionary. A dictionary of floats shared by two batches is mended once
 for both.

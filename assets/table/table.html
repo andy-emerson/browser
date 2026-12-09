@@ -712,8 +712,9 @@ body { display: flex; flex-direction: column; }
   // A choice's button: the filter asked again, with the choice for its
   // column; a filter waiting is dropped (the choice supersedes it).
   // Change (forget) also puts back in the field the text the user typed
-  // before a rewrite, and clears the line it said, so a later sort
-  // doesn't say the forgotten choice again.
+  // before a rewrite, and replaces the line it said with one naming the
+  // choice the rows on screen are still filtered with, said with the
+  // question and after a sort until an answer replaces it.
   const choose = (label, text, column, choice, still) => ({
     label,
     act: () => {
@@ -754,7 +755,8 @@ body { display: flex; flex-direction: column; }
     });
   }
   // N cells that aren't the kind: those left out of the result, and
-  // those in it (read as empty, as IS NULL or an OR found them).
+  // those in it, in rows kept anyway (IS NULL found them, or an OR
+  // found the row another way).
   function unreadText(count, kept, what, out, name) {
     const left = count - kept;
     const where = name === undefined ? "" : ` in ${name}`;
@@ -800,7 +802,8 @@ body { display: flex; flex-direction: column; }
     note.scrollTop = 0;
     if (lines.length && note.scrollHeight > note.clientHeight) note.tabIndex = 0;
     else note.removeAttribute("tabindex");
-    // A button that had the focus is gone with the line: the field takes it.
+    // If the element that had the focus is gone with the line (a
+    // button), the field takes it; the line itself keeps it.
     if (hadFocus && !focused.isConnected) filter.focus();
   }
   function wanted() {

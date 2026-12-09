@@ -3361,8 +3361,11 @@ ordinary NaN and -0.0 0.0, in every column a filter or a sort compares
 (`compared`, so the sort's keys too, dictionaries of floats included)
 and in a filter's value (`literal`). It copies a column only when one
 of its values needs it, and a dictionary only once however many
-batches share it (`Whole::mended`, keyed by the dictionary; the sort's
-ranks then still see one dictionary). Then `x = 0` keeps -0.0, ties between -0.0 and
+batches share it (`Whole::mended`, a map keyed by the dictionary's
+address, holding the dictionary so the address isn't reused; the
+sort's ranks then still see one dictionary). A mended dictionary's copy
+is reserved in the process's memory pool for as long as the table is
+held, and a refusal there is the comparison's error. Then `x = 0` keeps -0.0, ties between -0.0 and
 0.0 keep the file's order, and NaN is as PostgreSQL has it: equal to
 NaN and above every other number, so `x >= 0` keeps it, `x = 'NaN'`
 finds every NaN, and an ascending sort puts them after every number.
@@ -3826,7 +3829,7 @@ silent: `Whole::unreadable` marks such cells in a column, and the grid
 says how many there are in its message line, for each column a filter
 compares or a sort orders by, split for a filter into those in rows it
 left out and those in rows it kept ("2 cells in price aren't numbers:
-left out", "… 1 left out, 1 read as empty", "… sorted last";
+left out", "… 1 left out, 1 in rows kept anyway", "… sorted last";
 `grid.md`). One rule for blank cells holds in every count: a cell that
 is empty or only spaces is empty, never counted as unread (`blanks`),
 in plain text and dictionary text alike. Columns of any other type (text, and
@@ -4012,7 +4015,7 @@ expression); `filter_of` takes from it only:
   pattern in single quotes: `%` any run of characters, `_` any one, case
   exactly (the Human, 2026-12-09, question 1 (a): standard SQL, Arrow's
   `like`). The escape character is the backslash, or the one `ESCAPE 'c'`
-  names, as in PostgreSQL: before `%`, `_` or itself it makes that
+  names, or none for `ESCAPE ''`, as in PostgreSQL: before `%`, `_` or itself it makes that
   character literal (`'50\%'`); before any other character it is that
   character; at the end of the pattern it is an error, "the LIKE
   pattern ends with its escape character" (PostgreSQL's rule; Arrow
@@ -4039,7 +4042,9 @@ at (question 2, closed by the Human's principle "solve loudly",
 2026-12-09): `value_for` finds a number written bare against a text
 column (`zip > 80000`, which as text compares in dictionary order), a
 bare `true` or `false` against a text column (which as text is the
-word), and a number in quotes against a number column (`age = '5'`),
+word, as typed: the question, the note and a rewrite keep the case
+the user typed it in, `TRUE` staying `TRUE`, as compared as text the
+case matters; compared as true or false any case reads), and a number in quotes against a number column (`age = '5'`),
 and asks
 (`Asked`, one a column whatever the comparisons on it), and nothing
 runs until the page answers. The answers (`Choice`) are a column's, kept

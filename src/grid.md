@@ -368,20 +368,29 @@ button that forgets it and asks again. A choice that rewrites the value
 (`Filtered::text`, raw: only messages are made inert), which the page
 puts in the field, unless the user has changed the field since the ask
 or another filter is waiting, so the field holds what ran. Change puts
-back the text the user typed before the rewrite and asks again.
+back the text the user typed before the rewrite and asks again; until
+an answer replaces it, the line keeps saying which choice the rows on
+screen were filtered with ("Rows still filtered with zip compared as
+text; answer above to change."), with the question and after a sort.
 
 A cell that doesn't read as its column's inferred type (`table.md`,
 "Comparing text-held values"), or as the kind a choice compares a text
 column as, is empty to a filter's comparisons and sorted last. The
 reader marks such cells in each column a filter compares or a sort
 orders by (`unreadable`: a mask a column and kind, 1 bit a row, kept by
-the sheet as the table doesn't change, made under the filter's cancel)
-and sends the counts (`Unread`, and a choice's `Said`) with `filtered`
-and `sorted`: for a filter, all such cells and those of them in rows
-it kept, so the page can say which were left out with their rows and
-which were read as empty and kept (by `IS NULL`, or an `OR` that found
-the row another way): "2 cells in price aren't numbers: left out",
-"… 1 left out, 1 read as empty", or for a sort "… sorted last".
+the sheet as the table doesn't change; `masks`). A filter on a table
+held makes the masks it needs before its rows change, under its cancel,
+so a cancel there is answered `filter-stopped` and changes nothing; a
+first filter makes them after its whole read, and on a cancel drops the
+table again, as it was before. Counting then only reads the masks
+(`unread_in`). The counts (`Unread`, and a choice's `Said`) go with
+`filtered` and `sorted`: for a filter, all such cells and those of them
+in rows it kept, so the page can say which were left out with their
+rows and which are in rows kept anyway (by `IS NULL`, or an `OR` that
+found the row another way): "2 cells in price aren't numbers: left
+out", "… 1 left out, 1 in rows kept anyway"; for a sort, those in the
+rows on screen, all the table's or the filter's kept rows (`Count`):
+"… sorted last".
 Treating such a column as text instead isn't offered.
 
 `Sorts` is a source that can be put in an order and filtered: `sort`
@@ -1004,14 +1013,16 @@ refusal.
 
 In a test-hooks build, `Reader::open_stopped` opens a reader under a
 given stop (one with a hook), so a test can hold a filter in its work
-and cancel it through the reader, as the page does. Every reader a
-test-hooks build opens runs under a stop whose hook is `hold::at_check`:
-a scenario arms the hold (`hold::arm`, main's `grid-hold` step), the
-reader's next stop check, in whatever it is doing, says so (main logs
-`grid-held`) and waits on a condition variable until `hold::release`
-(`grid-release`). So a scenario can hold a filter while the user types
-and see what the page does when it comes back. No timer is involved,
-and a plain build has none of it.
+and cancel it through the reader, as the page does; such a reader has
+that stop alone, not the pause below. Every reader `Reader::open` opens
+in a test-hooks build has a pause of its own (`hold::Gate`), the hook of
+its stop: a scenario arms it (`Reader::hold`, main's `grid-hold` step,
+naming the table), the reader's next stop check, in whatever it is
+doing, says so (main logs `grid-held`) and waits on a condition
+variable until `Reader::release` (`grid-release`), a cancel, or the
+reader's drop. So a scenario can hold one table's filter while the user
+types and see what the page does when it comes back; other readers run
+on. No timer is involved, and a plain build has none of it.
 
 If the thread can't be started, the page is told the file couldn't be
 opened, with the system's error.

@@ -1159,7 +1159,8 @@ row left out; the answer is kept for a later filter on the column; a
 quoted. Two number columns with quoted values are asked about, one
 question each; used as numbers, the text comes back unquoted, and
 price's cell that isn't a number is counted, left out by one filter and
-kept (read as empty) by one with `IS NULL`, and for a sort by price.
+kept (in a row kept anyway) by one with `IS NULL`, and for a sort by
+price; under `price > 0`, which left it out, a sort says nothing of it.
 `true` against the text column is asked about and, compared as true or
 false, finds nothing (no zip is either) and counts every cell. The text
 that ran comes back raw, a tab a tab.
@@ -1289,6 +1290,11 @@ fn a_filter_cancelled_through_the_reader_while_it_runs_stops() {
     assert_eq!(texts(&lines), [["3", "b"], ["2", "a"]], "the earlier filter's rows, as they were");
 }
 ```
+
+In a test-hooks build: a filter cancelled while it makes its masks on
+a table held is answered stopped, and every row is as the sort left
+it; a reader's pause holds that reader alone, another runs on, and a
+cancel lets it go.
 
 ```rust
 #[cfg(feature = "test-hooks")]
