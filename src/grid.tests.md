@@ -57,13 +57,14 @@ struct Fake {
     counted: bool,
     ids: Vec<usize>,
     refuse: Option<NotHeld>,
+    panic: bool,
 }
 
 impl Fake {
     fn new(rows: usize, per_read: usize) -> Fake {
         let ids = (0..rows).collect();
         let rows = (0..rows).map(|r| Ok(vec![format!("a{r}"), format!("b{r}"), format!("c{r}")])).collect();
-        Fake { rows, per_read, cut: Vec::new(), reads: Vec::new(), counted: false, ids, refuse: None }
+        Fake { rows, per_read, cut: Vec::new(), reads: Vec::new(), counted: false, ids, refuse: None, panic: false }
     }
 }
 
@@ -97,6 +98,7 @@ impl Source for Fake {
 
 impl Sorts for Fake {
     fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld> {
+        assert!(!self.panic, "a sort that fails unexpectedly");
         if let Some(refused) = &self.refuse {
             return Err(refused.clone());
         }
@@ -746,34 +748,71 @@ fn the_reader_sorts_a_csv_file_and_pages_it_in_that_order() {
 }
 ```
 
-A reader dropped while its first sort reads a table whole (its page
-closed) stops the read and sends nothing more: the thread ends, closing
-the channel, well within half the time the read and count take, which
-the test measures first and prints with the time to stop.
-
 ```rust
-#[test]
-fn a_dropped_reader_stops_its_whole_read_and_sends_nothing_more() {
-    let folder = Folder::new("dropped");
+fn big_csv(folder: &Folder, rows: usize) -> PathBuf {
     let mut text = String::from("n,name\n");
-    for i in 0..600_000 {
-        text.push_str(&format!("{},name{i}\n", 600_000 - i));
+    for i in 0..rows {
+        text.push_str(&format!("{},name{i}\n", rows - i));
     }
-    let path = folder.write("big.csv", &text);
-    let started = std::time::Instant::now();
-    let mut whole = Table::open(&path).unwrap();
-    whole.whole_within(u64::MAX).unwrap();
-    let full = started.elapsed();
-    let (reader, replies) = reader(path);
-    assert!(matches!(replies.recv().unwrap(), Reply::Opened { .. }));
-    reader.ask(GridMessage::Sort { seq: 1, col: 0, row: 0 });
-    std::thread::sleep(full / 4);
-    let started = std::time::Instant::now();
-    drop(reader);
-    let after: Vec<Reply> = replies.iter().collect();
-    let stopped = started.elapsed();
-    println!("a whole read and its count: {full:?}; stopped by the drop: {stopped:?}");
-    assert!(after.is_empty(), "nothing is sent once the page is gone: {after:?}");
-    assert!(stopped < full / 2, "the read stops early: {stopped:?} against {full:?}");
+    folder.write("big.csv", &text)
+}
+
+#[test]
+fn a_stopped_reader_sends_nothing_not_even_that_it_opened() {
+    let folder = Folder::new("stopped");
+    let path = big_csv(&folder, 1_000);
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
+    drop(asks);
+    let stop = table::Stop::default();
+    stop.stop();
+    serve(&path, None, stop, &taken, &move |r| drop(to.send(r)));
+    assert_eq!(replies.try_iter().collect::<Vec<_>>(), []);
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_reader_stopped_during_its_whole_read_sends_nothing_after_it() {
+    let folder = Folder::new("stopped-mid");
+    let path = big_csv(&folder, 200_000);
+    let run = |stop: table::Stop| {
+        let (asks, taken) = mpsc::channel();
+        let (to, replies) = mpsc::channel();
+        asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
+        drop(asks);
+        serve(&path, None, stop.clone(), &taken, &move |r| drop(to.send(r)));
+        (replies.try_iter().map(|r| match r {
+            Reply::Opened { .. } => "opened",
+            Reply::Sorted { .. } => "sorted",
+            Reply::SortRefused { .. } => "refused",
+            _ => "other",
+        }).collect::<Vec<_>>(), stop.checks())
+    };
+    let (all, checks) = run(table::Stop::after(usize::MAX));
+    assert_eq!(all, ["opened", "sorted"], "control: unstopped, it sorts");
+    assert!(checks > 6, "control: the read and sort check the stop often: {checks}");
+    let at = checks / 2;
+    let (stopped, made) = run(table::Stop::after(at));
+    assert_eq!(stopped, ["opened"], "stopped at check {at} of {checks}: nothing after it is sent");
+    assert_eq!(made, at, "nothing is read past the check that stopped it");
+}
+
+#[test]
+fn a_sort_that_panics_is_answered_as_refused() {
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let mut fake = Fake::new(3, 100);
+    fake.panic = true;
+    asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
+    asks.send(GridMessage::Sort { seq: 2, col: 0, row: 0 }).unwrap();
+    drop(asks);
+    answer(&mut fake, "t.csv", true, &taken, &move |r| drop(to.send(r)));
+    let message = format!("t.csv couldn't be sorted or filtered: {PANICKED}.");
+    assert_eq!(
+        replies.try_iter().collect::<Vec<_>>(),
+        [Reply::SortRefused { seq: 1, message: message.clone() }, Reply::SortRefused { seq: 2, message }],
+        "every ask is answered, and the reader goes on"
+    );
 }
 ```

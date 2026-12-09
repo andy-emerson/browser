@@ -1963,16 +1963,19 @@ impl Table {
         self.stop = stop;
     }
 
+    pub fn stop(&self) -> &Stop {
+        &self.stop
+    }
+
     pub fn whole(&mut self) -> std::result::Result<Whole, NotHeld> {
-        let available = available_memory()?;
-        self.whole_in(&MEMORY, available)
+        self.whole_in(&MEMORY, &available_memory)
     }
 
     pub fn whole_within(&mut self, available: u64) -> std::result::Result<Whole, NotHeld> {
-        self.whole_in(&Pool::new(), available)
+        self.whole_in(&Pool::new(), &|| Ok(available))
     }
 
-    pub fn whole_in(&mut self, pool: &Pool, available: u64) -> std::result::Result<Whole, NotHeld> {
+    pub fn whole_in(&mut self, pool: &Pool, available: &dyn Fn() -> Result<u64>) -> std::result::Result<Whole, NotHeld> {
         let total = match &mut self.source {
             Source::Text(t) => guarded(|| t.count())?,
             Source::Parquet(p) => p.total(),
@@ -1983,7 +1986,7 @@ impl Table {
             return Err(NotHeld::Unknown);
         };
         self.stop.check()?;
-        let _reserved = pool.reserve_within(estimate, available)?;
+        let _reserved = pool.reserve_within(estimate, available()?, HEADROOM)?;
         let (source, stop) = (&mut self.source, &self.stop);
         let batches = guarded(|| match source {
             Source::Text(t) => t.whole(),
@@ -2800,37 +2803,63 @@ impl Pool {
         *self.lock()
     }
 
-    pub fn reserve_within(&self, estimate: u64, available: u64) -> std::result::Result<Reservation<'_>, NotHeld> {
+    pub fn reserve_within(&self, estimate: u64, available: u64, headroom: f64) -> std::result::Result<Reservation<'_>, NotHeld> {
         let mut reserved = self.lock();
         let available = available.saturating_sub(*reserved);
-        if !fits(estimate, available) {
+        let need = (estimate as f64 * headroom).ceil() as u64;
+        if need > available {
             return Err(NotHeld::TooLarge { estimate, available });
         }
-        let need = (estimate as f64 * HEADROOM).ceil() as u64;
         *reserved = reserved.saturating_add(need);
         Ok(Reservation(self, need))
     }
 }
 
-pub fn reserve(estimate: u64) -> std::result::Result<Reservation<'static>, NotHeld> {
-    MEMORY.reserve_within(estimate, available_memory()?)
+pub const SORT_HEADROOM: f64 = 1.5;
+
+pub fn reserve_sort(estimate: u64) -> std::result::Result<Reservation<'static>, NotHeld> {
+    MEMORY.reserve_within(estimate, available_memory()?, SORT_HEADROOM)
 }
 
 pub const STOPPED: &str = "the read was stopped: its page is gone";
 
 #[derive(Debug, Clone, Default)]
-pub struct Stop(Arc<std::sync::atomic::AtomicBool>);
+pub struct Stop {
+    flag: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(feature = "test-hooks")]
+    after: Option<(Arc<std::sync::atomic::AtomicUsize>, usize)>,
+}
 
 impl Stop {
+    #[cfg(feature = "test-hooks")]
+    pub fn after(checks: usize) -> Stop {
+        Stop { flag: Arc::default(), after: Some((Arc::default(), checks)) }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn checks(&self) -> usize {
+        self.after.as_ref().map_or(0, |(n, _)| n.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     pub fn stop(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.flag.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn stopped(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Relaxed)
+        #[cfg(feature = "test-hooks")]
+        if let Some((n, at)) = &self.after {
+            if n.load(std::sync::atomic::Ordering::Relaxed) >= *at {
+                return true;
+            }
+        }
+        self.flag.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
+        #[cfg(feature = "test-hooks")]
+        if let Some((n, _)) = &self.after {
+            n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if self.stopped() {
             return error(STOPPED);
         }
@@ -3138,6 +3167,11 @@ values and costs 4 bytes a row.
 ```rust
 impl Whole {
     pub fn sorted(&self, keys: &[SortKey], rows: Option<&[u32]>) -> Result<Vec<u32>> {
+        self.sorted_until(keys, rows, &Stop::default())
+    }
+
+    pub fn sorted_until(&self, keys: &[SortKey], rows: Option<&[u32]>, stop: &Stop) -> Result<Vec<u32>> {
+        stop.check()?;
         let mut order: Vec<u32> = match rows {
             Some(rows) => rows.to_vec(),
             None => (0..self.row_count() as u32).collect(),
@@ -3152,11 +3186,16 @@ impl Whole {
             use arrow_ord::sort::{LexicographicalComparator, SortColumn};
             let mut columns = Vec::new();
             for key in keys {
+                stop.check()?;
                 let options = arrow_schema::SortOptions { descending: key.descending, nulls_first: false };
                 columns.push(SortColumn { values: self.key(key.column)?, options: Some(options) });
             }
+            stop.check()?;
             let comparator = LexicographicalComparator::try_new(&columns)?;
             order.sort_by(|&a, &b| comparator.compare(a as usize, b as usize));
+            drop(comparator);
+            drop(columns);
+            stop.check()?;
             Ok(order)
         })
     }

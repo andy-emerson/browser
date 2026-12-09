@@ -41292,8 +41292,11 @@ def scenario_table_sort_keys():
         t = time.time()
         for _ in range(cols - 5):
             xdo("key", "Tab")
-        ask = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("right", 0) > target,
-                     "the far columns' cells asked for", after=t)
+        on = next((g for g in (grid_probe(st, f"far focus {k}") for k in range(30))
+                   if (g or {}).get("active") == "sort-button"
+                   and any(i.get("focused") and i["col"] == target for i in (g or {}).get("items", []))), None)
+        ask = on and logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("right", 0) > target,
+                            "the far columns' cells asked for", after=t)
         if not ask:
             st.send("focus-probe", "far lost")
             seen["far lost"] = grid_probe(st, "far lost")
@@ -41303,8 +41306,31 @@ def scenario_table_sort_keys():
         if answered:
             seen["far"] = grid_probe(st, "far drawn")
 
+    def partial(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, wide, "e1", wide.name)
+        if not (opened and table_reply("e1", "rows", t, "the wide file's rows") and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+            return
+        g = seen["partial before"] = grid_probe(st, "partial before")
+        heads = [i for i in (g or {}).get("items", []) if i["mako"] == "name"]
+        page = arranged_pages([e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1])[0]
+        right = page[0] + page[2]
+        cut = next((i for i in sorted(heads, key=lambda i: i["col"]) if i["rect"][0] + i["rect"][2] > right + 1), None)
+        if not cut:
+            check("tables: control: a header is drawn only partly in view", False, (right, [(i["col"], i["rect"]) for i in heads]))
+            return
+        seen["partial col"] = cut["col"]
+        r = cut["rect"]
+        x = (r[0] + min(r[0] + r[2], right)) / 2
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(int(x)), str(int(r[1] + r[3] / 2)), "click", "1")
+        seen["partial"] = table_reply("e1", "sorted", t, "the partly shown header's sort")
+
     steps_run(None, drive)
     steps_run(None, far)
+    steps_run(None, partial)
     label = "W7 table sort keys"
     focus = lambda g: [(i["mako"], i["col"]) for i in (g or {}).get("items", []) if i.get("focused")]
     check(f"{label}: Tab reaches the first header's button, and Tab again the next",
@@ -41320,6 +41346,10 @@ def scenario_table_sort_keys():
            focus(seen.get("far lost")), sorted(c for _, c in grid_cells(seen.get("far lost"), "letter")),
            (seen.get("far lost") or {}).get("active"), (seen.get("far lost") or {}).get("document"),
            (seen.get("far keyboard") or {}).get("detail", {}).get("keyboard")))
+    c = seen.get("partial col")
+    check(f"{label}: a click on a header only partly in view sorts its column",
+          isinstance(c, int) and ((seen.get("partial") or {}).get("detail") or {}).get("keys") == [{"column": c, "descending": False}],
+          (c, (seen.get("partial") or {}).get("detail")))
     for step, keys, mark in [("enter", [{"column": 1, "descending": False}], ("▲", "ascending")),
                              ("space", [{"column": 1, "descending": True}], ("▼", "descending")),
                              ("enter again", [], ("", None))]:

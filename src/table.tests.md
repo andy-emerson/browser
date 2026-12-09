@@ -2150,14 +2150,14 @@ is a sentence naming the file.
 #[test]
 fn a_pool_counts_what_reads_in_flight_hold() {
     let pool = Pool::new();
-    let first = pool.reserve_within(100, 1_000).unwrap();
+    let first = pool.reserve_within(100, 1_000, HEADROOM).unwrap();
     assert_eq!(pool.reserved(), 450);
-    let second = pool.reserve_within(100, 1_000).unwrap();
+    let second = pool.reserve_within(100, 1_000, HEADROOM).unwrap();
     assert_eq!(pool.reserved(), 900);
-    assert_eq!(pool.reserve_within(100, 1_000).unwrap_err(), NotHeld::TooLarge { estimate: 100, available: 100 });
+    assert_eq!(pool.reserve_within(100, 1_000, HEADROOM).unwrap_err(), NotHeld::TooLarge { estimate: 100, available: 100 });
     drop(first);
     assert_eq!(pool.reserved(), 450);
-    let third = pool.reserve_within(100, 1_000).unwrap();
+    let third = pool.reserve_within(100, 1_000, HEADROOM).unwrap();
     drop((second, third));
     assert_eq!(pool.reserved(), 0);
 
@@ -2167,10 +2167,10 @@ fn a_pool_counts_what_reads_in_flight_hold() {
     let mut t = Table::open(&path).unwrap();
     let estimate = t.estimate().unwrap().unwrap();
     let room = (estimate as f64 * HEADROOM).ceil() as u64;
-    let held = pool.reserve_within(estimate, room).unwrap();
-    assert!(matches!(t.whole_in(&pool, room), Err(NotHeld::TooLarge { .. })), "another read's reservation leaves too little");
+    let held = pool.reserve_within(estimate, room, HEADROOM).unwrap();
+    assert!(matches!(t.whole_in(&pool, &|| Ok(room)), Err(NotHeld::TooLarge { .. })), "another read's reservation leaves too little");
     drop(held);
-    assert_eq!(t.whole_in(&pool, room).unwrap().row_count(), 5_000);
+    assert_eq!(t.whole_in(&pool, &|| Ok(room)).unwrap().row_count(), 5_000);
     assert_eq!(pool.reserved(), 0, "a read's reservation ends with it");
 }
 
@@ -2208,5 +2208,94 @@ fn a_sort_s_estimate_counts_its_keys_and_its_order() {
     let name: u64 = whole.batches.iter().map(|b| b.column(1).get_array_memory_size() as u64).sum();
     assert_eq!(whole.sort_estimate(&[SortKey { column: 1, descending: false }]), 7 * 4 + name + 7 * 9);
     assert_eq!(NotHeld::Failed(Error("the file ends early.".into())).message("t.csv"), "t.csv couldn't be sorted or filtered: the file ends early.");
+}
+```
+
+```rust
+fn resident_now() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+    line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() * 1024
+}
+
+#[test]
+#[ignore]
+fn sort_peak_measure() {
+    let path = PathBuf::from(std::env::var("MAKO_PEAK_FILE").expect("MAKO_PEAK_FILE"));
+    let mut t = Table::open(&path).unwrap();
+    let whole = t.whole_within(u64::MAX).unwrap();
+    let schema = whole.schema().clone();
+    let col = |name: &str| schema.index_of(name).unwrap();
+    let key = |name: &str, descending: bool| SortKey { column: col(name), descending };
+    let sets: Vec<(&str, Vec<SortKey>)> = if schema.index_of("word").is_ok() {
+        vec![
+            ("word", vec![key("word", true)]),
+            ("word, id", vec![key("word", true), key("id", false)]),
+            ("id", vec![key("id", true)]),
+        ]
+    } else {
+        vec![
+            ("name", vec![key("name", true)]),
+            ("id", vec![key("id", true)]),
+            ("price", vec![key("price", false)]),
+            ("day, name", vec![key("day", false), key("name", true)]),
+            ("day, price, name", vec![key("day", true), key("price", false), key("name", true)]),
+        ]
+    };
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    let only: Option<usize> = std::env::var("MAKO_PEAK_KEYS").ok().and_then(|k| k.parse().ok());
+    for (k, (label, keys)) in sets.into_iter().enumerate() {
+        if only.is_some_and(|only| only != k) {
+            continue;
+        }
+        // SAFETY: glibc's own call, with no pointers: it hands freed heap
+        // back to the system, so the sort's allocations show as resident.
+        unsafe { libc::malloc_trim(0) };
+        std::fs::write("/proc/self/clear_refs", "5").expect("reset VmHWM (clear_refs 5)");
+        let base = resident_now();
+        let estimate = whole.sort_estimate(&keys);
+        let order = whole.sorted(&keys, None).unwrap();
+        let peak = resident_peak().saturating_sub(base);
+        println!(
+            "sort peak {name} by {label}: estimate {estimate}, peak above before {peak}, peak / estimate {:.2} ({} rows)",
+            peak as f64 / estimate as f64,
+            order.len()
+        );
+        drop(order);
+    }
+}
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_stopped_read_and_sort_end_at_the_check_that_stopped_them() {
+    let dir = folder("stop-at");
+    let path = dir.0.join("t.csv");
+    std::fs::write(&path, (0..200_000).map(|i| format!("{i},name{i}\n")).fold(String::from("n,name\n"), |s, l| s + &l)).unwrap();
+    let read = |stop: Stop| {
+        let mut t = Table::open(&path).unwrap();
+        t.stop_with(stop.clone());
+        (t.whole_within(u64::MAX).map(|w| w.row_count()), stop.checks())
+    };
+    let (all, checks) = read(Stop::after(usize::MAX));
+    assert_eq!(all.unwrap(), 200_000);
+    assert!(checks > 4, "control: a whole read checks often: {checks}");
+    let at = checks / 2;
+    let (stopped, made) = read(Stop::after(at));
+    assert_eq!(stopped.err(), Some(NotHeld::Failed(Error(STOPPED.into()))));
+    assert_eq!(made, at, "nothing is read past the check that stopped it");
+
+    let mut t = Table::open(&path).unwrap();
+    let whole = t.whole_within(u64::MAX).unwrap();
+    let keys = [SortKey { column: 1, descending: true }, SortKey { column: 0, descending: false }];
+    let every = Stop::after(usize::MAX);
+    assert_eq!(whole.sorted_until(&keys, None, &every).unwrap().len(), 200_000);
+    assert_eq!(every.checks(), 5, "before, before each key column, before the sort, after it");
+    for at in 1..=5 {
+        let stop = Stop::after(at);
+        assert_eq!(whole.sorted_until(&keys, None, &stop).unwrap_err().0, STOPPED, "stopped at check {at}");
+        assert_eq!(stop.checks(), at);
+    }
 }
 ```

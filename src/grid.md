@@ -423,7 +423,8 @@ impl Sorts for Sheet {
             Some((whole, order)) => (whole, Some(order)),
             None => (self.table.whole()?, None),
         };
-        let sorted = table::reserve(whole.sort_estimate(keys)).and_then(|_reserved| Ok(whole.sorted(keys, None)?));
+        let stop = self.table.stop().clone();
+        let sorted = table::reserve_sort(whole.sort_estimate(keys)).and_then(|_reserved| Ok(whole.sorted_until(keys, None, &stop)?));
         match sorted {
             Ok(order) => {
                 let place = at.and_then(|at| order.iter().position(|&r| r == at)).unwrap_or(0);
@@ -431,7 +432,7 @@ impl Sorts for Sheet {
                 Ok(place)
             }
             Err(e) => {
-                self.sorted = before.map(|order| (whole, order));
+                self.sorted = before.filter(|_| !stop.stopped()).map(|order| (whole, order));
                 Err(e)
             }
         }
@@ -615,6 +616,11 @@ and the thread ends), then answers the asks (`answer`).
 
 ```rust
 fn serve(path: &Path, judged: Option<&Reach>, stop: table::Stop, asks: &mpsc::Receiver<GridMessage>, reply: &impl Fn(Reply)) {
+    let reply = &|r| {
+        if !stop.stopped() {
+            reply(r)
+        }
+    };
     let name = shown(&file_name(path));
     let opened = match judged {
         None => Table::open(path),
@@ -646,11 +652,7 @@ fn serve(path: &Path, judged: Option<&Reach>, stop: table::Stop, asks: &mpsc::Re
         Format::Ipc => "Arrow",
     };
     reply(Reply::Opened { name: name.clone(), format, columns, rows, limit: table::MAX_CHARS });
-    answer(&mut Sheet::new(table), &name, rows.is_some(), asks, &|r| {
-        if !stop.stopped() {
-            reply(r)
-        }
-    });
+    answer(&mut Sheet::new(table), &name, rows.is_some(), asks, reply);
 }
 ```
 
@@ -732,9 +734,13 @@ fn answer(source: &mut impl Sorts, name: &str, counted: bool, asks: &mpsc::Recei
 if the source sorts by it.
 
 ```rust
+pub const PANICKED: &str = "the sort failed unexpectedly";
+
 fn sorted(source: &mut impl Sorts, sort: &mut Sort, name: &str, seq: u64, col: usize, row: usize) -> Reply {
     let next = sort.clicked(col);
-    match source.sort(next.keys(), row) {
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.sort(next.keys(), row)));
+    let done = done.unwrap_or_else(|_| Err(NotHeld::Failed(table::Error(PANICKED.into()))));
+    match done {
         Ok(row) => {
             *sort = next;
             let keys = sort.keys().iter().map(|k| Key { column: k.column, descending: k.descending }).collect();
