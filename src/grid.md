@@ -461,6 +461,7 @@ pub enum NotFiltered {
 pub struct Sheet {
     table: Table,
     reader: table::Stop,
+    pool: &'static table::Pool,
     held: Option<Held>,
     #[cfg(feature = "test-hooks")]
     fault: (usize, Option<usize>),
@@ -483,6 +484,7 @@ impl Sheet {
         Sheet {
             reader: table.stop().clone(),
             table,
+            pool: &table::MEMORY,
             held: None,
             #[cfg(feature = "test-hooks")]
             fault: (0, None),
@@ -492,6 +494,11 @@ impl Sheet {
     #[cfg(feature = "test-hooks")]
     pub fn panic_in_sort(&mut self, call: usize) {
         self.fault = (0, Some(call));
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn use_pool(&mut self, pool: &'static table::Pool) {
+        self.pool = pool;
     }
 
     fn at(&self, row: usize) -> Option<u32> {
@@ -517,16 +524,17 @@ impl Sheet {
             Some(held) => {
                 #[cfg(feature = "test-hooks")]
                 fault(&mut self.fault);
-                held.arranged(keys, filter, &stop).map(|arranged| {
+                held.arranged(keys, filter, &stop, self.pool).map(|arranged| {
                     held.apply(keys, arranged);
                     place(held)
                 })
             }
             None => {
-                let mut held = Held { whole: self.table.whole()?, keys: Vec::new(), kept: None, sorted: None };
+                let whole = self.table.whole_in(self.pool, &table::available_memory)?;
+                let mut held = Held { whole, keys: Vec::new(), kept: None, sorted: None };
                 #[cfg(feature = "test-hooks")]
                 fault(&mut self.fault);
-                held.arranged(keys, filter, &stop).map(|arranged| {
+                held.arranged(keys, filter, &stop, self.pool).map(|arranged| {
                     held.apply(keys, arranged);
                     let at = place(&held);
                     self.held = Some(held);
@@ -554,12 +562,19 @@ impl Held {
         self.sorted.as_deref().or(self.kept.as_deref()).unwrap_or_default()
     }
 
-    fn arranged(&self, keys: &[SortKey], filter: Option<Option<&Filter>>, stop: &table::Stop) -> Result<Arranged, NotHeld> {
+    fn arranged(
+        &self,
+        keys: &[SortKey],
+        filter: Option<Option<&Filter>>,
+        stop: &table::Stop,
+        pool: &table::Pool,
+    ) -> Result<Arranged, NotHeld> {
+        let reserve = |estimate| pool.reserve_within(estimate, table::available_memory()?, table::SORT_HEADROOM);
         let kept = match filter {
             None => None,
             Some(None) => Some(None),
             Some(Some(filter)) => {
-                let _reserved = table::reserve_sort(self.whole.filter_estimate(filter))?;
+                let _reserved = reserve(self.whole.filter_estimate(filter))?;
                 Some(Some(self.whole.filtered_until(filter, stop)?))
             }
         };
@@ -570,7 +585,7 @@ impl Held {
         let sorted = match keys {
             [] => None,
             keys => {
-                let _reserved = table::reserve_sort(self.whole.sort_estimate(keys))?;
+                let _reserved = reserve(self.whole.sort_estimate(keys))?;
                 Some(self.whole.sorted_until(keys, rows, stop)?)
             }
         };
@@ -620,9 +635,9 @@ impl Sorts for Sheet {
         let keys = self.held.as_ref().map(|h| h.keys.clone()).unwrap_or_default();
         let before = self.held.as_ref().map(|h| h.whole.row_count());
         self.table.stop_with(self.reader.or(cancel));
-        let arranged = self.arrange(&keys, Some(filter.as_ref()), row);
+        let arranged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.arrange(&keys, Some(filter.as_ref()), row)));
         self.table.stop_with(self.reader.clone());
-        let row = arranged.map_err(NotFiltered::NotHeld)?;
+        let row = arranged.unwrap_or_else(|panic| std::panic::resume_unwind(panic)).map_err(NotFiltered::NotHeld)?;
         let (rows, total) = match (&self.held, before) {
             (Some(held), _) => (Some(held.order().len()), Some(held.whole.row_count())),
             (None, total) => (total, total),
@@ -850,6 +865,9 @@ impl Reader {
     }
 
     pub fn ask(&self, message: GridMessage) {
+        if let GridMessage::Cancel { seq } = message {
+            return self.cancel(seq);
+        }
         // Fails only once the thread has ended (its file couldn't be
         // opened): there is nothing left to answer.
         let _ = self.asks.send(message);

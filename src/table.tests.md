@@ -2528,6 +2528,7 @@ fn a_column_named_like_a_word_of_sql_s_is_hinted_into_double_quotes() {
     assert_eq!(parse_filter("\"user\" = 'a'", &schema).unwrap(), Some(cmp(0, Op::Eq, "a")));
     let plain = error("n = 1 AND nope = 2");
     assert_eq!(plain, "there is no column named nope", "no hint where quoting wouldn't help");
+    assert!(error("where = 1 AND \"user\" = 'it''s'").ends_with("\"where\")"), "a quote in a value survives the requoting");
 }
 
 #[test]
@@ -2556,6 +2557,30 @@ fn minus_zero_equals_zero_and_nan_is_above_every_number() {
     assert_eq!(keep("x != 0"), [2, 3, 5]);
     assert_eq!(keep("x = 'NaN'"), [3], "NaN equals NaN, as in Postgres");
     assert_eq!(keep("x IS NULL"), [4]);
+}
+
+#[test]
+fn every_nan_is_one_nan_and_minus_zero_is_zero_in_filter_and_sort_alike() {
+    let dir = folder("filter-nan");
+    let minus_nan = f64::from_bits(f64::NAN.to_bits() | 1 << 63);
+    let other_nan = f64::from_bits(f64::NAN.to_bits() | 1);
+    let values = [minus_nan, f64::NAN, -1.0, 1.0, -0.0, 0.0, other_nan];
+    let plain: ArrayRef = Arc::new(Float64Array::from(values.to_vec()));
+    let keys = arrow_array::Int32Array::from((0..values.len() as i32).collect::<Vec<_>>());
+    let dictionary: ArrayRef = Arc::new(arrow_array::DictionaryArray::new(keys, Arc::new(Float64Array::from(values.to_vec()))));
+    for (name, x) in [("plain", plain), ("dictionary", dictionary)] {
+        let path = dir.join(format!("{name}.arrow"));
+        write(Format::Ipc, &path, &[RecordBatch::try_from_iter(vec![("x", x)]).unwrap()], None);
+        let (t, whole) = held_whole(&path);
+        let keep = |text: &str| whole.filtered(&parse_filter(text, t.schema()).unwrap().unwrap()).unwrap();
+        assert_eq!(keep("x = 'NaN'"), [0, 1, 6], "{name}: every NaN, whatever its sign and payload");
+        assert_eq!(keep("x < 0"), [2], "{name}: a NaN with its sign bit set isn't below 0");
+        assert_eq!(keep("x >= 0"), [0, 1, 3, 4, 5, 6], "{name}");
+        assert_eq!(keep("x = 0"), [4, 5], "{name}");
+        let by = |descending| whole.sorted(&[SortKey { column: 0, descending }], None).unwrap();
+        assert_eq!(by(false), [2, 4, 5, 3, 0, 1, 6], "{name}: -0 ties 0 and every NaN ties, in file order, NaN last");
+        assert_eq!(by(true), [0, 1, 6, 3, 4, 5, 2], "{name}");
+    }
 }
 
 #[test]
@@ -2598,5 +2623,22 @@ fn a_filter_checks_its_stop_at_every_part_of_its_tree() {
     assert_eq!(stop.checks(), 1 + 7, "one a batch, and one at each of the tree's 3 ORs and 4 comparisons");
     let stop = Stop::after(4);
     assert_eq!(whole.filtered_until(&filter, &stop).unwrap_err().0, STOPPED, "stopped inside the batch");
+}
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_filter_parses_each_column_it_names_once_a_batch() {
+    let dir = folder("filter-parses");
+    let path = dir.join("t.csv");
+    std::fs::write(&path, "n,m\n1,1\n2,2\n3,3\n").unwrap();
+    let (t, whole) = held_whole(&path);
+    assert_eq!(whole.batches.len(), 1, "control: one batch");
+    let parse = |text: &str| parse_filter(text, t.schema()).unwrap().unwrap();
+    whole.filtered(&parse("n = 1 OR n = 2 OR n = 3 OR n IS NULL")).unwrap();
+    assert_eq!(whole.parses(), 1, "one column, four parts: parsed once");
+    whole.filtered(&parse("n = 1 OR m = 2 OR n = 3 OR m = 4")).unwrap();
+    assert_eq!(whole.parses(), 3, "two columns: twice more");
 }
 ```

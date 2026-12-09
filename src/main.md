@@ -725,6 +725,7 @@ struct TableView {
     view: WebView,
     reader: grid::Reader,
     pending: Option<Vec<grid::Reply>>,
+    filtering: u64,
 }
 ```
 
@@ -6823,7 +6824,7 @@ impl Browser {
             }
             replies.send(ViewEvent::TableReply(reply));
         });
-        self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()) }));
+        self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()), filtering: 0 }));
         testlog::event!("entry-opened", { "entry": id, "kind": "table", "url": url, "judged": judged.is_some() });
         true
     }
@@ -6893,11 +6894,14 @@ impl Browser {
             }
             grid::GridMessage::Filter { seq, ref text, row } => {
                 testlog::event!("grid-ask", { "entry": id, "seq": seq, "filter": text.chars().count(), "row": row });
+                t.filtering = seq;
                 t.reader.ask(message);
             }
             grid::GridMessage::Cancel { seq } => {
-                testlog::event!("grid-ask", { "entry": id, "seq": seq, "cancel": true });
-                t.reader.cancel(seq);
+                testlog::event!("grid-ask", { "entry": id, "seq": seq, "cancel": true, "asked": t.filtering });
+                if seq == t.filtering {
+                    t.reader.cancel(seq);
+                }
             }
         }
     }
@@ -11139,6 +11143,11 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
              document: document.hasFocus(), name: t('#name'), filter: q('#filter') ? q('#filter').value : null, \
              filter_rect: q('#filter') ? (({ x, y, width, height }) => [x, y, width, height])(q('#filter').getBoundingClientRect()) : null, \
              note: t('#note'), note_whole: q('#note') ? q('#note').scrollWidth <= q('#note').clientWidth && q('#note').scrollHeight <= q('#note').clientHeight : null, \
+             note_box: q('#note') ? { height: q('#note').getBoundingClientRect().height, max: parseFloat(getComputedStyle(q('#note')).maxHeight), \
+                                      line: parseFloat(getComputedStyle(q('#note')).lineHeight), overflow: getComputedStyle(q('#note')).overflowY, \
+                                      tab: q('#note').getAttribute('tabindex'), left: q('#note').textContent ? Math.round(q('#note').getBoundingClientRect().left + parseFloat(getComputedStyle(q('#note')).paddingLeft)) : null, \
+                                      field: q('#filter') ? Math.round(q('#filter').getBoundingClientRect().left) : null } : null, \
+             grid_top: q('#grid') ? q('#grid').getBoundingClientRect().top : null, \
              busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \

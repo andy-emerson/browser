@@ -2843,12 +2843,30 @@ pub struct Stop {
     also: Option<Arc<std::sync::atomic::AtomicBool>>,
     #[cfg(feature = "test-hooks")]
     after: Option<(Arc<std::sync::atomic::AtomicUsize>, usize)>,
+    #[cfg(feature = "test-hooks")]
+    hook: Option<Hook>,
+}
+
+#[cfg(feature = "test-hooks")]
+#[derive(Clone)]
+pub struct Hook(Arc<dyn Fn(usize) + Send + Sync>);
+
+#[cfg(feature = "test-hooks")]
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Hook")
+    }
 }
 
 impl Stop {
     #[cfg(feature = "test-hooks")]
     pub fn after(checks: usize) -> Stop {
-        Stop { flag: Arc::default(), also: None, after: Some((Arc::default(), checks)) }
+        Stop { flag: Arc::default(), also: None, after: Some((Arc::default(), checks)), hook: None }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn hooked(hook: impl Fn(usize) + Send + Sync + 'static) -> Stop {
+        Stop { hook: Some(Hook(Arc::new(hook))), ..Stop::after(usize::MAX) }
     }
 
     #[cfg(feature = "test-hooks")]
@@ -2866,6 +2884,8 @@ impl Stop {
             also: Some(self.flag.clone()),
             #[cfg(feature = "test-hooks")]
             after: self.after.clone(),
+            #[cfg(feature = "test-hooks")]
+            hook: self.hook.clone(),
         }
     }
 
@@ -2883,7 +2903,10 @@ impl Stop {
     pub(crate) fn check(&self) -> Result<()> {
         #[cfg(feature = "test-hooks")]
         if let Some((n, _)) = &self.after {
-            n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let made = n.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if let Some(Hook(hook)) = &self.hook {
+                hook(made);
+            }
         }
         if self.stopped() {
             return error(STOPPED);
@@ -3082,6 +3105,8 @@ pub struct Whole {
     text: bool,
     batches: Vec<RecordBatch>,
     starts: Vec<usize>,
+    #[cfg(feature = "test-hooks")]
+    parses: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3125,7 +3150,14 @@ impl Whole {
         if u32::try_from(total).is_err() {
             return error(format!("the table has {total} rows, more than {} can be sorted or filtered", u32::MAX));
         }
-        Ok(Whole { schema, text, batches, starts })
+        Ok(Whole {
+            schema,
+            text,
+            batches,
+            starts,
+            #[cfg(feature = "test-hooks")]
+            parses: Default::default(),
+        })
     }
 
     pub fn schema(&self) -> &Schema {
@@ -3359,12 +3391,19 @@ impl Whole {
         rows.saturating_mul(12).saturating_add(widest.saturating_mul(2))
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub fn parses(&self) -> usize {
+        self.parses.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn column_in(&self, b: usize, col: usize, columns: &mut std::collections::HashMap<usize, ArrayRef>) -> Result<ArrayRef> {
         self.check(col)?;
         if let Some(values) = columns.get(&col) {
             return Ok(values.clone());
         }
-        let values = unsigned_zero(self.compared(b, col)?);
+        let values = self.compared(b, col)?;
+        #[cfg(feature = "test-hooks")]
+        self.parses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         columns.insert(col, values.clone());
         Ok(values)
     }
@@ -3432,16 +3471,41 @@ impl Filter {
     }
 }
 
-fn unsigned_zero(values: ArrayRef) -> ArrayRef {
+fn canonical(values: ArrayRef) -> ArrayRef {
     use arrow_array::types::{Float16Type, Float32Type, Float64Type};
-    use arrow_array::{ArrowNativeTypeOp, ArrowPrimitiveType};
-    fn plus<T: ArrowPrimitiveType>(values: &ArrayRef) -> ArrayRef {
-        Arc::new(values.as_primitive::<T>().unary::<_, T>(|x| if x.is_zero() { T::Native::ZERO } else { x }))
+    use arrow_array::ArrowPrimitiveType;
+    type Half = <Float16Type as ArrowPrimitiveType>::Native;
+    fn mended<T: ArrowPrimitiveType>(values: &ArrayRef, odd: impl Fn(T::Native) -> bool, mend: impl Fn(T::Native) -> T::Native) -> ArrayRef {
+        let array = values.as_primitive::<T>();
+        if !array.values().iter().any(|&x| odd(x)) {
+            return values.clone();
+        }
+        Arc::new(array.unary::<_, T>(mend))
     }
     match values.data_type() {
-        DataType::Float16 => plus::<Float16Type>(&values),
-        DataType::Float32 => plus::<Float32Type>(&values),
-        DataType::Float64 => plus::<Float64Type>(&values),
+        DataType::Float16 => mended::<Float16Type>(
+            &values,
+            |x| (x.is_nan() && x.to_bits() != Half::NAN.to_bits()) || (x == Half::ZERO && x.is_sign_negative()),
+            |x| if x.is_nan() { Half::NAN } else if x == Half::ZERO { Half::ZERO } else { x },
+        ),
+        DataType::Float32 => mended::<Float32Type>(
+            &values,
+            |x| (x.is_nan() && x.to_bits() != f32::NAN.to_bits()) || (x == 0.0 && x.is_sign_negative()),
+            |x| if x.is_nan() { f32::NAN } else if x == 0.0 { 0.0 } else { x },
+        ),
+        DataType::Float64 => mended::<Float64Type>(
+            &values,
+            |x| (x.is_nan() && x.to_bits() != f64::NAN.to_bits()) || (x == 0.0 && x.is_sign_negative()),
+            |x| if x.is_nan() { f64::NAN } else if x == 0.0 { 0.0 } else { x },
+        ),
+        DataType::Dictionary(_, inner) if matches!(inner.as_ref(), DataType::Float16 | DataType::Float32 | DataType::Float64) => {
+            let Some(dictionary) = values.as_any_dictionary_opt() else { return values };
+            let mended = canonical(dictionary.values().clone());
+            if Arc::ptr_eq(&mended, dictionary.values()) {
+                return values;
+            }
+            dictionary.with_values(mended)
+        }
         _ => values,
     }
 }
@@ -3547,9 +3611,9 @@ impl Whole {
     fn compared(&self, b: usize, col: usize) -> Result<ArrayRef> {
         let column = self.batches[b].column(col);
         if !self.text {
-            return Ok(column.clone());
+            return Ok(canonical(column.clone()));
         }
-        Ok(parsed(column, self.schema.field(col).data_type()))
+        Ok(canonical(parsed(column, self.schema.field(col).data_type())))
     }
 }
 
@@ -3694,7 +3758,7 @@ fn literal(column: &DataType, text: &str, name: &str) -> Result<Scalar<ArrayRef>
         _ => return error(format!("{name}, a column of {kind}, can't be compared with a value")),
     };
     value
-        .map(|v| Scalar::new(unsigned_zero(v)))
+        .map(|v| Scalar::new(canonical(v)))
         .ok_or_else(|| Error(format!("{} can't be compared with {name}, a column of {kind}", cut_text(text))))
 }
 
@@ -3800,9 +3864,11 @@ fn quoted_keywords(text: &str, schema: &Schema) -> Option<(String, String)> {
     let first = tokens.iter().find_map(named)?;
     let fixed = tokens
         .iter()
-        .map(|t| match named(t) {
-            Some(name) => format!("\"{name}\""),
-            None => t.to_string(),
+        .map(|t| match (named(t), t) {
+            (Some(name), _) => format!("\"{name}\""),
+            (None, Token::SingleQuotedString(s)) => format!("'{}'", s.replace('\'', "''")),
+            (None, Token::Word(w)) if w.quote_style == Some('"') => format!("\"{}\"", w.value.replace('"', "\"\"")),
+            (None, t) => t.to_string(),
         })
         .collect();
     Some((first, fixed))

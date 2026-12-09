@@ -1078,3 +1078,54 @@ fn a_cancelled_filter_is_answered_as_stopped_and_changes_nothing() {
     worker.join().unwrap();
 }
 ```
+
+```rust
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_filter_cancelled_while_it_runs_stops_and_leaves_the_table_and_the_memory_as_they_were() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    static POOL: table::Pool = table::Pool::new();
+    let folder = Folder::new("filter-cancel-mid");
+    let path = folder.write("t.csv", "n,name\n3,b\n1,c\n2,a\n");
+    let (paused, held) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    let (armed, wait) = (Arc::new(AtomicBool::new(false)), Mutex::new(wait));
+    let arm = armed.clone();
+    let stop = table::Stop::hooked(move |_| {
+        if arm.swap(false, Ordering::SeqCst) {
+            let _ = paused.send(POOL.reserved());
+            let _ = wait.lock().unwrap().recv();
+        }
+    });
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let cancels = Arc::new(Cancels::default());
+    let shared = cancels.clone();
+    let worker = std::thread::spawn(move || {
+        let mut table = Table::open(&path).unwrap();
+        table.stop_with(stop);
+        let mut sheet = Sheet::new(table);
+        sheet.use_pool(&POOL);
+        answer(&mut sheet, "t.csv", true, &shared, &taken, &move |r| drop(to.send(r)));
+    });
+    asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
+    assert!(matches!(replies.recv().unwrap(), Reply::Sorted { seq: 1, .. }));
+    asks.send(GridMessage::Filter { seq: 2, text: "n > 1".into(), row: 0 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::Filtered { seq: 2, rows: Some(2), total: Some(3), row: 0 });
+    assert_eq!(POOL.reserved(), 0, "control: nothing reserved between asks");
+    armed.store(true, Ordering::SeqCst);
+    asks.send(GridMessage::Filter { seq: 3, text: "n > 2".into(), row: 0 }).unwrap();
+    let reserved = held.recv().unwrap();
+    assert!(reserved > 0, "paused inside the filter, its reservation made");
+    cancels.cancel(3);
+    go.send(()).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::FilterStopped { seq: 3 }, "stopped while it ran");
+    assert_eq!(POOL.reserved(), 0, "its reservation released");
+    asks.send(GridMessage::Rows { seq: 4, from: 0, to: 3, left: 0, right: 2 }).unwrap();
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["2", "a"], ["3", "b"]], "the earlier filter, sorted, as it was");
+    drop(asks);
+    worker.join().unwrap();
+}
+```

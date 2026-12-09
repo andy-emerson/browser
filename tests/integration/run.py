@@ -41572,14 +41572,19 @@ def grid_filter_typed(st, wid, g, text, what, replace=False):
         check(f"tables: control: {what}: the filter field is drawn", False, g and sorted(g))
         return None
     click_at(wid, r)
+    # click_at leaves the pointer at (600, 780), outside a window made
+    # narrower, where the keys would follow it: back over the field.
+    xdo("mousemove", "--window", wid, str(int(r[0] + 4)), str(int(r[1] + r[3] / 2)))
     if not next((p for p in (grid_probe(st, f"{what} focus {k}") for k in range(150)) if (p or {}).get("active") == "filter"), None):
         check(f"tables: control: {what}: the filter field has the focus", False)
         return None
     if replace:
         xdo("key", "ctrl+a")
     xdo("type", text)
-    if not next((p for p in (grid_probe(st, f"{what} typed {k}") for k in range(40)) if (p or {}).get("filter") == text), None):
-        check(f"tables: control: {what}: the filter field holds what was typed", False, text)
+    typed = [None]
+    if not next((p for p in (grid_probe(st, f"{what} typed {k}") for k in range(150)) if typed.__setitem__(0, (p or {}).get("filter"))
+                 or typed[0] == text), None):
+        check(f"tables: control: {what}: the filter field holds what was typed", False, (text, typed[0]))
         return None
     t = time.time()
     xdo("key", "Return")
@@ -41756,6 +41761,76 @@ def scenario_table_filter_cancel():
           and g.get("filter") == "" and g.get("note") == "" and grid_cells(g).get((0, 0)) == "0"
           and g.get("status") == "1,000,000 rows · 3 columns · CSV",
           (seen.get("cleared"), g.get("filter"), g.get("note"), grid_cells(g).get((0, 0)), g.get("status")))
+
+
+def scenario_table_filter_message():
+    """W7 T4: the filter's message is a line of its own under the bar.
+
+    SORT_CSV, in a window 600 wide (the narrowest it can be). Before any
+    message the grid's top is where it is with none.
+    `n IN (1, 2, ... 29)`, Enter: the longest kind of message (a cut
+    fragment and the subset's words) shows under the bar, starting under
+    the filter field, wrapped onto more than one line and whole; its box
+    is at most three lines high and scrolls past that (its CSS: a maximum
+    height of three lines and its padding, overflow auto); the grid has
+    moved down by the message's height. Not seen here: a message taller
+    than three lines, scrolled and made a Tab stop: at 600 wide no message
+    the filter gives needs more than three lines. Then a
+    short message (`town = 1`): one line, not a Tab stop. Escape: no
+    message, and the grid back where it was."""
+    folder = table_folder()
+    path = folder / "message.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        xdo("windowsize", wid, "600", "700")
+        if not logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 600, "the views laid out at 600 wide", after=t):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "message A1", "A1")):
+            return
+        g = seen["before"] = grid_probe(st, "message before")
+        long = "n IN (" + ", ".join(str(k) for k in range(1, 30)) + ")"
+        t = grid_filter_typed(st, wid, g, long, "message long")
+        reply = t and table_reply("e1", "filter-failed", t, "the long filter failed")
+        seen["long reply"] = reply and reply["detail"]
+        seen["long"] = reply and next((p for p in (grid_probe(st, f"message long shown {k}") for k in range(40))
+                                       if (p or {}).get("note") == reply["detail"]["message"]), None)
+        if not seen["long"]:
+            return
+        t = grid_filter_typed(st, wid, seen["long"], "town = 1", "message short", replace=True)
+        reply = t and table_reply("e1", "filter-failed", t, "the short filter failed")
+        seen["short"] = reply and next((p for p in (grid_probe(st, f"message short shown {k}") for k in range(40))
+                                        if (p or {}).get("note") == reply["detail"]["message"]), None)
+        xdo("key", "Escape")
+        seen["after"] = next((p for p in (grid_probe(st, f"message after {k}") for k in range(40))
+                              if (p or {}).get("note") == "" and (p or {}).get("filter") == ""), None)
+
+    steps_run(None, drive)
+    label = "W7 table filter message"
+    b, lg, sh, a = (seen.get(k) or {} for k in ("before", "long", "short", "after"))
+    box = lg.get("note_box") or {}
+    check(f"{label}: control: every step was reached", bool(b and lg and sh and a), sorted(seen))
+    check(f"{label}: a long message wraps, whole, in a box at most three lines high that scrolls past them",
+          box.get("line") and abs(box.get("max", 0) - 3 * box["line"] - 7) < 1.5 and box.get("height", 0) > 1.5 * box["line"]
+          and box.get("height", 99) <= box.get("max", 0) + 0.5 and box.get("overflow") == "auto" and lg.get("note_whole") is True
+          and box.get("tab") is None, (box, lg.get("note_whole")))
+    check(f"{label}: the message starts under the filter field", box.get("left") is not None and box.get("left") == box.get("field"),
+          (box.get("left"), box.get("field")))
+    check(f"{label}: the grid moves down by the message's height while it shows",
+          isinstance(b.get("grid_top"), (int, float)) and abs(lg.get("grid_top", 0) - b["grid_top"] - box.get("height", 0) - 1) < 2,
+          (b.get("grid_top"), lg.get("grid_top"), box.get("height")))
+    sbox = sh.get("note_box") or {}
+    check(f"{label}: a short message is one line, whole, and no Tab stop",
+          sh.get("note_whole") is True and sbox.get("tab") is None and sbox.get("line") and sbox.get("height", 99) < 2 * sbox["line"] + 8,
+          (sbox, sh.get("note_whole")))
+    check(f"{label}: Escape takes the message away, and the grid goes back up",
+          a.get("note") == "" and a.get("grid_top") == b.get("grid_top"), (a.get("note"), a.get("grid_top"), b.get("grid_top")))
 
 
 def scenario_table_filter_refused():
@@ -42546,6 +42621,7 @@ SCENARIOS = {
     "table-filter": scenario_table_filter,
     "table-filter-refused": scenario_table_filter_refused,
     "table-filter-cancel": scenario_table_filter_cancel,
+    "table-filter-message": scenario_table_filter_message,
     "markdown-table-links": scenario_markdown_table_links,
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,

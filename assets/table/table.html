@@ -54,7 +54,7 @@ body { display: flex; flex-direction: column; }
    bar, shown only when there is one, wrapped rather than cut, its left
    edge under the filter field, three lines at most and then scrolled, so
    a long message can be read whole and the bar keeps its one line. */
-#note { flex: none; max-height: calc(3 * 1.4em + 6px); padding: 2px 6px 4px 108px; overflow-y: auto;
+#note { flex: none; max-height: calc(3 * 1.4em + 7px); padding: 2px 6px 4px; overflow-y: auto;
   background: var(--chrome); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; font-style: italic;
   white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
 #note:empty { display: none; }
@@ -484,7 +484,7 @@ body { display: flex; flex-direction: column; }
       select(sel.row === sentRow ? reply.row : sel.row, sel.col);
     } else if (reply.type === "filtered") {
       applied = sentFilter.trim() === "" ? "" : sentFilter;
-      $("note").textContent = "";
+      say("");
       if (typeof reply.rows === "number" && typeof reply.total === "number") {
         total = reply.rows;
         whole = reply.total;
@@ -499,7 +499,7 @@ body { display: flex; flex-direction: column; }
       layout();
       select(sel.row === sentRow ? reply.row : sel.row, sel.col);
     } else if (reply.type === "filter-failed" && !queued.some((q) => q.filter !== undefined)) {
-      $("note").textContent = reply.message;
+      say(reply.message);
     }
     if (queued.length) change(queued.shift());
   }
@@ -642,13 +642,14 @@ body { display: flex; flex-direction: column; }
   // Escape, anywhere on the page, clears it.
   document.addEventListener("keydown", (e) => {
     if (!columns.length || e.altKey) return;
-    if (e.key === "Escape" && !e.isComposing) {
+    const composing = e.isComposing || e.keyCode === 229;
+    if (e.key === "Escape" && !composing) {
       e.preventDefault();
       clearFilter();
       return;
     }
     if (e.target === filter) {
-      if (e.key === "Enter" && !e.isComposing) {
+      if (e.key === "Enter" && !composing) {
         e.preventDefault();
         applyFilter();
       }
@@ -684,6 +685,14 @@ body { display: flex; flex-direction: column; }
   // has queued the clear isn't shown.
   const filter = $("filter");
   const filtering = () => changing && sentKind === "filter";
+  function say(message) {
+    const note = $("note");
+    note.textContent = message;
+    note.style.paddingLeft = filter.offsetLeft + "px";
+    note.scrollTop = 0;
+    if (message !== "" && note.scrollHeight > note.clientHeight) note.tabIndex = 0;
+    else note.removeAttribute("tabindex");
+  }
   function wanted() {
     for (let i = queued.length - 1; i >= 0; i -= 1) if (queued[i].filter !== undefined) return queued[i].filter;
     return filtering() ? sentFilter : applied;
@@ -695,7 +704,7 @@ body { display: flex; flex-direction: column; }
   }
   function clearFilter() {
     filter.value = "";
-    $("note").textContent = "";
+    say("");
     const running = filtering() && sentFilter.trim() !== "";
     if (running) send({ type: "cancel", seq: sortSeq });
     if (applied !== "" || running) filterBy("");
