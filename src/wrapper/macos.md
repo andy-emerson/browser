@@ -1022,7 +1022,12 @@ view's main frame showing an `http:` or `https:` page, logged
 `web`), which `guard_presses` sets: on macOS that is all it does, since
 the guard at the widget isn't built here. The callback sends
 `ViewEvent::WebFileLink`, as on Linux, and main asks before it opens.
-Unchecked: not built or run on macOS.
+The page judged here is `WKWebView`'s URL, which can be a provisional
+load's before it commits; main checks the report's origin against the
+address the page has committed, so a report heard during such a load
+is credited to the right page or dropped. Built and its tests passed
+on a Mac (2026-12-08, at 0e062ab); Clippy there after its fix
+(5248ea3), and a run by hand, not yet reported.
 
 What isn't covered: Return on a focused link is reported only if WebKit
 makes its click from the key a trusted event (`detail` 0), and ⌘-Return

@@ -438,7 +438,14 @@
   // (its target, or the page's <base target>), which opens in a new lane.
   // A download attribute is ignored. Return on a focused link gives the
   // engine's click, trusted, and is reported too, for keyboard users.
-  // Both systems.
+  // The address is the one pressed: the link and its address are noted
+  // at the user's press (pointerdown), and a click whose link or address
+  // isn't that one, as when the page swaps the address as it is pressed,
+  // is prevented and not reported. The origin is the page's own
+  // (self.origin: "null" when sandboxed), which the browser checks
+  // against the page it holds. Both systems. Known limits: a link inside
+  // a shadow root, or an SVG link, isn't found by closest() from the
+  // event's target, and is left to WebKit, which refuses it.
   let pressedLink = null;
   let pressedHref = null;
   const pressLink = (e) => {

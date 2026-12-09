@@ -3831,7 +3831,11 @@ judged by the same decision (`terminal_link_opens`) and asked about with
 the same numbered questions, by the page's id (`web_file_link`; the
 Human's ruling of 2026-12-08, option a: only `file:` links ask; a
 page's links, redirects and forms to the local network open as before,
-D20). The report carries the page's own origin, as its script saw it:
+D20). A report whose address isn't `file:` is dropped
+(`page-file-link-not-file`): only the script checks that otherwise. The
+report carries the page's own origin, as its script saw it
+(`self.origin`, the environment's, which is `null` for a sandboxed
+page, where `location.origin` would give the address's):
 one that isn't the origin of the address the page has committed is
 dropped (`page-file-link-stale`), so a report sent by a page the view
 has since left can't be credited to the one now in it; an opaque
@@ -3844,7 +3848,9 @@ The question is a notice in the right pane
 (`ui::NoticeKind::FileLinkAsk`), naming the asking page's site and the
 file as `viewer::link_display` shows it, with Open and Dismiss
 (`file_link_answered`). A page's question lasts only while the page
-shows what asked: its next commit, whatever it is, forgets it
+shows what asked: its next load commit forgets it (a change within the
+same document, by `pushState` or a fragment, isn't a load and keeps
+it, its origin unchanged)
 (`committed`, `page-file-link-forgotten`), and the notice goes with the
 next state; so does closing the page (`stop`). Open opens the address
 as typed (`open_page_link`), only for the page that asked and while it
@@ -3877,19 +3883,22 @@ reason, such as plain HTTP to a public site or a password at the
 safer form). The hover and the opening read one decision
 (`terminal_link_opens`), so a link the hover calls openable is one a
 Ctrl-click opens or asks about. A
-link the typed checks refuse is never asked about: it goes on to be
-refused as typed, below. Every link that opens, asked about or not
+link the typed checks refuse is never asked about, and makes no lane:
+it is refused as the typed address would be, logged
+`terminal-link-refused` with why, with that refusal's notice (the
+password notice where the looser form would open it;
+`refuse_link_as_typed`, which a page's file: link shares) and the
+`navigation` refusal a typed address logs. Every link that opens, asked about or not
 (`open_link_lane`), is logged `terminal-link` and opened as New and
-then the address typed would open it: a new lane, placed and selected as New's is, with the pane on its
-Open tab (as `open_lane` does), its launcher built, and the
+then the address typed would open it: a new lane, placed and selected
+as New's is, with the pane on its Open tab (as `open_lane` does), its launcher built, and the
 address typed over that launcher (`navigate_typed`, as Home's address
 is typed). So it takes every check a typed address takes and nothing
 else: never a search (a link always has a scheme and `//`, and no
 white space), the trust switch's member for a password before the
 host, Markdown and table files to their viewers and the local-file
-rules (D88), and each refusal as typed, its error page in the new
-lane's place or its notice. The terminal keeps running, in its own
-lane.
+rules (D88), and the engine's own failures, its error page in the new
+lane's place. The terminal keeps running, in its own lane.
 
 ```rust
 impl Browser {
@@ -11727,6 +11736,10 @@ focused page isn't a terminal:
   of a pair with no other half), which a JavaScript string can.
 - `type`: keystrokes, sent through its page as the page sends typed input.
 - `screen`: logs its text, as the page reports it.
+- `web-file-link`: a web page's `file:` link report for the focused
+  page, as if its script had sent it, with the `url` and `origin`
+  given: so a test can send one whose origin isn't the page's, or whose
+  address isn't `file:`, which a real page can't.
 - `open-link`: the address given, sent by the terminal's page as its
   `open-link` message, as a Ctrl-click on a link would send it: so a
   test can ask a second question while the mouse is held on the first

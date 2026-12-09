@@ -3319,7 +3319,8 @@ def scenario_page_file_links_more():
 
     Then, each a run of its own, nothing asked: the page's own script
     clicking its file: link (click() and dispatchEvent); a real click on
-    a file: link inside a frame; and a file: link to another host, or one
+    a file: link inside a frame (an https page, so only the script's
+    top-level guard stops it); and a file: link to another host, or one
     whose host holds a right-to-left override, refused with no question."""
     from urllib.parse import quote
     reset_server_log()
@@ -5866,11 +5867,11 @@ def scenario_terminal_links():
     nothing. Ctrl-click on row 0 opens a new lane that is selected, at that
     address (the server asked, the page loaded there) and the terminal
     keeps running; on row 1 the server gets the target, never the shown
-    text; on row 2 nothing opens. Row 3 opens a new lane whose error page
-    says plain HTTP is refused, as a typed address's does; row 4 opens the
+    text; on row 2 nothing opens. Row 3 is refused as a typed address is,
+    plain HTTP to a public host, with its notice and no lane; row 4 opens the
     file's page (it commits at the file: URL and reports itself). Row 5,
-    untrusted, is refused as a typed password is: the error page, the
-    password-refused notice, and the server never asked; row 6, with the
+    untrusted, is refused as a typed password is: the password-refused
+    notice, no lane, and the server never asked; row 6, with the
     switch flipped to trusted, opens with the name and password sent as
     the sign-in (the trust switch applies to a link as to a typed address).
     Row 7 opens the file page at the plain local address (file:///…?osc);
