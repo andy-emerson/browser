@@ -353,9 +353,9 @@ once the loop has ended, when there is no one left to tell.
   Markdown has made this run, the only ones that open as a document ("A
   new document"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
-  hands it to that page's load (`load_user`); and `link_asked`, the one
-  terminal link a terminal's notice asks about, with that terminal
-  ("Terminal messages");
+  hands it to that page's load (`load_user`); and `link_asked`, the
+  question each terminal's notice asks about a link, numbered, with its
+  address (`LinkAsks`, "Terminal messages");
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
@@ -3795,14 +3795,26 @@ A link the typed checks take that reaches what a page's link may not
 pages: `ui::page_may_hand` for a `file:` address, D147, and
 `viewer::is_local_network` for a host on this machine or the local
 network, D20, D223; the Human's ruling, 2026-12-08) is not opened
-straight away: the terminal's notice names its full address and asks,
-with Open and Dismiss (`ToPage::AskOpen`), logged `terminal-link-asked`.
-Main keeps the one address asked about, with the terminal that asked
-(`link_asked`); a new question replaces it. The page's answer carries no
-address: `open-asked` opens the address kept, if that terminal asked
-it and still runs (`asked_link_answered`); `ask-dismissed` (Dismiss, a
-key, a click elsewhere) drops it, logged `terminal-link-dismissed`.
-Nothing is remembered: the next click on the same link asks again. A
+straight away: the terminal's notice names its address, normalised as
+the typed checks give it and shown as `viewer::link_display` shows it
+(the whole host, a password masked, bidi characters as codes), and
+asks, with Open and Dismiss (`ToPage::AskOpen`), logged
+`terminal-link-asked`. Each terminal has at most one question, numbered
+(`LinkAsks`): a new one replaces its own last one, and another
+terminal's is kept apart. The page's answer carries the number and no
+address: `open-asked` opens the address kept, if it answers that
+terminal's current question and the terminal still runs
+(`asked_link_answered`); `ask-dismissed` drops it, logged
+`terminal-link-dismissed`; an answer to an earlier question is logged
+`terminal-link-answer-stale` and does nothing, so two quick asks leave
+the second one live. A terminal that stops forgets its question
+(`stop`). Nothing is remembered: the next click on the same link asks
+again.
+
+A hovered link's `hover-link` gets back what to show
+(`ToPage::LinkTarget`, `hover_link`): `viewer::link_display` of the
+address the link would open, or, for one that won't open (refused, or
+a folder the engine shows nothing for), the same after "Won't open:". A
 link the typed checks refuse is never asked about: it goes on to be
 refused as typed, below. Every link that opens, asked about or not
 (`open_link_lane`), is logged `terminal-link` and opened as New and
@@ -3972,7 +3984,10 @@ tested on its own (`main.tests.md`): the link refused
 (`viewer::terminal_link`), a folder the engine shows nothing for, a
 question, or the address to open. A password before a local host is a
 question only when the trust switch's member would let it load; at the
-safer form it is refused as typed. `reaches_past_a_page` reads the
+safer form it is refused as typed. A question or an opening names the
+address the typed checks normalise (`ui::user_address`'s answer); one
+they refuse goes on as given, to be refused as typed.
+`reaches_past_a_page` reads the
 address as the URL parser does, so the scheme's letter case doesn't
 matter.
 

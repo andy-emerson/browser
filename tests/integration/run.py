@@ -5404,8 +5404,15 @@ def scenario_terminal_links():
     (…/tl-osc), not its text, and leaving it hides it. A link to a file
     or to this machine asks first, in the terminal's notice, naming the
     full address, with Open and Dismiss, each pressed by a real click:
-    row 4 Dismissed opens nothing; row 4 again, Open opens it; rows 6
-    and 7 open on Open. Rows 0 and 1, public, never ask."""
+    row 4: a key typed goes to the shell and the question stays, Escape
+    dismisses and isn't typed; a click elsewhere dismisses; Dismissed
+    opens nothing; again, Open opens it. Row 6 (its password masked in
+    the question) opens by the keyboard, F6 then Return. Rows 4 and 7
+    asked in quick succession: Open answers the second, which opens.
+    Rows 0 and 1, public, never ask. Hovering row 0 (a URL in the text)
+    shows its address; row 5, its password masked; row 9, an OSC 8 link
+    whose host holds a right-to-left override, shows "Won't open:" and
+    the override as ⟨U+202E⟩, and Ctrl-click refuses it."""
     import base64
     reset_server_log()
     want_auth = "Basic " + base64.b64encode(b"ub-user:ub-pass").decode()

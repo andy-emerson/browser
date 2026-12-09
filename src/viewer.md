@@ -576,10 +576,14 @@ accepted (D7). A terminal view may say it is ready, and send:
   Ctrl-clicked (Linux) in the terminal (D249, below), which main opens
   or asks about (`main.md`, "Terminal messages"); the session ignores it
   too;
+- `hover-link`: the address of a link the pointer is over, with the
+  hover's number (`n`), for main to say how to show it (below); the
+  session ignores it;
 - `open-asked` and `ask-dismissed`: the user's answer to the question a
-  link asked (Open, or Dismiss or any other action), carrying no
-  address: main acts on the one it asked about; the session ignores
-  them;
+  link asked (Open, or Dismiss, Escape or a click elsewhere), with the
+  question's number (`seq`) and no address: main acts on the address it
+  kept for that question, if it is still the terminal's current one;
+  the session ignores them;
 - `ack`: how many bytes of output the view has drawn. The shell's output is
   paused while too much of it is sent but not yet drawn (below), and
   these acknowledgements let it continue.
@@ -665,7 +669,8 @@ address or this machine or the local network, asks before it opens
 (the Human, 2026-12-08; `main.md`, "Terminal messages").
 
 Only web and file addresses are links: `http://`, `https://` and
-`file://`, the scheme in any letter case (`terminal_link`). Anything
+`file://`, the scheme in any letter case (`terminal_link`), with no
+hidden or bidi character anywhere in them. Anything
 else a program marks (`javascript:`, `data:`, `mailto:`, …) is not made
 a link: the page never sends it, and main, which can't trust the page
 to have checked, refuses it again and opens nothing. The `//` is
@@ -718,7 +723,26 @@ pub fn terminal_link(url: &str, own_host: Option<&str>) -> Option<String> {
         || own_host.is_some_and(|own| !own.is_empty() && host.eq_ignore_ascii_case(own));
     local.then(|| format!("file://{}", if path.is_empty() { "/" } else { path }))
 }
+```
 
+What a terminal shows of a link, on hover and in its question, is
+`link_display`, made here so both show the same thing. The address is
+the URL parser's, so the host reads as the engine will read it
+(`http://2130706433/` shows `http://127.0.0.1/`, and a name as its
+`xn--` form). The authority, scheme, user name, host and port, is
+shown whole, however long: a long chain of names can't push the real
+host out of sight. A password is shown as `•••` (the logs keep it, as
+they keep every address). Only the rest, path, query and fragment, is
+cut, in the middle, past `LINK_REST_SHOWN` characters, between
+characters. Every control, hidden or bidi character
+(`is_hidden`) is shown as its code, `⟨U+202E⟩`, so a right-to-left
+override can't reorder what is read; the parser already writes most of
+them as `%` escapes, and where it can't parse the address (a bidi
+override in a host, say), its own text is shown that way, the
+authority still whole and the password still masked. Such a link opens
+nothing (`terminal_link`), and its hover says so.
+
+```rust
 pub const LINK_REST_SHOWN: usize = 200;
 
 pub fn link_display(url: &str) -> String {
@@ -1321,8 +1345,11 @@ can end the call. `TooLarge` shows the page's own notice for a paste
 over the limit, and `Notice` a notice in the words given, for a drop or
 a selection refused before it reached the page. `AskOpen` is the
 question a link reaching past a page's reach asks (`main.md`,
-"Terminal messages"): the page shows its full address with Open and
-Dismiss; the address goes as a JSON string.
+"Terminal messages"): the page shows the address as `link_display`
+shows it, with Open and Dismiss, and answers with the question's
+number. `LinkTarget` is what the hover shows for the hover numbered
+`n`; the page shows it only while that hover is still the current one.
+The texts go as JSON strings.
 
 ```rust
 use base64::Engine as _;
