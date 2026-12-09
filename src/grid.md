@@ -27,7 +27,7 @@ view, so it is tested directly (`grid.tests.md`):
 reader, and passes the page's asks to it and its replies to the page.
 
 ```rust
-use crate::table::{self, Cell, Format, Table};
+use crate::table::{self, Cell, Format, NotHeld, SortKey, Table, Whole};
 use crate::viewer::markdown::Reach;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -113,6 +113,7 @@ pub enum GridMessage {
     Ready {},
     Rows { seq: u64, from: usize, to: usize, left: usize, right: usize },
     Cell { seq: u64, row: usize, col: usize },
+    Sort { seq: u64, col: usize, row: usize },
 }
 ```
 
@@ -221,17 +222,98 @@ pub trait Source {
     fn cell(&mut self, row: usize, col: usize) -> table::Result<Option<Cell>>;
 }
 
-impl Source for Table {
+pub trait Sorts: Source {
+    fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld>;
+}
+
+pub struct Sheet {
+    table: Table,
+    sorted: Option<(Whole, Vec<u32>)>,
+}
+
+impl Sheet {
+    pub fn new(table: Table) -> Sheet {
+        Sheet { table, sorted: None }
+    }
+}
+
+impl Source for Sheet {
     fn row_count(&mut self) -> table::Result<usize> {
-        Table::row_count(self)
+        match &self.sorted {
+            Some((_, order)) => Ok(order.len()),
+            None => self.table.row_count(),
+        }
     }
 
     fn rows(&mut self, a: usize, b: usize) -> table::Result<Vec<Vec<String>>> {
-        Table::rows(self, a, b)
+        match &self.sorted {
+            Some((whole, order)) => match order.get(a..b.min(order.len())) {
+                Some(rows) if !rows.is_empty() => whole.rows(rows),
+                _ => Ok(Vec::new()),
+            },
+            None => self.table.rows(a, b),
+        }
     }
 
     fn cell(&mut self, row: usize, col: usize) -> table::Result<Option<Cell>> {
-        Table::cell(self, row, col)
+        match &self.sorted {
+            Some((whole, order)) => match order.get(row) {
+                Some(&at) => whole.cell(at, col),
+                None => Err(table::Error(format!("no row {row}: the table ends before it"))),
+            },
+            None => self.table.cell(row, col),
+        }
+    }
+}
+
+impl Sorts for Sheet {
+    fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld> {
+        let at = match &self.sorted {
+            Some((_, order)) => order.get(row).copied(),
+            None => u32::try_from(row).ok(),
+        };
+        if keys.is_empty() {
+            self.sorted = None;
+            return Ok(at.map_or(0, |at| at as usize));
+        }
+        let (whole, before) = match self.sorted.take() {
+            Some((whole, order)) => (whole, Some(order)),
+            None => (self.table.whole()?, None),
+        };
+        match whole.sorted(keys, None) {
+            Ok(order) => {
+                let place = at.and_then(|at| order.iter().position(|&r| r == at)).unwrap_or(0);
+                self.sorted = Some((whole, order));
+                Ok(place)
+            }
+            Err(e) => {
+                self.sorted = before.map(|order| (whole, order));
+                Err(NotHeld::Failed(e))
+            }
+        }
+    }
+}
+```
+
+```rust
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sort(Vec<SortKey>);
+
+impl Sort {
+    pub fn clicked(&self, column: usize) -> Sort {
+        let mut keys = self.0.clone();
+        match keys.iter().position(|k| k.column == column) {
+            None => keys.push(SortKey { column, descending: false }),
+            Some(at) if !keys[at].descending => keys[at].descending = true,
+            Some(at) => {
+                keys.remove(at);
+            }
+        }
+        Sort(keys)
+    }
+
+    pub fn keys(&self) -> &[SortKey] {
+        &self.0
     }
 }
 ```
@@ -363,6 +445,14 @@ pub enum Reply {
     CountFailed { message: String },
     Rows { seq: u64, from: usize, left: usize, lines: Vec<Line> },
     Cell { seq: u64, row: usize, col: usize, text: Option<String>, cut: bool, error: Option<String> },
+    Sorted { seq: u64, keys: Vec<Key>, row: usize },
+    SortRefused { seq: u64, message: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Key {
+    pub column: usize,
+    pub descending: bool,
 }
 
 impl Reply {
@@ -467,8 +557,8 @@ fn serve(path: &Path, judged: Option<&Reach>, asks: &mpsc::Receiver<GridMessage>
         Format::Ndjson => "JSON",
         Format::Ipc => "Arrow",
     };
-    reply(Reply::Opened { name, format, columns, rows, limit: table::MAX_CHARS });
-    answer(&mut table, rows.is_some(), asks, reply);
+    reply(Reply::Opened { name: name.clone(), format, columns, rows, limit: table::MAX_CHARS });
+    answer(&mut Sheet::new(table), &name, rows.is_some(), asks, reply);
 }
 ```
 
@@ -488,8 +578,8 @@ page can't ask far down the file before it knows the count, so what
 waits is the selected cell's value and the rows around the first screen.
 
 ```rust
-fn answer(source: &mut impl Source, counted: bool, asks: &mpsc::Receiver<GridMessage>, reply: &impl Fn(Reply)) {
-    let (mut counted, mut sent_rows) = (counted, false);
+fn answer(source: &mut impl Sorts, name: &str, counted: bool, asks: &mpsc::Receiver<GridMessage>, reply: &impl Fn(Reply)) {
+    let (mut counted, mut sent_rows, mut sort) = (counted, false, Sort::default());
     loop {
         let first = if counted || !sent_rows {
             asks.recv().ok()
@@ -513,6 +603,7 @@ fn answer(source: &mut impl Source, counted: bool, asks: &mpsc::Receiver<GridMes
             match ask {
                 GridMessage::Rows { .. } => rows = Some(ask),
                 GridMessage::Cell { .. } => cell = Some(ask),
+                GridMessage::Sort { seq, col, row } => reply(sorted(source, &mut sort, name, seq, col, row)),
                 GridMessage::Ready {} => {}
             }
         }
@@ -533,6 +624,20 @@ fn answer(source: &mut impl Source, counted: bool, asks: &mpsc::Receiver<GridMes
             reply(Reply::Rows { seq, from, left, lines: fetch(source, from, to, left, right) });
             sent_rows = true;
         }
+    }
+}
+```
+
+```rust
+fn sorted(source: &mut impl Sorts, sort: &mut Sort, name: &str, seq: u64, col: usize, row: usize) -> Reply {
+    let next = sort.clicked(col);
+    match source.sort(next.keys(), row) {
+        Ok(row) => {
+            *sort = next;
+            let keys = sort.keys().iter().map(|k| Key { column: k.column, descending: k.descending }).collect();
+            Reply::Sorted { seq, keys, row }
+        }
+        Err(e) => Reply::SortRefused { seq, message: inert(&e.message(name)) },
     }
 }
 ```

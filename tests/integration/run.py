@@ -41078,6 +41078,320 @@ def scenario_local_links_anywhere():
           bool(seen.get("web x")) and bool(seen.get("web n")) and local == [], local)
 
 
+def grid_header_click(wid, grid, col, what):
+    item = grid_item(grid, "name", None, col)
+    if not item:
+        check(f"tables: control: {what}: header {col} is drawn to click", False, sorted(grid_cells(grid, "name")))
+        return None
+    t = time.time()
+    r = item["rect"]
+    xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    return t
+
+
+def grid_sorted(st, entry, after, what, kind="sorted"):
+    reply = table_reply(entry, kind, after, f"{what}: {kind}")
+    if not reply or kind != "sorted":
+        return reply and {"reply": reply["detail"]}
+    rows = grid_rows_after(entry, reply["t"], what)
+    cell = rows and table_reply(entry, "cell", reply["t"], f"{what}: the selected cell", row=reply["detail"]["row"])
+    return cell and {"reply": reply["detail"], "grid": grid_probe(st, what), "t": max(rows["t"], cell["t"])}
+
+
+def grid_column(grid, col, count):
+    cells = grid_cells(grid)
+    return [cells.get((r, col)) for r in range(count)]
+
+
+def letters_of(c):
+    s, n = "", c + 1
+    while n > 0:
+        s = chr(65 + (n - 1) % 26) + s
+        n = (n - 1) // 26
+    return s
+
+
+def grid_marks(grid):
+    """Each drawn header's mark and aria-sort: {col: (mark, aria-sort)}."""
+    marks = grid_cells(grid, "sort-mark")
+    return {c: (marks.get((None, c), ""), (grid_item(grid, "name", None, c) or {}).get("sort")) for _, c in grid_cells(grid, "name")}
+
+
+SORT_CSV = "n,name,city\n10,bo,Oslo\n9,ann,Lima\n,cy,Rome\n100,ann,Oslo\n9,dee,Lima\n"
+
+
+def scenario_table_sort():
+    folder = table_folder()
+    path = folder / "sort.csv"
+    path.write_text(SORT_CSV)
+    data = WORK / f"table-sort-data-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=5)
+                and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+            return
+        g = seen["before"] = grid_probe(st, "sort before")
+        for step, col in [("asc", 0), ("desc", 0), ("off", 0), ("city", 2), ("city name", 1)]:
+            t = grid_header_click(wid, g, col, step)
+            if t is None:
+                return
+            s = seen[step] = grid_sorted(st, "e1", t, f"sort {step}")
+            if not s:
+                return
+            g = s["grid"]
+        seen["end"] = True
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            opened = logged(is_event("entry-opened", entry="e1", kind="table"), "e1 a table after a relaunch", after=t)
+            if opened and table_reply("e1", "rows", t, "its rows after a relaunch"):
+                seen["again"] = grid_probe(st, "sort relaunched")
+
+    steps_run(None, drive, data_dir=data)
+    steps_run(None, relaunch, data_dir=data)
+    label = "W7 table sort"
+    check(f"{label}: control: every header was clicked", seen.get("end") is True, sorted(seen))
+    file_n = ["10", "9", "", "100", "9"]
+    none = {0: ("", None), 1: ("", None), 2: ("", None)}
+    b = seen.get("before") or {}
+    check(f"{label}: control: before a sort, the file's order and no header marked",
+          grid_column(b, 0, 5) == file_n and grid_marks(b) == none, (grid_column(b, 0, 5), grid_marks(b)))
+    for step, keys, n, marks, name, value in [
+        ("asc", [{"column": 0, "descending": False}], ["9", "9", "10", "100", ""],
+         {**none, 0: ("▲", "ascending")}, "A3", "10"),
+        ("desc", [{"column": 0, "descending": True}], ["100", "10", "9", "9", ""],
+         {**none, 0: ("▼", "descending")}, "A2", "10"),
+        ("off", [], file_n, none, "A1", "10"),
+    ]:
+        s = seen.get(step) or {}
+        g = s.get("grid") or {}
+        check(f"{label}: header n, click {['asc', 'desc', 'off'].index(step) + 1}: "
+              f"{ {'asc': 'ascending, as numbers, the empty cell last', 'desc': 'descending, the empty cell still last', 'off': 'unsorted, the file order'}[step] }; "
+              f"its mark {marks[0][0] or 'none'}; the selected row's value stays selected",
+              (s.get("reply") or {}).get("keys") == keys and grid_column(g, 0, 5) == n and grid_marks(g) == marks
+              and g.get("name") == name and g.get("value") == value,
+              ((s.get("reply") or {}).get("keys"), grid_column(g, 0, 5), grid_marks(g), g.get("name"), g.get("value")))
+    s = seen.get("city name") or {}
+    g = s.get("grid") or {}
+    rows = [[grid_cells(g).get((r, c)) for c in range(3)] for r in range(5)]
+    check(f"{label}: two headers sorted together: city, then name within it, numbered 1 and 2 in that order",
+          (s.get("reply") or {}).get("keys") == [{"column": 2, "descending": False}, {"column": 1, "descending": False}]
+          and rows == [["9", "ann", "Lima"], ["9", "dee", "Lima"], ["100", "ann", "Oslo"], ["10", "bo", "Oslo"], ["", "cy", "Rome"]]
+          and grid_marks(g) == {0: ("", None), 1: ("▲2", "ascending"), 2: ("▲1", "ascending")},
+          ((s.get("reply") or {}).get("keys"), rows, grid_marks(g)))
+    a = seen.get("again") or {}
+    check(f"{label}: a sort isn't kept over a restart: relaunched, the file's order and no header marked",
+          grid_column(a, 0, 5) == file_n and grid_marks(a) == none, (grid_column(a, 0, 5), grid_marks(a)))
+
+
+def scenario_table_sort_keys():
+    folder = table_folder()
+    path = folder / "keys.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+            return
+        g = grid_probe(st, "keys before")
+        letter = grid_item(g, "letter", None, 0)
+        if not letter:
+            check("tables: control: the column letters are drawn", False)
+            return
+        r = letter["rect"]
+        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] - 15)), "click", "1")
+        for n in (1, 2):
+            xdo("key", "Tab")
+            seen[f"tab {n}"] = focused = next(
+                (g for g in (grid_probe(st, f"keys tab {n} {k}") for k in range(20))
+                 if any(i.get("focused") for i in (g or {}).get("items", []))), None)
+            if not focused:
+                return
+        for step, key in [("enter", "Return"), ("space", "space"), ("enter again", "Return")]:
+            t = time.time()
+            xdo("key", key)
+            s = seen[step] = grid_sorted(st, "e1", t, f"keys {step}")
+            if not s:
+                return
+
+    wide = folder / "wide.csv"
+    cols = 40
+    wide.write_text(",".join(f"column{c}" for c in range(cols)) + "\n" + ",".join(str(c) for c in range(cols)) + "\n")
+
+    def far(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, wide, "e1", wide.name)
+        if not (opened and table_reply("e1", "rows", t, "the wide file's rows") and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+            return
+        g = seen["far before"] = grid_probe(st, "far before")
+        letter = grid_item(g, "letter", None, 0)
+        if not letter:
+            return
+        r = letter["rect"]
+        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] - 15)), "click", "1")
+        for _ in range(cols - 5):
+            xdo("key", "Tab")
+        t = time.time()
+        seen["far"] = next((g for g in (grid_probe(st, f"far {k}") for k in range(20))
+                            if any(i.get("focused") and i["col"] == cols - 6 for i in (g or {}).get("items", []))), None)
+        if seen["far"]:
+            seen["far rows"] = grid_rows_after("e1", t - 5, "the far columns' cells")
+            seen["far"] = grid_probe(st, "far drawn")
+
+    steps_run(None, drive)
+    steps_run(None, far)
+    label = "W7 table sort keys"
+    focus = lambda g: [(i["mako"], i["col"]) for i in (g or {}).get("items", []) if i.get("focused")]
+    check(f"{label}: Tab from the query bar reaches the first header's button, and Tab again the next",
+          focus(seen.get("tab 1")) == [("sort-button", 0)] and focus(seen.get("tab 2")) == [("sort-button", 1)],
+          (focus(seen.get("tab 1")), focus(seen.get("tab 2"))))
+    b, f = seen.get("far before") or {}, seen.get("far") or {}
+    target = cols - 6
+    check(f"{label}: Tab to a header out of view scrolls the grid to it: its column's letter, header and cells are drawn",
+          target not in {c for _, c in grid_cells(b, "letter")} and focus(f) == [("sort-button", target)]
+          and grid_cells(f, "letter").get((None, target)) == letters_of(target)
+          and grid_cells(f, "name").get((None, target)) == f"column{target}" and grid_cells(f).get((0, target)) == str(target),
+          (sorted(c for _, c in grid_cells(b, "letter")), focus(f), sorted(c for _, c in grid_cells(f, "letter"))))
+    for step, keys, mark in [("enter", [{"column": 1, "descending": False}], ("▲", "ascending")),
+                             ("space", [{"column": 1, "descending": True}], ("▼", "descending")),
+                             ("enter again", [], ("", None))]:
+        s = seen.get(step) or {}
+        g = s.get("grid") or {}
+        check(f"{label}: {step.split()[0].capitalize()} on the focused header cycles it as a click does ({mark[1] or 'unsorted'})",
+              (s.get("reply") or {}).get("keys") == keys and grid_marks(g).get(1) == mark and focus(g) == [("sort-button", 1)],
+              ((s.get("reply") or {}).get("keys"), grid_marks(g).get(1), focus(g)))
+
+
+def scenario_table_sort_refused():
+    folder = table_folder()
+    path = folder / "big.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+            return
+        t = grid_header_click(wid, grid_probe(st, "refused before"), 0, "refused")
+        if t is None:
+            return
+        seen["refused"] = grid_sorted(st, "e1", t, "refused", kind="sort-refused")
+        seen["notice"] = logged(is_event("notice-added", kind="table-not-sorted"), "the refusal's notice", after=t)
+        seen["bell"] = bell_at(t, 1, "the bell to count 1")
+        seen["after"] = grid_probe(st, "refused after")
+
+    steps_run(None, drive, extra={"MAKO_TEST_AVAILABLE_MEMORY": "1"})
+    label = "W7 table sort refused"
+    text = "big.csv is too large to sort or filter in the memory available now."
+    n = (seen.get("notice") or {}).get("detail") or {}
+    check(f"{label}: with too little memory the reader refuses the sort, and says so in an acknowledge-only notice",
+          ((seen.get("refused") or {}).get("reply") or {}).get("message") == text
+          and n.get("detail") == text and n.get("title") == "A table couldn't be sorted" and n.get("acknowledge") is True
+          and bool(seen.get("bell")), (seen.get("refused"), n))
+    g = seen.get("after") or {}
+    check(f"{label}: the grid stays unsorted: the file's order, no header marked",
+          grid_column(g, 0, 5) == ["10", "9", "", "100", "9"] and grid_marks(g) == {0: ("", None), 1: ("", None), 2: ("", None)},
+          (grid_column(g, 0, 5), grid_marks(g)))
+
+
+def scenario_table_sort_scroll():
+    folder = table_folder()
+    n = 1_000_000
+    csv = folder / "million.csv"
+    with open(csv, "w") as f:
+        f.write("id,name,score\n")
+        f.writelines(f"{r},name{r},{r * 7 % 1000}\n" for r in range(n))
+    pq = table_convert(csv, folder / "million.parquet")
+    seen = {}
+
+    def run_one(st, wid, fmt, path):
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, f"{fmt}: the first rows")
+                and table_reply("e1", "cell", t, f"{fmt}: A1's value", row=0, col=0)):
+            return
+        g = grid_probe(st, f"{fmt} sort scroll before")
+        s = seen[fmt] = {}
+        for step in ("asc", "desc"):
+            t = grid_header_click(wid, g, 0, f"{fmt} {step}")
+            got = t and grid_sorted(st, "e1", t, f"{fmt} {step}")
+            if not got:
+                return
+            s[step], g = got["reply"], got["grid"]
+            s[f"t {step}"] = got["t"] - t
+        s["end"] = g
+        t = time.time()
+        xdo("key", "ctrl+Home")
+        top = grid_rows_after("e1", t, f"{fmt}: Ctrl+Home")
+        cell = top and table_reply("e1", "cell", t, f"{fmt}: A1's value, sorted", row=0, col=0)
+        s["top"] = g = cell and grid_probe(st, f"{fmt} sorted top")
+        item = grid_item(g, "cell", 0, 1)
+        if item:
+            r = item["rect"]
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + 100)))
+            t = time.time()
+            xdo("click", "--repeat", "30", "5")
+            if grid_rows_after("e1", t, f"{fmt}: the wheel"):
+                s["wheel"] = grid_probe(st, f"{fmt} sorted wheel")
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        for fmt, path in (("CSV", csv), ("Parquet", pq)):
+            if path is not None:
+                run_one(st, wid, fmt, path)
+        seen["done"] = True
+
+    try:
+        steps_run(None, drive)
+    finally:
+        for f in folder.iterdir():
+            f.unlink()
+    label = "W7 table sort scroll"
+    check(f"{label}: control: both files were sorted and scrolled", seen.get("done") is True and "CSV" in seen and "Parquet" in seen,
+          sorted(seen))
+    last = n - 1
+    for fmt in ("CSV", "Parquet"):
+        s = seen.get(fmt) or {}
+        for step in ("asc", "desc"):
+            if f"t {step}" in s:
+                print(f"     {fmt}: the {step} click to its rows and cell answered: {s[f't {step}']:.2f} s")
+        g = s.get("end") or {}
+        cells = grid_cells(g)
+        check(f"{label}: {fmt}: sorted by id descending, the selected row (A1, id 0) follows its data to the end, numbered 1,000,000",
+              (s.get("desc") or {}).get("keys") == [{"column": 0, "descending": True}] and (s.get("desc") or {}).get("row") == last
+              and cells.get((last, 0)) == "0" and cells.get((last, 1)) == "name0"
+              and grid_cells(g, "row-number").get((last, None)) == "1000000" and g.get("name") == "A1000000" and g.get("value") == "0",
+              (s.get("desc"), {k: v for k, v in cells.items() if k[0] == last}, g.get("name"), g.get("value")))
+        top = grid_cells(s.get("top") or {})
+        check(f"{label}: {fmt}: Ctrl+Home pages to the sorted top: the file's last row first",
+              top.get((0, 0)) == str(last) and top.get((0, 1)) == f"name{last}" and top.get((1, 0)) == str(last - 1)
+              and (s.get("top") or {}).get("value") == str(last),
+              {k: v for k, v in top.items() if k[0] < 2})
+        w = s.get("wheel") or {}
+        rows_w = sorted({r for r, _ in grid_cells(w)})
+        check(f"{label}: {fmt}: 30 wheel steps down from the top draw the rows below it in the sorted order",
+              bool(rows_w) and rows_w[-1] > 40 and all(grid_cells(w).get((r, 0)) == str(last - r) for r in rows_w),
+              rows_w[:2] + rows_w[-2:])
+
+
 def scenario_markdown_table_links():
     """D232 as extended (the Human, 2026-12-04 20:29 and 22:41): a
     Markdown page's link to a table file opens in the grid, wherever the
@@ -41814,6 +42128,10 @@ SCENARIOS = {
     "table-ways-in": scenario_table_ways_in,
     "table-json": scenario_table_json,
     "table-from-page": scenario_table_from_page,
+    "table-sort": scenario_table_sort,
+    "table-sort-keys": scenario_table_sort_keys,
+    "table-sort-refused": scenario_table_sort_refused,
+    "table-sort-scroll": scenario_table_sort_scroll,
     "markdown-table-links": scenario_markdown_table_links,
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,

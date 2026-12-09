@@ -52,12 +52,15 @@ struct Fake {
     cut: Vec<(usize, usize)>,
     reads: Vec<(usize, usize)>,
     counted: bool,
+    ids: Vec<usize>,
+    refuse: Option<NotHeld>,
 }
 
 impl Fake {
     fn new(rows: usize, per_read: usize) -> Fake {
+        let ids = (0..rows).collect();
         let rows = (0..rows).map(|r| Ok(vec![format!("a{r}"), format!("b{r}"), format!("c{r}")])).collect();
-        Fake { rows, per_read, cut: Vec::new(), reads: Vec::new(), counted: false }
+        Fake { rows, per_read, cut: Vec::new(), reads: Vec::new(), counted: false, ids, refuse: None }
     }
 }
 
@@ -86,6 +89,29 @@ impl Source for Fake {
             Some(Err(e)) => Err(table::Error(e.clone())),
             None => Err(table::Error("no row".into())),
         }
+    }
+}
+
+impl Sorts for Fake {
+    fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld> {
+        if let Some(refused) = &self.refuse {
+            return Err(refused.clone());
+        }
+        let at = self.ids.get(row).copied();
+        let text = |r: &Result<Vec<String>, String>, col: usize| r.as_ref().ok().and_then(|c| c.get(col).cloned());
+        let mut paired: Vec<_> = self.ids.drain(..).zip(self.rows.drain(..)).collect();
+        paired.sort_by_key(|(id, _)| *id);
+        paired.sort_by(|(_, x), (_, y)| {
+            keys.iter()
+                .map(|k| {
+                    let order = text(x, k.column).cmp(&text(y, k.column));
+                    if k.descending { order.reverse() } else { order }
+                })
+                .find(|o| o.is_ne())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        (self.ids, self.rows) = paired.into_iter().unzip();
+        Ok(at.and_then(|at| self.ids.iter().position(|&id| id == at)).unwrap_or(0))
     }
 }
 
@@ -167,6 +193,7 @@ fn the_grid_s_messages_parse() {
         parse_grid(r#"{"type":"cell","seq":8,"row":999999,"col":3}"#),
         Some(GridMessage::Cell { seq: 8, row: 999_999, col: 3 })
     );
+    assert_eq!(parse_grid(r#"{"type":"sort","seq":9,"col":2,"row":40}"#), Some(GridMessage::Sort { seq: 9, col: 2, row: 40 }));
 }
 
 #[test]
@@ -342,7 +369,7 @@ fn a_real_file_is_fetched_past_one_read() {
     for i in 0..30_000 {
         text.push_str(&format!("{i},{}\n", i * i));
     }
-    let mut t = Table::open(&folder.write("big.csv", &text)).unwrap();
+    let mut t = Sheet::new(Table::open(&folder.write("big.csv", &text)).unwrap());
     let lines = fetch(&mut t, 5, 25_000, 0, 2);
     assert_eq!(lines.len(), 24_995);
     assert_eq!(lines[0].cells, ["5", "25"]);
@@ -353,7 +380,7 @@ fn a_real_file_is_fetched_past_one_read() {
 fn a_real_cut_cell_is_said_to_be_cut() {
     let folder = Folder::new("cut");
     let long = "y".repeat(table::MAX_CHARS + 10);
-    let mut t = Table::open(&folder.write("long.csv", &format!("a,b\n{long},x…\n"))).unwrap();
+    let mut t = Sheet::new(Table::open(&folder.write("long.csv", &format!("a,b\n{long},x…\n"))).unwrap());
     let lines = fetch(&mut t, 0, 1, 0, 2);
     assert_eq!(lines[0].cut, [0]);
     assert_eq!(lines[0].cells[0], format!("{}…", "y".repeat(GRID_CHARS)));
@@ -529,7 +556,7 @@ fn waiting_asks_are_answered_as_the_last_of_each_and_the_count_comes_after_the_f
     asks.send(GridMessage::Cell { seq: 4, row: 5, col: 2 }).unwrap();
     let worker = std::thread::spawn(move || {
         let mut fake = Fake::new(10, 100);
-        answer(&mut fake, false, &taken, &move |r| drop(to.send(r)));
+        answer(&mut fake, "t.csv", false, &taken, &move |r| drop(to.send(r)));
         fake
     });
     assert_eq!(replies.recv().unwrap(), Reply::Cell { seq: 4, row: 5, col: 2, text: Some("c5".into()), cut: false, error: None });
@@ -551,9 +578,147 @@ fn no_count_before_the_first_rows_are_asked_for() {
     asks.send(GridMessage::Cell { seq: 1, row: 0, col: 0 }).unwrap();
     drop(asks);
     let mut fake = Fake::new(3, 100);
-    answer(&mut fake, false, &taken, &move |r| drop(to.send(r)));
+    answer(&mut fake, "t.csv", false, &taken, &move |r| drop(to.send(r)));
     assert!(!fake.counted);
     assert!(matches!(replies.try_recv(), Ok(Reply::Cell { seq: 1, .. })));
     assert!(replies.try_recv().is_err());
+}
+```
+
+```rust
+fn keys(sort: &Sort) -> Vec<(usize, bool)> {
+    sort.keys().iter().map(|k| (k.column, k.descending)).collect()
+}
+
+#[test]
+fn a_header_cycles_ascending_descending_unsorted() {
+    let none = Sort::default();
+    let up = none.clicked(2);
+    assert_eq!(keys(&up), [(2, false)]);
+    let down = up.clicked(2);
+    assert_eq!(keys(&down), [(2, true)]);
+    assert_eq!(down.clicked(2), none);
+}
+
+#[test]
+fn sorted_headers_apply_in_the_order_they_were_first_clicked() {
+    let two = Sort::default().clicked(1).clicked(0);
+    assert_eq!(keys(&two), [(1, false), (0, false)]);
+    let first_down = two.clicked(1);
+    assert_eq!(keys(&first_down), [(1, true), (0, false)], "a header keeps its place as it cycles");
+    let first_gone = first_down.clicked(1);
+    assert_eq!(keys(&first_gone), [(0, false)]);
+    assert_eq!(keys(&first_gone.clicked(1)), [(0, false), (1, false)], "sorted again, it goes last");
+    assert_eq!(keys(&Sort::default().clicked(0).clicked(1).clicked(2)), [(0, false), (1, false), (2, false)]);
+}
+```
+
+```rust
+#[test]
+fn a_sort_is_answered_with_its_keys_and_the_selected_row_s_place() {
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut fake = Fake::new(5, 100);
+        answer(&mut fake, "t.csv", true, &taken, &move |r| drop(to.send(r)));
+    });
+    asks.send(GridMessage::Sort { seq: 1, col: 0, row: 1 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 1, keys: vec![Key { column: 0, descending: false }], row: 1 });
+    asks.send(GridMessage::Sort { seq: 2, col: 0, row: 1 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 2, keys: vec![Key { column: 0, descending: true }], row: 3 });
+    asks.send(GridMessage::Rows { seq: 3, from: 0, to: 5, left: 0, right: 1 }).unwrap();
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["a4"], ["a3"], ["a2"], ["a1"], ["a0"]]);
+    asks.send(GridMessage::Sort { seq: 4, col: 0, row: 3 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 4, keys: vec![], row: 1 }, "unsorted: the file's order");
+    drop(asks);
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_refused_sort_leaves_the_order_and_the_keys_as_they_were() {
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let mut fake = Fake::new(3, 100);
+    fake.refuse = Some(NotHeld::TooLarge { estimate: 10, available: 1 });
+    asks.send(GridMessage::Sort { seq: 1, col: 1, row: 0 }).unwrap();
+    asks.send(GridMessage::Rows { seq: 2, from: 0, to: 3, left: 1, right: 2 }).unwrap();
+    drop(asks);
+    answer(&mut fake, "t.csv", true, &taken, &move |r| drop(to.send(r)));
+    assert_eq!(
+        replies.recv().unwrap(),
+        Reply::SortRefused { seq: 1, message: "t.csv is too large to sort or filter in the memory available now.".into() }
+    );
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["b0"], ["b1"], ["b2"]]);
+
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    fake.refuse = Some(NotHeld::Unknown);
+    asks.send(GridMessage::Sort { seq: 3, col: 1, row: 0 }).unwrap();
+    let worker = std::thread::spawn(move || {
+        answer(&mut fake, "t.parquet", true, &taken, &move |r| drop(to.send(r)));
+        fake
+    });
+    assert_eq!(
+        replies.recv().unwrap(),
+        Reply::SortRefused { seq: 3, message: "t.parquet can't be sorted or filtered: Mako can't tell how much memory it would need.".into() }
+    );
+    drop(asks);
+    let mut fake = worker.join().unwrap();
+    fake.refuse = None;
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    asks.send(GridMessage::Sort { seq: 4, col: 1, row: 0 }).unwrap();
+    drop(asks);
+    answer(&mut fake, "t.csv", true, &taken, &move |r| drop(to.send(r)));
+    assert_eq!(
+        replies.recv().unwrap(),
+        Reply::Sorted { seq: 4, keys: vec![Key { column: 1, descending: false }], row: 0 },
+        "the refused clicks changed nothing: this is the column's first"
+    );
+}
+```
+
+```rust
+#[test]
+fn the_reader_sorts_a_csv_file_and_pages_it_in_that_order() {
+    let folder = Folder::new("sort");
+    let path = folder.write("t.csv", "n,name\n10,b\n9,a\n,c\n100,a\n9,c\n");
+    let (reader, replies) = reader(path);
+    assert!(matches!(replies.recv().unwrap(), Reply::Opened { .. }));
+    let rows = |seq| {
+        reader.ask(GridMessage::Rows { seq, from: 0, to: 10, left: 0, right: 2 });
+        loop {
+            match replies.recv().unwrap() {
+                Reply::Rows { lines, .. } => return texts(&lines),
+                Reply::Counted { .. } => continue,
+                other => panic!("not rows: {other:?}"),
+            }
+        }
+    };
+    assert_eq!(rows(1), [["10", "b"], ["9", "a"], ["", "c"], ["100", "a"], ["9", "c"]]);
+    let sort = |seq, col, row| {
+        reader.ask(GridMessage::Sort { seq, col, row });
+        loop {
+            match replies.recv().unwrap() {
+                Reply::Sorted { keys, row, .. } => return (keys.iter().map(|k| (k.column, k.descending)).collect::<Vec<_>>(), row),
+                Reply::Counted { .. } => continue,
+                other => panic!("not sorted: {other:?}"),
+            }
+        }
+    };
+    assert_eq!(sort(2, 0, 0), (vec![(0, false)], 2), "the selected row, 10, is third");
+    assert_eq!(rows(3), [["9", "a"], ["9", "c"], ["10", "b"], ["100", "a"], ["", "c"]]);
+    assert_eq!(sort(4, 1, 2), (vec![(0, false), (1, false)], 2));
+    assert_eq!(sort(5, 1, 2), (vec![(0, false), (1, true)], 2));
+    assert_eq!(rows(6), [["9", "c"], ["9", "a"], ["10", "b"], ["100", "a"], ["", "c"]]);
+    reader.ask(GridMessage::Cell { seq: 7, row: 4, col: 1 });
+    assert!(matches!(replies.recv().unwrap(), Reply::Cell { seq: 7, text: Some(t), .. } if t == "c"));
+    assert_eq!(sort(8, 0, 0), (vec![(0, true), (1, true)], 2), "9,c stays selected");
+    assert_eq!(rows(9), [["100", "a"], ["10", "b"], ["9", "c"], ["9", "a"], ["", "c"]], "descending: empty cells still last");
+    assert_eq!(sort(10, 0, 2), (vec![(1, true)], 1), "the first header unsorted: the second alone");
+    assert_eq!(sort(11, 1, 1), (vec![], 4), "unsorted: 9,c is the file's last row");
+    assert_eq!(rows(12), [["10", "b"], ["9", "a"], ["", "c"], ["100", "a"], ["9", "c"]]);
 }
 ```

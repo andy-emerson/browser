@@ -194,6 +194,7 @@ const HOOKS: &[&str] = &[
     "MAKO_TEST_FILE_CHOICE",
     // W6 T3: a table's count held back (main.md, `test_count_delay`).
     "MAKO_TEST_COUNT_DELAY_MS",
+    "MAKO_TEST_AVAILABLE_MEMORY",
     // macOS's rule for a local page's file links opened behind, on Linux
     // (wrapper/linux.md, `behind_in_folder`).
     "MAKO_TEST_BEHIND_IN_FOLDER",

@@ -6869,6 +6869,10 @@ impl Browser {
                 testlog::event!("grid-ask", { "entry": id, "seq": seq, "row": row, "col": col });
                 t.reader.ask(message);
             }
+            grid::GridMessage::Sort { seq, col, row } => {
+                testlog::event!("grid-ask", { "entry": id, "seq": seq, "sort": col, "row": row });
+                t.reader.ask(message);
+            }
         }
     }
 
@@ -6891,12 +6895,25 @@ impl Browser {
             grid::Reply::Cell { seq, row, col, cut, .. } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "cell", "seq": seq, "row": row, "col": col, "cut": cut });
             }
+            grid::Reply::Sorted { seq, keys, row } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "sorted", "seq": seq, "keys": keys, "row": row });
+            }
+            grid::Reply::SortRefused { seq, message } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "sort-refused", "seq": seq, "message": message });
+            }
         }
+        let refused = match &reply {
+            grid::Reply::SortRefused { message, .. } => Some(message.clone()),
+            _ => None,
+        };
         match &mut t.pending {
             Some(pending) => pending.push(reply),
             None => {
                 let _ = t.view.evaluate_script(&reply.script());
             }
+        }
+        if let Some(message) = refused {
+            self.notify(ui::NoticeKind::TableNotSorted(message));
         }
     }
 }
@@ -11055,14 +11072,16 @@ isn't a table whose page is ready.
 #[cfg(feature = "test-hooks")]
 const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
     const t = (s) => (q(s) ? q(s).textContent : null); const pane = q('#pane'); \
-    const box = pane ? pane.getBoundingClientRect() : null; \
+    const box = pane ? pane.getBoundingClientRect() : null; const heads = q('#heads'); \
+    const inside = (r, b) => r.width > 0 && r.height > 0 && r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom; \
     const items = [...document.querySelectorAll('#pane [data-mako]')].filter((el) => { \
         const r = el.getBoundingClientRect(); \
-        return r.width > 0 && r.height > 0 && r.right > box.left && r.left < box.right && r.bottom > box.top && r.top < box.bottom; }) \
+        return inside(r, box) && (el === heads || !heads.contains(el) || inside(r, heads.getBoundingClientRect())); }) \
       .map((el) => { const r = el.getBoundingClientRect(); \
         return { mako: el.dataset.mako, row: el.dataset.row === undefined ? null : Number(el.dataset.row), \
                  col: el.dataset.col === undefined ? null : Number(el.dataset.col), text: el.textContent, \
                  cut: el.classList.contains('cut'), selected: el.classList.contains('selected'), \
+                 sort: el.getAttribute('aria-sort'), focused: document.activeElement === el, \
                  rect: [r.x, r.y, r.width, r.height] }; }); \
     return { name: t('#name'), value: t('#value'), note: t('#note'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \

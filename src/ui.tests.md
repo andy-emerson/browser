@@ -7027,6 +7027,7 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::ErrorPageUnshown { heading: "h", reason: "r".into() },
         NoticeKind::PasswordRefused,
         NoticeKind::SignInSent { site: "s".into(), name: "n".into() },
+        NoticeKind::TableNotSorted("t".into()),
     ];
     let which = |k: &NoticeKind| match k {
         NoticeKind::TrustAtLaunch => 0,
@@ -7036,8 +7037,9 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::ErrorPageUnshown { .. } => 4,
         NoticeKind::PasswordRefused => 5,
         NoticeKind::SignInSent { .. } => 6,
+        NoticeKind::TableNotSorted(_) => 7,
     };
-    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..7).collect::<Vec<_>>(), "one of each kind");
+    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..8).collect::<Vec<_>>(), "one of each kind");
     let mut checked = 0;
     for kind in every.iter().filter(|k| k.actions().contains(&NoticeAction::Settings)) {
         let want = match kind {

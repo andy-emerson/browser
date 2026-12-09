@@ -73,6 +73,15 @@ body { display: flex; flex-direction: column; }
 .h.on:not(.num) { box-shadow: inset 0 -2px 0 var(--mark); }
 .h.num.on { box-shadow: inset -2px 0 0 var(--mark); }
 .name { color: var(--text); font-size: 13px; font-weight: 600; text-align: left; }
+#heads { position: absolute; top: 22px; height: 22px; overflow: hidden; z-index: 1; }
+#strip { position: relative; height: 22px; }
+.name.c { padding: 0; }
+.name button { display: flex; align-items: center; gap: 4px; width: 100%; height: 100%; margin: 0; padding: 0 6px; border: 0;
+  background: none; color: inherit; font: inherit; text-align: left; cursor: default; }
+.name button:focus-visible { outline: 2px solid var(--mark); outline-offset: -2px; }
+.label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; unicode-bidi: isolate; }
+.mark { flex: none; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.mark:empty { display: none; }
 .selected { outline: 2px solid var(--mark); outline-offset: -2px; }
 /* A value the reader cut shows as cut: its text ends in the reader's
    ellipsis, and the cell is marked in its corner, a small triangle in a
@@ -105,7 +114,7 @@ body { display: flex; flex-direction: column; }
   <div id="query"><span id="value"></span></div>
   <div id="note"></div>
 </div>
-<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"></div></div></div></div>
+<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div></div></div></div></div>
 <div id="status" role="status">Opening…</div>
 <main id="failed" hidden>
   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
@@ -118,7 +127,7 @@ body { display: flex; flex-direction: column; }
 (() => {
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   const $ = (id) => document.getElementById(id);
-  const scroller = $("scroller"), content = $("content"), pane = $("pane");
+  const scroller = $("scroller"), content = $("content"), pane = $("pane"), heads = $("heads"), strip = $("strip");
 
   // Sizes, in CSS pixels: a row, the two header rows (column letters, then
   // the file's names), and the most the scroller's content is made tall.
@@ -139,6 +148,8 @@ body { display: flex; flex-direction: column; }
   let vy = 0, set = -1, first = 0, offset = 0;
   const rows = new Map();
   let seq = 0, asked = null, sel = { row: 0, col: 0 }, cellSeq = 0, cellAsked = false;
+  let headers = [], keys = [], sortSeq = 0, sorting = false, headsSet = -1;
+  const queued = [];
 
   const fmt = (n) => n.toLocaleString("en-US");
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
@@ -257,10 +268,13 @@ body { display: flex; flex-direction: column; }
       const x = numWidth + lefts[c] - x0, w = lefts[c + 1] - lefts[c];
       put("letter", "c h" + (c === sel.col ? " on" : ""), x, 0, w, letters(c), null, c)
         .title = `${columns[c].name} (${columns[c].kind})`;
-      put("name", "c h name", x, ROW, w, columns[c].name, null, c).title = `${columns[c].name} (${columns[c].kind})`;
     }
     put("corner", "c h", 0, 0, numWidth, "", null, null).style.height = HEAD + "px";
     for (let i = used; i < pool.length; i += 1) pool[i].hidden = true;
+    heads.style.left = numWidth + "px";
+    heads.style.width = Math.max(0, width) + "px";
+    if (heads.scrollLeft !== x0) heads.scrollLeft = x0;
+    headsSet = heads.scrollLeft;
     ask(first, first + screenRows, c0, c1);
   }
 
@@ -335,6 +349,67 @@ body { display: flex; flex-direction: column; }
     }
   }
 
+  function head(c) {
+    const box = document.createElement("div"), button = document.createElement("button");
+    const label = document.createElement("span"), mark = document.createElement("span");
+    box.dataset.mako = "name";
+    button.dataset.mako = "sort-button";
+    label.dataset.mako = "name-text";
+    mark.dataset.mako = "sort-mark";
+    for (const el of [box, button, label, mark]) el.dataset.col = c;
+    box.className = "c h name";
+    box.setAttribute("role", "columnheader");
+    box.style.left = lefts[c] + "px";
+    box.style.top = "0px";
+    box.style.width = lefts[c + 1] - lefts[c] + "px";
+    box.title = `${columns[c].name} (${columns[c].kind})`;
+    button.type = "button";
+    label.className = "label";
+    label.textContent = columns[c].name;
+    mark.className = "mark";
+    button.append(label, mark);
+    button.addEventListener("click", () => sortBy(c));
+    box.appendChild(button);
+    strip.appendChild(box);
+    return { box, mark };
+  }
+
+  function marks() {
+    headers.forEach(({ box, mark }, c) => {
+      const at = keys.findIndex((k) => k.column === c);
+      if (at < 0) {
+        box.removeAttribute("aria-sort");
+        mark.textContent = "";
+        return;
+      }
+      box.setAttribute("aria-sort", keys[at].descending ? "descending" : "ascending");
+      mark.textContent = (keys[at].descending ? "▼" : "▲") + (keys.length > 1 ? String(at + 1) : "");
+    });
+  }
+
+  function sortBy(c) {
+    if (sorting) {
+      queued.push(c);
+      return;
+    }
+    sorting = true;
+    sortSeq += 1;
+    send({ type: "sort", seq: sortSeq, col: c, row: sel.row });
+  }
+
+  function sorted(reply) {
+    if (reply.seq !== sortSeq) return;
+    sorting = false;
+    if (reply.type === "sorted") {
+      keys = reply.keys;
+      marks();
+      rows.clear();
+      asked = null;
+      select(reply.row, sel.col);
+    }
+    if (queued.length) sortBy(queued.shift());
+  }
+
   function opened(reply) {
     columns = reply.columns;
     format = reply.format;
@@ -345,6 +420,8 @@ body { display: flex; flex-direction: column; }
       const w = clamp(Math.round(c.name.length * 7.5) + 28, c.numeric ? 72 : 88, 240);
       lefts.push(lefts[lefts.length - 1] + w);
     }
+    strip.style.width = lefts[columns.length] + "px";
+    headers = columns.map((_, c) => head(c));
     status();
     layout();
     select(0, 0);
@@ -411,6 +488,10 @@ body { display: flex; flex-direction: column; }
           else if (reply.cut) $("note").textContent = `(cut: the value is longer than the ${fmt(limit)} characters shown)`;
           else $("note").textContent = "";
           break;
+        case "sorted":
+        case "sort-refused":
+          sorted(reply);
+          break;
         default:
           break;
       }
@@ -421,6 +502,9 @@ body { display: flex; flex-direction: column; }
     if (set < 0 || Math.abs(scroller.scrollTop - set) >= 1) fromScroll();
     set = -1;
     render();
+  });
+  heads.addEventListener("scroll", () => {
+    if (Math.abs(heads.scrollLeft - headsSet) >= 1) scroller.scrollLeft = heads.scrollLeft;
   });
   new ResizeObserver(() => {
     if (!columns.length) return;
