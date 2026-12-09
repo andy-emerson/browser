@@ -755,11 +755,13 @@ checks and the one before reserving) sends that the file opened and
 nothing after it, and makes no check past the one that stopped it. A
 sort that panics is answered as refused, every ask of it, and the reader
 goes on to the next. In a test-hooks build, a sort that panics after the
-table is held (`Sheet::panic_in_sort`, a fault at the nth sort) leaves
+table is held (`Sheet::panic_in_sort`: a fault at the nth sort that gets
+as far as holding its table; a sort refused or failed before that isn't
+counted) leaves
 the rows in the order the earlier sort gave and the keys as they were,
 so the next click adds its column to them; this fails if the table is
-taken out of the sheet before sorting. The test-hooks tests run with
-`cargo test --features test-hooks`.
+taken out of the sheet before sorting. The test-hooks tests run only
+with `cargo test --features test-hooks`.
 
 ```rust
 fn big_csv(folder: &Folder, rows: usize) -> PathBuf {

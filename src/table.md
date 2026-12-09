@@ -1948,8 +1948,9 @@ byte scan every megabyte, and a whole read before each batch. In a
 test-hooks build a `Stop` can be made to stop itself at its nth check
 (`Stop::after`) and counts its checks (`Stop::checks`), so the tests can
 stop a read or a sort at a known point; those tests run only in a
-test-hooks build (`cargo test --features test-hooks`, which the manual
-check runs as well as the plain one). `check` is the crate's own. The table's own state is
+test-hooks build (`cargo test --features test-hooks`): the manual check
+runs them in its macOS step 5, and its Linux step 2 only builds that
+build. `check` is the crate's own. The table's own state is
 unchanged by either, so a refused or failed table still pages as before.
 
 ```rust
@@ -2893,13 +2894,13 @@ larger text array's wider offsets), and 4 bytes a row for the order.
 1.75 times over the worst whole-process peak measured over a read, a
 sort and a filter together (2.57, the "Filter and sort" column under
 "The whole table"; a read alone peaked at 1.44 at worst); a sort's own
-reservation carries that proportion over the worst peak a sort alone
-was measured to take, 1.12: 1.12 × 1.75 = 1.96, rounded up to 2.0. The sort was measured (`sort_peak_measure` in
-`table.tests.md`; release build, Linux, glibc;
-one sort in a process of its own after the table's whole read, the freed
-heap handed back and the peak reset first; the peak of resident memory
-above where it was, over `sort_estimate`), on the files the read's peak
-was measured on, by 29 sets of keys:
+reservation carries that proportion over the worst peak a sort alone was
+measured to take, 1.12: 1.12 × 1.75 = 1.96, rounded up to 2.0. The sort
+was measured (`sort_peak_measure` in `table.tests.md`; release build,
+Linux, glibc; one sort in a process of its own after the table's whole
+read, the freed heap handed back and the peak reset first; the peak of
+resident memory above where it was, over `sort_estimate`), on the files
+the read's peak was measured on, by 29 sets of keys:
 
 | File | Keys | Peak ÷ estimate |
 |---|---|---|

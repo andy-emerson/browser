@@ -1833,11 +1833,18 @@ machine, so two runs of this test at once (two test runs side by side,
 or another worktree's) could still collide: one run's rewind let a
 process take the PID the other had just freed, between its freeing and
 its check ("control: no process has PID 3457", 1 of 8 runs of the suite
-four at a time). So the test holds an exclusive lock, a `flock` on
-`mako-ns-last-pid.lock` in the system's temporary folder
-(`pid_counter_lock`), for its whole run: one run at a time frees, checks
-and rewinds (10 of 10 runs four at a time once it did). A build without
-the lock (an older branch) running beside it still doesn't take it.
+four at a time). So both tests that move the counter (this one and
+`the_pid_counter_is_put_back_when_the_start_panics`) hold an exclusive
+lock, a `flock` on `/tmp/mako-ns-last-pid.lock` (`pid_counter_lock`),
+for their whole run, once they know they can run: one run at a time
+frees, checks and rewinds (10 of 10 runs four at a time once it did).
+The path is `/tmp` itself, not `TMPDIR`, so every run on the machine
+shares it. It is opened without following a symbolic link there, and
+refused unless it is a plain file of this user's, so a file someone else
+put there first can't be used. A held lock is tried again every 100 ms
+for 120 s, and then the test fails saying so, rather than hanging the
+run. A build without the lock (an older branch) running beside it still
+doesn't take it.
 
 ```rust
 fn start_unrelated_with_pid(

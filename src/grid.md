@@ -348,8 +348,10 @@ again without reading the file (the timings are `table.md`'s), and is
 dropped once every header is unsorted: paging then reads the file again,
 as before any sort. Sorted, a page of rows is the whole table's rows at
 the row numbers `Whole::sorted` gave, in that order (`Whole::rows`), and
-a cell the one at its row's number. The table held is sorted where it
-is held, and its order replaced only once the new one is made, so a sort
+a cell the one at its row's number. `sort` matches what the sheet
+holds: a table held is sorted where it is held, and its order replaced
+only once the new one is made; with none, the table is read whole and
+held, with its order, only once that order is made, so a sort
 that fails or panics part way (an error, a refusal for memory, or a
 fault) leaves the table and the order there were, which the keys the
 reader keeps and the marks the page shows still describe. Stopped, the
@@ -366,10 +368,14 @@ there (`table.md`, "No panics") and answered as the reader's failure
 ("… couldn't be sorted or filtered: the file could not be read (the
 reader failed: …)"); one elsewhere on the sort's path (the estimate,
 the memory reading, the grid's own code) is caught here and answered as
-"the sort failed unexpectedly" (`PANICKED`). Either way the reader goes
-on, and the table, its order and the keys stay as they were (below). If the selection was moved to another row while the sort ran,
-it stays on that row's place (in the new order) rather than going to
-where the row selected at the click went; a move within the row (another
+"the sort failed unexpectedly" (`PANICKED`). The small parts of
+`Whole::sorted_until` outside its own guard (its stop checks, the list
+of row numbers it starts from and the check that they are in the table)
+are caught here too. Either way the reader goes on, and the table, its
+order and the keys stay as they were (below). If the selection was moved
+to another row while the sort ran, it stays on that row's place (in the
+new order) rather than going to where the row selected at the click
+went; a move within the row (another
 column) doesn't count.
 Only the first sorted header has `aria-sort` (ARIA allows one); each
 header's button is named for assistive technology with its sort and its
