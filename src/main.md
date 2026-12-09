@@ -3913,9 +3913,11 @@ impl Browser {
 
     fn hover_link(&mut self, id: &str, url: &str, n: u32) {
         let Some(Running::Terminal(t)) = self.running.get(id) else { return };
+        let wont = |url: &str, why: &str| format!("Won't open: {}\n{why}", viewer::link_display(url));
         let text = match self.link_decision(url) {
-            TerminalLink::Refused => format!("Won't open: {}", viewer::link_display(url)),
-            TerminalLink::Folder(url) => format!("Won't open: {}", viewer::link_display(&url)),
+            TerminalLink::Refused => wont(url, viewer::link_refusal(url)),
+            TerminalLink::Folder(url) => wont(&url, ui::Refused::Folder.reason()),
+            TerminalLink::Typed(url, why) => wont(&url, why.reason()),
             TerminalLink::Ask(url) | TerminalLink::Open(url) => viewer::link_display(&url),
         };
         let _ = t.view.evaluate_script(&ToPage::LinkTarget { n, text }.script());
@@ -3943,7 +3945,7 @@ impl Browser {
                 let _ = t.view.evaluate_script(&ToPage::AskOpen { seq, text }.script());
                 return;
             }
-            TerminalLink::Open(url) => url,
+            TerminalLink::Open(url) | TerminalLink::Typed(url, _) => url,
         };
         self.open_link_lane(id, &url);
     }
@@ -3998,6 +4000,7 @@ enum TerminalLink {
     Folder(String),
     Ask(String),
     Open(String),
+    Typed(String, ui::Refused),
 }
 
 fn terminal_link_opens(url: &str, own_host: Option<&str>, loads_folders: bool, passwords: bool) -> TerminalLink {
@@ -4006,7 +4009,7 @@ fn terminal_link_opens(url: &str, own_host: Option<&str>, loads_folders: bool, p
         Err(ui::Refused::Folder) => TerminalLink::Folder(url),
         Ok(normal) if reaches_past_a_page(&normal) => TerminalLink::Ask(normal),
         Ok(normal) => TerminalLink::Open(normal),
-        Err(_) => TerminalLink::Open(url),
+        Err(why) => TerminalLink::Typed(url, why),
     }
 }
 
@@ -11039,7 +11042,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             let units: Vec<u16> = serde_json::from_value(message).unwrap_or_default();
             drive_terminal(browser, target, &format!("String.fromCharCode(...{})", serde_json::json!(units)));
         }
-        "paste" | "type" | "screen" | "terminal-options" => {
+        "paste" | "type" | "screen" | "terminal-options" | "open-link" => {
             let text = serde_json::to_string(message.as_str().unwrap_or("")).unwrap_or_default();
             drive_terminal(browser, target, &text);
         }
@@ -11566,6 +11569,11 @@ fn drive_terminal(browser: &Browser, target: &str, text: &str) {
         "type" => {
             let _ = t.view.evaluate_script(&format!(
                 "window.ipc.postMessage(JSON.stringify({{ type: 'input', data: {text} }}));"
+            ));
+        }
+        "open-link" => {
+            let _ = t.view.evaluate_script(&format!(
+                "window.ipc.postMessage(JSON.stringify({{ type: 'open-link', url: {text} }}));"
             ));
         }
         "terminal-options" => {

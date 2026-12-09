@@ -192,7 +192,14 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
       } else {
         openButton.focus();
       }
-    } else if (notice.contains(document.activeElement) && !["Tab", "Enter", " "].includes(e.key)) {
+    } else if (notice.contains(document.activeElement) && (e.key === "Tab" || e.code === "Tab")) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      (document.activeElement === openButton ? dismissButton : openButton).focus();
+    } else if (
+      notice.contains(document.activeElement)
+      && !["Enter", " ", "Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"].includes(e.key)
+    ) {
       term.focus();
     }
   }, true);
@@ -212,7 +219,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     notice.hidden = true;
     send({ type: "open-asked", seq: askSeq });
   });
-  document.getElementById("ask-dismiss").addEventListener("click", () => { dismiss(); term.focus(); });
+  const dismissButton = document.getElementById("ask-dismiss");
+  dismissButton.addEventListener("click", () => { dismiss(); term.focus(); });
   for (const ev of ["keydown", "keyup", "mousemove", "mousedown"]) document.addEventListener(ev, modifierHeld, true);
   window.addEventListener("blur", () => { modifier = false; showLink(); });
 

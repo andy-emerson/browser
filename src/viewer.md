@@ -764,14 +764,16 @@ pub fn link_display(url: &str) -> String {
         }
         _ => {
             let after = url.find("://").map_or(0, |at| at + 3);
-            let end = url[after..].find(['/', '?', '#']).map_or(url.len(), |at| after + at);
-            let mut authority = url[..end].to_string();
-            if let Some(at) = url[after..end].rfind('@') {
-                if let Some(colon) = url[after..after + at].find(':') {
-                    authority = format!("{}:•••{}", &url[..after + colon], &url[after + at..end]);
+            let (shown, from) = match url[after..].rfind('@') {
+                Some(at) => {
+                    let user = &url[after..after + at];
+                    let user = user.find(':').map_or(user.to_string(), |colon| format!("{}:•••", &user[..colon]));
+                    (format!("{}{user}@", &url[..after]), after + at + 1)
                 }
-            }
-            (authority, url[end..].to_string())
+                None => (url[..after].to_string(), after),
+            };
+            let end = url[from..].find(['/', '?', '#']).map_or(url.len(), |at| from + at);
+            (format!("{shown}{}", &url[from..end]), url[end..].to_string())
         }
     };
     let rest: Vec<char> = rest.chars().collect();
@@ -791,6 +793,16 @@ pub fn link_display(url: &str) -> String {
         }
     }
     shown
+}
+
+pub fn link_refusal(url: &str) -> &'static str {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control() || is_hidden(c)) {
+        "It holds a space, a control character, or a hidden or bidi character."
+    } else if url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
+        "It names a file on another computer."
+    } else {
+        "Only web and file addresses open from a terminal."
+    }
 }
 
 pub fn own_host_name() -> Option<String> {

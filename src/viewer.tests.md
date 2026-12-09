@@ -804,6 +804,20 @@ fn a_terminal_link_is_shown_whole_where_it_matters() {
     assert_eq!(shown, "https://u:•••@x.test:8443/a");
     assert!(!link_display("http://u:p%40ss@x.test/").contains("p%40ss"));
     assert_eq!(link_display("http://u:pw@x\u{202E}.test/"), "http://u:•••@x⟨U+202E⟩.test/", "masked when unparsed too");
+    // Unparsed, everything from the first colon after `://` to the last
+    // `@` is masked, wherever a `/`, `?` or `#` falls in it.
+    assert_eq!(link_display("https://u:p#w@x\u{202E}.test/"), "https://u:•••@x⟨U+202E⟩.test/");
+    assert_eq!(link_display("https://u:p/w@evil\u{202E}.test/"), "https://u:•••@evil⟨U+202E⟩.test/");
+    assert_eq!(link_display("https://u:a@b:c@evil\u{202E}.test/x"), "https://u:•••@evil⟨U+202E⟩.test/x");
+    // Parsed, as the parser reads it: a `#` ends the authority.
+    assert!(!link_display("https://u:p#w@x.test/").contains("p#w@"));
+    // A hidden character inside a password: masked, and the reason named.
+    let hidden_pw = "https://u:p\u{202E}w@x.test/";
+    assert_eq!(link_display(hidden_pw), "https://u:•••@x.test/");
+    assert_eq!(terminal_link(hidden_pw, None), None);
+    assert!(link_refusal(hidden_pw).contains("hidden or bidi"));
+    assert!(link_refusal("file://other/a").contains("another computer"));
+    assert!(link_refusal("mailto:a@x.test").contains("Only web and file"));
     assert_eq!(link_display("http://2130706433/x"), "http://127.0.0.1/x", "the host as the engine reads it");
     assert_eq!(link_display("https://evil\u{202E}tset.x/"), "https://evil⟨U+202E⟩tset.x/", "unparsed, shown escaped");
     let unparsed = format!("https://{host}\u{202E}/{}", "p".repeat(400));

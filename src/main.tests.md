@@ -525,9 +525,13 @@ fn a_terminal_link_past_a_pages_reach_is_asked_about() {
         assert!(matches!(opens(url), TerminalLink::Open(_)), "{url}: {:?}", opens(url));
     }
     let creds = "http://u:p@localhost:8080/";
-    assert_eq!(opens(creds), TerminalLink::Open(creds.into()), "refused as typed, not asked about");
+    let credentials = ui::Refused::Policy(viewer::Reason::Credentials);
+    assert_eq!(opens(creds), TerminalLink::Typed(creds.into(), credentials), "refused as typed, not asked about");
     assert_eq!(terminal_link_opens(creds, None, true, true), TerminalLink::Ask(creds.into()), "the looser form asks");
-    assert_eq!(opens("http://x.test/"), TerminalLink::Open("http://x.test/".into()), "plain HTTP: refused as typed");
+    let plain = ui::Refused::Policy(viewer::Reason::PlainHttp);
+    assert_eq!(opens("http://x.test/"), TerminalLink::Typed("http://x.test/".into(), plain), "plain HTTP: refused as typed");
+    let hidden = "https://evil%E2%80%AE.test/";
+    assert!(matches!(opens(hidden), TerminalLink::Typed(..) | TerminalLink::Refused), "{:?}", opens(hidden));
 }
 ```
 
