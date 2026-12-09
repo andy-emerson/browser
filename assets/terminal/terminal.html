@@ -13,7 +13,13 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 #notice { position: absolute; right: 12px; bottom: 12px; max-width: 70%; padding: 8px 12px; border-radius: 8px;
   background: var(--notice-bg); color: var(--notice-fg); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
 [hidden] { display: none !important; }
-/* A link shows as one only while the modifier that opens it is held (D249). */
+/* A link shows as one only while the modifier that opens it is held
+   (D249), as in Terminal.app and iTerm2: xterm.js shows the hand and
+   underlines a link on any hover, so its pointer class on the screen and
+   the inline underline its DOM renderer draws on the hovered cells are
+   undone until the page marks the terminal (.mako-link-live). A
+   program's own underline (SGR 4) and the dashed one xterm.js draws under
+   every OSC 8 link are classes, and stay. */
 #term:not(.mako-link-live) .xterm-screen.xterm-cursor-pointer { cursor: inherit; }
 #term:not(.mako-link-live) .xterm-rows span[style*="underline"]:not([class*="xterm-underline-"]) { text-decoration: none !important; }
 </style>
@@ -31,7 +37,26 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   const colours = getComputedStyle(document.documentElement);
   const SYSTEM_MONOSPACE = 'ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace';
 
-  // Links (D249): ⌘-click on the Mac, Ctrl-click on Linux.
+  // Links (D249; viewer.md, "A terminal's links"). xterm.js finds them:
+  // OSC 8 links through linkHandler (allowNonHttpProtocols, so a file://
+  // link such as `ls --hyperlink`'s is one), and URLs in the text through
+  // the web-links add-on, its own pattern with file:// added. Only web
+  // and file addresses (LINK) open, with ⌘ on the Mac or Ctrl on Linux
+  // held, and only when no text is selected, so a drag that ends on a
+  // link selects and opens nothing; a plain click selects as before. The
+  // address goes to Rust, which checks it again and opens it as a typed
+  // address in a new lane. Any other OSC 8 link (javascript:, data:, ...)
+  // opens nothing and never shows as a link on hover, though xterm.js
+  // still draws its dashed underline.
+  //
+  // The hover shows (CSS, above) while the pointer is over a link that
+  // opens and the modifier is held: held is read from every key and mouse
+  // event; for the modifier's own key, from whether it went down or up,
+  // since its own event may report the modifiers as they were before it
+  // (GTK's does). Leaving
+  // the window lets it go. A known limit (seen once on Linux): a row
+  // xterm.js draws again while it is hovered loses its hover underline
+  // until the mouse moves; the hand stays.
   const MAC = navigator.platform.startsWith("Mac");
   const LINK = /^(?:https?|file):\/\/[^\s\x00-\x1f\x7f-\x9f]*$/i;
   const held = (e) => (MAC ? e.metaKey : e.ctrlKey) === true;

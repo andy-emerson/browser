@@ -3,8 +3,9 @@
 // before the page's own scripts, and gives the page a window.mako.screen()
 // that returns the terminal's text (every line of its buffer, scrollback
 // included), and a window.mako.options() that returns xterm.js's font
-// family and size and its columns and rows, for the integration tests to
-// read. It also tells the browser
+// family and size, its columns and rows, its selected text, the screen's
+// pointer (CSS cursor) and whether a link's hover underline shows (D249),
+// for the integration tests to read. It also tells the browser
 // when the page's notice comes on screen, with a message that isn't a
 // terminal message ({"type":"test-notice"}), so the browser drops it and
 // logs it as ipc-dropped, with the page and its length: the page's one

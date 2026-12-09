@@ -3081,7 +3081,8 @@ and kept for the pane (`ui::Ui::set_icon`), which is sent its state if
 that changed it. A change of full screen goes
 to `full_screen_changed`. A page that closed its window goes to
 `page_closed`. A link the user opened behind goes to `open_behind` (under
-"The browser's commands"). A Markdown file a page linked to opens in its
+"The browser's commands"). A terminal's link the user opened goes to
+`open_terminal_link` (under "Terminal messages"). A Markdown file a page linked to opens in its
 place (`open_markdown_here`), and a web page a Markdown page linked to as
 a new lane (`open_web_lane`; both under "A Markdown page").
 
@@ -3760,11 +3761,29 @@ empty selection, or none (the Mac's), pastes nothing; one over the
 paste limit gets the page's too-large notice, and one that isn't text
 (bytes that aren't UTF-8) a notice saying so, each logged
 (`terminal-selection-refused`), before any text reaches the page. A drop
-refused before it reached the page (`TerminalRefused`: a name the shell
-can't be given exactly, a file for a shell Mako doesn't quote for, or
-text over the limit; `viewer::dropped_text`)
+refused before it reached the page (`TerminalRefused`: a name or a link
+the shell can't be given exactly, a file or a link for a shell Mako
+doesn't quote for, or text over the limit; `viewer::dropped_text`)
 shows its notice the same way (`refuse_in_terminal`), logged as
 `terminal-drop-refused`.
+
+A link the user ⌘-clicked or Ctrl-clicked in a terminal (D249,
+`open-link`; `viewer.md`, "A terminal's links") is taken before the
+session sees it (`handle_view`), by `open_terminal_link`, and only from
+a running terminal's view. An address that isn't a terminal's link
+(`viewer::terminal_link`: the page checked it, but Rust doesn't trust
+it to have) opens nothing, logged (`terminal-link-refused`). Any other
+is logged (`terminal-link`) and opened as New and then the address typed
+would open it: a new lane, placed and selected as New's is, with the
+pane on its Open tab (as `open_lane` does), its launcher built, and the
+address typed over that launcher (`navigate_typed`, as Home's address
+is typed). So it takes every check a typed address takes and nothing
+else: never a search (a link always has a scheme and `//`, and no
+white space), the trust switch's member for a password before the
+host, Markdown and table files to their viewers and the local-file
+rules (D88), and each refusal as typed, its error page in the new
+lane's place or its notice. The terminal keeps running, in its own
+lane.
 
 ```rust
 impl Browser {

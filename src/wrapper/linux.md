@@ -2294,7 +2294,7 @@ terminal, D221) takes a drop from outside itself, here, natively, and still neve
 offering addresses (`text/uri-list`: files, folders and links) or text is
 told at every motion that it may copy, so the cursor shows the drop would
 be taken, and its drop asks the source for its data here, as addresses if
-it offers them and otherwise as text. These views take a file as anything
+it offers them and otherwise as text, and says which (`Carried::text`). These views take a file as anything
 else with an address (on the bar M5 Q10, the Human, which ended Q18's
 refusal of a file at motion), so nothing in the data changes the answer
 at motion, and the motion never asks for it; only `takes`, at the drop,

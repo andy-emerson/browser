@@ -572,6 +572,9 @@ accepted (D7). A terminal view may say it is ready, and send:
   the selection, so main does (`main.md`, "Terminal messages") and hands
   its text back to the page to paste, as a `paste`; the session ignores
   it;
+- `open-link`: the address of a link the user ⌘-clicked (Mac) or
+  Ctrl-clicked (Linux) in the terminal (D249, below), which main opens
+  (`main.md`, "Terminal messages"); the session ignores it too;
 - `ack`: how many bytes of output the view has drawn. The shell's output is
   paused while too much of it is sent but not yet drawn (below), and
   these acknowledgements let it continue.
@@ -616,8 +619,8 @@ times the largest paste, plus 1 KiB for the rest of the object; a paste at
 the limit then parses even if every character in it is escaped. Once the
 message is parsed, the limits are applied to what it holds:
 
-- typed text and a paste each at most `MAX_PASTE_BYTES`, measured as UTF-8
-  after unescaping;
+- typed text, a paste and a link's address each at most
+  `MAX_PASTE_BYTES`, measured as UTF-8 after unescaping;
 - a size of 1 to 1000 columns and 1 to 500 rows.
 
 ```rust
@@ -634,6 +637,26 @@ pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
     }
 }
 ```
+
+### A terminal's links
+
+Links in a terminal open (D249): those a program marks (OSC 8
+hyperlinks) and URLs found in its text, each with ⌘-click on the Mac or
+Ctrl-click on Linux, in a new lane that is selected; a plain click still
+selects text. The page finds them with xterm.js's own link support
+(`assets/terminal/terminal.html`) and sends the address; main opens it
+by the path every typed address takes, so the trust switch, the
+local-file rules (D88) and every refusal apply as they do to an address
+typed.
+
+Only web and file addresses are links: `http://`, `https://` and
+`file://`, the scheme in any letter case (`terminal_link`). Anything
+else a program marks (`javascript:`, `data:`, `mailto:`, …) is not made
+a link: the page never sends it, and main, which can't trust the page
+to have checked, refuses it again and opens nothing. The `//` is
+required, and an address holding white space or a control character
+isn't a link either: the address field reads such text as a search
+(`https:bob@x`, `a b`) or cleans it, and a link is never searched for.
 
 ```rust
 pub const TERMINAL_LINK_SCHEMES: [&str; 3] = ["http", "https", "file"];
@@ -862,22 +885,26 @@ pastes as it pastes the clipboard, so a drop meets the same paste guard
 as a paste, bracketed or not as the shell has it. There is no second
 path for drops.
 
-What it carried is a list of items, each an address (a file or folder
-as its `file:` URL, a link) or one text (`wrapper::Carried`). A local
-`file:` URL (no host, or `localhost`) becomes its path quoted for the
-shell (`shell_quote`); anything else, a link or text, is itself, as it
-is, and the paste guard cleans it. The items are joined by single
-spaces, and a path at the end is followed by one, so the cursor waits
-after it, ready for the next argument.
+What it carried is a list of addresses (a file or folder as its `file:`
+URL, a link), or one text (`wrapper::Carried`, whose `text` says which).
+A local `file:` URL (no host, or `localhost`), an address or text,
+becomes its path quoted for the shell (`shell_quote`). Any other
+address, a link, is quoted the same way, as one word (the Human,
+2026-12-08), so a link holding `;curl x|sh` or `$(…)` is one argument
+and runs nothing, even after Enter. Text is itself, as it is, and the
+paste guard cleans it. The items are joined by single spaces, and a
+path or link at the end is followed by one, so the cursor waits after
+it, ready for the next argument.
 
 A drop is refused, its source told nothing was dropped (`DropRefused`),
 when its text is only white space, which types nothing; when its text
 is over the paste limit (`MAX_PASTE_BYTES`), which the page would refuse
 anyway, measured here so no larger text is built into the call to the
-page; when a path's name can't be typed exactly for the shell, or the
-shell is one Mako doesn't quote for (below). The last three say so in
-the terminal's notice (`to_page`): the page's own too-large notice, as
-for a paste, or words naming the shell. Where the drag started doesn't matter here, unlike on the bar
+page; when a path's name or a link can't be typed exactly for the shell
+(`Name`, `Link`), or the shell is one Mako doesn't quote for and the
+drop holds a path or a link (`UnknownShell`, below). The last four say
+so in the terminal's notice (`to_page`): the page's own too-large
+notice, as for a paste, or words naming the shell. Where the drag started doesn't matter here, unlike on the bar
 and the launcher (D147): a `file:` link dragged from one of our pages
 becomes a path at the prompt, which runs nothing until the user presses
 Enter.
@@ -897,8 +924,9 @@ held to what POSIX `sh` reads (`Posix`). Any other shell (`Unknown`)
 may read quotes in its own way (tcsh and csh expand `!` even inside
 single quotes), so Mako types no file's path for it at all, plain or
 not: the drop is refused, with a notice that the terminal's shell isn't
-one Mako can quote a file's name for, which is the safer path. Dropped
-text still goes to it, through the paste guard, as a paste does. The
+one Mako can quote a file's name for, which is the safer path; so is a
+dropped link, with the same notice. Dropped text still goes to it,
+through the paste guard, as a paste does. The
 shell is the one the terminal started (the Shell setting,
 the account's, or a test's; `main.md`, "A terminal"), not whatever is
 running in it when the drop comes: a fish started from bash at the
@@ -1224,8 +1252,9 @@ acknowledgements of the output the page has written. A paste goes to the
 shell as the paste guard prepares it (`prepare_paste`), and the page is
 told it went. A session whose shell couldn't start has nothing to send
 keystrokes, pastes, resizes or acknowledgements to, and drops them,
-telling the page nothing. A middle-click's `paste-selection` is main's
-to answer, so the session does nothing with it. Shell output (`output`) is held until the page
+telling the page nothing. A middle-click's `paste-selection` and a
+link's `open-link` are main's to answer, so the session does nothing
+with them. Shell output (`output`) is held until the page
 is ready, and written straight to the page after that.
 
 ```rust

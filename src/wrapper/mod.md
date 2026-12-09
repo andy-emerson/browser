@@ -258,7 +258,8 @@ pub struct LoadFailed {
 takes drops (the launcher, D118, D143; the bar, M5 T12; a terminal, D221) carried
 (`Carried`), as the platform's native drop gave it, never the page: each
 address it dropped (`file:` URLs for files and folders, and links), in the
-source's order, or the text it dropped as one item; and whether the drag
+source's order, or the text it dropped as one item, and which of the two
+it is (`text`, which only a terminal reads); and whether the drag
 came from one of the browser's own views, which is a web page dragging a
 link (D147). Nothing in it is checked yet. It returns whether the view
 took the drop, which the drag's source is told. These views take anything
@@ -1096,11 +1097,11 @@ pub fn build_terminal(container: &Container, to: &ViewSender, shell: &str) -> wr
 
 `terminal_drops` is what a terminal does with a drag from outside, given
 the shell and where to send what came of it: it takes a drop that makes
-text (`viewer::dropped_text`: a file's quoted path, or the text itself),
+text (`viewer::dropped_text`: a file's path or a link, quoted, or the text itself),
 sends that text and says it took it. It refuses a drop that makes none
-silently, and one refused for a reason the user should see (a name the
-shell can't be given exactly, a file for a shell Mako doesn't quote for,
-text over the paste limit) with that
+silently, and one refused for a reason the user should see (a name or a
+link the shell can't be given exactly, a file or a link for a shell Mako doesn't
+quote for, text over the paste limit) with that
 reason sent on; either way its source is told nothing was dropped.
 
 ```rust
@@ -1265,8 +1266,8 @@ served with:
   `PANE_CSP`, is `PAGE_CSP` with images from `data:` addresses allowed,
   and from nowhere else: the pane still loads nothing, and no site is
   asked for anything by it.
-- The terminal page loads the vendored xterm.js, its fit add-on and its
-  stylesheet (`assets/terminal/vendor/`) from the same origin, so its
+- The terminal page loads the vendored xterm.js, its fit and web-links
+  add-ons and its stylesheet (`assets/terminal/vendor/`) from the same origin, so its
   policy, `TERMINAL_CSP`, also allows scripts and styles from
   `app://localhost`. The vendored files are served with the same policy.
 

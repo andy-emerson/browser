@@ -1220,9 +1220,10 @@ fn each_shell_reads_a_quoted_name_back_exactly_and_runs_nothing() {
 }
 ```
 
-Anything else dropped is its text, as it is: the paste guard is what
-cleans it. A `file:` URL with a host, a query, a fragment, a broken escape
-or white space in it is text too, so no text is made a different path.
+Text dropped as text is itself, as it is: the paste guard is what
+cleans it. A `file:` URL dropped as text with a host, a query, a
+fragment, a broken escape or white space in it is text too, so no text
+is made a different path.
 A drop that carries only white space, or nothing, makes no text, and one
 over the paste limit is refused before it reaches the page.
 

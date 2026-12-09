@@ -34,8 +34,11 @@
 //! as the first does. A fourth, `s-native-file-text` (M5 Q10), drags the
 //! first file's `file://` URI as text only (`text/plain`), as an editor
 //! drags a selection, and prints its end the same way. The window is
-//! 400x160, or with `SPIKE_TEXT` set 400x200: a fifth item,
-//! `s-native-text` (W1, D221), then drags that text the same way.
+//! 400x160, and 40px taller for each of two more: with `SPIKE_TEXT` set,
+//! `s-native-text` (W1, D221) drags that text the same way; with
+//! `SPIKE_LINK` set, `s-native-link` (W1, the Human's 2026-12-08 addition
+//! to D221) then drags that address as `text/uri-list`, as the first does
+//! a file's.
 //!
 //! The page has two more items under its link: text that is an address,
 //! `localhost:8080/red` (`s-address`), and a link to
