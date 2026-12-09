@@ -7715,10 +7715,12 @@ impl Browser {
 }
 ```
 
-`settings_shell` is the Shell setting's program, if it is set and this
-account can run it: the shell a new terminal runs when no test shell is
-named, as `open_terminal` chooses it (which also says why when it
-can't). The launcher's Terminal card names the same (`push_launcher`).
+`settings_shell` is the one rule for the Shell setting: nothing when
+it is empty, its program when this account can run it, and why not
+when it can't. A new terminal runs that program when no test shell is
+named (`open_terminal`), and otherwise the account's shell, with the
+reason in its notice; the launcher's Terminal card names the same
+(`push_launcher`).
 
 ```rust
 fn settings_shell(shell: &str) -> Result<Option<String>, String> {
@@ -9302,7 +9304,11 @@ account's shell (`viewer::default_shell`); and the folder it starts in
 (`viewer::start_folder`, shown as the bar shows it). A change of the
 Shell setting sends every launcher running its state again
 (`push_launchers`, in `change_settings`), so the card follows it without
-the launcher being opened again. It is strings only, so it always
+the launcher being opened again. The card is worked out when a
+launcher's state is sent: a Shell that becomes runnable, or stops being
+so, without the setting changing shows on the next send (a launcher
+opened, the favorites changed, the setting set again), while a new
+terminal checks it as it starts. It is strings only, so it always
 serializes.
 
 ```rust
