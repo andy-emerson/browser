@@ -893,6 +893,7 @@ pub enum ShellKind {
     Ansi,
     Fish,
     Posix,
+    Unknown,
 }
 
 pub fn shell_kind(program: &str) -> ShellKind {
@@ -900,7 +901,8 @@ pub fn shell_kind(program: &str) -> ShellKind {
     match name {
         "bash" | "zsh" | "ksh" | "ksh93" | "mksh" => ShellKind::Ansi,
         "fish" => ShellKind::Fish,
-        _ => ShellKind::Posix,
+        "sh" | "dash" | "ash" | "busybox" | "yash" | "posh" => ShellKind::Posix,
+        _ => ShellKind::Unknown,
     }
 }
 
@@ -909,6 +911,7 @@ pub enum DropRefused {
     Nothing,
     TooLarge,
     Name,
+    UnknownShell,
 }
 
 impl DropRefused {
@@ -919,6 +922,9 @@ impl DropRefused {
             DropRefused::TooLarge => Some(ToPage::TooLarge),
             DropRefused::Name => Some(ToPage::Notice(format!(
                 "Drop refused: this file's name can't be typed exactly for {name}, so nothing was typed."
+            ))),
+            DropRefused::UnknownShell => Some(ToPage::Notice(format!(
+                "Drop refused: {name}, this terminal's shell, isn't one Mako can quote a file's name for, so nothing was typed."
             ))),
         }
     }
@@ -942,6 +948,7 @@ pub fn dropped_text(items: &[String], shell: ShellKind) -> Result<String, DropRe
         let path = local_file(item);
         last_was_path = path.is_some();
         match path {
+            Some(_) if shell == ShellKind::Unknown => return Err(DropRefused::UnknownShell),
             Some(path) => text.push_str(&shell_quote(&path, shell).ok_or(DropRefused::Name)?),
             None => text.push_str(item),
         }
@@ -1023,6 +1030,9 @@ named from their documentation, not run.
 
 ```rust
 pub fn shell_quote(name: &[u8], shell: ShellKind) -> Option<String> {
+    if shell == ShellKind::Unknown {
+        return None;
+    }
     let mut quoted = String::new();
     let mut run = String::new();
     let mut escaped: Vec<u8> = Vec::new();
@@ -1070,7 +1080,7 @@ fn flush_escaped(quoted: &mut String, escaped: &mut Vec<u8>, shell: ShellKind) -
         return Some(());
     }
     match shell {
-        ShellKind::Posix => return None,
+        ShellKind::Posix | ShellKind::Unknown => return None,
         ShellKind::Ansi => {
             quoted.push_str("$'");
             for b in escaped.iter() {

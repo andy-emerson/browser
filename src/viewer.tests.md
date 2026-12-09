@@ -1076,7 +1076,11 @@ fn the_shell_is_known_by_its_name() {
         ("/opt/homebrew/bin/fish", ShellKind::Fish),
         ("/bin/sh", ShellKind::Posix),
         ("/usr/bin/dash", ShellKind::Posix),
-        ("/usr/bin/python3", ShellKind::Posix),
+        ("/bin/busybox", ShellKind::Posix),
+        ("/usr/bin/yash", ShellKind::Posix),
+        ("/usr/bin/tcsh", ShellKind::Unknown),
+        ("/bin/csh", ShellKind::Unknown),
+        ("/usr/bin/python3", ShellKind::Unknown),
     ] {
         assert_eq!(shell_kind(p), k, "{p}");
     }
@@ -1109,18 +1113,22 @@ fn each_shell_reads_a_quoted_name_back_exactly_and_runs_nothing() {
         b"bad\xFF\xFE';echo PWNED;#\\",
         b"'\\''\\\\'",
     ];
-    let shells: [(&str, &[&str], ShellKind); 5] = [
+    let shells: [(&str, &[&str], ShellKind); 7] = [
         ("/bin/bash", &["--norc", "--noprofile", "-c"], ShellKind::Ansi),
         ("/usr/bin/zsh", &["-f", "-c"], ShellKind::Ansi),
         ("/usr/bin/fish", &["--no-config", "-c"], ShellKind::Fish),
         ("/usr/bin/dash", &["-c"], ShellKind::Posix),
         ("/bin/sh", &["-c"], ShellKind::Posix),
+        ("/usr/bin/mksh", &["-c"], ShellKind::Ansi),
+        ("/usr/bin/ksh93", &["-c"], ShellKind::Ansi),
     ];
+    let mut ran = Vec::new();
     for (shell, args, kind) in shells {
         if !std::path::Path::new(shell).exists() {
             eprintln!("{shell} isn't installed: skipped");
             continue;
         }
+        ran.push(shell);
         for name in names {
             let printed = |quoted: &str| {
                 let out = std::process::Command::new(shell)
@@ -1141,6 +1149,9 @@ fn each_shell_reads_a_quoted_name_back_exactly_and_runs_nothing() {
             }
         }
     }
+    eprintln!("shells run: {ran:?}");
+    let core = ["/bin/bash", "/usr/bin/zsh", "/usr/bin/dash", "/usr/bin/fish"];
+    assert!(ran.iter().any(|s| core.contains(s)), "none of bash, zsh, dash or fish was run");
 }
 ```
 
@@ -1163,6 +1174,22 @@ fn anything_else_dropped_is_its_text() {
     assert_eq!(one(" \n"), Err(DropRefused::Nothing));
     assert_eq!(one(&"x".repeat(MAX_PASTE_BYTES)), Ok("x".repeat(MAX_PASTE_BYTES)));
     assert_eq!(one(&"x".repeat(MAX_PASTE_BYTES + 1)), Err(DropRefused::TooLarge));
+}
+```
+
+For a shell the browser doesn't know (tcsh, say, which expands `!` even
+inside single quotes), no file's path is typed, plain or not: the drop is
+refused, saying so. Dropped text still goes, through the paste guard.
+
+```rust
+#[test]
+fn a_file_dropped_on_a_shell_mako_doesnt_know_is_refused() {
+    let tcsh = shell_kind("/usr/bin/tcsh");
+    assert_eq!(dropped_text(&["file:///tmp/plain".to_string()], tcsh), Err(DropRefused::UnknownShell));
+    assert_eq!(shell_quote(b"/tmp/plain", tcsh), None);
+    assert_eq!(dropped_text(&["echo hi!".to_string()], tcsh), Ok("echo hi!".into()));
+    let notice = DropRefused::UnknownShell.to_page("/usr/bin/tcsh");
+    assert!(matches!(notice, Some(ToPage::Notice(ref t)) if t.contains("tcsh")), "{notice:?}");
 }
 ```
 
