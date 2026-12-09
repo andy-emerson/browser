@@ -2703,3 +2703,77 @@ fn a_bare_column_name_ignores_case_and_a_quoted_one_matches_exactly() {
     assert_eq!(parse("\"city\" IS NULL").unwrap(), Some(Filter::IsNull { column: 1 }));
 }
 ```
+
+```rust
+#[test]
+fn a_value_that_doesnt_fit_its_column_is_asked_about_or_settled_by_the_column_s_choice() {
+    let schema = Schema::new(vec![
+        Field::new("zip", DataType::Utf8, true),
+        Field::new("age", DataType::Int64, true),
+        Field::new("price", DataType::Float64, true),
+    ]);
+    let read = |text: &str, choices: &Choices| read_filter(text, &schema, choices).unwrap_or_else(|e| panic!("{text}: {e}"));
+    let none = Choices::new();
+    let r = read("zip > 80000", &none);
+    assert_eq!(r.filter, None, "asked: nothing runs");
+    assert_eq!(r.asked, [Asked { column: 0, name: "zip".into(), mismatch: Mismatch::TextNumber, value: "80000".into() }]);
+    assert_eq!(r.asked[0].to_string(), "zip holds text, so 80000 would be compared as text (dictionary order)");
+    assert_eq!(parse_filter("zip > 80000", &schema).unwrap_err().0, r.asked[0].to_string(), "parse_filter answers with the question");
+    let numbers = Choices::from([(0, Choice::Numbers)]);
+    let r = read("zip > 80000", &numbers);
+    assert_eq!(r.filter, Some(Filter::CompareNumbers { column: 0, op: Op::Gt, value: "80000".into() }));
+    assert_eq!((r.text.as_str(), r.said), ("zip > 80000", vec![Said { column: 0, choice: Choice::Numbers, value: "80000".into() }]));
+    let text = Choices::from([(0, Choice::Text)]);
+    let r = read("zip > 80000 AND zip < -5", &text);
+    assert_eq!(r.text, "zip > '80000' AND zip < '-5'", "the bar's text is what runs");
+    assert_eq!(r.filter, Some(Filter::And(Box::new(cmp(0, Op::Gt, "80000")), Box::new(cmp(0, Op::Lt, "-5")))));
+    assert_eq!(r.said.len(), 1, "one note a column");
+    assert_eq!(read("(zip)\n >  - 5", &text).text, "(zip)\n >  '-5'", "a sign apart from its number, on a second line");
+    assert_eq!(read("zip > '80000'", &none).asked, [], "a quoted value fits a text column");
+    let r = read("age = '5'", &none);
+    assert_eq!(r.asked, [Asked { column: 1, name: "age".into(), mismatch: Mismatch::NumberText, value: "5".into() }]);
+    assert_eq!(r.asked[0].to_string(), "age holds numbers; '5' is text");
+    let number = Choices::from([(1, Choice::Number)]);
+    let r = read("age = '5'", &number);
+    assert_eq!((r.text.as_str(), r.filter), ("age = 5", Some(cmp(1, Op::Eq, "5"))));
+    assert_eq!(read("age = 5", &none).asked, [], "a number fits a number column");
+    assert_eq!(read("age = '5x'", &none).asked, [], "not a number: no question; the column's type answers it (below)");
+    let r = read("zip > 1 OR zip < 2 OR age = '3' OR price > '2.5'", &none);
+    assert_eq!(r.asked.iter().map(|a| a.column).collect::<Vec<_>>(), [0, 1, 2], "one question a column");
+}
+
+#[test]
+fn a_text_column_compared_as_numbers_leaves_out_what_isn_t_a_number_and_counts_it() {
+    let dir = folder("filter-numbers");
+    let path = dir.join("t.csv");
+    std::fs::write(&path, "zip,k\nN/A,0\n80001,1\n79999,2\n,3\n123456,4\n 80000.5 ,5\n").unwrap();
+    let (t, whole) = held_whole(&path);
+    assert_eq!(t.schema().field(0).data_type(), &DataType::Utf8, "control: zip is text");
+    let numbers = Choices::from([(0, Choice::Numbers)]);
+    let filter = read_filter("zip > 80000", t.schema(), &numbers).unwrap().filter.unwrap();
+    t.check_filter(&filter).unwrap();
+    assert_eq!(whole.filtered(&filter).unwrap(), [1, 4, 5], "as numbers; N/A and the empty cell left out");
+    assert_eq!(whole.not_numbers(0, &Stop::default()).unwrap(), 1, "N/A, not the empty cell");
+    let age = dir.join("age.csv");
+    std::fs::write(&age, "age\n1\n2\n").unwrap();
+    let t = Table::open(&age).unwrap();
+    let five = parse_filter("age = '5x'", t.schema()).unwrap().unwrap();
+    assert_eq!(t.check_filter(&five).unwrap_err().0, "5x can't be compared with age, a column of Int64");
+}
+
+#[test]
+fn cells_that_don_t_read_as_their_column_s_type_are_counted() {
+    let dir = folder("filter-unread");
+    let path = dir.join("t.csv");
+    let mut text = String::from("price,day\n");
+    for i in 0..SAMPLE + 10 {
+        text.push_str(&format!("{i},2024-01-01\n"));
+    }
+    text.push_str("N/A,2024-01-02\n\"1,234\",soon\n,2024-01-03\n");
+    std::fs::write(&path, text).unwrap();
+    let (t, whole) = held_whole(&path);
+    assert_eq!(t.schema().field(0).data_type(), &DataType::Int64, "control: price is read as numbers");
+    assert_eq!(whole.unread(0, &Stop::default()).unwrap(), 2, "N/A and 1,234; not the empty cell");
+    assert_eq!(whole.unread(1, &Stop::default()).unwrap(), 1, "soon");
+}
+```

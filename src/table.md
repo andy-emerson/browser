@@ -3128,6 +3128,7 @@ pub enum Op {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Filter {
     Compare { column: usize, op: Op, value: String },
+    CompareNumbers { column: usize, op: Op, value: String },
     Like { column: usize, pattern: String },
     IsNull { column: usize },
     Not(Box<Filter>),
@@ -3397,29 +3398,59 @@ impl Whole {
         self.parses.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn column_in(&self, b: usize, col: usize, columns: &mut std::collections::HashMap<usize, ArrayRef>) -> Result<ArrayRef> {
+    fn column_in(&self, b: usize, col: usize, numbers: bool, columns: &mut std::collections::HashMap<(usize, bool), ArrayRef>) -> Result<ArrayRef> {
         self.check(col)?;
-        if let Some(values) = columns.get(&col) {
+        if let Some(values) = columns.get(&(col, numbers)) {
             return Ok(values.clone());
         }
-        let values = self.compared(b, col)?;
+        let values = match numbers {
+            false => self.compared(b, col)?,
+            true => as_numbers(&self.compared(b, col)?).0,
+        };
         #[cfg(feature = "test-hooks")]
         self.parses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        columns.insert(col, values.clone());
+        columns.insert((col, numbers), values.clone());
         Ok(values)
+    }
+
+    pub fn unread(&self, col: usize, stop: &Stop) -> Result<usize> {
+        self.check(col)?;
+        if !self.text || !parses(self.schema.field(col).data_type()) {
+            return Ok(0);
+        }
+        let mut count = 0;
+        for b in 0..self.batches.len() {
+            stop.check()?;
+            let parsed = self.compared(b, col)?;
+            if let Some(text) = self.batches[b].column(col).as_string_opt::<i32>() {
+                count += text.iter().enumerate().filter(|&(i, v)| v.is_some_and(|v| !v.is_empty()) && parsed.is_null(i)).count();
+            }
+        }
+        Ok(count)
+    }
+
+    pub fn not_numbers(&self, col: usize, stop: &Stop) -> Result<usize> {
+        self.check(col)?;
+        let mut count = 0;
+        for b in 0..self.batches.len() {
+            stop.check()?;
+            count += guarded(|| Ok(as_numbers(&self.compared(b, col)?).1))?;
+        }
+        Ok(count)
     }
 
     fn truth(
         &self,
         b: usize,
         filter: &Filter,
-        columns: &mut std::collections::HashMap<usize, ArrayRef>,
+        columns: &mut std::collections::HashMap<(usize, bool), ArrayRef>,
         stop: &Stop,
     ) -> Result<(BooleanBuffer, BooleanBuffer)> {
         stop.check()?;
         Ok(match filter {
-            Filter::Compare { column, op, value } => {
-                let values = self.column_in(b, *column, columns)?;
+            Filter::Compare { column, op, value } | Filter::CompareNumbers { column, op, value } => {
+                let numbers = matches!(filter, Filter::CompareNumbers { .. });
+                let values = self.column_in(b, *column, numbers, columns)?;
                 let literal = literal(values.data_type(), value, self.schema.field(*column).name())?;
                 use arrow_ord::cmp;
                 let compare = match op {
@@ -3435,14 +3466,14 @@ impl Whole {
                 (result.values() & &valid, &!result.values() & &valid)
             }
             Filter::Like { column, pattern } => {
-                let values = self.column_in(b, *column, columns)?;
+                let values = self.column_in(b, *column, false, columns)?;
                 let pattern = literal(values.data_type(), pattern, self.schema.field(*column).name())?;
                 let result = arrow_string::like::like(&values, &pattern)?;
                 let valid = validity(result.nulls(), result.len());
                 (result.values() & &valid, &!result.values() & &valid)
             }
             Filter::IsNull { column } => {
-                let values = self.column_in(b, *column, columns)?;
+                let values = self.column_in(b, *column, false, columns)?;
                 let valid = validity(values.logical_nulls().as_ref(), values.len());
                 (!&valid, valid)
             }
@@ -3463,9 +3494,18 @@ impl Whole {
 }
 
 impl Filter {
+    pub fn named(&self) -> Vec<usize> {
+        let mut used = Vec::new();
+        self.columns(&mut used);
+        used
+    }
+
     fn columns(&self, used: &mut Vec<usize>) {
         match self {
-            Filter::Compare { column, .. } | Filter::Like { column, .. } | Filter::IsNull { column } => {
+            Filter::Compare { column, .. }
+            | Filter::CompareNumbers { column, .. }
+            | Filter::Like { column, .. }
+            | Filter::IsNull { column } => {
                 if !used.contains(column) {
                     used.push(*column);
                 }
@@ -3477,6 +3517,54 @@ impl Filter {
             }
         }
     }
+}
+
+fn as_numbers(values: &ArrayRef) -> (ArrayRef, usize) {
+    use arrow_array::types::Float64Type;
+    use arrow_array::Float64Array;
+    use arrow_cast::parse::Parser;
+    fn each<'a>(text: impl Iterator<Item = Option<&'a str>>) -> (ArrayRef, usize) {
+        let mut not = 0;
+        let numbers: Float64Array = text
+            .map(|v| {
+                let n = v.and_then(|v| Float64Type::parse(v.trim()));
+                not += usize::from(v.is_some_and(|v| !v.trim().is_empty()) && n.is_none());
+                n
+            })
+            .collect();
+        (canonical(Arc::new(numbers)), not)
+    }
+    if let Some(text) = values.as_string_opt::<i32>() {
+        return each(text.iter());
+    }
+    if let Some(text) = values.as_string_opt::<i64>() {
+        return each(text.iter());
+    }
+    if let Some(text) = values.as_string_view_opt() {
+        return each(text.iter());
+    }
+    if let Some(dictionary) = values.as_any_dictionary_opt() {
+        let (parsed, _) = as_numbers(dictionary.values());
+        let parsed = parsed.as_primitive::<Float64Type>();
+        let given = dictionary.values().logical_nulls();
+        let nulls = dictionary.keys().logical_nulls();
+        let mut not = 0;
+        let numbers: Float64Array = dictionary
+            .normalized_keys()
+            .into_iter()
+            .enumerate()
+            .map(|(row, key)| {
+                if nulls.as_ref().is_some_and(|n| n.is_null(row)) || key >= parsed.len() || given.as_ref().is_some_and(|g| g.is_null(key)) {
+                    return None;
+                }
+                let n = (!parsed.is_null(key)).then(|| parsed.value(key));
+                not += usize::from(n.is_none());
+                n
+            })
+            .collect();
+        return (Arc::new(numbers), not);
+    }
+    (Arc::new(Float64Array::new_null(values.len())), 0)
 }
 
 fn canonical(values: ArrayRef) -> ArrayRef {
@@ -3531,6 +3619,11 @@ fn check_filter(schema: &Schema, text: bool, filter: &Filter) -> Result<()> {
             let shown = field.data_type();
             let compared = if !text || parses(shown) { shown.clone() } else { DataType::Utf8 };
             literal(&compared, value, field.name()).map(|_| ())
+        }
+        Filter::CompareNumbers { column, value, .. } => {
+            let field = field_at(schema, *column)?;
+            likes_text(field)?;
+            literal(&DataType::Float64, value, field.name()).map(|_| ())
         }
         Filter::Like { column, .. } => likes_text(field_at(schema, *column)?),
         Filter::IsNull { column } => field_at(schema, *column).map(|_| ()),
@@ -3826,12 +3919,20 @@ per term, 1,600 terms overflowed it.
 
 ```rust
 pub fn parse_filter(text: &str, schema: &Schema) -> Result<Option<Filter>> {
-    let message = match parse_text(text, schema) {
+    let read = read_filter(text, schema, &Choices::new())?;
+    match read.asked.first() {
+        Some(asked) => error(asked.to_string()),
+        None => Ok(read.filter),
+    }
+}
+
+pub fn read_filter(text: &str, schema: &Schema, choices: &Choices) -> Result<FilterRead> {
+    let message = match parse_text(text, schema, choices) {
         Err(Error(message)) => message,
-        parsed => return parsed,
+        read => return read,
     };
     match quoted_keywords(text, schema) {
-        Some((name, fixed)) if parse_text(&fixed, schema).is_ok() => error(format!(
+        Some((name, fixed)) if parse_text(&fixed, schema, choices).is_ok() => error(format!(
             "{message} ({} is also a word of SQL's: write the column's name in double quotes, \"{}\")",
             cut_text(&name),
             cut_text(&name)
@@ -3840,13 +3941,13 @@ pub fn parse_filter(text: &str, schema: &Schema) -> Result<Option<Filter>> {
     }
 }
 
-fn parse_text(text: &str, schema: &Schema) -> Result<Option<Filter>> {
+fn parse_text(text: &str, schema: &Schema, choices: &Choices) -> Result<FilterRead> {
     use sqlparser::dialect::GenericDialect;
     use sqlparser::keywords::Keyword;
     use sqlparser::parser::Parser;
     use sqlparser::tokenizer::Token;
     if text.trim().is_empty() {
-        return Ok(None);
+        return Ok(FilterRead { filter: None, text: text.to_string(), asked: Vec::new(), said: Vec::new() });
     }
     let dialect = GenericDialect {};
     let mut parser = Parser::new(&dialect).try_with_sql(text).map_err(unparsed)?;
@@ -3856,7 +3957,22 @@ fn parse_text(text: &str, schema: &Schema) -> Result<Option<Filter>> {
     if next != Token::EOF {
         return error(format!("the filter's condition ends before {}", cut_text(&next.to_string())));
     }
-    filter_of(&expr, schema).map(Some)
+    let r = Reading { schema, choices, found: Default::default() };
+    let filter = filter_of(&expr, &r)?;
+    let found = r.found.into_inner();
+    let mut asked: Vec<Asked> = Vec::new();
+    for a in found.asked {
+        if !asked.iter().any(|b| b.column == a.column) {
+            asked.push(a);
+        }
+    }
+    let mut said: Vec<Said> = Vec::new();
+    for a in found.said {
+        if !said.iter().any(|b| b.column == a.column) {
+            said.push(a);
+        }
+    }
+    Ok(FilterRead { text: rewritten(text, found.edits), filter: asked.is_empty().then_some(filter), asked, said })
 }
 
 fn quoted_keywords(text: &str, schema: &Schema) -> Option<(String, String)> {
@@ -3891,11 +4007,12 @@ fn unparsed(e: sqlparser::parser::ParserError) -> Error {
     }
 }
 
-fn filter_of(expr: &sqlparser::ast::Expr, schema: &Schema) -> Result<Filter> {
+fn filter_of(expr: &sqlparser::ast::Expr, r: &Reading) -> Result<Filter> {
     use sqlparser::ast::{BinaryOperator, Expr, UnaryOperator};
-    let inner = |e: &Expr| filter_of(e, schema).map(Box::new);
+    let schema = r.schema;
+    let inner = |e: &Expr| filter_of(e, r).map(Box::new);
     match expr {
-        Expr::Nested(e) => filter_of(e, schema),
+        Expr::Nested(e) => filter_of(e, r),
         Expr::UnaryOp { op: UnaryOperator::Not, expr } => Ok(Filter::Not(inner(expr)?)),
         Expr::BinaryOp { op: op @ (BinaryOperator::And | BinaryOperator::Or), .. } => {
             let mut terms = Vec::new();
@@ -3909,7 +4026,7 @@ fn filter_of(expr: &sqlparser::ast::Expr, schema: &Schema) -> Result<Filter> {
             }
             terms.push(at);
             terms.reverse();
-            let terms = terms.into_iter().map(|t| filter_of(t, schema)).collect::<Result<Vec<_>>>()?;
+            let terms = terms.into_iter().map(|t| filter_of(t, r)).collect::<Result<Vec<_>>>()?;
             Ok(balanced(terms, *op == BinaryOperator::And))
         }
         Expr::BinaryOp { left, op, right } => {
@@ -3922,7 +4039,7 @@ fn filter_of(expr: &sqlparser::ast::Expr, schema: &Schema) -> Result<Filter> {
                 BinaryOperator::GtEq => Op::GtEq,
                 _ => return unsupported(expr),
             };
-            comparison(expr, left, op, right, schema)
+            comparison(expr, left, op, right, r)
         }
         Expr::IsNull(e) => Ok(Filter::IsNull { column: column_side(expr, e, schema)? }),
         Expr::IsNotNull(e) => Ok(Filter::Not(Box::new(Filter::IsNull { column: column_side(expr, e, schema)? }))),
@@ -3949,7 +4066,7 @@ fn balanced(mut terms: Vec<Filter>, and: bool) -> Filter {
 
 enum Side<'a> {
     Column(&'a sqlparser::ast::Ident),
-    Value { text: String, quoted: bool },
+    Value { text: String, quoted: bool, span: sqlparser::tokenizer::Span, signed: bool },
     Null,
     Other,
 }
@@ -3960,19 +4077,19 @@ fn side(expr: &sqlparser::ast::Expr) -> Side<'_> {
         Expr::Identifier(id) => Side::Column(id),
         Expr::Nested(e) => side(e),
         Expr::Value(v) => match &v.value {
-            Value::Number(n, _) => Side::Value { text: n.clone(), quoted: false },
-            Value::SingleQuotedString(s) => Side::Value { text: s.clone(), quoted: true },
-            Value::Boolean(b) => Side::Value { text: b.to_string(), quoted: false },
+            Value::Number(n, _) => Side::Value { text: n.clone(), quoted: false, span: v.span, signed: false },
+            Value::SingleQuotedString(s) => Side::Value { text: s.clone(), quoted: true, span: v.span, signed: false },
+            Value::Boolean(b) => Side::Value { text: b.to_string(), quoted: false, span: v.span, signed: false },
             Value::Null => Side::Null,
             _ => Side::Other,
         },
         Expr::UnaryOp { op, expr } => match (op, expr.as_ref()) {
             (UnaryOperator::Minus, Expr::Value(v)) => match &v.value {
-                Value::Number(n, _) => Side::Value { text: format!("-{n}"), quoted: false },
+                Value::Number(n, _) => Side::Value { text: format!("-{n}"), quoted: false, span: v.span, signed: true },
                 _ => Side::Other,
             },
             (UnaryOperator::Plus, Expr::Value(v)) => match &v.value {
-                Value::Number(n, _) => Side::Value { text: n.clone(), quoted: false },
+                Value::Number(n, _) => Side::Value { text: n.clone(), quoted: false, span: v.span, signed: true },
                 _ => Side::Other,
             },
             _ => Side::Other,
@@ -3986,11 +4103,12 @@ fn comparison(
     left: &sqlparser::ast::Expr,
     op: Op,
     right: &sqlparser::ast::Expr,
-    schema: &Schema,
+    r: &Reading,
 ) -> Result<Filter> {
-    let (id, text, quoted, op) = match (side(left), side(right)) {
-        (Side::Column(id), Side::Value { text, quoted }) => (id, text, quoted, op),
-        (Side::Value { text, quoted }, Side::Column(id)) => (id, text, quoted, op.flipped()),
+    let schema = r.schema;
+    let (id, value, op) = match (side(left), side(right)) {
+        (Side::Column(id), Side::Value { text, quoted, span, signed }) => (id, (text, quoted, span, signed), op),
+        (Side::Value { text, quoted, span, signed }, Side::Column(id)) => (id, (text, quoted, span, signed), op.flipped()),
         (Side::Column(id), Side::Null) | (Side::Null, Side::Column(id)) => {
             return error(format!("a comparison with NULL is never true: write {id} IS NULL, or {id} IS NOT NULL"));
         }
@@ -4013,8 +4131,10 @@ fn comparison(
         _ => return unsupported(expr),
     };
     let column = column_named(id, schema)?;
-    let value = value_for(schema.field(column).data_type(), text, quoted)?;
-    Ok(Filter::Compare { column, op, value })
+    Ok(match value_for(r, column, value)? {
+        Valued::As(value) => Filter::Compare { column, op, value },
+        Valued::Numbers(value) => Filter::CompareNumbers { column, op, value },
+    })
 }
 
 fn column_side(expr: &sqlparser::ast::Expr, e: &sqlparser::ast::Expr, schema: &Schema) -> Result<usize> {
@@ -4086,8 +4206,180 @@ fn column_named(id: &sqlparser::ast::Ident, schema: &Schema) -> Result<usize> {
     }
 }
 
-fn value_for(_column: &DataType, text: String, _quoted: bool) -> Result<String> {
-    Ok(text)
+fn value_for(r: &Reading, column: usize, (text, quoted, span, signed): (String, bool, sqlparser::tokenizer::Span, bool)) -> Result<Valued> {
+    let field = r.schema.field(column);
+    let kind = match field.data_type() {
+        DataType::Dictionary(_, v) => v.as_ref().clone(),
+        t => t.clone(),
+    };
+    let text_column = matches!(kind, DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View);
+    let choice = r.choices.get(&column).copied();
+    let mut found = r.found.borrow_mut();
+    if text_column && !quoted && number_literal(&text) {
+        return Ok(match choice {
+            Some(Choice::Numbers) => {
+                found.said.push(Said { column, choice: Choice::Numbers, value: text.clone() });
+                Valued::Numbers(text)
+            }
+            Some(Choice::Text) => {
+                found.edits.push(Edit { span, signed, with: format!("'{text}'") });
+                found.said.push(Said { column, choice: Choice::Text, value: text.clone() });
+                Valued::As(text)
+            }
+            _ => {
+                found.asked.push(Asked { column, name: field.name().clone(), mismatch: Mismatch::TextNumber, value: text.clone() });
+                Valued::As(text)
+            }
+        });
+    }
+    if kind.is_numeric() && quoted && number_literal(&text) {
+        literal(field.data_type(), &text, field.name())?;
+        return Ok(match choice {
+            Some(Choice::Number) => {
+                found.edits.push(Edit { span, signed, with: text.clone() });
+                found.said.push(Said { column, choice: Choice::Number, value: text.clone() });
+                Valued::As(text)
+            }
+            _ => {
+                found.asked.push(Asked { column, name: field.name().clone(), mismatch: Mismatch::NumberText, value: text.clone() });
+                Valued::As(text)
+            }
+        });
+    }
+    Ok(Valued::As(text))
+}
+
+enum Valued {
+    As(String),
+    Numbers(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Numbers,
+    Text,
+    Number,
+}
+
+pub type Choices = std::collections::HashMap<usize, Choice>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mismatch {
+    TextNumber,
+    NumberText,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    pub column: usize,
+    pub name: String,
+    pub mismatch: Mismatch,
+    pub value: String,
+}
+
+impl std::fmt::Display for Asked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (name, value) = (cut_text(&self.name), cut_text(&self.value));
+        match self.mismatch {
+            Mismatch::TextNumber => write!(f, "{name} holds text, so {value} would be compared as text (dictionary order)"),
+            Mismatch::NumberText => write!(f, "{name} holds numbers; '{value}' is text"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub column: usize,
+    pub choice: Choice,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilterRead {
+    pub filter: Option<Filter>,
+    pub text: String,
+    pub asked: Vec<Asked>,
+    pub said: Vec<Said>,
+}
+
+struct Reading<'a> {
+    schema: &'a Schema,
+    choices: &'a Choices,
+    found: std::cell::RefCell<Found>,
+}
+
+#[derive(Default)]
+struct Found {
+    asked: Vec<Asked>,
+    said: Vec<Said>,
+    edits: Vec<Edit>,
+}
+
+struct Edit {
+    span: sqlparser::tokenizer::Span,
+    signed: bool,
+    with: String,
+}
+
+fn number_literal(text: &str) -> bool {
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let (mantissa, exponent) = match digits.find(['e', 'E']) {
+        Some(at) => (&digits[..at], Some(&digits[at + 1..])),
+        None => (digits, None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    (!whole.is_empty() || !fraction.is_empty())
+        && all(whole)
+        && all(fraction)
+        && exponent.is_none_or(|e| {
+            let e = e.strip_prefix(['-', '+']).unwrap_or(e);
+            !e.is_empty() && all(e)
+        })
+}
+
+fn rewritten(text: &str, mut edits: Vec<Edit>) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let at = |line: u64, column: u64| -> Option<usize> {
+        let (mut l, mut c) = (1u64, 1u64);
+        for (i, ch) in chars.iter().enumerate() {
+            if l == line && c == column {
+                return Some(i);
+            }
+            if *ch == '\n' {
+                l += 1;
+                c = 1;
+            } else {
+                c += 1;
+            }
+        }
+        (l == line && c == column).then_some(chars.len())
+    };
+    let mut places: Vec<(usize, usize, String)> = Vec::new();
+    for edit in edits.drain(..) {
+        let (Some(mut start), Some(end)) = (at(edit.span.start.line, edit.span.start.column), at(edit.span.end.line, edit.span.end.column))
+        else {
+            continue;
+        };
+        if edit.signed {
+            let mut back = start;
+            while back > 0 && chars[back - 1].is_whitespace() {
+                back -= 1;
+            }
+            if back > 0 && matches!(chars[back - 1], '-' | '+') {
+                start = back - 1;
+            }
+        }
+        places.push((start, end, edit.with));
+    }
+    places.sort_by_key(|p| std::cmp::Reverse(p.0));
+    let mut out = chars;
+    for (start, end, with) in places {
+        if start <= end && end <= out.len() {
+            out.splice(start..end, with.chars());
+        }
+    }
+    out.into_iter().collect()
 }
 
 fn like(
@@ -4097,7 +4389,7 @@ fn like(
     escape: Option<&sqlparser::ast::Expr>,
     schema: &Schema,
 ) -> Result<Filter> {
-    let (Side::Column(id), Side::Value { text, quoted: true }) = (side(column), side(pattern)) else {
+    let (Side::Column(id), Side::Value { text, quoted: true, .. }) = (side(column), side(pattern)) else {
         return error(format!(
             "{}: LIKE takes a column and a pattern in single quotes",
             cut_text(&expr.to_string())
@@ -4107,7 +4399,7 @@ fn like(
     likes_text(schema.field(column))?;
     let pattern = match escape.map(side) {
         None => text,
-        Some(Side::Value { text: e, quoted: true }) if e.chars().count() == 1 => escaped(&text, e.chars().next().unwrap_or('\\')),
+        Some(Side::Value { text: e, quoted: true, .. }) if e.chars().count() == 1 => escaped(&text, e.chars().next().unwrap_or('\\')),
         Some(_) => return error("ESCAPE takes one character in single quotes"),
     };
     Ok(Filter::Like { column, pattern })

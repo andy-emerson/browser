@@ -58,6 +58,9 @@ body { display: flex; flex-direction: column; }
   background: var(--chrome); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; font-style: italic;
   white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
 #note:empty { display: none; }
+#note .choice { margin: 1px 0 1px 4px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--field);
+  color: var(--text); font: inherit; font-style: normal; }
+#note .choice:focus-visible { outline: 2px solid var(--mark); outline-offset: -1px; }
 /* "Sorting…" or "Filtering…" while a header's sort or a filter is asked
    for and not yet answered, quiet as the message is. */
 #busy { flex: none; padding: 4px 2px; color: var(--muted); font-size: 12px; font-style: italic; white-space: nowrap; }
@@ -174,7 +177,7 @@ body { display: flex; flex-direction: column; }
   // whole: the table's row count, M (total is what is shown, N, while a
   // filter is set); applied: the filter the reader applied ("" for none);
   // sentFilter: the one last asked for.
-  let whole = null, applied = "", sentFilter = "", sentKind = "";
+  let whole = null, applied = "", sentFilter = "", sentKind = "", filterLines = [];
   const queued = [];
 
   const fmt = (n) => n.toLocaleString("en-US");
@@ -457,7 +460,7 @@ body { display: flex; flex-direction: column; }
     if (next.filter !== undefined) {
       sentFilter = next.filter;
       $("busy").textContent = "Filtering…";
-      send({ type: "filter", seq: sortSeq, text: next.filter, row: sel.row });
+      send({ type: "filter", seq: sortSeq, text: next.filter, row: sel.row, choose: next.choose || [] });
     } else {
       $("busy").textContent = "Sorting…";
       send({ type: "sort", seq: sortSeq, col: next.sort, row: sel.row });
@@ -478,13 +481,20 @@ body { display: flex; flex-direction: column; }
     $("busy").textContent = "";
     if (reply.type === "sorted") {
       keys = reply.keys;
+      say(filterLines.concat(unreadLines(reply.unread, "sorted last")));
       marks();
       rows.clear();
       asked = null;
       select(sel.row === sentRow ? reply.row : sel.row, sel.col);
     } else if (reply.type === "filtered") {
+      const ranFrom = sentFilter;
+      if (typeof reply.text === "string") {
+        filter.value = reply.text;
+        sentFilter = reply.text;
+      }
       applied = sentFilter.trim() === "" ? "" : sentFilter;
-      say("");
+      filterLines = saidLines(reply.said, ranFrom).concat(unreadLines(reply.unread, "left out"));
+      say(filterLines);
       if (typeof reply.rows === "number" && typeof reply.total === "number") {
         total = reply.rows;
         whole = reply.total;
@@ -500,6 +510,8 @@ body { display: flex; flex-direction: column; }
       select(sel.row === sentRow ? reply.row : sel.row, sel.col);
     } else if (reply.type === "filter-failed" && !queued.some((q) => q.filter !== undefined)) {
       say(reply.message);
+    } else if (reply.type === "filter-asked" && !queued.some((q) => q.filter !== undefined)) {
+      say(askedLines(reply.asked, sentFilter));
     }
     if (queued.length) change(queued.shift());
   }
@@ -580,6 +592,7 @@ body { display: flex; flex-direction: column; }
         case "filter-failed":
         case "filter-refused":
         case "filter-stopped":
+        case "filter-asked":
           changed(reply);
           break;
         default:
@@ -685,12 +698,55 @@ body { display: flex; flex-direction: column; }
   // has queued the clear isn't shown.
   const filter = $("filter");
   const filtering = () => changing && sentKind === "filter";
+  const plural = (n, one, many) => `${fmt(n)} ${n === 1 ? one : many}`;
+  // A choice's button: the filter asked again, with the choice for its
+  // column.
+  const choose = (label, text, column, choice) => ({ label, act: () => change({ filter: text, choose: [{ column, choice }] }) });
+  function askedLines(asked, text) {
+    return (Array.isArray(asked) ? asked : []).map((a) => a.mismatch === "text-number"
+      ? { text: `${a.name} holds text, so ${a.value} would be compared as text (dictionary order).`,
+          buttons: [choose("Compare as numbers", text, a.column, "numbers"), choose("Compare as text", text, a.column, "text")] }
+      : { text: `${a.name} holds numbers; '${a.value}' is text.`, buttons: [choose(`Use the number ${a.value}`, text, a.column, "number")] });
+  }
+  function saidLines(said, ranFrom) {
+    return (Array.isArray(said) ? said : []).map((s) => {
+      const change = choose("Change", ranFrom, s.column, "forget");
+      if (s.choice === "numbers") {
+        const out = typeof s.left_out === "number" && s.left_out > 0
+          ? ` (${plural(s.left_out, "row isn't a number", "rows aren't numbers")}: left out)` : "";
+        return { text: `${s.name} compared as numbers${out}.`, buttons: [change] };
+      }
+      if (s.choice === "text") return { text: `${s.name} compared as text: ${s.value} became '${s.value}'.`, buttons: [change] };
+      return { text: `${s.name}: '${s.value}' used as the number ${s.value}.`, buttons: [change] };
+    });
+  }
+  function unreadLines(unread, what) {
+    return (Array.isArray(unread) ? unread : []).map((u) => ({
+      text: `${plural(u.count, "cell", "cells")} in ${u.name} ${u.count === 1 ? "isn't" : "aren't"} ${u.kind}: ${what}.`, buttons: [] }));
+  }
+  // The message line: a text, or lines, each a text and its buttons.
   function say(message) {
     const note = $("note");
-    note.textContent = message;
+    const lines = typeof message === "string" ? (message === "" ? [] : [{ text: message, buttons: [] }]) : message;
+    note.replaceChildren(...lines.map((line) => {
+      const div = document.createElement("div");
+      const text = document.createElement("span");
+      text.textContent = line.text;
+      div.append(text);
+      for (const b of line.buttons) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "choice";
+        button.dataset.mako = "choice";
+        button.textContent = b.label;
+        button.addEventListener("click", b.act);
+        div.append(" ", button);
+      }
+      return div;
+    }));
     note.style.paddingLeft = filter.offsetLeft + "px";
     note.scrollTop = 0;
-    if (message !== "" && note.scrollHeight > note.clientHeight) note.tabIndex = 0;
+    if (lines.length && note.scrollHeight > note.clientHeight) note.tabIndex = 0;
     else note.removeAttribute("tabindex");
   }
   function wanted() {

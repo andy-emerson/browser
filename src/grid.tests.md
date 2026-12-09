@@ -121,7 +121,7 @@ impl Sorts for Fake {
         Ok(at.and_then(|at| self.ids.iter().position(|&id| id == at)).unwrap_or(0))
     }
 
-    fn filter(&mut self, text: &str, row: usize, _cancel: &table::Stop) -> Result<Filtered, NotFiltered> {
+    fn filter(&mut self, text: &str, row: usize, _cancel: &table::Stop, _choose: &[Chosen]) -> Result<Filtered, NotFiltered> {
         assert!(!self.panic, "a filter that fails unexpectedly");
         if let Some(refused) = &self.refuse {
             return Err(NotFiltered::NotHeld(refused.clone()));
@@ -129,7 +129,22 @@ impl Sorts for Fake {
         if text == "wrong" {
             return Err(NotFiltered::Wrong(table::Error("\u{202e}wrong".into())));
         }
-        Ok(Filtered { row, rows: Some(self.rows.len()), total: Some(self.rows.len()) })
+        Ok(Filtered { row, rows: Some(self.rows.len()), total: Some(self.rows.len()), text: text.into(), said: vec![], unread: vec![] })
+    }
+
+    fn unread(&mut self, _columns: &[usize]) -> Vec<Unread> {
+        Vec::new()
+    }
+}
+
+fn filtered_reply(seq: u64, rows: Option<usize>, total: Option<usize>, row: usize) -> Reply {
+    Reply::Filtered { seq, rows, total, row, text: String::new(), said: vec![], unread: vec![] }
+}
+
+fn plain(reply: Reply) -> Reply {
+    match reply {
+        Reply::Filtered { seq, rows, total, row, .. } => filtered_reply(seq, rows, total, row),
+        other => other,
     }
 }
 
@@ -654,14 +669,14 @@ fn a_sort_is_answered_with_its_keys_and_the_selected_row_s_place() {
         answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     });
     asks.send(GridMessage::Sort { seq: 1, col: 0, row: 1 }).unwrap();
-    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 1, keys: vec![Key { column: 0, descending: false }], row: 1 });
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 1, keys: vec![Key { column: 0, descending: false }], row: 1, unread: vec![] });
     asks.send(GridMessage::Sort { seq: 2, col: 0, row: 1 }).unwrap();
-    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 2, keys: vec![Key { column: 0, descending: true }], row: 3 });
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 2, keys: vec![Key { column: 0, descending: true }], row: 3, unread: vec![] });
     asks.send(GridMessage::Rows { seq: 3, from: 0, to: 5, left: 0, right: 1 }).unwrap();
     let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
     assert_eq!(texts(&lines), [["a4"], ["a3"], ["a2"], ["a1"], ["a0"]]);
     asks.send(GridMessage::Sort { seq: 4, col: 0, row: 3 }).unwrap();
-    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 4, keys: vec![], row: 1 }, "unsorted: the file's order");
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 4, keys: vec![], row: 1, unread: vec![] }, "unsorted: the file's order");
     drop(asks);
     worker.join().unwrap();
 }
@@ -705,7 +720,7 @@ fn a_refused_sort_leaves_the_order_and_the_keys_as_they_were() {
     answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     assert_eq!(
         replies.recv().unwrap(),
-        Reply::Sorted { seq: 4, keys: vec![Key { column: 1, descending: false }], row: 0 },
+        Reply::Sorted { seq: 4, keys: vec![Key { column: 1, descending: false }], row: 0, unread: vec![] },
         "the refused clicks changed nothing: this is the column's first"
     );
 }
@@ -825,7 +840,7 @@ fn a_reader_stopped_during_its_batch_read_sends_nothing_after_it() {
     t.estimate().unwrap();
     let before_batches = estimating.checks() + 1;
     let batches = 200_000usize.div_ceil(8 * table::STRIDE);
-    assert_eq!(checks, before_batches + batches + 4, "control: the estimate's, one before reserving, one a batch, a sort's four");
+    assert_eq!(checks, before_batches + batches + 4 + batches, "control: the estimate's, one before reserving, one a batch, a sort's four, and one a batch counting the key's unread cells");
     let at = before_batches + batches / 2;
     let (stopped, made) = run(table::Stop::after(at));
     assert_eq!(stopped, ["opened"], "stopped at check {at} of {checks}, in the batches: nothing after it is sent");
@@ -866,7 +881,7 @@ fn a_sort_that_panics_after_the_table_is_held_leaves_the_order_and_the_keys_as_t
     });
     let key = |column| Key { column, descending: false };
     asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
-    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 1, keys: vec![key(0)], row: 2 });
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 1, keys: vec![key(0)], row: 2, unread: vec![] });
     asks.send(GridMessage::Sort { seq: 2, col: 1, row: 0 }).unwrap();
     assert_eq!(
         replies.recv().unwrap(),
@@ -876,7 +891,7 @@ fn a_sort_that_panics_after_the_table_is_held_leaves_the_order_and_the_keys_as_t
     let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
     assert_eq!(texts(&lines), [["1", "c"], ["2", "a"], ["3", "b"]], "still in the first sort's order, as the page's marks say");
     asks.send(GridMessage::Sort { seq: 4, col: 1, row: 0 }).unwrap();
-    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 4, keys: vec![key(0), key(1)], row: 0 }, "the keys too are as they were");
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 4, keys: vec![key(0), key(1)], row: 0, unread: vec![] }, "the keys too are as they were");
     drop(asks);
     worker.join().unwrap();
 }
@@ -914,8 +929,8 @@ fn a_filter_is_answered_with_n_of_m_and_composes_with_the_sort() {
         texts(&lines)
     };
     let filter = |seq, text: &str, row| {
-        reader.ask(GridMessage::Filter { seq, text: text.into(), row });
-        next()
+        reader.ask(GridMessage::Filter { seq, text: text.into(), row, choose: vec![] });
+        plain(next())
     };
     let sort = |seq, col, row| {
         reader.ask(GridMessage::Sort { seq, col, row });
@@ -923,11 +938,11 @@ fn a_filter_is_answered_with_n_of_m_and_composes_with_the_sort() {
         row
     };
     assert_eq!(rows(1).len(), 5);
-    assert_eq!(filter(2, "n >= 9", 3), Reply::Filtered { seq: 2, rows: Some(4), total: Some(5), row: 2 }, "100's row, fourth, is third of four");
+    assert_eq!(filter(2, "n >= 9", 3), filtered_reply(2, Some(4), Some(5), 2), "100's row, fourth, is third of four");
     assert_eq!(rows(3), [["10", "b"], ["9", "a"], ["100", "a"], ["9", "c"]], "as numbers, in the file's order");
     assert_eq!(sort(4, 0, 2), 3, "sorted within the filter: 100 last");
     assert_eq!(rows(5), [["9", "a"], ["9", "c"], ["10", "b"], ["100", "a"]]);
-    assert_eq!(filter(6, "name = 'a'", 3), Reply::Filtered { seq: 6, rows: Some(2), total: Some(5), row: 1 }, "a new filter keeps the sort");
+    assert_eq!(filter(6, "name = 'a'", 3), filtered_reply(6, Some(2), Some(5), 1), "a new filter keeps the sort");
     assert_eq!(rows(7), [["9", "a"], ["100", "a"]]);
     assert_eq!(
         filter(8, "nope = 1", 0),
@@ -939,15 +954,15 @@ fn a_filter_is_answered_with_n_of_m_and_composes_with_the_sort() {
         Reply::FilterFailed { seq: 9, message: "ten can't be compared with n, a column of Int64".into() }
     );
     assert_eq!(rows(10), [["9", "a"], ["100", "a"]]);
-    assert_eq!(filter(11, "", 1), Reply::Filtered { seq: 11, rows: Some(5), total: Some(5), row: 3 }, "cleared: still sorted, 100 fourth");
+    assert_eq!(filter(11, "", 1), filtered_reply(11, Some(5), Some(5), 3), "cleared: still sorted, 100 fourth");
     assert_eq!(rows(12), [["9", "a"], ["9", "c"], ["10", "b"], ["100", "a"], ["", "c"]]);
-    assert_eq!(filter(13, "n < 0", 0), Reply::Filtered { seq: 13, rows: Some(0), total: Some(5), row: 0 });
+    assert_eq!(filter(13, "n < 0", 0), filtered_reply(13, Some(0), Some(5), 0));
     assert_eq!(rows(14), Vec::<Vec<String>>::new());
     assert_eq!(sort(15, 0, 0), 0, "descending, still filtered");
     assert_eq!(sort(16, 0, 0), 0, "unsorted, still filtered");
-    assert_eq!(filter(17, "n IS NULL OR n > 50", 0), Reply::Filtered { seq: 17, rows: Some(2), total: Some(5), row: 0 });
+    assert_eq!(filter(17, "n IS NULL OR n > 50", 0), filtered_reply(17, Some(2), Some(5), 0));
     assert_eq!(rows(18), [["", "c"], ["100", "a"]], "the file's order");
-    assert_eq!(filter(19, "  ", 1), Reply::Filtered { seq: 19, rows: Some(5), total: Some(5), row: 3 }, "unfiltered and unsorted: 100 is the file's fourth");
+    assert_eq!(filter(19, "  ", 1), filtered_reply(19, Some(5), Some(5), 3), "unfiltered and unsorted: 100 is the file's fourth");
     assert_eq!(rows(20), [["10", "b"], ["9", "a"], ["", "c"], ["100", "a"], ["9", "c"]]);
 }
 
@@ -956,22 +971,22 @@ fn a_filter_refused_or_failing_is_answered_and_the_reader_goes_on() {
     let (asks, taken) = mpsc::channel();
     let (to, replies) = mpsc::channel();
     let mut fake = Fake::new(3, 100);
-    asks.send(GridMessage::Filter { seq: 1, text: "wrong".into(), row: 0 }).unwrap();
-    asks.send(GridMessage::Filter { seq: 2, text: "right".into(), row: 2 }).unwrap();
+    asks.send(GridMessage::Filter { seq: 1, text: "wrong".into(), row: 0, choose: vec![] }).unwrap();
+    asks.send(GridMessage::Filter { seq: 2, text: "right".into(), row: 2, choose: vec![] }).unwrap();
     drop(asks);
     answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     assert_eq!(
-        replies.try_iter().collect::<Vec<_>>(),
+        replies.try_iter().map(plain).collect::<Vec<_>>(),
         [
             Reply::FilterFailed { seq: 1, message: "⟨U+202E⟩wrong".into() },
-            Reply::Filtered { seq: 2, rows: Some(3), total: Some(3), row: 2 },
+            filtered_reply(2, Some(3), Some(3), 2),
         ],
         "a failure's message is inert"
     );
     let (asks, taken) = mpsc::channel();
     let (to, replies) = mpsc::channel();
     fake.refuse = Some(NotHeld::TooLarge { estimate: 10, available: 1 });
-    asks.send(GridMessage::Filter { seq: 3, text: "n = 1".into(), row: 0 }).unwrap();
+    asks.send(GridMessage::Filter { seq: 3, text: "n = 1".into(), row: 0, choose: vec![] }).unwrap();
     drop(asks);
     answer(&mut fake, "big.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     assert_eq!(
@@ -982,8 +997,8 @@ fn a_filter_refused_or_failing_is_answered_and_the_reader_goes_on() {
     let (to, replies) = mpsc::channel();
     fake.refuse = None;
     fake.panic = true;
-    asks.send(GridMessage::Filter { seq: 4, text: "n = 1".into(), row: 0 }).unwrap();
-    asks.send(GridMessage::Filter { seq: 5, text: "n = 1".into(), row: 0 }).unwrap();
+    asks.send(GridMessage::Filter { seq: 4, text: "n = 1".into(), row: 0, choose: vec![] }).unwrap();
+    asks.send(GridMessage::Filter { seq: 5, text: "n = 1".into(), row: 0, choose: vec![] }).unwrap();
     drop(asks);
     answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     let message = format!("t.csv couldn't be sorted or filtered: {FILTER_PANICKED}.");
@@ -999,12 +1014,13 @@ fn a_sheet_s_filter_is_checked_before_the_table_is_read() {
     let path = folder.write("t.csv", "n,name\n10,b\n9,a\n");
     let mut sheet = Sheet::new(Table::open(&path).unwrap());
     assert_eq!(
-        sheet.filter("n = 1 AND", 0, &table::Stop::default()),
+        sheet.filter("n = 1 AND", 0, &table::Stop::default(), &[]),
         Err(NotFiltered::Wrong(table::Error("Expected: an expression, found: the end".into()))),
         "a filter that doesn't parse is an error before the table is read"
     );
-    assert_eq!(sheet.filter("", 1, &table::Stop::default()), Ok(Filtered { row: 1, rows: None, total: None }), "no filter to clear: no count is made");
-    assert_eq!(sheet.filter("n > 9", 0, &table::Stop::default()), Ok(Filtered { row: 0, rows: Some(1), total: Some(2) }));
+    let counts = |f: Result<Filtered, NotFiltered>| f.map(|f| (f.row, f.rows, f.total));
+    assert_eq!(counts(sheet.filter("", 1, &table::Stop::default(), &[])), Ok((1, None, None)), "no filter to clear: no count is made");
+    assert_eq!(counts(sheet.filter("n > 9", 0, &table::Stop::default(), &[])), Ok((0, Some(1), Some(2))));
     assert_eq!(sheet.rows(0, 5).unwrap(), [["10", "b"]]);
 }
 ```
@@ -1028,9 +1044,9 @@ fn a_filter_that_panics_after_the_table_is_held_leaves_the_rows_and_the_sort_as_
     });
     asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
     assert!(matches!(replies.recv().unwrap(), Reply::Sorted { seq: 1, .. }));
-    asks.send(GridMessage::Filter { seq: 2, text: "n > 1".into(), row: 0 }).unwrap();
-    assert_eq!(replies.recv().unwrap(), Reply::Filtered { seq: 2, rows: Some(2), total: Some(3), row: 0 });
-    asks.send(GridMessage::Filter { seq: 3, text: "n > 2".into(), row: 0 }).unwrap();
+    asks.send(GridMessage::Filter { seq: 2, text: "n > 1".into(), row: 0, choose: vec![] }).unwrap();
+    assert_eq!(plain(replies.recv().unwrap()), filtered_reply(2, Some(2), Some(3), 0));
+    asks.send(GridMessage::Filter { seq: 3, text: "n > 2".into(), row: 0, choose: vec![] }).unwrap();
     assert_eq!(
         replies.recv().unwrap(),
         Reply::FilterRefused { seq: 3, message: format!("t.csv couldn't be sorted or filtered: {FILTER_PANICKED}.") }
@@ -1038,8 +1054,8 @@ fn a_filter_that_panics_after_the_table_is_held_leaves_the_rows_and_the_sort_as_
     asks.send(GridMessage::Rows { seq: 4, from: 0, to: 3, left: 0, right: 2 }).unwrap();
     let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
     assert_eq!(texts(&lines), [["2", "a"], ["3", "b"]], "still the earlier filter, sorted");
-    asks.send(GridMessage::Filter { seq: 5, text: "".into(), row: 0 }).unwrap();
-    assert_eq!(replies.recv().unwrap(), Reply::Filtered { seq: 5, rows: Some(3), total: Some(3), row: 1 }, "cleared: 2 is second, sorted");
+    asks.send(GridMessage::Filter { seq: 5, text: "".into(), row: 0, choose: vec![] }).unwrap();
+    assert_eq!(plain(replies.recv().unwrap()), filtered_reply(5, Some(3), Some(3), 1), "cleared: 2 is second, sorted");
     drop(asks);
     worker.join().unwrap();
 }
@@ -1064,16 +1080,16 @@ fn a_cancelled_filter_is_answered_as_stopped_and_changes_nothing() {
     });
     asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
     assert!(matches!(replies.recv().unwrap(), Reply::Sorted { seq: 1, .. }));
-    asks.send(GridMessage::Filter { seq: 2, text: "n > 1".into(), row: 0 }).unwrap();
-    assert_eq!(replies.recv().unwrap(), Reply::Filtered { seq: 2, rows: Some(2), total: Some(3), row: 0 });
+    asks.send(GridMessage::Filter { seq: 2, text: "n > 1".into(), row: 0, choose: vec![] }).unwrap();
+    assert_eq!(plain(replies.recv().unwrap()), filtered_reply(2, Some(2), Some(3), 0));
     cancels.cancel(3);
-    asks.send(GridMessage::Filter { seq: 3, text: "n > 2".into(), row: 0 }).unwrap();
+    asks.send(GridMessage::Filter { seq: 3, text: "n > 2".into(), row: 0, choose: vec![] }).unwrap();
     assert_eq!(replies.recv().unwrap(), Reply::FilterStopped { seq: 3 }, "cancelled before it started");
     asks.send(GridMessage::Rows { seq: 4, from: 0, to: 3, left: 0, right: 2 }).unwrap();
     let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
     assert_eq!(texts(&lines), [["2", "a"], ["3", "b"]], "the earlier filter, sorted, as it was");
-    asks.send(GridMessage::Filter { seq: 5, text: "n > 2".into(), row: 0 }).unwrap();
-    assert_eq!(replies.recv().unwrap(), Reply::Filtered { seq: 5, rows: Some(1), total: Some(3), row: 0 }, "a later filter runs");
+    asks.send(GridMessage::Filter { seq: 5, text: "n > 2".into(), row: 0, choose: vec![] }).unwrap();
+    assert_eq!(plain(replies.recv().unwrap()), filtered_reply(5, Some(1), Some(3), 0), "a later filter runs");
     drop(asks);
     worker.join().unwrap();
 }
@@ -1111,11 +1127,11 @@ fn a_filter_cancelled_while_it_runs_stops_and_leaves_the_table_and_the_memory_as
     });
     asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
     assert!(matches!(replies.recv().unwrap(), Reply::Sorted { seq: 1, .. }));
-    asks.send(GridMessage::Filter { seq: 2, text: "n > 1".into(), row: 0 }).unwrap();
-    assert_eq!(replies.recv().unwrap(), Reply::Filtered { seq: 2, rows: Some(2), total: Some(3), row: 0 });
+    asks.send(GridMessage::Filter { seq: 2, text: "n > 1".into(), row: 0, choose: vec![] }).unwrap();
+    assert_eq!(plain(replies.recv().unwrap()), filtered_reply(2, Some(2), Some(3), 0));
     assert_eq!(POOL.reserved(), 0, "control: nothing reserved between asks");
     armed.store(true, Ordering::SeqCst);
-    asks.send(GridMessage::Filter { seq: 3, text: "n > 2".into(), row: 0 }).unwrap();
+    asks.send(GridMessage::Filter { seq: 3, text: "n > 2".into(), row: 0, choose: vec![] }).unwrap();
     let reserved = held.recv().unwrap();
     assert!(reserved > 0, "paused inside the filter, its reservation made");
     cancels.cancel(3);
@@ -1127,5 +1143,55 @@ fn a_filter_cancelled_while_it_runs_stops_and_leaves_the_table_and_the_memory_as
     assert_eq!(texts(&lines), [["2", "a"], ["3", "b"]], "the earlier filter, sorted, as it was");
     drop(asks);
     worker.join().unwrap();
+}
+```
+
+```rust
+#[test]
+fn a_value_that_doesnt_fit_is_asked_about_and_the_answer_is_kept_for_its_column() {
+    let folder = Folder::new("filter-loud");
+    let mut text = String::from("zip,age,price\n");
+    for i in 0..1_010 {
+        text.push_str(&format!("{},{},{i}\n", if i == 3 { "N/A".to_string() } else { (79_990 + i).to_string() }, i % 50));
+    }
+    text.push_str("90001,7,N/A\n");
+    let path = folder.write("t.csv", &text);
+    let (reader, replies) = reader(path);
+    let Reply::Opened { columns, .. } = replies.recv().unwrap() else { panic!("not opened") };
+    assert_eq!((columns[0].kind.as_str(), columns[2].kind.as_str()), ("Utf8", "Int64"), "control: zip is text, price numbers");
+    let next = || loop {
+        match replies.recv().unwrap() {
+            Reply::Counted { .. } => continue,
+            other => return other,
+        }
+    };
+    let filter = |seq, text: &str, choose: Vec<Chosen>| {
+        reader.ask(GridMessage::Filter { seq, text: text.into(), row: 0, choose });
+        next()
+    };
+    let chosen = |column, choice| vec![Chosen { column, choice }];
+    let asked_zip = Reply::FilterAsked {
+        seq: 1,
+        asked: vec![Asked { column: 0, name: "zip".into(), mismatch: "text-number", value: "80000".into() }],
+    };
+    assert_eq!(filter(1, "zip > 80000", vec![]), asked_zip, "asked, nothing run");
+    let Reply::Filtered { rows, text, said, .. } = filter(2, "zip > 80000", chosen(0, Chose::Numbers)) else { panic!("not filtered") };
+    assert_eq!((rows, text.as_str()), (Some(1_000), "zip > 80000"), "79,990..80,000 and N/A left out of 1,011");
+    assert_eq!(said, [Said { column: 0, name: "zip".into(), choice: "numbers", value: "80000".into(), left_out: Some(1) }]);
+    let Reply::Filtered { rows, said, .. } = filter(3, "zip >= 90001", vec![]) else { panic!("not filtered") };
+    assert_eq!((rows, said[0].choice), (Some(1), "numbers"), "the column's answer is kept: not asked again");
+    assert!(matches!(filter(4, "zip > 80000", chosen(0, Chose::Forget)), Reply::FilterAsked { seq: 4, .. }), "Change forgets it");
+    let Reply::Filtered { text, said, .. } = filter(5, "zip > 80000", chosen(0, Chose::Text)) else { panic!("not filtered") };
+    assert_eq!((text.as_str(), said[0].choice), ("zip > '80000'", "text"), "the bar's text is rewritten to what ran");
+    let Reply::FilterAsked { asked, .. } = filter(6, "age = '5' AND price > '3'", vec![]) else { panic!("not asked") };
+    assert_eq!(asked.iter().map(|a| (a.column, a.mismatch)).collect::<Vec<_>>(), [(1, "number-text"), (2, "number-text")]);
+    let Reply::Filtered { text, said, unread, .. } = filter(7, "age = '5' AND price > '3'", vec![Chosen { column: 1, choice: Chose::Number }, Chosen { column: 2, choice: Chose::Number }]) else {
+        panic!("not filtered")
+    };
+    assert_eq!((text.as_str(), said.len()), ("age = 5 AND price > 3", 2));
+    assert_eq!(unread, [Unread { column: 2, name: "price".into(), kind: "numbers", count: 1 }], "price's N/A: left out");
+    reader.ask(GridMessage::Sort { seq: 8, col: 2, row: 0 });
+    let Reply::Sorted { unread, .. } = next() else { panic!("not sorted") };
+    assert_eq!(unread, [Unread { column: 2, name: "price".into(), kind: "numbers", count: 1 }], "and sorted last");
 }
 ```

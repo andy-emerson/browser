@@ -6892,8 +6892,8 @@ impl Browser {
                 testlog::event!("grid-ask", { "entry": id, "seq": seq, "sort": col, "row": row });
                 t.reader.ask(message);
             }
-            grid::GridMessage::Filter { seq, ref text, row } => {
-                testlog::event!("grid-ask", { "entry": id, "seq": seq, "filter": text.chars().count(), "row": row });
+            grid::GridMessage::Filter { seq, ref text, row, ref choose } => {
+                testlog::event!("grid-ask", { "entry": id, "seq": seq, "filter": text.chars().count(), "row": row, "choose": choose.len() });
                 t.filtering = seq;
                 t.reader.ask(message);
             }
@@ -6925,14 +6925,21 @@ impl Browser {
             grid::Reply::Cell { seq, row, col, cut, .. } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "cell", "seq": seq, "row": row, "col": col, "cut": cut });
             }
-            grid::Reply::Sorted { seq, keys, row } => {
-                testlog::event!("grid-reply", { "entry": id, "type": "sorted", "seq": seq, "keys": keys, "row": row });
+            grid::Reply::Sorted { seq, keys, row, unread } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "sorted", "seq": seq, "keys": keys, "row": row,
+                    "unread": unread.iter().map(|u| (u.column, u.count)).collect::<Vec<_>>() });
             }
             grid::Reply::SortRefused { seq, message } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "sort-refused", "seq": seq, "message": message });
             }
-            grid::Reply::Filtered { seq, rows, total, row } => {
-                testlog::event!("grid-reply", { "entry": id, "type": "filtered", "seq": seq, "rows": rows, "total": total, "row": row });
+            grid::Reply::Filtered { seq, rows, total, row, said, unread, .. } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "filtered", "seq": seq, "rows": rows, "total": total, "row": row,
+                    "said": said.iter().map(|s| (s.column, s.choice, s.left_out)).collect::<Vec<_>>(),
+                    "unread": unread.iter().map(|u| (u.column, u.count)).collect::<Vec<_>>() });
+            }
+            grid::Reply::FilterAsked { seq, asked } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "filter-asked", "seq": seq,
+                    "asked": asked.iter().map(|a| (a.column, a.mismatch)).collect::<Vec<_>>() });
             }
             grid::Reply::FilterFailed { seq, message } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "filter-failed", "seq": seq, "message": message });
@@ -11148,6 +11155,7 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
                                       tab: q('#note').getAttribute('tabindex'), left: q('#note').textContent ? Math.round(q('#note').getBoundingClientRect().left + parseFloat(getComputedStyle(q('#note')).paddingLeft)) : null, \
                                       field: q('#filter') ? Math.round(q('#filter').getBoundingClientRect().left) : null } : null, \
              grid_top: q('#grid') ? q('#grid').getBoundingClientRect().top : null, \
+             note_buttons: [...document.querySelectorAll('#note button')].map((b) => b.textContent), \
              busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \

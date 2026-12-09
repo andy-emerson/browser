@@ -41885,6 +41885,107 @@ def scenario_table_filter_like():
           (cs.get("reply"), rows(cs.get("grid"), 1)))
 
 
+def scenario_table_filter_loud():
+    """W7 T4 (the Human's "solve loudly", 2026-12-09): a value that doesn't
+    fit its column is asked about, not guessed.
+
+    A CSV whose zip column is text (an N/A among its first rows) and
+    whose price column is numbers (an N/A after its first 1,000 rows).
+    `zip > 80000`, Enter: nothing runs; the line under the bar says "zip
+    holds text, so 80000 would be compared as text (dictionary order)."
+    with [Compare as numbers] [Compare as text]. Tab from the field
+    reaches the first button, Enter on it: compared as numbers, the line
+    saying so with the row left out and [Change]. `zip >= 90001`: not
+    asked again, the answer kept for zip. Tab, Enter on Change: asked
+    again; Tab twice, Enter on Compare as text: the bar's text becomes
+    `zip >= '90001'`, what ran. `price > 0`: "1 cell in price isn't
+    numbers: left out." in the same line."""
+    folder = table_folder()
+    path = folder / "loud.csv"
+    lines = ["zip,price"] + [f"{'N/A' if i == 3 else 79990 + i},{i}" for i in range(1010)] + ["90001,N/A"]
+    path.write_text("\n".join(lines) + "\n")
+    seen = {}
+
+    def note_with(st, what, test):
+        return next((p for p in (grid_probe(st, f"{what} {k}") for k in range(60)) if test(p or {})), None)
+
+    def key_until(st, key, what, test):
+        xdo("key", key)
+        return note_with(st, what, test)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "loud A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "loud before"), "zip > 80000", "loud asked")
+        if not (t and table_reply("e1", "filter-asked", t, "zip asked about")):
+            return
+        seen["asked"] = note_with(st, "loud asked shown", lambda p: p.get("note_buttons"))
+        seen["tab"] = key_until(st, "Tab", "loud tab", lambda p: p.get("active") == "choice")
+        if not seen["tab"]:
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["numbers"] = grid_sorted(st, "e1", t, "loud numbers", kind="filtered")
+        seen["numbers note"] = note_with(st, "loud numbers note", lambda p: "compared as numbers" in (p.get("note") or ""))
+        t = grid_filter_typed(st, wid, seen["numbers note"], "zip >= 90001", "loud kept", replace=True)
+        seen["kept"] = t and grid_sorted(st, "e1", t, "loud kept", kind="filtered")
+        if not seen["kept"]:
+            return
+        if not key_until(st, "Tab", "loud change tab", lambda p: p.get("active") == "choice"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["again"] = table_reply("e1", "filter-asked", t, "asked again after Change")
+        shown = seen["again"] and note_with(st, "loud again shown", lambda p: len(p.get("note_buttons") or []) == 2)
+        if not shown:
+            return
+        # The button that had the focus is gone: back to the field, then
+        # Tab twice to the second choice.
+        click_at(wid, shown["filter_rect"])
+        xdo("mousemove", "--window", wid, str(int(shown["filter_rect"][0] + 4)), str(int(shown["filter_rect"][1] + 8)))
+        if not note_with(st, "loud field again", lambda p: p.get("active") == "filter"):
+            return
+        xdo("key", "Tab")
+        if not key_until(st, "Tab", "loud text tab", lambda p: p.get("active") == "choice"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["text"] = grid_sorted(st, "e1", t, "loud text", kind="filtered")
+        t = grid_filter_typed(st, wid, (seen.get("text") or {}).get("grid"), "price > 0", "loud price", replace=True)
+        seen["price"] = t and grid_sorted(st, "e1", t, "loud price", kind="filtered")
+        seen["price note"] = seen["price"] and note_with(st, "loud price note", lambda p: "price" in (p.get("note") or ""))
+
+    steps_run(None, drive)
+    label = "W7 table filter loud"
+    a = seen.get("asked") or {}
+    check(f"{label}: a number against a text column is asked about, with two choices, and nothing runs",
+          a.get("note") == "zip holds text, so 80000 would be compared as text (dictionary order). Compare as numbers Compare as text"
+          and a.get("note_buttons") == ["Compare as numbers", "Compare as text"] and a.get("status") == "1,011 rows · 2 columns · CSV",
+          (a.get("note"), a.get("note_buttons"), a.get("status")))
+    check(f"{label}: Tab from the field reaches the first choice", (seen.get("tab") or {}).get("active") == "choice")
+    n = seen.get("numbers") or {}
+    nn = seen.get("numbers note") or {}
+    check(f"{label}: compared as numbers: the rows that are, the one that isn't left out and said so, with Change",
+          (n.get("reply") or {}).get("rows") == 1000 and nn.get("note") == "zip compared as numbers (1 row isn't a number: left out). Change"
+          and nn.get("filter") == "zip > 80000", ((n.get("reply") or {}).get("rows"), nn.get("note"), nn.get("filter")))
+    k = seen.get("kept") or {}
+    check(f"{label}: the answer is kept for the column: a later filter on it isn't asked about, and says so",
+          (k.get("reply") or {}).get("rows") == 1 and "zip compared as numbers" in ((k.get("grid") or {}).get("note") or ""),
+          ((k.get("reply") or {}).get("rows"), (k.get("grid") or {}).get("note")))
+    check(f"{label}: Change asks again", bool(seen.get("again")))
+    tx = seen.get("text") or {}
+    tg = tx.get("grid") or {}
+    check(f"{label}: compared as text: the bar's text becomes what ran",
+          tg.get("filter") == "zip >= '90001'" and "compared as text" in (tg.get("note") or ""), (tg.get("filter"), tg.get("note")))
+    pn = seen.get("price note") or {}
+    check(f"{label}: a cell that isn't its column's type is said, with its count",
+          "1 cell in price isn't numbers: left out." in (pn.get("note") or ""), pn.get("note"))
+
+
 def scenario_table_filter_refused():
     """W7 T4 (D256): a filter refused for memory is a notice, and the grid
     stays as it was.
@@ -42675,6 +42776,7 @@ SCENARIOS = {
     "table-filter-cancel": scenario_table_filter_cancel,
     "table-filter-message": scenario_table_filter_message,
     "table-filter-like": scenario_table_filter_like,
+    "table-filter-loud": scenario_table_filter_loud,
     "markdown-table-links": scenario_markdown_table_links,
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,

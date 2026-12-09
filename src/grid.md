@@ -31,7 +31,7 @@ view, so it is tested directly (`grid.tests.md`):
 reader, and passes the page's asks to it and its replies to the page.
 
 ```rust
-use crate::table::{self, Cell, Filter, Format, NotHeld, SortKey, Table, Whole};
+use crate::table::{self, Cell, Choice, Filter, Format, Mismatch, NotHeld, SortKey, Table, Whole};
 use crate::viewer::markdown::Reach;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -129,7 +129,13 @@ pub enum GridMessage {
     Rows { seq: u64, from: usize, to: usize, left: usize, right: usize },
     Cell { seq: u64, row: usize, col: usize },
     Sort { seq: u64, col: usize, row: usize },
-    Filter { seq: u64, text: String, row: usize },
+    Filter {
+        seq: u64,
+        text: String,
+        row: usize,
+        #[serde(default)]
+        choose: Vec<Chosen>,
+    },
     Cancel { seq: u64 },
 }
 ```
@@ -442,25 +448,73 @@ arrows do (they move the selected cell, D258), so it isn't done.
 ```rust
 pub trait Sorts: Source {
     fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld>;
-    fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop) -> Result<Filtered, NotFiltered>;
+    fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop, choose: &[Chosen]) -> Result<Filtered, NotFiltered>;
+    fn unread(&mut self, columns: &[usize]) -> Vec<Unread>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unread {
+    pub column: usize,
+    pub name: String,
+    pub kind: &'static str,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chosen {
+    pub column: usize,
+    pub choice: Chose,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Chose {
+    Numbers,
+    Text,
+    Number,
+    Forget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filtered {
     pub row: usize,
     pub rows: Option<usize>,
     pub total: Option<usize>,
+    pub text: String,
+    pub said: Vec<Said>,
+    pub unread: Vec<Unread>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Said {
+    pub column: usize,
+    pub name: String,
+    pub choice: &'static str,
+    pub value: String,
+    pub left_out: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Asked {
+    pub column: usize,
+    pub name: String,
+    pub mismatch: &'static str,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotFiltered {
     Wrong(table::Error),
     NotHeld(NotHeld),
+    Asked(Vec<Asked>),
 }
 
 pub struct Sheet {
     table: Table,
     reader: table::Stop,
+    choices: table::Choices,
+    unread: std::collections::HashMap<usize, usize>,
     pool: &'static table::Pool,
     held: Option<Held>,
     #[cfg(feature = "test-hooks")]
@@ -483,6 +537,8 @@ impl Sheet {
     pub fn new(table: Table) -> Sheet {
         Sheet {
             reader: table.stop().clone(),
+            choices: table::Choices::new(),
+            unread: Default::default(),
             table,
             pool: &table::MEMORY,
             held: None,
@@ -627,8 +683,59 @@ impl Sorts for Sheet {
         self.arrange(keys, None, row)
     }
 
-    fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop) -> Result<Filtered, NotFiltered> {
-        let filter = table::parse_filter(text, self.table.schema()).map_err(NotFiltered::Wrong)?;
+    fn unread(&mut self, columns: &[usize]) -> Vec<Unread> {
+        let Some(held) = &self.held else { return Vec::new() };
+        let mut unread = Vec::new();
+        for &column in columns {
+            let count = match self.unread.get(&column) {
+                Some(&count) => count,
+                None => match held.whole.unread(column, &self.reader) {
+                    Ok(count) => {
+                        self.unread.insert(column, count);
+                        count
+                    }
+                    Err(_) => continue,
+                },
+            };
+            let Some(field) = held.whole.schema().fields().get(column) else { continue };
+            let kind = match field.data_type() {
+                arrow_schema::DataType::Int64 | arrow_schema::DataType::Float64 => "numbers",
+                arrow_schema::DataType::Date32 => "dates",
+                arrow_schema::DataType::Boolean => "true or false",
+                _ => "times",
+            };
+            if count > 0 {
+                unread.push(Unread { column, name: shown(field.name()), kind, count });
+            }
+        }
+        unread
+    }
+
+    fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop, choose: &[Chosen]) -> Result<Filtered, NotFiltered> {
+        for chosen in choose {
+            match chosen.choice {
+                Chose::Numbers => self.choices.insert(chosen.column, Choice::Numbers),
+                Chose::Text => self.choices.insert(chosen.column, Choice::Text),
+                Chose::Number => self.choices.insert(chosen.column, Choice::Number),
+                Chose::Forget => self.choices.remove(&chosen.column),
+            };
+        }
+        let read = table::read_filter(text, self.table.schema(), &self.choices).map_err(NotFiltered::Wrong)?;
+        let names: Vec<String> = self.table.schema().fields().iter().map(|f| shown(f.name())).collect();
+        let name = |column: usize| names.get(column).cloned().unwrap_or_default();
+        if !read.asked.is_empty() {
+            let asked = read.asked.iter().map(|a| Asked {
+                column: a.column,
+                name: name(a.column),
+                mismatch: match a.mismatch {
+                    Mismatch::TextNumber => "text-number",
+                    Mismatch::NumberText => "number-text",
+                },
+                value: shown(&a.value),
+            });
+            return Err(NotFiltered::Asked(asked.collect()));
+        }
+        let filter = read.filter;
         if let Some(filter) = &filter {
             self.table.check_filter(filter).map_err(NotFiltered::Wrong)?;
         }
@@ -642,7 +749,23 @@ impl Sorts for Sheet {
             (Some(held), _) => (Some(held.order().len()), Some(held.whole.row_count())),
             (None, total) => (total, total),
         };
-        Ok(Filtered { row, rows, total })
+        let mut said = Vec::new();
+        for s in &read.said {
+            let left_out = match (s.choice, &self.held) {
+                (Choice::Numbers, Some(held)) => Some(held.whole.not_numbers(s.column, &self.reader).map_err(NotFiltered::Wrong)?),
+                _ => None,
+            };
+            let choice = match s.choice {
+                Choice::Numbers => "numbers",
+                Choice::Text => "text",
+                Choice::Number => "number",
+            };
+            said.push(Said { column: s.column, name: name(s.column), choice, value: shown(&s.value), left_out });
+        }
+        let numbers: Vec<usize> = read.said.iter().filter(|s| s.choice == Choice::Numbers).map(|s| s.column).collect();
+        let named: Vec<usize> = filter.iter().flat_map(|f| f.named()).filter(|c| !numbers.contains(c)).collect();
+        let unread = self.unread(&named);
+        Ok(Filtered { row, rows, total, text: read.text, said, unread })
     }
 }
 ```
@@ -743,9 +866,10 @@ pub enum Reply {
     CountFailed { message: String },
     Rows { seq: u64, from: usize, left: usize, lines: Vec<Line> },
     Cell { seq: u64, row: usize, col: usize, text: Option<String>, cut: bool, error: Option<String> },
-    Sorted { seq: u64, keys: Vec<Key>, row: usize },
+    Sorted { seq: u64, keys: Vec<Key>, row: usize, unread: Vec<Unread> },
     SortRefused { seq: u64, message: String },
-    Filtered { seq: u64, rows: Option<usize>, total: Option<usize>, row: usize },
+    Filtered { seq: u64, rows: Option<usize>, total: Option<usize>, row: usize, text: String, said: Vec<Said>, unread: Vec<Unread> },
+    FilterAsked { seq: u64, asked: Vec<Asked> },
     FilterFailed { seq: u64, message: String },
     FilterRefused { seq: u64, message: String },
     FilterStopped { seq: u64 },
@@ -997,8 +1121,8 @@ fn answer(
                 GridMessage::Rows { .. } => rows = Some(ask),
                 GridMessage::Cell { .. } => cell = Some(ask),
                 GridMessage::Sort { seq, col, row } => reply(sorted(source, &mut sort, name, seq, col, row)),
-                GridMessage::Filter { seq, text, row } => {
-                    let done = filtered(source, cancels, name, seq, &text, row);
+                GridMessage::Filter { seq, text, row, choose } => {
+                    let done = filtered(source, cancels, name, seq, &text, row, &choose);
                     counted |= matches!(done, Reply::Filtered { total: Some(_), .. });
                     reply(done);
                 }
@@ -1043,8 +1167,10 @@ fn sorted(source: &mut impl Sorts, sort: &mut Sort, name: &str, seq: u64, col: u
     match done {
         Ok(row) => {
             *sort = next;
-            let keys = sort.keys().iter().map(|k| Key { column: k.column, descending: k.descending }).collect();
-            Reply::Sorted { seq, keys, row }
+            let keys: Vec<Key> = sort.keys().iter().map(|k| Key { column: k.column, descending: k.descending }).collect();
+            let columns: Vec<usize> = keys.iter().map(|k| k.column).collect();
+            let unread = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.unread(&columns))).unwrap_or_default();
+            Reply::Sorted { seq, keys, row, unread }
         }
         Err(e) => Reply::SortRefused { seq, message: inert(&e.message(name)) },
     }
@@ -1054,14 +1180,15 @@ fn sorted(source: &mut impl Sorts, sort: &mut Sort, name: &str, seq: u64, col: u
 ```rust
 pub const FILTER_PANICKED: &str = "the filter failed unexpectedly";
 
-fn filtered(source: &mut impl Sorts, cancels: &Cancels, name: &str, seq: u64, text: &str, row: usize) -> Reply {
+fn filtered(source: &mut impl Sorts, cancels: &Cancels, name: &str, seq: u64, text: &str, row: usize, choose: &[Chosen]) -> Reply {
     let cancel = cancels.start(seq);
-    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.filter(text, row, &cancel)));
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.filter(text, row, &cancel, choose)));
     cancels.end();
     let done = done.unwrap_or_else(|_| Err(NotFiltered::NotHeld(NotHeld::Failed(table::Error(FILTER_PANICKED.into())))));
     match done {
-        Ok(Filtered { row, rows, total }) => Reply::Filtered { seq, rows, total, row },
+        Ok(Filtered { row, rows, total, text, said, unread }) => Reply::Filtered { seq, rows, total, row, text: inert(&text), said, unread },
         Err(_) if cancel.stopped() => Reply::FilterStopped { seq },
+        Err(NotFiltered::Asked(asked)) => Reply::FilterAsked { seq, asked },
         Err(NotFiltered::Wrong(e)) => Reply::FilterFailed { seq, message: inert(&e.0) },
         Err(NotFiltered::NotHeld(e)) => Reply::FilterRefused { seq, message: inert(&e.message(name)) },
     }
