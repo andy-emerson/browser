@@ -42424,15 +42424,20 @@ def scenario_table_look():
         seen["asks after escape"] = [e["detail"] for e in events(CURRENT.get("log")) if e["event"] == "grid-ask" and e["t"] >= t]
         g = look_keys(st, ["Left"], 5, 2, "look back")
         full = grid_item(g, "full", None, None)
-        cell = grid_item(g, "cell", 8, 3)
-        if not (full and cell):
-            check("tables: control: the box and D9 drawn", False)
+        if not full:
+            check("tables: control: the box drawn to drag in", False)
             return
         t = time.time()
-        r = cell["rect"]
-        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
-        seen["box click"] = look_cell(st, t, "look box click", 8, 3)
-        g = look_keys(st, ["Left", "Up", "Up", "Up"], 5, 2, "look wheel")
+        r = full["rect"]
+        xdo("mousemove", "--window", wid, str(int(r[0] + 12)), str(int(r[1] + 8)), "mousedown", "1")
+        xdo("mousemove", "--window", wid, str(int(r[0] + 300)), str(int(r[1] + 70)))
+        xdo("mouseup", "1")
+        seen["box drag"] = next((p for p in (grid_probe(st, f"look box drag {k}") for k in range(40))
+                                 if (p or {}).get("chosen", 0) > 0), None)
+        xdo("key", "Right")
+        seen["after drag"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "col" in e["detail"],
+                                    "the next cell asked for after a drag in the box", after=t)
+        g = look_keys(st, ["Left"], 5, 2, "look wheel")
         full = grid_item(g, "full", None, None)
         if not full:
             return
@@ -42541,9 +42546,12 @@ def scenario_table_look():
           bool(seen.get("closed")) and (a.get("row"), a.get("col")) == (5, 3) and not any("filter" in x for x in asks)
           and (seen.get("closed") or {}).get("status", "").startswith("300 of 300 rows"),
           (a, asks[:4], (seen.get("closed") or {}).get("status")))
-    b = seen.get("box click") or {}
-    check(f"{label}: a click on the box away from its cell selects the cell under it (D9)",
-          b.get("name") == "D9" and grid_bands(b, 8, 3), b.get("name"))
+    b = seen.get("box drag") or {}
+    check(f"{label}: a drag inside the box selects its text, as in the cell, and selects no other cell: Right then asks for D6",
+          b.get("name") == "C6" and b.get("chosen", 0) > 0 and b.get("active") != "full"
+          and ((seen.get("after drag") or {}).get("detail") or {}).get("col") == 3
+          and ((seen.get("after drag") or {}).get("detail") or {}).get("row") == 5,
+          (b.get("name"), b.get("chosen"), b.get("active"), (seen.get("after drag") or {}).get("detail")))
     w = seen.get("wheel") or []
     scrolled = [x for x, _ in w if x]
     check(f"{label}: the wheel over the box scrolls the box to its end, then the grid",

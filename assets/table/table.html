@@ -783,12 +783,8 @@ body { display: flex; flex-direction: column; }
   pane.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !columns.length) return;
     const full = $("full");
-    if (full.contains(e.target)) {
-      if (document.activeElement === full) return;
-      const b = full.getBoundingClientRect();
-      if (e.clientX >= b.left + full.clientLeft + full.clientWidth) return;
-    }
-    if (document.activeElement === full && !full.contains(e.target)) full.blur();
+    if (full.contains(e.target)) return;
+    if (document.activeElement === full) full.blur();
     const box = pane.getBoundingClientRect();
     const x = e.clientX - box.left, y = e.clientY - box.top;
     if (y < HEAD || x < numWidth) return;
@@ -1000,7 +996,10 @@ body { display: flex; flex-direction: column; }
     full.removeAttribute("aria-hidden");
     full.focus();
   }
-  $("full").addEventListener("blur", () => $("full").setAttribute("aria-hidden", "true"));
+  $("full").addEventListener("blur", () => {
+    $("full").setAttribute("aria-hidden", "true");
+    $("full").removeAttribute("tabindex");
+  });
   $("full").addEventListener("dblclick", openBox);
 
   // Nothing dropped on this page is taken (the browser refuses a drag from
