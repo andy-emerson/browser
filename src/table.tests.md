@@ -1342,7 +1342,13 @@ each way Parquet allows (Snappy, GZIP, Brotli, Zstd, LZ4 raw, LZ4 in
 Hadoop's framing and as a frame) decodes to itself, and to nothing when
 its header claims one byte less; 100 MB of zeros compressed by GZIP,
 Brotli, Zstd and LZ4 frames, claiming 1 MB, is refused (printing how
-long). Real files written with each codec have their dictionary read and
+long); so are Snappy holding 64 MB and Snappy whose length field says
+4 GB less a byte, a raw LZ4 block of 100 MB, LZ4 in Hadoop's framing
+claiming 100 MB (its framing is not taken), and a Brotli stream that
+marks a large window, which Brotli's own reader decodes.
+`brotli_large_window_peak` (not run by default; release) measures the
+peak resident memory of such a stream refused here and read by Brotli's
+own reader stopped at 1 MB of output, each from a fresh peak. Real files written with each codec have their dictionary read and
 estimated at or above what is in use. Chunks made by hand (8-byte index
 pages; headers of 4 KB) are walked in at most one read per 64 KB, and a
 page that runs past its chunk's end is "can't tell". A null key whose

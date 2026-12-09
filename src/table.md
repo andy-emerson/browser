@@ -2437,10 +2437,11 @@ pages.
 
 The walk (`walk_pages`) reads the chunk through one window of
 `WINDOW` bytes (`ChunkBytes`), and gives a header at most `HEADER_MOST`
-bytes: a header that doesn't end within them is no header. So a read
-happens only when a header's 64 KB runs past the window, and each read
-moves the window at least 64 KB on: a chunk costs at most one read per
-64 KB of it, whatever its pages. It stops, as "can't tell", at the page
+bytes: a header that doesn't end within them is no header. So after the
+first read, a read happens only when a header's 64 KB runs past the
+window, and each read moves the window at least 64 KB on: a chunk costs
+its first read, at most one more per 64 KB of it, whatever its pages,
+and one read of its dictionary page when it has one. It stops, as "can't tell", at the page
 after the footer's count of values for the chunk plus `OTHER_PAGES` (each
 data page holds at least one value; the rest are the dictionary and
 index pages), or after one page per `MIN_PAGE` bytes, at a page whose
@@ -2450,17 +2451,34 @@ of 8.4 MB whose footer counts 3,000,000 values): 8-byte index pages, 128
 reads in 23 ms (2.7 s a gigabyte); headers of 4 KB, 127 reads in 1.3 ms.
 
 A dictionary page the estimate reads (`walk_pages`, the first page of a
-chunk) is read and decompressed here, not by Parquet's reader:
-`decompressed` decodes at most the decoded size its header gives (and
-that is at most the budget), and a page that decodes to more or less is
+chunk) is read and decompressed here, not by Parquet's reader.
+`decompressed` gives at most the decoded size its header gives (and that
+is at most the budget), and a page that decodes to more or less is
 "can't tell". Parquet's own decoders for GZIP, Brotli and LZ4 frames read
 a page to its end before they compare it with the header, so a small
-page that decodes to a gigabyte would take a gigabyte. Here GZIP, Brotli,
-Zstd and LZ4 frames read at most one byte past the header's size,
-Snappy's own length is checked first, and LZ4 blocks (raw, or in
-Hadoop's framing) decode into a buffer of the header's size; LZO and any
-other codec are "can't tell". The decoders are those Parquet itself
-brings, at its versions.
+page that decodes to a gigabyte would take a gigabyte. Here GZIP,
+Brotli, Zstd and LZ4 frames are read for at most one byte past the
+header's size; Snappy's own length is checked first; LZ4 blocks (raw, or
+in Hadoop's framing, whose block sizes must add up to the header's size
+before anything is decoded) decode into one buffer of the header's size,
+made only for the path taken; LZO and any other codec are "can't tell".
+
+That bounds the output, not each decoder's own working memory, which is
+what its format lets a stream ask for. As the libraries set them (from
+their limits, not measured here, except Brotli's large window): GZIP's
+window is 32 KB; Snappy and LZ4 blocks need none beyond the output; an
+LZ4 frame's blocks are at most 4 MB, so its decoder holds about 8 MB;
+Brotli's window is at most 16 MB in the standard format (RFC 7932, the
+one Parquet names); Zstd's is left at the library's default limit,
+`2^27` bytes (128 MB), past which it refuses the stream. Brotli's
+decoder also takes large-window streams, an extension outside RFC 7932
+whose window can be a gigabyte: an 826-byte one made Brotli's own reader
+hold 1,056 MB at peak while it gave 1 MB of output
+(`brotli_large_window_peak`). The estimate refuses a stream that marks a
+large window (its first byte's low seven bits `0x11`) and turns the
+decoder's large window off besides; refused, that stream cost 80 KB.
+The decoders are those Parquet itself brings, at its versions
+(`brotli-decompressor` under Parquet's `brotli`).
 
 This bounds only the estimate. The whole-table read, and the grid's
 paging (W6; "The memory budget"), decompress pages through Parquet's
