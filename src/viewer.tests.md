@@ -688,9 +688,15 @@ or has no limit.
 fn a_terminal_link_message_carries_one_address_within_the_limit() {
     let open = |url: &str| Some(TerminalMessage::OpenLink { url: url.into() });
     assert_eq!(parse_terminal(r#"{"type":"open-link","url":"https://x.test/"}"#), open("https://x.test/"));
-    assert_eq!(parse_terminal(r#"{"type":"open-asked"}"#), Some(TerminalMessage::OpenAsked {}));
-    assert_eq!(parse_terminal(r#"{"type":"ask-dismissed"}"#), Some(TerminalMessage::AskDismissed {}));
-    assert_eq!(parse_terminal(r#"{"type":"open-asked","url":"https://x.test/"}"#), None, "the answer names no address");
+    assert_eq!(parse_terminal(r#"{"type":"open-asked","seq":3}"#), Some(TerminalMessage::OpenAsked { seq: 3 }));
+    assert_eq!(parse_terminal(r#"{"type":"ask-dismissed","seq":3}"#), Some(TerminalMessage::AskDismissed { seq: 3 }));
+    assert_eq!(parse_terminal(r#"{"type":"open-asked"}"#), None, "an answer names its question");
+    assert_eq!(parse_terminal(r#"{"type":"open-asked","seq":3,"url":"https://x.test/"}"#), None, "and no address");
+    assert_eq!(parse_terminal(r#"{"type":"open-asked","seq":-1}"#), None);
+    let hover = parse_terminal(r#"{"type":"hover-link","url":"https://x.test/","n":7}"#);
+    assert_eq!(hover, Some(TerminalMessage::HoverLink { url: "https://x.test/".into(), n: 7 }));
+    let big = format!(r#"{{"type":"hover-link","url":"{}","n":1}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
+    assert_eq!(parse_terminal(&big), None, "a hovered address has the one text limit");
     for raw in [
         r#"{"type":"open-link"}"#,
         r#"{"type":"open-link","url":1}"#,
@@ -767,9 +773,51 @@ fn a_terminal_file_link_is_local_or_refused() {
     assert_eq!(terminal_link("file://myhost/tmp/a", None), None, "no name of its own: only localhost is local");
     assert_eq!(terminal_link("file://localhost/tmp/a", None).as_deref(), Some("file:///tmp/a"));
     assert_eq!(terminal_link("file://x/tmp/a", Some("")), None);
+    for hidden in ["https://x.test/\u{202E}gnp.exe", "https://evil\u{2066}.test/", "https://x.test/\u{200F}", "https://x.test/#\u{061C}"] {
+        assert_eq!(terminal_link(hidden, None), None, "a link holding a hidden or bidi character opens nothing: {hidden:?}");
+    }
     if let Some(own) = own_host_name() {
         assert!(!own.is_empty(), "a name, when the machine has one, is never empty");
     }
+}
+```
+
+What a terminal shows of a link, on hover and in its question
+(`link_display`): the whole authority, scheme, user name, host and port,
+never cut, with a password masked as `•••`; the rest (path, query,
+fragment) cut in the middle past `LINK_REST_SHOWN` characters, by
+characters, never inside one; and every control, hidden or bidi
+character shown as its code (`⟨U+202E⟩`), wherever it is. The address
+shown is the URL parser's: a host as the engine reads it. Fails if the
+cut can reach the host, a password shows, or a bidi character is shown
+raw.
+
+```rust
+#[test]
+fn a_terminal_link_is_shown_whole_where_it_matters() {
+    let host = format!("{}evil.test", "a.".repeat(115));
+    let long = format!("https://{host}/{}", "p".repeat(400));
+    let shown = link_display(&long);
+    assert!(shown.starts_with(&format!("https://{host}/")), "the host is never cut: {shown}");
+    assert!(shown.contains('…') && shown.chars().count() < host.len() + 8 + LINK_REST_SHOWN + 2, "{shown}");
+    let shown = link_display("https://u:secret@x.test:8443/a");
+    assert_eq!(shown, "https://u:•••@x.test:8443/a");
+    assert!(!link_display("http://u:p%40ss@x.test/").contains("p%40ss"));
+    assert_eq!(link_display("http://u:pw@x\u{202E}.test/"), "http://u:•••@x⟨U+202E⟩.test/", "masked when unparsed too");
+    assert_eq!(link_display("http://2130706433/x"), "http://127.0.0.1/x", "the host as the engine reads it");
+    assert_eq!(link_display("https://evil\u{202E}tset.x/"), "https://evil⟨U+202E⟩tset.x/", "unparsed, shown escaped");
+    let unparsed = format!("https://{host}\u{202E}/{}", "p".repeat(400));
+    assert!(link_display(&unparsed).starts_with(&format!("https://{host}⟨U+202E⟩/")), "nor the host of one unparsed");
+    for c in ['\u{202E}', '\u{2066}', '\u{2069}', '\u{200E}', '\u{200F}', '\u{061C}', '\u{7}'] {
+        assert!(!link_display(&format!("https://x\u{1}.test/{c}")).contains(c), "{c:?}");
+        let raw = format!("file:///a{c}b");
+        assert!(!link_display(&raw).contains(c), "{c:?}");
+    }
+    let emoji = format!("https://x\u{1}.test/{}", "😀".repeat(300));
+    let shown = link_display(&emoji);
+    let rest = shown.strip_prefix("https://x⟨U+0001⟩.test/").unwrap_or_default();
+    assert!(rest.contains('…') && rest.chars().all(|c| c == '😀' || c == '…'), "cut between characters: {shown}");
+    assert_eq!(link_display("file:///tmp/a%20b"), "file:///tmp/a%20b");
 }
 ```
 

@@ -530,3 +530,30 @@ fn a_terminal_link_past_a_pages_reach_is_asked_about() {
     assert_eq!(opens("http://x.test/"), TerminalLink::Open("http://x.test/".into()), "plain HTTP: refused as typed");
 }
 ```
+
+A terminal's question is answered by its number: each question a
+terminal asks replaces its own last one, and only the answer to the
+current one counts, once (the race of two quick asks: hiding the first
+sends its dismissal after the second is kept). Another terminal's
+question doesn't touch this one's. A terminal that stops forgets its
+question. The address kept, asked about and opened is the address as
+typed checks normalise it. Fails if a stale answer opens or drops the
+current question, or terminals share one.
+
+```rust
+#[test]
+fn a_terminal_question_counts_only_its_own_current_answer() {
+    let mut asks = LinkAsks::default();
+    let first = asks.ask("e1", "http://localhost/a".into());
+    let second = asks.ask("e1", "http://localhost/b".into());
+    let other = asks.ask("e3", "http://localhost/c".into());
+    assert_eq!(asks.answer("e1", first), None, "the first's late dismissal");
+    assert_eq!(asks.answer("e3", second), None, "another terminal's number");
+    assert_eq!(asks.answer("e1", second).as_deref(), Some("http://localhost/b"));
+    assert_eq!(asks.answer("e1", second), None, "once");
+    asks.forget("e3");
+    assert_eq!(asks.answer("e3", other), None, "a stopped terminal's question is gone");
+    let normal = terminal_link_opens("http://2130706433/x", None, true, false);
+    assert_eq!(normal, TerminalLink::Ask("http://127.0.0.1/x".into()), "asked about, and opened, as normalised");
+}
+```

@@ -602,8 +602,9 @@ pub enum TerminalMessage {
     Paste { data: String, bracketed: bool },
     PasteSelection {},
     OpenLink { url: String },
-    OpenAsked {},
-    AskDismissed {},
+    HoverLink { url: String, n: u32 },
+    OpenAsked { seq: u64 },
+    AskDismissed { seq: u64 },
     Ack { bytes: u32 },
 }
 ```
@@ -634,7 +635,10 @@ message is parsed, the limits are applied to what it holds:
 pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
     let message: TerminalMessage = crate::ui::parse_within(raw, 6 * MAX_PASTE_BYTES + 1024)?;
     match &message {
-        TerminalMessage::Input { data } | TerminalMessage::Paste { data, .. } | TerminalMessage::OpenLink { url: data }
+        TerminalMessage::Input { data }
+        | TerminalMessage::Paste { data, .. }
+        | TerminalMessage::OpenLink { url: data }
+        | TerminalMessage::HoverLink { url: data, .. }
             if data.len() > MAX_PASTE_BYTES =>
         {
             None
@@ -698,7 +702,7 @@ pub fn terminal_link(url: &str, own_host: Option<&str>) -> Option<String> {
     let (scheme, rest) = url.split_once(':')?;
     let ok = rest.starts_with("//")
         && TERMINAL_LINK_SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s))
-        && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || is_hidden(c));
     if !ok {
         return None;
     }
@@ -713,6 +717,56 @@ pub fn terminal_link(url: &str, own_host: Option<&str>) -> Option<String> {
     let local = host.eq_ignore_ascii_case("localhost")
         || own_host.is_some_and(|own| !own.is_empty() && host.eq_ignore_ascii_case(own));
     local.then(|| format!("file://{}", if path.is_empty() { "/" } else { path }))
+}
+
+pub const LINK_REST_SHOWN: usize = 200;
+
+pub fn link_display(url: &str) -> String {
+    let (authority, rest) = match Url::parse(url) {
+        Ok(u) if u.has_authority() => {
+            let mut a = format!("{}://", u.scheme());
+            if !u.username().is_empty() || u.password().is_some() {
+                a.push_str(u.username());
+                if u.password().is_some() {
+                    a.push_str(":•••");
+                }
+                a.push('@');
+            }
+            a.push_str(u.host_str().unwrap_or(""));
+            if let Some(port) = u.port() {
+                a.push_str(&format!(":{port}"));
+            }
+            (a, u[url::Position::BeforePath..].to_string())
+        }
+        _ => {
+            let after = url.find("://").map_or(0, |at| at + 3);
+            let end = url[after..].find(['/', '?', '#']).map_or(url.len(), |at| after + at);
+            let mut authority = url[..end].to_string();
+            if let Some(at) = url[after..end].rfind('@') {
+                if let Some(colon) = url[after..after + at].find(':') {
+                    authority = format!("{}:•••{}", &url[..after + colon], &url[after + at..end]);
+                }
+            }
+            (authority, url[end..].to_string())
+        }
+    };
+    let rest: Vec<char> = rest.chars().collect();
+    let rest: String = if rest.len() > LINK_REST_SHOWN {
+        let head = LINK_REST_SHOWN * 3 / 5;
+        let tail = LINK_REST_SHOWN - head - 1;
+        rest[..head].iter().chain(std::iter::once(&'…')).chain(&rest[rest.len() - tail..]).collect()
+    } else {
+        rest.into_iter().collect()
+    };
+    let mut shown = String::new();
+    for c in authority.chars().chain(rest.chars()) {
+        if c.is_control() || is_hidden(c) {
+            shown.push_str(&format!("⟨U+{:04X}⟩", c as u32));
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
 }
 
 pub fn own_host_name() -> Option<String> {
@@ -1283,7 +1337,8 @@ pub enum ToPage {
     Paste(String),
     TooLarge,
     Notice(String),
-    AskOpen(String),
+    AskOpen { seq: u64, text: String },
+    LinkTarget { n: u32, text: String },
 }
 
 impl ToPage {
@@ -1300,7 +1355,12 @@ impl ToPage {
             ToPage::Paste(text) => format!("window.mako && window.mako.paste({});", serde_json::Value::from(text.as_str())),
             ToPage::TooLarge => "window.mako && window.mako.tooLarge();".to_string(),
             ToPage::Notice(text) => format!("window.mako && window.mako.notice({});", serde_json::Value::from(text.as_str())),
-            ToPage::AskOpen(url) => format!("window.mako && window.mako.ask({});", serde_json::Value::from(url.as_str())),
+            ToPage::AskOpen { seq, text } => {
+                format!("window.mako && window.mako.ask({seq}, {});", serde_json::Value::from(text.as_str()))
+            }
+            ToPage::LinkTarget { n, text } => {
+                format!("window.mako && window.mako.linkTarget({n}, {});", serde_json::Value::from(text.as_str()))
+            }
         }
     }
 }
@@ -1348,8 +1408,9 @@ impl Terminal {
             (
                 TerminalMessage::PasteSelection {}
                 | TerminalMessage::OpenLink { .. }
-                | TerminalMessage::OpenAsked {}
-                | TerminalMessage::AskDismissed {},
+                | TerminalMessage::HoverLink { .. }
+                | TerminalMessage::OpenAsked { .. }
+                | TerminalMessage::AskDismissed { .. },
                 Some(_),
             ) => {}
         }

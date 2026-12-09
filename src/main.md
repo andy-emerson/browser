@@ -412,7 +412,7 @@ struct Browser {
     keys: ui::KeyWindows,
     proxy: EventLoopProxy<AppEvent>,
     selection_asked: u64,
-    link_asked: Option<(String, String)>,
+    link_asked: LinkAsks,
     menus: wrapper::MenuBar,
     bar: WebView,
     pane: WebView,
@@ -977,7 +977,7 @@ impl Browser {
             lists,
             proxy,
             selection_asked: 0,
-            link_asked: None,
+            link_asked: LinkAsks::default(),
             menus,
             bar,
             pane,
@@ -3097,8 +3097,9 @@ impl Browser {
         match event {
             ViewEvent::Terminal(TerminalMessage::PasteSelection {}) => self.paste_selection(key),
             ViewEvent::Terminal(TerminalMessage::OpenLink { url }) => self.open_terminal_link(id, &url),
-            ViewEvent::Terminal(TerminalMessage::OpenAsked {}) => self.asked_link_answered(id, true),
-            ViewEvent::Terminal(TerminalMessage::AskDismissed {}) => self.asked_link_answered(id, false),
+            ViewEvent::Terminal(TerminalMessage::HoverLink { url, n }) => self.hover_link(id, &url, n),
+            ViewEvent::Terminal(TerminalMessage::OpenAsked { seq }) => self.asked_link_answered(id, seq, true),
+            ViewEvent::Terminal(TerminalMessage::AskDismissed { seq }) => self.asked_link_answered(id, seq, false),
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
             ViewEvent::TerminalDrop(text) => self.paste_into_terminal(id, "terminal-drop", text),
             ViewEvent::TerminalRefused(to) => self.refuse_in_terminal(id, "terminal-drop-refused", to),
@@ -3893,13 +3894,26 @@ impl Browser {
         }
     }
 
+    fn link_decision(&self, url: &str) -> TerminalLink {
+        let own = viewer::own_host_name();
+        terminal_link_opens(url, own.as_deref(), wrapper::LOADS_FOLDERS, self.maker.looser(ui::Member::AddressPasswords))
+    }
+
+    fn hover_link(&mut self, id: &str, url: &str, n: u32) {
+        let Some(Running::Terminal(t)) = self.running.get(id) else { return };
+        let text = match self.link_decision(url) {
+            TerminalLink::Refused => format!("Won't open: {}", viewer::link_display(url)),
+            TerminalLink::Folder(url) => format!("Won't open: {}", viewer::link_display(&url)),
+            TerminalLink::Ask(url) | TerminalLink::Open(url) => viewer::link_display(&url),
+        };
+        let _ = t.view.evaluate_script(&ToPage::LinkTarget { n, text }.script());
+    }
+
     fn open_terminal_link(&mut self, id: &str, url: &str) {
         if !matches!(self.running.get(id), Some(Running::Terminal(_))) {
             return;
         }
-        let own = viewer::own_host_name();
-        let passwords = self.maker.looser(ui::Member::AddressPasswords);
-        let url = match terminal_link_opens(url, own.as_deref(), wrapper::LOADS_FOLDERS, passwords) {
+        let url = match self.link_decision(url) {
             TerminalLink::Refused => {
                 testlog::event!("terminal-link-refused", { "entry": id, "url": url });
                 return;
@@ -3911,9 +3925,10 @@ impl Browser {
             }
             TerminalLink::Ask(url) => {
                 let Some(Running::Terminal(t)) = self.running.get(id) else { return };
-                testlog::event!("terminal-link-asked", { "entry": id, "url": url });
-                let _ = t.view.evaluate_script(&ToPage::AskOpen(url.clone()).script());
-                self.link_asked = Some((id.to_string(), url));
+                let text = viewer::link_display(&url);
+                let seq = self.link_asked.ask(id, url.clone());
+                testlog::event!("terminal-link-asked", { "entry": id, "url": url, "seq": seq, "shown": text });
+                let _ = t.view.evaluate_script(&ToPage::AskOpen { seq, text }.script());
                 return;
             }
             TerminalLink::Open(url) => url,
@@ -3921,8 +3936,11 @@ impl Browser {
         self.open_link_lane(id, &url);
     }
 
-    fn asked_link_answered(&mut self, id: &str, open: bool) {
-        let Some(url) = self.link_asked.take_if(|(asker, _)| asker == id).map(|(_, url)| url) else { return };
+    fn asked_link_answered(&mut self, id: &str, seq: u64, open: bool) {
+        let Some(url) = self.link_asked.answer(id, seq) else {
+            testlog::event!("terminal-link-answer-stale", { "entry": id, "seq": seq });
+            return;
+        };
         if !open {
             testlog::event!("terminal-link-dismissed", { "entry": id, "url": url });
             return;
@@ -3971,8 +3989,35 @@ fn terminal_link_opens(url: &str, own_host: Option<&str>, loads_folders: bool, p
     let Some(url) = viewer::terminal_link(url, own_host) else { return TerminalLink::Refused };
     match ui::user_address(&url, loads_folders, passwords) {
         Err(ui::Refused::Folder) => TerminalLink::Folder(url),
-        Ok(_) if reaches_past_a_page(&url) => TerminalLink::Ask(url),
-        _ => TerminalLink::Open(url),
+        Ok(normal) if reaches_past_a_page(&normal) => TerminalLink::Ask(normal),
+        Ok(normal) => TerminalLink::Open(normal),
+        Err(_) => TerminalLink::Open(url),
+    }
+}
+
+#[derive(Default)]
+struct LinkAsks {
+    last: u64,
+    asked: HashMap<String, (u64, String)>,
+}
+
+impl LinkAsks {
+    fn ask(&mut self, terminal: &str, url: String) -> u64 {
+        self.last += 1;
+        self.asked.insert(terminal.to_string(), (self.last, url));
+        self.last
+    }
+
+    fn answer(&mut self, terminal: &str, seq: u64) -> Option<String> {
+        if self.asked.get(terminal).is_some_and(|(s, _)| *s == seq) {
+            self.asked.remove(terminal).map(|(_, url)| url)
+        } else {
+            None
+        }
+    }
+
+    fn forget(&mut self, terminal: &str) {
+        self.asked.remove(terminal);
     }
 }
 
@@ -5386,6 +5431,7 @@ impl Browser {
     }
 
     fn stop(&mut self, id: &str) {
+        self.link_asked.forget(id);
         self.downloads_unwaited(id);
         self.unsaved_view_gone(id);
         let appended = self.history.end(id);

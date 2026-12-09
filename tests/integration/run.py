@@ -5431,6 +5431,9 @@ def scenario_terminal_links():
                         f"'{fpath}?osc'\n"
                         "printf '\\e]8;;file://other.invalid%s\\e\\\\osc-other\\e]8;;\\e\\\\\\n' "
                         f"'{fpath}'\n")
+    # Row 9: an OSC 8 link whose host holds a right-to-left override.
+    bidi = WORK / f"terminal-links-bidi-{time.time_ns()}.txt"
+    bidi.write_text(f"{E}]8;;https://evil\u202etset.public.test/{E}\\bidi-link{E}]8;;{E}\\\n")
     seen = {}
     st_box, wid_box, rect_box = [None], [None], [None]
 
@@ -5500,8 +5503,8 @@ def scenario_terminal_links():
         wid = window_id()
         if not (wid and new_terminal(st) and screen_until(st, lambda t: t.strip(), "the shell's prompt")):
             return
-        st.send("type", f"clear; cat '{links}'; bash '{osc_file}'\r")
-        if not screen_until(st, lambda t: "osc-other" in t and "js-link" in t and t.startswith(rows[0]), "the links"):
+        st.send("type", f"clear; cat '{links}'; bash '{osc_file}'; cat '{bidi}'\r")
+        if not screen_until(st, lambda t: "bidi-link" in t and "js-link" in t and t.startswith(rows[0]), "the links"):
             return
         opts = options(st, "the size")
         a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
@@ -5517,6 +5520,18 @@ def scenario_terminal_links():
                                         "row 1's target shown on hover")
         xdo("mousemove", "--window", wid, *at(20, 60))
         seen["target_gone"] = options_until(st, lambda o: o.get("linkTarget") is None, "the target gone off the link")
+        # ... a URL found in the text (row 0), a password masked (row 5),
+        # and a bidi override shown as its code, with "Won't open" (row 9).
+        for row, key, want in [(0, "target0", "https://public.test:8443/tl-plain"),
+                               (5, "target5", "http://ub-user:•••@localhost:8080/auth?n=tl"),
+                               (9, "target9", "Won't open: https://evil⟨U+202E⟩tset.public.test/")]:
+            xdo("mousemove", "--window", wid, *at(row, 3))
+            seen[key] = options_until(st, lambda o, w=want: o.get("linkTarget") == w, f"row {row}'s target on hover")
+            xdo("mousemove", "--window", wid, *at(20, 60))
+            options_until(st, lambda o: o.get("linkTarget") is None, "the target gone")
+        t = seen["t9"] = ctrl_click(wid, at(9, 5))
+        seen["refused9"] = logged(lambda e: e["event"] == "terminal-link-refused" and e["t"] >= t, "row 9 refused",
+                                  after=t)
         # A plain click opens nothing.
         t = seen["plain"] = time.time()
         xdo("mousemove", "--window", wid, *at(0), "click", "1")
@@ -5581,6 +5596,30 @@ def scenario_terminal_links():
         # Row 4: a file: URL opens as typed.
         if not back_to_terminal(st):
             return
+        # Asked, then a key typed: it goes to the shell and the question
+        # stays; Escape dismisses, and isn't typed.
+        t = seen["t4k"] = ctrl_click(wid, at(4, 8))
+        if logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, "row 4 asked (keys)", after=t):
+            options_until(st, lambda o: o.get("notice"), "row 4's question shown")
+            tq = time.time()
+            xdo("type", "q")
+            seen["typed4"] = logged(lambda e: e["event"] == "terminal-input" and e["t"] >= tq, "q typed", after=tq)
+            seen["still4"] = options(st, "the question after q")
+            te = seen["t4esc"] = time.time()
+            xdo("key", "Escape")
+            seen["esc4"] = logged(lambda e: e["event"] == "terminal-link-dismissed" and e["t"] >= te,
+                                  "Escape dismissing", after=te)
+            watch_on(te, 1.0)  # the subject: Escape never reaches the shell
+            seen["t4esc_end"] = time.time()
+            xdo("key", "BackSpace")
+        # Asked, then a click elsewhere in the terminal dismisses.
+        t = seen["t4c"] = ctrl_click(wid, at(4, 9))
+        if logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, "row 4 asked (click)", after=t):
+            options_until(st, lambda o: o.get("notice"), "row 4's question shown again")
+            tc = time.time()
+            xdo("mousemove", "--window", wid, *at(20, 30), "click", "1")
+            seen["click4"] = logged(lambda e: e["event"] == "terminal-link-dismissed" and e["t"] >= tc,
+                                    "a click elsewhere dismissing", after=tc)
         t = seen["t4d"] = ctrl_click(wid, at(4))
         seen["asked4d"], seen["question4"] = answer(t, "dismiss", "row 4")
         seen["dismissed4"] = logged(lambda e: e["event"] == "terminal-link-dismissed" and e["t"] >= t,
@@ -5605,8 +5644,12 @@ def scenario_terminal_links():
             return
         if not back_to_terminal(st):
             return
+        # By the keyboard: F6 to the question's Open, then Return.
         t = seen["t6"] = ctrl_click(wid, at(6))
-        seen["q6"], _ = answer(t, "open", "row 6")
+        seen["q6"] = logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, "row 6 asked", after=t)
+        seen["question6"] = seen["q6"] and options_until(st, lambda o: o.get("notice"), "row 6's question shown")
+        xdo("key", "F6")
+        xdo("key", "Return")
         seen["asked6"] = wait_until(lambda: next((e for e in server_log() if e["path"] == "/auth?n=tt" and e["t"] >= t
                                                   and e["auth"] == want_auth), None),
                                     "row 6 asked for with the sign-in", alive=CURRENT.get("proc"))
@@ -5614,8 +5657,17 @@ def scenario_terminal_links():
         # Row 7: an OSC 8 file: link to this machine, by its name, opens.
         if not back_to_terminal(st):
             return
-        t = seen["t7"] = ctrl_click(wid, at(7))
-        answer(t, "open", "row 7")
+        # Two asks in quick succession: rows 4 and 7; Open answers the
+        # second, which opens.
+        t = seen["t7"] = ctrl_click(wid, at(4, 10))
+        ctrl_click(wid, at(7))
+        seen["asks7"] = wait_until(lambda: [e for e in events(CURRENT["log"]) if e["event"] == "terminal-link-asked"
+                                            and e["t"] >= t][1:2], "both asked", alive=CURRENT.get("proc"))
+        o = options_until(st, lambda o: "?osc" in (o.get("notice") or "") and (o.get("askButtons") or {}).get("open"),
+                          "the second question shown")
+        if o:
+            bx, by = o["askButtons"]["open"]
+            xdo("mousemove", "--window", wid, str(int(rect[0] + bx)), str(int(rect[1] + by)), "click", "1")
         seen["link7"] = logged(lambda e: e["event"] == "terminal-link" and e["t"] >= t, "row 7's link", after=t)
         seen["reported7"] = wait_server(lambda p: p == "/report/file-page-loaded?osc", "row 7's file page", after=t)
         # Row 8: one to another host is refused, and opens nothing.
@@ -5693,6 +5745,27 @@ def scenario_terminal_links():
           and bool(seen.get("asked6")), q6 and q6["detail"])
     asked_public = [e["detail"]["url"] for e in ev if e["event"] == "terminal-link-asked" and "public.test" in e["detail"]["url"]]
     check("D249: a public https link never asks (rows 0 and 1 opened straight away)", not asked_public, asked_public)
+    for key, want in [("target0", "https://public.test:8443/tl-plain"),
+                      ("target5", "http://ub-user:•••@localhost:8080/auth?n=tl"),
+                      ("target9", "Won't open: https://evil⟨U+202E⟩tset.public.test/")]:
+        got = (seen.get(key) or {}).get("linkTarget")
+        check(f"D249: hovering shows {want!r}", got == want, got)
+    r9 = seen.get("refused9")
+    check("D249: a link holding a bidi override opens nothing (refused)", bool(r9), r9)
+    st4 = seen.get("still4") or {}
+    esc_typed = between("t4esc", "t4esc_end", "terminal-input")
+    check("D249: a key typed while a question shows goes to the shell and leaves the question up; Escape dismisses "
+          "it and isn't typed", bool(seen.get("typed4")) and bool(st4.get("notice")) and bool(seen.get("esc4"))
+          and bool(seen.get("t4esc_end")) and not esc_typed, (st4.get("notice"), seen.get("esc4"), esc_typed))
+    check("D249: a click elsewhere in the terminal dismisses the question", bool(seen.get("click4")), seen.get("click4"))
+    q6n = (seen.get("question6") or {}).get("notice") or ""
+    check("D249: the question masks a password (ub-user:•••@), never shows it",
+          "ub-user:•••@localhost:8080/auth?n=tt" in q6n and "ub-pass" not in q6n, q6n)
+    asks7 = [e for e in ev if e["event"] == "terminal-link-asked" and e["t"] >= seen.get("t7", float("inf"))][:2]
+    stale7 = [e for e in ev if e["event"] == "terminal-link-answer-stale" and e["t"] >= seen.get("t7", float("inf"))]
+    check("D249: two quick asks: the first's dismissal is stale, and Open on the second opens it",
+          len(asks7) == 2 and bool(seen.get("reported7")) and bool(seen.get("link7"))
+          and (seen.get("link7") or {}).get("detail", {}).get("url", "").endswith("?osc"), (asks7, stale7, seen.get("link7")))
     cs = (seen.get("ctrl_selected") or {}).get("selection") or ""
     ctrl_opened = between("ctrl_drag", "ctrl_drag_end", "terminal-link") + between("ctrl_drag", "ctrl_drag_end", "entry-opened")
     check("D249: a drag with Ctrl held across a link selects its text and opens nothing",
