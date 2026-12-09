@@ -415,7 +415,7 @@ struct Browser {
     proxy: EventLoopProxy<AppEvent>,
     selection_asked: u64,
     link_asked: LinkAsks,
-    file_link_sites: std::collections::HashSet<String>,
+    file_link_files: std::collections::HashSet<(String, String)>,
     menus: wrapper::MenuBar,
     bar: WebView,
     pane: WebView,
@@ -981,7 +981,7 @@ impl Browser {
             proxy,
             selection_asked: 0,
             link_asked: LinkAsks::default(),
-            file_link_sites: Default::default(),
+            file_link_files: Default::default(),
             menus,
             bar,
             pane,
@@ -4136,7 +4136,7 @@ impl Browser {
             TerminalLink::Ask(url)
                 if !link.keyed
                     && self.maker.trusted.get()
-                    && remember.as_ref().is_some_and(|r| self.file_link_sites.contains(r)) =>
+                    && remember.as_ref().is_some_and(|r| self.file_link_files.contains(&(r.clone(), url.clone()))) =>
             {
                 testlog::event!("page-file-link-remembered", { "entry": id, "url": url, "site": remember });
                 self.open_page_link(id, &url, new_lane);
@@ -4169,8 +4169,8 @@ impl Browser {
         }
         let Some(url) = self.decided_again(page, &asked.url, true) else { return };
         if let Some(site) = asked.remember.filter(|_| self.maker.trusted.get()) {
-            if self.file_link_sites.insert(site.clone()) {
-                testlog::event!("page-file-link-site-kept", { "site": site });
+            if self.file_link_files.insert((site.clone(), url.clone())) {
+                testlog::event!("page-file-link-kept", { "site": site, "url": url });
             }
         }
         self.open_page_link(page, &url, asked.new_lane);
@@ -9439,7 +9439,7 @@ impl Browser {
         self.ui.rows.set_trusted(trusted);
         testlog::event!("trust-changed", { "trusted": trusted });
         if !trusted {
-            self.file_link_sites.clear();
+            self.file_link_files.clear();
         }
         self.save();
         self.end_web_pages(true);
