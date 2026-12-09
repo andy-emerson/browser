@@ -2661,6 +2661,13 @@ def make_handler(port):
                        "document.getElementById('a').addEventListener('pointerdown', () => {"
                        " document.getElementById('d').appendChild(document.getElementById('s'));"
                        " document.getElementById('a').remove(); fetch('/report/moved', { keepalive: true }); });")
+                    + ("" if q.get("push") != ["1"] else
+                       # &push=1: once loaded, the page changes its
+                       # address by pushState (a new query), and says
+                       # whether that was allowed.
+                       "try { history.pushState(null, '', location.pathname + location.search + '&pushed=1');"
+                       " fetch('/report/pushed', { keepalive: true }); }"
+                       " catch (e) { fetch('/report/push-refused', { keepalive: true }); }")
                     + ("" if not swap else
                        "document.getElementById('a').addEventListener('pointerdown', (e) => {"
                        f" e.currentTarget.href = {json.dumps(swap)}; fetch('/report/swapped', {{ keepalive: true }}); }});")

@@ -85,7 +85,7 @@
     const open = document.getElementById("ask-open");
     if (open) {
       open.addEventListener("mousedown", (e) => {
-        window.ipc.postMessage(JSON.stringify({ type: "test-open-pressed-" + e.detail }));
+        window.ipc.postMessage(JSON.stringify({ type: "test-open-pressed-" + "x".repeat(e.detail) }));
       }, true);
     }
     new MutationObserver(() => {

@@ -462,6 +462,11 @@
   let pressedLink = null;
   let pressedHref = null;
   let pressedLane = false;
+  const forgetPress = () => {
+    pressedLink = null;
+    pressedHref = null;
+    pressedLane = false;
+  };
   const pressLink = (e) => {
     const el = e.button === 0 && e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
     pressedLink = el;
@@ -477,11 +482,13 @@
     const href = linkHref(el);
     if (!href || !/^file:/i.test(href)) return;
     const keyed = e.detail === 0;
-    if (!keyed && (el !== pressedLink || href !== pressedHref)) {
+    const press = { link: pressedLink, href: pressedHref, lane: pressedLane };
+    if (!keyed) forgetPress();
+    if (e.detail > 1 || (!keyed && (el !== press.link || href !== press.href))) {
       e.preventDefault();
       return;
     }
-    const newLane = keyed ? linkLane(el) : pressedLane;
+    const newLane = keyed ? linkLane(el) : press.lane;
     const page = location.href.split('#')[0];
     e.preventDefault();
     try {
@@ -523,6 +530,7 @@
     scrolling = false;
     keying = false;
     pressed = false;
+    forgetPress();
     take(null);
     if (here) tell(true);
   });

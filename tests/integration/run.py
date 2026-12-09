@@ -3521,6 +3521,9 @@ def scenario_page_file_links_more():
             return
         a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
         r = a and arranged_at(a[-1], 0)
+        if not r:
+            check("page file links: control: the frame page's place was read", False, a[-1:])
+            return
         # The pointer brought onto the frame and left still, then moved
         # to where it clicks: the click guard holds back a press while the
         # page under a still pointer has changed (D135), which a frame
@@ -3639,6 +3642,20 @@ def scenario_page_file_links_cases():
         seen["moved"] = wait_server(lambda p: p == "/report/moved", "the page's move", after=t)
         watch_on(t, 1.5)  # the subject: nothing asked, nothing opens
         seen["t1m_end"] = time.time()
+        # 1c. A real double click on a file: link: one question, not two
+        # (the second click, part of a double click, isn't reported).
+        if not to_page(st, link("pfc-dbl")):
+            return
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        r = a and arranged_at(a[-1], 0)
+        if r:
+            xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
+            t = seen["tdbl"] = time.time()
+            xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200), "click", "--repeat", "2", "--delay", "80", "1")
+            seen["dbl_first"] = asked(t, "the double click")
+            watch_on(t, 1.5)  # the subject: no second question
+            seen["tdbl_end"] = time.time()
+            dismiss_last(st, t)
         # 2. <base target=_blank>, target=_parent, download.
         for key, extra in [("base", "&base=_blank"), ("parent", "&target=_parent"), ("download", "&download=1")]:
             if not to_page(st, link(f"pfc-{key}", extra)):
@@ -3662,6 +3679,23 @@ def scenario_page_file_links_cases():
         t = click_page(wid)
         seen["sbx2"] = asked(t, "the sandboxed page again")
         dismiss_last(st, t)
+        # 3a. A sandboxed page that changed its address by pushState: its
+        # report names the new address, not the one committed: dropped.
+        # Waited for by its commit and its report, not its finish: the
+        # finish names the address it pushed.
+        pushing = link("pfc-push", "&sandbox=1&push=1")
+        t = time.time()
+        if not (handled(st, "bar", {"type": "navigate", "input": pushing})
+                and logged(lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                           and e["detail"]["url"] == pushing, "the pushing page", after=t)):
+            return
+        seen["pushed"] = wait_server(lambda p: p in ("/report/pushed", "/report/push-refused"), "the page's pushState",
+                                     after=t)
+        t = seen["tpush"] = click_page(wid)
+        seen["push_stale"] = logged(lambda e: e["event"] == "page-file-link-stale" and e["t"] >= t,
+                                    "the pushed page's report dropped", after=t, timeout=5)
+        watch_on(t, 1.0)
+        seen["tpush_end"] = time.time()
         # 3b. Trusted, a remembered site: a click opens unasked, but Return
         # on the focused link (the engine's click, from a key) asks.
         if not to_page(st, link("pfc-k1")):
@@ -3713,6 +3747,16 @@ def scenario_page_file_links_cases():
           bool(seen.get("moved")) and bool(seen.get("t1m_end")) and not in1m
           and not [p for p in paths() if p in ("/report/file-page-loaded?pfc-m", "/report/file-page-loaded?pfc-moved")],
           in1m)
+    dbl = [e for e in ev if e["event"] == "page-file-link-asked"
+           and seen.get("tdbl", float("inf")) <= e["t"] < seen.get("tdbl_end", 0)]
+    check("page file links: a real double click on a file: link asks once (its second click isn't reported)",
+          bool(seen.get("dbl_first")) and bool(seen.get("tdbl_end")) and len(dbl) == 1, dbl)
+    pushed = (seen.get("pushed") or {}).get("path")
+    asked_push = [e for e in ev if e["event"] == "page-file-link-asked"
+                  and seen.get("tpush", float("inf")) <= e["t"] < seen.get("tpush_end", 0)]
+    check("page file links: a sandboxed page that changed its address by pushState: its report is dropped, "
+          "nothing asked", pushed == "/report/pushed" and bool(seen.get("push_stale")) and not asked_push,
+          (pushed, seen.get("push_stale"), asked_push))
     d = lambda k: ((seen.get(k) or {}).get("detail") or {})
     remembered_k = [e for e in ev if e["event"] == "page-file-link-remembered" and e["t"] >= seen.get("tk", float("inf"))]
     check("page file links: on a remembered site, Return on a focused file: link still asks (keyboard clicks always "
@@ -6468,7 +6512,7 @@ def scenario_terminal_links():
                     and e["detail"]["page"] == "/terminal.html"
                     and seen.get("tdbl", float("inf")) <= e["t"] < seen.get("tdbl_end", 0)]
     check("D249: control: the double-click's second press landed on Open, as a double click's (count 2)",
-          len('{"type":"test-open-pressed-2"}') in open_presses, open_presses)
+          len('{"type":"test-open-pressed-xx"}') in open_presses, open_presses)
     da = seen.get("dbl_asked")
     check("D249: control: the double-click's question came before its second press (250 ms after the first)",
           bool(da) and da["t"] < seen.get("tdbl", 0) + 0.25, da and round(da["t"] - seen.get("tdbl", 0), 3))

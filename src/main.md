@@ -4060,7 +4060,9 @@ impl Browser {
             TerminalLink::Ask(url) | TerminalLink::Open(url) => return Some(url),
             TerminalLink::Refused => {
                 testlog::event!(what, { "entry": entry, "url": url, "again": true });
-                self.notify(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other)));
+                if page {
+                    self.notify(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other)));
+                }
             }
             TerminalLink::Folder(url) => {
                 testlog::event!(what, { "entry": entry, "url": url, "why": "Folder", "again": true });
