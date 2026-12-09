@@ -7717,6 +7717,11 @@ impl Browser {
 }
 ```
 
+`settings_shell` is the Shell setting's program, if it is set and this
+account can run it: the shell a new terminal runs when no test shell is
+named, as `open_terminal` chooses it (which also says why when it
+can't). The launcher's Terminal card names the same (`push_launcher`).
+
 ```rust
 fn settings_shell(shell: &str) -> Option<String> {
     (!shell.is_empty() && viewer::runnable_shell(Path::new(shell)).is_ok()).then(|| shell.to_string())
@@ -9239,7 +9244,7 @@ impl Browser {
 (`ui::FavoritesFile::save`, as the navigator's is: no timer, an unchanged
 list never rewritten, a failure on standard error, in the test log, and
 the first of a run in the pane, sent with the state that follows), and
-every launcher running is sent the list (`push_launcher`). The bar is
+every launcher running is sent the list (`push_launchers`). The bar is
 told its state, so the star follows (a launcher's removal of the shown
 page's favorite empties it), unless `ended`: a drag that has ended is
 answered by `apply_for`, which sends the bar itself. `pane` sends the
@@ -9290,10 +9295,14 @@ its page shows (`window.mako.update`, in
 `assets/launcher/launcher.html`), and logs it (`launcher-state`, with the
 page's id, the list, the shell and the folder). The shell and the folder
 are the ones a terminal made now would have: the test hooks' shell where
-one is named (`test_shell`, its program), otherwise the default shell
-(`viewer::default_shell`), and the folder it starts in
-(`viewer::start_folder`, shown as the bar shows it). It is strings only,
-so it always serializes.
+one is named (`test_shell`, its program), otherwise the Shell setting's
+program when it is set and runnable (`settings_shell`), otherwise the
+account's shell (`viewer::default_shell`); and the folder it starts in
+(`viewer::start_folder`, shown as the bar shows it). A change of the
+Shell setting sends every launcher running its state again
+(`push_launchers`, in `change_settings`), so the card follows it without
+the launcher being opened again. It is strings only, so it always
+serializes.
 
 ```rust
 impl Browser {

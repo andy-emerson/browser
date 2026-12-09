@@ -10838,7 +10838,8 @@ item of its pages, in the list's order, and the sections in that order,
 each with `at`, the index in `items` where its favorites start. A
 collapsed section is still sent with its favorites, so the launcher can
 show every one; it draws no icons (initials stand for pages). For its
-Terminal card, the shell a terminal runs (`shell`, its program's name)
+Terminal card, the shell a new terminal would run (`shell`, its
+program's name: the Shell setting's when it is set and runnable)
 and the folder it starts in (`folder`, as the bar shows a terminal's,
 `folder_shown`), both main's to find (`main.md`, `push_launcher`). It
 only shows them: what it may ask is `open-favorite` and
