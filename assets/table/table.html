@@ -115,7 +115,9 @@ body { display: flex; flex-direction: column; }
    grid's, so they show on it as the grid's do on white. A background
    colour, so a cut cell's corner mark (a background image) still shows
    on it. */
-.band { background-color: var(--chrome); border-color: var(--line); }
+.band, .edge-b { border-bottom-color: var(--line); }
+.band, .edge-r { border-right-color: var(--line); }
+.band { background-color: var(--chrome); }
 /* The selected cell's whole value, when the cell can't show it all: a
    box at the cell, over its neighbours, as a spreadsheet's editor opens
    over them. On the cells' ground, outlined as the selection (more
@@ -163,7 +165,7 @@ body { display: flex; flex-direction: column; }
   <div id="busy" role="status"></div>
 </div>
 <div id="note" aria-live="polite"></div>
-<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div><div id="full" data-mako="full" aria-hidden="true" hidden></div></div></div></div></div>
+<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" data-measures="0" hidden></div></div></div></div></div>
 <!-- The selected cell's name and value, for a screen reader (the box
      shows the value, and is hidden from it as a copy until it has the
      focus). -->
@@ -330,10 +332,13 @@ body { display: flex; flex-direction: column; }
       for (let c = c0; c < c1; c += 1) {
         const here = r === sel.row && c === sel.col;
         const cls = "c" + (columns[c].numeric ? " num" : "") + (line && line.cut.has(c) ? " cut" : "")
-          + (here ? " selected" : r === sel.row || c === sel.col ? " band" : "");
+          + (here ? " selected" : r === sel.row || c === sel.col ? " band" : "")
+          + (r === sel.row - 1 ? " edge-b" : "") + (c === sel.col - 1 ? " edge-r" : "");
         const text = line ? line.cells.get(c) ?? "" : "";
         const el = put("cell", cls, numWidth + lefts[c] - x0, y, lefts[c + 1] - lefts[c], text, r, c);
-        if (held && r === held.row && c === held.col) at = { el, x: numWidth + lefts[c] - x0, y, w: lefts[c + 1] - lefts[c] };
+        if (held && r === held.row && c === held.col) {
+          at = { el, x: numWidth + lefts[c] - x0, y, w: lefts[c + 1] - lefts[c], ready: !!line && line.cells.has(c) };
+        }
       }
     }
     for (let r = first; r < last; r += 1) {
@@ -368,7 +373,7 @@ body { display: flex; flex-direction: column; }
   // only scrolls just moves it, reading no layout.
   function place(at) {
     const box = $("full");
-    if (!at || !held || !held.text) {
+    if (!at || !at.ready || !held || !held.text) {
       fit = null;
       hideBox();
       return;
@@ -384,6 +389,7 @@ body { display: flex; flex-direction: column; }
         box.style.textAlign = columns[held.col].numeric ? "right" : "";
         fit.bw = box.offsetWidth;
         fit.bh = box.offsetHeight;
+        box.dataset.measures = Number(box.dataset.measures) + 1;
       }
     }
     if (!fit.show) {
@@ -446,6 +452,7 @@ body { display: flex; flex-direction: column; }
       cellSeq += 1;
       send({ type: "cell", seq: cellSeq, row: sel.row, col: sel.col });
     } else {
+      cellSeq += 1;
       held = null;
       $("said").textContent = "";
     }
@@ -784,8 +791,10 @@ body { display: flex; flex-direction: column; }
   pane.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !columns.length) return;
     const full = $("full");
-    if (full.contains(e.target)) return;
-    if (document.activeElement === full) full.blur();
+    if (full.contains(e.target)) {
+      wantEnd = false;
+      return;
+    }
     const box = pane.getBoundingClientRect();
     const x = e.clientX - box.left, y = e.clientY - box.top;
     if (y < HEAD || x < numWidth) return;

@@ -11195,7 +11195,8 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
                  cut: el.classList.contains('cut'), selected: el.classList.contains('selected'), \
                  band: el.classList.contains('band'), \
                  size: [el.scrollWidth, el.scrollHeight, el.clientWidth, el.clientHeight, el.scrollTop], \
-                 hidden: el.getAttribute('aria-hidden'), \
+                 hidden: el.getAttribute('aria-hidden'), role: el.getAttribute('role'), \
+                 measures: el.dataset.measures === undefined ? null : Number(el.dataset.measures), \
                  sort: el.getAttribute('aria-sort'), label: el.getAttribute('aria-label'), \
                  focused: document.activeElement === el, \
                  rect: [r.x, r.y, r.width, r.height] }; }); \
@@ -11212,7 +11213,9 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
              busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \
-             said: t('#said'), chosen: String(getSelection()).length, view: pane ? [pane.clientWidth, pane.clientHeight] : null, \
+             said: t('#said'), saidChanges: (() => { const s = q('#said'); if (!s) return null; \
+                 if (!s.makoCount) { s.makoCount = { n: 0 }; new MutationObserver((m) => { s.makoCount.n += m.length; }) \
+                 .observe(s, { childList: true, characterData: true, subtree: true }); } return s.makoCount.n; })(), chosen: String(getSelection()).length, view: pane ? [pane.clientWidth, pane.clientHeight] : null, \
              strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, items }; })()";
 
 #[cfg(feature = "test-hooks")]

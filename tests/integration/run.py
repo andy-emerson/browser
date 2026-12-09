@@ -42390,6 +42390,12 @@ def scenario_table_look():
             return
         g = seen["click"] = look_cell(st, t, "look click", 3, 1)
         seen["click pixels"] = band_pixels(wid, g, 3, 1)
+        cells = {(i["row"], i["col"]): i["rect"] for i in (g or {}).get("items", []) if i["mako"] == "cell"}
+        if all(k in cells for k in ((1, 1), (1, 0), (1, 2))):
+            b, l, o = cells[(1, 1)], cells[(1, 0)], cells[(1, 2)]
+            seen["lines"] = window_pixels(wid, [(int(b[0] + b[2]) - 4, int(b[1] + b[3]) - 1),
+                                                (int(l[0] + l[2]) - 1, int(l[1]) + 10),
+                                                (int(o[0] + o[2]) - 4, int(o[1] + o[3]) - 1)])
         cut = grid_item(g, "cell", 8, 1)
         if cut:
             r = cut["rect"]
@@ -42405,6 +42411,15 @@ def scenario_table_look():
         g = seen["long"] = look_keys(st, ["Down", "Down", "Down", "Right"], 5, 2, "look long")
         seen["pixels"] = band_pixels(wid, g, 5, 2)
         table_shot("table-look-long", mark)
+        a = grid_item(g, "cell", 5, 0)
+        if a:
+            r = a["rect"]
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "5")
+            seen["scrolled"] = next((p for p in (grid_probe(st, f"look scrolled {k}") for k in range(40))
+                                     if min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=0) > 0), None)
+            xdo("click", "4")
+            seen["scrolled back"] = next((p for p in (grid_probe(st, f"look scrolled back {k}") for k in range(40))
+                                          if min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=1) == 0), None)
         xdo("key", "Return")
         g = seen["open"] = look_focus(st, "look open", "full")
         if not g:
@@ -42466,6 +42481,7 @@ def scenario_table_look():
             g = s["grid"]
         seen["desc cell"] = look_cell(st, t, "look sorted", 294, 2)
         seen["top"] = look_keys(st, ["ctrl+Up"], 0, 2, "look top")
+        seen["top again"] = look_keys(st, ["Up"], 0, 2, "look top again")
         t, opened = table_typed(st, edge, "e1", edge.name)
         if not (opened and table_reply("e1", "rows", t, "edge rows") and table_reply("e1", "counted", t, "edge counted", rows=300)):
             return
@@ -42566,6 +42582,24 @@ def scenario_table_look():
     check(f"{label}: sorted descending by id, the selection follows its row to 294, banded there, its value boxed whole",
           row == 294 and g.get("name") == "C295" and grid_bands(g, 294, 2) and full.get("text") == LOOK_LONG
           and grid_full_inside(g, full), (row, g.get("name"), full.get("rect")))
+    lw, gw = table_var("line"), table_var("grid")
+    as_rgb = lambda h: h and "rgb({},{},{})".format(*(int(h[i:i + 2], 16) for i in (1, 3, 5)))
+    check(f"{label}: the band's lines are --line on its own edges and on its neighbours' facing it; others --grid",
+          seen.get("lines") == [as_rgb(lw), as_rgb(lw), as_rgb(gw)], (seen.get("lines"), lw, gw))
+    g, s1, s2 = seen.get("long") or {}, seen.get("scrolled") or {}, seen.get("scrolled back") or {}
+    m = [(grid_item(x, "full", None, None) or {}).get("measures") for x in (g, s1, s2)]
+    check(f"{label}: the box is measured once for its value, cell width and pane: scrolling the grid moves it, measuring nothing",
+          bool(s1) and bool(s2) and m[0] is not None and m[0] == m[1] == m[2], m)
+    full = grid_item(g, "full", None, None) or {}
+    check(f"{label}: the box is a region named for its cell", full.get("role") == "region" and full.get("label") == "C6, whole value",
+          (full.get("role"), full.get("label")))
+    a, b = seen.get("keys") or {}, seen.get("click") or {}
+    t1, t2 = seen.get("top") or {}, seen.get("top again") or {}
+    check(f"{label}: the status region is set only when its text changes: Up on C1 (the same cell, answered again) leaves it, "
+          "while a move changes it",
+          t2.get("said") == t1.get("said") == "C1, short299" and t1.get("saidChanges") is not None
+          and t2.get("saidChanges") == t1.get("saidChanges") and (a.get("saidChanges") or 0) > (b.get("saidChanges") or 0),
+          (t1.get("saidChanges"), t2.get("saidChanges"), b.get("saidChanges"), a.get("saidChanges")))
     g = seen.get("top") or {}
     check(f"{label}: Ctrl+Up scrolls to C1: the rows that come are banded, and its short value has no box",
           g.get("name") == "C1" and g.get("said") == "C1, short299" and grid_bands(g, 0, 2)
@@ -42581,6 +42615,60 @@ def scenario_table_look():
     g = seen.get("error") or {}
     check(f"{label}: a cell the reader can't read is said as its error", (g.get("said") or "").startswith("B4, Error: "),
           (g.get("said") or "")[:80])
+
+
+def scenario_table_look_empty():
+    """W7 T5: when a filter leaves no row, nothing is said for a cell.
+
+    A CSV of 1,000 rows (id, name), its count held back 15 s in the
+    reader (MAKO_TEST_COUNT_DELAY_MS), so the reader is busy while the
+    user clicks B6 (its value asked for) and enters `id < 0`: the reader
+    then takes the asks together, answers the filter (no rows) first, and
+    B6's value after it (an error: its row is gone). The page drops that
+    late answer: the name box says only the column ("B") and the status
+    region says nothing."""
+    folder = table_folder()
+    csv = folder / "thousand.csv"
+    csv.write_text("id,name\n" + "".join(f"{r},name{r}\n" for r in range(1000)))
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, csv, "e1", csv.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows")):
+            return
+        g = grid_named(st, "empty before", "A1")
+        t = g and grid_click(wid, g, 5, 1)
+        if t is None:
+            return
+        seen["cell ask"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1"
+                                  and e["detail"].get("row") == 5 and e["detail"].get("col") == 1, "B6's value asked for", after=t)
+        t = grid_filter_typed(st, wid, g, "id < 0", "empty filter")
+        if t is None:
+            return
+        seen["filter ask"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "filter" in e["detail"],
+                                    "the filter asked for", after=t)
+        seen["counted"] = table_reply("e1", "counted", 0, "the held-back count", timeout=60)
+        empty = table_reply("e1", "filtered", t, "the empty filter answered", rows=0, timeout=60)
+        if not empty:
+            return
+        seen["late"] = table_reply("e1", "cell", empty["t"], "B6's value answered after the empty filter", row=5, col=1)
+        seen["after"] = next((p for p in (grid_probe(st, f"empty after {k}") for k in range(40)) if (p or {}).get("busy") == ""), None)
+
+    steps_run(None, drive, extra={"MAKO_TEST_COUNT_DELAY_MS": "15000"})
+    label = "W7 table look empty"
+    c, f, n = seen.get("cell ask"), seen.get("filter ask"), seen.get("counted")
+    check(f"{label}: control: B6's value and the filter were both asked for while the reader was busy (before the count came)",
+          bool(c) and bool(f) and bool(n) and n["t"] > f["t"] > c["t"], [x and x["t"] for x in (c, f, n)])
+    late = seen.get("late")
+    check(f"{label}: control: B6's value was answered after the empty filter (the late answer this drops)",
+          bool(late), late and late["detail"])
+    g = seen.get("after") or {}
+    check(f"{label}: with no row, the name box says only the column and the status region nothing",
+          g.get("name") == "B" and g.get("said") == "" and (g.get("status") or "").startswith("0 of"),
+          (g.get("name"), g.get("said"), g.get("status")))
 
 
 def scenario_markdown_table_links():
@@ -43332,6 +43420,7 @@ SCENARIOS = {
     "table-filter-keys": scenario_table_filter_keys,
     "table-filter-typing": scenario_table_filter_typing,
     "table-look": scenario_table_look,
+    "table-look-empty": scenario_table_look_empty,
     "markdown-table-links": scenario_markdown_table_links,
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,
