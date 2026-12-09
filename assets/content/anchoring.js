@@ -432,7 +432,13 @@
   // A web page's link to a file: address (W1, the Human's ruling of
   // 2026-12-08): WebKit refuses it without asking the browser, so the
   // user's own plain click on one, in the top-level page, is reported and
-  // its default prevented; the browser asks before it opens. Linux only.
+  // its default prevented; the browser asks before it opens. Reported
+  // with the page's origin as this script sees it (the browser checks it
+  // against the page it holds) and whether the link names another window
+  // (its target, or the page's <base target>), which opens in a new lane.
+  // A download attribute is ignored. Return on a focused link gives the
+  // engine's click, trusted, and is reported too, for keyboard users.
+  // Both systems.
   const webFileLink = (e) => {
     const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.makoGuard;
     if (!handler || !/^https?:$/.test(location.protocol)) return;

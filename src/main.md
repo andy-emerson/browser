@@ -3826,22 +3826,36 @@ again.
 
 A web page's `file:` link the user clicked (`ViewEvent::WebFileLink`:
 WebKit refuses it without asking the browser, so the anchoring script
-reports the click, on Linux) is judged by the same decision
-(`terminal_link_opens`) and asked about with the same numbered questions,
-by the page's id (`web_file_link`; the Human's ruling of 2026-12-08,
-option a: only `file:` links ask; a page's links, redirects and forms
-to the local network open as before, D20). A `file:` link always asks,
-unless it is refused: another host's, one holding a hidden or bidi
-character, or a folder on macOS gets its notice, and a typed refusal is
-refused as typed. The question is a notice in the right pane
-(`ui::NoticeKind::FileLinkAsk`), naming the asking page's site, its
-origin, and the file as `viewer::link_display` shows it, with Open and
-Dismiss (`file_link_answered`). Open opens the address as typed
-(`open_page_link`): in the page's place if it is still the focused
-page, else in a new selected lane, as a terminal's link opens; Dismiss
-opens nothing. Logged `page-file-link-asked`, `-dismissed`, `-opened`
-(with whether in its place), `-refused`, and an answer to an older
-question `-answer-stale`.
+reports the user's own click, on both systems; `wrapper/mod.md`) is
+judged by the same decision (`terminal_link_opens`) and asked about with
+the same numbered questions, by the page's id (`web_file_link`; the
+Human's ruling of 2026-12-08, option a: only `file:` links ask; a
+page's links, redirects and forms to the local network open as before,
+D20). The report carries the page's own origin, as its script saw it:
+one that isn't the origin of the address the page has committed is
+dropped (`page-file-link-stale`), so a report sent by a page the view
+has since left can't be credited to the one now in it; an opaque
+origin (`null`, a sandboxed page) is taken, named as a sandboxed page
+on its committed site. A `file:` link always asks, unless it is
+refused, with its notice and `page-file-link-refused`: another host's,
+one holding a hidden or bidi character, a folder on macOS, or one the
+typed checks refuse (logged as a typed refusal is, never as opened).
+The question is a notice in the right pane
+(`ui::NoticeKind::FileLinkAsk`), naming the asking page's site and the
+file as `viewer::link_display` shows it, with Open and Dismiss
+(`file_link_answered`). A page's question lasts only while the page
+shows what asked: its next commit, whatever it is, forgets it
+(`committed`, `page-file-link-forgotten`), and the notice goes with the
+next state; so does closing the page (`stop`). Open opens the address
+as typed (`open_page_link`), only for the page that asked and while it
+still runs: in its place if it is still the focused page, else in a
+new selected lane, as a terminal's link opens; and always in a new
+selected lane when the link named another window (its `target`, or the
+page's `<base target>`, other than `_self`, `_top` or `_parent`). A
+link's `download` attribute is ignored: it is a link. Dismiss opens
+nothing. Logged `page-file-link-asked`, `-dismissed`, `-opened` (with
+whether in its place), and an answer to a question no longer current
+`-answer-stale`.
 
 Remembering (the Human's (b)): while the switch is trusted, Open keeps
 the asking page's site (`file_link_sites`, logged
@@ -3849,8 +3863,9 @@ the asking page's site (`file_link_sites`, logged
 with no question (`page-file-link-remembered`). A flip to untrusted
 forgets every site (`toggle_trust`); untrusted, nothing is kept, so
 every click asks. The set lives in memory only: nothing of it is
-written to disk, and a relaunch starts with none. A page with no
-origin of its own (an opaque one) is never remembered.
+written to disk, and a relaunch starts with none. The key is the
+origin the page's own script reported, so a sandboxed page (`null`)
+is never remembered, and asks every time.
 
 A hovered link's `hover-link` gets back what to show
 (`ToPage::LinkTarget`, `hover_link`): `viewer::link_display` of the

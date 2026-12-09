@@ -448,10 +448,12 @@ What a page's view or shell reports:
   a middle click or a Ctrl/⌘-click (D166, D126), with its address, which
   the navigation policy has already allowed; the page itself didn't
   navigate. The lane waits unloaded until it is selected (D218).
-- `WebFileLink`: the address of a web page's `file:` link the user
-  clicked, which WebKit would refuse without asking: the anchoring
-  script reports the click (Linux; `linux.md`, "The guard at the
-  widget") and prevents it, and main asks before it opens (W1).
+- `WebFileLink`: a web page's `file:` link the user clicked, which
+  WebKit would refuse without asking: its address, the page's origin as
+  its script saw it, and whether the link names another window. The
+  anchoring script reports the click and prevents it (`linux.md`, "The
+  guard at the widget"; `macos.md`, "A local page's links out of its
+  folder"), and main asks before it opens (W1).
 - `LinkLabel`: the link's address and its text, as the anchoring script
   reported them (D218), or as a Markdown page's own render kept them
   (`Serving::link_text`), so a lane opened behind can show that text

@@ -1014,6 +1014,16 @@ only a viewer's file, which runs nothing, opens from outside the folder
 (the security review of 2026-12-05). Each report is logged
 (`file-link`).
 
+The same handler hears a web page's `file:` link (W1): a `W` message,
+the page's origin, `1` or `0` for a link naming another window, and the
+address, each after a tab. It is heard only from a remembered content
+view's main frame showing an `http:` or `https:` page, logged
+(`file-link`, how `web`), and handed to that view's callback (`FileLinks`'
+`web`), which `guard_presses` sets: on macOS that is all it does, since
+the guard at the widget isn't built here. The callback sends
+`ViewEvent::WebFileLink`, as on Linux, and main asks before it opens.
+Unchecked: not built or run on macOS.
+
 What isn't covered: Return on a focused link is reported only if WebKit
 makes its click from the key a trusted event (`detail` 0), and ⌘-Return
 only if that click carries ⌘; a page's own listener that prevents the
