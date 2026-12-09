@@ -356,8 +356,9 @@ once the loop has ended, when there is no one left to tell.
   hands it to that page's load (`load_user`); `link_asked`, the
   question each terminal's notice, or a notice for a web page, asks
   about a link, numbered, with its address (`LinkAsks`, "Terminal
-  messages"); and `file_link_sites`, the sites whose `file:` links open
-  without asking, kept in memory only while trusted (same place);
+  messages"); and `file_link_files`, the `file:` addresses each site's
+  links open without asking, kept in memory only while trusted (same
+  place);
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
@@ -415,7 +416,7 @@ struct Browser {
     proxy: EventLoopProxy<AppEvent>,
     selection_asked: u64,
     link_asked: LinkAsks,
-    file_link_sites: std::collections::HashSet<String>,
+    file_link_files: std::collections::HashSet<(String, String)>,
     menus: wrapper::MenuBar,
     bar: WebView,
     pane: WebView,
@@ -981,7 +982,7 @@ impl Browser {
             proxy,
             selection_asked: 0,
             link_asked: LinkAsks::default(),
-            file_link_sites: Default::default(),
+            file_link_files: Default::default(),
             menus,
             bar,
             pane,
@@ -3843,8 +3844,8 @@ it; a sandboxed one (`null`) is taken only if the page's address it
 names is the committed one, fragments aside (a sandboxed page that
 changes its address by `pushState` is refused, which fails closed),
 and is named as a sandboxed page on its committed site. A click made
-by a key (Return on a focused link) always asks, even from a
-remembered site: it has no press to check the link against, and the
+by a key (Return on a focused link) always asks, even to a
+remembered file: it has no press to check the link against, and the
 question names the address that would open. A double click asks
 once: the page's script reports its first click only, so a click
 counted as the second of a double click (one soon after a near miss,
@@ -3873,15 +3874,19 @@ nothing. Logged `page-file-link-asked`, `-dismissed`, `-opened` (with
 whether in its place), and an answer to a question no longer current
 `-answer-stale`.
 
-Remembering (the Human's (b)): while the switch is trusted, Open keeps
-the asking page's site (`file_link_sites`, logged
-`page-file-link-site-kept`), and that site's next `file:` link opens
-with no question (`page-file-link-remembered`). A flip to untrusted
-forgets every site (`toggle_trust`); untrusted, nothing is kept, so
-every click asks. The set lives in memory only: nothing of it is
-written to disk, and a relaunch starts with none. The key is the
-origin the page's own script reported, so a sandboxed page (`null`)
-is never remembered, and asks every time.
+Remembering (the Human's (b), per file by the ruling of 2026-12-09):
+while the switch is trusted, Open keeps the pair of the asking page's
+site and the file's address, as the decision normalised it
+(`file_link_files`, logged `page-file-link-kept`), and a click on a
+link to that same file from that same site opens with no question
+(`page-file-link-remembered`). A link to any other file, from that site
+or another, asks: Open on one file never vouches for the next, so a
+site can't turn one answer into opening whatever file it likes. A flip
+to untrusted forgets every pair (`toggle_trust`); untrusted, nothing is
+kept, so every click asks. The set lives in memory only: nothing of it
+is written to disk, and a relaunch starts with none. The site is the
+origin the page's own script reported, so a sandboxed page (`null`) is
+never remembered, and asks every time.
 
 A hovered link's `hover-link` gets back what to show
 (`ToPage::LinkTarget`, `hover_link`): `viewer::link_display` of the
@@ -4136,7 +4141,7 @@ impl Browser {
             TerminalLink::Ask(url)
                 if !link.keyed
                     && self.maker.trusted.get()
-                    && remember.as_ref().is_some_and(|r| self.file_link_sites.contains(r)) =>
+                    && remember.as_ref().is_some_and(|r| self.file_link_files.contains(&(r.clone(), url.clone()))) =>
             {
                 testlog::event!("page-file-link-remembered", { "entry": id, "url": url, "site": remember });
                 self.open_page_link(id, &url, new_lane);
@@ -4169,8 +4174,8 @@ impl Browser {
         }
         let Some(url) = self.decided_again(page, &asked.url, true) else { return };
         if let Some(site) = asked.remember.filter(|_| self.maker.trusted.get()) {
-            if self.file_link_sites.insert(site.clone()) {
-                testlog::event!("page-file-link-site-kept", { "site": site });
+            if self.file_link_files.insert((site.clone(), url.clone())) {
+                testlog::event!("page-file-link-kept", { "site": site, "url": url });
             }
         }
         self.open_page_link(page, &url, asked.new_lane);
@@ -9439,7 +9444,7 @@ impl Browser {
         self.ui.rows.set_trusted(trusted);
         testlog::event!("trust-changed", { "trusted": trusted });
         if !trusted {
-            self.file_link_sites.clear();
+            self.file_link_files.clear();
         }
         self.save();
         self.end_web_pages(true);

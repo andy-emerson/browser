@@ -3154,9 +3154,10 @@ def scenario_page_file_links():
     1. Untrusted: a click asks; Dismiss opens nothing. A second click asks
        again; Open opens the file page in the page's place.
     2. Untrusted asks every time: a third click asks again (dismissed).
-    3. Trusted: a click asks; Open opens it and keeps the site; the next
-       click from the same site opens with no question.
-    4. Untrusted again (the flip forgets): a click asks again.
+    3. Trusted: a click asks; Open opens it and keeps that file for that
+       site; a click on the same file's link from the same site opens with
+       no question, and a link to a different file from that site asks.
+    4. Untrusted again (the flip forgets): the kept file's link asks again.
 
     Then, each in a run of its own: a page's script navigation to a file:
     address is still refused (no question, nothing loads); a page's link
@@ -3226,7 +3227,8 @@ def scenario_page_file_links():
         a, n = seen["a3"], seen["n3"] = asked(t, "the third click")
         if not (a and n and act(st, n, "dismiss-link", "third")):
             return
-        # 3. Trusted: Open keeps the site; the next click opens unasked.
+        # 3. Trusted: Open keeps the file (for the site); the same file
+        # opens unasked, a different file from the site asks.
         if not flip(st, True):
             return
         if not to_link_page(st, "pf3"):
@@ -3235,21 +3237,27 @@ def scenario_page_file_links():
         a, n = seen["a4"], seen["n4"] = asked(t, "the trusted click")
         if not (a and n and act(st, n, "open-link", "trusted")):
             return
-        seen["kept4"] = logged(lambda e: e["event"] == "page-file-link-site-kept" and e["t"] >= t, "the site kept", after=t)
+        seen["kept4"] = logged(lambda e: e["event"] == "page-file-link-kept" and e["t"] >= t, "the file kept", after=t)
         seen["opened4"] = wait_server(lambda p: p == "/report/file-page-loaded?pf3", "opened, trusted", after=t)
-        if not to_link_page(st, "pf4"):
+        if not to_link_page(st, "pf3"):
             return
-        t = seen["t5"] = click_page(wid, "trusted second click")
+        t = seen["t5"] = click_page(wid, "trusted second click, the same file")
         seen["remembered5"] = logged(lambda e: e["event"] == "page-file-link-remembered" and e["t"] >= t,
                                      "opened without asking", after=t)
-        seen["opened5"] = wait_server(lambda p: p == "/report/file-page-loaded?pf4", "opened, remembered", after=t)
+        seen["opened5"] = wait_server(lambda p: p == "/report/file-page-loaded?pf3", "opened, remembered", after=t)
         seen["t5_end"] = time.time()
-        # 4. Untrusted again: asks.
+        if not to_link_page(st, "pf4"):
+            return
+        t = seen["t5b"] = click_page(wid, "trusted, a different file from the site")
+        a, n = seen["a5b"], seen["n5b"] = asked(t, "the different file")
+        if not (a and n and act(st, n, "dismiss-link", "the different file")):
+            return
+        # 4. Untrusted again: the kept file's link asks.
         if not flip(st, False):
             return
-        if not to_link_page(st, "pf5"):
+        if not to_link_page(st, "pf3"):
             return
-        t = seen["t6"] = click_page(wid, "untrusted again")
+        t = seen["t6"] = click_page(wid, "untrusted again, the kept file")
         a, n = seen["a6"], seen["n6"] = asked(t, "after the flip")
         if a and n:
             act(st, n, "dismiss-link", "after the flip")
@@ -3268,17 +3276,24 @@ def scenario_page_file_links():
     check("page file links: Open opens it, as typed, in the page's place",
           bool(seen.get("opened2")) and bool(opened) and opened[0].get("here") is True
           and commits(log, lambda u: u == fpage + "?pf1") != [], opened)
-    kept_untrusted = [e for e in ev if e["event"] == "page-file-link-site-kept" and e["t"] < seen.get("t4", float("inf"))]
+    kept_untrusted = [e for e in ev if e["event"] == "page-file-link-kept" and e["t"] < seen.get("t4", float("inf"))]
     check("page file links: untrusted, Open is never remembered, and the next click asks again",
           bool(seen.get("a3")) and not kept_untrusted, kept_untrusted)
-    check("page file links: trusted, Open keeps the site, and its next file: link opens with no question",
-          bool(seen.get("kept4")) and bool(seen.get("opened4")) and bool(seen.get("remembered5"))
-          and bool(seen.get("opened5"))
+    kept4 = (seen.get("kept4") or {}).get("detail") or {}
+    check("page file links: trusted, Open keeps that file for that site, and the same file's link opens with no "
+          "question",
+          kept4 == {"site": "https://public.test:8443", "url": fpage + "?pf3"} and bool(seen.get("opened4"))
+          and bool(seen.get("remembered5")) and bool(seen.get("opened5"))
           and not [e for e in ev if e["event"] == "page-file-link-asked"
                    and seen.get("t5", float("inf")) <= e["t"] < seen.get("t5_end", 0)],
-          (seen.get("kept4"), seen.get("remembered5")))
-    check("page file links: flipped to untrusted, the site is forgotten and the link asks again", bool(seen.get("a6")),
-          seen.get("a6"))
+          (kept4, seen.get("remembered5")))
+    remembered_other = [e for e in ev if e["event"] == "page-file-link-remembered" and e["t"] >= seen.get("t5b", float("inf"))]
+    n5b = (seen.get("n5b") or {}).get("detail") or {}
+    check("page file links: trusted, a different file from a remembered site asks again",
+          bool(seen.get("a5b")) and n5b.get("detail", "").startswith("https://public.test:8443 links to " + fpage + "?pf4")
+          and not remembered_other, (n5b, remembered_other))
+    check("page file links: flipped to untrusted, the kept file is forgotten and its link asks again",
+          bool(seen.get("a6")), seen.get("a6"))
     # A script's navigation to a file: address: still refused, no question.
     reset_server_log()
     log = steps_run("https://public.test:8443/nav?to=" + quote(fpage + "?pfjs", safe=""),
@@ -3580,11 +3595,11 @@ def scenario_page_file_links_cases():
        one with target=_parent asks with none; one with a download
        attribute asks like any link.
     3. A sandboxed page (CSP sandbox, its origin opaque): asked, named as
-       a sandboxed page on its site; trusted, Open keeps no site, and the
+       a sandboxed page on its site; trusted, Open keeps nothing, and the
        next click asks again. A sandboxed page that changed its address
-       by pushState (&push=1) has its report dropped. Then, on a site Open
-       has kept, Return on
-       the focused link (a key's click) still asks.
+       by pushState (&push=1) has its report dropped. Then, with a file
+       Open has kept for the site, Return on its link focused (a key's
+       click) still asks.
     4. A report whose origin isn't the page's (the web-file-link test
        step, as a report from a page the view has left would be) is
        dropped, and one whose address isn't file: is dropped too; a
@@ -3699,8 +3714,9 @@ def scenario_page_file_links_cases():
                                     "the pushed page's report dropped", after=t, timeout=5)
         watch_on(t, 1.0)
         seen["tpush_end"] = time.time()
-        # 3b. Trusted, a remembered site: a click opens unasked, but Return
-        # on the focused link (the engine's click, from a key) asks.
+        # 3b. Trusted, a remembered file: a click on its link opens unasked,
+        # but Return on the same link focused (the engine's click, from a
+        # key) asks.
         if not to_page(st, link("pfc-k1")):
             return
         t = seen["tk1"] = click_page(wid)
@@ -3709,9 +3725,9 @@ def scenario_page_file_links_cases():
         if not n:
             return
         st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "open-link"})
-        seen["kept_k"] = logged(lambda e: e["event"] == "page-file-link-site-kept" and e["t"] >= t, "the site kept",
+        seen["kept_k"] = logged(lambda e: e["event"] == "page-file-link-kept" and e["t"] >= t, "the file kept",
                                 after=t)
-        if not to_page(st, link("pfc-k2")):
+        if not to_page(st, link("pfc-k1")):
             return
         t = seen["tk"] = time.time()
         xdo("key", "Tab")
@@ -3762,15 +3778,14 @@ def scenario_page_file_links_cases():
           (pushed, seen.get("push_stale"), asked_push))
     d = lambda k: ((seen.get(k) or {}).get("detail") or {})
     remembered_k = [e for e in ev if e["event"] == "page-file-link-remembered" and e["t"] >= seen.get("tk", float("inf"))]
-    check("page file links: on a remembered site, Return on a focused file: link still asks (keyboard clicks always "
-          "ask)", bool(seen.get("kept_k")) and bool(seen.get("keyed")) and not remembered_k, (d("keyed"), remembered_k))
+    check("page file links: Return on a focused link to a remembered file still asks (keyboard clicks always ask)", bool(seen.get("kept_k")) and bool(seen.get("keyed")) and not remembered_k, (d("keyed"), remembered_k))
     check("page file links: a sandboxed (null) report is taken only from the page it names, its fragment aside",
           bool(seen.get("null_other")) and bool(seen.get("null_same")), (seen.get("null_other"), d("null_same")))
     check("page file links: under <base target=_blank> a file: link asks with a new lane; target=_parent with none; "
           "a download attribute asks as any link", d("base").get("new_lane") is True
           and d("parent").get("new_lane") is False and bool(seen.get("download")) and d("download").get("new_lane") is False,
           (d("base"), d("parent"), d("download")))
-    kept = [e for e in ev if e["event"] == "page-file-link-site-kept" and e["t"] < seen.get("tk1", 0)]
+    kept = [e for e in ev if e["event"] == "page-file-link-kept" and e["t"] < seen.get("tk1", 0)]
     check("page file links: a sandboxed page is asked, named as one, never remembered, and asks again",
           d("sbx").get("site", "").startswith("A sandboxed page on https://public.test:8443")
           and d("sbx").get("remember") is None and bool(seen.get("sbx_opened")) and not kept and bool(seen.get("sbx2")),
