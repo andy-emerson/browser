@@ -2820,7 +2820,7 @@ impl Pool {
     }
 }
 
-pub const SORT_HEADROOM: f64 = 1.5;
+pub const SORT_HEADROOM: f64 = 2.0;
 
 pub fn reserve_sort(estimate: u64) -> std::result::Result<Reservation<'static>, NotHeld> {
     MEMORY.reserve_within(estimate, available_memory()?, SORT_HEADROOM)
