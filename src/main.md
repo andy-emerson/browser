@@ -3772,9 +3772,15 @@ A link the user ⌘-clicked or Ctrl-clicked in a terminal (D249,
 session sees it (`handle_view`), by `open_terminal_link`, and only from
 a running terminal's view. An address that isn't a terminal's link
 (`viewer::terminal_link`: the page checked it, but Rust doesn't trust
-it to have) opens nothing, logged (`terminal-link-refused`). Any other
-is logged (`terminal-link`) and opened as New and then the address typed
-would open it: a new lane, placed and selected as New's is, with the
+it to have; a `file://` link to another host) opens nothing, logged
+(`terminal-link-refused`). Any other is logged (`terminal-link`), as
+the address it opens (a `file://` link to this machine's name or
+`localhost` as the plain local address). One the engine would show
+nothing for, a folder on macOS (`ui::Refused::Folder`), gets the folder
+notice and no lane, as the same address typed gets the notice and
+changes nothing; it is asked of `ui::user_address`, which logs nothing,
+so a refusal is logged once. Any other is opened as New and then the
+address typed would open it: a new lane, placed and selected as New's is, with the
 pane on its Open tab (as `open_lane` does), its launcher built, and the
 address typed over that launcher (`navigate_typed`, as Home's address
 is typed). So it takes every check a typed address takes and nothing

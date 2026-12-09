@@ -654,9 +654,23 @@ Only web and file addresses are links: `http://`, `https://` and
 else a program marks (`javascript:`, `data:`, `mailto:`, …) is not made
 a link: the page never sends it, and main, which can't trust the page
 to have checked, refuses it again and opens nothing. The `//` is
-required, and an address holding white space or a control character
-isn't a link either: the address field reads such text as a search
-(`https:bob@x`, `a b`) or cleans it, and a link is never searched for.
+required: `https:x.test` and `https:bob@x.test`, which the address
+field reads in ways of its own (a host, or a name and password to
+refuse), are no links. An address holding white space or a control character
+isn't a link either: the address field reads text with a space as a
+search (`https://x.test/a b`) and drops control characters, and a link
+is never searched for.
+
+A `file://` link names a host, or none. With none it opens as given.
+`localhost`, and this machine's own name (`own_host_name`, compared
+without letter case), which is how `ls --hyperlink` writes its links,
+are this machine: the link opens as the plain local address,
+`file:///` and its path, query and fragment kept, so the local-file
+checks read it as any typed local address. Any other host is refused,
+and opens nothing: GIO would open the same path on this machine, while
+the address's own checks (`Url::to_file_path`, which a folder's check
+uses) read it as another machine's. The page can't know the machine's
+name, so such a link still shows as one on hover; only Rust refuses it.
 
 ```rust
 pub const TERMINAL_LINK_SCHEMES: [&str; 3] = ["http", "https", "file"];
@@ -924,7 +938,8 @@ is over the paste limit (`MAX_PASTE_BYTES`), which the page would refuse
 anyway, measured here so no larger text is built into the call to the
 page; when a path's name or a link can't be typed exactly for the shell
 (`Name`, `Link`), or the shell is one Mako doesn't quote for and the
-drop holds a path or a link (`UnknownShell`, below). The last four say
+drop holds a path or a link (`UnknownShell`, `UnknownShellLink`,
+below). The last four say
 so in the terminal's notice (`to_page`): the page's own too-large
 notice, as for a paste, or words naming the shell. Where the drag started doesn't matter here, unlike on the bar
 and the launcher (D147): a `file:` link dragged from one of our pages
@@ -947,7 +962,7 @@ may read quotes in its own way (tcsh and csh expand `!` even inside
 single quotes), so Mako types no file's path for it at all, plain or
 not: the drop is refused, with a notice that the terminal's shell isn't
 one Mako can quote a file's name for, which is the safer path; so is a
-dropped link, with the same notice. Dropped text still goes to it,
+dropped link, with a notice that says it can't quote a link. Dropped text still goes to it,
 through the paste guard, as a paste does. The
 shell is the one the terminal started (the Shell setting,
 the account's, or a test's; `main.md`, "A terminal"), not whatever is

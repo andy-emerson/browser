@@ -1302,8 +1302,9 @@ fn a_dropped_link_is_quoted_as_one_word() {
 ```
 
 For a shell the browser doesn't know (tcsh, say, which expands `!` even
-inside single quotes), no file's path is typed, plain or not: the drop is
-refused, saying so. Dropped text still goes, through the paste guard.
+inside single quotes), no file's path or link is typed, plain or not:
+the drop is refused, its notice naming a file's name or a link as it
+was. Dropped text still goes, through the paste guard.
 
 ```rust
 #[test]
