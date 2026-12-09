@@ -32,7 +32,7 @@ The code is organized in four parts by job (D62). This is the account of how the
   - the navigation bar and the address field;
   - the Sidebar: its Open, History and Favorites tabs, and the lanes and sections;
   - the launcher New opens, with the favorites;
-  - the panels over the page (the downloads panel, the find bar, the suggestion list under the address field, Linux's ☰ menu, Clear Browsing Data… and Keyboard Shortcuts), and the notice pane on the right;
+  - the panels over the page (the find bar, the suggestion list under the address field, Linux's ☰ menu, Clear Browsing Data… and Keyboard Shortcuts), and the right pane, with its Notices and Downloads tabs;
   - the Settings window and the error page;
   - the layout of the views, the dividers and the active viewer's outline;
   - the keys and the menus' items;
@@ -42,7 +42,7 @@ The code is organized in four parts by job (D62). This is the account of how the
 - **The viewer** is what's inside each view on screen.
   - **Pages** are drawn by the engine. The viewer adds the few rules the engine doesn't give: the local-network guard, the checks every address passes (typed or not), and the block-list converter (`blocklist.md`, our own, D110), whose rules WebKit enforces. Pointer anchoring and the click guard are a script of ours (`assets/content/anchoring.js`) that the wrapper gives every content view.
   - **The terminal** is ours. It is the user's shell in a pseudo-terminal, drawn by xterm.js, with the paste guard at its door.
-  - **Markdown pages** are ours around the file's content: its Markdown turned into HTML in Rust, and what the page may load or open (`markdown.md`). The wrapper serves it in a view of its own.
+  - **Markdown pages** are ours around the file's content: its Markdown turned into HTML in Rust, and what the page may load or open (`markdown.md`). The wrapper serves it in a view of its own. The editor beside it is ours too: a page of ours showing the text, which Rust holds (`editor.md`).
   - **Table pages** are ours: a grid page of our own, and the file read in Rust with Apache Arrow's readers, a reader thread per grid (`table.md`, `grid.md`). Only the rows on screen reach the page.
 - **The wrapper** talks to wry and the engine. It builds each view with its settings, and it holds everything that differs by platform, behind one boundary. There is one shared document (`mod.md`), one each for Linux and macOS, and `unix.md`, the terminal's master side.
   - `unix.md` is compiled into the library as part of the viewer, because the viewer's `Pty` is built on it (D71).
@@ -62,25 +62,26 @@ A typed address shows the parts working together:
 
 | View | Trust | Message channel to the browser | Loads | Milestone |
 |---|---|---|---|---|
-| UI views: the navigation bar; the Sidebar; the downloads panel; the find bar; the popup (Linux's ☰ menu, Clear Browsing Data…, Keyboard Shortcuts); the error page; the suggestion list; the notice pane | Level 1, ours | Yes, every message checked against its own closed set | The browser's own bundled pages only | Bar M1; pane M2; lanes M3; panels, popup, error page M5; suggestion list, notice pane W2 |
+| UI views: the navigation bar; the Sidebar; the find bar; the popup (Linux's ☰ menu, Clear Browsing Data…, Keyboard Shortcuts); the error page; the suggestion list; the right pane (Notices and Downloads) | Level 1, ours | Yes, every message checked against its own closed set | The browser's own bundled pages only | Bar M1; pane M2; lanes M3; panels, popup, error page M5; suggestion list W2; the right pane W5 (the notice pane W2) |
 | Launcher view, one per lane New made, until the user chooses | Level 1, ours | Yes, messages with no fields | The browser's own bundled page only | M4 |
 | The Settings window's page, at most one, in a window of its own | Level 1, ours | Yes, every message checked | The browser's own bundled page only | Page M5; window M6 |
 | Terminal view, one per terminal page | Level 1, ours | Yes, to its own shell | The browser's own bundled page only | M2 |
 | Grid view, one per table page | Level 1, ours | Yes, a closed set: `ready`, and asks for `rows` and a `cell` of the one file its reader holds | The browser's own bundled page only (`assets/table/table.html`) | W6 |
+| Editor view, one per Markdown page showing its bar or its text (Edit, Preview's bar, a split's editor) | Level 1, ours | Yes, a closed set: `ready`, `edit`, and the bar's buttons (`show-edit`, `show-preview`, `split`, `download`) | The browser's own bundled page only (`assets/editor/editor.html`) | W5 |
 | Markdown view, one per Markdown page | Its own: a file's content, served by our own page with JavaScript off; incognito whatever the trust switch says | None | Its file and its folder's images, on our own scheme (`mako-md`); images from the web, under the content rules | W4 |
 | Content view, one per web page. Up to three are on screen, and hidden ones keep running | Level 3, untrusted; or level 2 if made while the trust switch is on (D106, D154) | None from the page. Our scripts' two handlers, in isolated worlds only (D184) | Public sites over HTTPS; the local machine and local network over plain HTTP too | One shown M1; several M2; two on screen M3; trust switch M4; three on screen M5 |
 
 ## Intended behaviour
 
 ### Launch and layout
-- **Launch** (D54 as ruled 2026-11-24, D227). Every launch starts at the launcher, with nothing loaded: no lane is selected, no page loads and no shell starts until the user chooses. Everything else is as it was at quit: the lanes and their sections, each section open or collapsed, each page's zoom, the Sidebar open or closed and its tab, and the window's frame. The trust switch starts as the At launch setting says: by default as it was at quit, and untrusted at a first launch or when the setting can't be read (D227). If reading a file left a notice in the Sidebar, the Sidebar opens. Notices found at launch open the notice pane once, without taking the keyboard. The same launcher shows whenever nothing is left to show.
-- **Layout.** The UI computes each view's rectangle from four things: the window size, whether the pane is open, the selected lane, and its dividers. It resizes the views whenever any of these change. The panels lie over the page and never move it. The notice pane floats over the right edge of the page area, as wide as the Sidebar, and never narrows the pages, with or without the Sidebar. Views over the pages stack, from the bottom up: the notice pane, page dialogs, the find bar, the downloads panel, the suggestion list, pop-ups. The find bar sits beside the notice pane, and over it only when the page has no room beside it. On macOS a page's dialog is drawn inside the page's view, so it stays under the notice pane (`HOW.md`). The window's minimum size is 600 by 320 (D198; with the Sidebar open, the pages keep 300 pixels).
+- **Launch** (D54 as ruled 2026-11-24, D227). Every launch starts at the launcher, with nothing loaded: no lane is selected, no page loads and no shell starts until the user chooses. Everything else is as it was at quit: the lanes and their sections, each section open or collapsed, each page's zoom, the Sidebar open or closed and its tab, and the window's frame. The trust switch starts as the At launch setting says: by default as it was at quit, and untrusted at a first launch or when the setting can't be read (D227). If reading a file left a notice in the Sidebar, the Sidebar opens. Notices found at launch open the right pane at Notices once, without taking the keyboard. The same launcher shows whenever nothing is left to show.
+- **Layout.** The UI computes each view's rectangle from four things: the window size, whether the pane is open, the selected lane, and its dividers. It resizes the views whenever any of these change. The panels lie over the page and never move it. The right pane floats over the right edge of the page area, as wide as the Sidebar, and never narrows the pages, with or without the Sidebar. Views over the pages stack, from the bottom up: the right pane, page dialogs, the find bar, the suggestion list, pop-ups. The find bar sits beside the right pane, and over it only when the page has no room beside it. On macOS a page's dialog is drawn inside the page's view, so it stays under the right pane (`HOW.md`). The window's minimum size is 600 by 320 (D198; with the Sidebar open, the pages keep 300 pixels).
 - **Navigation bar** (D171, D169, D180, D229). Left to right:
   - the Sidebar button (a sidebar icon);
   - Back, Forward, Reload/Stop, Home and New;
   - the address field, which holds the active viewer's kind icon at its left, and at its right the favorites star;
-  - the shield, Downloads, and ☰ on Linux (the menu) or a gear on the Mac (Settings), each system's bar carrying only its own icon;
-  - last, the bell, which opens and closes the notice pane and shows how many notices are open.
+  - the shield, and ☰ on Linux (the menu) or a gear on the Mac (Settings), each system's bar carrying only its own icon;
+  - last, the bell, which opens and closes the right pane, counts the open notices on its badge, and draws the downloads under way as one thin progress track (several at once as one, as Safari's button does).
 
   The bar is always shown. A page that wants the whole screen uses full screen (D16, D66). Its keyboard order is the order seen.
 - **The active viewer** (D176) is the focused page of the selected lane, where the keys go. A grey outline is drawn just inside its edges, in a lane of one, two or three alike. The grey is dark on a light background and light on a dark one, chosen from the background the engine reports. The bar's kind icon shows whether it is a web page, a terminal, or the launcher. The pane marks the active page in a lane of two or three. Only the active viewer has a live caret, and an inactive terminal's block cursor is hollow. Nothing is dimmed, and there are no name strips.
@@ -92,11 +93,12 @@ A typed address shows the parts working together:
   - **History and favorites:** Show History (⌘Y, Ctrl+H), Show Favorites (⌥⌘B, Ctrl+B), Add to Favorites, and Add Lane to Favorites (⇧⌘D, Ctrl+Shift+D).
   - **The page:** Reload; Stop (⌘. on the Mac; Escape on Linux, from a page only); Back, Forward and Home.
   - **Find, zoom and printing:** find, next and previous match, the Mac's Use Selection for Find (⌘E), zoom in and out, Actual Size, print.
-  - **Settings:** ⌘, and Ctrl+,.
+  - **A Markdown page:** Show Editor or Show Preview (⇧⌘P, Ctrl+Shift+P, GitHub's key) and Download Markdown (⌘S, Ctrl+S).
+  - **Settings:** ⌘, and Ctrl+,. **Quit:** ⌘Q and Ctrl+Q (D245, D246).
 
   `ui.md`'s "The keys" is the full table.
 - **Where a key goes** depends on what holds the keyboard.
-  - **A web page** (or a PDF) may take any key except the reserved set, which is Chromium's (new, close and reopen closed lane, next and previous lane): those are the browser's before the page sees them. The other command keys go to the page first, and are the browser's only if the page leaves them. On Linux, Back, Forward and Home are also the browser's first, because WebKitGTK's own scrolling would take them otherwise (as Epiphany does).
+  - **A web page** (or a PDF) may take any key except the reserved set, which is Chromium's (new, close and reopen closed lane, next and previous lane): those are the browser's before the page sees them, and so is Quit, so a page can't take Ctrl+Q on Linux, as in Firefox there. The other command keys go to the page first, and are the browser's only if the page leaves them. On Linux, Back, Forward and Home are also the browser's first, because WebKitGTK's own scrolling would take them otherwise (as Epiphany does).
   - **A terminal** gets every key on Linux, the reserved ones included (Ctrl+W deletes a word). Ctrl+Page Down and Ctrl+Page Up are the one way out: they change lanes from a terminal too. On the Mac, ⌘ keys are the app's and Ctrl keys the terminal's, as in Mac terminals. Next and previous lane are greyed there, so ⌃Tab reaches the terminal. Option types characters, unless Option as Meta is set.
   - **Our own views** (the bar, which holds the keyboard for the launcher; the pane; the error page; a dialog; the panels) send every command to the browser, but Escape, which is the view's own.
   - **On the Mac** the menu takes every ⌘ command key before any view, so a page can take none of them. This is a known difference from Linux.
@@ -104,23 +106,28 @@ A typed address shows the parts working together:
   - On Linux, WebKitGTK says whether the user made the click.
   - On macOS, WebKit doesn't say, so the browser counts the presses and keys it sees in the view (D183). Only a press that could open a link behind lets one open, and at most two can be in hand. A plain press, or the page being replaced, clears them.
   - A stated limit on macOS: a page that isn't replaced keeps unspent presses until the next ordinary press or key.
-- **Menus** (D180). Each system gets the familiar kind. Every command with a key has an item, greyed where it doesn't apply to the active viewer.
-  - **macOS** has the menu bar only:
-    - Mako: About, Settings…, Services, Hide, Quit;
-    - File: New Lane, Reopen Closed Lane, Open Address, Close Lane, Print…;
+- **Menus** (D180, D243). Each system gets the familiar kind. Every command with a key has an item.
+  - **macOS** has the menu bar only. An item that doesn't apply now is greyed.
+    - Mako: About, Settings…, Services, Hide, Quit Mako (Mako's own item in AppKit's place, so ⌘Q asks about unsaved edits, D245);
+    - File: New Lane, Reopen Closed Lane, Open Address, Close Lane, Download Markdown, Print…;
     - Edit: AppKit's own items, Find and its items;
-    - View: Show Sidebar, Show Downloads, Reload, Stop, the zoom items, full screen, Open as Table;
+    - View: Show Sidebar, Show Downloads, Reload, Stop, the zoom items, Show Editor or Show Preview, Open as Table, full screen;
     - History: Back, Forward, Home; Show History, Show Favorites; Add to Favorites, Add Lane to Favorites; Clear Browsing Data…;
     - Window: Next Lane and Previous Lane, with macOS's own items;
     - Help: Keyboard Shortcuts.
 
-    ⌘C, ⌘V and ⌘Q work. ⌘Q runs the same teardown and save as closing the window. The browser's own views' right-click menu has no "Search with …".
-  - **Linux** has no menu bar. The ☰ menu at the bar's right end holds the same commands, in sections, as a view of ours drawn in greys. It leaves out Cut, Copy and Paste (the page's own), About, and Use Selection for Find. Down, Up, Home, End, Return, Space and Escape work in it as in GTK's menus.
+    ⌘C and ⌘V work. ⌘Q and Quit Mako ask about unsaved edits as closing the window does, then run the same teardown and save. AppKit's own quit from outside the menu bar (the Dock's Quit, logging out) reaches the browser only as the loop's end, too late to ask, so unsaved edits are lost there. The browser's own views' right-click menu has no "Search with …".
+  - **Linux** has no menu bar. The ☰ menu, the button before the bell, is a view of ours drawn in greys (D243). Its top level mirrors the Mac's menu bar: the submenus File, Edit, View, History, Window and Help, then a line and Settings…, then a line and Quit (Ctrl+Q), as GNOME's apps put Preferences in their main menu and Quit at its foot.
+    - A submenu opens in place, in the same box, with a "‹ File" header row that goes back; Right, Return or Space open one, and Left or Escape go back. Down, Up, Home, End, Return, Space and Escape work in it as in GTK 4's popover menus. Nothing slides (no timers).
+    - An item that can never apply to the active viewer's kind is left out (a Markdown page's items on a web page, Open as Table on a Markdown page, a web page's items on a terminal or the launcher), and a submenu left with nothing is hidden. An item that applies to this kind but not now is greyed.
+    - The box is as tall as the level shown; the tallest level fits under the bar at the window's minimum height, so the menu never scrolls.
+    - It leaves out Cut, Copy and Paste (the page's own), About, and Use Selection for Find.
   - **Clear Browsing Data…** is a panel with three choices, all checked to start: the history, cookies and site data, and the cache. It clears what was kept while the trust settings let pages keep it (see Trust).
   - **Keyboard Shortcuts** is a panel listing Mako's keys for each viewer, and the shell's common keys, marked as the shell's. Panels are read and dismissed: neither is a lane (D188).
-- **Settings** (D180, D188, D198). Settings… (the gear on the Mac) opens the Settings window, a window of its own. There is at most one.
-  - **The settings:** the Home address (D169); the Downloads folder (GTK's or AppKit's folder chooser); the Default zoom; Appearance (light, dark or the system's, the default); on the Mac only, Terminal: Option as Meta (off by default); Trust, one setting for each member of the trust switch, Passwords in addresses among them (see Trust); and At launch: as it was at quit (the default) or always untrusted (D227).
-  - **The block lists** have Check for updates now, with when they last updated. These are the lists' own state, not a setting.
+- **Settings** (D180, D188, D206, D242). Settings… (the gear on the Mac) opens the Settings window, a window of its own. There is at most one. A row of tabs at its top shows one panel at a time:
+  - **General:** the General group, with the Home address (D169), the Downloads folder (GTK's or AppKit's folder chooser), the Default zoom and Appearance (light, dark or the system's, the default); and on the Mac only, the Terminal group, with Option as Meta (off by default).
+  - **Trust:** the Trust group, with At launch (as it was at quit, the default, or always untrusted, D227) and one setting for each member of the trust switch, Passwords in addresses among them (see Trust); and the Block lists group, with Check for updates now and when the lists last updated (the lists' own state, not a setting).
+  - **Which tab:** the window opens at General from the menus and the bar; a notice's Settings button opens it at the tab its setting is on (At launch and Passwords in addresses are Trust's). The window is as tall as the taller panel, so choosing a tab never changes its size. The tab is never saved.
   - **How a value is kept:** each value is read on its own, and a bad one falls back alone. `settings.toml` is version 3 (D230):
     - An older file (version 1 or 2) gets defaults for any missing keys and is saved at once, every value it held kept as written.
     - In a current file, a missing key is damage, reported like a bad value.
@@ -147,7 +154,7 @@ A typed address shows the parts working together:
   - **Hidden pages** keep running, as WebKit runs them (D30). A page gets its view when its lane is first selected.
   - **Pills** show the page's title and icon (D170). A launcher's pill reads "New", with "Launcher" as its detail (D192). A `file:` page's detail is "Local file" (D90). A local file's page whose document has no title is titled by its file name, as browsers title a text or JSON file's tab, shown inertly: a name's control and bidirectional characters show as visible stand-ins (see The table viewer). An unloaded lane's pill shows what is known without a visit (the link's text, or the History or favorite title), its site or "Local file" as its second line, and its full address on hover (D218). On Linux, after a press in the Sidebar no tooltip shows until the pointer moves.
 - **The launcher** (D118, D192). This is our own view in the new lane, from which the user picks what the lane becomes.
-  - **Start:** a Terminal card makes the lane a terminal, with its own shell, and there can be several. The drop card, Open File…, reads "Drop a file here to open it". It is outlined while a drag the launcher would take is over the launcher, and a click opens the system's file picker, whose file opens as a dropped one does. The Table card ("Table", "CSV, Parquet or Arrow") opens the file picker, titled Open Table, listing only CSV, Parquet and Arrow files, in any letter case; the file opens in the grid (D232).
+  - **Start:** a Terminal card makes the lane a terminal, with its own shell, and there can be several. The New Markdown card makes the lane a new, empty Markdown document in Edit (see The Markdown editor). The drop card, Open File…, reads "Drop a file here to open it". It is outlined while a drag the launcher would take is over the launcher, and a click opens the system's file picker, whose file opens as a dropped one does. The Table card ("Table", "CSV, Parquet or Arrow") opens the file picker, titled Open Table, listing only CSV, Parquet and Arrow files, in any letter case; the file opens in the grid (D232).
   - **Favorites:** one card for every favorite, in the list's order, with the sections as headings; a lane favorite is one card. A card opens its page, or its lane's pages, in the launcher's place, checked as a typed address is. Opened from the empty view's launcher, a lane favorite opens as a new lane. Each card's × removes it.
   - An address typed in the bar makes the lane that page. The cursor starts in the address field, so typing needs no click.
   - Files, links and addresses dropped on it open there (see Drops).
@@ -174,7 +181,7 @@ A typed address shows the parts working together:
   - A typed `javascript:` URL is refused: a typed address never runs as code.
   - A URL carrying credentials (`user:pass@host`) is refused when a page reaches it. Typed, a password before the host follows the trust switch's Passwords in addresses member (D215; see Trust), and a user name with no password is refused. In a typed address, credentials are looked for only before the host ends, at the first `/`, `\`, `?` or `#`. So an `@` in a path, such as `youtube.com/@channel`, is part of the address.
   - A typed `file:` URL opens the file; a `.md` file opens in the Markdown viewer and a CSV, Parquet or Arrow file in the grid (below); a JSON file opens as text (D232). On macOS the page may read its own folder and everything below it, so it shows its own images, stylesheets and scripts. On Linux it reads what WebKitGTK allows a file page.
-  - On macOS a folder, or a package such as an app, typed or dropped, is refused with a notice in the notice pane, because WebKit shows nothing for one (D196).
+  - On macOS a folder, or a package such as an app, typed or dropped, is refused with a notice in the right pane, because WebKit shows nothing for one (D196).
   - **Local pages' links** (D88 as changed 2026-12-05). A link the user clicks in a local page's main frame to a Markdown or table file opens wherever the file is: judged by its real path, opened in the viewer or the grid in the page's place, as the file it resolved to, and checked again when its lane opens. Any other file in the page's folder or below opens as WebKit opens it. Any other file outside the folder is refused on macOS, with the notice "Only Markdown and table files open from outside this page's folder"; on Linux WebKitGTK opens it (a known bug, `HOW.md`, B101). On macOS WebKit drops a link out of the page's folder before asking, so the anchoring script reports the user's own click on one (a trusted event, in the main frame, naming no other window, on a `file:` link with no host) through `makoGuard`, and Rust judges the address itself. A frame's or the page's own script's navigation to a Markdown or table file is refused (on macOS a script's click on a link of the folder can't be told from the user's, B99). A web page's links never open a local file.
   - A typed `data:` or `mailto:` URL opens, as other browsers allow (D20).
   - An address typed without a scheme gets `http://` when its host is local, and `https://` otherwise (D78).
@@ -199,7 +206,7 @@ A typed address shows the parts working together:
   Back on an error page goes where the press finds it. Reload retries a failed load. A failed load's error page goes when the page under it commits, and a refused address's stays until Back, a new address, or the page's close.
 
   Known limits: WebKit loads a restricted port (`:9`) as a blank page with no failure reported, and Reload retries a failed form submission as a plain load.
-- **Notices** (D229). The bell at the bar's right end opens the notice pane, which floats over the page's right edge.
+- **Notices** (D229, D244). Notices are the right pane's Notices tab (see The right pane).
   - Each notice is a line that expands to show its details and buttons.
   - A notice that only needs acknowledging has a ✓ on its line. One that needs an answer (Trust now, Settings) shows its buttons when expanded.
   - Sort switches between Newest first and Oldest first. Acknowledge All, greyed when there is nothing to acknowledge, clears every acknowledge-only notice.
@@ -215,7 +222,12 @@ A typed address shows the parts working together:
   - a shell that ended with an error;
   - an error page that couldn't be built.
 
-  A blocked pop-up and a started download have no notice. A terminal shows its one notice itself, for a paste too large to take. The Sidebar keeps its own notice for damaged files and failed saves or history appends.
+  A blocked pop-up and a started download have no notice; a Markdown download that fails is listed as failed in the Downloads tab, with no notice. A terminal shows its one notice itself, for a paste too large to take. The Sidebar keeps its own notice for damaged files and failed saves or history appends.
+
+- **The right pane** (D229, D244). One view of ours floating over the page area's right edge, as wide as the Sidebar, with two tabs in the Sidebar's tab style, **Notices** and **Downloads**, and one button, the bell.
+  - **What opens it, at which tab:** the bell opens it at Notices while any notice is open, else at the tab shown last; Show Downloads (⌘⌥L, Ctrl+J, the menus) opens it at Downloads; a notice at launch opens it at Notices, without the keyboard. Opened by the user, it takes the keyboard.
+  - **What closes it:** the bell, Show Downloads while it shows Downloads, or Escape in it. It isn't a panel: a press elsewhere, another panel or the popup leave it open.
+  - The last tab is kept in memory only: Notices at every launch.
 
 ### Trust and blocking
 - **The trust switch** (D106, D154). Trust is one switch for the whole open web: untrusted (level 3) or trusted (level 2).
@@ -305,9 +317,9 @@ A typed address shows the parts working together:
 - **Downloads** (D94, D101, D104, D172).
   - **Where.** A download goes to the Downloads folder setting, or else the system's Downloads folder; with none set, or one that doesn't exist, to `~/Downloads`, made if need be (D112). A set folder missing when a download starts sends it to the system's folder.
   - **Its name** comes from the site's suggested name, numbered on a clash ("name (1).txt"). A name that isn't a plain file name (`.`, `..`, empty) is saved as `download` (D123). One too long for the file system keeps its extension, the rest shortened at a whole character and marked with "…" (D136).
-  - **The panel.** The Downloads button never hides. It opens a panel about 380 by 240 pixels, dropping from the button over the page, which isn't moved. The panel lists this run's downloads, newest first. Each shows its name, a progress bar, how much has arrived of how much, and whether it is running, paused, finished, failed or cancelled, as the engine reports it.
+  - **The list** is the right pane's Downloads tab (see The right pane): this run's downloads, newest first, a Markdown page's among them. Each shows its name, a progress bar, how much has arrived of how much, and whether it is running, paused, finished, failed or cancelled, as the engine reports it.
     - **Buttons:** Pause, Resume and Cancel are always there, greyed when they don't apply. A download can be cancelled on both systems, and paused and resumed on macOS (WebKitGTK has no resume).
-    - **Closing it:** a press outside, Escape (which returns the keyboard to the button), the window losing focus, a dialog, or full screen.
+    - **A download starting opens nothing:** the bell's progress track shows it (D244).
     - **Kept** in memory only: quitting clears it (D50).
   - **Interrupted** (D128). A download that ends with fewer bytes than the site promised is never shown finished. On macOS it shows paused, with Resume, from WebKit's resume data. On Linux it shows failed. A cancelled download's partial file is left as WebKit leaves it (D113).
   - **The link menu on macOS** (D142, D160). WebKit's own Download Linked File, Download Image and Download Media do nothing on macOS without a private call, so they are ours, under WebKit's titles and in WebKit's places.
@@ -315,10 +327,10 @@ A typed address shows the parts working together:
     - A download item without its partner is removed.
     - Public calls only.
     - On Linux the menu's download items are WebKit's own, judged by the request policy too.
-- **Dialogs** (D114, D152, D159, D164). Alert, confirm, prompt, the leave-page question and the HTTP sign-in box show whether or not the page had a click.
+- **Dialogs** (D114, D152, D159, D164). Alert, confirm, prompt, the leave-page question and the HTTP sign-in box show whether or not the page had a click. Mako's own question about unsaved edits uses the same box (see The Markdown editor).
   - **Drawn by us** inside the page's own view, on both systems: a box of the system's standard controls over the page, the page dimmed under it, headed by the host of the frame that asked ("This page" when it has none; on Linux, the page's host for a frame's dialog). It is drawn with GTK's on Linux and AppKit's on macOS. In M6 it becomes one page of ours on both systems (D186).
   - **Only its page is held.** A hidden lane's dialog stays with its page, unseen until the lane is shown, and dims only its own page. The rest of the browser stays usable. The box keeps keys, presses and drops from the page.
-  - **Its text** is capped at 2,000 characters. Long unbroken stretches are broken for showing, after the last space or `/` in each 100 characters, or else at 100.
+  - **Its text** is capped at 2,000 characters. Long unbroken stretches are broken for showing, after the last space or `/` in each 100 characters, or else at 100. The heading wraps within the box, so a long one (a file's name in the unsaved-edits question) is shown whole; on the Mac a window smaller than the box still clips it (`HOW.md`).
   - **When it ends.** A page's dialog ends when the user starts a navigation in its view (Reload, Back, Forward, a typed address; not Stop), when a new page commits, or when its web process ends, but not when a load fails. A sign-in box ends with its load. An ended dialog is answered as cancelled, once.
   - **Kept sign-ins** (D152, D182). A name and password typed in a sign-in box are kept in memory, never written, and answer the next request for the same protection space with no box: trusted ones until quit, in any trusted view; untrusted ones only on their page's store, until it goes. Within one view WebKit itself also sends a kept sign-in to the signed-in page's folder and below, whatever the realm (F5, WebKit's own). Saving passwords is M6.
 - **Clipboard** (D95, D122). Copy and paste work between pages, the terminal and the operating system. A page writes to the clipboard only during the user's own action (a click or a key press, the engine's user activation), and reads it only when the user pastes. On macOS the Edit menu's keys work everywhere.
@@ -337,7 +349,7 @@ A typed address shows the parts working together:
   A default folder from before the name, `untitled-browser`, is moved to the new one once at launch, if the new one isn't there yet, and safely against two instances. If the move fails, the old folder is used and the pane says so. The local-network rules compiled under the old identifier are then removed.
 
   The files:
-  - `navigator.toml`, the lanes and pages in the user's order: version 6: loose lanes and sections in the user's order, each section with its name, whether it is collapsed and its lanes of up to three; the Sidebar's tab; the window's frame; each page's zoom; the launcher a kind of its own (D44, D177, D192); the trust switch as it was at quit (`trusted`, D227); and a page made from a link to the Markdown or table file at its address marked with the kind of link (`link`, `markdown` or `page`), and on macOS a page opened behind from a local page's link to another kind of file marked `file`, so each is checked again as it opens after a restart (D231, D88). A mark this build doesn't know is still checked as its page opens: read as `markdown` on a Markdown or table file's address and as `file` on any other; a build before `file` was added reads `file` as `markdown`, and so opens such an HTML lane unchecked. Versions 1–5 are converted as they are read (version 5 with no marks), and written as version 6 at the next save. Some files are kept beside it as `navigator.toml.damaged-…`, and the browser starts empty (D31): one it can't read, one whose ids are out of range (D79), or one of a version it doesn't know.
+  - `navigator.toml`, the lanes and pages in the user's order: version 7: loose lanes and sections in the user's order, each section with its name, whether it is collapsed and its lanes of up to three; the Sidebar's tab; the window's frame; each page's zoom; the launcher a kind of its own (D44, D177, D192); the trust switch as it was at quit (`trusted`, D227); and a page made from a link to the Markdown or table file at its address marked with the kind of link (`link`, `markdown` or `page`), and on macOS a page opened behind from a local page's link to another kind of file marked `file`, so each is checked again as it opens after a restart (D231, D88); and each Markdown page's mode (`mode`: `edit`, `split-edit` or `split-preview`; none is Preview), so a split comes back as a split, each half in its mode (D237). A new document's page is never written, so it isn't restored. A mark this build doesn't know is still checked as its page opens: read as `markdown` on a Markdown or table file's address and as `file` on any other; a build before `file` was added reads `file` as `markdown`, and so opens such an HTML lane unchecked. A `mode` that isn't one of the three is no mode, a mode on a page that isn't a Markdown page is dropped, and a split half whose other half isn't beside it is itself. Versions 1–6 are converted as they are read (version 5 with no marks, version 6 with no modes), and written as version 7 at the next save. Some files are kept beside it as `navigator.toml.damaged-…`, and the browser starts empty (D31): one it can't read, one whose ids are out of range (D79), or one of a version it doesn't know.
   - `settings.toml`, the settings (D180), version 3 (D230); versions 1 and 2 are read and written again at once as version 3.
   - `history.toml`, the visits recorded (D168).
   - `favorites.toml`, the favorites: version 3, pages and lanes, loose or in sections, in the shape of `navigator.toml`'s. Versions 1 and 2 are read.
@@ -348,7 +360,7 @@ A typed address shows the parts working together:
 - **When the navigator is saved:**
   - right after a user action that changes it;
   - when a navigation the user started commits;
-  - at quit, ⌘Q and the Mac's Quit menu item included;
+  - at quit, once every question about unsaved edits is answered: closing the window, Quit Mako and ⌘Q on the Mac, Quit and Ctrl+Q on Linux;
   - on a termination signal (SIGTERM, SIGINT or SIGHUP). On Linux this is from the first line of `main`. On macOS it is from the moment its signal sources are registered, an instant later; a signal in that instant is ignored (D58).
 
   A page's own title or address change is held in memory until the next save.
@@ -382,8 +394,26 @@ A typed address shows the parts working together:
   - **A lane made from a link** is checked again when it opens: its file name must still lead to the file the rule for links let through, or the page is refused. The mark is kept over a restart in `navigator.toml` and follows a reopened page; a page the user names (typed, dropped or picked) has none.
 - **The reader** (D231). Each Markdown view reads its files on one thread of its own, never on the browser's thread, so a stalled disk stalls only the page reading from it. A thread stuck in a read that never returns stays until the read does, even after its view closes.
 - **The five ways a file comes:** a drop on the launcher; the drop card's file picker; a typed `file:` address; a link from a local page or another Markdown page; and a link opened behind.
-- **The bar.** For a Markdown page the bar shows its `file:` address, and Reload reads the file again. Back and Forward have nothing to go to (a linked file replaces the page's view), and find, zoom and printing are greyed. The star can keep it as a favorite.
+- **The bar.** For a Markdown page the bar shows its `file:` address. Reload renders the preview again from the text being edited, if the file is being edited anywhere, else reads the file again; with unsaved edits it asks first (see The Markdown editor). Back and Forward have nothing to go to (a linked file replaces the page's view), and find, zoom and printing are greyed. The star can keep it as a favorite.
 - **The look.** The Sidebar's greys, light or dark with the system; the system's font, code in its monospace, in a centred column 60 characters wide; links underlined in grey. Callouts are told apart by a glyph, not a colour, and task boxes are drawn by our sheet. The page loads no font, sheet or image of ours from outside.
+
+### The Markdown editor
+- **What it is** (D226, D233). Every Markdown page can be edited. Its text is shown in a plain text area in a trusted page of ours (`assets/editor/editor.html`): monospace, Tab inserts a tab, the engine's own undo, text can be dragged within it. Its top is the Markdown bar (D235): an Edit · Preview toggle, Split and Download, in greys.
+- **Its modes** (D226, D237, D238). A page's mode says what its place shows; main holds it by page id, and `navigator.toml` keeps it.
+  - **Preview**, every Markdown page's first mode: the bar over the rendered page (the Markdown view, above). The preview renders when the user switches to it, not as the text changes.
+  - **Edit:** the bar and the text area, filling the page's place.
+  - **Split:** two pages side by side in the lane, the editor on the left and the preview on the right, with no bar of its own, redrawn live as the text changes (D234). In the editor's bar Edit and Preview are greyed, Split unsplits (closing the preview and leaving the editor in Edit), and Download acts. Split is greyed when the lane already holds three pages. Closing either half, or dragging it away, leaves the other in its own mode.
+  - Show Editor or Show Preview (⇧⌘P, Ctrl+Shift+P, and the View menu) toggles Edit and Preview (D239).
+- **The text is Rust's** (D236). A file's text, by its address, is one buffer shared by every page showing it, a split's two halves included; a page made from a link has its own, read through its own check. The pages never talk to each other: each sends its edits to Rust, and Rust sends the others the text. An edit is refused, and the page sent Rust's text, if it would run past the end, split a two-unit character, take the text over 4 MiB (the viewer's cap), or leave the page's copy a different length from Rust's; an edit made on a text Rust has since replaced is dropped. The text is read once, on the page's reader, the first time a page of that file goes to Edit, and dropped when no page shows the file. Nothing of it is ever written but by a download.
+- **The preview's redraw** (D234). In a split, on every change, with at most one render running; changes made during it make exactly one more render, of the text as it is then. No timer, no debounce (D57). The engine's reload keeps the preview's scroll. The preview runs no scripts.
+- **Line endings** (D241). The text is edited with line feeds alone; a file that had carriage-return line feeds is downloaded with them put back. A bad byte stays U+FFFD and a lone carriage return a line feed.
+- **Download** (D226). The bar's Download, ⌘S or Ctrl+S, and File's Download Markdown write the text being edited (or the file as it is, if it isn't being edited) to the downloads folder under the file's own name, numbered if taken (`notes (1).md`), all or nothing, listed in the Downloads tab. Mako never writes the file itself. With no downloads folder, or a copy that can't be written, the download is listed as failed. Where the file's text couldn't be read, Download reads it again.
+- **Unsaved edits** (D226, D240, D245–D248). A text has unsaved edits while an edit has been applied since it was read or since the last download of it that succeeded; undoing every edit is more edits. Before such edits would be lost, Mako asks in the page's dialog box, as TextEdit asks: the file's name in the heading (it wraps, so a long name is shown whole), **Download** (the default, Return), **Discard** or **Cancel** (Escape). The page's lane is selected and the page focused first.
+  - **What asks:** closing the last page showing the file (closing one half of a split asks nothing); Reload of any page of the file; leaving the page in its own place (an address typed, dropped or chosen from the suggestions, Home, a link in its preview to another Markdown file); and closing the window or quitting, one question per file with unsaved edits in turn. Back and Forward never leave a Markdown page.
+  - **Download** downloads and, once written whole, takes the step again; if it fails the step isn't taken (a quit stops). **Discard** drops the text (every page of the file reads it again) and takes the step. **Cancel** does nothing and stops a quit; leaving from the address field opens the field again holding what was typed, with the caret or selection where it was at Return (a chosen suggestion's text with the caret at its end).
+  - While its question is up or its Download is being written, the page is held: a second close, Reload, navigation or bar button on it does nothing.
+  - **What loses edits without asking:** a termination signal, and on the Mac AppKit's quit from outside the menu bar (the Dock's Quit, logging out). Unsaved edits are never kept over a restart.
+- **A new document** (the launcher's New Markdown card). A Markdown page with no file, titled "Untitled", opened in Edit in the launcher's place; its text starts empty, and downloads as `Untitled.md`. Its address (`mako-new:N`) is made by that card alone, refused to every navigation, and never saved, recorded or starred, and the bar shows none: it lasts the run. Discard on a new document empties its text with nothing read, and the step goes on (Reload's Discard leaves it open in Edit, emptied).
 
 ### The table viewer
 - **What it is** (D228, D232). A CSV, Parquet or Arrow IPC file opens as a grid laid out as a spreadsheet's, in a view of its own, one of our trusted pages (`assets/table/table.html`). Newline-delimited JSON opens there only by Open as Table; any JSON file opens as text first.
@@ -399,14 +429,14 @@ A typed address shows the parts working together:
   - **A file that can't be read** shows the grid's error page, with the file's name and the reader's own error.
 - **The page's messages** are a closed set, checked as every trusted page's are: `ready`, `rows` (a range of rows and columns) and `cell`. The file is fixed from the page's own address when its view is built, so the page can ask only about the one file its reader holds.
 - **The ways in** (D232): a typed `file:` address, a drop on the launcher or the address field, the drop card's picker, the Table card's picker, and a link from a local page or a Markdown page (see Local pages' links). A table page's title is its file name, shown inertly.
-- **Open as Table** is in the View menu (Linux: the ☰ menu's View section) and the right-click menu, enabled only on a local JSON page shown as text. It lasts until the page leaves that address or the browser quits: nothing of it is saved (D232).
+- **Open as Table** is in the View menu (Linux: the ☰ menu's View submenu) and the right-click menu, enabled only on a local JSON page shown as text. It lasts until the page leaves that address or the browser quits: nothing of it is saved (D232).
 - **A lane made from a link** to a table file is checked again when it opens, also after a restart, with the same `navigator.toml` marks as a Markdown page's (D231). What the check catches: a name that now leads to another file (a symbolic link, at any part of the path). What it doesn't: a copy or a hard link put under the same name, which is read. A judged table whose address can't be placed doesn't open.
 
 ## Source and build
 
 - **Four parts** (D62).
-  - **The files:** `src/main.md`; `src/ui.md`; `src/viewer.md`, with the block-list converter in `src/blocklist.md`, the Markdown viewer's turning and reach in `src/markdown.md`, and the table viewer's reading in `src/table.md` and its grid's messages, text and reader in `src/grid.md`; and the wrapper as `src/wrapper/mod.md`, `linux.md`, `macos.md` and `unix.md`. `src/lib.md` is the library's root and `src/testlog.md` the test log.
-  - **Unit tests:** the UI, the viewer, the converter, the Markdown module and the table viewer's in `ui.tests.md`, `viewer.tests.md`, `blocklist.tests.md`, `markdown.tests.md`, `table.tests.md` and `grid.tests.md`. Tests of time (the Markdown module's `:::` guard and raw-HTML cleaning on a hostile megabyte; the table reader's timing on a million rows), measurements, and tests needing files from outside are `#[ignore]`, run by hand. Main's are in `main.tests.md`: its lifecycle triggers, when a list is due, the sweep of unused lists, and moving the data folder from before the name (D116). The wrapper's pure parts are in `wrapper/mod.tests.md` and `linux.tests.md`.
+  - **The files:** `src/main.md`; `src/ui.md`; `src/viewer.md`, with the block-list converter in `src/blocklist.md`, the Markdown viewer's turning and reach in `src/markdown.md`, the Markdown editor's text in `src/editor.md`, and the table viewer's reading in `src/table.md` and its grid's messages, text and reader in `src/grid.md`; and the wrapper as `src/wrapper/mod.md`, `linux.md`, `macos.md` and `unix.md`. `src/lib.md` is the library's root and `src/testlog.md` the test log.
+  - **Unit tests:** the UI, the viewer, the converter, the Markdown module, the editor and the table viewer's in `ui.tests.md`, `viewer.tests.md`, `blocklist.tests.md`, `markdown.tests.md`, `editor.tests.md`, `table.tests.md` and `grid.tests.md`. Tests of time (the Markdown module's `:::` guard and raw-HTML cleaning on a hostile megabyte; the table reader's timing on a million rows), measurements, and tests needing files from outside are `#[ignore]`, run by hand. Main's are in `main.tests.md`: its lifecycle triggers, when a list is due, the sweep of unused lists, and moving the data folder from before the name (D116). The wrapper's pure parts are in `wrapper/mod.tests.md` and `linux.tests.md`.
   - **The integration suite** tests the rest of main and the wrapper.
 - **The licence** (D161). MIT OR Apache-2.0, at the user's choice (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`). Every file is the project's own.
 - **Literate source** (D52, D63). Every Rust module is a Markdown file.
@@ -431,7 +461,7 @@ A typed address shows the parts working together:
 - **The documents.** `README.md` is for the person using Mako; `docs/WHAT.md`, `WHY.md`, `HOW.md` and `manual-check.md` are for the person building it. `docs/archive/` holds finished history (earlier plans, reviews, drafts and research), read only when history is needed and never updated.
 - **No timers in our own code.** The shipped browser waits only on events. Vendored third-party code, such as xterm.js, is left as it is.
 - **Test hooks.** The environment variables the integration tests drive the browser with (`MAKO_TEST_*`, among them the stand-in for easylist.to and the lists' clock, `MAKO_EXIT_AFTER_MS`, `MAKO_START_URL`) exist only in builds with the Cargo feature `test-hooks`. These exist only there too:
-  - their timers;
+  - their timers, and the gate that holds a Markdown download for the tests (`MAKO_TEST_DOWNLOAD_GATE`);
   - the terminal's `screen()` probe and the pane's drag driver (`pane-drag.js`);
   - the event log (`MAKO_TEST_LOG`);
   - the wrapper's `wake_at`;
@@ -463,7 +493,7 @@ A typed address shows the parts working together:
 | psl | The public suffix list, for the emphasized domain (D35) |
 | toml | `navigator.toml` (D28), `settings.toml`, `history.toml`, `favorites.toml` and the block lists' records |
 | base64 | Icons for the pills; bytes to the terminal's page |
-| HTML / CSS | The bar, the Sidebar and its tabs, the launcher, the panels and popup, the find bar, the Settings window, the error page, the grid |
+| HTML / CSS | The bar, the Sidebar and its tabs, the launcher, the panels and popup, the find bar, the right pane, the Settings window, the error page, the grid, the Markdown editor |
 | pulldown-cmark, syn, quote, memchr, regex | Tests only (D61, D70) |
 
 ## Intended map
@@ -478,6 +508,7 @@ flowchart TD
     lists["Block lists: checking, downloading, the compile helper, the set kept<br/>M4"]
     trust["The trust switch: views made by it, a flip ends every web page<br/>M4"]
     commands["The browser's commands; settings in force<br/>M5"]
+    extensions["Optional parts: added, verified, turned on and removed; the Extensions tab<br/>Extensions"]
   end
   subgraph Wrapper
     wrap["View building and platform code, termination signals: Linux, macOS<br/>M1"]
@@ -490,7 +521,7 @@ flowchart TD
     fetch["Downloading a file with the system's networking<br/>M4"]
     wake["The system's word of waking: logind, NSWorkspace<br/>M4"]
     saved["The saved store; kept sign-ins by trust<br/>M5"]
-    menus["Menus: the Mac's menu bar (muda), Linux's ☰ menu<br/>M5"]
+    menus["Menus: the Mac's menu bar (muda), Linux's ☰ menu<br/>M5; Linux's submenus, Mako's own Quit W5"]
     shared["Dialogs as one page of ours; the dividers and the outline shared<br/>Chromium track, C4"]
     windows["Windows (WebView2)<br/>M10"]
   end
@@ -502,7 +533,7 @@ flowchart TD
     nav["Page navigator and navigator.toml<br/>M2"]
     lanes["Lanes, split view, focus, the launcher at launch<br/>M3; three per lane M5"]
     launcher["The launcher<br/>M4; cards and favorites M6"]
-    dlist["Downloads button and list<br/>M4"]
+    dlist["Downloads list<br/>M4"]
     shield["The shield<br/>M4"]
     keys["Keys and opening behind; find, zoom, printing<br/>M5"]
     active["The active viewer shown<br/>M5"]
@@ -510,11 +541,11 @@ flowchart TD
     icons["Favicons in pills<br/>M5"]
     barnew["The bar's order: New, Home, the shield and Downloads<br/>M5"]
     field["Error pages and notices; drops on the bar<br/>M5; the notice pane W2"]
-    dpanel["The downloads panel<br/>M5"]
+    dpanel["The right pane: Notices and Downloads, the bell<br/>the downloads panel M5; the right pane W5"]
     trustdata["Trusted mode's store and history; Clear Browsing Data<br/>M5"]
-    settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6; At launch and version 3 W2"]
+    settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6; At launch and version 3 W2; tabs W5"]
     prompts["Permission prompts<br/>Chromium track, C4"]
-    sections["Sections in the Sidebar; navigator.toml v5<br/>M6; v6's link marks W4"]
+    sections["Sections in the Sidebar; navigator.toml v5<br/>M6; v6's link marks W4; v7's modes W5"]
     tabs["The Sidebar's History and Favorites tabs<br/>M6"]
     favorites["Favorites: the star, lanes, sections, favorites.toml<br/>M6"]
     members["The trust switch's members and their settings<br/>M6; passwords in addresses W2"]
@@ -535,8 +566,9 @@ flowchart TD
     anchor5["Our own scroll anchoring; the widget guard<br/>M5"]
     secrets["Secrets manager (D48)<br/>Chromium track, C4"]
     termdrops["Drops onto the terminal; the middle-click guard; terminal links<br/>M7"]
-    markdown["Markdown files; what local file pages may reach<br/>the viewer W4; the editor W5; local file pages W3"]
-    tables["Table viewer: the grid and Arrow's readers<br/>W6; queries W7"]
+    markdown["Markdown files; what local file pages may reach<br/>the viewer W4; local file pages W3"]
+    editor["The Markdown editor: modes and split, Download, the unsaved-edits question, new documents<br/>W5"]
+    tables["Table viewer: the grid and Arrow's readers<br/>W6; sort and filter W7; editing, Table editing"]
   end
 
   core --> wrap
@@ -636,16 +668,24 @@ flowchart TD
   term --> termdrops
   paste --> termdrops
   content1 --> markdown
+  markdown --> editor
+  ipc --> editor
+  dialogs --> editor
+  downloads --> editor
+  launcher --> editor
+  commands --> editor
   wrap --> tables
   ipc --> tables
   launcher --> tables
+  settings --> extensions
+  fetch --> extensions
   chrome --> search
   wrap --> windows
 ```
 
 ## Built map
 
-M1, M2, M3, Simplify and M4 are earned on Linux, M4 is earned on macOS too (the Human, 2026-11-22), M5 is earned (the Human, 2026-11-24), M6 is earned (the Human, 2026-11-27), W2 is earned (the Human, 2026-12-04, delegated), and W4 and W6 are earned (the Human, 2026-12-05, delegated). Whether M1–Simplify are earned on macOS is `HOW.md`'s to record. This map is the intended map with only the built nodes and the edges between them. The built nodes are these:
+M1, M2, M3, Simplify and M4 are earned on Linux, M4 is earned on macOS too (the Human, 2026-11-22), M5 is earned (the Human, 2026-11-24), M6 is earned (the Human, 2026-11-27), W2 is earned (the Human, 2026-12-04, delegated), W4 and W6 are earned (the Human, 2026-12-05, delegated), and W5 is earned (the Human, 2026-12-07). Whether M1–Simplify are earned on macOS is `HOW.md`'s to record. This map is the intended map with only the built nodes and the edges between them. The built nodes are these:
 
 ```mermaid
 flowchart TD
@@ -667,7 +707,7 @@ flowchart TD
     fetch["Downloading a file with the system's networking<br/>M4"]
     wake["The system's word of waking: logind, NSWorkspace<br/>M4"]
     saved["The saved store; kept sign-ins by trust<br/>M5"]
-    menus["Menus: the Mac's menu bar (muda), Linux's ☰ menu<br/>M5"]
+    menus["Menus: the Mac's menu bar (muda), Linux's ☰ menu<br/>M5; Linux's submenus, Mako's own Quit W5"]
   end
   subgraph UI
     layout["Layout and divider<br/>M1"]
@@ -677,7 +717,7 @@ flowchart TD
     nav["Page navigator and navigator.toml<br/>M2"]
     lanes["Lanes, split view, focus, the launcher at launch<br/>M3; three per lane M5"]
     launcher["The launcher<br/>M4; cards and favorites M6"]
-    dlist["Downloads button and list<br/>M4"]
+    dlist["Downloads list<br/>M4"]
     shield["The shield<br/>M4"]
     keys["Keys and opening behind; find, zoom, printing<br/>M5"]
     active["The active viewer shown<br/>M5"]
@@ -685,10 +725,10 @@ flowchart TD
     icons["Favicons in pills<br/>M5"]
     barnew["The bar's order: New, Home, the shield and Downloads<br/>M5"]
     field["Error pages and notices; drops on the bar<br/>M5; the notice pane W2"]
-    dpanel["The downloads panel<br/>M5"]
+    dpanel["The right pane: Notices and Downloads, the bell<br/>the downloads panel M5; the right pane W5"]
     trustdata["Trusted mode's store and history; Clear Browsing Data<br/>M5"]
-    settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6; At launch and version 3 W2"]
-    sections["Sections in the Sidebar; navigator.toml v5<br/>M6; v6's link marks W4"]
+    settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6; At launch and version 3 W2; tabs W5"]
+    sections["Sections in the Sidebar; navigator.toml v5<br/>M6; v6's link marks W4; v7's modes W5"]
     tabs["The Sidebar's History and Favorites tabs<br/>M6"]
     favorites["Favorites: the star, lanes, sections, favorites.toml<br/>M6"]
     members["The trust switch's members and their settings<br/>M6; passwords in addresses W2"]
@@ -707,6 +747,7 @@ flowchart TD
     drops["Drops onto pages and the launcher<br/>M4"]
     anchor5["Our own scroll anchoring; the widget guard<br/>M5"]
     markdown["Markdown files<br/>the viewer W4"]
+    editor["The Markdown editor: modes and split, Download, the unsaved-edits question, new documents<br/>W5"]
     tables["Table viewer: the grid and Arrow's readers<br/>W6"]
   end
 
@@ -798,6 +839,12 @@ flowchart TD
   ipc --> settings
   anchor --> anchor5
   content1 --> markdown
+  markdown --> editor
+  ipc --> editor
+  dialogs --> editor
+  downloads --> editor
+  launcher --> editor
+  commands --> editor
   wrap --> tables
   ipc --> tables
   launcher --> tables
@@ -815,13 +862,12 @@ The dialogs refactor (D186), permission prompts and saved passwords moved to the
 
 These are not mapped and not assigned to a milestone:
 
-- More settings, each approved case by case (D22, D180): which block lists, the terminal's shell and font size, the secrets manager's own.
-- A branching history (D50, D168).
+- More settings, each approved case by case (D22, D180): which block lists, the secrets manager's own.
 - Bookmarks, until G31 places them.
 
 Excluded from v1 by decision:
 - tabs (D5);
-- extensions (D6);
+- browser extensions (D6). Mako's own optional parts (the Extensions node above; WHY's lean core) are another thing: parts of Mako, fetched when first used, whose design is still open (`HOW.md`, Extensions);
 - sync and accounts (D15);
 - a collapsible navigation bar (D16);
 - a second chrome layout (D157).
