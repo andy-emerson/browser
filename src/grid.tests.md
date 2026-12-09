@@ -1212,7 +1212,11 @@ fn a_value_that_doesnt_fit_is_asked_about_and_the_answer_is_kept_for_its_column(
     assert_eq!(unread, [Unread { column: 2, name: "price".into(), kind: "numbers", count: 1, kept: 1 }], "kept by IS NULL: read as empty");
     reader.ask(GridMessage::Sort { seq: 9, col: 2, row: 0 });
     let Reply::Sorted { unread, .. } = next() else { panic!("not sorted") };
-    assert_eq!(unread, [Unread { column: 2, name: "price".into(), kind: "numbers", count: 1, kept: 0 }], "and sorted last");
+    assert_eq!(unread, [Unread { column: 2, name: "price".into(), kind: "numbers", count: 1, kept: 0 }], "the kept N/A, sorted last");
+    let Reply::Filtered { .. } = filter(91, "price > 0", vec![]) else { panic!("not filtered") };
+    reader.ask(GridMessage::Sort { seq: 92, col: 2, row: 0 });
+    let Reply::Sorted { unread, .. } = next() else { panic!("not sorted") };
+    assert_eq!(unread, [], "under a filter that left the N/A out, a sort says nothing of it");
     let Reply::FilterAsked { asked, .. } = filter(10, "zip = true", chosen(0, Chose::Forget)) else { panic!("not asked") };
     assert_eq!(asked[0].mismatch, "text-boolean", "true against a text column is asked about too");
     let Reply::Filtered { rows, said, .. } = filter(11, "zip = true", chosen(0, Chose::Booleans)) else { panic!("not filtered") };
@@ -1283,5 +1287,81 @@ fn a_filter_cancelled_through_the_reader_while_it_runs_stops() {
     reader.ask(GridMessage::Rows { seq: 3, from: 0, to: 3, left: 0, right: 2 });
     let Reply::Rows { lines, .. } = next() else { panic!("not rows") };
     assert_eq!(texts(&lines), [["3", "b"], ["2", "a"]], "the earlier filter's rows, as they were");
+}
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_filter_cancelled_while_it_counts_is_answered_stopped_and_changes_nothing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let folder = Folder::new("cancel-counting");
+    let path = folder.write("t.csv", "zip,n\n1,3\nN/A,1\n3,2\n");
+    let (paused, held) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    let (armed, wait) = (Arc::new(AtomicBool::new(false)), Mutex::new(wait));
+    let arm = armed.clone();
+    let stop = table::Stop::hooked(move |_| {
+        if arm.swap(false, Ordering::SeqCst) {
+            let _ = paused.send(());
+            let _ = wait.lock().unwrap().recv();
+        }
+    });
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let cancels = Arc::new(Cancels::default());
+    let shared = cancels.clone();
+    let worker = std::thread::spawn(move || {
+        let mut table = Table::open(&path).unwrap();
+        table.stop_with(stop);
+        answer(&mut Sheet::new(table), "t.csv", true, &shared, &taken, &move |r| drop(to.send(r)));
+    });
+    asks.send(GridMessage::Sort { seq: 1, col: 1, row: 0 }).unwrap();
+    assert!(matches!(replies.recv().unwrap(), Reply::Sorted { seq: 1, .. }), "control: the table held, sorted by n");
+    armed.store(true, Ordering::SeqCst);
+    asks.send(GridMessage::Filter { seq: 2, text: "zip > 1".into(), row: 0, choose: vec![Chosen { column: 0, choice: Chose::Numbers }] })
+        .unwrap();
+    held.recv().unwrap();
+    cancels.cancel(2);
+    go.send(()).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::FilterStopped { seq: 2 }, "stopped while counting zip's cells, before any rows changed");
+    asks.send(GridMessage::Rows { seq: 3, from: 0, to: 5, left: 0, right: 2 }).unwrap();
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["N/A", "1"], ["3", "2"], ["1", "3"]], "the sort's rows, all of them, as they were");
+    drop(asks);
+    worker.join().unwrap();
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_reader_s_hold_holds_it_alone_and_a_cancel_lets_it_go() {
+    let folder = Folder::new("hold-cancel");
+    let path = folder.write("t.csv", "n\n1\n2\n");
+    let (reader, replies) = reader(path);
+    let next = || loop {
+        match replies.recv().unwrap() {
+            Reply::Counted { .. } | Reply::Opened { .. } | Reply::Rows { .. } => continue,
+            other => return other,
+        }
+    };
+    let (said, held) = mpsc::channel();
+    reader.hold(move || {
+        let _ = said.send(());
+    });
+    reader.ask(GridMessage::Filter { seq: 1, text: "n > 1".into(), row: 0, choose: vec![] });
+    held.recv().unwrap();
+    let other = Folder::new("hold-other");
+    let (other_reader, other_replies) = super::tests::reader(other.write("o.csv", "n\n5\n"));
+    other_reader.ask(GridMessage::Filter { seq: 1, text: "n > 1".into(), row: 0, choose: vec![] });
+    let answered = loop {
+        match other_replies.recv().unwrap() {
+            Reply::Counted { .. } | Reply::Opened { .. } => continue,
+            other => break other,
+        }
+    };
+    assert!(matches!(answered, Reply::Filtered { seq: 1, .. }), "another reader isn't held");
+    reader.cancel(1);
+    assert_eq!(next(), Reply::FilterStopped { seq: 1 }, "the cancel let the held reader go, and stopped its filter");
 }
 ```

@@ -2447,7 +2447,7 @@ fn a_filter_outside_the_subset_is_an_error_saying_why() {
     assert_eq!(parsed_error("ok NOT LIKE 't%'"), "ok is a true or false column; LIKE only works on text");
     assert_eq!(parsed_error("name LIKE name"), "name LIKE name: LIKE takes a column and a pattern in single quotes");
     assert_eq!(parsed_error("'a' LIKE name"), "'a' LIKE name: LIKE takes a column and a pattern in single quotes");
-    assert_eq!(parsed_error("name LIKE 'a' ESCAPE '!!'"), "ESCAPE takes one character in single quotes");
+    assert_eq!(parsed_error("name LIKE 'a' ESCAPE '!!'"), "ESCAPE takes one character in single quotes, or none ('')");
     let deep = format!("{}n = 1{}", "(".repeat(100), ")".repeat(100));
     assert_eq!(parsed_error(&deep), "the filter is nested too deeply");
 }
@@ -2756,6 +2756,9 @@ fn a_value_that_doesnt_fit_its_column_is_asked_about_or_settled_by_the_column_s_
     let r = read("age = '5'", &none);
     assert_eq!(r.asked, [Asked { column: 1, name: "age".into(), mismatch: Mismatch::NumberText, value: "5".into() }]);
     assert_eq!(r.asked[0].to_string(), "age holds numbers; '5' is text");
+    let r = read("zip = TRUE", &none);
+    assert_eq!(r.asked[0].value, "TRUE", "a bare boolean keeps the case it was typed in");
+    assert_eq!(read("zip = True", &text).text, "zip = 'True'", "and compared as text, the text is as typed");
     let number = Choices::from([(1, Choice::Number)]);
     let r = read("age = '5'", &number);
     assert_eq!((r.text.as_str(), r.filter), ("age = 5", Some(cmp(1, Op::Eq, "5"))));
@@ -2824,6 +2827,7 @@ fn a_like_pattern_may_not_end_in_its_escape_character() {
     assert_eq!(like("name LIKE 'a\\\\'"), "a\\\\", "an escaped backslash is a backslash");
     assert_eq!(like("name LIKE '\\a'"), "a", "an escape before another character is that character, as PostgreSQL");
     assert_eq!(like("name LIKE '!a' ESCAPE '!'"), "a");
+    assert_eq!(like("name LIKE 'a\\%' ESCAPE ''"), "a\\\\%", "ESCAPE '': no escape character, a backslash is itself");
 }
 
 #[test]

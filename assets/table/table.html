@@ -520,7 +520,7 @@ body { display: flex; flex-direction: column; }
     } else if (reply.type === "filter-failed" && !queued.some((q) => q.filter !== undefined)) {
       say(reply.message);
     } else if (reply.type === "filter-asked" && !queued.some((q) => q.filter !== undefined)) {
-      say(askedLines(reply.asked, sentFilter));
+      say(askedLines(reply.asked, sentFilter).concat(filterLines));
     }
     if (queued.length) change(queued.shift());
   }
@@ -714,12 +714,12 @@ body { display: flex; flex-direction: column; }
   // Change (forget) also puts back in the field the text the user typed
   // before a rewrite, and clears the line it said, so a later sort
   // doesn't say the forgotten choice again.
-  const choose = (label, text, column, choice) => ({
+  const choose = (label, text, column, choice, still) => ({
     label,
     act: () => {
       if (choice === "forget") {
         filter.value = text;
-        filterLines = [];
+        filterLines = still ? [{ text: `Rows still filtered with ${still}; answer above to change.`, buttons: [] }] : [];
       }
       for (let i = queued.length - 1; i >= 0; i -= 1) if (queued[i].filter !== undefined) queued.splice(i, 1);
       change({ filter: text, choose: [{ column, choice }] });
@@ -740,7 +740,9 @@ body { display: flex; flex-direction: column; }
   }
   function saidLines(said, ranFrom) {
     return (Array.isArray(said) ? said : []).map((s) => {
-      const change = choose("Change", ranFrom, s.column, "forget");
+      const how = s.choice === "numbers" ? `${s.name} compared as numbers` : s.choice === "booleans" ? `${s.name} compared as true or false`
+        : s.choice === "text" ? `${s.name} compared as text` : `${s.name}'s '${s.value}' used as the number ${s.value}`;
+      const change = choose("Change", ranFrom, s.column, "forget", how);
       if (s.choice === "numbers" || s.choice === "booleans") {
         const what = s.choice === "numbers" ? ["a number", "numbers"] : ["true or false", "true or false"];
         const out = typeof s.unread === "number" && s.unread > 0
@@ -758,8 +760,8 @@ body { display: flex; flex-direction: column; }
     const where = name === undefined ? "" : ` in ${name}`;
     const head = `${plural(count, "cell", "cells")}${where} ${count === 1 ? `isn't ${what[0]}` : `aren't ${what[1]}`}`;
     if (kept === 0) return `${head}: ${out}`;
-    if (left === 0) return `${head}: read as empty`;
-    return `${head}: ${fmt(left)} ${out}, ${fmt(kept)} read as empty`;
+    if (left === 0) return `${head}: in rows kept anyway`;
+    return `${head}: ${fmt(left)} ${out}, ${fmt(kept)} in rows kept anyway`;
   }
   const one = { numbers: "a number", dates: "a date", times: "a time", "true or false": "true or false" };
   function unreadLines(unread, out) {
@@ -775,7 +777,8 @@ body { display: flex; flex-direction: column; }
   // overflows its three lines, so it can be scrolled from the keyboard.
   function say(message) {
     const note = $("note");
-    const hadFocus = note.contains(document.activeElement);
+    const focused = document.activeElement;
+    const hadFocus = note.contains(focused);
     const lines = typeof message === "string" ? (message === "" ? [] : [{ text: message, buttons: [] }]) : message;
     note.replaceChildren(...lines.map((line) => {
       const div = document.createElement("div");
@@ -798,7 +801,7 @@ body { display: flex; flex-direction: column; }
     if (lines.length && note.scrollHeight > note.clientHeight) note.tabIndex = 0;
     else note.removeAttribute("tabindex");
     // A button that had the focus is gone with the line: the field takes it.
-    if (hadFocus) filter.focus();
+    if (hadFocus && !focused.isConnected) filter.focus();
   }
   function wanted() {
     for (let i = queued.length - 1; i >= 0; i -= 1) if (queued[i].filter !== undefined) return queued[i].filter;

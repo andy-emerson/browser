@@ -3108,7 +3108,7 @@ pub struct Whole {
     text: bool,
     batches: Vec<RecordBatch>,
     starts: Vec<usize>,
-    mended: std::sync::Mutex<Vec<(ArrayRef, ArrayRef)>>,
+    mended: std::sync::Mutex<std::collections::HashMap<usize, Mended>>,
     #[cfg(feature = "test-hooks")]
     parses: std::sync::atomic::AtomicUsize,
 }
@@ -3641,26 +3641,41 @@ fn read_as(values: &ArrayRef, kind: ReadAs) -> (ArrayRef, Vec<bool>) {
     (read, bad)
 }
 
+struct Mended {
+    _given: ArrayRef,
+    own: ArrayRef,
+    _reserved: Option<Reservation<'static>>,
+}
+
 impl Whole {
-    fn mended(&self, column: ArrayRef) -> ArrayRef {
-        let Some(dictionary) = column.as_any_dictionary_opt() else { return canonical(column) };
+    fn mended(&self, column: ArrayRef) -> Result<ArrayRef> {
+        let Some(dictionary) = column.as_any_dictionary_opt() else { return Ok(canonical(column)) };
         let values = dictionary.values();
         if !matches!(values.data_type(), DataType::Float16 | DataType::Float32 | DataType::Float64) {
-            return column;
+            return Ok(column);
         }
         let mut mended = self.mended.lock().unwrap_or_else(|e| e.into_inner());
-        let own = match mended.iter().find(|(given, _)| Arc::ptr_eq(given, values)) {
-            Some((_, own)) => own.clone(),
+        let key = Arc::as_ptr(values) as *const u8 as usize;
+        let own = match mended.get(&key) {
+            Some(m) => m.own.clone(),
             None => {
                 let own = canonical(values.clone());
-                mended.push((values.clone(), own.clone()));
+                let reserved = match Arc::ptr_eq(&own, values) {
+                    true => None,
+                    false => Some(
+                        MEMORY
+                            .reserve_within(own.get_array_memory_size() as u64, available_memory()?, 1.0)
+                            .map_err(|_| Error("too little memory is available now to compare this column".into()))?,
+                    ),
+                };
+                mended.insert(key, Mended { _given: values.clone(), own: own.clone(), _reserved: reserved });
                 own
             }
         };
         if Arc::ptr_eq(&own, values) {
-            return column;
+            return Ok(column);
         }
-        dictionary.with_values(own)
+        Ok(dictionary.with_values(own))
     }
 }
 
@@ -3823,7 +3838,7 @@ impl Whole {
     fn compared(&self, b: usize, col: usize) -> Result<ArrayRef> {
         let column = self.batches[b].column(col);
         if !self.text {
-            return Ok(self.mended(column.clone()));
+            return self.mended(column.clone());
         }
         Ok(canonical(parsed(column, self.schema.field(col).data_type())))
     }
@@ -4108,7 +4123,7 @@ fn parse_text(text: &str, schema: &Schema, choices: &Choices) -> Result<FilterRe
     if next != Token::EOF {
         return error(format!("the filter's condition ends before {}", cut_text(&next.to_string())));
     }
-    let r = Reading { schema, choices, found: Default::default() };
+    let r = Reading { schema, choices, text, found: Default::default() };
     let filter = filter_of(&expr, &r)?;
     let found = r.found.into_inner();
     let mut asked: Vec<Asked> = Vec::new();
@@ -4362,6 +4377,10 @@ fn value_for(r: &Reading, column: usize, (text, quoted, span, signed): (String, 
         _ => None,
     };
     if let (true, Some((mismatch, kind, read))) = (text_column, bare) {
+        let text = match mismatch {
+            Mismatch::TextBoolean => span_text(r.text, span).unwrap_or(text),
+            _ => text,
+        };
         return Ok(match choice {
             Some(c) if c == read => {
                 found.said.push(Said { column, choice: c, value: text.clone() });
@@ -4454,6 +4473,7 @@ pub struct FilterRead {
 struct Reading<'a> {
     schema: &'a Schema,
     choices: &'a Choices,
+    text: &'a str,
     found: std::cell::RefCell<Found>,
 }
 
@@ -4487,23 +4507,32 @@ fn number_literal(text: &str) -> bool {
         })
 }
 
+fn char_at(chars: &[char], line: u64, column: u64) -> Option<usize> {
+    let (mut l, mut c) = (1u64, 1u64);
+    for (i, ch) in chars.iter().enumerate() {
+        if l == line && c == column {
+            return Some(i);
+        }
+        if *ch == '\n' {
+            l += 1;
+            c = 1;
+        } else {
+            c += 1;
+        }
+    }
+    (l == line && c == column).then_some(chars.len())
+}
+
+fn span_text(text: &str, span: sqlparser::tokenizer::Span) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let start = char_at(&chars, span.start.line, span.start.column)?;
+    let end = char_at(&chars, span.end.line, span.end.column)?;
+    (start <= end).then(|| chars[start..end].iter().collect())
+}
+
 fn rewritten(text: &str, mut edits: Vec<Edit>) -> String {
     let chars: Vec<char> = text.chars().collect();
-    let at = |line: u64, column: u64| -> Option<usize> {
-        let (mut l, mut c) = (1u64, 1u64);
-        for (i, ch) in chars.iter().enumerate() {
-            if l == line && c == column {
-                return Some(i);
-            }
-            if *ch == '\n' {
-                l += 1;
-                c = 1;
-            } else {
-                c += 1;
-            }
-        }
-        (l == line && c == column).then_some(chars.len())
-    };
+    let at = |line: u64, column: u64| char_at(&chars, line, column);
     let mut places: Vec<(usize, usize, String)> = Vec::new();
     for edit in edits.drain(..) {
         let (Some(mut start), Some(end)) = (at(edit.span.start.line, edit.span.start.column), at(edit.span.end.line, edit.span.end.column))
@@ -4549,7 +4578,8 @@ fn like(
     let pattern = match escape.map(side) {
         None => escaped(&text, '\\')?,
         Some(Side::Value { text: e, quoted: true, .. }) if e.chars().count() == 1 => escaped(&text, e.chars().next().unwrap_or('\\'))?,
-        Some(_) => return error("ESCAPE takes one character in single quotes"),
+        Some(Side::Value { text: e, quoted: true, .. }) if e.is_empty() => text.replace('\\', "\\\\"),
+        Some(_) => return error("ESCAPE takes one character in single quotes, or none ('')"),
     };
     Ok(Filter::Like { column, pattern })
 }

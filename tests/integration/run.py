@@ -42003,8 +42003,9 @@ def scenario_table_filter_loud():
           "1 cell in price isn't a number: left out." in (pn.get("note") or ""), pn.get("note"))
     ch = seen.get("change back") or {}
     check(f"{label}: Change after a rewrite puts back the text the user typed, and asks again",
-          ch.get("filter") == "zip >= 90001" and (ch.get("note_buttons") or []) == ["Compare as numbers", "Compare as text"],
-          (ch.get("filter"), ch.get("note_buttons")))
+          ch.get("filter") == "zip >= 90001" and (ch.get("note_buttons") or []) == ["Compare as numbers", "Compare as text"]
+          and "Rows still filtered with zip compared as text; answer above to change." in (ch.get("note") or ""),
+          (ch.get("filter"), ch.get("note_buttons"), ch.get("note")))
 
 
 def scenario_table_filter_keys():
@@ -42108,27 +42109,27 @@ def scenario_table_filter_typing():
             return
         # One: more typed while the filter is held.
         t = time.time()
-        st.send("grid-hold")
-        if not logged(is_event("grid-hold"), "the hold armed", after=t):
+        st.send("grid-hold", "e1")
+        if not logged(is_event("grid-hold", entry="e1", table=True), "the hold armed", after=t):
             return
         t = grid_filter_typed(st, wid, grid_probe(st, "typing one"), "n > 9", "typing one", replace=True)
-        if not (t and logged(is_event("grid-held"), "the filter held", after=t)):
+        if not (t and logged(is_event("grid-held", entry="e1"), "the filter held", after=t)):
             return
         xdo("key", "End")
         xdo("type", " AND n < 50")
         if not field(st, "typing one more", "n > 9 AND n < 50"):
             return
         r = time.time()
-        st.send("grid-release")
+        st.send("grid-release", "e1")
         one = table_reply("e1", "filtered", r, "the held filter answered")
         seen["one"] = one and next((p for p in (grid_probe(st, f"typing one after {k}") for k in range(40)) if (p or {}).get("busy") == ""), None)
         # Two: a newer filter waiting, and the sent text typed back.
         t = time.time()
-        st.send("grid-hold")
-        if not logged(is_event("grid-hold"), "the hold armed again", after=t):
+        st.send("grid-hold", "e1")
+        if not logged(is_event("grid-hold", entry="e1", table=True), "the hold armed again", after=t):
             return
         t = grid_filter_typed(st, wid, grid_probe(st, "typing two"), "zip > 5", "typing two", replace=True)
-        if not (t and logged(is_event("grid-held"), "the second filter held", after=t)):
+        if not (t and logged(is_event("grid-held", entry="e1"), "the second filter held", after=t)):
             return
         xdo("key", "ctrl+a")
         xdo("type", "zip > 7")
@@ -42140,7 +42141,7 @@ def scenario_table_filter_typing():
         if not field(st, "typing two back", "zip > 5"):
             return
         r = time.time()
-        st.send("grid-release")
+        st.send("grid-release", "e1")
         first = table_reply("e1", "filtered", r, "the held filter answered")
         second = first and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "filtered"
                                   and e["detail"]["seq"] > first["detail"]["seq"], "the waiting filter answered", after=first["t"])

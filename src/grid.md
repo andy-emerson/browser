@@ -720,21 +720,32 @@ impl Source for Sheet {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Count {
+    Filter,
+    Sort,
+}
+
 impl Sheet {
-    fn unread_in(&mut self, column: usize, kind: Option<ReadAs>, filtered: bool, stop: &table::Stop) -> Option<Unread> {
-        let held = self.held.as_ref()?;
-        let bad = match self.unread.get(&(column, kind)) {
-            Some(bad) => bad.clone(),
-            None => {
-                let bad = held.whole.unreadable(column, kind, stop).ok()?;
-                self.unread.insert((column, kind), bad.clone());
-                bad
+    fn masks(&mut self, wanted: &[(usize, Option<ReadAs>)], stop: &table::Stop) -> table::Result<()> {
+        let Some(held) = self.held.as_ref() else { return Ok(()) };
+        for &(column, kind) in wanted {
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.unread.entry((column, kind)) {
+                entry.insert(held.whole.unreadable(column, kind, stop)?);
             }
-        };
-        let count = bad.count_set_bits();
-        let kept = match (filtered, &held.kept) {
-            (true, Some(kept)) => kept.iter().filter(|&&r| (r as usize) < bad.len() && bad.value(r as usize)).count(),
-            _ => 0,
+        }
+        Ok(())
+    }
+
+    fn unread_in(&self, column: usize, kind: Option<ReadAs>, count: Count) -> Option<Unread> {
+        let held = self.held.as_ref()?;
+        let bad = self.unread.get(&(column, kind))?;
+        let in_kept = held.kept.as_ref().map(|kept| kept.iter().filter(|&&r| (r as usize) < bad.len() && bad.value(r as usize)).count());
+        let (count, kept) = match (count, in_kept) {
+            (Count::Filter, Some(in_kept)) => (bad.count_set_bits(), in_kept),
+            (Count::Filter, None) => (bad.count_set_bits(), 0),
+            (Count::Sort, Some(in_kept)) => (in_kept, 0),
+            (Count::Sort, None) => (bad.count_set_bits(), 0),
         };
         let field = held.whole.schema().fields().get(column)?;
         let what = match (kind, field.data_type()) {
@@ -754,7 +765,11 @@ impl Sorts for Sheet {
 
     fn unread(&mut self, columns: &[usize]) -> Vec<Unread> {
         let stop = self.reader.clone();
-        columns.iter().filter_map(|&column| self.unread_in(column, None, false, &stop)).collect()
+        let wanted: Vec<(usize, Option<ReadAs>)> = columns.iter().map(|&c| (c, None)).collect();
+        if self.masks(&wanted, &stop).is_err() {
+            return Vec::new();
+        }
+        columns.iter().filter_map(|&column| self.unread_in(column, None, Count::Sort)).collect()
     }
 
     fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop, choose: &[Chosen]) -> Result<Filtered, NotFiltered> {
@@ -787,25 +802,40 @@ impl Sorts for Sheet {
         if let Some(filter) = &filter {
             self.table.check_filter(filter).map_err(NotFiltered::Wrong)?;
         }
+        let read_as = |choice: Choice| match choice {
+            Choice::Numbers => Some(ReadAs::Numbers),
+            Choice::Booleans => Some(ReadAs::Booleans),
+            _ => None,
+        };
+        let as_kind: Vec<(usize, Option<ReadAs>)> =
+            read.said.iter().filter_map(|s| read_as(s.choice).map(|kind| (s.column, Some(kind)))).collect();
+        let named: Vec<usize> = filter.iter().flat_map(|f| f.named()).filter(|c| !as_kind.iter().any(|(k, _)| k == c)).collect();
+        let wanted: Vec<(usize, Option<ReadAs>)> = as_kind.iter().copied().chain(named.iter().map(|&c| (c, None))).collect();
+        let counting = self.reader.or(cancel);
+        let was_held = self.held.is_some();
+        if was_held {
+            self.masks(&wanted, &counting).map_err(|e| NotFiltered::NotHeld(NotHeld::Failed(e)))?;
+        }
         let keys = self.held.as_ref().map(|h| h.keys.clone()).unwrap_or_default();
         let before = self.held.as_ref().map(|h| h.whole.row_count());
         self.table.stop_with(self.reader.or(cancel));
         let arranged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.arrange(&keys, Some(filter.as_ref()), row)));
         self.table.stop_with(self.reader.clone());
         let row = arranged.unwrap_or_else(|panic| std::panic::resume_unwind(panic)).map_err(NotFiltered::NotHeld)?;
+        if !was_held {
+            if let Err(e) = self.masks(&wanted, &counting) {
+                self.held = None;
+                return Err(NotFiltered::NotHeld(NotHeld::Failed(e)));
+            }
+        }
         let (rows, total) = match (&self.held, before) {
             (Some(held), _) => (Some(held.order().len()), Some(held.whole.row_count())),
             (None, total) => (total, total),
         };
-        let counting = self.reader.or(cancel);
         let mut said = Vec::new();
         for s in &read.said {
-            let read_as = match s.choice {
-                Choice::Numbers => Some(ReadAs::Numbers),
-                Choice::Booleans => Some(ReadAs::Booleans),
-                _ => None,
-            };
-            let counted = read_as.and_then(|kind| self.unread_in(s.column, Some(kind), true, &counting));
+            let read_as = read_as(s.choice);
+            let counted = read_as.and_then(|kind| self.unread_in(s.column, Some(kind), Count::Filter));
             let choice = match s.choice {
                 Choice::Numbers => "numbers",
                 Choice::Booleans => "booleans",
@@ -819,9 +849,7 @@ impl Sorts for Sheet {
             };
             said.push(Said { column: s.column, name: name(s.column), choice, value: shown(&s.value), unread, kept });
         }
-        let read_as: Vec<usize> = read.said.iter().filter(|s| matches!(s.choice, Choice::Numbers | Choice::Booleans)).map(|s| s.column).collect();
-        let named: Vec<usize> = filter.iter().flat_map(|f| f.named()).filter(|c| !read_as.contains(c)).collect();
-        let unread = named.iter().filter_map(|&column| self.unread_in(column, None, true, &counting)).collect();
+        let unread = named.iter().filter_map(|&column| self.unread_in(column, None, Count::Filter)).collect();
         Ok(Filtered { row, rows, total, text: read.text, said, unread })
     }
 }
@@ -1008,6 +1036,8 @@ pub struct Reader {
     asks: mpsc::Sender<GridMessage>,
     stop: table::Stop,
     cancels: std::sync::Arc<Cancels>,
+    #[cfg(feature = "test-hooks")]
+    hold: std::sync::Arc<hold::Gate>,
 }
 
 #[derive(Debug, Default)]
@@ -1047,15 +1077,30 @@ impl Cancels {
 impl Reader {
     pub fn open(path: PathBuf, judged: Option<Reach>, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
         #[cfg(not(feature = "test-hooks"))]
-        let stop = table::Stop::default();
+        return Reader::start(path, judged, table::Stop::default(), reply);
         #[cfg(feature = "test-hooks")]
-        let stop = table::Stop::hooked(|_| hold::at_check());
-        Reader::start(path, judged, stop, reply)
+        {
+            let gate = std::sync::Arc::new(hold::Gate::default());
+            let held = gate.clone();
+            let mut reader = Reader::start(path, judged, table::Stop::hooked(move |_| held.at_check()), reply);
+            reader.hold = gate;
+            reader
+        }
     }
 
     #[cfg(feature = "test-hooks")]
     pub fn open_stopped(path: PathBuf, stop: table::Stop, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
         Reader::start(path, None, stop, reply)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn hold(&self, on_held: impl Fn() + Send + 'static) {
+        self.hold.arm(on_held);
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn release(&self) {
+        self.hold.release();
     }
 
     fn start(path: PathBuf, judged: Option<Reach>, stop: table::Stop, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
@@ -1069,11 +1114,19 @@ impl Reader {
         if let Err(e) = started {
             reply(Reply::Failed { name, message: format!("the file's reader couldn't start: {e}") });
         }
-        Reader { asks, stop, cancels }
+        Reader {
+            asks,
+            stop,
+            cancels,
+            #[cfg(feature = "test-hooks")]
+            hold: Default::default(),
+        }
     }
 
     pub fn cancel(&self, seq: u64) {
         self.cancels.cancel(seq);
+        #[cfg(feature = "test-hooks")]
+        self.hold.release();
     }
 
     pub fn ask(&self, message: GridMessage) {
@@ -1089,6 +1142,8 @@ impl Reader {
 impl Drop for Reader {
     fn drop(&mut self) {
         self.stop.stop();
+        #[cfg(feature = "test-hooks")]
+        self.hold.release();
     }
 }
 
@@ -1295,34 +1350,36 @@ pub mod hold {
 
     type Held = Box<dyn Fn() + Send>;
 
-    struct Gate {
-        armed: Option<Held>,
-        held: bool,
+    #[derive(Default)]
+    pub struct Gate {
+        state: Mutex<(Option<Held>, bool)>,
+        open: Condvar,
     }
 
-    static GATE: Mutex<Gate> = Mutex::new(Gate { armed: None, held: false });
-    static OPEN: Condvar = Condvar::new();
+    impl Gate {
+        fn state(&self) -> std::sync::MutexGuard<'_, (Option<Held>, bool)> {
+            self.state.lock().unwrap_or_else(|e| e.into_inner())
+        }
 
-    fn gate() -> std::sync::MutexGuard<'static, Gate> {
-        GATE.lock().unwrap_or_else(|e| e.into_inner())
-    }
+        pub fn arm(&self, on_held: impl Fn() + Send + 'static) {
+            self.state().0 = Some(Box::new(on_held));
+        }
 
-    pub fn arm(on_held: impl Fn() + Send + 'static) {
-        gate().armed = Some(Box::new(on_held));
-    }
+        pub fn release(&self) {
+            let mut state = self.state();
+            state.0 = None;
+            state.1 = false;
+            self.open.notify_all();
+        }
 
-    pub fn release() {
-        gate().held = false;
-        OPEN.notify_all();
-    }
-
-    pub(super) fn at_check() {
-        let mut gate = gate();
-        let Some(on_held) = gate.armed.take() else { return };
-        gate.held = true;
-        on_held();
-        while gate.held {
-            gate = OPEN.wait(gate).unwrap_or_else(|e| e.into_inner());
+        pub(super) fn at_check(&self) {
+            let mut state = self.state();
+            let Some(on_held) = state.0.take() else { return };
+            state.1 = true;
+            on_held();
+            while state.1 {
+                state = self.open.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
         }
     }
 }
