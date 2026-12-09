@@ -11158,11 +11158,19 @@ page draws carries `data-mako`, so markup in a cell's text, if it were
 ever read as markup, would show here); and each element the page draws
 that is on screen, by its `data-mako` (`cell`, `error-row`,
 `row-number`, `letter`; a column's header, `name`, and in it its
-`sort-button`, `name-text` and `sort-mark`; and the strip that holds the
-headers, `heads` and `strip`), with its row and column, its text, whether it is
-marked cut or selected, its `aria-sort` (a header's) and `aria-label` (a
-header's button), whether it has the focus, and its rectangle as `[x, y, width, height]` in
+`sort-button`, `name-text` and `sort-mark`; the strip that holds the
+headers, `heads` and `strip`; and `full`, the box showing the selected
+cell's whole value), with its row and column, its text, whether it is
+marked cut, selected or banded (`band`: in the selected cell's row or
+column), its `aria-sort` (a header's), `aria-label` (a header's button)
+and `aria-hidden` (`hidden`), whether it has the focus, its sizes
+(`size`: `[scrollWidth, scrollHeight, clientWidth, clientHeight,
+scrollTop]`, so a test sees the box scroll), and its rectangle as `[x, y, width, height]` in
 the window's coordinates (the view's place added), for the tests to click;
+the status region's text, which a screen reader reads for the selected
+cell (`said`); the length of the text selected in the page (`chosen`);
+the pane's size (`view`: `[width, height]`), so a test can tell the box
+stays in it;
 and, for where the keyboard is in the page, the focused element
 (`active`: its `data-mako`, else its id or tag) and whether the document
 has the focus (`document`), so a focus on a header the strip doesn't show

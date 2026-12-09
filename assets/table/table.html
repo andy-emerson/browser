@@ -76,7 +76,8 @@ body { display: flex; flex-direction: column; }
    Sidebar's ground in its muted grey, with its line; the selected cell
    outlined in a dark grey (light in the dark scheme), and its column's
    letter and row's number on the Sidebar's selected grey, edged in the
-   outline's grey on the side toward the cell. */
+   outline's grey on the side toward the cell, and the rest of its row
+   and column banded (.band). */
 #grid { position: relative; flex: 1; min-height: 0; }
 #scroller { position: absolute; inset: 0; overflow: auto; }
 #content { position: relative; }
@@ -107,15 +108,31 @@ body { display: flex; flex-direction: column; }
 .mark { flex: none; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .mark:empty { display: none; }
 .selected { outline: 2px solid var(--mark); outline-offset: -2px; }
+/* The selected cell's row and column, the cell aside, banded on the
+   Sidebar's ground so the eye finds them across the grid: one step off
+   the cells' white (dark: the bar's field), lighter than the headers'
+   selected grey. Its lines are the Sidebar's, a step darker than the
+   grid's, so they show on it as the grid's do on white. A background
+   colour, so a cut cell's corner mark (a background image) still shows
+   on it. */
 .band { background-color: var(--chrome); border-color: var(--line); }
+/* The selected cell's whole value, when the cell can't show it all: a
+   box at the cell, over its neighbours, as a spreadsheet's editor opens
+   over them. On the cells' ground, outlined as the selection (more
+   thickly while it has the focus); at least the cell's width, wrapping
+   at FULL_WIDTH and scrolling past FULL_ROWS (both less where the data
+   area is smaller), and moved left or up to stay inside it (place,
+   below). */
 #full { position: absolute; z-index: 2; width: max-content; padding: 0 6px 1px; line-height: 21px; white-space: pre-wrap;
   overflow-wrap: anywhere; overflow: hidden auto; background: var(--field); outline: 2px solid var(--mark); outline-offset: -2px;
   user-select: text; unicode-bidi: isolate; }
 #full:focus { outline-width: 3px; outline-offset: -3px; }
+/* Read by assistive technology, not shown (#said). */
 .sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A value the reader cut shows as cut: its text ends in the reader's
-   ellipsis, and the cell is marked in its corner, a small triangle in a
-   quiet grey. */
+   ellipsis, and the cell is marked in its corner, a small triangle in the
+   muted grey (at least 3:1 against the cells' and the band's grounds,
+   light and dark; the quiet grey was 2.56:1 on the band). */
 .cut { background-image: linear-gradient(225deg, var(--muted) 5px, transparent 5px); }
 /* A row the reader couldn't read: one cell across the row, its error in
    the muted grey and italic, on light diagonal stripes, so it reads as
@@ -147,6 +164,9 @@ body { display: flex; flex-direction: column; }
 </div>
 <div id="note" aria-live="polite"></div>
 <div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div><div id="full" data-mako="full" aria-hidden="true" hidden></div></div></div></div></div>
+<!-- The selected cell's name and value, for a screen reader (the box
+     shows the value, and is hidden from it as a copy until it has the
+     focus). -->
 <div id="said" class="sr" role="status"></div>
 <div id="status" role="status">Opening…</div>
 <main id="failed" hidden>
@@ -167,6 +187,10 @@ body { display: flex; flex-direction: column; }
   // Past that (about 360,000 rows) the scroll position is scaled to the
   // rows, so a file of any length scrolls end to end.
   const ROW = 22, HEAD = 2 * ROW, MAX_HEIGHT = 8000000;
+  // The widest the box showing a whole value is made (before it wraps),
+  // the most rows it is made tall (before it scrolls), and the most of a
+  // value the status region says (with its length after, so a long value
+  // isn't read out whole on every move).
   const FULL_WIDTH = 480, FULL_ROWS = 10, SAID_CHARS = 200;
   // How many rows and columns beyond those in view are asked for, and the
   // most one ask may hold (grid::MAX_ASK_ROWS, grid::MAX_ASK_COLUMNS).
@@ -190,6 +214,11 @@ body { display: flex; flex-direction: column; }
   // with a sort's.
   let whole = null, applied = "", sentFilter = "", sentKind = "", filterLines = [];
   const queued = [];
+  // cellSeq: the last `cell` ask's; held: the value its answer gave
+  // ({seq, row, col, text}, text null for none), shown and said until
+  // the next answer, so moving between two long cells doesn't blink;
+  // fit: the box's measure for held (place); limit: the reader's cut;
+  // paneW, paneH: the pane's size, as layout set it.
   let cellSeq = 0, held = null, fit = null, limit = 0, paneW = 0, paneH = 0;
 
   const fmt = (n) => n.toLocaleString("en-US");
@@ -329,6 +358,14 @@ body { display: flex; flex-direction: column; }
     ask(first, first + screenRows, c0, c1);
   }
 
+  // The box with held's value, placed at its cell (at: the cell's
+  // element and place in the pane, null when it isn't drawn), if the cell
+  // doesn't show that value all: its text was cut for the grid
+  // (grid::shown, at GRID_CHARS), or is wider than the cell. Whether it
+  // shows and its size are measured once for each answer, cell width and
+  // pane size (fit), the box laid out first so it is moved left or up
+  // only as far as it must be to stay in the data area; a render that
+  // only scrolls just moves it, reading no layout.
   function place(at) {
     const box = $("full");
     if (!at || !held || !held.text) {
@@ -358,6 +395,7 @@ body { display: flex; flex-direction: column; }
     box.style.top = clamp(at.y, HEAD, paneH - fit.bh) + "px";
   }
 
+  // The box hidden, and the focus given back to the page if it had it.
   function hideBox() {
     const box = $("full");
     if (box.hidden) return;
@@ -601,6 +639,11 @@ body { display: flex; flex-direction: column; }
     select(0, 0);
   }
 
+  // The selected cell's answer: its value into the box (scrolled back to
+  // its start for another cell or value), and its name and value into the
+  // status region: the value whole up to SAID_CHARS, else its start, "…"
+  // and its length; "empty"; or its error. The region is set only when
+  // that text changes, so it isn't read out again for the same cell.
   function showCell(reply) {
     const text = typeof reply.text === "string" ? reply.text : null;
     const box = $("full");
@@ -731,8 +774,12 @@ body { display: flex; flex-direction: column; }
     render();
   }).observe(scroller);
 
-  // A click selects the cell under it. Like a key, it cancels a jump to
-  // the end still waiting on the count: the user has chosen another cell.
+  // A click selects the cell under it (and asks nothing again if it is
+  // the selected one). Like a key, it cancels a jump to the end still
+  // waiting on the count: the user has chosen another cell. The box
+  // doesn't hide the cells under it from a click, except on its scroll
+  // bar, and inside it while it has the focus, where a click and drag
+  // selects its text; a click elsewhere then takes the focus from it.
   pane.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !columns.length) return;
     const full = $("full");
@@ -763,6 +810,12 @@ body { display: flex; flex-direction: column; }
   document.addEventListener("keydown", (e) => {
     if (!columns.length || e.altKey) return;
     const composing = e.isComposing || e.keyCode === 229;
+    // The box, with the focus, has the keys: the arrows and Page Up and
+    // Down scroll it (the engine's own), Ctrl+A selects its text, and
+    // Escape, Enter or F2 give the focus back to the grid (Escape here
+    // never clears the filter). Enter or F2 with the focus on the grid
+    // (not the filter field, a header or the message's buttons), with the
+    // box showing, puts the focus in it.
     const full = $("full");
     if (e.target === full) {
       if (e.key === "Escape" || e.key === "Enter" || e.key === "F2") {
@@ -939,6 +992,8 @@ body { display: flex; flex-direction: column; }
     else for (let i = queued.length - 1; i >= 0; i -= 1) if (queued[i].filter !== undefined) queued.splice(i, 1);
   }
 
+  // The box takes the focus (Enter, F2, or a double-click on it), shown
+  // to assistive technology while it has it.
   function openBox() {
     const full = $("full");
     full.tabIndex = -1;

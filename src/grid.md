@@ -105,9 +105,9 @@ ready, and ask for:
 - `rows`: rows `from` to `to` (`to` excluded), and of each the columns
   `left` to `right` (`right` excluded), all counted from 0;
 - `cell`: the value of row `row` in column `col`, whole as the reader
-  gives it (the page no longer asks for one: the bar, which showed it,
-  is the filter field, D255; left for W7's task 5, which shows long
-  values in the grid, to use or remove);
+  gives it, asked for each time the selection moves: the page shows it
+  whole at the cell when the cell can't, and says it for a screen reader
+  (the bar, which showed it before, is the filter field, D255);
 - `sort`: column `col`'s header was clicked (or pressed: Enter or Space
   on it), with the selected row, `row`, so the reply can say where that
   row's data went ("Sorting and filtering");
@@ -905,8 +905,8 @@ own:
   which the page aligns right), its row count when the file's footer
   gives it (Parquet and Arrow IPC; `rows`, none for CSV and JSON until
   counted), and the reader's cut, `limit` (`table::MAX_CHARS`), which
-  the page no longer shows (the bar's note on a cut value went with the
-  cell's value, D255; left for task 5, as `cell` is);
+  the page says for a screen reader of a value it cut ("more than 10,000
+  characters");
 - `failed`: the file couldn't be opened (a bad, truncated or wrong-format
   file, a file not there), with the reader's error: the page shows its
   error page instead of the grid;

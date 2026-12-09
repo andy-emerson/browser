@@ -39815,11 +39815,16 @@ def scenario_quit_command():
 #   (main.md's GRID): `name`, `value` and `note` (the query bar: the
 #   selected cell's name, its value, and the note beside it), `status`
 #   (the count), `failed`, `heading`, `file` and `message` (the error
-#   page), `strays` (elements in the drawing area that aren't the page's
-#   own), and `items`, each element drawn in view: {mako ("cell",
-#   "error-row", "row-number", "letter", "name", "corner"), row, col,
-#   text, cut, selected, rect (window coordinates)}. `grid` is null when
-#   the focused page isn't such a table.
+#   page), `said` (the status region a screen reader reads for the
+#   selected cell), `chosen` (the length of the text selected), `view`
+#   (the pane's width and height), `strays` (elements in the drawing area
+#   that aren't the page's own), and `items`, each element drawn in view:
+#   {mako ("cell", "error-row", "row-number", "letter", "name", "corner",
+#   "full": the box showing the selected cell's whole value, and the
+#   headers' parts), row, col, text, cut, selected, band (in the selected
+#   cell's row or column), hidden (aria-hidden), size (scroll and client
+#   width and height, and scrollTop), rect (window coordinates)}. `grid`
+#   is null when the focused page isn't such a table.
 #
 # The browser logs `grid-ready`, each `grid-ask` the page sends, and each
 # `grid-reply` the reader sends back ({type: opened, failed, counted,
