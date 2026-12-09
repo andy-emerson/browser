@@ -148,9 +148,14 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // anywhere but the notice sends `ask-dismissed`. A new question replaces
   // the last without a dismissal. Ordinary keys go to the shell and leave
   // the question up, so typing doesn't lose it; Escape isn't sent to the
-  // shell; F6 moves the keyboard to Open, then Tab, Return and Space work
-  // the buttons, and any other key goes back to the terminal (that key is
-  // lost). Open counts only for a press that began on it for this
+  // shell; F6 moves the keyboard to Open, then Tab and Shift+Tab move
+  // between Open and Dismiss (the page moves it: WebKitGTK would give
+  // Shift+Tab out of the view, and under Xvfb reports it as key
+  // "Unidentified", code "Tab"), Return and Space press, a modifier
+  // pressed alone does nothing, and any other key goes back to the
+  // terminal (that key is lost). Escape and F6 are taken from the shell
+  // only while a question shows: by design, so the question can be
+  // answered from the keyboard. Open counts only for a press that began on it for this
   // question, never one of a double click (detail > 1), so a Ctrl
   // double-click on a link can't land on Open; a keyboard press (detail
   // 0) counts. A notice of another kind (a paste too large) replaces a

@@ -5406,9 +5406,14 @@ def scenario_terminal_links():
     full address, with Open and Dismiss, each pressed by a real click:
     row 4: a key typed goes to the shell and the question stays, Escape
     dismisses and isn't typed; a click elsewhere dismisses; Dismissed
-    opens nothing; again, Open opens it. Row 6 (its password masked in
-    the question) opens by the keyboard, F6 then Return. Rows 4 and 7
-    asked in quick succession: Open answers the second, which opens.
+    opens nothing; F6, Tab, Space dismisses; a Ctrl double-click on a
+    link printed under where Open shows asks, and its second press, on
+    Open, opens nothing; a press begun on Open, released after another
+    question replaced it (the open-link step), opens nothing; F6, Tab,
+    Shift+Tab, Space opens it; again, Open opens it. Row 6 (its password masked in
+    the question) opens by the keyboard, F6 then Return. Two asks
+    back to back (the open-link step twice, no click): the second
+    replaces the first with no dismissal, and Open opens the second.
     Rows 0 and 1, public, never ask. Hovering row 0 (a URL in the text)
     shows its address; row 5, its password masked; row 9, an OSC 8 link
     whose host holds a right-to-left override, shows "Won't open:" and

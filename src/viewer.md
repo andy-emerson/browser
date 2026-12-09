@@ -739,8 +739,15 @@ characters. Every control, hidden or bidi character
 override can't reorder what is read; the parser already writes most of
 them as `%` escapes, and where it can't parse the address (a bidi
 override in a host, say), its own text is shown that way, the
-authority still whole and the password still masked. Such a link opens
-nothing (`terminal_link`), and its hover says so.
+authority still whole. Masking such text can't trust where the parser
+would end the authority, so it is conservative: everything from the
+first colon after `://` to the last `@` is masked, wherever a `/`, `?`
+or `#` falls in it (`https://u:p#w@x/` shows `https://u:•••@x/`), and
+the host shown is what follows that `@`. Such a link opens nothing
+(`terminal_link`), and its hover says so, and why (`link_refusal`: a
+space, a control, hidden or bidi character, which a masked password
+may hold out of sight; a file on another computer; or not a web or
+file address).
 
 ```rust
 pub const LINK_REST_SHOWN: usize = 200;

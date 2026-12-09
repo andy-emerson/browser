@@ -3813,8 +3813,14 @@ again.
 
 A hovered link's `hover-link` gets back what to show
 (`ToPage::LinkTarget`, `hover_link`): `viewer::link_display` of the
-address the link would open, or, for one that won't open (refused, or
-a folder the engine shows nothing for), the same after "Won't open:". A
+address the link would open, or, for one that won't open, the same
+after "Won't open:", with why on a second line: refused outright
+(`viewer::link_refusal`), a folder the engine shows nothing for, or
+refused by the typed checks (`TerminalLink::Typed`, the refusal's own
+reason, such as plain HTTP to a public site or a password at the
+safer form). The hover and the opening read one decision
+(`terminal_link_opens`), so a link the hover calls openable is one a
+Ctrl-click opens or asks about. A
 link the typed checks refuse is never asked about: it goes on to be
 refused as typed, below. Every link that opens, asked about or not
 (`open_link_lane`), is logged `terminal-link` and opened as New and
@@ -3988,7 +3994,8 @@ question, or the address to open. A password before a local host is a
 question only when the trust switch's member would let it load; at the
 safer form it is refused as typed. A question or an opening names the
 address the typed checks normalise (`ui::user_address`'s answer); one
-they refuse goes on as given, to be refused as typed.
+they refuse is `Typed`, with why, and goes on as given, to be refused
+as typed.
 `reaches_past_a_page` reads the
 address as the URL parser does, so the scheme's letter case doesn't
 matter.
@@ -10917,8 +10924,8 @@ message goes through. The targets are:
 - `focus-probe`: logs which view has the keyboard, and what each view's
   page says of its own focus (`log_focus_probe`), so the tests can check
   that only the active viewer has the keyboard and a live caret (D176).
-- `paste`, `type`, `screen` and `terminal-options`: act on the focused
-  terminal (`drive_terminal`).
+- `paste`, `type`, `screen`, `terminal-options` and `open-link`: act on
+  the focused terminal (`drive_terminal`).
 - `grid`: logs what the focused table's grid shows (`log_grid`), with the
   message as a label.
 - `blocklists-fetch`: both block lists are asked about now, whatever
@@ -11544,6 +11551,10 @@ focused page isn't a terminal:
   of a pair with no other half), which a JavaScript string can.
 - `type`: keystrokes, sent through its page as the page sends typed input.
 - `screen`: logs its text, as the page reports it.
+- `open-link`: the address given, sent by the terminal's page as its
+  `open-link` message, as a Ctrl-click on a link would send it: so a
+  test can ask a second question while the mouse is held on the first
+  one's Open, which no real pointer can.
 - `terminal-options`: logs xterm.js's font family and size, and its
   columns and rows (`terminal-options`), as the page's test hook reads
   them (`assets/terminal/test-hooks.js`): the font the settings gave
