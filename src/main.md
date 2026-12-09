@@ -409,6 +409,7 @@ struct Browser {
     settings_tab: ui::SettingsTabAsk,
     keys: ui::KeyWindows,
     proxy: EventLoopProxy<AppEvent>,
+    selection_asked: u64,
     menus: wrapper::MenuBar,
     bar: WebView,
     pane: WebView,
@@ -972,6 +973,7 @@ impl Browser {
             keys: ui::KeyWindows::default(),
             lists,
             proxy,
+            selection_asked: 0,
             menus,
             bar,
             pane,
@@ -3091,7 +3093,8 @@ impl Browser {
             ViewEvent::Terminal(TerminalMessage::PasteSelection {}) => self.paste_selection(key),
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
             ViewEvent::TerminalDrop(text) => self.paste_into_terminal(id, "terminal-drop", text),
-            ViewEvent::TerminalSelection(text) => self.paste_into_terminal(id, "terminal-selection", text),
+            ViewEvent::TerminalRefused(to) => self.refuse_in_terminal(id, "terminal-drop-refused", to),
+            ViewEvent::TerminalSelection { read, asked } => self.selection_read(id, read, asked),
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
             ViewEvent::Grid(message) => self.handle_grid(id, message),
             ViewEvent::TableReply(reply) => self.table_reply(id, reply),
@@ -3783,13 +3786,38 @@ impl Browser {
         let _ = t.view.evaluate_script(&ToPage::Paste(text).script());
     }
 
-    fn paste_selection(&self, key: &wrapper::ViewKey) {
+    fn refuse_in_terminal(&mut self, id: &str, what: &str, to: Option<ToPage>) {
+        let Some(Running::Terminal(t)) = self.running.get(id) else { return };
+        testlog::event!(what, { "entry": id });
+        if let Some(to) = to {
+            let _ = t.view.evaluate_script(&to.script());
+        }
+    }
+
+    fn paste_selection(&mut self, key: &wrapper::ViewKey) {
+        self.selection_asked += 1;
+        let asked = self.selection_asked;
         let to = wrapper::ViewSender::new(&key.page, key.gen, self.proxy.clone());
-        wrapper::read_selection(move |text| {
-            if let Some(text) = text.filter(|t| !t.is_empty()) {
-                to.send(ViewEvent::TerminalSelection(text));
+        wrapper::read_selection(move |read| to.send(ViewEvent::TerminalSelection { read, asked }));
+    }
+
+    fn selection_read(&mut self, id: &str, read: Option<viewer::Selection>, asked: u64) {
+        if asked != self.selection_asked {
+            testlog::event!("terminal-selection-stale", { "entry": id });
+            return;
+        }
+        match read {
+            None => {}
+            Some(viewer::Selection::Text(text)) if text.is_empty() => {}
+            Some(viewer::Selection::Text(text)) if text.len() > viewer::MAX_PASTE_BYTES => {
+                self.refuse_in_terminal(id, "terminal-selection-refused", Some(ToPage::TooLarge));
             }
-        });
+            Some(viewer::Selection::Text(text)) => self.paste_into_terminal(id, "terminal-selection", text),
+            Some(viewer::Selection::NotText) => {
+                let notice = ToPage::Notice(viewer::SELECTION_NOT_TEXT.to_string());
+                self.refuse_in_terminal(id, "terminal-selection-refused", Some(notice));
+            }
+        }
     }
 
     fn focus_ready_terminal(&self, id: &str) {
@@ -7197,15 +7225,6 @@ other.
 ```rust
 impl Browser {
     fn open_terminal(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender) -> bool {
-        let view = match wrapper::build_terminal(&self.container, to) {
-            Ok(v) => v,
-            Err(e) => {
-                open_failed(id, "terminal view failed", e);
-                return false;
-            }
-        };
-        chrome_nav(&view);
-        self.container.mark_keyboard(&view, ui::Holder::Terminal);
         let shell = self.ui.settings.shell.clone();
         let fell_back = match shell.as_str() {
             "" => None,
@@ -7218,6 +7237,20 @@ impl Browser {
             None if !shell.is_empty() && fell_back.is_none() => viewer::Program::Shell(&shell),
             None => viewer::Program::Account,
         };
+        let runs = match program {
+            viewer::Program::Account => viewer::default_shell(),
+            viewer::Program::Shell(p) => p.to_string(),
+            viewer::Program::Run(argv) => argv.first().map(|p| p.to_string()).unwrap_or_default(),
+        };
+        let view = match wrapper::build_terminal(&self.container, to, &runs) {
+            Ok(v) => v,
+            Err(e) => {
+                open_failed(id, "terminal view failed", e);
+                return false;
+            }
+        };
+        chrome_nav(&view);
+        self.container.mark_keyboard(&view, ui::Holder::Terminal);
         let pty = spawn_shell(id, program, to);
         if let (Some(why), None) = (fell_back, test) {
             testlog::event!("shell-fell-back", { "entry": id, "shell": shell, "why": why });

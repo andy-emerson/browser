@@ -91,13 +91,13 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // Safari 16.4 (macOS 13.3), and the minimum is macOS 13 (D155).
   // A pair is matched first and kept, so only a lone half is taken.
   const wellFormed = (s) => s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, (m) => (m.length === 2 ? m : ""));
+  const tooLarge = () => showNotice("Paste refused: it is larger than " + window.makoLimits.maxPaste / (1024 * 1024) + " MB.");
   const paste = (raw) => {
     hideNotice();
     const text = wellFormed(raw);
     if (!text) return;
-    const max = window.makoLimits.maxPaste;
-    if (new TextEncoder().encode(text).length > max) {
-      showNotice("Paste refused: it is larger than " + max / (1024 * 1024) + " MB.");
+    if (new TextEncoder().encode(text).length > window.makoLimits.maxPaste) {
+      tooLarge();
       return;
     }
     send({ type: "paste", data: text, bracketed: term.modes.bracketedPasteMode });
@@ -112,12 +112,12 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // can read: WebKit's own middle-click paste gives the paste event the
   // clipboard's text instead. So it is stopped here, at the button's
   // release, and Rust asked for the selection, which comes back through
-  // window.mako.paste. Not while a program has the mouse: xterm.js sends
-  // it the click.
+  // window.mako.paste. WebKit's paste is stopped always; Rust is asked
+  // only while no program has the mouse, or with Shift held.
   document.addEventListener("mouseup", (e) => {
-    if (e.button !== 1 || term.modes.mouseTrackingMode !== "none") return;
+    if (e.button !== 1) return;
     e.preventDefault();
-    send({ type: "paste-selection" });
+    if (term.modes.mouseTrackingMode === "none" || e.shiftKey) send({ type: "paste-selection" });
   }, true);
 
   // A drop from outside never reaches the page: Rust takes it natively and
@@ -140,6 +140,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     // What a drop onto the terminal types (D221), and the primary
     // selection a middle-click pastes (D222): pasted as a paste is.
     paste(text) { if (typeof text === "string") paste(text); },
+    // A paste or drop Rust refused: the too-large notice, or its words.
+    tooLarge() { hideNotice(); tooLarge(); },
+    notice(text) { if (typeof text === "string") { hideNotice(); showNotice(text); } },
     focus() { term.focus(); },
     // The setting Terminal: Option as Meta (D180, D166): xterm.js reads it
     // on the Mac only, where Option otherwise types characters.

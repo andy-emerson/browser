@@ -5041,7 +5041,7 @@ def scenario_terminal_drops():
     for f in two:
         f.write_text("two\n")
     TEXT = "echo one-$((5+5))\necho two-$((1+1))"
-    want_odd = "$'" + str(folder) + "/it\\'s a $(id -un) `id` \\x0Ax.txt' "
+    want_odd = "'" + str(folder) + "/it'\\''s a $(id -un) `id` '$'\\x0A''x.txt' "
     want_two = f"'{two[0]}' '{folder}/third'\\''s.txt' "
     src_out = WORK / f"w1-drops-source-{time.time_ns()}.log"
     seen = {"drags": []}
@@ -5144,8 +5144,8 @@ def scenario_terminal_drops():
           "12 fewer than sent (bracketed)",
           (n.get("drop") or {}).get("bytes") == len(want_odd.encode())
           and (n.get("paste") or {}).get("bytes") == len(want_odd.encode()) + 12, (n.get("drop"), n.get("paste")))
-    check("D221: the odd name shows at the prompt quoted: $'...', its quote escaped, $(...), backticks and spaces "
-          "literal, its line break \\x0A", want_odd.strip() in flat(g("native", "before")), g("native", "before")[-400:])
+    check("D221: the odd name shows at the prompt quoted: single quotes, its quote outside them escaped, $(...), "
+          "backticks and spaces literal, its line break $'\\x0A'", want_odd.strip() in flat(g("native", "before")), g("native", "before")[-400:])
     check("D221: ... and nothing of it runs before Enter (no id output, no status line)",
           "uid=" not in g("native", "quiet") and "status-" not in g("native", "quiet"), g("native", "quiet")[-400:])
     check("D221: after Enter, ls finds the file the quoted path names (status 0), and neither $(...) nor the "
@@ -5163,6 +5163,102 @@ def scenario_terminal_drops():
           and "two-2" not in g("text", "before"), g("text", "before")[-400:])
     check("D221: ... and both lines run after Enter", "one-10" in g("text", "after") and "two-2" in g("text", "after"),
           g("text", "after")[-400:])
+
+
+def scenario_terminal_drops_sh():
+    """W1 task 2's review (D221): with a shell that can't be given every
+    name exactly (dash, as /bin/sh on Debian: it has no `$'...'`), a file
+    whose name needs escapes (a line break in it) is refused: the source is
+    told nothing was dropped, the terminal logs the refusal
+    (terminal-drop-refused), its notice comes on screen, and nothing is
+    pasted or typed. Two files whose names need no escapes (a space, a
+    quote) are still taken, quoted as for any shell, and `ls` finds both."""
+    if not DRAG_SOURCE.exists():
+        check("terminal drops (sh): control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    folder = WORK / "s"
+    folder.mkdir(exist_ok=True)
+    odd = folder / "odd\nname.txt"
+    odd.write_text("odd\n")
+    two = [folder / "second file.txt", folder / "third's.txt"]
+    for f in two:
+        f.write_text("two\n")
+    want_two = f"'{two[0]}' '{folder}/third'\\''s.txt' "
+    src_out = WORK / f"w1-drops-sh-source-{time.time_ns()}.log"
+    seen = {}
+
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
+    def drive(st):
+        wid = window_id()
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(odd), "SPIKE_FILES": "\n".join(map(str, two))})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            sid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-source").split(),
+                             "the drag source's window", x=True, pids=[src.pid])
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            if not (wid and sid and fid and wait_until(lambda: source_says("source-loaded"), "the drag source's page")):
+                return
+            bo, so, fo = window_origin(wid), window_origin(sid[0]), window_origin(fid[0])
+            if not (bo and so and fo):
+                return
+            if not (new_terminal(st) and screen_until(st, lambda t: t.strip(), "the shell's prompt")):
+                return
+            tx, ty = bo[0] + 300, bo[1] + 600
+
+            def dropped(at):
+                xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
+                n = len(source_says("source-dragend"))
+                t0 = time.time()
+                ok = drag_onto("terminal", *at, tx, ty)
+                ended = wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the drag")
+                return t0 if ok and ended else None
+
+            st.send("type", "ls -d ")
+            screen_until(st, lambda t: "ls -d" in t, "the typed ls")
+            t0 = seen["odd"] = dropped((fo[0] + 200, fo[1] + 20))
+            if not t0:
+                return
+            seen["refused"] = logged(is_event("terminal-drop-refused", entry="e1"), "the odd name's refusal", after=t0)
+            seen["notice"] = logged(lambda e: e["event"] == "ipc-dropped" and e["detail"]["page"] == "/terminal.html"
+                                    and e["detail"]["len"] == TERMINAL_NOTICE_LEN, "the terminal's notice", after=t0)
+            seen["quiet"] = screen_after(st, t0, 1.0, "1 s after the refused drop")
+            t0 = seen["two"] = dropped((fo[0] + 200, fo[1] + 60))
+            if not t0:
+                return
+            seen["paste"] = logged(lambda e: e["event"] == "paste", "the two files' paste", after=t0)
+            screen_until(st, lambda t: want_two.strip() in t.replace("\n", ""), "the two quoted paths")
+            st.send("type", "; echo status-$?\r")
+            seen["after"] = screen_until(st, lambda t: re.search(r"^status-\d", t, re.M), "ls's status")
+        finally:
+            src.terminate()
+            wait_proc(src, "the drag source")
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": "/usr/bin/dash"})
+    ev = events(log) if log else []
+    ends = []
+    for ln in source_says("source-dragend"):
+        try:
+            m = json.loads(ln[len("IPC source "):])
+        except ValueError:
+            continue
+        ends.append((m.get("id"), m.get("dropEffect")))
+    odd_t, two_t = seen.get("odd") or 0, seen.get("two") or float("inf")
+    between = [e["event"] for e in ev if odd_t <= e["t"] < two_t and e["event"] in ("paste", "terminal-drop", "terminal-input")]
+    check("terminal drops (sh): control: both drags were made and ended", bool(seen.get("odd") and seen.get("two")), seen)
+    check("terminal drops (sh): the name dash can't be given exactly is refused (terminal-drop-refused) ...",
+          bool(seen.get("refused")), seen.get("refused"))
+    check("terminal drops (sh): ... the source is told nothing was dropped, the next drop is copied",
+          ends == [("s-native-file", "none"), ("s-native-files", "copy")], ends)
+    check("terminal drops (sh): ... its notice comes on screen", bool(seen.get("notice")), seen.get("notice"))
+    check("terminal drops (sh): ... and nothing of it is pasted or typed (no paste, drop or input before the next drop)",
+          between == [] and "odd" not in (seen.get("quiet") or ""), (between, (seen.get("quiet") or "")[-200:]))
+    check("terminal drops (sh): two names that need no escapes are taken, quoted, and ls finds both (status 0)",
+          bool(seen.get("paste")) and "status-0" in (seen.get("after") or ""), (seen.get("after") or "")[-300:])
 
 
 def scenario_middle_click_paste():
@@ -5203,6 +5299,14 @@ def scenario_middle_click_paste():
         seen["enter"] = time.time()
         st.send("type", "\r")
         seen["after"] = screen_until(st, lambda t: "one-10" in t and "two-2" in t, "both lines' output")
+        # A selection that isn't UTF-8: a notice, and nothing pasted.
+        seeded["not text"] = primary.seed(None, raw=b"echo bad-\xff\xfe")
+        t = seen["bad"] = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "2")
+        seen["refused"] = logged(is_event("terminal-selection-refused", entry="e1"), "the selection refused", after=t)
+        seen["notice"] = logged(lambda e: e["event"] == "ipc-dropped" and e["detail"]["page"] == "/terminal.html"
+                                and e["detail"]["len"] == TERMINAL_NOTICE_LEN, "the terminal's notice", after=t)
+        seen["bad_quiet"] = screen_after(st, t, 1.0, "1 s after the refused selection")
     try:
         log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": BASH})
     finally:
@@ -5214,8 +5318,12 @@ def scenario_middle_click_paste():
     before, after = seen.get("before") or "", seen.get("after") or ""
     typed = [e for e in ev if e["event"] == "terminal-input" and seen.get("click", 0) <= e["t"] < seen.get("enter", 0)]
     pastes = [e["detail"] for e in ev if e["event"] == "paste" and seen.get("click", 0) <= e["t"] < seen.get("enter", 0)]
-    check("middle-click: control: the primary selection was seeded with the two lines, the clipboard with another",
-          seeded == {"two lines": True, "clipboard": True}, seeded)
+    check("middle-click: control: the primary selection was seeded with the two lines, the clipboard with another, "
+          "then with bytes that aren't UTF-8", seeded == {"two lines": True, "clipboard": True, "not text": True}, seeded)
+    late = [e for e in ev if e["event"] in ("paste", "terminal-input") and seen.get("bad", float("inf")) <= e["t"]]
+    check("middle-click: a selection that isn't UTF-8 is refused with the terminal's notice, and nothing is pasted",
+          bool(seen.get("refused")) and bool(seen.get("notice")) and not late
+          and "bad-" not in (seen.get("bad_quiet") or ""), (seen.get("refused"), seen.get("notice"), late))
     check("D222: a middle-click into the terminal pastes the primary selection through the paste guard, bracketed "
           "(its markers' 12 bytes more)", bool(p) and p["detail"].get("bytes") == cleaned + 12, p and p["detail"])
     check("D222: ... once, and the clipboard's text never (one paste between the click and Enter; no clip- line)",
@@ -17694,20 +17802,23 @@ class Clipboard:
         self.primary = primary
         self.name = "primary" if primary else "clipboard"
 
-    def seed(self, text):
+    def seed(self, text, raw=None):
         """Seeds the clipboard: xclip is given the text and, once the X
         server reports the clipboard's owner changed to another window
-        (XFixes), a read must give the text back; returns whether it did."""
+        (XFixes), a read must give the text back; returns whether it did.
+        With `raw`, bytes given as UTF8_STRING instead (text then None),
+        which may not be UTF-8: only the owner's change is waited for."""
         self.stop()
         old = XCONN.clipboard_owner(self.primary)
-        self.owner = subprocess.Popen(["xclip", "-selection", self.name, "-quiet", "-i"], env=XENV,
+        target = ["-t", "UTF8_STRING"] if raw is not None else []
+        self.owner = subprocess.Popen(["xclip", "-selection", self.name, *target, "-quiet", "-i"], env=XENV,
                                       stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL)
-        self.owner.stdin.write(text.encode())
+        self.owner.stdin.write(raw if raw is not None else text.encode())
         self.owner.stdin.close()
         owned = wait_until(lambda: XCONN.clipboard_owner(self.primary) not in (0, old), f"xclip to own the {self.name}",
                            x=True, pids=[self.owner.pid])
-        return bool(owned) and self.read() == text
+        return bool(owned) and (raw is not None or self.read() == text)
 
     def read(self):
         try:
@@ -42228,6 +42339,7 @@ SCENARIOS = {
     "address-after-last-terminal": scenario_address_after_last_terminal,
     "paste": scenario_paste,
     "terminal-drops": scenario_terminal_drops,
+    "terminal-drops-sh": scenario_terminal_drops_sh,
     "middle-click-paste": scenario_middle_click_paste,
     "pane-navigator": scenario_pane_and_navigator,
     "navigator-writes": scenario_navigator_writes,

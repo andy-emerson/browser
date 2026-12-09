@@ -2409,8 +2409,19 @@ pub fn guard_drags(
 (D222), and hands its text to `done` when GTK has it.
 
 ```rust
-pub fn read_selection(done: impl FnOnce(Option<String>) + 'static) {
-    gtk::Clipboard::get(&gdk::SELECTION_PRIMARY).request_text(move |_, text| done(text.map(str::to_string)));
+pub fn read_selection(done: impl FnOnce(Option<mako::viewer::Selection>) + 'static) {
+    use mako::viewer::Selection;
+    let primary = gtk::Clipboard::get(&gdk::SELECTION_PRIMARY);
+    primary.clone().request_contents(&gdk::Atom::intern("UTF8_STRING"), move |_, data| {
+        if data.length() >= 0 {
+            let bytes = data.data();
+            return done(match String::from_utf8(bytes) {
+                Ok(text) => Some(Selection::Text(text)),
+                Err(_) => Some(Selection::NotText),
+            });
+        }
+        primary.request_text(move |_, text| done(text.map(|t| Selection::Text(t.to_string()))));
+    });
 }
 ```
 

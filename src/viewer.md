@@ -867,7 +867,51 @@ decoded to bytes, not to a string, since a file's name on Linux is bytes
 and need not be UTF-8.
 
 ```rust
-pub fn dropped_text(items: &[String]) -> Option<String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellKind {
+    Ansi,
+    Fish,
+    Posix,
+}
+
+pub fn shell_kind(program: &str) -> ShellKind {
+    let name = program.rsplit('/').next().unwrap_or(program).trim_start_matches('-');
+    match name {
+        "bash" | "zsh" | "ksh" | "ksh93" | "mksh" => ShellKind::Ansi,
+        "fish" => ShellKind::Fish,
+        _ => ShellKind::Posix,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DropRefused {
+    Nothing,
+    TooLarge,
+    Name,
+}
+
+impl DropRefused {
+    pub fn to_page(&self, shell: &str) -> Option<ToPage> {
+        let name = shell.rsplit('/').next().unwrap_or(shell);
+        match self {
+            DropRefused::Nothing => None,
+            DropRefused::TooLarge => Some(ToPage::TooLarge),
+            DropRefused::Name => Some(ToPage::Notice(format!(
+                "Drop refused: this file's name can't be typed exactly for {name}, so nothing was typed."
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selection {
+    Text(String),
+    NotText,
+}
+
+pub const SELECTION_NOT_TEXT: &str = "Paste refused: the selection isn't text.";
+
+pub fn dropped_text(items: &[String], shell: ShellKind) -> Result<String, DropRefused> {
     let mut text = String::new();
     let mut last_was_path = false;
     for item in items {
@@ -877,14 +921,20 @@ pub fn dropped_text(items: &[String]) -> Option<String> {
         let path = local_file(item);
         last_was_path = path.is_some();
         match path {
-            Some(path) => text.push_str(&shell_quote(&path)),
+            Some(path) => text.push_str(&shell_quote(&path, shell).ok_or(DropRefused::Name)?),
             None => text.push_str(item),
         }
     }
     if last_was_path {
         text.push(' ');
     }
-    (!text.trim().is_empty()).then_some(text)
+    if text.trim().is_empty() {
+        Err(DropRefused::Nothing)
+    } else if text.len() > MAX_PASTE_BYTES {
+        Err(DropRefused::TooLarge)
+    } else {
+        Ok(text)
+    }
 }
 ```
 
@@ -921,59 +971,73 @@ fn percent_decode(s: &str) -> Option<Vec<u8>> {
 }
 ```
 
-`shell_quote` quotes a path so the shell reads it as one word, exactly
-the name it is, and so that it passes the paste guard unchanged: what the
-guard removed or changed would name another file, or none.
-
-- A name the guard leaves alone goes in single quotes, inside which the
-  shell gives nothing a meaning: spaces, `$`, backticks, `"`, `\`, `*`
-  and `!` are themselves. A single quote can't be written inside them, so
-  it closes the quotes, is escaped, and opens them again (`'\''`).
-- A name holding anything the guard would remove or change (a line
-  break, a tab, another control character, a hidden character, a space
-  other than the plain one; `survives_paste`) or bytes that aren't UTF-8
-  goes in `$'…'`, in which `\xHH` is the byte HH: each such byte is
-  written so, every one of them two hex digits, and a backslash and a
-  quote are escaped. So nothing in it is a line break, and nothing the
-  guard touches: a name with a line break can't end the line and run
-  what follows, and reaches the shell as the name it is.
-
-`$'…'` is read by bash, zsh (the Mac's default shell) and ksh; not by
-fish or an older POSIX `sh`, which would read the `$` as text. Only the
-names the guard would change use it. Single quotes mean the same in
-every one of these shells, but that fish reads two backslashes inside
-them as one, so a name holding `\\` is one backslash short there.
-Neither limit is tested.
+`shell_quote` quotes a name for the shell.
 
 ```rust
-pub fn shell_quote(name: &[u8]) -> String {
-    match std::str::from_utf8(name) {
-        Ok(s) if s.chars().all(survives_paste) => format!("'{}'", s.replace('\'', r"'\''")),
-        _ => {
-            let mut quoted = String::from("$'");
-            for chunk in name.utf8_chunks() {
-                for c in chunk.valid().chars() {
-                    match c {
-                        '\\' | '\'' => {
-                            quoted.push('\\');
-                            quoted.push(c);
-                        }
-                        c if survives_paste(c) => quoted.push(c),
-                        c => {
-                            for b in c.encode_utf8(&mut [0; 4]).bytes() {
-                                quoted.push_str(&format!("\\x{b:02X}"));
-                            }
-                        }
+pub fn shell_quote(name: &[u8], shell: ShellKind) -> Option<String> {
+    let mut quoted = String::new();
+    let mut run = String::new();
+    let mut escaped: Vec<u8> = Vec::new();
+    for chunk in name.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if survives_paste(c) {
+                flush_escaped(&mut quoted, &mut escaped, shell)?;
+                match c {
+                    '\'' | '\\' => {
+                        flush_run(&mut quoted, &mut run);
+                        quoted.push('\\');
+                        quoted.push(c);
                     }
+                    c => run.push(c),
                 }
-                for b in chunk.invalid() {
-                    quoted.push_str(&format!("\\x{b:02X}"));
-                }
+            } else {
+                flush_run(&mut quoted, &mut run);
+                escaped.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
             }
-            quoted.push('\'');
-            quoted
+        }
+        if !chunk.invalid().is_empty() {
+            flush_run(&mut quoted, &mut run);
+            escaped.extend_from_slice(chunk.invalid());
         }
     }
+    flush_escaped(&mut quoted, &mut escaped, shell)?;
+    flush_run(&mut quoted, &mut run);
+    if quoted.is_empty() {
+        quoted.push_str("''");
+    }
+    Some(quoted)
+}
+
+fn flush_run(quoted: &mut String, run: &mut String) {
+    if !run.is_empty() {
+        quoted.push('\'');
+        quoted.push_str(run);
+        quoted.push('\'');
+        run.clear();
+    }
+}
+
+fn flush_escaped(quoted: &mut String, escaped: &mut Vec<u8>, shell: ShellKind) -> Option<()> {
+    if escaped.is_empty() {
+        return Some(());
+    }
+    match shell {
+        ShellKind::Posix => return None,
+        ShellKind::Ansi => {
+            quoted.push_str("$'");
+            for b in escaped.iter() {
+                quoted.push_str(&format!("\\x{b:02X}"));
+            }
+            quoted.push('\'');
+        }
+        ShellKind::Fish => {
+            for b in escaped.iter() {
+                quoted.push_str(&format!("\\X{b:02X}"));
+            }
+        }
+    }
+    escaped.clear();
+    Some(())
 }
 
 fn survives_paste(c: char) -> bool {
@@ -1026,6 +1090,7 @@ can end the call.
 ```rust
 use base64::Engine as _;
 
+#[derive(Debug)]
 pub enum ToPage {
     Write(Vec<u8>),
     Focus,
@@ -1033,6 +1098,8 @@ pub enum ToPage {
     OptionAsMeta(bool),
     Font { family: String, size: u32 },
     Paste(String),
+    TooLarge,
+    Notice(String),
 }
 
 impl ToPage {
@@ -1047,6 +1114,8 @@ impl ToPage {
                 format!("window.mako && window.mako.font({font});")
             }
             ToPage::Paste(text) => format!("window.mako && window.mako.paste({});", serde_json::Value::from(text.as_str())),
+            ToPage::TooLarge => "window.mako && window.mako.tooLarge();".to_string(),
+            ToPage::Notice(text) => format!("window.mako && window.mako.notice({});", serde_json::Value::from(text.as_str())),
         }
     }
 }

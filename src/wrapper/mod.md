@@ -518,7 +518,8 @@ What a page's view or shell reports:
 pub enum ViewEvent {
     Terminal(TerminalMessage),
     TerminalDrop(String),
-    TerminalSelection(String),
+    TerminalRefused(Option<viewer::ToPage>),
+    TerminalSelection { read: Option<viewer::Selection>, asked: u64 },
     Launcher(LauncherMessage),
     Grid(grid::GridMessage),
     TableReply(grid::Reply),
@@ -1065,12 +1066,19 @@ pastes the clipboard (`main.md`, "Terminal messages"): the paste guard
 stands between a drop and the shell as between a paste and the shell.
 
 ```rust
-pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
+pub fn build_terminal(container: &Container, to: &ViewSender, shell: &str) -> wry::Result<WebView> {
     let limits = format!("window.makoLimits = Object.freeze({{ maxPaste: {} }});", viewer::MAX_PASTE_BYTES);
     let setup = format!("{limits}\n{}", terminal_test_hooks());
     let me = to.clone();
     let dropped = to.clone();
-    let takes = Takes { take: terminal_drops(move |text| dropped.send(ViewEvent::TerminalDrop(text))), over: Rc::new(|_| {}) };
+    let shell = shell.to_string();
+    let take = terminal_drops(viewer::shell_kind(&shell), move |typed| {
+        dropped.send(match typed {
+            Ok(text) => ViewEvent::TerminalDrop(text),
+            Err(why) => ViewEvent::TerminalRefused(why.to_page(&shell)),
+        })
+    });
+    let takes = Takes { take, over: Rc::new(|_| {}) };
     let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", to.proxy.clone(), Some(setup), Some(takes), move |raw| {
         viewer::parse_terminal(raw).map(|message| me.event(ViewEvent::Terminal(message)))
     })?;
@@ -1086,13 +1094,17 @@ sends that text and says it took it, and refuses a drop that makes none,
 so its source is told nothing was dropped.
 
 ```rust
-fn terminal_drops(send: impl Fn(String) + 'static) -> Drops {
-    Rc::new(move |c: Carried| match viewer::dropped_text(&c.items) {
-        Some(text) => {
-            send(text);
+fn terminal_drops(shell: viewer::ShellKind, send: impl Fn(Result<String, viewer::DropRefused>) + 'static) -> Drops {
+    Rc::new(move |c: Carried| match viewer::dropped_text(&c.items, shell) {
+        Ok(text) => {
+            send(Ok(text));
             true
         }
-        None => false,
+        Err(viewer::DropRefused::Nothing) => false,
+        Err(why) => {
+            send(Err(why));
+            false
+        }
     })
 }
 ```

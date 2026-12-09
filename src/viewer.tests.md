@@ -1013,46 +1013,133 @@ fn a_paste_cannot_end_bracketed_paste_early() {
 ### Drops
 
 What a drop types (D221; `viewer.md`, "Drops"). A dropped file is its
-path in single quotes, with a quote inside closed,
-escaped and reopened; `$`, backticks, `"` and spaces are literal inside
-them. Several are separated by spaces, with a space after the last, and a
-`file:` URL's escapes are decoded first.
+path quoted: plain text in single quotes, and a quote or a backslash
+outside them, escaped, in every shell. Several are separated by spaces,
+with a space after the last, and a `file:` URL's escapes are decoded
+first.
 
 ```rust
 #[test]
 fn a_dropped_file_is_its_path_quoted() {
-    let one = |u: &str| dropped_text(&[u.to_string()]);
-    assert_eq!(one("file:///tmp/plain.txt").as_deref(), Some("'/tmp/plain.txt' "));
+    let one = |u: &str| dropped_text(&[u.to_string()], ShellKind::Ansi);
+    assert_eq!(one("file:///tmp/plain.txt"), Ok("'/tmp/plain.txt' ".into()));
     assert_eq!(
-        one("file:///tmp/My%20File%20it's%20$HOME%20%60id%60%20%22q%22.txt").as_deref(),
-        Some(r#"'/tmp/My File it'\''s $HOME `id` "q".txt' "#)
+        one("file:///tmp/My%20File%20it's%20$HOME%20%60id%60%20%22q%22.txt"),
+        Ok(r#"'/tmp/My File it'\''s $HOME `id` "q".txt' "#.into())
     );
-    assert_eq!(one("file://localhost/tmp/a").as_deref(), Some("'/tmp/a' "));
-    let two = dropped_text(&["file:///tmp/a%20b".to_string(), "file:///tmp/c".to_string()]);
-    assert_eq!(two.as_deref(), Some("'/tmp/a b' '/tmp/c' "));
+    assert_eq!(one("file:///tmp/a%5Cb"), Ok(r"'/tmp/a'\\'b' ".into()));
+    assert_eq!(one("file://localhost/tmp/a"), Ok("'/tmp/a' ".into()));
+    let two = dropped_text(&["file:///tmp/a%20b".to_string(), "file:///tmp/c".to_string()], ShellKind::Posix);
+    assert_eq!(two, Ok("'/tmp/a b' '/tmp/c' ".into()));
 }
 ```
 
-A name holding anything the paste guard would remove or change (a line
-break, a tab, another control character, a hidden character, a look-alike
-space) or bytes that aren't UTF-8 is written in `$'…'` with each such
-byte as `\xHH`, so the guard leaves it whole and nothing in it is a line
-break: what reaches the shell names the file, and nothing runs. A
-backslash and a quote are escaped inside it.
+A name holding anything the paste guard would remove or change, or
+bytes that aren't UTF-8, has those bytes escaped: `$'\xHH'` for bash,
+zsh and ksh, fish's own `\XHH` for fish, and for any other shell (`sh`,
+`dash`) the drop is refused, since it has no way to write them. Each
+quoted form passes the guard unchanged, with no line break in it.
 
 ```rust
 #[test]
-fn a_name_the_guard_would_change_is_escaped() {
-    let one = |u: &str| dropped_text(&[u.to_string()]).unwrap();
-    assert_eq!(one("file:///tmp/a%0Arm%20-rf%20x"), r"$'/tmp/a\x0Arm -rf x' ");
-    assert_eq!(one("file:///tmp/t%09%1B[0m"), r"$'/tmp/t\x09\x1B[0m' ");
-    assert_eq!(one("file:///tmp/z%E2%80%8Bw"), r"$'/tmp/z\xE2\x80\x8Bw' ");
-    assert_eq!(one("file:///tmp/n%C2%A0b"), r"$'/tmp/n\xC2\xA0b' ");
-    assert_eq!(one("file:///tmp/bad%FF%0A'%5C"), r"$'/tmp/bad\xFF\x0A\'\\' ");
-    // Each passes the guard unchanged, with no line break in it.
-    for u in ["file:///tmp/a%0Ab", "file:///tmp/%E2%80%8B%FF", "file:///tmp/%E2%80%A8"] {
-        let t = one(u);
-        assert_eq!(prepare_paste(&t, false), t, "{u}");
+fn a_name_the_guard_would_change_is_escaped_for_the_shell() {
+    let q = |n: &[u8], k| shell_quote(n, k);
+    assert_eq!(q(b"/tmp/a\nrm -rf x", ShellKind::Ansi).as_deref(), Some(r"'/tmp/a'$'\x0A''rm -rf x'"));
+    assert_eq!(q(b"/tmp/a\nrm -rf x", ShellKind::Fish).as_deref(), Some(r"'/tmp/a'\X0A'rm -rf x'"));
+    assert_eq!(q(b"/tmp/a\nrm -rf x", ShellKind::Posix), None);
+    assert_eq!(q(b"z\xE2\x80\x8Bw", ShellKind::Ansi).as_deref(), Some(r"'z'$'\xE2\x80\x8B''w'"));
+    assert_eq!(q(b"\xFF", ShellKind::Ansi).as_deref(), Some(r"$'\xFF'"));
+    assert_eq!(q(b"", ShellKind::Posix).as_deref(), Some("''"));
+    assert_eq!(
+        dropped_text(&["file:///tmp/a%0Ab".to_string()], ShellKind::Posix),
+        Err(DropRefused::Name)
+    );
+    for k in [ShellKind::Ansi, ShellKind::Fish] {
+        for n in [&b"/tmp/a\nb"[..], b"\xE2\x80\x8B\xFF", b"\xE2\x80\xA8", b"t\t\x1B[0m"] {
+            let t = q(n, k).unwrap();
+            assert_eq!(prepare_paste(&t, false), t, "{n:?} {k:?}");
+        }
+    }
+}
+```
+
+`shell_kind` reads the shell from its program's name.
+
+```rust
+#[test]
+fn the_shell_is_known_by_its_name() {
+    for (p, k) in [
+        ("/bin/bash", ShellKind::Ansi),
+        ("/usr/bin/zsh", ShellKind::Ansi),
+        ("-zsh", ShellKind::Ansi),
+        ("/bin/mksh", ShellKind::Ansi),
+        ("/opt/homebrew/bin/fish", ShellKind::Fish),
+        ("/bin/sh", ShellKind::Posix),
+        ("/usr/bin/dash", ShellKind::Posix),
+        ("/usr/bin/python3", ShellKind::Posix),
+    ] {
+        assert_eq!(shell_kind(p), k, "{p}");
+    }
+}
+```
+
+Each shell reads each quoted name back as exactly its bytes, and runs
+nothing in it: every name is given to `printf %s` and must come back
+byte for byte, alone (a name that broke out would print `PWNED`, or
+more). The names are the crafted ones that broke out of earlier quoting
+(a backslash before a quote, for fish; a quote in `$'…'`, for `dash`),
+with backslashes, quotes, line breaks, other control and hidden
+characters and bytes that aren't UTF-8. `dash` and `sh` are given only
+names that need no escapes (the others are refused for them), and are
+also given the bash form of every name, which they misread but must not
+run. A shell that isn't installed is skipped, and says so.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn each_shell_reads_a_quoted_name_back_exactly_and_runs_nothing() {
+    let names: [&[u8]; 9] = [
+        b"x\\';echo PWNED;#",
+        b"a\\\\b",
+        b"tail\\",
+        b"\\'\\",
+        b"\x01';echo PWNED;#",
+        b"it's a $(echo PWNED) `echo PWNED` \nx",
+        b"z\xE2\x80\x8Bw\xC2\xA0\t",
+        b"bad\xFF\xFE';echo PWNED;#\\",
+        b"'\\''\\\\'",
+    ];
+    let shells: [(&str, &[&str], ShellKind); 5] = [
+        ("/bin/bash", &["--norc", "--noprofile", "-c"], ShellKind::Ansi),
+        ("/usr/bin/zsh", &["-f", "-c"], ShellKind::Ansi),
+        ("/usr/bin/fish", &["--no-config", "-c"], ShellKind::Fish),
+        ("/usr/bin/dash", &["-c"], ShellKind::Posix),
+        ("/bin/sh", &["-c"], ShellKind::Posix),
+    ];
+    for (shell, args, kind) in shells {
+        if !std::path::Path::new(shell).exists() {
+            eprintln!("{shell} isn't installed: skipped");
+            continue;
+        }
+        for name in names {
+            let printed = |quoted: &str| {
+                let out = std::process::Command::new(shell)
+                    .args(args)
+                    .arg(format!("printf %s {quoted}"))
+                    .output()
+                    .expect("the shell runs");
+                out.stdout
+            };
+            match shell_quote(name, kind) {
+                Some(quoted) => assert_eq!(printed(&quoted), name, "{shell}: {quoted}"),
+                None => assert_eq!(kind, ShellKind::Posix, "{shell}: {name:?}"),
+            }
+            if kind == ShellKind::Posix {
+                let misread = printed(&shell_quote(name, ShellKind::Ansi).unwrap());
+                assert!(!String::from_utf8_lossy(&misread).contains("PWNED\n"), "{shell}: {misread:?}");
+                assert!(!misread.ends_with(b"PWNED"), "{shell}: {misread:?}");
+            }
+        }
     }
 }
 ```
@@ -1060,19 +1147,22 @@ fn a_name_the_guard_would_change_is_escaped() {
 Anything else dropped is its text, as it is: the paste guard is what
 cleans it. A `file:` URL with a host, a query, a fragment, a broken escape
 or white space in it is text too, so no text is made a different path.
-A drop that carries only white space, or nothing, makes no text.
+A drop that carries only white space, or nothing, makes no text, and one
+over the paste limit is refused before it reaches the page.
 
 ```rust
 #[test]
 fn anything_else_dropped_is_its_text() {
-    let one = |u: &str| dropped_text(&[u.to_string()]);
-    assert_eq!(one("echo one\necho two").as_deref(), Some("echo one\necho two"));
-    assert_eq!(one("https://example.com/a b").as_deref(), Some("https://example.com/a b"));
+    let one = |u: &str| dropped_text(&[u.to_string()], ShellKind::Posix);
+    assert_eq!(one("echo one\necho two"), Ok("echo one\necho two".into()));
+    assert_eq!(one("https://example.com/a b"), Ok("https://example.com/a b".into()));
     for t in ["file://server/share/a", "file:///a?x", "file:///a#x", "file:///a%2", "file:///a\nb", "file:///a b"] {
-        assert_eq!(one(t).as_deref(), Some(t), "{t:?}");
+        assert_eq!(one(t), Ok(t.to_string()), "{t:?}");
     }
-    assert_eq!(dropped_text(&[]), None);
-    assert_eq!(one(" \n"), None);
+    assert_eq!(dropped_text(&[], ShellKind::Ansi), Err(DropRefused::Nothing));
+    assert_eq!(one(" \n"), Err(DropRefused::Nothing));
+    assert_eq!(one(&"x".repeat(MAX_PASTE_BYTES)), Ok("x".repeat(MAX_PASTE_BYTES)));
+    assert_eq!(one(&"x".repeat(MAX_PASTE_BYTES + 1)), Err(DropRefused::TooLarge));
 }
 ```
 

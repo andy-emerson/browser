@@ -1830,7 +1830,7 @@ The Mac has no primary selection (D222): `read_selection` has nothing to
 read.
 
 ```rust
-pub fn read_selection(done: impl FnOnce(Option<String>) + 'static) {
+pub fn read_selection(done: impl FnOnce(Option<mako::viewer::Selection>) + 'static) {
     done(None);
 }
 ```
