@@ -124,11 +124,14 @@ body { display: flex; flex-direction: column; }
 .band { background-color: var(--chrome); }
 /* The selected cell, grown to show its whole value when it can't show
    it all (the Human's "genie", 2026-12-09): it grows from its own place,
-   about its own centre, wider up to a readable measure (MEASURE) and then
-   taller, its lines wrapped, moved toward the centre of the grid's
-   visible area just as far as it must be to stay in it, until the whole
-   value shows; a value taller than the visible area grows to its height
-   and scrolls downward inside it (place, below). On the cells'
+   wider up to a readable measure (MEASURE) and then taller, its lines
+   wrapped, until the whole value shows. Where it goes (the Human's
+   ruling of 2026-12-10, 07:58): a value that fits keeps its top on its
+   row and grows downward, moved up only as far as it must be to stay in
+   the grid's visible area, and sideways grows about its own centre,
+   moved toward the area's centre only as far as it must; a value that
+   still doesn't fit grows to the area's height, centred in the area, and
+   scrolls downward inside it (place, below). On the cells'
    ground, outlined as the selection (more thickly while it has the
    focus). It grows and shrinks back in 160 ms (.grow, only while it
    moves, so it follows a scroll at once); with reduced motion, at once. */
@@ -399,9 +402,11 @@ body { display: flex; flex-direction: column; }
   // as the wrapped value up to the area's height, scrolling past it;
   // measured once for each answer, cell width, drawn text (rows
   // arriving change it) and pane size (fit, counted in data-measures).
-  // Its place: centred on the cell, then moved toward the area's centre
-  // only as far as it must be to lie inside it (never over the headers or
-  // the row numbers). A new answer's grow starts from the cell's own
+  // Its place, inside the area (never over the headers or the row
+  // numbers): when the wrapped value fits (fit.scrolls false), its top on
+  // the cell's, moved up only as far as it must be, and sideways centred
+  // on the cell, moved toward the area's centre only as far as it must
+  // be; when it scrolls, centred in the area. A new answer's grow starts from the cell's own
   // rect; once the selection moves, it shrinks back to its cell and hides
   // when that ends (transitionend), or at once with reduced motion. It is
   // hidden whenever the cell's row isn't here (at.ready false): the cell
@@ -1088,7 +1093,10 @@ body { display: flex; flex-direction: column; }
   $("full").addEventListener("dblclick", openBox);
   // A grow or shrink ended (one event per property; the first is taken):
   // a shrink hides the box; a grow is counted (data-grown) and drops .grow,
-  // so the box follows the grid's scroll at once from then on.
+  // so the box follows the grid's scroll at once from then on. An end
+  // that comes while the box isn't yet at the rect last set for it is an
+  // earlier move's (a shrink a new answer cut short), and is passed over:
+  // taken, it dropped .grow and counted a grow still running.
   $("full").addEventListener("transitionend", (e) => {
     const full = $("full");
     if (e.target !== full || !full.classList.contains("grow")) return;

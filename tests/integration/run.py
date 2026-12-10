@@ -42401,17 +42401,22 @@ def scenario_table_look():
     B's computed background and text colour, each with its inset mark on
     its inner edge (as in the dark run's C5). Down and Right (C5): the
     band follows. A click on C13 (LOOK_WORDS, 600 words): the cell grows
-    (the box) about its own centre, kept inside the visible area, to the
-    measure's width (LOOK_MEASURE characters of its font, the probe's ch:
-    at most that, at least 0.9 of it, never narrower than the cell) and
-    the area's height, scrolling downward only. Down, Down, Left (B15, LOOK_SHORTISH, longer than
-    its cell and shorter than the measure): one line, as wide as the
-    value. A click on B3: the cell grows to show the medium value whole,
-    wider, about its own centre and moved right just as far as it must to
-    stay right of the row numbers, not scrolling, wrapped at the measure
-    and so taller than a row. Down three times and
+    (the box) to the measure's width (LOOK_MEASURE characters of its font,
+    the probe's ch: at most that, at least 0.9 of it, never narrower than
+    the cell) and the area's height, centred in the visible area (within
+    2 px each way: it still doesn't fit), scrolling downward only. Down,
+    Down, Left (B15, LOOK_SHORTISH, longer than its cell and shorter than
+    the measure): one line, as wide as the value. A click on B26
+    (LOOK_PARA, 80 words, wrapped to some six lines near the area's
+    bottom, where it would fit centred on its cell but not hanging from
+    its top): it grows down from its row and moves up just as far as it
+    must, its bottom on the area's. A click on B3: the cell grows to show
+    the medium value whole, its top on its row, wider about its own
+    centre and moved right just as far as it must to stay right of the
+    row numbers, not scrolling, wrapped at the measure and so taller than
+    a row. Down three times and
     Right (C6): the cell is the measure wide (at most, and at least 0.9
-    of it) and the visible data area's height, the long
+    of it) and the visible data area's height, centred in it, the long
     value wrapped and scrolling inside it, its growth animated to its end
     (data-grown), a region named "C6, whole value", hidden from assistive
     technology; a wheel step down and back over the row numbers moves the
@@ -42448,14 +42453,15 @@ def scenario_table_look():
     (gtk-enable-animations=false in a settings.ini under its own
     XDG_CONFIG_HOME), which the page sees as reduced motion: C6 clicked,
     the first probe after its value sees it grown to the area's height and
-    the measure's width (at most, and at least 0.9 of it), with no
-    transition run or running. Down three times and Left (B9, LOOK_CUT,
+    the measure's width (at most, and at least 0.9 of it), centred in
+    the area, with no transition run or running. Down three times and Left (B9, LOOK_CUT,
     one word of 10,000 c's): it wraps at the measure, nothing overflowing
     sideways. Back at C6, the window is set 600 px wide, its narrowest: the
     data area is then 550 px, under the 560 px measure, and the grown cell
     is the area's width. Screenshots,
     for the reader's eyes (no check reads them): table-look-band,
-    table-look-long, table-look-edge and table-look-long-dark."""
+    table-look-scrolling (C13), table-look-fitting (B26), table-look-long,
+    table-look-edge and table-look-long-dark."""
     folder = table_folder()
     path = folder / "look.csv"
     lines = ["id,name,note,d,e,f"]
@@ -42713,9 +42719,9 @@ def scenario_table_look():
         # centre only as far as it must to lie in the area.
         toward = abs(x - clampf(cx - w / 2, area[0], area[2] - w)) < 1 and abs(y - clampf(cell["rect"][1], area[1], area[3] - h)) < 1 \
             and abs(fx - ax) < abs(cx - ax) - 1
-    check(f"{label}: a value longer than its cell: the cell grows over its own place, wider, about its own centre and "
-          "moved toward the grid's centre just as far as it must to stay in view (B3 is near the left edge), the whole "
-          "value shown, not scrolling",
+    check(f"{label}: a value longer than its cell that fits: the cell grows over its own place, its top on its row, "
+          "wider about its own centre and moved toward the grid's centre just as far as it must to stay in view (B3 is "
+          "near the left edge), the whole value shown, not scrolling",
           ok and full.get("text") == LOOK_MEDIUM and covers and toward and w > cell["rect"][2]
           and full["size"][0] <= full["size"][2] and full["size"][1] <= full["size"][3] and grid_full_inside(g, full),
           (full.get("rect"), full.get("size"), cell.get("rect"), area))
@@ -42728,8 +42734,7 @@ def scenario_table_look():
     full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 12, 2) or {}, grid_area(g)
     ok = bool(full) and bool(cell) and bool(area)
     check(f"{label}: a 600-word value: the cell is the measure wide (0.9 of it at least, and no narrower than itself) "
-          "and the visible area's height, scrolling inside downward, not sideways, grown about its own centre and kept "
-          "inside the area",
+          "and the visible area's height, scrolling inside downward, not sideways, centred in the area",
           ok and full.get("text") == LOOK_WORDS and look_measured(full, cell, g.get("ch"), area)
           and abs(full["rect"][1] - area[1]) < 1 and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1
           and full["size"][1] > full["size"][3] and full["size"][0] <= full["size"][2] and grid_full_inside(g, full)
@@ -42767,8 +42772,8 @@ def scenario_table_look():
         and abs(full["rect"][1] - area[1]) < 1 and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1 and grid_full_inside(g, full) \
         and look_centred(full, area)
     check(f"{label}: a value too long for the grid's visible area: the cell is the measure wide (0.9 of it at least) and "
-          "the area's height, and the value wraps and scrolls within it; hidden from assistive technology until it has "
-          "the focus",
+          "the area's height, centred in the area, and the value wraps and scrolls within it; hidden from assistive "
+          "technology until it has the focus",
           g.get("name") == "C6" and grid_bands(g, 5, 2) and full.get("text") == LOOK_LONG and fills
           and full["size"][1] > full["size"][3] and full.get("hidden") == "true",
           (g.get("name"), full.get("rect"), area, full.get("size"), full.get("hidden")))
@@ -42777,7 +42782,7 @@ def scenario_table_look():
     st_ = seen.get("still") or {}
     sf, sa = grid_item(st_, "full", None, None) or {}, grid_area(st_)
     check(f"{label}: with reduced motion (GTK animations off), the cell is grown at once: its first probe after the value "
-          "sees it the area's height and the measure's width at most, no transition run or running",
+          "sees it the area's height and the measure's width at most, centred in the area, no transition run or running",
           st_.get("reduced") is True and bool(sa) and bool(sf) and not sf.get("growing") and sf.get("grown") == 0
           and look_measured(sf, grid_item(st_, "cell", 5, 2), st_.get("ch"), sa)
           and abs(sf["rect"][1] - sa[1]) < 1 and abs(sf["rect"][1] + sf["rect"][3] - sa[3]) < 1 and look_centred(sf, sa),
