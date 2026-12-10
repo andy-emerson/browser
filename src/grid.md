@@ -367,7 +367,7 @@ page shows each question in the message line under the bar with its
 choices as buttons, and a button asks for the filter again with the
 choice (`choose`). `Sheet` keeps each column's choice for the page's
 life (`choices`: in the reader, so never saved, and gone when the page
-is), applies it to every later filter on the column, and says so each
+is; a filter that is stopped keeps none it brought, "The reader"), applies it to every later filter on the column, and says so each
 time in `filtered` (`Said`), where the page shows it with a Change
 button that forgets it and asks again. A choice that rewrites the value
 (quotes put on or taken off) comes back as the text that ran
@@ -984,7 +984,8 @@ own:
 - `filter-refused`: a `filter` ask refused, with why, as `sort-refused`
   is, and said in a notice the same way;
 - `filter-stopped`: a `filter` ask cancelled, before it ended or as it
-  did (above, `filtered`): nothing changes.
+  did (above, `filtered`): nothing changes, its rows nor the choices it
+  brought (`choose`), which are kept only when it isn't stopped.
 
 `script` is each as the page's own call, `window.mako.take`, with the
 reply as JSON, which is a JavaScript expression: its strings can hold no
@@ -1404,11 +1405,17 @@ or done (a cancel that came after its last stop check), is answered
 `filter-stopped`. One done is then undone: `Sheet::arrange` keeps what
 the new rows and order replaced (`Before`: none held, the held table
 whole for a clear, or its keys, rows and order), and `Sorts::settle`
-puts that back, or drops it once the filter is answered `filtered`. So
-a stopped filter is never reported filtered, the reader's rows are
-those it had, and main never saves it as a query. A cancel that comes
-after that last look finds the filter answered `filtered`; the clear
-the page sends with every cancel follows it. `Sheet::filter` puts its reader's own
+puts that back, or drops it once the filter is answered `filtered`.
+The choices the filter brought (`choose`) are recorded as it starts,
+and the ones before them kept too (`chosen_before`): a stopped filter
+puts those back, so the column it answered is unanswered again; one
+that ends otherwise, a failure or a question about another column
+included, keeps its answers, so the page isn't asked the same question
+twice. So a stopped filter is never reported filtered, the reader's
+rows and choices are those it had, and main never saves it as a query.
+A cancel that comes after that last look finds the filter answered
+`filtered`, and main saves it; the clear the page sends with every
+cancel follows it. `Sheet::filter` puts its reader's own
 stop back on the table on every path out, a panic in the work included
 (caught, put back, and resumed for `filtered` to answer). A sort's
 answer carries the unread cells of its key columns (`Sorts::unread`),

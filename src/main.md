@@ -7035,8 +7035,11 @@ The saved queries (W7 task 6; `ui::Queries`, `grid.md`, "Saved
 queries"): every filter that ran with a text, the one that ran (after a
 "compare as" rewrite, the rewritten text), is used (`ui::Queries::used`)
 when its `filtered` reply comes. A refused, failed or asked filter is
-answered otherwise, and so is one cancelled, even after its last stop
-check (`grid.md`, `filtered`), so none of them is saved. The page's × is `forget`: the query is removed
+answered otherwise, and so is one cancelled before the reader's last
+look at its cancel, once it is done, even after its last stop check
+(`grid.md`, `filtered`), so none of them is saved. A cancel that comes
+after that look finds the filter answered `filtered`, and the query is
+saved: it ran. The page's × is `forget`: the query is removed
 and the view keeps it, and where it was (`TableView::removed`, the last
 one only), for its Undo, `restore`, which puts it back only if the text
 is the one removed. After each change the file is written
