@@ -322,7 +322,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     // The setting Terminal: Option as Meta (D180, D166): xterm.js reads it
     // on the Mac only, where Option otherwise types characters.
     optionAsMeta(on) { term.options.macOptionIsMeta = on === true; },
-    // The settings Terminal: Font and its size (W1-c). A family chosen is
+    // The settings Terminal: Font and its size. A family chosen is
     // put before the system's monospace fonts, which stand in while it
     // isn't installed; its name is quoted as a CSS string. The terminal is
     // fitted again to its new cells, and the shell told its new size.

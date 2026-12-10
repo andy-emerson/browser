@@ -7392,7 +7392,7 @@ fn an_unread_trust_at_launch_is_told_apart() {
 }
 ```
 
-The version (the Human, 2026-12-04, Q1, D230; W1-d): an older file,
+The version (the Human, 2026-12-04, Q1, D230): an older file,
 version 1, 2 or 3, is read with each key it lacks at its default (At
 launch as it was at quit, a member following the switch, the account's
 shell, the system's monospace font at 13 points, unreported) and is
@@ -7439,7 +7439,7 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     assert_eq!(written, s2.to_toml(), "written again at once as version 4, whole");
     let _ = std::fs::remove_dir_all(&dir3);
 
-    // Version 3, before the terminal's settings (D230's way, W1-d): each
+    // Version 3, before the terminal's settings (D230's way): each
     // is its default, unreported, and the file is written again as 4.
     let v3 = Settings { zoom: 1.5, option_as_meta: true, ..Settings::default() }
         .to_toml()
@@ -13012,7 +13012,7 @@ their code (M5 part 2, T9 part b), against this shape:
   `ZOOM_LEVELS`), `appearance` (light, dark or the system's, the
   default; M6 T34), `option_as_meta` (the terminal's Option key as Meta,
   the Mac's only, off by default, D166), and the terminal's `shell`,
-  `terminal_font` and `terminal_font_size` (W1-b, W1-c: the account's
+  `terminal_font` and `terminal_font_size` (the account's
   shell, the system's monospace font, 13 points). `Settings::default()`
   is all of those defaults.
 - `Settings::to_toml` writes `settings.toml`'s text, version first
@@ -13413,7 +13413,7 @@ fn each_damaged_value_falls_back_to_its_default_alone() {
 }
 ```
 
-The terminal's settings (W1-b, W1-c) are read each on its own too: a
+The terminal's settings are read each on its own too: a
 Shell that isn't a full path or isn't text, a Font that isn't text or
 holds a control character, and a Font size that isn't a whole number
 from 9 to 32 each falls back to its default alone, reported by its key,

@@ -1025,9 +1025,7 @@ the guard at the widget isn't built here. The callback sends
 The page judged here is `WKWebView`'s URL, which can be a provisional
 load's before it commits; main checks the report's origin against the
 address the page has committed, so a report heard during such a load
-is credited to the right page or dropped. Built and its tests passed
-on a Mac (2026-12-08, at 0e062ab); Clippy there after its fix
-(5248ea3), and a run by hand, not yet reported.
+is credited to the right page or dropped.
 
 What isn't covered: Return on a focused link is reported only if WebKit
 makes its click from the key a trusted event (`detail` 0), and ⌘-Return
@@ -1035,9 +1033,9 @@ only if that click carries ⌘; a page's own listener that prevents the
 click's default runs after the script's, so such a link is followed
 anyway; a link in a frame, one naming another window, or a `file:` link
 with a host (`file://server/…`) is left to WebKit, which drops it out
-of the folder. Unchecked: not yet built or run on macOS; the handler's
-class declares no protocol, as the navigation delegates here don't, on
-the reading that WebKit calls its selector without asking.
+of the folder. The handler's class declares no protocol, as the
+navigation delegates here don't, on the reading that WebKit calls its
+selector without asking.
 
 ```rust
 type WebLinkHeard = Box<dyn Fn(super::WebFileLink)>;
@@ -2002,7 +2000,6 @@ Finder dropped on a terminal comes as its `file:` URL, and becomes its
 quoted path, and text from another app comes as text; a terminal answers
 "copy" as the drag moves, for anything it carries, and refuses at the
 drop only a drop of nothing but white space (`viewer::dropped_text`).
-Unchecked on a Mac, all of it: not built or run there yet (W1 task 5).
 
 wry's handler, still given to the view as it is built, returns `true` to
 keep any drag the target doesn't take from WebKit and the page.
@@ -7632,7 +7629,7 @@ pub fn appearance_is_dark(window: &Window) -> bool {
 (`availableFontFamilies`) of which a face is fixed-pitch
 (`availableMembersOfFontFamily`, each member's first item its face's
 name, asked `fontNamed:hasTraits:` with `NSFixedPitchFontMask`), for the
-Settings window's Terminal font (`ui::font_families`, W1-c, which puts
+Settings window's Terminal font (`ui::font_families`, which puts
 the families in order). The font manager answers from its own lists,
 so no font is made to ask. It is the main thread's, where the Settings
 window opens. The binding is `objc2-app-kit`'s `NSFontManager` feature

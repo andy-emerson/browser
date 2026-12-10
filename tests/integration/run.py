@@ -3158,6 +3158,8 @@ def scenario_page_file_links():
        site; a click on the same file's link from the same site opens with
        no question, and a link to a different file from that site asks.
     4. Untrusted again (the flip forgets): the kept file's link asks again.
+    5. Trusted once more: the kept file's link still asks, since the flip
+       to untrusted forgot it (fails with the flip's forgetting removed).
 
     Then, each in a run of its own: a page's script navigation to a file:
     address is still refused (no question, nothing loads); a page's link
@@ -3334,7 +3336,7 @@ def scenario_page_file_links():
 
 
 def scenario_page_file_links_more():
-    """The review of 92e28fa (t4b), on Linux:
+    """Page file links, more cases, on Linux:
 
     1. Real clicks on the notice's buttons: a public page's file: link
        asks; the notice pane, opened by the bar's bell, shows the
@@ -3595,8 +3597,8 @@ def scenario_page_file_links_more():
 
 
 def scenario_page_file_links_cases():
-    """The review of t4b's second round, on Linux, one run on public.test
-    link pages (each to the file page with its own query):
+    """Page file links, the page's own tricks and odd reports, on Linux, one
+    run on public.test link pages (each to the file page with its own query):
 
     1. The page's script swaps the link's address as it is pressed (from
        one file: address to another): nothing is asked and nothing opens;
@@ -5819,7 +5821,7 @@ def scenario_paste():
 
 
 def scenario_terminal_drops():
-    """W1 task 2 (D221): drops onto a terminal, from another program (the
+    """Drops onto a terminal (D221), from another program (the
     drag source's file window, a native GTK drag as a file manager and an
     editor make them), at bash's prompt with bracketed paste on (its
     default). Each drop is taken: the terminal tells the drag it may copy
@@ -6002,7 +6004,7 @@ def scenario_terminal_drops():
 
 
 def scenario_terminal_drops_sh():
-    """W1 task 2's review (D221): with a shell that can't be given every
+    """Drops onto a terminal (D221): with a shell that can't be given every
     name exactly (dash, as /bin/sh on Debian: it has no `$'...'`), a file
     whose name needs escapes (a line break in it) is refused: the source is
     told nothing was dropped, the terminal logs the refusal
@@ -6098,7 +6100,7 @@ def scenario_terminal_drops_sh():
 
 
 def scenario_middle_click_paste():
-    """W1 task 3 (D222, Linux): a middle-click into a terminal pastes the
+    """Middle-click paste (D222, Linux): a middle-click into a terminal pastes the
     primary selection through the paste guard, as any paste. The primary
     selection is seeded by xclip (from outside the browser) with two lines,
     once a click has focused the terminal at bash's prompt (bracketed paste
@@ -6174,7 +6176,7 @@ def scenario_middle_click_paste():
 
 
 def scenario_terminal_links():
-    """W1 task 4 (D249, Linux): links in a terminal. bash prints, at the
+    """Links in a terminal (D249, Linux). bash prints, at the
     top of a cleared screen (a file of raw bytes, `cat`), one link a row:
 
     0. a URL in the text, https://public.test:8443/tl-plain;
@@ -8596,7 +8598,7 @@ def scenario_test_hooks():
 #   terminal-resize {entry, cols, rows}  a terminal's page reported its new
 #            size (and the shell is told it).
 #
-# Added for the terminal's settings (W1 task 1):
+# Added for the terminal's settings:
 #   notices gains {buttons}: [[id, [label, ...]], ...], each notice's
 #            button labels (the older-settings questions).
 #   shell-started {entry, argv, login}  the program a terminal runs, with
@@ -32183,7 +32185,7 @@ def scenario_settings():
     # 7. A damaged value, and a navigator file holding the old settings page.
     bad = WORK / f"settings-bad-{time.time_ns()}"
     bad.mkdir()
-    # A current, version-4 file (the Human, 2026-12-04, Q1, D230; W1-d), every key there: an
+    # A current, version-4 file (the Human, 2026-12-04, Q1, D230), every key there: an
     # older file is written again at launch, its damage set aside.
     text = (f'version = 4\nhome = "{SETTINGS_HOME}"\ndownloads = ""\nzoom = 1.3\nappearance = "system"\n'
             'option-as-meta = false\nshell = ""\nterminal-font = ""\nterminal-font-size = 13\n'
@@ -33632,7 +33634,7 @@ def scenario_notice_launch_reads():
 
 
 def scenario_older_settings():
-    """The Human's ruling on W1 task 1's review: a settings.toml of an
+    """Older settings (the Human's ruling, D230): a settings.toml of an
     earlier version that lacks a key its version required (D230's rule:
     for version 3, trust-at-launch and each [trust] member) launches the
     safe way, and a notice says what was missing, with the setting's own
@@ -33898,7 +33900,7 @@ def scenario_launcher_shell():
           "as a terminal would run it", got == account, got)
 
 def scenario_terminal_settings():
-    """W1 task 1 (W1-b, W1-c, W1-d): Settings › General › Terminal's Shell,
+    """Settings › General › Terminal's Shell,
     Font and its size, in settings.toml version 4.
 
     1. A settings.toml (version 4) naming a copy of /bin/sh, under a name

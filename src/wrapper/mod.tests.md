@@ -830,10 +830,12 @@ fn a_files_download_reads_it_afresh_with_its_permissions() {
 ```
 
 A web page's `file:` link report (`W`, then the page's origin, the
-page's address, `1` or `0` for a new lane, `p` for a press or `k` for a
-key, and the link's address, each after a tab) reads only in that form;
-the link's address may hold tabs of its own, being last. Fails if a
-field is read out of place or a malformed report is taken.
+page's address, `1` or `0` for a new lane, how it was clicked, and the
+link's address, each after a tab) reads only in that form; the link's
+address may hold tabs of its own, being last. How it was clicked is the
+button (`p`, `m` or `k`) and then `c` for Ctrl and `m` for ⌘, in that
+order. Fails if a field is read out of place, a button or modifier is
+misread, or a malformed report is taken.
 
 ```rust
 #[test]

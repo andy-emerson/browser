@@ -2092,13 +2092,16 @@ rules (the Human, 2026-12-05 06:47; D147 stays for drags):
 `opens_behind_from` says whether `page`'s link to `url`, already allowed
 by the navigation policy, may make a waiting lane. A `file:` address may
 from a local (`file:`) page, whose click opens it in place; never from a
-web page, whose click WebKit doesn't follow to a `file:` address. A
+web page, whose click WebKit doesn't follow to a `file:` address: a web
+page's `file:` link opened behind reaches the browser instead as the
+user's own click, reported by the anchoring script, and asks first, as
+its plain click does (`main.md`, `web_file_link`). A
 `data:`, `blob:` or `javascript:` address never may: in a lane of its
 own it would load with a typed address's standing, away from the page
 that made it. Nor may a `file:` address whose path hides a slash behind
 its encoding (`%2F` or `%5C`, in any case: `hides_a_slash`): decoded, its
 folder is another than the one its spelling names, which is how such a
-link could pass as one of the page's folder (the review of 0348b23).
+link could pass as one of the page's folder.
 
 ```rust
 fn hides_a_slash(url: &str) -> bool {
@@ -3821,7 +3824,7 @@ Today's kinds:
   events' notices do. Acknowledge-only.
 - **`ShellFellBack`**: a new terminal's Shell setting isn't a program
   the account can run (`viewer::runnable_shell`: not there, not a file,
-  not executable), so the terminal runs the account's shell instead (W1-b).
+  not executable), so the terminal runs the account's shell instead.
   It names the setting's path, why, and the shell run, and where the
   setting is. Acknowledge-only: it tells of the terminal that started,
   and each terminal started so tells again, merging as identical
@@ -3839,7 +3842,7 @@ Today's kinds:
   the kind's (`label`): for At launch, **Keep untrusted at launch**
   (`KeepSafe`: Always untrusted) or **Use "as it was at quit"**
   (`UseDefault`: As quit); for a member, **Keep** its safer form, in the
-  Settings window's words (`Member::keep_label`, "Never record"), or
+  Settings window's words (`Member::safer_label`: Keep "Never record"), or
   **Follow the trust switch**. Main saves the answer. Its condition: the
   question still unanswered (`NoticeConditions`' `missing`), so setting
   At launch or the member in Settings takes it away too. Answering At
@@ -8554,7 +8557,7 @@ What the user sets in the Settings window (D180, D198), kept in
   characters as Mac terminals' convention has it (D166). It is the Mac's
   only: read and kept on Linux too, so one file means the same anywhere,
   but shown and applied only on the Mac.
-- **Terminal: Shell** (`shell`, W1-b): the program a new terminal runs,
+- **Terminal: Shell** (`shell`): the program a new terminal runs,
   as a full path, or empty (the default) for the account's shell. It is
   started as the account's shell is, as a login shell with no arguments,
   and `$SHELL` names it. A path that isn't a program the account can run when
@@ -8562,10 +8565,10 @@ What the user sets in the Settings window (D180, D198), kept in
   with a notice (`NoticeKind::ShellFellBack`; `main.md`, "A terminal").
   A change applies to new terminals; one already running keeps its
   shell.
-- **Terminal: Font** (`terminal-font`, W1-c): a family from the installed
+- **Terminal: Font** (`terminal-font`): a family from the installed
   monospace fonts, or empty (the default) for the system's monospace
   font, as the terminal's page drew it before the setting.
-- **Terminal: Font size** (`terminal-font-size`, W1-c): a whole number
+- **Terminal: Font size** (`terminal-font-size`): a whole number
   of points from `TERMINAL_FONT_SIZES`, 9 to 32, 13 by default (the size
   the page drew before the setting). The font and its size apply to the
   terminals already running as well as new ones (`main.md`,
@@ -8908,7 +8911,7 @@ key (`"trust-at-launch"`, `"trust.history"`), then a table,
 written as its path's text; one whose path isn't valid UTF-8 is never
 chosen (`main.md`, "The settings"), so none is lost here.
 
-The version is 4 (W1-d, by D230's rule, the Human, 2026-12-04, Q1):
+The version is 4 (by D230's rule, the Human, 2026-12-04, Q1):
 every key above is in every current file, since this browser writes
 them all, so one missing is damage, not a file from before the setting.
 An older file came before a setting: version 1 before the rule, written
@@ -9351,7 +9354,7 @@ blank: Unix allows one in a path, but Mako refuses it in a Shell, as
 in a Font. Then blank (spaces only, or nothing) is the account's
 shell, and anything else is kept whole, not trimmed, and must be a
 full path (a space, at either end too, is part of the path, never a
-break between arguments: W1-b has no arguments). Whether the path is a program that
+break between arguments: a Shell takes no arguments). Whether the path is a program that
 can be run is asked of the system (`viewer::runnable_shell`) by main,
 as the Settings window sets it and as each terminal starts, not here:
 a shell on a disk not mounted at launch is kept.
@@ -9594,7 +9597,6 @@ impl SettingsFile {
     pub fn launch_unread(&self) -> bool {
         self.launch_unread
     }
-
 }
 ```
 
@@ -9737,8 +9739,7 @@ address typed (any text: main checks it, `home_setting`), a default zoom
 chosen (one of the levels only: another is dropped as the message is
 read, `zoom_step`), an appearance chosen (one of `Appearance`'s three
 only, or the message is dropped as it is read), Option as Meta turned on
-or off, a Shell typed (any text: main checks it, `shell_setting` and
-`viewer::runnable_shell`), a terminal font family chosen (any text:
+or off, a Shell typed (any text: main checks it, `settings_shell`), a terminal font family chosen (any text:
 main checks it, `font_family_setting`), a terminal font size chosen
 (one of `TERMINAL_FONT_SIZES` only: another is dropped as the message
 is read, `font_size_step`), Choose… pressed for

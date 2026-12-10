@@ -566,14 +566,16 @@ fn a_terminal_question_counts_only_its_own_current_answer() {
 }
 ```
 
-A link refused outright (`viewer::terminal_link`) when it is judged
-again at Open says so as it did when first judged: a web page's
-`file:` link with the page-link notice, a terminal's link with no
-notice, only its log. On Linux a terminal's question can't reach this
-branch today: what `terminal_link` reads, the address and the
-machine's name, doesn't change between a question and its answer
-unless the machine is renamed, so the rule is checked here. Fails if a
-terminal link's second refusal shows a notice, or a page's shows none.
+A question's address, judged again at Open (`decided_again`), is the
+address the first judging normalised (`Ask`, or `Open`), and judging
+that again gives the same answer: it is never refused outright
+(`viewer::terminal_link`), whatever the machine's name is by then, since
+a `file:` address normalised names no host. So the outright refusal in
+`decided_again` (logged, and told with the page-link notice for a web
+page's link) is reached by no question asked through these checks; a
+change to the normalising that made it reachable fails here. Fails if
+any address asked about or opened is judged otherwise the second time,
+with the machine's name the same or changed.
 
 ```rust
 #[test]
@@ -607,11 +609,13 @@ fn a_question_judged_again_is_judged_the_same() {
 ```
 
 The Shell setting's program (`settings_shell`), which a new terminal
-runs and the launcher's Terminal card names: none when it is empty, the
-program when this account can run it, and why not when it can't (the
-terminal then runs the account's shell, with a notice; the card names
-the account's shell). Fails if an unrunnable Shell is taken, or an
-empty one is read as a reason.
+runs, the launcher's Terminal card names and the Settings window sets:
+none when it is blank, the program when it is a full path this account
+can run, and why not when it isn't, the full-path check's words
+`ui::shell_setting`'s (the terminal then runs the account's shell, with
+a notice; the card names the account's shell). Fails if an unrunnable
+or relative Shell is taken, the reason isn't the check's, or a blank
+one is read as a reason.
 
 ```rust
 #[test]

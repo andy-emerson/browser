@@ -1799,14 +1799,14 @@ notice and then runs: Trust now flips the switch as the shield does
 (`toggle_trust`), only from untrusted, so a user who has trusted since
 isn't untrusted by it; Settings opens the Settings window
 (`open_settings`), on both systems; a setting-missing notice's two
-answers (`KeepSafe`, `UseDefault`) set its setting to the safe value
-or the default (`change_settings`, which writes `settings.toml` as
-version 4) with its question taken out of the settings' `ask`; At
-launch's answer also settles an unread At launch
-(`ui::Ui::launch_unread`), as Settings does, so its notice goes too.
-Setting At launch or a member in the Settings window settles its
-question the same way, and only its own: any other change keeps every
-question open. ✓ removes one acknowledge-only notice
+answers (`KeepSafe`, `UseDefault`) are the Settings window's own
+message setting it to the safe value or the default
+(`handle_settings`, `Trust` or `TrustAtLaunch`), so the notice and the
+window answer by one path: setting At launch or a member settles its
+own question and no other, taking it out of the settings' `ask`
+(`change_settings` writes `settings.toml` as version 4), and At launch
+also settles an unread At launch (`ui::Ui::launch_unread`), so its
+notice goes too; any other change keeps every question open. ✓ removes one acknowledge-only notice
 (`notice-acknowledged`); Acknowledge All every one, leaving those that
 need an answer (`notices-acknowledged`, with how many). The order is the
 pane's Sort button (`notices-sort`). After each, the bar and the pane are
@@ -1865,6 +1865,7 @@ impl Browser {
                     ui::NoticeAction::KeepSafe | ui::NoticeAction::UseDefault => {
                         let Some(ui::NoticeKind::SettingMissing(missing)) = kind else { return };
                         let safe = action == ui::NoticeAction::KeepSafe;
+                        // The answer is the Settings window's own message for that setting.
                         self.handle_settings(match missing {
                             ui::Missing::TrustAtLaunch => ui::SettingsMessage::TrustAtLaunch {
                                 value: if safe { ui::TrustAtLaunch::AlwaysUntrusted } else { ui::TrustAtLaunch::AsQuit },
@@ -3828,7 +3829,12 @@ the same numbered questions, by the page's id (`web_file_link`; the
 Human's ruling of 2026-12-08, option a: only `file:` links ask; a
 page's links, redirects and forms to the local network open as before,
 D20). A report whose address isn't `file:` is dropped
-(`page-file-link-not-file`): only the script checks that otherwise. The
+(`page-file-link-not-file`): only the script checks that otherwise.
+A plain click asks, and so do the clicks that open a link behind
+(`ui::opens_behind`, D166: a middle click, a Ctrl-click on Linux or a
+⌘-click on the Mac, and Return with that key on a focused link; the
+Human's ruling of 2026-12-09); a click with any other modifier is
+dropped (`page-file-link-ignored`), as WebKit drops it. The
 report carries the page's own origin, as its script saw it
 (`self.origin`, the environment's, which is `null` for a sandboxed
 page, where `location.origin` would give the address's), and the
@@ -3859,14 +3865,20 @@ same document, by `pushState` or a fragment, isn't a load and keeps
 it, its origin unchanged)
 (`committed`, `page-file-link-forgotten`), and the notice goes with the
 next state; so does closing the page (`stop`). Open opens the address
-as typed (`open_page_link`), only for the page that asked and while it
-still runs: in its place if it is still the focused page, else in a
+(`open_page_link`), only for the page that asked and while it still
+runs, where the click would have opened any other link (`Opens`): a
+click that opens a link behind makes a lane that waits behind the
+page's, named by the link's text, as any link opened behind does
+(`ui::Navigator::open_behind`, D218; logged `open-behind` too), and
+loads the address as typed when it is selected. A plain click opens it
+as typed in the page's place if it is still the focused page, else in a
 new selected lane, as a terminal's link opens; and always in a new
 selected lane when the link named another window (its `target`, or the
 page's `<base target>`, other than `_self`, `_top` or `_parent`). A
 link's `download` attribute is ignored: it is a link. Dismiss opens
-nothing. Logged `page-file-link-asked`, `-dismissed`, `-opened` (with
-whether in its place), and an answer to a question no longer current
+nothing. Logged `page-file-link-asked` (with whether it opens in a new
+lane or behind), `-dismissed`, `-opened` (with whether in its place or
+behind), and an answer to a question no longer current
 `-answer-stale`.
 
 Remembering (the Human's (b), per file by the ruling of 2026-12-09):
@@ -3874,7 +3886,8 @@ while the switch is trusted, Open keeps the pair of the asking page's
 site and the file's address, as the decision normalised it
 (`file_link_files`, logged `page-file-link-kept`), and a click on a
 link to that same file from that same site opens with no question
-(`page-file-link-remembered`). A link to any other file, from that site
+(`page-file-link-remembered`), where that click opens it (behind for a
+click that opens a link behind). A link to any other file, from that site
 or another, asks: Open on one file never vouches for the next, so a
 site can't turn one answer into opening whatever file it likes. A flip
 to untrusted forgets every pair (`toggle_trust`); untrusted, nothing is
@@ -3903,9 +3916,11 @@ a refusal on an error page in its page's place; a link has no page of
 its own to put one in, so its reason is a notice. An answer to a
 question is judged again before anything opens (`decided_again`): a
 link refused since it asked (the switch flipped to untrusted, say,
-which a password needed) is refused then, the same way, with no lane;
-a terminal's link refused outright is logged only, as at its first
-judging. Every link that opens, asked about or not
+which a password needed) is refused then, the same way, with no lane.
+What is judged again is the address the first judging normalised,
+which is never refused outright the second time (`main.tests.md`); were
+it, it would be told as at a first judging: a terminal's link by its
+log only, a page's `file:` link with its notice too. Every link that opens, asked about or not
 (`open_link_lane`), is logged `terminal-link` and opened as New and
 then the address typed would open it: a new lane, placed and selected
 as New's is, with the pane on its Open tab (as `open_lane` does), its launcher built, and the
@@ -4632,10 +4647,12 @@ the user's own, so it opens behind what a click would open in place
 (`ui::opens_behind_from`; the Human, 2026-12-05 06:47): a local page's
 link to a local file (an HTML page of its folder, say) makes a waiting
 lane, though no page may hand one by a drag (D147). A `data:`, `blob:`
-or `javascript:` one never does, nor a web page's `file:` one: in a row
-of its own it would be loaded as the user's, with no page to stop it,
-and WebKit keeps a page from opening those itself, but not a row the
-browser makes. Such a link is refused, logged
+or `javascript:` one never does, nor a web page's `file:` one as the
+engine reports it: in a row of its own it would be loaded as the
+user's, with no page to stop it, and WebKit keeps a page from opening
+those itself, but not a row the browser makes. (A web page's `file:`
+link the user opens behind comes instead as the anchoring script's
+report of the click, and asks first: `web_file_link`.) Such a link is refused, logged
 as a page's refused navigation is (`navigation`, with the page's
 `entry`), and said in a notice if
 its page is the active one. Otherwise the navigator gives it a new row
@@ -5162,14 +5179,15 @@ its state after (`push_settings`):
 - **Appearance**: light, dark or the system's (`change_settings`, which
   applies it).
 - **Option as Meta**: on or off.
-- **Shell** (W1-b): the path typed, checked as a full path with no
-  control character (`ui::shell_setting`) and as a program this account
-  can run (`viewer::runnable_shell`), and taken, or refused with why,
+- **Shell**: the path typed, checked by the one rule a terminal
+  starts by (`settings_shell`: a full path with no control character,
+  `ui::shell_setting`, to a program this account can run,
+  `viewer::runnable_shell`), and taken, or refused with why,
   the path quoted the same way in each (`This can't be the shell:
   "/bin/fsh" isn't there.`, `"zsh" is not a full path`), the old value kept and
   nothing saved, as a Home address is. Blank is taken: the account's
   shell. It applies to new terminals.
-- **Font** and **Font size** (W1-c): a family (checked as the file's is,
+- **Font** and **Font size**: a family (checked as the file's is,
   `ui::font_family_setting`; the page offers only the installed ones)
   or a size (the parser refused any other); every terminal running is
   told (`change_settings`).
@@ -5401,7 +5419,7 @@ it is off, whatever the file says: Option is the Mac's key, and xterm.js
 reads the option on the Mac only besides.
 
 `tell_terminal_font` is the same for the settings Terminal: Font and
-Font size (W1-c), on both systems: each terminal's page is told the
+Font size, on both systems: each terminal's page is told the
 family and the size (`ToPage::Font`), as it is ready, and every
 running terminal's when either changes, so a font change reaches the
 terminals already open; the page fits the terminal to its new cells,
@@ -7662,7 +7680,7 @@ impl Browser {
 
 A terminal gets a terminal view and a shell, in a session
 (`viewer::Terminal`), which holds its output until the page is ready. The shell (`spawn_shell`) is the
-Shell setting's program (W1-b), started as a login shell with no
+Shell setting's program, started as a login shell with no
 arguments, as the account's is (`viewer::Program::Shell`); with the
 setting empty, the account's own (`viewer::default_shell`). The setting is checked as each
 terminal starts (`viewer::runnable_shell`), since a program there when
@@ -7726,11 +7744,14 @@ impl Browser {
 ```
 
 `settings_shell` is the one rule for the Shell setting: nothing when
-it is empty, its program when this account can run it, and why not
-when it can't. A new terminal runs that program when no test shell is
-named (`open_terminal`), and otherwise the account's shell, with the
-reason in its notice; the launcher's Terminal card names the same
-(`push_launcher`).
+it is blank, its program when it is a full path (`ui::shell_setting`)
+to a program this account can run (`viewer::runnable_shell`), and why
+not when it isn't, in words that follow the path in a sentence. A new
+terminal runs that program when no test shell is named
+(`open_terminal`), and otherwise the account's shell, with the reason
+in its notice; the launcher's Terminal card names the same
+(`push_launcher`); and the Settings window sets a Shell only by it,
+saying why not beside the field.
 
 ```rust
 fn settings_shell(shell: &str) -> Result<Option<String>, String> {

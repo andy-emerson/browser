@@ -780,7 +780,15 @@ fn a_terminal_file_link_is_local_or_refused() {
         assert!(!own.is_empty(), "a name, when the machine has one, is never empty");
     }
 }
+```
 
+A terminal's question says where its link leads by the address's
+scheme, read as the URL parser reads it (`FILE:` is a file too), and
+then shows the address as `link_display` does, a password masked.
+Fails if a file's question reads as the network's, or the other way,
+or the address shown isn't `link_display`'s.
+
+```rust
 #[test]
 fn a_terminal_question_says_where_its_link_leads() {
     assert_eq!(link_question("FILE:///tmp/a"), "This link leads to a file on this computer:\nfile:///tmp/a");
@@ -3349,9 +3357,9 @@ fn the_terminal_is_told_whether_option_is_meta() {
 }
 ```
 
-## The terminal's font, and its shell (W1 task 1)
+## The terminal's font, and its shell
 
-The page is told its font (W1-c) by its own call, the family and the
+The page is told its font by its own call, the family and the
 size as one JSON object, empty for the system's monospace font; a name
 with quotes, a `</script>` or a line separator reaches the page as it
 is, and can't end the call. This fails if the page is told another
@@ -3372,9 +3380,9 @@ fn the_terminal_is_told_its_font() {
 }
 ```
 
-A Shell setting's path (W1-b) is a program this account can run, or
-says why not: a bare name, a path with nothing there, a folder, and a
-file without its execute bit are each refused in their own words, and
+A Shell setting's full path is a program this account can run, or
+says why not: a path with nothing there, a folder, and a file without
+its execute bit are each refused in their own words, and
 the same file made executable is taken. This fails if a shell that
 can't be run passes, or the words given aren't the reason.
 
@@ -3397,9 +3405,11 @@ fn a_shell_must_be_a_program_this_account_can_run() {
 ```
 
 A shell by its path (`Program::Shell`, the Shell setting's) is started
-as the account's shell is, as a login shell: its `$0` is `-sh`, and
-`$SHELL` names it. This fails if it is started by its plain name, or
-`$SHELL` still names the account's shell.
+as the account's shell is, as a login shell: its `$0` is `-` and its
+file's name, and `$SHELL` names it. The shell is a link of a name no
+account has as its own (to `/bin/sh`), so neither can be the account's
+shell showing through. This fails if it is started by its plain name,
+or `$SHELL` still names the account's shell.
 
 ```rust
 #[test]

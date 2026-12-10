@@ -83,7 +83,7 @@ platform (D49). Each platform's document takes these in this order:
   whole application, its windows and every view in them
   (`set_appearance`): GTK's `gtk-application-prefer-dark-theme` on
   Linux, the application's `NSAppearance` on macOS.
-- the **installed monospace fonts** (W1-c), for the terminal's Font
+- the **installed monospace fonts**, for the terminal's Font
   setting (`monospace_families`): pango's monospace families on Linux,
   `NSFontManager`'s fixed-pitch fonts on macOS.
 - the **browser's keys** (D166): on Linux read by the container itself,
@@ -287,9 +287,12 @@ pub type Drops = Rc<dyn Fn(Carried) -> bool>;
 anchoring script reports it through `makoGuard` on both systems (W1):
 `W`, then, each after a tab, the page's origin as its script saw it
 (`self.origin`, `null` when sandboxed), the page's address without its
-fragment, `1` if the link names another window or `0`, `p` if the
-click came from a press or `k` from a key, and the link's address,
-last, so it may hold tabs of its own. `web_file_link` reads that form
+fragment, `1` if the link names another window or `0`, how it was
+clicked, and the link's address, last, so it may hold tabs of its own.
+How it was clicked is the button, `p` for the primary one, `m` for the
+middle one or `k` for a key (Return on a focused link), then the
+modifiers held, `c` for Ctrl and `m` for ⌘, each at most once and in
+that order (`ui::Button`, `ui::Mods`). `web_file_link` reads that form
 and nothing else, for both systems' handlers; what it holds is judged
 by main.
 
