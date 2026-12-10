@@ -7518,7 +7518,7 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
 ```
 
 An older file lacking a setting its version required (the Human's
-ruling on W1's review): a version-3 file without `trust-at-launch` asks
+ruling, by D230's rule): a version-3 file without `trust-at-launch` asks
 (`Missing::TrustAtLaunch`), is no damage, and holds Always untrusted
 meanwhile, so it launches untrusted though trusted at quit; without
 members, each is asked and at its safer form. Each version's own set
@@ -16047,7 +16047,7 @@ fn a_markdown_pages_views_share_its_place_by_mode() {
 }
 ```
 
-A web page's link to a file asks with a notice (W1, the Human's ruling
+A web page's link to a file asks with a notice (the Human's ruling
 of 2026-12-08) that names the site and the file, offers Open and
 Dismiss, can't be acknowledged away unanswered, and holds only while
 its question is the asking page's current one. Fails if it could be

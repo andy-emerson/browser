@@ -3964,7 +3964,9 @@ def scenario_page_file_links_modifiers():
     1. A Super-click and a Ctrl+Super-click, real: WebKitGTK gives the
        page no metaKey for Super (nor for Meta_L or Hyper_L under the
        suite's Xvfb, probed), so they reach the page as a plain click and
-       a Ctrl-click, and ask as those do (here, and opening behind).
+       a Ctrl-click, and ask as those do (here, and opening behind). The
+       control that Super was held: the page reports the Super key's own
+       keydown (key Super here) before the click, by its own numbering.
     2. The reports a ⌘-click and a Ctrl+⌘-click make (`pm`, `pcm`, the
        web-file-link test step, through the report's own reader, since no
        key here gives metaKey): on Linux neither opens a link behind

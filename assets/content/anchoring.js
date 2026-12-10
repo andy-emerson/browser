@@ -429,7 +429,7 @@
   };
   if (topLevel) for (const type of ['click', 'auxclick']) listen(type, fileLink);
 
-  // A web page's link to a file: address (W1, the Human's rulings of
+  // A web page's link to a file: address (the Human's rulings of
   // 2026-12-08 and 2026-12-09): WebKit refuses it without asking the
   // browser, so the user's own click on one, in the top-level page, is
   // reported and its default prevented; the browser asks before it
@@ -447,10 +447,15 @@
   // the button are noted at the user's press (pointerdown), and a click
   // whose link, address or button isn't that one, as when the page swaps
   // the address or moves what was pressed into another link, is
-  // prevented and not reported. A press vouches for one click only: each
-  // click from a pointer forgets it, reported or not (a Shift- or
-  // Alt-click left to WebKit too), and so does a rewrite (document.open(),
-  // below). WebKitGTK gives a held button no click once another button
+  // prevented and not reported. A press vouches for one click only: a
+  // click of the primary button, or an auxclick of the middle one, from a
+  // pointer forgets it, reported or not (a Shift- or Alt-click left to
+  // WebKit too), and so does a rewrite (document.open(), below). An
+  // auxclick of another button (the right one, back, forward) returns
+  // before forgetting, which is harmless: it is never reported; its own
+  // press, if no other button was held, had a pointerdown, which noted no
+  // link (only the primary and middle buttons note one); and a press
+  // noted before it vouches only for a click of its own button. WebKitGTK gives a held button no click once another button
   // has clicked (probed), so there one press can't make two clicks
   // anyway; the forgetting keeps the rule on an engine that would. A
   // click that is part of a double click (detail 2 or more) is never
