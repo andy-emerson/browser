@@ -2216,7 +2216,8 @@ fn a_sort_s_estimate_counts_its_keys_and_its_order() {
 A sort's own peak (`SORT_HEADROOM`), not run by default: the file
 `MAKO_PEAK_FILE` names is read whole, the freed heap is handed back
 (`malloc_trim`) and the peak reset (`clear_refs`, 5), and one set of
-keys (`MAKO_PEAK_KEYS`, by its number) is sorted; the peak above the
+keys (`MAKO_PEAK_KEYS`, by its number) is sorted (Linux only: `malloc_trim`
+and `/proc` are glibc's and Linux's); the peak above the
 resident memory before it, over `sort_estimate`, is printed. Each set
 runs in a process of its own: run together, a sort is served from what
 an earlier one freed and reads low. The files are `peak_fixtures`'s:
@@ -2226,12 +2227,14 @@ for f in $MAKO_PEAK_DIR/*; do for k in 0 1 2 3 4; do MAKO_PEAK_KEYS=$k MAKO_PEAK
 ```
 
 ```rust
+#[cfg(target_os = "linux")]
 fn resident_now() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
     line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() * 1024
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore]
 fn sort_peak_measure() {
