@@ -39816,7 +39816,8 @@ def scenario_quit_command():
 #   selected cell's name, its value, and the note beside it), `status`
 #   (the count), `failed`, `heading`, `file` and `message` (the error
 #   page), `said` (the status region a screen reader reads for the
-#   selected cell), `boxMeasures` (the box's measurings, shown or
+#   selected cell), `reduced` (whether the page asks for reduced
+#   motion), `boxMeasures` (the box's measurings, shown or
 #   not), `saidChanges` (the changes to it a mutation observer
 #   has seen since the first probe), `chosen` (the length of the text
 #   selected), `view`
@@ -39826,7 +39827,8 @@ def scenario_quit_command():
 #   "full": the box showing the selected cell's whole value, and the
 #   headers' parts), row, col, text, cut, selected, band (in the selected
 #   cell's row or column), hidden (aria-hidden), role, measures (the
-#   box's measurings), size (scroll and client
+#   box's measurings), grown and growing (its finished growths, and
+#   whether one runs), size (scroll and client
 #   width and height, and scrollTop), rect (window coordinates)}. `grid`
 #   is null when the focused page isn't such a table.
 #
@@ -42359,18 +42361,22 @@ def scenario_table_look():
     bottom) in --grid; B9's cut mark, in the band, is drawn in
     --muted, which is at least 3:1 against both greys, light and dark (read
     from the page's own values). Down and Right (C5): the band follows. A
-    click on B3: the box shows the medium value whole at the cell, wider
-    than it, not scrolling. Down three times and Right (C6): the box shows
-    the long value whole, 480 px wide, scrolling within itself, inside the
-    data area, a region named "C6, whole value", hidden from assistive
-    technology; a wheel step down and back over column A moves the grid
-    and the box, which isn't measured again; the region says the
+    click on B3: the cell grows (the box) to show the medium value whole,
+    wider, about its own centre and moved right just as far as it must to
+    stay right of the row numbers, not scrolling. Down three times and
+    Right (C6): the cell grows to fill the visible data area, the long
+    value wrapped and scrolling inside it, its growth animated to its end
+    (data-grown), a region named "C6, whole value", hidden from assistive
+    technology; a wheel step down and back over the row numbers moves the
+    grid and the box, which isn't measured again; the region says the
     name, the first 200 characters and the length, not the whole value.
     Enter puts the focus in the box (no longer aria-hidden), Page Down
     scrolls it, Ctrl+A selects its text, and Escape gives the focus back
     to the grid without touching the filter: Right then asks for D6, and
     no filter ask is sent. A drag inside the box selects its text and no
-    other cell (the focus stays with the grid: Right then asks for D6).
+    other cell (the focus stays with the grid: Right then asks for D6); a
+    wheel step over the row numbers scrolls the grid under it, and its
+    text, scroll and selection are kept.
     Back at C6 (Left), wheel steps over the
     box scroll it to its end and then the grid. C11: the region says
     "C11, empty". C6 again, two clicks on id's header sort descending:
@@ -42381,13 +42387,19 @@ def scenario_table_look():
     edge.csv: 300 rows and 30 columns, the last cell's value LOOK_LONG.
     Ctrl+Down selects A300, a short value whose row isn't here yet: its
     value is answered before its row, and the box is never measured for
-    it (boxMeasures stays 0: no flash of the box). Ctrl+End selects AD300 at the grid's bottom right: the box is moved
-    left and up from the cell to stay in the data area. error.csv: its
+    it (boxMeasures stays 0: no flash of the box), and the band shows
+    there. Ctrl+End selects AD300 at the grid's bottom right: the cell
+    grows left and up, toward the centre, staying in the data area. error.csv: its
     last row longer than one CSV read may hold; Ctrl+End selects it, and
     the region says "B4, Error: …".
 
-    Relaunched with GTK_THEME=Adwaita:dark, C6 clicked: the band in the
-    dark --chrome and a cell outside it in the dark --field. Screenshots,
+    Relaunched with GTK_THEME=Adwaita:dark, C5 clicked: the band in the
+    dark --chrome and a cell outside it in the dark --field; then C6, grown,
+    for the screenshot. Relaunched with GTK's animations off
+    (gtk-enable-animations=false in a settings.ini under its own
+    XDG_CONFIG_HOME), which the page sees as reduced motion: C6 clicked,
+    the first probe after its value sees it grown to fill the area, with no
+    transition run or running. Screenshots,
     for the reader's eyes (no check reads them): table-look-band,
     table-look-long, table-look-edge and table-look-long-dark."""
     folder = table_folder()

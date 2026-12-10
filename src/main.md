@@ -11164,11 +11164,14 @@ cell's whole value), with its row and column, its text, whether it is
 marked cut, selected or banded (`band`: in the selected cell's row or
 column), its `aria-sort` (a header's), `aria-label` (a header's button)
 and `aria-hidden` (`hidden`), its `role`, how often the page has
-measured it (`measures`: the box's `data-measures`), whether it has the focus, its sizes
+measured it (`measures`: the box's `data-measures`), how many growths it
+has finished (`grown`: `data-grown`) and whether one is running
+(`growing`), whether it has the focus, its sizes
 (`size`: `[scrollWidth, scrollHeight, clientWidth, clientHeight,
 scrollTop]`, so a test sees the box scroll), and its rectangle as `[x, y, width, height]` in
 the window's coordinates (the view's place added), for the tests to click;
-the status region's text, which a screen reader reads for the selected
+whether the page asks for reduced motion (`reduced`); the status
+region's text, which a screen reader reads for the selected
 cell (`said`), how often the page has measured the box, shown or not
 (`boxMeasures`), and how many changes to it a mutation observer has seen
 since the first probe of the page installed it (`saidChanges`), so a

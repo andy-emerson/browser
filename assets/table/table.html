@@ -122,13 +122,15 @@ body { display: flex; flex-direction: column; }
 .band, .edge-b { border-bottom-color: var(--line); }
 .band, .edge-r { border-right-color: var(--line); }
 .band { background-color: var(--chrome); }
-/* The selected cell's whole value, when the cell can't show it all: a
-   box at the cell, over its neighbours, as a spreadsheet's editor opens
-   over them. On the cells' ground, outlined as the selection (more
-   thickly while it has the focus); at least the cell's width, wrapping
-   at FULL_WIDTH and scrolling past FULL_ROWS (both less where the data
-   area is smaller), and moved left or up to stay inside it (place,
-   below). */
+/* The selected cell, grown to show its whole value when it can't show
+   it all (the Human's "genie", 2026-12-09): it grows from its own place,
+   taller and wider, about its own centre and moved toward the centre of
+   the grid's visible area just as far as it must be to stay in it, until
+   the whole value shows; a value the visible area can't hold fills it,
+   wrapped, and scrolls downward inside it (place, below). On the cells'
+   ground, outlined as the selection (more thickly while it has the
+   focus). It grows and shrinks back in 160 ms (.grow, only while it
+   moves, so it follows a scroll at once); with reduced motion, at once. */
 #full { position: absolute; z-index: 2; padding: 0 6px 1px; line-height: 21px; white-space: pre-wrap;
   overflow-wrap: anywhere; overflow: hidden auto; background: var(--field); outline: 2px solid var(--mark); outline-offset: -2px;
   user-select: text; unicode-bidi: isolate; }
@@ -171,15 +173,18 @@ body { display: flex; flex-direction: column; }
   <div id="busy" role="status"></div>
 </div>
 <div id="note" aria-live="polite"></div>
-<!-- #full, the box with the selected cell's whole value: a region,
-     named for its cell (showCell), so a screen reader says the name when
-     the box takes the focus. It sits in #grid, beside the scroller, not in
-     the pane: the pane is the grid (role="grid"), whose children are its
-     rows, and a region there would break that tree; the pane is at
-     #grid's top left, so the box is placed in the same coordinates.
-     data-measures counts its measurings (place), for the tests. It is in
-     every build: the page is one bundled file for both, and a counter in
-     an attribute costs nothing a user meets. -->
+<!-- #full, the selected cell grown to show its whole value (called the
+     box in this page's code): one element, kept out of the pane's pool of
+     cells, so the grid redrawing as it scrolls never resets its text, its
+     scroll or the text selected in it. A region, named for its cell
+     (showCell), so a screen reader says the name when it takes the focus.
+     It sits in #grid, beside the scroller, not in the pane: the pane is
+     the grid (role="grid"), whose children are its rows, and a region
+     there would break that tree; the pane is at #grid's top left, so the
+     box is placed in the same coordinates. data-measures counts its
+     measurings (place) and data-grown its finished growths, for the
+     tests. They are in every build: the page is one bundled file for
+     both, and a counter in an attribute costs nothing a user meets. -->
 <div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div></div></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" data-measures="0" data-grown="0" hidden></div></div>
 <!-- The selected cell's name and value, for a screen reader (the box
      shows the value, and is hidden from it as a copy until it has the
@@ -204,10 +209,8 @@ body { display: flex; flex-direction: column; }
   // Past that (about 360,000 rows) the scroll position is scaled to the
   // rows, so a file of any length scrolls end to end.
   const ROW = 22, HEAD = 2 * ROW, MAX_HEIGHT = 8000000;
-  // The widest the box showing a whole value is made (before it wraps),
-  // the most rows it is made tall (before it scrolls), and the most of a
-  // value the status region says (with its length after, so a long value
-  // isn't read out whole on every move).
+  // The most of a value the status region says (with its length after,
+  // so a long value isn't read out whole on every move).
   const SAID_CHARS = 200;
   // How many rows and columns beyond those in view are asked for, and the
   // most one ask may hold (grid::MAX_ASK_ROWS, grid::MAX_ASK_COLUMNS).
@@ -232,10 +235,12 @@ body { display: flex; flex-direction: column; }
   let whole = null, applied = "", sentFilter = "", sentKind = "", filterLines = [];
   const queued = [];
   // cellSeq: the last `cell` ask's; held: the value its answer gave
-  // ({seq, row, col, text}, text null for none), shown and said until
-  // the next answer, so moving between two long cells doesn't blink;
-  // fit: the box's measure for held (place); limit: the reader's cut;
-  // paneW, paneH: the pane's size, as layout set it.
+  // ({seq, row, col, text}, text null for none), said until the next
+  // answer, and grown until the selection moves; fit: the grown size for
+  // held (place); grownSeq: the answer the box has grown for (-1: none,
+  // so the next shows it growing from its cell); reduced: whether the
+  // user asks for reduced motion; limit: the reader's cut; paneW, paneH:
+  // the pane's size, as layout set it.
   let grownSeq = -1;
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   let cellSeq = 0, held = null, fit = null, limit = 0, paneW = 0, paneH = 0;
@@ -380,18 +385,21 @@ body { display: flex; flex-direction: column; }
     ask(first, first + screenRows, c0, c1);
   }
 
-  // The box with held's value, placed at its cell (at: the cell's
-  // element and place in the pane, null when it isn't drawn), if the cell
-  // doesn't show that value all: its text was cut for the grid
-  // (grid::shown, at GRID_CHARS), or is wider than the cell. Whether it
-  // shows and its size are measured once for each answer, cell width,
-  // drawn text (rows arriving change it) and pane size (fit, counted in
-  // its data-measures). The box is hidden whenever the cell's row isn't
-  // here (at.ready false): the cell is drawn empty then, and a short value
-  // would flash in the box after a jump. The box is laid out first so it
-  // is moved left or up
-  // only as far as it must be to stay in the data area; a render that
-  // only scrolls just moves it, reading no layout.
+  // The cell grown with held's value (at: the cell's element and place
+  // in the pane, null when it isn't drawn), if the cell doesn't show that
+  // value all: its text was cut for the grid (grid::shown, at
+  // GRID_CHARS), or is wider than the cell. Its size is the value's own,
+  // at most the data area's (wrapped at its width, scrolling past its
+  // height), measured once for each answer, cell width, drawn text (rows
+  // arriving change it) and pane size (fit, counted in data-measures).
+  // Its place: centred on the cell, then moved toward the area's centre
+  // only as far as it must be to lie inside it (never over the headers or
+  // the row numbers). A new answer's grow starts from the cell's own
+  // rect; once the selection moves, it shrinks back to its cell and hides
+  // when that ends (transitionend), or at once with reduced motion. It is
+  // hidden whenever the cell's row isn't here (at.ready false): the cell
+  // is drawn empty then, and a short value would flash after a jump. A
+  // render that only scrolls just moves it, reading no layout.
   function place(at) {
     const box = $("full");
     if (!at || !at.ready || !held || !held.text) {
@@ -1070,6 +1078,9 @@ body { display: flex; flex-direction: column; }
     $("full").removeAttribute("tabindex");
   });
   $("full").addEventListener("dblclick", openBox);
+  // A grow or shrink ended (one event per property; the first is taken):
+  // a shrink hides the box; a grow is counted (data-grown) and drops .grow,
+  // so the box follows the grid's scroll at once from then on.
   $("full").addEventListener("transitionend", (e) => {
     const full = $("full");
     if (e.target !== full || !full.classList.contains("grow")) return;
