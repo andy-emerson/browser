@@ -1275,42 +1275,62 @@ which frame sent a message; the macOS handler asks for the main frame
 itself.
 
 The page a report is checked against is the one the view shows
-(`ShownAddress`), not WebKitGTK's address (`uri`), which becomes the
-requested address as soon as a navigation starts (before its
-`Started`, with the view already loading), and follows its redirects,
-while the old page is still shown and can be clicked. It is the address
-at the last commit; then, while the view isn't loading, each change of
-the address, which is a change within the page (`pushState`, a
-fragment); and the address when a load that committed finishes, which
-takes a change made within the page while it loaded. A load that starts
-and finishes without committing (refused, failed, stopped) leaves it as
-it was.
+(`ShownAddress`), not WebKitGTK's address (`uri`), which, for a load
+the browser asks for (an address typed, Back), becomes the requested
+address as soon as it is asked (before its `Started`, with the view
+already loading), and follows its redirects, while the old page is
+still shown and can be clicked. If that old page hadn't finished
+loading, WebKitGTK finishes its load then (`Finished`), with the
+address already the requested one, so a finish says nothing of the
+page shown.
+
+The page shown is the address at the last commit, or a change of the
+address made while the view isn't loading: a change within the page
+(`pushState`, a fragment), or, after a load that failed or was stopped
+before committing, the address going back to the page's, which
+WebKitGTK sends once the view has stopped loading. A change made while
+the view loads may be the page's own (`pushState` during its load) or a
+navigation's request, so it is kept aside (`moving`) and heard too; a
+load that starts drops it, and the view stopping loading with none
+started makes it the page shown (`settled`).
 
 ```rust
 #[derive(Default)]
 struct ShownAddress {
     shown: String,
-    committed: bool,
+    moving: Option<String>,
 }
 
 impl ShownAddress {
     fn load(&mut self, event: webkit2gtk::LoadEvent, uri: &str) {
         use webkit2gtk::LoadEvent;
         match event {
-            LoadEvent::Started => self.committed = false,
+            LoadEvent::Started => self.moving = None,
             LoadEvent::Committed => {
                 self.shown = uri.to_string();
-                self.committed = true;
+                self.moving = None;
             }
-            LoadEvent::Finished if self.committed => self.shown = uri.to_string(),
             _ => {}
         }
     }
 
     fn moved(&mut self, uri: &str, loading: bool) {
-        if !loading {
+        if loading {
+            self.moving = Some(uri.to_string());
+        } else {
             self.shown = uri.to_string();
+            self.moving = None;
         }
+    }
+
+    fn settled(&mut self) {
+        if let Some(uri) = self.moving.take() {
+            self.shown = uri;
+        }
+    }
+
+    fn pages(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.shown.as_str()).chain(self.moving.as_deref())
     }
 }
 ```
@@ -1350,7 +1370,7 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
         }
         if text.starts_with("W\t") {
             let Some(link) = super::web_file_link(&text) else { return };
-            let heard = web_report_heard(&link, &page_shown.borrow().shown);
+            let heard = page_shown.borrow().pages().any(|page| web_report_heard(&link, page));
             crate::testlog::event!("file-link", { "url": link.url, "how": "web", "heard": heard });
             if heard {
                 file_link(link);
@@ -1408,9 +1428,15 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
         let uri = view.uri().map(|u| u.to_string()).unwrap_or_default();
         loads.borrow_mut().load(event, &uri);
     });
+    let moves = shown.clone();
     webview.connect_uri_notify(move |view| {
         let uri = view.uri().map(|u| u.to_string()).unwrap_or_default();
-        shown.borrow_mut().moved(&uri, view.is_loading());
+        moves.borrow_mut().moved(&uri, view.is_loading());
+    });
+    webview.connect_is_loading_notify(move |view| {
+        if !view.is_loading() {
+            shown.borrow_mut().settled();
+        }
     });
     let held: Rc<RefCell<HeldPresses>> = Rc::default();
     let released = held.clone();
