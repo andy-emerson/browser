@@ -4135,13 +4135,24 @@ fn parse_text(text: &str, schema: &Schema, choices: &Choices) -> Result<FilterRe
     Ok(FilterRead { text: rewritten(text, found.edits), filter: asked.is_empty().then_some(filter), asked, said })
 }
 
+pub const MAX_FILTER_PARTS: usize = 2_000;
+
 fn condition(text: &str) -> Result<sqlparser::ast::Expr> {
     use sqlparser::dialect::GenericDialect;
     use sqlparser::keywords::Keyword;
     use sqlparser::parser::Parser;
-    use sqlparser::tokenizer::Token;
+    use sqlparser::tokenizer::{Token, Tokenizer};
     let dialect = GenericDialect {};
-    let mut parser = Parser::new(&dialect).try_with_sql(text).map_err(unparsed)?;
+    let tokens = Tokenizer::new(&dialect, text).tokenize_with_location().map_err(|e| unparsed(e.into()))?;
+    let part = |t: &Token| match t {
+        Token::Whitespace(_) | Token::Comma | Token::EOF | Token::Number(..) | Token::SingleQuotedString(_) => false,
+        Token::Word(w) => w.quote_style.is_none() && w.keyword != Keyword::NoKeyword,
+        _ => true,
+    };
+    if tokens.iter().filter(|t| part(&t.token)).count() > MAX_FILTER_PARTS {
+        return error("the filter is too long: at most 2,000 operators, keywords and parentheses".to_string());
+    }
+    let mut parser = Parser::new(&dialect).with_tokens_with_locations(tokens);
     let _ = parser.parse_keyword(Keyword::WHERE);
     let expr = parser.parse_expr().map_err(unparsed)?;
     let next = parser.peek_token().token;

@@ -1406,8 +1406,10 @@ fn saved_queries_that_fit_a_table_come_first() {
     );
     assert_eq!(crate::table::query_fits("WHERE NOT (a IS NULL) AND b LIKE 'x%' OR c IS NOT NULL", &["a", "b", "c"]), Ok(()));
     assert!(crate::table::query_fits("a LIKE 'x%' AND d = -1", &["a"]).is_err());
-    let long = vec!["a = 1"; 20_000].join(" OR ");
+    let long = vec!["a = 1"; 1_000].join(" OR ");
     assert_eq!(crate::table::query_fits(&long, &["A"]), Ok(()));
+    let longer = vec!["a = 1"; 20_000].join(" OR ");
+    assert!(crate::table::query_fits(&longer, &["A"]).is_err_and(|e| e.contains("too long")), "refused before it is parsed");
     assert!(crate::table::query_fits("a = (", &["a"]).is_err());
     assert!(queries_script(&list).starts_with("window.mako && window.mako.take({\"list\":[{"));
     assert_eq!(parse_grid(r#"{"type":"forget","text":"a = 1"}"#), Some(GridMessage::Forget { text: "a = 1".into() }));
