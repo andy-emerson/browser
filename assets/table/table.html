@@ -218,6 +218,8 @@ body { display: flex; flex-direction: column; }
   const MARGIN_ROWS = 20, MARGIN_COLS = 2, MAX_ROWS = 200, MAX_COLS = 100;
   const KEEP = 4000;
   // A grown cell's widest, in ch of its font: past a readable line's length the eye loses its place.
+  // A ch is a "0"'s width and the 70 include the cell's padding: about 68 zeros of text, or 76 to 80
+  // characters of proportional text, whose letters are mostly narrower.
   const MEASURE = 70;
 
   let columns = [], lefts = [0], numWidth = 48, format = "";
