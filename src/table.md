@@ -4063,7 +4063,8 @@ isn't a number against a number column isn't asked about: it is the
 column type's error, as before (`literal`). `parse_filter` reads with
 no answers and gives a question as its error.
 
-Anything else is an error, in words for the bar: what doesn't parse
+Anything else is an error, in words for the bar: text too long (below),
+what doesn't parse
 (sqlparser's own message, "the end" for the end of the text), what is
 left after the expression, a column that isn't there (and, for a
 double-quoted name compared with a column, that a value is written in
@@ -4077,16 +4078,30 @@ quotes (`quoted_keywords`, by sqlparser's own tokens), the error says
 so, naming the column. A value echoed in a type's error (`literal`) is
 cut at 60 characters too. Blank text is no filter (`None`).
 
-A run of `AND`s, or of `OR`s, is one level of the parsed expression per
-term; it is collected without recursion and built back as a balanced
-tree (`balanced`), which means the same as both are associative in SQL's
-three-valued logic. So every recursion here and in `Whole::truth` is
-at most as deep as the nesting (which sqlparser bounds with its default
-limit of 50 recursions: deeper is "nested too deeply") times the
-logarithm of the longest run, and the
-longest text a page can send parses, filters and drops on Rust's default
-2 MiB thread stack in a debug build (`table.tests.md`). Built one level
-per term, 1,600 terms overflowed it.
+How deep the text can make things is bounded before it is parsed
+(`condition`). sqlparser parses a run of binary operators (`OR`, `AND`,
+`=`, `+`, ...) without recursion, but into a left-nested tree one level
+per operator, and Rust drops such a tree, and prints it in an error,
+recursively: about 100 bytes a level in a debug build, so 6,000 levels
+overflowed a 512 KiB stack (5,000 didn't), and a 20,000-term `OR` run a
+Mac's 2 MiB test thread. Every level uses an operator, a keyword or a
+parenthesis, so the text's tokens of those kinds (numbers,
+single-quoted strings, names and commas aside) are counted, and more
+than `MAX_FILTER_PARTS`, 2,000, is refused: "the filter is too long: at
+most 2,000 operators, keywords and parentheses". An `OR` run of 1,000
+terms is two parts a term and is accepted; the longest text a page can
+send (16 KiB, about 2,340 terms) is refused. The deepest accepted text,
+either way, parses, filters, fits and drops on a 512 KiB stack in a
+debug build (`table.tests.md`), a quarter of the reader thread's (Rust's
+default 2 MiB: the bar's filter is read there) and a sixteenth of the
+main thread's (8 MiB, where saved queries are fitted).
+
+A run of `AND`s, or of `OR`s, is collected without recursion and built
+back as a balanced tree (`balanced`), which means the same as both are
+associative in SQL's three-valued logic. So every recursion here and in
+`Whole::truth` is at most as deep as the nesting (which sqlparser bounds
+with its default limit of 50 recursions: deeper is "nested too deeply")
+times the logarithm of the longest run.
 
 ```rust
 pub fn parse_filter(text: &str, schema: &Schema) -> Result<Option<Filter>> {
@@ -4375,9 +4390,12 @@ quoted one exactly, and a bare name two columns answer to is no fit).
 named amount". In a filter every identifier is a column (a value is
 quoted or a number), so the names are every `Identifier` in the parsed
 condition, walked with a stack of its own, as a long OR chain is deep.
-`condition` is the parse a filter's text and a saved query share: an
-optional `WHERE`, one condition, and nothing after it. Text that doesn't
-parse is no fit, with the parser's message.
+`condition` is the parse a filter's text and a saved query share: at
+most `MAX_FILTER_PARTS` parts (above, "The filter's text"), an optional
+`WHERE`, one condition, and nothing after it. Text that doesn't parse,
+or is too long, is no fit, with the filter's message, so a long query
+in a hand-edited `queries.toml` is greyed, not parsed on the main
+thread.
 
 ```rust
 pub fn query_fits(text: &str, names: &[&str]) -> std::result::Result<(), String> {
