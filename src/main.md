@@ -730,6 +730,7 @@ struct TableView {
     reader: grid::Reader,
     pending: Option<Vec<grid::Reply>>,
     filtering: u64,
+    offered: Vec<String>,
 }
 
 fn cancels_filter(filtering: u64, seq: u64) -> bool {
@@ -6824,7 +6825,8 @@ impl Browser {
             self.ui.rows.set_title(id, &grid::inert(&name.to_string_lossy()));
         }
         let replies = to.clone();
-        let reader = grid::Reader::open(path, reach, move |reply| {
+        let key = self.ui.table_key(id);
+        let reader = grid::Reader::open(path, reach, key, move |reply| {
             #[cfg(feature = "test-hooks")]
             test_count_delay(&reply);
             if let (grid::Reply::Refused { .. }, Some(why)) = (&reply, judged) {
@@ -6832,7 +6834,7 @@ impl Browser {
             }
             replies.send(ViewEvent::TableReply(reply));
         });
-        self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()), filtering: 0 }));
+        self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()), filtering: 0, offered: Vec::new() }));
         testlog::event!("entry-opened", { "entry": id, "kind": "table", "url": url, "judged": judged.is_some() });
         true
     }
@@ -6913,6 +6915,25 @@ impl Browser {
                     t.reader.cancel(seq);
                 }
             }
+            grid::GridMessage::OpenAsText {} => {
+                let Some(page) = self.ui.rows.page(id) else { return };
+                if !self.ui.shows_as_table(page) {
+                    return;
+                }
+                self.ui.not_as_table(id);
+                testlog::event!("open-as-text", { "entry": id });
+                self.stop(id);
+                self.apply();
+            }
+            grid::GridMessage::OpenKey { index } => {
+                let Some(key) = t.offered.get(index).cloned() else { return };
+                if !self.ui.open_key_as_table(id, &key) {
+                    return;
+                }
+                testlog::event!("open-key-as-table", { "entry": id, "index": index });
+                self.stop(id);
+                self.apply();
+            }
         }
     }
 
@@ -6923,6 +6944,10 @@ impl Browser {
                 testlog::event!("grid-reply", { "entry": id, "type": "opened", "rows": rows, "columns": columns.len() });
             }
             grid::Reply::Failed { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "failed", "message": message }),
+            grid::Reply::NotTable { message, keys, raw, .. } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "not-table", "message": message, "keys": keys.len() });
+                t.offered = raw.clone();
+            }
             grid::Reply::Refused { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "refused", "message": message }),
             grid::Reply::Counted { rows } => testlog::event!("grid-reply", { "entry": id, "type": "counted", "rows": rows }),
             grid::Reply::CountFailed { message } => {
@@ -11222,6 +11247,8 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
              busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \
+             ways: [...document.querySelectorAll('#failed-ways button')].map((b) => ({ text: b.textContent, mako: b.dataset.mako, \
+                 focused: document.activeElement === b, rect: (({ x, y, width, height }) => [x, y, width, height])(b.getBoundingClientRect()) })), \
              said: t('#said'), reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, boxMeasures: q('#full') ? Number(q('#full').dataset.measures) : null, saidChanges: (() => { const s = q('#said'); if (!s) return null; \
                  if (!s.makoCount) { s.makoCount = { n: 0 }; new MutationObserver((m) => { s.makoCount.n += m.length; }) \
                  .observe(s, { childList: true, characterData: true, subtree: true }); } return s.makoCount.n; })(), chosen: String(getSelection()).length, view: pane ? [pane.clientWidth, pane.clientHeight] : null, \
@@ -11274,7 +11301,7 @@ fn log_grid(browser: &mut Browser, label: String) {
             for (key, value) in map.iter_mut() {
                 match (key.as_str(), value) {
                     ("filter_rect", rect) => rects.push(rect),
-                    ("items", serde_json::Value::Array(items)) => rects.extend(items.iter_mut().filter_map(|i| i.get_mut("rect"))),
+                    ("items" | "ways", serde_json::Value::Array(items)) => rects.extend(items.iter_mut().filter_map(|i| i.get_mut("rect"))),
                     _ => {}
                 }
             }

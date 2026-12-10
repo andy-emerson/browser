@@ -11800,6 +11800,32 @@ fn open_as_table_applies_to_a_local_json_page_and_marks_it_for_this_run() {
 }
 ```
 
+```rust
+#[test]
+fn a_key_opened_as_the_table_is_kept_with_the_mark_for_this_run() {
+    let mut ui = sample_ui();
+    let json = "file:///tmp/api.json";
+    let id = ui.rows.typed(json);
+    let saved = ui.rows.to_toml();
+    assert!(!ui.open_key_as_table(&id, "data"), "not marked for the grid");
+    assert!(ui.open_as_table(&id));
+    assert_eq!(ui.table_key(&id), None);
+    assert!(ui.open_key_as_table(&id, "data"));
+    assert_eq!(ui.table_key(&id).as_deref(), Some("data"));
+    assert!(ui.shows_as_table(ui.rows.page(&id).unwrap()));
+    assert!(!ui.open_as_table(&id), "marked already: the key stays");
+    assert_eq!(ui.table_key(&id).as_deref(), Some("data"));
+    assert_eq!(ui.rows.to_toml(), saved, "nothing of the key is saved");
+    assert!(ui.rows.set_url(&id, "file:///tmp/other.json"));
+    assert_eq!(ui.table_key(&id), None, "the key holds only for its address");
+    assert!(!ui.open_key_as_table(&id, "data"));
+    assert!(ui.rows.set_url(&id, json));
+    ui.not_as_table(&id);
+    assert_eq!(ui.table_key(&id), None);
+    assert!(!ui.shows_as_table(ui.rows.page(&id).unwrap()), "Open as text takes the mark off");
+    assert_eq!(ui.table_key("nobody"), None);
+}
+```
 A menu item runs only if it is in this system's menus and applies now
 (`Ui::menu_applies`, which main asks before it acts on the popup's
 `command`): a greyed item doesn't, nor does a command the system's menus

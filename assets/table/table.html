@@ -163,6 +163,13 @@ body { display: flex; flex-direction: column; }
 #failed-file { margin: 0 0 12px; font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
   overflow-wrap: anywhere; unicode-bidi: isolate; }
 #failed-message { margin: 0; color: var(--muted); overflow-wrap: anywhere; unicode-bidi: isolate; }
+/* A JSON file that isn't a table: its ways forward, as buttons under the
+   message (Open as text; Open "key" as a table). */
+#failed-ways { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+#failed-ways:empty { display: none; }
+#failed-ways button { padding: 4px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--field);
+  color: var(--text); font: inherit; font-size: 14px; overflow-wrap: anywhere; unicode-bidi: isolate; }
+#failed-ways button:focus-visible { outline: 2px solid var(--mark); outline-offset: 1px; }
 </style>
 </head>
 <body>
@@ -196,6 +203,7 @@ body { display: flex; flex-direction: column; }
   <h1 id="failed-heading">This file can’t be opened</h1>
   <p id="failed-file"></p>
   <p id="failed-message"></p>
+  <div id="failed-ways" data-mako="failed-ways"></div>
 </main>
 <script>
 "use strict";
@@ -756,6 +764,28 @@ body { display: flex; flex-direction: column; }
     $("failed").hidden = false;
   }
 
+  // A JSON file that can't be a table (grid::Reply::NotTable): the error
+  // page, saying what the file is, with its ways forward. A key is sent
+  // back as its place in the list, never as text.
+  function notTable(reply) {
+    failed(reply, "This file can\u2019t be shown as a table");
+    const ways = $("failed-ways");
+    ways.replaceChildren();
+    const way = (text, msg, mako) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = text;
+      b.dataset.mako = mako;
+      b.addEventListener("click", () => send(msg));
+      ways.appendChild(b);
+      return b;
+    };
+    (Array.isArray(reply.keys) ? reply.keys : []).forEach((key, index) =>
+      way(`Open \u201C${key}\u201D as a table`, { type: "open-key", index }, "open-key"));
+    way("Open as text", { type: "open-as-text" }, "open-as-text");
+    ways.firstChild.focus();
+  }
+
   function counted() {
     status();
     layout();
@@ -777,6 +807,9 @@ body { display: flex; flex-direction: column; }
           break;
         case "failed":
           failed(reply);
+          break;
+        case "not-table":
+          notTable(reply);
           break;
         case "refused":
           failed(reply, "This file was refused");

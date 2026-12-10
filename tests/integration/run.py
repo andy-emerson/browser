@@ -40303,7 +40303,7 @@ def scenario_table_errors():
         t = click_at(wid, r)
         opened = logged(is_event("entry-opened", entry="e1", kind="table"), "pretty.json opened as a table", after=t)
         failed = opened and logged(is_event("grid-ready", entry="e1"), "pretty.json's grid ready", after=t) \
-            and table_reply("e1", "failed", t, "pretty.json: the reader's failed")
+            and table_reply("e1", "not-table", t, "pretty.json: the reader's not-table")
         seen[pretty.name] = failed and {"reply": failed["detail"], "grid": grid_probe(st, pretty.name)}
         t, opened = table_typed(st, good, "e1", good.name)
         seen["after"] = opened and table_reply("e1", "rows", t, "the third file's rows")
@@ -40331,14 +40331,201 @@ def scenario_table_errors():
           (sorted(errs), [(r, cells.get((r, 1))) for r in after[:2]]))
     check(f"{label}: the byte that isn't UTF-8 shows as U+FFFD in its field", cells.get((1024, 1)) == "bad\ufffd",
           cells.get((1024, 1)))
-    for name in ("bad.parquet", "pretty.json"):
+    for name, heading in (("bad.parquet", "This file can’t be opened"), ("pretty.json", "This file can’t be shown as a table")):
         s = seen.get(name) or {}
         fg = s.get("grid") or {}
         check(f"{label}: {name} shows the error page with its name and the reader's error",
-              fg.get("failed") is True and fg.get("heading") == "This file can’t be opened" and fg.get("file") == name
+              fg.get("failed") is True and fg.get("heading") == heading and fg.get("file") == name
               and bool(fg.get("message")) and fg.get("message") == (s.get("reply") or {}).get("message"),
               (fg.get("failed"), fg.get("file"), fg.get("message")))
+    pg = (seen.get("pretty.json") or {}).get("grid") or {}
+    check(f"{label}: pretty.json, one object, says what it is and offers Open as text",
+          (pg.get("message") or "").startswith("It holds one JSON object") and [w["mako"] for w in pg.get("ways") or []] == ["open-as-text"],
+          (pg.get("message"), pg.get("ways")))
     check(f"{label}: the browser goes on: a third file opens after them", bool(seen.get("after")))
+
+
+def scenario_table_json_array():
+    """W7: a JSON file whose top level is an array of objects opens as a
+    table (Open as Table), sorts and filters as any table; JSON that can't
+    be a table shows what it is and its ways forward (solve loudly).
+
+    1. data.json, the demo's kind of file: a pretty-printed array of 40
+       objects (id, name, team, joined, projects, remote, score; one item
+       lacks team, one has a nested `tags` list). Typed, it opens as text;
+       Open as Table from the ☰ menu shows it in the grid: the reader's
+       `opened` with 8 columns in the order first seen, counted 40 rows,
+       the first row's values drawn, the missing team empty and the nested
+       list as its JSON.
+    2. A click on the score header sorts it ascending: the first row drawn
+       is the lowest score's. A filter `team = 'Run'` keeps its 13 rows
+       ("13 of 40").
+    3. api.json, one object whose `results` holds an array of objects:
+       Open as Table shows the error page, headed "This file can't be
+       shown as a table", saying it holds one object and naming the key,
+       with two buttons, Open "results" as a table (focused) and Open as
+       text. A click on the first opens the key's array in the grid, its
+       3 rows drawn.
+    4. numbers.json, an array of numbers: the page says so, with Open as
+       text only; a click on it opens the file as text in a web page's
+       view, at the same address."""
+    folder = table_folder()
+    teams = ["Build", "Run", "Ship"]
+    items = []
+    for i in range(40):
+        item = {"id": i + 1, "name": f"P{i:02d}", "team": teams[i % 3], "joined": f"2020-03-{(i % 28) + 1:02d}",
+                "projects": (i * 7) % 13, "remote": i % 2 == 0, "score": round(50 + ((i * 37) % 50) + 0.1, 1)}
+        if i == 5:
+            del item["team"]
+        if i == 1:
+            item["tags"] = ["a", {"b": 2}, "long " * 20]
+        items.append(item)
+    data_json = folder / "data.json"
+    data_json.write_text(json.dumps(items, indent=2))
+    lowest = min(items, key=lambda it: it["score"])
+    run_rows = sum(1 for it in items if it.get("team") == "Run")
+    api = folder / "api.json"
+    api.write_text(json.dumps({"count": 3, "results": [{"id": 1, "city": "Oslo"}, {"id": 2, "city": "Lima"},
+                                                       {"id": 3, "city": "Rome"}], "meta": {"page": 1}}, indent=2))
+    numbers = folder / "numbers.json"
+    numbers.write_text("[1, 2, 3]\n")
+    url = lambda p: "file://" + str(p)
+    seen = {}
+
+    def as_table(st, wid, path, what):
+        """Types the JSON file's address (it opens as text), then Open as
+        Table from the ☰ menu; returns the time of the click, or None."""
+        t = time.time()
+        if not (handled(st, "bar", {"type": "navigate", "input": url(path)})
+                and logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                           and e["detail"]["url"] == url(path), f"{what} loaded as text", after=t)):
+            return None
+        _, menu = open_menu_at(st, wid, "View", f"Open as Table on {what}")
+        r = (menu or {}).get("item-open-as-table", {}).get("rect")
+        if not r:
+            return None
+        t = click_at(wid, r)
+        opened = logged(is_event("entry-opened", entry="e1", kind="table"), f"{what} opened as a table", after=t)
+        return t if opened and logged(is_event("grid-ready", entry="e1"), f"{what}'s grid ready", after=t) else None
+
+    def unfit_page(st, t, what):
+        reply = table_reply("e1", "not-table", t, f"{what}: the reader's not-table")
+        g = reply and next((g for g in (grid_probe(st, f"{what} {k}") for k in range(40))
+                            if g and g.get("failed") and g.get("ways")), None)
+        return reply and {"reply": reply["detail"], "grid": g}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        # 1. data.json in the grid.
+        t = as_table(st, wid, data_json, "data.json")
+        opened = t and table_reply("e1", "opened", t, "data.json: opened")
+        seen["opened"] = opened and opened["detail"]
+        seen["counted"] = opened and table_reply("e1", "counted", t, "data.json: counted", rows=40)
+        seen["first"] = seen["counted"] and grid_named(st, "data.json first", "A1")
+        if not seen["first"]:
+            return
+        mark = table_mark()
+        t = grid_click(wid, seen["first"], 1, 7)
+        seen["grown"] = t and look_settled(st, look_cell(st, t, "data.json tags", 1, 7), "data.json tags")
+        if seen["grown"]:
+            table_shot("table-json-array", mark)
+        # 2. Sort by score; filter on team.
+        g = seen["first"]
+        names = {c: x for (_, c), x in grid_cells(g, "name").items()}
+        score = next((c for c, x in names.items() if x.startswith("score")), None)
+        seen["score col"] = score
+        if score is None:
+            return
+        t = grid_header_click(wid, g, score, "sort by score")
+        seen["sorted"] = t and grid_sorted(st, "e1", t, "sorted by score")
+        g = (seen["sorted"] or {}).get("grid")
+        t = g and grid_filter_typed(st, wid, g, "team = 'Run'", "filter on team")
+        seen["filtered"] = t and grid_sorted(st, "e1", t, "filtered on team", kind="filtered")
+        # 3. api.json: the solve-loudly page, then its key as the table.
+        t = as_table(st, wid, api, "api.json")
+        seen["api"] = t and unfit_page(st, t, "api.json")
+        if seen["api"]:
+            # The shot waits for a drawing after the mark: a click on the
+            # page's empty ground takes the focus ring off the button.
+            mark = table_mark()
+            xdo("mousemove", "--window", wid, "1000", "700", "click", "1")
+            table_shot("table-json-unfit", mark)
+        ways = ((seen["api"] or {}).get("grid") or {}).get("ways") or []
+        key = next((w for w in ways if w["mako"] == "open-key"), None)
+        if not key:
+            return
+        t = click_at(wid, key["rect"])
+        seen["key chose"] = logged(is_event("open-key-as-table", entry="e1", index=0), "Open results as a table", after=t)
+        seen["key grid"] = table_opened("e1", url(api), t, "api.json's results in the grid")
+        seen["key view"] = seen["key grid"] and grid_named(st, "results first", "A1")
+        # 4. numbers.json: Open as text.
+        t = as_table(st, wid, numbers, "numbers.json")
+        seen["numbers"] = t and unfit_page(st, t, "numbers.json")
+        ways = ((seen["numbers"] or {}).get("grid") or {}).get("ways") or []
+        text = next((w for w in ways if w["mako"] == "open-as-text"), None)
+        if not text:
+            return
+        t = click_at(wid, text["rect"])
+        seen["text chose"] = logged(is_event("open-as-text", entry="e1"), "Open as text", after=t)
+        seen["text page"] = seen["text chose"] and logged(is_event("entry-opened", entry="e1", kind="page"),
+                                                          "numbers.json in a web page's view", after=t)
+        seen["text load"] = seen["text page"] and logged(
+            lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["url"] == url(numbers),
+            "numbers.json loaded as text", after=t)
+        seen["end"] = True
+
+    steps_run(None, drive)
+    label = "W7 table json array"
+    check(f"{label}: control: every step was reached", seen.get("end") is True, sorted(seen))
+    o = seen.get("opened") or {}
+    check(f"{label}: Open as Table opens a JSON array of objects in the grid, its 8 columns, counted 40 rows",
+          o.get("columns") == 8 and bool(seen.get("counted")), (o, bool(seen.get("counted"))))
+    g = seen.get("first") or {}
+    heads = [x for _, x in sorted((c, x) for (_, c), x in grid_cells(g, "name").items())]
+    check(f"{label}: the columns are the keys in the order first seen",
+          [h.split()[0] if h else h for h in heads][:8] == ["id", "name", "team", "joined", "projects", "remote", "score", "tags"],
+          heads)
+    cells = grid_cells(g)
+    check(f"{label}: the first row's values are drawn as the file has them",
+          [cells.get((0, c)) for c in range(7)] == ["1", "P00", "Build", "2020-03-01", "0", "true", str(items[0]["score"])],
+          [cells.get((0, c)) for c in range(8)])
+    tags = json.dumps(items[1]["tags"], separators=(",", ":"))
+    check(f"{label}: a missing key is an empty cell, a nested list its JSON",
+          cells.get((5, 2)) == "" and cells.get((1, 7)) == tags, (cells.get((5, 2)), cells.get((1, 7))))
+    full = grid_item(seen.get("grown"), "full", None, None) or {}
+    check(f"{label}: the nested list's cell, selected, grows to show its whole JSON",
+          full.get("text") == tags and full.get("grown", 0) >= 1, (full.get("text"), full.get("grown")))
+    s = seen.get("sorted") or {}
+    sg = grid_cells(s.get("grid"))
+    check(f"{label}: a click on score's header sorts the JSON table by it, the lowest score first",
+          (s.get("reply") or {}).get("keys") == [{"column": seen.get("score col"), "descending": False}]
+          and sg.get((0, 0)) == str(lowest["id"]), ((s.get("reply") or {}).get("keys"), sg.get((0, 0)), lowest["id"]))
+    f = (seen.get("filtered") or {}).get("reply") or {}
+    fg = grid_cells((seen.get("filtered") or {}).get("grid"))
+    check(f"{label}: the filter team = 'Run' keeps the {run_rows} rows of Run",
+          f.get("rows") == run_rows and f.get("total") == 40 and fg.get((0, 2)) == "Run", (f.get("rows"), f.get("total"), fg.get((0, 2))))
+    a = seen.get("api") or {}
+    ag = a.get("grid") or {}
+    ways = [(w["mako"], w["text"]) for w in ag.get("ways") or []]
+    check(f"{label}: a JSON object shows the solve-loudly page: what it is, the key that can be a table, and its two ways forward",
+          (a.get("reply") or {}).get("keys") == 1 and ag.get("heading") == "This file can’t be shown as a table"
+          and ag.get("file") == "api.json" and (ag.get("message") or "").startswith("It holds one JSON object, not rows of data.")
+          and "“results”" in (ag.get("message") or "")
+          and ways == [("open-key", "Open “results” as a table"), ("open-as-text", "Open as text")]
+          and (ag.get("ways") or [{}])[0].get("focused") is True, (ag.get("heading"), ag.get("message"), ways))
+    kv = grid_cells(seen.get("key view"))
+    check(f"{label}: Open “results” as a table opens the key's array in the grid, on the same address",
+          bool(seen.get("key chose")) and bool(seen.get("key grid"))
+          and [kv.get((r, 1)) for r in range(3)] == ["Oslo", "Lima", "Rome"], [kv.get((r, 1)) for r in range(3)])
+    n = seen.get("numbers") or {}
+    ng = n.get("grid") or {}
+    check(f"{label}: an array of numbers says so, with Open as text its one way forward",
+          (ng.get("message") or "").startswith("It holds an array of numbers, not of objects")
+          and [w["mako"] for w in ng.get("ways") or []] == ["open-as-text"], (ng.get("message"), ng.get("ways")))
+    check(f"{label}: Open as text opens the file as text in a web page's view",
+          bool(seen.get("text chose")) and bool(seen.get("text page")) and bool(seen.get("text load")))
 
 
 def scenario_table_scroll():
@@ -43527,6 +43714,7 @@ SCENARIOS = {
     "table-scroll": scenario_table_scroll,
     "table-ways-in": scenario_table_ways_in,
     "table-json": scenario_table_json,
+    "table-json-array": scenario_table_json_array,
     "table-from-page": scenario_table_from_page,
     "table-sort": scenario_table_sort,
     "table-sort-keys": scenario_table_sort_keys,

@@ -5484,7 +5484,7 @@ pub struct Ui {
     preview: Option<PaneMessage>,
     told_end: std::cell::Cell<bool>,
     suggest: Option<Suggesting>,
-    as_table: std::collections::HashMap<String, String>,
+    as_table: std::collections::HashMap<String, (String, Option<String>)>,
 }
 
 impl Ui {
@@ -10963,16 +10963,36 @@ impl Ui {
         if page.kind != Kind::Page || !crate::grid::is_json(&page.url) {
             return false;
         }
-        if self.as_table.get(id) == Some(&page.url) {
+        if self.as_table.get(id).is_some_and(|(at, _)| at == &page.url) {
             return false;
         }
         let url = page.url.clone();
-        self.as_table.insert(id.to_string(), url);
+        self.as_table.insert(id.to_string(), (url, None));
         true
     }
 
     pub fn shows_as_table(&self, page: &Page) -> bool {
-        page.kind == Kind::Page && self.as_table.get(&page.id) == Some(&page.url) && crate::grid::is_json(&page.url)
+        page.kind == Kind::Page
+            && self.as_table.get(&page.id).is_some_and(|(at, _)| at == &page.url)
+            && crate::grid::is_json(&page.url)
+    }
+
+    pub fn open_key_as_table(&mut self, id: &str, key: &str) -> bool {
+        let Some(page) = self.rows.page(id) else { return false };
+        if !self.shows_as_table(page) {
+            return false;
+        }
+        let url = page.url.clone();
+        self.as_table.insert(id.to_string(), (url, Some(key.to_string())));
+        true
+    }
+
+    pub fn table_key(&self, id: &str) -> Option<String> {
+        let page = self.rows.page(id)?;
+        if !self.shows_as_table(page) {
+            return None;
+        }
+        self.as_table.get(id).and_then(|(_, key)| key.clone())
     }
 
     pub fn not_as_table(&mut self, id: &str) {

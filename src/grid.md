@@ -142,6 +142,8 @@ pub enum GridMessage {
         choose: Vec<Chosen>,
     },
     Cancel { seq: u64 },
+    OpenAsText {},
+    OpenKey { index: usize },
 }
 ```
 
@@ -962,6 +964,13 @@ pub struct Column {
 pub enum Reply {
     Opened { name: String, format: &'static str, columns: Vec<Column>, rows: Option<usize>, limit: usize },
     Failed { name: String, message: String },
+    NotTable {
+        name: String,
+        message: String,
+        keys: Vec<String>,
+        #[serde(skip)]
+        raw: Vec<String>,
+    },
     Refused { name: String, message: String },
     Counted { rows: usize },
     CountFailed { message: String },
@@ -1086,14 +1095,14 @@ impl Cancels {
 }
 
 impl Reader {
-    pub fn open(path: PathBuf, judged: Option<Reach>, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
+    pub fn open(path: PathBuf, judged: Option<Reach>, key: Option<String>, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
         #[cfg(not(feature = "test-hooks"))]
-        return Reader::start(path, judged, table::Stop::default(), reply);
+        return Reader::start(path, judged, key, table::Stop::default(), reply);
         #[cfg(feature = "test-hooks")]
         {
             let gate = std::sync::Arc::new(hold::Gate::default());
             let held = gate.clone();
-            let mut reader = Reader::start(path, judged, table::Stop::hooked(move |_| held.at_check()), reply);
+            let mut reader = Reader::start(path, judged, key, table::Stop::hooked(move |_| held.at_check()), reply);
             reader.hold = gate;
             reader
         }
@@ -1101,7 +1110,7 @@ impl Reader {
 
     #[cfg(feature = "test-hooks")]
     pub fn open_stopped(path: PathBuf, stop: table::Stop, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
-        Reader::start(path, None, stop, reply)
+        Reader::start(path, None, None, stop, reply)
     }
 
     #[cfg(feature = "test-hooks")]
@@ -1114,14 +1123,14 @@ impl Reader {
         self.hold.release();
     }
 
-    fn start(path: PathBuf, judged: Option<Reach>, stop: table::Stop, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
+    fn start(path: PathBuf, judged: Option<Reach>, key: Option<String>, stop: table::Stop, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
         let (asks, taken) = mpsc::channel();
         let (name, answer) = (shown(&file_name(&path)), reply.clone());
         let (stopped, cancels) = (stop.clone(), std::sync::Arc::new(Cancels::default()));
         let cancelled = cancels.clone();
         let started = std::thread::Builder::new()
             .name("mako-table".into())
-            .spawn(move || serve(&path, judged.as_ref(), stopped, &cancelled, &taken, &answer));
+            .spawn(move || serve(&path, judged.as_ref(), key.as_deref(), stopped, &cancelled, &taken, &answer));
         if let Err(e) = started {
             reply(Reply::Failed { name, message: format!("the file's reader couldn't start: {e}") });
         }
@@ -1170,6 +1179,7 @@ and the thread ends), then answers the asks (`answer`).
 fn serve(
     path: &Path,
     judged: Option<&Reach>,
+    key: Option<&str>,
     stop: table::Stop,
     cancels: &Cancels,
     asks: &mpsc::Receiver<GridMessage>,
@@ -1181,13 +1191,22 @@ fn serve(
         }
     };
     let name = shown(&file_name(path));
-    let opened = match judged {
-        None => Table::open(path),
+    let file = match judged {
+        None => std::fs::File::open(path).map_err(table::Error::from),
         Some(reach) if reach.moved() => return reply(Reply::Refused { name, message: MOVED.into() }),
-        Some(reach) => match (reach.opened(), Format::from_path(path)) {
-            (Some(file), Some(format)) => Table::open_file(file, format),
-            _ => Err(table::Error("the file couldn't be read".into())),
+        Some(reach) => reach.opened().ok_or_else(|| table::Error("the file couldn't be read".into())),
+    };
+    let opened = match (file, Format::from_path(path)) {
+        (Ok(file), Some(Format::Ndjson)) => match Table::open_json(file, key, &stop) {
+            Ok(table) => Ok(table),
+            Err(unfit) => {
+                let keys = unfit.keys.iter().map(|k| shown(k)).collect();
+                return reply(Reply::NotTable { name, message: inert(&unfit.message), keys, raw: unfit.keys });
+            }
         },
+        (Ok(file), Some(format)) => Table::open_file(file, format),
+        (Err(e), _) => Err(e),
+        (_, None) => Err(table::Error("not a CSV, Parquet, JSON or Arrow file".into())),
     };
     let mut table = match opened {
         Ok(table) => table,
@@ -1282,7 +1301,7 @@ fn answer(
                     reply(done);
                 }
                 GridMessage::Cancel { seq } => cancels.cancel(seq),
-                GridMessage::Ready {} => {}
+                GridMessage::Ready {} | GridMessage::OpenAsText {} | GridMessage::OpenKey { .. } => {}
             }
         }
         if let Some(GridMessage::Cell { seq, row, col }) = cell {
