@@ -350,8 +350,10 @@ fn the_page_shown_is_the_committed_one_and_follows_pushstate() {
     assert_eq!(pages(&a), ["https://x.test/a?early=1"]);
     a.moved("https://x.test/a?pushed=1", false);
     assert_eq!(pages(&a), ["https://x.test/a?pushed=1"], "pushState, not loading");
-    // A load asked for that redirects: Started, the target's address, then
-    // Redirected, then Committed. Neither address is the page shown first.
+    // A load asked for that redirects, as WebKitGTK sends it (probed): the
+    // request's address, a Finished (WebKitGTK ends the old load as the new
+    // one starts), Started, the target's address, then Redirected. Neither
+    // address is the page shown. It never commits: it fails, below.
     a.asked();
     a.moved("https://x.test/redirect", true);
     a.load(Finished, "https://x.test/redirect");

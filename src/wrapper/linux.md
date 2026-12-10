@@ -1301,6 +1301,18 @@ the page shown at once: a change within the page (`pushState`, a
 fragment), or a failed load's address going back, which
 WebKitGTK sends once the view has stopped loading.
 
+A limit, on Linux only, which fails closed: a change of the address that
+comes while the view loads after a navigation was marked, and before it
+commits or the view stops loading, is never kept, though no navigation
+commits. That happens when main marks a navigation that turns out to
+change the page only within itself (Back or Forward to a `pushState` or
+fragment entry, asked while the page still loads), when main marks one
+and the engine starts nothing, and when a navigation the page started
+becomes a download. The page then shows an address the check doesn't
+know, and a report naming it isn't heard until the next change of the
+address or the next commit, which may be never; the link then does
+nothing, with no question.
+
 ```rust
 #[derive(Default)]
 struct ShownAddress {

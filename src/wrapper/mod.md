@@ -299,10 +299,13 @@ main frame of a view showing an `http:` or `https:` page (WebKit names
 the frame); on Linux, a view whose page shown is an `http:` or `https:`
 page that the report names (`linux.md`, `web_report_heard`), since
 WebKitGTK doesn't name the frame. The page shown is the address of the
-last commit, or a change the page made to it since (`pushState`, a
-fragment, also while it still loads), never the address of a
-navigation that hasn't committed (`linux.md`, `ShownAddress`). What it holds is judged by main, against the page it has
-committed.
+last commit, or a change to it since that the check takes: one with the
+view not loading (`pushState`, a fragment, Back or Forward within the
+page asked while it isn't loading, a failed load's address going back), or one while the page still
+loads with no navigation marked (`pushState` during its load); never
+the address of a navigation that hasn't committed (`linux.md`,
+`ShownAddress`, with its limit). What it holds is judged by main,
+against the page it has committed.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
