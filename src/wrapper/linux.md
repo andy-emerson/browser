@@ -1352,7 +1352,7 @@ impl ShownAddress {
     }
 }
 
-type ShownOf = (glib::WeakRef<webkit2gtk::WebView>, Rc<RefCell<ShownAddress>>);
+type ShownOf = (glib::WeakRef<webkit2gtk::WebView>, std::rc::Weak<RefCell<ShownAddress>>);
 
 thread_local! {
     static SHOWN_ADDRESSES: RefCell<Vec<ShownOf>> = const { RefCell::new(Vec::new()) };
@@ -1362,8 +1362,8 @@ pub fn navigation_asked(view: &WebView) {
     let webview = view.webview();
     SHOWN_ADDRESSES.with(|all| {
         let mut all = all.borrow_mut();
-        all.retain(|(v, _)| v.upgrade().is_some());
-        if let Some((_, shown)) = all.iter().find(|(v, _)| v.upgrade().as_ref() == Some(&webview)) {
+        all.retain(|(v, shown)| v.upgrade().is_some() && shown.strong_count() > 0);
+        if let Some(shown) = all.iter().find(|(v, _)| v.upgrade().as_ref() == Some(&webview)).and_then(|(_, s)| s.upgrade()) {
             shown.borrow_mut().asked();
         }
     });
@@ -1392,7 +1392,11 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
     manager.register_script_message_handler_in_world(GUARD_HANDLER, super::ANCHORING_WORLD);
     let (told, now) = (stopping.clone(), place.clone());
     let shown: Rc<RefCell<ShownAddress>> = Rc::default();
-    SHOWN_ADDRESSES.with(|all| all.borrow_mut().push((webview.downgrade(), shown.clone())));
+    SHOWN_ADDRESSES.with(|all| {
+        let mut all = all.borrow_mut();
+        all.retain(|(v, shown)| v.upgrade().is_some() && shown.strong_count() > 0);
+        all.push((webview.downgrade(), Rc::downgrade(&shown)));
+    });
     let page_shown = shown.clone();
     manager.connect_script_message_received(Some(GUARD_HANDLER), move |_, result| {
         let Some(text) = result.js_value().map(|value| value.to_str()) else {
