@@ -1998,8 +1998,12 @@ there too, as D143 says and Linux does (to the Human, M5 T20).
 A terminal (D221) has the same target, so on macOS a file from
 Finder dropped on a terminal comes as its `file:` URL, and becomes its
 quoted path, and text from another app comes as text; a terminal answers
-"copy" as the drag moves, for anything it carries, and refuses at the
-drop only a drop of nothing but white space (`viewer::dropped_text`).
+"copy" as the drag moves, for anything it carries. At the drop, one that
+makes no text (only white space) types nothing, and one whose name or
+link can't be typed exactly for the shell, that holds a path or a link
+for a shell Mako doesn't quote for, or that is over the paste limit, is
+refused with the terminal's notice (`viewer::dropped_text`); either way
+the drag is told nothing was dropped.
 
 wry's handler, still given to the view as it is built, returns `true` to
 keep any drag the target doesn't take from WebKit and the page.

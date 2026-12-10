@@ -293,8 +293,14 @@ How it was clicked is the button, `p` for the primary one, `m` for the
 middle one or `k` for a key (Return on a focused link), then the
 modifiers held, `c` for Ctrl and `m` for ⌘, each at most once and in
 that order (`ui::Button`, `ui::Mods`). `web_file_link` reads that form
-and nothing else, for both systems' handlers; what it holds is judged
-by main.
+and nothing else, for both systems' handlers. Each handler first checks
+where a report came from, with what its engine shows it: on macOS, the
+main frame of a view showing an `http:` or `https:` page (WebKit names
+the frame); on Linux, a view whose page shown, its last commit or a
+change within it, is an `http:` or `https:` page that the report names
+(`linux.md`, `web_report_heard`), since WebKitGTK doesn't name the
+frame. What it holds is judged by main, against the page it has
+committed.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
