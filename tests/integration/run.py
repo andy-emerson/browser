@@ -4021,15 +4021,33 @@ def scenario_page_file_links_modifiers():
                    and e["detail"]["url"] == url, f"{url} loaded", after=t)
         return bool(c and logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == url, f"{url} loaded", after=c["t"]))
 
-    def reported(kind, t, **want):
+    def query(p):
         from urllib.parse import parse_qs, urlsplit
+        return {k: v[0] for k, v in parse_qs(urlsplit(p).query).items()}
+
+    def reported(kind, t, **want):
+        # Only a report sent after `t`: with no time (the page's place
+        # wasn't read), none is taken, so an earlier one can't match.
+        if t is None:
+            return None
 
         def match(p):
-            if not p.startswith(f"/report/link-{kind}?"):
-                return False
-            q = {k: v[0] for k, v in parse_qs(urlsplit(p).query).items()}
-            return all(q.get(k) == v for k, v in want.items())
+            return p.startswith(f"/report/link-{kind}?") and all(query(p).get(k) == v for k, v in want.items())
         return wait_server(match, f"the page's {kind} report {want}", after=t)
+
+    def super_first(t, click):
+        # The Super key's own keydown, reported by the page before the
+        # click (by the page's numbering): the control that Super was held.
+        if t is None or not click:
+            return None
+        n = int(query(click["path"]).get("n", 0))
+        downs = [query(e["path"]) for e in server_log() if e["t"] >= t and e["path"].startswith("/report/link-keydown?")]
+        return next((d for d in downs if d.get("key") in ("Meta", "OS", "Super") and int(d.get("n", 0)) < n), None)
+
+    def placed(t, what):
+        if t is None:
+            check(f"page file links, modifiers: control: the page's place was read for {what}", False, None)
+        return t is not None
 
     def dismiss_asked(st, t, what):
         a = logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
@@ -4045,6 +4063,8 @@ def scenario_page_file_links_modifiers():
             return
         # 0. Control: a plain click asks.
         t = spot(wid)
+        if not placed(t, "the plain click"):
+            return
         xdo("click", "1")
         seen["plain"] = dismiss_asked(st, t, "the plain click")
         if not seen["plain"]:
@@ -4054,7 +4074,10 @@ def scenario_page_file_links_modifiers():
             if not to_page(st, link(f"pfx-{key}")):
                 return
             t = modified_click(wid, keys)
+            if not placed(t, f"the {key} click"):
+                return
             seen[f"report_{key}"] = reported("click", t, button="0", ctrl=ctrl, meta="0", shift="0", alt="0")
+            seen[f"down_{key}"] = super_first(t, seen[f"report_{key}"])
             seen[f"asked_{key}"] = dismiss_asked(st, t, f"the {key} click")
         # 2. The reports of a ⌘-click and a Ctrl+⌘-click: dropped.
         if not to_page(st, link("pfx-meta")):
@@ -4072,6 +4095,8 @@ def scenario_page_file_links_modifiers():
             if not to_page(st, link(f"pfx-{key}")):
                 return
             t = seen[f"t_{key}"] = modified_click(wid, [key])
+            if not placed(t, f"the {key} click"):
+                return
             seen[f"report_{key}"] = reported("click", t, button="0", **mods)
             watch_on(t, 1.5)  # the subject: nothing asked, nothing loads
             seen[f"t_{key}_end"] = time.time()
@@ -4079,6 +4104,8 @@ def scenario_page_file_links_modifiers():
         if not to_page(st, link("pfx-chord")):
             return
         t = seen["t_chord"] = spot(wid)
+        if not placed(t, "the held-press middle click"):
+            return
         xdo("mousedown", "1")
         xdo("click", "2")
         xdo("mouseup", "1")
@@ -4098,12 +4125,17 @@ def scenario_page_file_links_modifiers():
 
     check("page file links, modifiers: control: a plain click asks", bool(seen.get("plain")), seen.get("plain"))
     d = lambda k: ((seen.get(k) or {}).get("detail") or {})
+    for key in ("super", "ctrl-super"):
+        check(f"page file links, modifiers: control: the {key} click's Super keydown reached the page before it",
+              bool(seen.get(f"down_{key}")), (seen.get(f"down_{key}"), seen.get(f"report_{key}")))
+    print(f"     (reported, not checked) the page's keydowns: "
+          f"{[e['path'] for e in server_log() if e['path'].startswith('/report/link-keydown')]}")
     check("page file links, modifiers: a real Super-click reaches the page with no metaKey (WebKitGTK), and asks as "
-          "a plain click", bool(seen.get("report_super")) and d("asked_super").get("behind") is False,
-          (seen.get("report_super"), d("asked_super")))
+          "a plain click", bool(seen.get("down_super")) and bool(seen.get("report_super"))
+          and d("asked_super").get("behind") is False, (seen.get("report_super"), d("asked_super")))
     check("page file links, modifiers: a real Ctrl+Super-click reaches the page as a Ctrl-click, and asks as one, "
-          "opening behind", bool(seen.get("report_ctrl-super")) and d("asked_ctrl-super").get("behind") is True,
-          (seen.get("report_ctrl-super"), d("asked_ctrl-super")))
+          "opening behind", bool(seen.get("down_ctrl-super")) and bool(seen.get("report_ctrl-super"))
+          and d("asked_ctrl-super").get("behind") is True, (seen.get("report_ctrl-super"), d("asked_ctrl-super")))
     for how, name in (("pm", "a ⌘-click"), ("pcm", "a Ctrl+⌘-click")):
         got, loads = within(how)
         ours = [e for e in got if e["event"] in ("page-file-link-asked", "notice-added", "page-file-link-opened",

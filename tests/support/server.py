@@ -2672,10 +2672,17 @@ def make_handler(port):
                        # &report=1: the page reports each click and
                        # auxclick on its link, its button and the
                        # modifiers the engine gave it, and whether its
-                       # default was prevented by the time it bubbled.
+                       # default was prevented by the time it bubbled;
+                       # and each key pressed, its key and the state of
+                       # Meta, OS and Super as the engine gives them (0
+                       # where it doesn't know the name). Every report is
+                       # numbered in the page's own order (n).
+                       "let reportN = 0; const held = (e, m) => { try { return +e.getModifierState(m); } catch (x) { return 0; } };"
                        "for (const t of ['click', 'auxclick']) document.getElementById('a').addEventListener(t, (e) => "
                        "fetch(`/report/link-${t}?button=${e.button}&ctrl=${+e.ctrlKey}&shift=${+e.shiftKey}"
-                       "&alt=${+e.altKey}&meta=${+e.metaKey}&prevented=${+e.defaultPrevented}`, { keepalive: true }));")
+                       "&alt=${+e.altKey}&meta=${+e.metaKey}&prevented=${+e.defaultPrevented}&n=${++reportN}`, { keepalive: true }));"
+                       "addEventListener('keydown', (e) => fetch(`/report/link-keydown?key=${encodeURIComponent(e.key)}"
+                       "&meta=${held(e, 'Meta')}&os=${held(e, 'OS')}&super=${held(e, 'Super')}&n=${++reportN}`, { keepalive: true }), true);")
                     + ("" if not swap else
                        "document.getElementById('a').addEventListener('pointerdown', (e) => {"
                        f" e.currentTarget.href = {json.dumps(swap)}; fetch('/report/swapped', {{ keepalive: true }}); }});")
