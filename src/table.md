@@ -1595,22 +1595,65 @@ fn one_object(file: &File, at: Mark, lines: Error, stop: &Stop) -> Unfit {
         Ok(object) => object,
         Err(unfit) => return unfit,
     };
-    if object.end_line == at.line {
+    if object.end_line == at.line && (object.more.is_some() || object.keys.is_empty()) {
         return Unfit::says(lines.0);
+    }
+    if object.end_line == at.line {
+        let message = format!("It holds one JSON object on one line, too long to read as a row: {}. {}", lines.0, offer(&object.keys));
+        return Unfit { message, keys: object.keys };
     }
     if let Some(line) = object.more {
         return not_json(line, &format!("more follows the object that ends on line {}", object.end_line));
     }
     let message = match object.keys.as_slice() {
         [] => "It holds one JSON object, not rows of data: a table needs an array of objects, or one object on each line.".to_string(),
-        [key] => format!("It holds one JSON object, not rows of data. Its key {} holds an array of objects, which can be a table.", quoted(key)),
-        keys => format!(
-            "It holds one JSON object, not rows of data. Its keys {} hold arrays of objects, each of which can be a table.",
-            keys.iter().map(|k| quoted(k)).collect::<Vec<_>>().join(", ")
-        ),
+        keys => format!("It holds one JSON object, not rows of data. {}", offer(keys)),
     };
     Unfit { message, keys: object.keys }
 }
+
+fn offer(keys: &[String]) -> String {
+    match keys {
+        [key] => format!("Its key {} holds an array of objects, which can be a table.", quoted(key)),
+        keys => format!(
+            "Its keys {} hold arrays of objects, each of which can be a table.",
+            keys.iter().map(|k| quoted(k)).collect::<Vec<_>>().join(", ")
+        ),
+    }
+}
+
+#[derive(Default)]
+struct Nest {
+    bits: Vec<u64>,
+    depth: u64,
+}
+
+impl Nest {
+    fn open(&mut self, object: bool) {
+        let (word, bit) = ((self.depth / 64) as usize, self.depth % 64);
+        if word == self.bits.len() {
+            self.bits.push(0);
+        }
+        if object {
+            self.bits[word] |= 1 << bit;
+        } else {
+            self.bits[word] &= !(1 << bit);
+        }
+        self.depth += 1;
+    }
+
+    fn close(&mut self, object: bool) -> bool {
+        let Some(depth) = self.depth.checked_sub(1) else { return false };
+        let (word, bit) = ((depth / 64) as usize, depth % 64);
+        if ((self.bits[word] >> bit) & 1 == 1) != object {
+            return false;
+        }
+        self.depth = depth;
+        true
+    }
+}
+
+const MISMATCH: &str = "a closing bracket doesn't match its opening one";
 ```
 
 `scan_object` reads the object starting at `at` (its `{`) through. It
@@ -1638,7 +1681,7 @@ fn scan_object(file: &File, at: Mark, want: Option<&str>, stop: &Stop) -> std::r
     f.seek(SeekFrom::Start(at.offset))?;
     let mut reader = BufReader::with_capacity(1 << 20, f);
     let mut object = Object { keys: Vec::new(), found: None, end_line: 0, more: None };
-    let (mut pos, mut line, mut depth) = (at.offset, at.line, 0u64);
+    let (mut pos, mut line, mut nest) = (at.offset, at.line, Nest::default());
     let (mut string, mut escape, mut in_key, mut expect_key) = (false, false, false, false);
     let (mut raw, mut key): (Vec<u8>, Option<String>) = (Vec::new(), None);
     let mut opened: Option<Mark> = None;
@@ -1647,7 +1690,7 @@ fn scan_object(file: &File, at: Mark, want: Option<&str>, stop: &Stop) -> std::r
         stop.check()?;
         let buf = reader.fill_buf()?;
         if buf.is_empty() {
-            if depth > 0 {
+            if nest.depth > 0 {
                 return Err(not_json(line, "it ends inside its object"));
             }
             return Ok(object);
@@ -1703,6 +1746,7 @@ fn scan_object(file: &File, at: Mark, want: Option<&str>, stop: &Stop) -> std::r
                     }
                 }
             }
+            let depth = nest.depth;
             if depth == 0 && object.end_line > 0 {
                 match byte {
                     b'\n' => line += 1,
@@ -1725,16 +1769,18 @@ fn scan_object(file: &File, at: Mark, want: Option<&str>, stop: &Stop) -> std::r
                 b':' if depth == 1 => expect_key = false,
                 b',' if depth == 1 => (expect_key, key) = (true, None),
                 b'{' | b'[' => {
-                    depth += 1;
-                    if depth == 1 {
+                    nest.open(byte == b'{');
+                    if nest.depth == 1 {
                         expect_key = true;
-                    } else if depth == 2 && byte == b'[' && !expect_key {
+                    } else if nest.depth == 2 && byte == b'[' && !expect_key {
                         opened = Some(Mark { offset: pos + i as u64, line });
                     }
                 }
                 b'}' | b']' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
+                    if !nest.close(byte == b'}') {
+                        return Err(not_json(line, MISMATCH));
+                    }
+                    if nest.depth == 0 {
                         object.end_line = line;
                     }
                 }
@@ -1908,7 +1954,7 @@ fn walk_array(file: &File, from: Mark, limit: u64, keyed: bool, mut each: impl F
     let mut between = if before[0] == b'}' { Between::After } else { Between::Open };
     let mut reader = BufReader::with_capacity(1 << 16, f.take(limit.saturating_sub(from.offset).saturating_add(1)));
     let (mut pos, mut line, mut first, mut fields) = (from.offset, from.line, from.line, 0u64);
-    let (mut depth, mut string, mut escape) = (0u64, false, false);
+    let (mut nest, mut string, mut escape) = (Nest::default(), false, false);
     let plain = |b: &u8| !matches!(b, b'"' | b',' | b':' | b'{' | b'}' | b'[' | b']' | b'\\' | b'\n');
     loop {
         let buf = reader.fill_buf()?;
@@ -1940,14 +1986,16 @@ fn walk_array(file: &File, from: Mark, limit: u64, keyed: bool, mut each: impl F
                 }
                 continue;
             }
-            if depth > 0 {
+            if nest.depth > 0 {
                 match byte {
                     b'"' => string = true,
                     b',' | b':' => fields += 1,
-                    b'{' | b'[' => depth += 1,
+                    b'{' | b'[' => nest.open(byte == b'{'),
                     b'}' | b']' => {
-                        depth -= 1;
-                        if depth == 0 {
+                        if !nest.close(byte == b'}') {
+                            return array_error(line, MISMATCH);
+                        }
+                        if nest.depth == 0 {
                             between = Between::After;
                             let record = Record { end: Mark { offset: pos + i as u64, line }, line: first, fields: fields + 1 };
                             if !each(record) {
@@ -1964,7 +2012,10 @@ fn walk_array(file: &File, from: Mark, limit: u64, keyed: bool, mut each: impl F
                 (_, b' ' | b'\t' | b'\r') => {}
                 (_, b'\n') => line += 1,
                 (Between::Closed, _) => return array_error(line, "more follows the array"),
-                (Between::Open | Between::Comma, b'{') => (depth, first, fields) = (1, line, 0),
+                (Between::Open | Between::Comma, b'{') => {
+                    nest.open(true);
+                    (first, fields) = (line, 0);
+                }
                 (Between::Open | Between::After, b']') if keyed => return Ok(Walked::End),
                 (Between::Open | Between::After, b']') => between = Between::Closed,
                 (Between::After, b',') => between = Between::Comma,

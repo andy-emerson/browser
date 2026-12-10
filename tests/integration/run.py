@@ -40460,10 +40460,20 @@ def scenario_table_json_array():
         key = next((w for w in ways if w["mako"] == "open-key"), None)
         if not key:
             return
+        # A page asking for a key it wasn't offered: ignored, nothing opens.
+        t = time.time()
+        st.send("grid-post", {"message": {"type": "open-key", "index": 5}})
+        seen["bad index"] = logged(is_event("open-key-ignored", entry="e1", index=5), "open-key 5 ignored", after=t)
+        seen["bad index opened"] = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] == "entry-opened"]
         t = click_at(wid, key["rect"])
         seen["key chose"] = logged(is_event("open-key-as-table", entry="e1", index=0), "Open results as a table", after=t)
         seen["key grid"] = table_opened("e1", url(api), t, "api.json's results in the grid")
         seen["key view"] = seen["key grid"] and grid_named(st, "results first", "A1")
+        # open-key again from the key's own grid, which was offered nothing.
+        t = time.time()
+        st.send("grid-post", {"message": {"type": "open-key", "index": 0}})
+        seen["again"] = logged(is_event("open-key-ignored", entry="e1", index=0), "open-key on the opened table ignored", after=t)
+        seen["again opened"] = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] in ("entry-opened", "open-key-as-table")]
         # 4. numbers.json: Open as text.
         t = as_table(st, wid, numbers, "numbers.json")
         seen["numbers"] = t and unfit_page(st, t, "numbers.json")
@@ -40523,6 +40533,10 @@ def scenario_table_json_array():
     check(f"{label}: Open “results” as a table opens the key's array in the grid, on the same address",
           bool(seen.get("key chose")) and bool(seen.get("key grid"))
           and [kv.get((r, 1)) for r in range(3)] == ["Oslo", "Lima", "Rome"], [kv.get((r, 1)) for r in range(3)])
+    check(f"{label}: open-key with an index never offered is ignored, and nothing opens",
+          bool(seen.get("bad index")) and seen.get("bad index opened") == [], seen.get("bad index opened"))
+    check(f"{label}: open-key from a table already opened on its key is ignored, and nothing opens",
+          bool(seen.get("again")) and seen.get("again opened") == [], seen.get("again opened"))
     n = seen.get("numbers") or {}
     ng = n.get("grid") or {}
     check(f"{label}: an array of numbers says so, with Open as text its one way forward",

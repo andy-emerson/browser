@@ -817,6 +817,18 @@ fn json_that_cant_be_a_table_says_what_it_is_and_offers_a_way() {
     let one = unfit(&dir, "one.json", "{\n \"data\": [{\"a\": 1}]\n}", None);
     assert_eq!(one.keys, ["data"]);
     assert_eq!(one.message, "It holds one JSON object, not rows of data. Its key \u{201C}data\u{201D} holds an array of objects, which can be a table.");
+    let long = format!("{{\"data\": [{}{{\"id\": 0}}], \"next\": null}}\n", "{\"id\": 1, \"pad\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}, ".repeat(100_000));
+    assert!(long.len() as u64 > SAMPLE_BYTES, "control: one line over {} bytes", SAMPLE_BYTES);
+    let one_line = unfit(&dir, "long.json", &long, None);
+    assert_eq!(one_line.keys, ["data"]);
+    assert_eq!(
+        one_line.message,
+        "It holds one JSON object on one line, too long to read as a row: the first row is longer than 4 MB, too long to find the columns in. \
+         Its key \u{201C}data\u{201D} holds an array of objects, which can be a table."
+    );
+    let path = dir.join("long.json");
+    let mut t = Table::open_json(File::open(&path).unwrap(), Some("data"), &Stop::default()).unwrap();
+    assert_eq!(t.row_count().unwrap(), 100_001);
     let plain = unfit(&dir, "plain.json", "{\n \"a\": 1,\n \"b\": [1]\n}", None);
     assert!(plain.keys.is_empty());
     assert_eq!(plain.message, "It holds one JSON object, not rows of data: a table needs an array of objects, or one object on each line.");
@@ -837,6 +849,20 @@ fn json_that_cant_be_a_table_says_what_it_is_and_offers_a_way() {
         assert_eq!(says("bad.json", body), message, "{body:?}");
         let path = dir.join("bad.json");
         assert_eq!(Table::open(&path).err().map(|e| e.0).as_deref(), Some(message), "{body:?}");
+    }
+}
+```
+
+```rust
+#[test]
+fn a_closing_bracket_that_doesnt_match_is_an_error_at_its_line() {
+    let dir = folder("jsonbrackets");
+    for (body, message) in [
+        ("[{\"a\": 1]]", "It can't be read as a table: a closing bracket doesn't match its opening one (line 1)."),
+        ("[{\"a\": 1},\n {\"b\": [1}}]", "It can't be read as a table: a closing bracket doesn't match its opening one (line 2)."),
+        ("{\n \"d\": [{\"x\": 1}]\n]\n", "It isn't valid JSON: a closing bracket doesn't match its opening one (line 3)."),
+    ] {
+        assert_eq!(unfit(&dir, "b.json", body, None).message, message, "{body:?}");
     }
 }
 ```

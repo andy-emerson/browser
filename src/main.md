@@ -6929,8 +6929,8 @@ impl Browser {
                 }
             }
             grid::GridMessage::OpenAsText {} => {
-                let Some(page) = self.ui.rows.page(id) else { return };
-                if !self.ui.shows_as_table(page) {
+                if !self.ui.rows.page(id).is_some_and(|page| self.ui.shows_as_table(page)) {
+                    testlog::event!("open-as-text-ignored", { "entry": id });
                     return;
                 }
                 self.ui.not_as_table(id);
@@ -6939,8 +6939,9 @@ impl Browser {
                 self.apply();
             }
             grid::GridMessage::OpenKey { index } => {
-                let Some(key) = t.offered.get(index).cloned() else { return };
-                if !self.ui.open_key_as_table(id, &key) {
+                let opened = t.offered.get(index).cloned().is_some_and(|key| self.ui.open_key_as_table(id, &key));
+                if !opened {
+                    testlog::event!("open-key-ignored", { "entry": id, "index": index });
                     return;
                 }
                 testlog::event!("open-key-as-table", { "entry": id, "index": index });
@@ -10710,6 +10711,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "focus-probe" => log_focus_probe(browser, message.as_str().unwrap_or("").to_string()),
         "grid" => log_grid(browser, message.as_str().unwrap_or("").to_string()),
         "grid-key" => grid_key(browser, &message),
+        "grid-post" => grid_post(browser, &message),
         "grid-hold" | "grid-release" => {
             let entry = message.as_str().unwrap_or("").to_string();
             let Some(Running::Table(t)) = browser.running.get(&entry) else {
@@ -11289,6 +11291,18 @@ fn grid_key(browser: &mut Browser, message: &serde_json::Value) {
     let _ = t.view.evaluate_script_with_callback(&script, move |done| {
         testlog::event!("grid-key", { "label": label, "sent": true, "result": done });
     });
+}
+
+#[cfg(feature = "test-hooks")]
+fn grid_post(browser: &mut Browser, message: &serde_json::Value) {
+    let Some(Running::Table(t)) = browser.focused().and_then(|id| browser.running.get(&id)) else {
+        testlog::event!("grid-post", { "sent": false });
+        return;
+    };
+    let body = serde_json::to_string(&message.get("message").cloned().unwrap_or_default()).unwrap_or_default();
+    let script = format!("window.ipc.postMessage(JSON.stringify({body}));");
+    let _ = t.view.evaluate_script(&script);
+    testlog::event!("grid-post", { "sent": true });
 }
 
 #[cfg(feature = "test-hooks")]
