@@ -42306,10 +42306,14 @@ LOOK_SHORTISH = "a value a little longer than its cell"
 LOOK_MEASURE = 70
 
 
-def look_measured(full, cell, ch):
+def look_measured(full, cell, ch, area=None):
     """Whether the grown cell is at least as wide as its cell and at most
-    LOOK_MEASURE characters of its font (ch: a '0''s width in it)."""
-    return bool(full) and bool(cell) and bool(ch) and cell["rect"][2] - 0.5 <= full["rect"][2] <= LOOK_MEASURE * ch + 0.5
+    LOOK_MEASURE characters of its font (ch: a '0''s width in it); with
+    the area, for a value longer than one measure's line, also at least
+    0.9 of the measure where the area is wider than it."""
+    if not (full and cell and ch and cell["rect"][2] - 0.5 <= full["rect"][2] <= LOOK_MEASURE * ch + 0.5):
+        return False
+    return area is None or area[2] - area[0] <= LOOK_MEASURE * ch or full["rect"][2] >= 0.9 * LOOK_MEASURE * ch
 
 
 def look_row_marked(grid, row, col):
@@ -42634,6 +42638,13 @@ def scenario_table_look():
             return
         t = grid_click(wid, grid_probe(st, "look still"), 5, 2)
         seen["still"] = t is not None and look_cell(st, t, "look still long", 5, 2)
+        if not seen["still"]:
+            return
+        seen["word"] = look_keys(st, ["Down", "Down", "Down", "Left"], 8, 1, "look still word")
+        seen["word up"] = look_keys(st, ["Up", "Up", "Up", "Right"], 5, 2, "look still back")
+        xdo("windowsize", wid, "600", "800")
+        seen["narrow"] = next((p for p in (grid_probe(st, f"look narrow {k}") for k in range(60))
+                               if (p or {}).get("view") and p["view"][0] <= 600 and grid_item(p, "full", None, None)), None)
 
     steps_run(None, drive)
     steps_run(None, dark, extra={"GTK_THEME": "Adwaita:dark"})
@@ -42697,7 +42708,7 @@ def scenario_table_look():
     ok = bool(full) and bool(cell) and bool(area)
     check(f"{label}: a 600-word value: the cell widens to the measure at most (and no narrower than itself), then grows "
           "down to the visible area's height and scrolls inside, not sideways, moved toward the centre only as it must",
-          ok and full.get("text") == LOOK_WORDS and look_measured(full, cell, g.get("ch"))
+          ok and full.get("text") == LOOK_WORDS and look_measured(full, cell, g.get("ch"), area)
           and abs(full["rect"][1] - area[1]) < 1 and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1
           and full["size"][1] > full["size"][3] and full["size"][0] <= full["size"][2] and grid_full_inside(g, full)
           and abs(full["rect"][0] - max(area[0], min(cell["rect"][0] + cell["rect"][2] / 2 - full["rect"][2] / 2,
@@ -42717,7 +42728,7 @@ def scenario_table_look():
     g = seen.get("long") or {}
     full = grid_item(g, "full", None, None) or {}
     area = grid_area(g)
-    fills = bool(full) and bool(area) and look_measured(full, grid_item(g, "cell", 5, 2), g.get("ch")) \
+    fills = bool(full) and bool(area) and look_measured(full, grid_item(g, "cell", 5, 2), g.get("ch"), area) \
         and abs(full["rect"][1] - area[1]) < 1 and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1 and grid_full_inside(g, full)
     check(f"{label}: a value too long for the grid's visible area: the cell grows to the measure's width and the area's "
           "height and the value wraps and scrolls within it; hidden from assistive technology until it has the focus",
@@ -42731,9 +42742,24 @@ def scenario_table_look():
     check(f"{label}: with reduced motion (GTK animations off), the cell is grown at once: its first probe after the value "
           "sees it the area's height and the measure's width at most, no transition run or running",
           st_.get("reduced") is True and bool(sa) and bool(sf) and not sf.get("growing") and sf.get("grown") == 0
-          and look_measured(sf, grid_item(st_, "cell", 5, 2), st_.get("ch"))
+          and look_measured(sf, grid_item(st_, "cell", 5, 2), st_.get("ch"), sa)
           and abs(sf["rect"][1] - sa[1]) < 1 and abs(sf["rect"][1] + sf["rect"][3] - sa[3]) < 1,
           (st_.get("reduced"), sf.get("rect"), sa, sf.get("growing"), sf.get("grown")))
+    g = seen.get("word") or {}
+    full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 8, 1) or {}, grid_area(g)
+    check(f"{label}: a value of one long word (B9, LOOK_CUT) wraps at the measure, nothing overflowing sideways",
+          bool(full) and bool(area) and full.get("text", "").startswith("c" * 100)
+          and look_measured(full, cell, g.get("ch"), area) and full["size"][0] <= full["size"][2]
+          and full["size"][1] > full["size"][3] and grid_full_inside(g, full),
+          (full.get("rect"), full.get("size"), g.get("ch")))
+    g = seen.get("narrow") or {}
+    full, area = grid_item(g, "full", None, None) or {}, grid_area(g)
+    check(f"{label}: in a window whose data area is narrower than the measure, the grown cell (C6) is as wide as the area",
+          bool(full) and bool(area) and bool(g.get("ch")) and area[2] - area[0] < LOOK_MEASURE * g["ch"]
+          and abs(full["rect"][0] - area[0]) < 1 and abs(full["rect"][0] + full["rect"][2] - area[2]) < 1
+          and full["size"][0] <= full["size"][2],
+          (full.get("rect"), area, g.get("view"), g.get("ch")))
+    g = seen.get("long") or {}
     said = g.get("said") or ""
     check(f"{label}: the status region says the name, the first 200 characters and the length, not the whole value",
           said == f"C6, {LOOK_LONG[:200]}…, {len(LOOK_LONG):,} characters", said[:60] + " … " + said[-40:])
