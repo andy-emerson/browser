@@ -6898,7 +6898,7 @@ fn the_notice_kinds_read_as_ruled() {
     assert_eq!((k.title(), k.detail().as_str()), ("Started untrusted", "Your trust-at-launch setting couldn't be read, so Mako started untrusted."));
     assert_eq!(k.actions(), &[NoticeAction::TrustNow, NoticeAction::Settings]);
     assert!(!k.acknowledge_only() && k.has_condition());
-    assert_eq!((NoticeAction::TrustNow.label(), NoticeAction::Settings.label()), ("Trust now", "Settings"));
+    assert_eq!((k.label(NoticeAction::TrustNow).as_str(), k.label(NoticeAction::Settings).as_str()), ("Trust now", "Settings"));
     let refused = NoticeKind::Refused(Refused::Policy(crate::viewer::Reason::PlainHttp));
     assert_eq!(refused.title(), "This address was refused");
     assert_eq!(refused.detail(), "Refused: plain HTTP is only allowed on your local network");

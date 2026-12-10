@@ -479,37 +479,41 @@
   let pressedLink = null;
   let pressedHref = null;
   let pressedLane = false;
+  let pressedButton = null;
   const forgetPress = () => {
     pressedLink = null;
     pressedHref = null;
     pressedLane = false;
+    pressedButton = null;
   };
   const pressLink = (e) => {
-    const el = e.button === 0 && e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
+    const el = (e.button === 0 || e.button === 1) && e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
     pressedLink = el;
     pressedHref = el ? linkHref(el) : null;
     pressedLane = el ? linkLane(el) : false;
+    pressedButton = el ? e.button : null;
   };
   const webFileLink = (e) => {
     const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.makoGuard;
     if (!handler || !/^https?:$/.test(location.protocol)) return;
-    if (e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+    if (e.button !== (e.type === 'auxclick' ? 1 : 0) || e.shiftKey || e.altKey) return;
     const el = e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
     if (!el) return;
     const href = linkHref(el);
     if (!href || !/^file:/i.test(href)) return;
-    const keyed = e.detail === 0;
-    const press = { link: pressedLink, href: pressedHref, lane: pressedLane };
+    const keyed = e.detail === 0 && e.type === 'click';
+    const press = { link: pressedLink, href: pressedHref, lane: pressedLane, button: pressedButton };
     if (!keyed) forgetPress();
-    if (e.detail > 1 || (!keyed && (el !== press.link || href !== press.href))) {
+    if (e.detail > 1 || (!keyed && (el !== press.link || href !== press.href || e.button !== press.button))) {
       e.preventDefault();
       return;
     }
     const newLane = keyed ? linkLane(el) : press.lane;
     const page = location.href.split('#')[0];
+    const how = (keyed ? 'k' : e.button === 1 ? 'm' : 'p') + (e.ctrlKey ? 'c' : '') + (e.metaKey ? 'm' : '');
     e.preventDefault();
     try {
-      handler.postMessage(['W', self.origin, page, newLane ? '1' : '0', keyed ? 'k' : 'p', href].join('\t'));
+      handler.postMessage(['W', self.origin, page, newLane ? '1' : '0', how, href].join('\t'));
     } catch (err) {
       // The handler went: the link does what WebKit does with it.
     }
@@ -517,6 +521,7 @@
   if (topLevel) {
     listen('pointerdown', pressLink);
     listen('click', webFileLink);
+    listen('auxclick', webFileLink);
   }
 
   // A rewrite: document.open() empties the document (a change of its

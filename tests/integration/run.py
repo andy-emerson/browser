@@ -3259,8 +3259,15 @@ def scenario_page_file_links():
             return
         t = seen["t6"] = click_page(wid, "untrusted again, the kept file")
         a, n = seen["a6"], seen["n6"] = asked(t, "after the flip")
+        if not (a and n and act(st, n, "dismiss-link", "after the flip")):
+            return
+        # 5. Trusted once more: forgotten, so it asks.
+        if not (flip(st, True) and to_link_page(st, "pf3")):
+            return
+        t = seen["t7"] = click_page(wid, "trusted again, the forgotten file")
+        a, n = seen["a7"], seen["n7"] = asked(t, "trusted again")
         if a and n:
-            act(st, n, "dismiss-link", "after the flip")
+            act(st, n, "dismiss-link", "trusted again")
 
     log = steps_run(link("pf1"), drive)
     ev = events(log) if log else []
@@ -3287,13 +3294,18 @@ def scenario_page_file_links():
           and not [e for e in ev if e["event"] == "page-file-link-asked"
                    and seen.get("t5", float("inf")) <= e["t"] < seen.get("t5_end", 0)],
           (kept4, seen.get("remembered5")))
-    remembered_other = [e for e in ev if e["event"] == "page-file-link-remembered" and e["t"] >= seen.get("t5b", float("inf"))]
+    remembered_other = [e for e in ev if e["event"] == "page-file-link-remembered"
+                        and seen.get("t5b", float("inf")) <= e["t"] < seen.get("t6", float("inf"))]
     n5b = (seen.get("n5b") or {}).get("detail") or {}
     check("page file links: trusted, a different file from a remembered site asks again",
           bool(seen.get("a5b")) and n5b.get("detail", "").startswith("https://public.test:8443 links to " + fpage + "?pf4")
           and not remembered_other, (n5b, remembered_other))
-    check("page file links: flipped to untrusted, the kept file is forgotten and its link asks again",
+    check("page file links: flipped to untrusted, the kept file's link asks again",
           bool(seen.get("a6")), seen.get("a6"))
+    remembered7 = [e for e in ev if e["event"] == "page-file-link-remembered" and e["t"] >= seen.get("t7", float("inf"))]
+    a7 = (seen.get("a7") or {}).get("detail") or {}
+    check("page file links: a flip to untrusted forgets the kept file: trusted again, its link asks again",
+          a7.get("url") == fpage + "?pf3" and not remembered7, (a7, remembered7))
     # A script's navigation to a file: address: still refused, no question.
     reset_server_log()
     log = steps_run("https://public.test:8443/nav?to=" + quote(fpage + "?pfjs", safe=""),
@@ -3795,6 +3807,150 @@ def scenario_page_file_links_cases():
     check("page file links: a report whose origin isn't the page's, or whose address isn't file:, is dropped",
           bool(seen.get("stale")) and bool(seen.get("notfile")) and not after4, after4)
 
+
+def scenario_page_file_links_behind():
+    """Page file links opened behind (the Human's ruling of 2026-12-09,
+    D166), on Linux, one run on public.test link pages (each to the file
+    page with its own query; the link's text is "link"). A Ctrl-click,
+    a middle click and Ctrl+Return on a web page's file: link ask, as a
+    plain click does; Open opens the file in a new lane behind the page's,
+    which waits unloaded, named by the link's text, as any link opened
+    behind does:
+
+    1. Untrusted: a Ctrl-click asks, marked as opening behind; Open makes
+       a waiting lane (open-behind, titled "link"): nothing is fetched and
+       the page stays where it is; selected, the lane loads the file.
+    2. A middle click asks the same way; Open opens it behind too.
+    3. Trusted: a plain click's Open keeps the file for the site; a
+       Ctrl-click on the same file's link then opens it behind with no
+       question.
+    4. Ctrl+Return on that link focused (a key's click) still asks, and
+       opens behind."""
+    from urllib.parse import quote
+    reset_server_log()
+    fpage = file_page()
+    link = lambda tag: "https://public.test:8443/link?to=" + quote(f"{fpage}?{tag}", safe="")
+    seen = {}
+
+    def page_rect():
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        return a and arranged_at(a[-1], 0)
+
+    def click_page(wid, button="1", ctrl=False):
+        r = page_rect()
+        if not r:
+            return None
+        # From another place: a page loaded under a still pointer holds
+        # the press back (the click guard, D135) until the pointer moves.
+        xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200))
+        if ctrl:
+            xdo("keydown", "ctrl")
+        xdo("click", button)
+        if ctrl:
+            xdo("keyup", "ctrl")
+        return t
+
+    def to_page(st, url):
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url}):
+            return False
+        # Its own commit first, then a finish after it: a finish reported
+        # for the load before can carry the new address.
+        c = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                   and e["detail"]["url"] == url, f"{url} loaded", after=t)
+        return bool(c and logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == url, f"{url} loaded", after=c["t"]))
+
+    def ask_open(st, t, what):
+        a = logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
+        n = a and logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                         f"{what}'s notice", after=t)
+        if not n:
+            return a, None
+        st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "open-link"})
+        b = logged(lambda e: e["event"] == "open-behind" and e["t"] >= t, f"{what} opened behind", after=t)
+        return a, b
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the link page")):
+            return
+        # 1. Ctrl-click, untrusted.
+        t = seen["t1"] = click_page(wid, ctrl=True)
+        seen["a1"], seen["b1"] = ask_open(st, t, "the Ctrl-click")
+        if not seen["b1"]:
+            return
+        watch_on(seen["b1"]["t"], 1.5)  # the subject: the lane waits, the page stays
+        seen["t1_end"] = time.time()
+        pane = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "pane"][-1]
+        row_of = {p.get("id"): r["id"] for r in pane["rows"] for p in row_pages(r)}
+        seen["pane1"] = pane
+        behind_row = row_of.get(seen["b1"]["detail"]["page"])
+        t = time.time()
+        if behind_row and handled(st, "pane", {"type": "select", "row": behind_row}):
+            seen["selected1"] = wait_server(lambda p: p == "/report/file-page-loaded?pfb1", "the lane, selected, loads",
+                                            after=t)
+        if not handled(st, "pane", {"type": "select", "row": row_of.get("e1")}):
+            return
+        # 2. A middle click.
+        if not to_page(st, link("pfb2")):
+            return
+        t = seen["t2"] = click_page(wid, button="2")
+        seen["a2"], seen["b2"] = ask_open(st, t, "the middle click")
+        if seen["b2"]:
+            watch_on(seen["b2"]["t"], 1.0)
+        seen["t2_end"] = time.time()
+        # 3. Trusted: kept by a plain click's Open, then a Ctrl-click opens
+        # it behind unasked.
+        if not (flip(st, True) and to_page(st, link("pfb3"))):
+            return
+        t = click_page(wid)
+        n = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                   "the plain click's notice", after=t)
+        if not n:
+            return
+        st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "open-link"})
+        seen["kept3"] = logged(lambda e: e["event"] == "page-file-link-kept" and e["t"] >= t, "the file kept", after=t)
+        if not (seen["kept3"] and to_page(st, link("pfb3"))):
+            return
+        t = seen["t3"] = click_page(wid, ctrl=True)
+        seen["r3"] = logged(lambda e: e["event"] == "page-file-link-remembered" and e["t"] >= t, "remembered", after=t)
+        seen["b3"] = logged(lambda e: e["event"] == "open-behind" and e["t"] >= t, "opened behind, unasked", after=t)
+        seen["t3_end"] = time.time()
+        # 4. Ctrl+Return on the same link: asked.
+        if not to_page(st, link("pfb3")):
+            return
+        t = seen["t4"] = time.time()
+        xdo("key", "Tab")
+        xdo("key", "ctrl+Return")
+        seen["a4"], seen["b4"] = ask_open(st, t, "Ctrl+Return")
+
+    log = steps_run(link("pfb1"), drive)
+    ev = events(log) if log else []
+    d = lambda k: ((seen.get(k) or {}).get("detail") or {})
+    check("page file links behind: a Ctrl-click on a file: link asks, marked as opening behind",
+          d("a1").get("url") == fpage + "?pfb1" and d("a1").get("behind") is True and d("a1").get("new_lane") is False,
+          d("a1"))
+    t1, t1e = seen.get("t1", float("inf")), seen.get("t1_end", 0)
+    early = [e for e in server_log() if e["path"] == "/report/file-page-loaded?pfb1" and e["t"] < t1e]
+    moved = [e["detail"] for e in ev if t1 <= e["t"] < t1e and e["event"] == "page-load" and e["detail"]["entry"] == "e1"]
+    check("page file links behind: Open makes a waiting lane named by the link's text; nothing loads and the page "
+          "stays", d("b1").get("url") == fpage + "?pfb1" and d("b1").get("title") == "link" and bool(seen.get("t1_end"))
+          and not early and not moved, (d("b1"), early, moved))
+    check("page file links behind: the lane, selected, loads the file", bool(seen.get("selected1")), seen.get("selected1"))
+    early2 = [e for e in server_log() if e["path"] == "/report/file-page-loaded?pfb2" and e["t"] < seen.get("t2_end", 0)]
+    check("page file links behind: a middle click asks, and Open opens it behind, unloaded",
+          d("a2").get("behind") is True and d("b2").get("url") == fpage + "?pfb2" and not early2, (d("a2"), d("b2"), early2))
+    asked3 = [e for e in ev if e["event"] == "page-file-link-asked"
+              and seen.get("t3", float("inf")) <= e["t"] < seen.get("t3_end", 0)]
+    check("page file links behind: trusted, a Ctrl-click on a kept file opens it behind with no question",
+          bool(seen.get("kept3")) and bool(seen.get("r3")) and d("b3").get("url") == fpage + "?pfb3" and not asked3,
+          (seen.get("r3"), d("b3"), asked3))
+    remembered4 = [e for e in ev if e["event"] == "page-file-link-remembered" and e["t"] >= seen.get("t4", float("inf"))]
+    check("page file links behind: Ctrl+Return on a kept file's link still asks, and opens behind",
+          d("a4").get("behind") is True and d("b4").get("url") == fpage + "?pfb3" and not remembered4,
+          (d("a4"), d("b4"), remembered4))
 
 def scenario_typed_password():
     """A password typed before the host is a member of the trust switch (the
@@ -6571,6 +6727,11 @@ def scenario_terminal_links():
     q6n = (seen.get("question6") or {}).get("notice") or ""
     check("D249: the question masks a password (ub-user:•••@), never shows it",
           "ub-user:•••@localhost:8080/auth?n=tt" in q6n and "ub-pass" not in q6n, q6n)
+    q4n = q4.get("notice") or ""
+    check("D249: each question says where its link leads, in the words Rust sends: a file on this computer, or "
+          "this computer or the local network",
+          q4n.startswith("This link leads to a file on this computer:\n")
+          and q6n.startswith("This link leads to this computer or your local network:\n"), (q4n, q6n))
     race_asks = [e["detail"]["url"][-6:] for e in ev if e["event"] == "terminal-link-asked"
                  and seen.get("trace", float("inf")) <= e["t"] < seen.get("race_end", 0)]
     race_dismissed = between("trace", "race_end", "terminal-link-dismissed") \
@@ -43740,6 +43901,7 @@ SCENARIOS = {
     "page-file-links": scenario_page_file_links,
     "page-file-links-more": scenario_page_file_links_more,
     "page-file-links-cases": scenario_page_file_links_cases,
+    "page-file-links-behind": scenario_page_file_links_behind,
     "pdf": scenario_pdf,
     "address": scenario_address_field,
     "chrome-lock": scenario_chrome_lock,

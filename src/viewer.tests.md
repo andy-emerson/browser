@@ -780,6 +780,19 @@ fn a_terminal_file_link_is_local_or_refused() {
         assert!(!own.is_empty(), "a name, when the machine has one, is never empty");
     }
 }
+
+#[test]
+fn a_terminal_question_says_where_its_link_leads() {
+    assert_eq!(link_question("FILE:///tmp/a"), "This link leads to a file on this computer:\nfile:///tmp/a");
+    assert_eq!(
+        link_question("http://u:pw@localhost:8080/x"),
+        "This link leads to this computer or your local network:\nhttp://u:•••@localhost:8080/x"
+    );
+    assert_eq!(
+        link_question("http://192.168.1.2/file:"),
+        "This link leads to this computer or your local network:\nhttp://192.168.1.2/file:"
+    );
+}
 ```
 
 What a terminal shows of a link, on hover and in its question
@@ -3369,7 +3382,6 @@ can't be run passes, or the words given aren't the reason.
 #[test]
 fn a_shell_must_be_a_program_this_account_can_run() {
     assert_eq!(runnable_shell(std::path::Path::new("/bin/sh")), Ok(()));
-    assert_eq!(runnable_shell(std::path::Path::new("sh")), Err("isn't a full path".to_string()));
     assert_eq!(runnable_shell(std::path::Path::new("/no/such/shell")), Err("isn't there".to_string()));
     assert_eq!(runnable_shell(std::path::Path::new("/tmp")), Err("isn't a file".to_string()));
     let dir = std::env::temp_dir().join(format!("mako-shell-{}", std::process::id()));
@@ -3392,10 +3404,19 @@ as the account's shell is, as a login shell: its `$0` is `-sh`, and
 ```rust
 #[test]
 fn a_shell_setting_runs_as_a_login_shell_named_by_shell() {
+    let dir = std::env::temp_dir().join(format!("mako-login-shell-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shell = dir.join("mako-test-sh");
+    let _ = std::fs::remove_file(&shell);
+    std::os::unix::fs::symlink("/bin/sh", &shell).unwrap();
+    let path = shell.to_str().expect("a path in UTF-8");
     let (tx, rx) = mpsc::channel();
-    let pty = Pty::spawn(Program::Shell("/bin/sh"), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let pty = Pty::spawn(Program::Shell(path), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     pty.write(b"echo \"zero=[$0] shell=[$SHELL]\"\n");
-    let out = collect(&rx, "zero=[-sh] shell=[/bin/sh]");
-    assert!(out.contains("zero=[-sh] shell=[/bin/sh]"), "a login shell, as the account's own is started: {out}");
+    let want = format!("zero=[-mako-test-sh] shell=[{path}]");
+    let out = collect(&rx, &want);
+    drop(pty);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.contains(&want), "a login shell, as the account's own is started: {out}");
 }
 ```

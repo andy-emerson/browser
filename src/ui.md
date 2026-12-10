@@ -3915,19 +3915,6 @@ pub enum NoticeAction {
     DismissLink,
 }
 
-impl NoticeAction {
-    pub fn label(self) -> &'static str {
-        match self {
-            NoticeAction::TrustNow => "Trust now",
-            NoticeAction::Settings => "Settings",
-            NoticeAction::KeepSafe => "Keep the safer setting",
-            NoticeAction::UseDefault => "Use the default",
-            NoticeAction::OpenLink => "Open",
-            NoticeAction::DismissLink => "Dismiss",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Missing {
     TrustAtLaunch,
@@ -4023,13 +4010,20 @@ impl NoticeKind {
         }
     }
 
-    pub fn label(&self, action: NoticeAction) -> &'static str {
-        match (self, action) {
-            (NoticeKind::SettingMissing(Missing::TrustAtLaunch), NoticeAction::KeepSafe) => "Keep untrusted at launch",
-            (NoticeKind::SettingMissing(Missing::TrustAtLaunch), NoticeAction::UseDefault) => "Use \u{201c}as it was at quit\u{201d}",
-            (NoticeKind::SettingMissing(Missing::Member(m)), NoticeAction::KeepSafe) => m.keep_label(),
-            (NoticeKind::SettingMissing(Missing::Member(_)), NoticeAction::UseDefault) => "Follow the trust switch",
-            _ => action.label(),
+    pub fn label(&self, action: NoticeAction) -> String {
+        let member = match self {
+            NoticeKind::SettingMissing(Missing::Member(m)) => Some(*m),
+            _ => None,
+        };
+        match (action, member) {
+            (NoticeAction::TrustNow, _) => "Trust now".to_string(),
+            (NoticeAction::Settings, _) => "Settings".to_string(),
+            (NoticeAction::OpenLink, _) => "Open".to_string(),
+            (NoticeAction::DismissLink, _) => "Dismiss".to_string(),
+            (NoticeAction::KeepSafe, Some(m)) => format!("Keep \u{201c}{}\u{201d}", m.safer_label()),
+            (NoticeAction::KeepSafe, None) => "Keep untrusted at launch".to_string(),
+            (NoticeAction::UseDefault, Some(_)) => "Follow the trust switch".to_string(),
+            (NoticeAction::UseDefault, None) => "Use \u{201c}as it was at quit\u{201d}".to_string(),
         }
     }
 
@@ -4230,7 +4224,7 @@ leaves it `None`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NoticeButtonState {
     pub action: NoticeAction,
-    pub label: &'static str,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -8855,15 +8849,6 @@ impl Member {
             Member::SiteData => "Never keep",
             Member::History => "Never record",
             Member::AddressPasswords => "Never open",
-        }
-    }
-
-    pub fn keep_label(self) -> &'static str {
-        match self {
-            Member::Blocking => "Keep \u{201c}Always block\u{201d}",
-            Member::SiteData => "Keep \u{201c}Never keep\u{201d}",
-            Member::History => "Keep \u{201c}Never record\u{201d}",
-            Member::AddressPasswords => "Keep \u{201c}Never open\u{201d}",
         }
     }
 

@@ -300,7 +300,8 @@ pub struct WebFileLink {
     pub origin: String,
     pub page: String,
     pub new_lane: bool,
-    pub keyed: bool,
+    pub button: mako::ui::Button,
+    pub mods: mako::ui::Mods,
 }
 
 pub fn web_file_link(message: &str) -> Option<WebFileLink> {
@@ -311,12 +312,19 @@ pub fn web_file_link(message: &str) -> Option<WebFileLink> {
         "1" => true,
         _ => return None,
     };
-    let keyed = match how {
-        "p" => false,
-        "k" => true,
+    let (button, held) = match how.split_at_checked(1)? {
+        ("p", held) => (mako::ui::Button::Left, held),
+        ("m", held) => (mako::ui::Button::Middle, held),
+        ("k", held) => (mako::ui::Button::Keyboard, held),
         _ => return None,
     };
-    Some(WebFileLink { url: url.to_string(), origin: origin.to_string(), page: page.to_string(), new_lane, keyed })
+    let held = held.strip_prefix('c').map_or((false, held), |rest| (true, rest));
+    let mods = match held {
+        (ctrl, "") => mako::ui::Mods { ctrl, ..Default::default() },
+        (ctrl, "m") => mako::ui::Mods { ctrl, command: true, ..Default::default() },
+        _ => return None,
+    };
+    Some(WebFileLink { url: url.to_string(), origin: origin.to_string(), page: page.to_string(), new_lane, button, mods })
 }
 
 #[derive(Clone)]

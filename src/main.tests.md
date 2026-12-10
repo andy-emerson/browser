@@ -558,9 +558,9 @@ fn a_terminal_question_counts_only_its_own_current_answer() {
     assert!(asks.forget("e3"), "a stopped terminal's question is forgotten");
     assert!(!asks.forget("e3"), "and only once");
     assert_eq!(asks.answer("e3", other), None, "a stopped terminal's question is gone");
-    let page = asks.ask_page("e5", "file:///tmp/a".into(), true, Some("https://x.test".into()));
+    let page = asks.ask_page("e5", "file:///tmp/a".into(), Opens::Behind("a".into()), Some("https://x.test".into()));
     let asked = asks.answer_full("e5", page).expect("the page's current question");
-    assert!(asked.new_lane && asked.remember.as_deref() == Some("https://x.test") && asked.url == "file:///tmp/a");
+    assert!(asked.opens == Opens::Behind("a".into()) && asked.remember.as_deref() == Some("https://x.test") && asked.url == "file:///tmp/a");
     let normal = terminal_link_opens("http://2130706433/x", None, true, false);
     assert_eq!(normal, TerminalLink::Ask("http://127.0.0.1/x".into()), "asked about, and opened, as normalised");
 }
@@ -577,13 +577,32 @@ terminal link's second refusal shows a notice, or a page's shows none.
 
 ```rust
 #[test]
-fn a_link_refused_outright_again_tells_as_it_did_first() {
-    assert_eq!(outright_refusal_notice(false), None, "a terminal's link: the log only");
-    assert_eq!(
-        outright_refusal_notice(true),
-        Some(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other))),
-        "a page's file: link: its notice"
-    );
+fn a_question_judged_again_is_judged_the_same() {
+    let links = [
+        "file:///tmp/a",
+        "FILE:///tmp/a%E2%80%AEb?q#f",
+        "file://localhost/tmp/b",
+        "file://myhost/tmp/c",
+        "file://MYHOST/tmp/d e",
+        "http://localhost:8080/x",
+        "http://2130706433/x",
+        "http://ｌｏｃａｌｈｏｓｔ/x",
+        "http://u:p@localhost/x",
+        "https://192.168.1.2/a?b#c",
+        "https://x.test/",
+    ];
+    let mut asked = 0;
+    for link in links {
+        for (loads_folders, passwords) in [(false, false), (true, true)] {
+            let first = terminal_link_opens(link, Some("myhost"), loads_folders, passwords);
+            let (TerminalLink::Ask(url) | TerminalLink::Open(url)) = &first else { continue };
+            asked += 1;
+            for own in [Some("myhost"), Some("renamed"), None] {
+                assert_eq!(terminal_link_opens(url, own, loads_folders, passwords), first, "{link} as {url}, the machine {own:?}");
+            }
+        }
+    }
+    assert!(asked >= 15, "control: the links are asked about or opened, {asked}");
 }
 ```
 
@@ -600,6 +619,8 @@ fn the_shell_setting_is_run_only_when_it_can_be() {
     assert_eq!(settings_shell(""), Ok(None));
     assert_eq!(settings_shell("/bin/sh"), Ok(Some("/bin/sh".to_string())));
     assert!(settings_shell("/bin/fsh-not-here").is_err());
-    assert!(settings_shell("bin/sh").is_err(), "not a full path");
+    assert_eq!(settings_shell("bin/sh"), Err("is not a full path".to_string()), "the one full-path check, in its words");
+    assert_eq!(settings_shell("/bin/fsh-not-here"), Err("isn't there".to_string()));
+    assert_eq!(settings_shell("  "), Ok(None), "blank: the account's shell");
 }
 ```

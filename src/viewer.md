@@ -806,6 +806,12 @@ pub fn link_display(url: &str) -> String {
     shown
 }
 
+pub fn link_question(url: &str) -> String {
+    let file = Url::parse(url).is_ok_and(|u| u.scheme() == "file");
+    let leads = if file { "a file on this computer" } else { "this computer or your local network" };
+    format!("This link leads to {leads}:\n{}", link_display(url))
+}
+
 pub fn link_refusal(url: &str) -> &'static str {
     let scheme = url.split_once(':').map(|(s, _)| s);
     if url.chars().any(|c| c.is_whitespace() || c.is_control() || is_hidden(c)) {
@@ -1683,9 +1689,6 @@ that couldn't start, as for any program (`Ended::CouldntStart`).
 
 ```rust
 pub fn runnable_shell(path: &std::path::Path) -> Result<(), String> {
-    if !path.is_absolute() {
-        return Err("isn't a full path".to_string());
-    }
     match std::fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("isn't there".to_string()),
         Err(e) => Err(format!("can't be reached ({e})")),

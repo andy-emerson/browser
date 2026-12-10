@@ -838,6 +838,7 @@ field is read out of place or a malformed report is taken.
 ```rust
 #[test]
 fn a_web_file_link_report_reads_only_in_its_form() {
+    use mako::ui::{Button, Mods};
     let link = web_file_link("W\thttps://x.test\thttps://x.test/a\t1\tk\tfile:///tmp/a\tb").expect("a report");
     assert_eq!(
         link,
@@ -846,15 +847,27 @@ fn a_web_file_link_report_reads_only_in_its_form() {
             origin: "https://x.test".into(),
             page: "https://x.test/a".into(),
             new_lane: true,
-            keyed: true,
+            button: Button::Keyboard,
+            mods: Mods::default(),
         }
     );
     let pressed = web_file_link("W\tnull\thttps://x.test/\t0\tp\tfile:///x").expect("a report");
-    assert!(!pressed.new_lane && !pressed.keyed && pressed.origin == "null");
+    assert!(!pressed.new_lane && pressed.button == Button::Left && pressed.mods == Mods::default() && pressed.origin == "null");
+    let how = |how: &str| web_file_link(&format!("W\thttps://x.test\thttps://x.test/\t0\t{how}\tfile:///x")).map(|l| (l.button, l.mods));
+    let (ctrl, command) = (Mods { ctrl: true, ..Mods::default() }, Mods { command: true, ..Mods::default() });
+    assert_eq!(how("m"), Some((Button::Middle, Mods::default())));
+    assert_eq!(how("pc"), Some((Button::Left, ctrl)));
+    assert_eq!(how("pm"), Some((Button::Left, command)));
+    assert_eq!(how("kc"), Some((Button::Keyboard, ctrl)));
+    assert_eq!(how("pcm"), Some((Button::Left, Mods { ctrl: true, command: true, ..Mods::default() })));
     for bad in [
         "W\thttps://x.test\t1\tfile:///x",
         "W\thttps://x.test\thttps://x.test/\t2\tp\tfile:///x",
         "W\thttps://x.test\thttps://x.test/\t1\tq\tfile:///x",
+        "W\thttps://x.test\thttps://x.test/\t1\t\tfile:///x",
+        "W\thttps://x.test\thttps://x.test/\t1\tpmc\tfile:///x",
+        "W\thttps://x.test\thttps://x.test/\t1\tps\tfile:///x",
+        "W\thttps://x.test\thttps://x.test/\t1\tpcc\tfile:///x",
         "L\thttps://x.test\thttps://x.test/\t1\tp\tfile:///x",
         "",
     ] {

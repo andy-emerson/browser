@@ -1823,7 +1823,7 @@ impl Browser {
         let ids: Vec<u64> = state.items.iter().map(|i| i.id).collect();
         testlog::event!("notices", {
             "ids": ids, "newest": state.newest, "acknowledgeable": state.acknowledgeable,
-            "buttons": state.items.iter().map(|i| (i.id, i.buttons.iter().map(|b| b.label).collect::<Vec<_>>())).collect::<Vec<_>>(),
+            "buttons": state.items.iter().map(|i| (i.id, i.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>())).collect::<Vec<_>>(),
         });
         let json = serde_json::to_string(&state).expect("the notices' state serializes");
         let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.update({json});"));
@@ -1865,23 +1865,15 @@ impl Browser {
                     ui::NoticeAction::KeepSafe | ui::NoticeAction::UseDefault => {
                         let Some(ui::NoticeKind::SettingMissing(missing)) = kind else { return };
                         let safe = action == ui::NoticeAction::KeepSafe;
-                        let mut s = self.ui.settings.clone();
-                        s.ask.retain(|&m| m != missing);
-                        if missing == ui::Missing::TrustAtLaunch {
-                            // Set by the user, as in Settings: the launch's unread value is settled too.
-                            self.ui.launch_unread = false;
-                        }
-                        let new = match missing {
-                            ui::Missing::TrustAtLaunch => ui::Settings {
-                                trust_at_launch: if safe { ui::TrustAtLaunch::AlwaysUntrusted } else { ui::TrustAtLaunch::AsQuit },
-                                ..s
+                        self.handle_settings(match missing {
+                            ui::Missing::TrustAtLaunch => ui::SettingsMessage::TrustAtLaunch {
+                                value: if safe { ui::TrustAtLaunch::AlwaysUntrusted } else { ui::TrustAtLaunch::AsQuit },
                             },
-                            ui::Missing::Member(m) => {
-                                ui::Settings { trust: s.trust.with(m, if safe { ui::Link::Safer } else { ui::Link::Follows }), ..s }
-                            }
-                        };
-                        self.change_settings(new);
-                        self.push_settings();
+                            ui::Missing::Member(member) => ui::SettingsMessage::Trust {
+                                member,
+                                link: if safe { ui::Link::Safer } else { ui::Link::Follows },
+                            },
+                        });
                     }
                 }
             }
@@ -3147,7 +3139,10 @@ impl Browser {
             ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
             ViewEvent::OpenBehind(url) => self.open_behind(id, &url, &wrapper::take_link_title(key, &url)),
             ViewEvent::LinkLabel { url, title } => self.name_unvisited(id, &url, &title),
-            ViewEvent::WebFileLink(link) => self.web_file_link(id, link),
+            ViewEvent::WebFileLink(link) => {
+                let title = wrapper::take_link_title(key, &link.url);
+                self.web_file_link(id, link, title);
+            }
             ViewEvent::OpenMarkdown { file, asked } => self.open_markdown_here(id, &file, asked),
             ViewEvent::OpenAsTable => self.open_as_table(id),
             ViewEvent::OpenWeb(url) => self.open_web_lane(&url),
@@ -4032,9 +4027,9 @@ impl Browser {
             }
             TerminalLink::Ask(url) => {
                 let Some(Running::Terminal(t)) = self.running.get(id) else { return };
-                let text = viewer::link_display(&url);
+                let (shown, text) = (viewer::link_display(&url), viewer::link_question(&url));
                 let seq = self.link_asked.ask(id, url.clone());
-                testlog::event!("terminal-link-asked", { "entry": id, "url": url, "seq": seq, "shown": text });
+                testlog::event!("terminal-link-asked", { "entry": id, "url": url, "seq": seq, "shown": shown, "question": text });
                 let _ = t.view.evaluate_script(&ToPage::AskOpen { seq, text }.script());
                 return;
             }
@@ -4072,8 +4067,8 @@ impl Browser {
             TerminalLink::Ask(url) | TerminalLink::Open(url) => return Some(url),
             TerminalLink::Refused => {
                 testlog::event!(what, { "entry": entry, "url": url, "again": true });
-                if let Some(kind) = outright_refusal_notice(page) {
-                    self.notify(kind);
+                if page {
+                    self.notify(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other)));
                 }
             }
             TerminalLink::Folder(url) => {
@@ -4102,12 +4097,22 @@ impl Browser {
         self.notify(if password { ui::NoticeKind::PasswordRefused } else { ui::NoticeKind::Refused(why) });
     }
 
-    fn web_file_link(&mut self, id: &str, link: wrapper::WebFileLink) {
-        let (url, origin, new_lane) = (link.url.as_str(), link.origin.as_str(), link.new_lane);
+    fn web_file_link(&mut self, id: &str, link: wrapper::WebFileLink, title: String) {
+        let (url, origin) = (link.url.as_str(), link.origin.as_str());
         if !url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
             testlog::event!("page-file-link-not-file", { "entry": id, "url": url });
             return;
         }
+        let behind = ui::opens_behind(ui::SYSTEM, link.button, link.mods);
+        if !behind && (link.button == ui::Button::Middle || link.mods != ui::Mods::default()) {
+            testlog::event!("page-file-link-ignored", { "entry": id, "url": url, "how": format!("{:?} {:?}", link.button, link.mods) });
+            return;
+        }
+        let opens = match (behind, link.new_lane) {
+            (true, _) => Opens::Behind(title),
+            (false, true) => Opens::NewLane,
+            (false, false) => Opens::Here,
+        };
         let Some(Running::Page(p)) = self.running.get(id) else { return };
         let address = p.nav.borrow().committed().and_then(|u| url::Url::parse(u).ok());
         let without_fragment = |u: &str| u.split('#').next().unwrap_or_default().to_string();
@@ -4139,23 +4144,23 @@ impl Browser {
                 self.refuse_link_as_typed(&url, why);
             }
             TerminalLink::Ask(url)
-                if !link.keyed
+                if link.button != ui::Button::Keyboard
                     && self.maker.trusted.get()
                     && remember.as_ref().is_some_and(|r| self.file_link_files.contains(&(r.clone(), url.clone()))) =>
             {
                 testlog::event!("page-file-link-remembered", { "entry": id, "url": url, "site": remember });
-                self.open_page_link(id, &url, new_lane);
+                self.open_page_link(id, &url, &opens);
             }
-            TerminalLink::Ask(url) => {
+            TerminalLink::Ask(url) | TerminalLink::Open(url) => {
                 let shown = viewer::link_display(&url);
-                let seq = self.link_asked.ask_page(id, url.clone(), new_lane, remember.clone());
+                let (new_lane, behind) = (opens == Opens::NewLane, matches!(opens, Opens::Behind(_)));
+                let seq = self.link_asked.ask_page(id, url.clone(), opens, remember.clone());
                 testlog::event!(
                     "page-file-link-asked",
-                    { "entry": id, "url": url, "seq": seq, "site": site, "remember": remember, "new_lane": new_lane },
+                    { "entry": id, "url": url, "seq": seq, "site": site, "remember": remember, "new_lane": new_lane, "behind": behind },
                 );
                 self.notify(ui::NoticeKind::FileLinkAsk { page: id.to_string(), seq, site, shown });
             }
-            TerminalLink::Open(url) => self.open_page_link(id, &url, new_lane),
         }
     }
 
@@ -4178,12 +4183,19 @@ impl Browser {
                 testlog::event!("page-file-link-kept", { "site": site, "url": url });
             }
         }
-        self.open_page_link(page, &url, asked.new_lane);
+        self.open_page_link(page, &url, &asked.opens);
     }
 
-    fn open_page_link(&mut self, page: &str, url: &str, new_lane: bool) {
-        let here = !new_lane && self.focused().as_deref() == Some(page);
-        testlog::event!("page-file-link-opened", { "entry": page, "url": url, "here": here });
+    fn open_page_link(&mut self, page: &str, url: &str, opens: &Opens) {
+        if let Opens::Behind(title) = opens {
+            testlog::event!("page-file-link-opened", { "entry": page, "url": url, "here": false, "behind": true });
+            let Some(new) = self.ui.rows.open_behind(page, url, title) else { return };
+            testlog::event!("open-behind", { "entry": page, "url": url, "page": new, "title": title });
+            self.apply();
+            return;
+        }
+        let here = *opens == Opens::Here && self.focused().as_deref() == Some(page);
+        testlog::event!("page-file-link-opened", { "entry": page, "url": url, "here": here, "behind": false });
         if here {
             self.navigate_typed(url, false, None);
         } else {
@@ -4243,18 +4255,25 @@ struct LinkAsks {
 struct Asked {
     seq: u64,
     url: String,
-    new_lane: bool,
+    opens: Opens,
     remember: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Opens {
+    Here,
+    NewLane,
+    Behind(String),
 }
 
 impl LinkAsks {
     fn ask(&mut self, terminal: &str, url: String) -> u64 {
-        self.ask_page(terminal, url, true, None)
+        self.ask_page(terminal, url, Opens::NewLane, None)
     }
 
-    fn ask_page(&mut self, asker: &str, url: String, new_lane: bool, remember: Option<String>) -> u64 {
+    fn ask_page(&mut self, asker: &str, url: String, opens: Opens, remember: Option<String>) -> u64 {
         self.last += 1;
-        self.asked.insert(asker.to_string(), Asked { seq: self.last, url, new_lane, remember });
+        self.asked.insert(asker.to_string(), Asked { seq: self.last, url, opens, remember });
         self.last
     }
 
@@ -4279,10 +4298,6 @@ impl LinkAsks {
         asks.sort();
         asks
     }
-}
-
-fn outright_refusal_notice(page: bool) -> Option<ui::NoticeKind> {
-    page.then_some(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other)))
 }
 
 fn reaches_past_a_page(url: &str) -> bool {
@@ -5212,23 +5227,13 @@ impl Browser {
             M::Zoom { level } => self.change_settings(ui::Settings { zoom: level, ..self.ui.settings.clone() }),
             M::Appearance { appearance } => self.change_settings(ui::Settings { appearance, ..self.ui.settings.clone() }),
             M::OptionAsMeta { on } => self.change_settings(ui::Settings { option_as_meta: on, ..self.ui.settings.clone() }),
-            M::Shell { path } => {
-                let full = ui::shell_setting(&path).map_err(|why| format!("{path:?} is {why}"));
-                let checked = full.and_then(|shell| match shell.as_str() {
-                    "" => Ok(shell),
-                    p => match viewer::runnable_shell(Path::new(p)) {
-                        Ok(()) => Ok(shell),
-                        Err(why) => Err(format!("{p:?} {why}")),
-                    },
-                });
-                match checked {
-                    Ok(shell) => self.change_settings(ui::Settings { shell, ..self.ui.settings.clone() }),
-                    Err(why) => {
-                        self.settings_notice = ("shell".to_string(), format!("This can't be the shell: {why}."));
-                        false
-                    }
+            M::Shell { path } => match settings_shell(&path) {
+                Ok(shell) => self.change_settings(ui::Settings { shell: shell.unwrap_or_default(), ..self.ui.settings.clone() }),
+                Err(why) => {
+                    self.settings_notice = ("shell".to_string(), format!("This can't be the shell: {path:?} {why}."));
+                    false
                 }
-            }
+            },
             M::TerminalFont { family } => match ui::font_family_setting(&family) {
                 Ok(terminal_font) => self.change_settings(ui::Settings { terminal_font, ..self.ui.settings.clone() }),
                 Err(_) => false,
@@ -7729,10 +7734,11 @@ reason in its notice; the launcher's Terminal card names the same
 
 ```rust
 fn settings_shell(shell: &str) -> Result<Option<String>, String> {
+    let shell = ui::shell_setting(shell).map_err(|why| format!("is {why}"))?;
     if shell.is_empty() {
         return Ok(None);
     }
-    viewer::runnable_shell(Path::new(shell)).map(|()| Some(shell.to_string()))
+    viewer::runnable_shell(Path::new(&shell)).map(|()| Some(shell))
 }
 ```
 
@@ -11326,7 +11332,8 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             let field = |k: &str| message.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
             if let Some(id) = browser.focused() {
                 let (url, origin, page) = (field("url"), field("origin"), field("page"));
-                browser.web_file_link(&id, wrapper::WebFileLink { url, origin, page, new_lane: false, keyed: false });
+                let link = wrapper::WebFileLink { url, origin, page, new_lane: false, button: ui::Button::Left, mods: ui::Mods::default() };
+                browser.web_file_link(&id, link, String::new());
             }
         }
         "paste" | "type" | "screen" | "terminal-options" | "open-link" => {

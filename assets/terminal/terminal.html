@@ -211,8 +211,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   }, true);
   const ask = (seq, text) => {
     if (!asking) hideNotice();
-    const where = /^file:/i.test(text) ? "a file on this computer" : "this computer or your local network";
-    noticeText.textContent = "This link leads to " + where + ":\n" + text;
+    noticeText.textContent = text;
     actions.hidden = false;
     notice.hidden = false;
     asking = true;
