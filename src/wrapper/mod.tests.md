@@ -829,33 +829,6 @@ fn a_files_download_reads_it_afresh_with_its_permissions() {
 }
 ```
 
-A web page's `file:` link report is heard by the platform only from a
-view showing a web page, and only if it names that page, fragments
-aside. Fails if a report from a frame (another address), a local or
-blank page, or a page the view has left is heard, or the page's own
-isn't.
-
-```rust
-#[test]
-fn a_web_file_link_report_is_heard_only_from_the_page_shown() {
-    let from = |page: &str| WebFileLink {
-        url: "file:///tmp/a".into(),
-        origin: "https://x.test".into(),
-        page: page.into(),
-        new_lane: false,
-        button: mako::ui::Button::Left,
-        mods: mako::ui::Mods::default(),
-    };
-    assert!(web_report_heard(&from("https://x.test/a?b"), "https://x.test/a?b#c"));
-    assert!(web_report_heard(&from("http://x.test/"), "http://x.test/"));
-    assert!(!web_report_heard(&from("https://x.test/frame"), "https://x.test/a"), "a frame's address");
-    assert!(!web_report_heard(&from("https://x.test/a"), "https://x.test/b"), "a page the view left");
-    assert!(!web_report_heard(&from("file:///tmp/p.html"), "file:///tmp/p.html"), "a local page");
-    assert!(!web_report_heard(&from("about:blank"), "about:blank"));
-    assert!(!web_report_heard(&from(""), ""), "no address");
-}
-```
-
 A web page's `file:` link report (`W`, then the page's origin, the
 page's address, `1` or `0` for a new lane, how it was clicked, and the
 link's address, each after a tab) reads only in that form; the link's

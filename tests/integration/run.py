@@ -3981,6 +3981,10 @@ def scenario_page_file_links_modifiers():
        own), then the left released. The auxclick's button isn't the
        pressed one's, so it is prevented and not reported: nothing is
        asked and nothing loads.
+    5. A click while the page is leaving: a navigation to a page whose
+       answer is held (/hold/<gate>, answered only once released, so
+       nothing commits) is under way when the still-shown link page's
+       file: link is clicked: it asks, as on any page shown.
 
     A press vouching for a second click (the script forgets the noted
     press at every click from a pointer, a Shift- or Alt-click among
@@ -4114,9 +4118,44 @@ def scenario_page_file_links_modifiers():
         seen["report_chord"] = reported("auxclick", t, button="1")
         watch_on(t, 1.5)  # the subject: nothing asked, nothing loads
         seen["t_chord_end"] = time.time()
+        # 5. A click while a navigation is pending.
+        if not to_page(st, link("pfx-pending")):
+            return
+        gate = f"pfx-held-{time.time_ns()}"
+        # The pointer on the page first, and a click there that asks, so
+        # the page is known to have learned what is under the pointer
+        # before the navigation starts (the click guard, D135).
+        t = spot(wid)
+        if not placed(t, "the page before the held navigation"):
+            return
+        xdo("click", "1")
+        if not dismiss_asked(st, t, "the click before the held navigation"):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": f"https://public.test:8443/hold/{gate}"}):
+            return
+        seen["held"] = wait_server(lambda p: p == f"/hold/{gate}", "the held page asked for", after=t)
+        watch_on(time.time(), 0.5)  # the navigation stays pending: nothing commits
+        # The click at the pointer's place, unmoved since the page learned
+        # it (above): a move while a navigation is pending isn't always
+        # passed to the page.
+        t = time.time()
+        xdo("click", "1")
+        seen["pending_click"] = reported("click", t, button="0")
+        seen["pending_asked"] = dismiss_asked(st, t, "the click while a load is pending")
+        seen["pending_still"] = not [e for e in events(CURRENT["log"]) if e["event"] == "page-load" and e["t"] >= t
+                                     and e["detail"]["entry"] == "e1" and "/hold/" in e["detail"]["url"]
+                                     and not e["detail"]["started"]]
+        direct_get(f"http://127.0.0.1:8080/release/{gate}")
 
     log = steps_run(link("pfx-plain"), drive)
     ev = events(log) if log else []
+    check("page file links, modifiers: control: the held page was asked for, the click reached the shown page, and "
+          "the held page hadn't loaded when the click asked", bool(seen.get("held")) and bool(seen.get("pending_click"))
+          and seen.get("pending_still") is True, (seen.get("held"), seen.get("pending_click"), seen.get("pending_still")))
+    pa = (seen.get("pending_asked") or {}).get("detail") or {}
+    check("page file links, modifiers: a click on the shown page's file: link while a navigation is pending asks",
+          pa.get("url") == f"{fpage}?pfx-pending", pa)
     print(f"     (reported, not checked) the page's reports: "
           f"{[e['path'] for e in server_log() if e['path'].startswith('/report/link-c') or e['path'].startswith('/report/link-a')]}")
 

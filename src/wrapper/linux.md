@@ -1224,7 +1224,7 @@ web page's `file:` link the user clicked is `"W"` and its fields
 (`wrapper::web_file_link`, `mod.md`): handed on (`file_link`, as
 `ViewEvent::WebFileLink`) only if the view shows an `http:` or `https:`
 page and the report names that page's address
-(`wrapper::web_report_heard`), logged (`file-link`, how `web`), and not
+(`web_report_heard`, below), logged (`file-link`, how `web`), and not
 a copy's report either. WebKitGTK's script message doesn't say which
 frame sent it, so the script's own top-level check is backed here by
 the address: a frame's report names the frame's address, not the
@@ -1265,6 +1265,63 @@ stopped, so the script learns from them as before. This is connected
 after every other press handler of the view (`wrapper/mod.md`), so a
 press held back still reaches those.
 
+`web_report_heard` is this handler's own check of a web page's `file:`
+link report (`wrapper::WebFileLink`), before main's: the view shows an
+`http:` or `https:` page (`view`, the address it shows: `ShownAddress`),
+and the report names that page, fragments aside, so a report from a
+frame, which names the frame's own address, or from a page the view has
+left, isn't heard. It is Linux's alone, since WebKitGTK doesn't say
+which frame sent a message; the macOS handler asks for the main frame
+itself.
+
+The page a report is checked against is the one the view shows
+(`ShownAddress`), not WebKitGTK's address (`uri`), which becomes the
+requested address as soon as a navigation starts (before its
+`Started`, with the view already loading), and follows its redirects,
+while the old page is still shown and can be clicked. It is the address
+at the last commit; then, while the view isn't loading, each change of
+the address, which is a change within the page (`pushState`, a
+fragment); and the address when a load that committed finishes, which
+takes a change made within the page while it loaded. A load that starts
+and finishes without committing (refused, failed, stopped) leaves it as
+it was.
+
+```rust
+#[derive(Default)]
+struct ShownAddress {
+    shown: String,
+    committed: bool,
+}
+
+impl ShownAddress {
+    fn load(&mut self, event: webkit2gtk::LoadEvent, uri: &str) {
+        use webkit2gtk::LoadEvent;
+        match event {
+            LoadEvent::Started => self.committed = false,
+            LoadEvent::Committed => {
+                self.shown = uri.to_string();
+                self.committed = true;
+            }
+            LoadEvent::Finished if self.committed => self.shown = uri.to_string(),
+            _ => {}
+        }
+    }
+
+    fn moved(&mut self, uri: &str, loading: bool) {
+        if !loading {
+            self.shown = uri.to_string();
+        }
+    }
+}
+```
+
+```rust
+fn web_report_heard(link: &super::WebFileLink, view: &str) -> bool {
+    let without_fragment = |u: &str| u.split('#').next().unwrap_or_default().to_string();
+    (view.starts_with("http:") || view.starts_with("https:")) && without_fragment(&link.page) == without_fragment(view)
+}
+```
+
 ```rust
 const GUARD_HANDLER: &str = "makoGuard";
 
@@ -1279,7 +1336,8 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
     let place: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
     manager.register_script_message_handler_in_world(GUARD_HANDLER, super::ANCHORING_WORLD);
     let (told, now) = (stopping.clone(), place.clone());
-    let shown = webview.downgrade();
+    let shown: Rc<RefCell<ShownAddress>> = Rc::default();
+    let page_shown = shown.clone();
     manager.connect_script_message_received(Some(GUARD_HANDLER), move |_, result| {
         let Some(text) = result.js_value().map(|value| value.to_str()) else {
             return;
@@ -1292,8 +1350,7 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
         }
         if text.starts_with("W\t") {
             let Some(link) = super::web_file_link(&text) else { return };
-            let page = shown.upgrade().and_then(|v| v.uri()).map(|u| u.to_string()).unwrap_or_default();
-            let heard = super::web_report_heard(&link, &page);
+            let heard = web_report_heard(&link, &page_shown.borrow().shown);
             crate::testlog::event!("file-link", { "url": link.url, "how": "web", "heard": heard });
             if heard {
                 file_link(link);
@@ -1343,10 +1400,17 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
         glib::Propagation::Proceed
     });
     let loading = stopping.clone();
-    webview.connect_load_changed(move |_, event| {
+    let loads = shown.clone();
+    webview.connect_load_changed(move |view, event| {
         if matches!(event, LoadEvent::Started | LoadEvent::Committed) {
             loading.borrow_mut().clear();
         }
+        let uri = view.uri().map(|u| u.to_string()).unwrap_or_default();
+        loads.borrow_mut().load(event, &uri);
+    });
+    webview.connect_uri_notify(move |view| {
+        let uri = view.uri().map(|u| u.to_string()).unwrap_or_default();
+        shown.borrow_mut().moved(&uri, view.is_loading());
     });
     let held: Rc<RefCell<HeldPresses>> = Rc::default();
     let released = held.clone();

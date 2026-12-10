@@ -331,20 +331,6 @@ pub fn web_file_link(message: &str) -> Option<WebFileLink> {
 }
 ```
 
-`web_report_heard` is the platform's own check of such a report, before
-main's: the view shows an `http:` or `https:` page (`view`, its address
-as the engine gives it), and the report names that page, fragments
-aside, so a report from a frame, which names the frame's own address,
-or from a page the view has left, isn't heard. Linux's handler asks it,
-since WebKitGTK doesn't say which frame sent a message.
-
-```rust
-pub fn web_report_heard(link: &WebFileLink, view: &str) -> bool {
-    let without_fragment = |u: &str| u.split('#').next().unwrap_or_default().to_string();
-    (view.starts_with("http:") || view.starts_with("https:")) && without_fragment(&link.page) == without_fragment(view)
-}
-```
-
 ```rust
 #[derive(Clone)]
 pub struct Takes {
