@@ -3860,7 +3860,7 @@ Today's kinds:
   is refused in either form, and gives no such notice: no setting opens
   it.
 - **`FileLinkAsk`**: a web page's link to a `file:` address, clicked by
-  the user, waits for an answer (W1, the Human's ruling of 2026-12-08;
+  the user, waits for an answer (the Human's ruling of 2026-12-08;
   `main.md`, "Terminal messages"). It names the asking page's site (its
   origin) and the file, as `viewer::link_display` shows it (a password
   masked, bidi characters as codes), and asks **Open** (`OpenLink`) or

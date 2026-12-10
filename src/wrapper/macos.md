@@ -1995,7 +1995,7 @@ Q14, which named the bar: the target is given to every view with
 `takes`, so on macOS a link or text dropped on the launcher now opens
 there too, as D143 says and Linux does (to the Human, M5 T20).
 
-A terminal (W1, D221) has the same target, so on macOS a file from
+A terminal (D221) has the same target, so on macOS a file from
 Finder dropped on a terminal comes as its `file:` URL, and becomes its
 quoted path, and text from another app comes as text; a terminal answers
 "copy" as the drag moves, for anything it carries, and refuses at the
