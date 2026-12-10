@@ -501,14 +501,15 @@
   const webFileLink = (e) => {
     const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.makoGuard;
     if (!handler || !/^https?:$/.test(location.protocol)) return;
-    if (e.button !== (e.type === 'auxclick' ? 1 : 0) || e.shiftKey || e.altKey) return;
+    if (e.button !== (e.type === 'auxclick' ? 1 : 0)) return;
+    const keyed = e.detail === 0 && e.type === 'click';
+    const press = { link: pressedLink, href: pressedHref, lane: pressedLane, button: pressedButton };
+    if (!keyed) forgetPress();
+    if (e.shiftKey || e.altKey) return;
     const el = e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
     if (!el) return;
     const href = linkHref(el);
     if (!href || !/^file:/i.test(href)) return;
-    const keyed = e.detail === 0 && e.type === 'click';
-    const press = { link: pressedLink, href: pressedHref, lane: pressedLane, button: pressedButton };
-    if (!keyed) forgetPress();
     if (e.detail > 1 || (!keyed && (el !== press.link || href !== press.href || e.button !== press.button))) {
       e.preventDefault();
       return;

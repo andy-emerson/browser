@@ -3954,6 +3954,184 @@ def scenario_page_file_links_behind():
           d("a4").get("behind") is True and d("b4").get("url") == fpage + "?pfb3" and not remembered4,
           (d("a4"), d("b4"), remembered4))
 
+def scenario_page_file_links_modifiers():
+    """Page file links and the clicks that neither ask nor open behind, on
+    Linux, one run, untrusted, on public.test link pages that report each
+    click and auxclick on their link with its button and modifiers
+    (&report=1, the control that the click reached the page as sent):
+
+    0. Control: a plain click asks (dismissed).
+    1. A Super-click and a Ctrl+Super-click, real: WebKitGTK gives the
+       page no metaKey for Super (nor for Meta_L or Hyper_L under the
+       suite's Xvfb, probed), so they reach the page as a plain click and
+       a Ctrl-click, and ask as those do (here, and opening behind).
+    2. The reports a ⌘-click and a Ctrl+⌘-click make (`pm`, `pcm`, the
+       web-file-link test step, through the report's own reader, since no
+       key here gives metaKey): on Linux neither opens a link behind
+       (ui::opens_behind) nor is a plain click, so the browser drops them
+       (page-file-link-ignored): no question, nothing loads.
+    3. A Shift-click and an Alt-click are left to WebKit by the script:
+       Mako asks nothing and nothing loads; what WebKit did with each (its
+       link-action and navigation events) is printed, not checked.
+    4. A middle click whose press isn't the noted one: the left button
+       pressed on the link (noted, the primary button), the middle button
+       pressed and released there while it is held (no pointerdown of its
+       own), then the left released. The auxclick's button isn't the
+       pressed one's, so it is prevented and not reported: nothing is
+       asked and nothing loads.
+
+    A press vouching for a second click (the script forgets the noted
+    press at every click from a pointer, a Shift- or Alt-click among
+    them) isn't driven: WebKitGTK gives a held button no click once
+    another button has clicked (probed: a Shift-click inside a held middle
+    press, then the middle released, gave no auxclick)."""
+    from urllib.parse import quote
+    reset_server_log()
+    fpage = file_page()
+    link = lambda tag: "https://public.test:8443/link?report=1&to=" + quote(f"{fpage}?{tag}", safe="")
+    seen = {}
+
+    def spot(wid):
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        r = a and arranged_at(a[-1], 0)
+        if not r:
+            return None
+        # From another place: a page loaded under a still pointer holds
+        # the press back (the click guard, D135) until the pointer moves.
+        xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
+        xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200))
+        return time.time()
+
+    def modified_click(wid, keys):
+        t = spot(wid)
+        if t is None:
+            return None
+        for k in keys:
+            xdo("keydown", k)
+        xdo("click", "1")
+        for k in reversed(keys):
+            xdo("keyup", k)
+        return t
+
+    def to_page(st, url):
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url}):
+            return False
+        c = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                   and e["detail"]["url"] == url, f"{url} loaded", after=t)
+        return bool(c and logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == url, f"{url} loaded", after=c["t"]))
+
+    def reported(kind, t, **want):
+        from urllib.parse import parse_qs, urlsplit
+
+        def match(p):
+            if not p.startswith(f"/report/link-{kind}?"):
+                return False
+            q = {k: v[0] for k, v in parse_qs(urlsplit(p).query).items()}
+            return all(q.get(k) == v for k, v in want.items())
+        return wait_server(match, f"the page's {kind} report {want}", after=t)
+
+    def dismiss_asked(st, t, what):
+        a = logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
+        n = a and logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask"
+                         and e["t"] >= t, f"{what}'s notice", after=t)
+        if n:
+            st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "dismiss-link"})
+        return a
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the link page")):
+            return
+        # 0. Control: a plain click asks.
+        t = spot(wid)
+        xdo("click", "1")
+        seen["plain"] = dismiss_asked(st, t, "the plain click")
+        if not seen["plain"]:
+            return
+        # 1. Super and Ctrl+Super, real: no metaKey here.
+        for key, keys, ctrl in [("super", ["super"], "0"), ("ctrl-super", ["ctrl", "super"], "1")]:
+            if not to_page(st, link(f"pfx-{key}")):
+                return
+            t = modified_click(wid, keys)
+            seen[f"report_{key}"] = reported("click", t, button="0", ctrl=ctrl, meta="0", shift="0", alt="0")
+            seen[f"asked_{key}"] = dismiss_asked(st, t, f"the {key} click")
+        # 2. The reports of a ⌘-click and a Ctrl+⌘-click: dropped.
+        if not to_page(st, link("pfx-meta")):
+            return
+        page = link("pfx-meta")
+        for how in ("pm", "pcm"):
+            t = seen[f"t_{how}"] = st.send("web-file-link", {"url": f"{fpage}?pfx-{how}", "origin": "https://public.test:8443",
+                                                             "page": page, "how": how})
+            seen[f"ignored_{how}"] = logged(lambda e: e["event"] == "page-file-link-ignored" and e["t"] >= t,
+                                            f"the {how} report dropped", after=t)
+            watch_on(t, 1.5)  # the subject: nothing asked, nothing loads
+            seen[f"t_{how}_end"] = time.time()
+        # 3. Shift, Alt: left to WebKit.
+        for key, mods in [("shift", {"shift": "1"}), ("alt", {"alt": "1"})]:
+            if not to_page(st, link(f"pfx-{key}")):
+                return
+            t = seen[f"t_{key}"] = modified_click(wid, [key])
+            seen[f"report_{key}"] = reported("click", t, button="0", **mods)
+            watch_on(t, 1.5)  # the subject: nothing asked, nothing loads
+            seen[f"t_{key}_end"] = time.time()
+        # 4. A middle click inside a held left press.
+        if not to_page(st, link("pfx-chord")):
+            return
+        t = seen["t_chord"] = spot(wid)
+        xdo("mousedown", "1")
+        xdo("click", "2")
+        xdo("mouseup", "1")
+        seen["report_chord"] = reported("auxclick", t, button="1")
+        watch_on(t, 1.5)  # the subject: nothing asked, nothing loads
+        seen["t_chord_end"] = time.time()
+
+    log = steps_run(link("pfx-plain"), drive)
+    ev = events(log) if log else []
+    print(f"     (reported, not checked) the page's reports: "
+          f"{[e['path'] for e in server_log() if e['path'].startswith('/report/link-c') or e['path'].startswith('/report/link-a')]}")
+
+    def within(key):
+        a, b = seen.get(f"t_{key}", float("inf")), seen.get(f"t_{key}_end", 0)
+        return [e for e in ev if a <= e["t"] < b], [e for e in server_log() if a <= e["t"] < b
+                                                     and e["path"].startswith("/report/file-page-loaded")]
+
+    check("page file links, modifiers: control: a plain click asks", bool(seen.get("plain")), seen.get("plain"))
+    d = lambda k: ((seen.get(k) or {}).get("detail") or {})
+    check("page file links, modifiers: a real Super-click reaches the page with no metaKey (WebKitGTK), and asks as "
+          "a plain click", bool(seen.get("report_super")) and d("asked_super").get("behind") is False,
+          (seen.get("report_super"), d("asked_super")))
+    check("page file links, modifiers: a real Ctrl+Super-click reaches the page as a Ctrl-click, and asks as one, "
+          "opening behind", bool(seen.get("report_ctrl-super")) and d("asked_ctrl-super").get("behind") is True,
+          (seen.get("report_ctrl-super"), d("asked_ctrl-super")))
+    for how, name in (("pm", "a ⌘-click"), ("pcm", "a Ctrl+⌘-click")):
+        got, loads = within(how)
+        ours = [e for e in got if e["event"] in ("page-file-link-asked", "notice-added", "page-file-link-opened",
+                                                 "page-file-link-remembered", "open-behind")]
+        ign = d(f"ignored_{how}")
+        check(f"page file links, modifiers: {name}'s report is dropped on Linux (page-file-link-ignored): no "
+              "question, nothing opens or loads", ign.get("url") == f"{fpage}?pfx-{how}" and not ours and not loads,
+              (ign, ours, loads))
+    for key in ("shift", "alt"):
+        got, loads = within(key)
+        ours = [e for e in got if e["event"].startswith("page-file-link") or e["event"] == "notice-added"]
+        check(f"page file links, modifiers: control: the {key} click reached the page with its modifier",
+              bool(seen.get(f"report_{key}")), seen.get(f"report_{key}"))
+        check(f"page file links, modifiers: the {key} click is left to WebKit: Mako asks nothing, nothing loads",
+              bool(seen.get(f"t_{key}_end")) and not ours and not loads, (ours, loads))
+        webkit = [(e["event"], e["detail"]) for e in got if e["event"] in ("link-action", "navigation", "new-window",
+                                                                         "open-behind", "download-started")]
+        print(f"     (reported, not checked) what WebKit did with the {key} click: {webkit}")
+    got, loads = within("chord")
+    ours = [e for e in got if e["event"].startswith("page-file-link") or e["event"] == "notice-added"]
+    aux = (seen.get("report_chord") or {}).get("path", "")
+    check("page file links, modifiers: control: the middle click inside a held left press reached the link",
+          bool(aux), seen.get("report_chord"))
+    check("page file links, modifiers: a middle click whose press was another button's is prevented and not "
+          "reported: nothing asked, nothing loads",
+          "prevented=1" in aux and bool(seen.get("t_chord_end")) and not ours and not loads, (aux, ours, loads))
+
+
 def scenario_typed_password():
     """A password typed before the host is a member of the trust switch (the
     Human, 2026-12-04, rulings a1 and b1), shown with the test server's
@@ -43904,6 +44082,7 @@ SCENARIOS = {
     "page-file-links-more": scenario_page_file_links_more,
     "page-file-links-cases": scenario_page_file_links_cases,
     "page-file-links-behind": scenario_page_file_links_behind,
+    "page-file-links-modifiers": scenario_page_file_links_modifiers,
     "pdf": scenario_pdf,
     "address": scenario_address_field,
     "chrome-lock": scenario_chrome_lock,

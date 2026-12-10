@@ -2668,6 +2668,14 @@ def make_handler(port):
                        "try { history.pushState(null, '', location.pathname + location.search + '&pushed=1');"
                        " fetch('/report/pushed', { keepalive: true }); }"
                        " catch (e) { fetch('/report/push-refused', { keepalive: true }); }")
+                    + ("" if q.get("report") != ["1"] else
+                       # &report=1: the page reports each click and
+                       # auxclick on its link, its button and the
+                       # modifiers the engine gave it, and whether its
+                       # default was prevented by the time it bubbled.
+                       "for (const t of ['click', 'auxclick']) document.getElementById('a').addEventListener(t, (e) => "
+                       "fetch(`/report/link-${t}?button=${e.button}&ctrl=${+e.ctrlKey}&shift=${+e.shiftKey}"
+                       "&alt=${+e.altKey}&meta=${+e.metaKey}&prevented=${+e.defaultPrevented}`, { keepalive: true }));")
                     + ("" if not swap else
                        "document.getElementById('a').addEventListener('pointerdown', (e) => {"
                        f" e.currentTarget.href = {json.dumps(swap)}; fetch('/report/swapped', {{ keepalive: true }}); }});")

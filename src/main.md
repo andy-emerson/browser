@@ -11351,9 +11351,9 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         }
         "web-file-link" => {
             let field = |k: &str| message.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
-            if let Some(id) = browser.focused() {
-                let (url, origin, page) = (field("url"), field("origin"), field("page"));
-                let link = wrapper::WebFileLink { url, origin, page, new_lane: false, button: ui::Button::Left, mods: ui::Mods::default() };
+            let how = message.get("how").and_then(|v| v.as_str()).unwrap_or("p");
+            let report = format!("W\t{}\t{}\t0\t{how}\t{}", field("origin"), field("page"), field("url"));
+            if let (Some(id), Some(link)) = (browser.focused(), wrapper::web_file_link(&report)) {
                 browser.web_file_link(&id, link, String::new());
             }
         }
