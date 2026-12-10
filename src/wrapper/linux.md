@@ -1275,63 +1275,98 @@ which frame sent a message; the macOS handler asks for the main frame
 itself.
 
 The page a report is checked against is the one the view shows
-(`ShownAddress`), not WebKitGTK's address (`uri`), which, for a load
-the browser asks for (an address typed, Back), becomes the requested
-address as soon as it is asked (before its `Started`, with the view
-already loading), and follows its redirects, while the old page is
-still shown and can be clicked. If that old page hadn't finished
-loading, WebKitGTK finishes its load then (`Finished`), with the
-address already the requested one, so a finish says nothing of the
-page shown.
+(`ShownAddress`), not WebKitGTK's address (`uri`), which can name a
+navigation that hasn't committed while the old page is still shown and
+can be clicked. The rule: an address of a navigation that hasn't
+committed is never taken. In WebKitGTK's order (probed):
 
-The page shown is the address at the last commit, or a change of the
-address made while the view isn't loading: a change within the page
-(`pushState`, a fragment), or, after a load that failed or was stopped
-before committing, the address going back to the page's, which
-WebKitGTK sends once the view has stopped loading. A change made while
-the view loads may be the page's own (`pushState` during its load) or a
-navigation's request, so it is kept aside (`moving`) and heard too; a
-load that starts drops it, and the view stopping loading with none
-started makes it the page shown (`settled`).
+- A load the browser asks for (an address typed, Back, Reload) moves
+  the address at the request, with the view already loading, long
+  before its `Started`. Main tells the view first (`navigation_asked`,
+  from `user_navigates`), so the request is known as a navigation. If
+  the old page hadn't finished loading, WebKitGTK finishes its load then
+  (`Finished`), with the address already the requested one, so a finish
+  says nothing of the page shown.
+- A load the page starts (a link, a script) moves the address only with
+  its `Committed`; a redirect's target comes after the load's `Started`,
+  and before its `Redirected`.
+
+So a navigation is under way from the request or its `Started` until
+its `Committed`, or until the view stops loading (refused, failed,
+stopped), and no change of the address is taken meanwhile. With none
+under way, a change made while the view loads is the page's own
+(`pushState` while it still loads): heard, and the page shown once the
+view stops loading (`stopped`). A change with the view not loading is
+the page shown at once: a change within the page (`pushState`, a
+fragment), or a failed load's address going back, which
+WebKitGTK sends once the view has stopped loading.
 
 ```rust
 #[derive(Default)]
 struct ShownAddress {
     shown: String,
-    moving: Option<String>,
+    own: Option<String>,
+    navigating: bool,
 }
 
 impl ShownAddress {
+    fn asked(&mut self) {
+        self.navigating = true;
+        self.own = None;
+    }
+
     fn load(&mut self, event: webkit2gtk::LoadEvent, uri: &str) {
         use webkit2gtk::LoadEvent;
         match event {
-            LoadEvent::Started => self.moving = None,
+            LoadEvent::Started => {
+                self.navigating = true;
+                self.own = None;
+            }
             LoadEvent::Committed => {
                 self.shown = uri.to_string();
-                self.moving = None;
+                self.navigating = false;
+                self.own = None;
             }
             _ => {}
         }
     }
 
     fn moved(&mut self, uri: &str, loading: bool) {
-        if loading {
-            self.moving = Some(uri.to_string());
-        } else {
+        if !loading {
             self.shown = uri.to_string();
-            self.moving = None;
+            self.own = None;
+        } else if !self.navigating {
+            self.own = Some(uri.to_string());
         }
     }
 
-    fn settled(&mut self) {
-        if let Some(uri) = self.moving.take() {
+    fn stopped(&mut self) {
+        self.navigating = false;
+        if let Some(uri) = self.own.take() {
             self.shown = uri;
         }
     }
 
     fn pages(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.shown.as_str()).chain(self.moving.as_deref())
+        std::iter::once(self.shown.as_str()).chain(self.own.as_deref())
     }
+}
+
+type ShownOf = (glib::WeakRef<webkit2gtk::WebView>, Rc<RefCell<ShownAddress>>);
+
+thread_local! {
+    static SHOWN_ADDRESSES: RefCell<Vec<ShownOf>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn navigation_asked(view: &WebView) {
+    let webview = view.webview();
+    SHOWN_ADDRESSES.with(|all| {
+        let mut all = all.borrow_mut();
+        all.retain(|(v, _)| v.upgrade().is_some());
+        if let Some((_, shown)) = all.iter().find(|(v, _)| v.upgrade().as_ref() == Some(&webview)) {
+            shown.borrow_mut().asked();
+        }
+    });
 }
 ```
 
@@ -1357,6 +1392,7 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
     manager.register_script_message_handler_in_world(GUARD_HANDLER, super::ANCHORING_WORLD);
     let (told, now) = (stopping.clone(), place.clone());
     let shown: Rc<RefCell<ShownAddress>> = Rc::default();
+    SHOWN_ADDRESSES.with(|all| all.borrow_mut().push((webview.downgrade(), shown.clone())));
     let page_shown = shown.clone();
     manager.connect_script_message_received(Some(GUARD_HANDLER), move |_, result| {
         let Some(text) = result.js_value().map(|value| value.to_str()) else {
@@ -1435,7 +1471,7 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
     });
     webview.connect_is_loading_notify(move |view| {
         if !view.is_loading() {
-            shown.borrow_mut().settled();
+            shown.borrow_mut().stopped();
         }
     });
     let held: Rc<RefCell<HeldPresses>> = Rc::default();

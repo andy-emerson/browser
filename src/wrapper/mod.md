@@ -124,7 +124,7 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
+`UrlWatch`, `current_url`, `navigation_asked`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
 `watch_icon`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`,
 `watch_questions`, `ask_unsaved`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
@@ -296,10 +296,12 @@ that order (`ui::Button`, `ui::Mods`). `web_file_link` reads that form
 and nothing else, for both systems' handlers. Each handler first checks
 where a report came from, with what its engine shows it: on macOS, the
 main frame of a view showing an `http:` or `https:` page (WebKit names
-the frame); on Linux, a view whose page shown, its last commit or a
-change within it, is an `http:` or `https:` page that the report names
-(`linux.md`, `web_report_heard`), since WebKitGTK doesn't name the
-frame. What it holds is judged by main, against the page it has
+the frame); on Linux, a view whose page shown is an `http:` or `https:`
+page that the report names (`linux.md`, `web_report_heard`), since
+WebKitGTK doesn't name the frame. The page shown is the address of the
+last commit, or a change the page made to it since (`pushState`, a
+fragment, also while it still loads), never the address of a
+navigation that hasn't committed (`linux.md`, `ShownAddress`). What it holds is judged by main, against the page it has
 committed.
 
 ```rust

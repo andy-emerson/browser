@@ -7949,7 +7949,9 @@ for Back, Forward and Reload; given the address the view shows, against
 which a same-document address is told), from which a page WebKit swaps for a blank
 one is told (`ui.md`, "A page swapped for a blank one").
 Then it ends the page's dialogs showing (`wrapper::end_page_dialogs`),
-answered as cancelled, and only then asks the engine to navigate. A
+answered as cancelled, tells the view's platform code a navigation is
+asked (`wrapper::navigation_asked`, which Linux's check of a page's
+`file:` link reports reads), and only then asks the engine to navigate. A
 page's dialog holds its web process, so a navigation asked for while one
 shows would wait behind it, and the browser look stuck; Safari and Chrome
 close a page's dialogs when you navigate away (D159). The dialogs are the
@@ -7979,6 +7981,7 @@ impl PageView {
         nav.sign_in_typed(sign_in);
         drop(nav);
         wrapper::end_page_dialogs(&self.view);
+        wrapper::navigation_asked(&self.view);
         let _ = go(&self.view);
     }
 }
