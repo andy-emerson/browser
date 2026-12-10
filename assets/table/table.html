@@ -129,10 +129,12 @@ body { display: flex; flex-direction: column; }
    at FULL_WIDTH and scrolling past FULL_ROWS (both less where the data
    area is smaller), and moved left or up to stay inside it (place,
    below). */
-#full { position: absolute; z-index: 2; width: max-content; padding: 0 6px 1px; line-height: 21px; white-space: pre-wrap;
+#full { position: absolute; z-index: 2; padding: 0 6px 1px; line-height: 21px; white-space: pre-wrap;
   overflow-wrap: anywhere; overflow: hidden auto; background: var(--field); outline: 2px solid var(--mark); outline-offset: -2px;
   user-select: text; unicode-bidi: isolate; }
 #full:focus { outline-width: 3px; outline-offset: -3px; }
+#full.grow { transition: left 160ms ease-out, top 160ms ease-out, width 160ms ease-out, height 160ms ease-out; }
+@media (prefers-reduced-motion: reduce) { #full.grow { transition: none; } }
 /* Read by assistive technology, not shown (#said). */
 .sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A value the reader cut shows as cut: its text ends in the reader's
@@ -178,7 +180,7 @@ body { display: flex; flex-direction: column; }
      data-measures counts its measurings (place), for the tests. It is in
      every build: the page is one bundled file for both, and a counter in
      an attribute costs nothing a user meets. -->
-<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div></div></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" data-measures="0" hidden></div></div>
+<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div></div></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" data-measures="0" data-grown="0" hidden></div></div>
 <!-- The selected cell's name and value, for a screen reader (the box
      shows the value, and is hidden from it as a copy until it has the
      focus). -->
@@ -206,7 +208,7 @@ body { display: flex; flex-direction: column; }
   // the most rows it is made tall (before it scrolls), and the most of a
   // value the status region says (with its length after, so a long value
   // isn't read out whole on every move).
-  const FULL_WIDTH = 480, FULL_ROWS = 10, SAID_CHARS = 200;
+  const SAID_CHARS = 200;
   // How many rows and columns beyond those in view are asked for, and the
   // most one ask may hold (grid::MAX_ASK_ROWS, grid::MAX_ASK_COLUMNS).
   const MARGIN_ROWS = 20, MARGIN_COLS = 2, MAX_ROWS = 200, MAX_COLS = 100;
@@ -234,6 +236,8 @@ body { display: flex; flex-direction: column; }
   // the next answer, so moving between two long cells doesn't blink;
   // fit: the box's measure for held (place); limit: the reader's cut;
   // paneW, paneH: the pane's size, as layout set it.
+  let grownSeq = -1;
+  const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   let cellSeq = 0, held = null, fit = null, limit = 0, paneW = 0, paneH = 0;
 
   const fmt = (n) => n.toLocaleString("en-US");
@@ -395,35 +399,73 @@ body { display: flex; flex-direction: column; }
       hideBox();
       return;
     }
+    const cell = { left: at.x, top: at.y, width: at.w, height: ROW };
+    if (sel.row !== held.row || sel.col !== held.col) {
+      if (box.hidden || reduced()) {
+        hideBox();
+        return;
+      }
+      box.classList.add("grow");
+      setRect(box, cell);
+      return;
+    }
     const text = at.el.textContent;
+    const areaW = Math.max(0, paneW - numWidth), areaH = Math.max(ROW, paneH - HEAD);
     if (!fit || fit.seq !== held.seq || fit.w !== at.w || fit.text !== text || fit.paneW !== paneW || fit.paneH !== paneH) {
       fit = { seq: held.seq, w: at.w, text, paneW, paneH, show: text !== held.text || at.el.scrollWidth > at.el.clientWidth };
       if (fit.show) {
+        box.classList.remove("grow");
         box.hidden = false;
-        box.style.minWidth = Math.max(0, Math.min(at.w, paneW - numWidth)) + "px";
-        box.style.maxWidth = Math.max(0, Math.min(Math.max(at.w, FULL_WIDTH), paneW - numWidth)) + "px";
-        box.style.maxHeight = Math.max(ROW, Math.min(FULL_ROWS * ROW, paneH - HEAD)) + "px";
+        box.style.width = "max-content";
+        box.style.height = "auto";
+        box.style.minWidth = Math.min(at.w, areaW) + "px";
+        box.style.maxWidth = areaW + "px";
+        box.style.minHeight = ROW + "px";
+        box.style.maxHeight = areaH + "px";
         box.style.textAlign = columns[held.col].numeric ? "right" : "";
         fit.bw = box.offsetWidth;
         fit.bh = box.offsetHeight;
         box.dataset.measures = Number(box.dataset.measures) + 1;
+        grownSeq = -1;
       }
     }
     if (!fit.show) {
       hideBox();
       return;
     }
-    box.hidden = false;
-    box.style.left = clamp(at.x, numWidth, paneW - fit.bw) + "px";
-    box.style.top = clamp(at.y, HEAD, paneH - fit.bh) + "px";
+    if (grownSeq !== held.seq) {
+      grownSeq = held.seq;
+      box.classList.remove("grow");
+      box.hidden = false;
+      setRect(box, cell);
+      if (!reduced()) {
+        void box.offsetWidth;
+        box.classList.add("grow");
+      }
+    }
+    const cx = at.x + at.w / 2, cy = at.y + ROW / 2;
+    setRect(box, {
+      left: clamp(cx - fit.bw / 2, numWidth, paneW - fit.bw),
+      top: clamp(cy - fit.bh / 2, HEAD, paneH - fit.bh),
+      width: fit.bw,
+      height: fit.bh,
+    });
   }
 
-  // The box hidden, and the focus given back to the page if it had it.
+  function setRect(box, r) {
+    box.style.left = r.left + "px";
+    box.style.top = r.top + "px";
+    box.style.width = r.width + "px";
+    box.style.height = r.height + "px";
+  }
+
   function hideBox() {
     const box = $("full");
     if (box.hidden) return;
     if (document.activeElement === box) box.blur();
     box.hidden = true;
+    box.classList.remove("grow");
+    grownSeq = -1;
   }
 
   // Asks Rust for the rows and columns in view and a margin around them,
@@ -1028,6 +1070,16 @@ body { display: flex; flex-direction: column; }
     $("full").removeAttribute("tabindex");
   });
   $("full").addEventListener("dblclick", openBox);
+  $("full").addEventListener("transitionend", (e) => {
+    const full = $("full");
+    if (e.target !== full || !full.classList.contains("grow")) return;
+    if (held && (sel.row !== held.row || sel.col !== held.col)) {
+      hideBox();
+      return;
+    }
+    full.classList.remove("grow");
+    full.dataset.grown = Number(full.dataset.grown) + 1;
+  });
   // A click in the box cancels a jump to the end still waiting, as any
   // click does. (A jump waits only for a CSV's or JSON file's count, and
   // the reader answers the box's value only after counting, so no test

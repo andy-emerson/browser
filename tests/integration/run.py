@@ -42255,6 +42255,30 @@ def grid_bands(grid, row, col):
     return right and across and down
 
 
+def grid_area(grid):
+    """The grid's data area in window coordinates, (left, top, right,
+    bottom): right of the row numbers, under the headers, within the pane
+    (the corner is at the pane's top left, as wide as the row numbers and
+    as tall as the headers)."""
+    corner = grid_item(grid, "corner", None, None)
+    view = (grid or {}).get("view")
+    if not (corner and view):
+        return None
+    cx, cy, cw, ch = corner["rect"]
+    return cx + cw, cy + ch, cx + view[0], cy + view[1]
+
+
+def look_settled(st, g, label):
+    """Probes until the grown cell has finished growing (or isn't shown)."""
+    for k in range(60):
+        full = grid_item(g, "full", None, None)
+        if not full or not full.get("growing"):
+            return g
+        g = grid_probe(st, f"{label} settle {k}")
+    check(f"tables: control: {label}: the cell finished growing", False)
+    return g
+
+
 def grid_full_inside(grid, full):
     """Whether the full value's box lies in the grid's data area: right of
     the row numbers, under the headers, within the pane (the corner is at
@@ -42270,7 +42294,7 @@ def grid_full_inside(grid, full):
 
 
 LOOK_MEDIUM = "a medium value longer than its column: " + "one two three four five " * 3
-LOOK_LONG = "a long value " + " ".join(f"word{i}" for i in range(600))
+LOOK_LONG = "a long value " + " ".join(f"word{i}" for i in range(1100))
 LOOK_CUT = "c" * 10050
 
 
@@ -42419,12 +42443,11 @@ def scenario_table_look():
         t = grid_click(wid, seen["keys"], 2, 1)
         if t is None:
             return
-        seen["medium"] = look_cell(st, t, "look medium", 2, 1)
+        seen["medium"] = look_settled(st, look_cell(st, t, "look medium", 2, 1), "look medium")
         mark = table_mark()
-        g = seen["long"] = look_keys(st, ["Down", "Down", "Down", "Right"], 5, 2, "look long")
-        seen["pixels"] = band_pixels(wid, g, 5, 2)
+        g = seen["long"] = look_settled(st, look_keys(st, ["Down", "Down", "Down", "Right"], 5, 2, "look long"), "look long")
         table_shot("table-look-long", mark)
-        a = grid_item(g, "cell", 5, 0)
+        a = grid_item(g, "row-number", 5, None)
         if a:
             r = a["rect"]
             xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "5")
@@ -42463,6 +42486,15 @@ def scenario_table_look():
         xdo("mouseup", "1")
         seen["box drag"] = next((p for p in (grid_probe(st, f"look box drag {k}") for k in range(40))
                                  if (p or {}).get("chosen", 0) > 0), None)
+        a = grid_item(seen["box drag"], "row-number", 5, None)
+        if a:
+            r = a["rect"]
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "5")
+            seen["drag scrolled"] = next((p for p in (grid_probe(st, f"look drag scrolled {k}") for k in range(40))
+                                          if min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=0) > 0), None)
+            xdo("click", "4")
+            next((p for p in (grid_probe(st, f"look drag back {k}") for k in range(40))
+                  if min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=1) == 0), None)
         xdo("key", "Right")
         seen["after drag"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "col" in e["detail"],
                                     "the next cell asked for after a drag in the box", after=t)
@@ -42492,7 +42524,7 @@ def scenario_table_look():
             if not s:
                 return
             g = s["grid"]
-        seen["desc cell"] = look_cell(st, t, "look sorted", 294, 2)
+        seen["desc cell"] = look_settled(st, look_cell(st, t, "look sorted", 294, 2), "look sorted")
         seen["top"] = look_keys(st, ["ctrl+Up"], 0, 2, "look top")
         seen["top again"] = look_keys(st, ["Up"], 0, 2, "look top again")
         t, opened = table_typed(st, edge, "e1", edge.name)
@@ -42503,9 +42535,9 @@ def scenario_table_look():
         xdo("key", "ctrl+Down")
         rows = grid_rows_after("e1", t, "look jump")
         seen["jump"] = rows and look_cell(st, t, "look jump", 299, 0)
+        seen["edge pixels"] = band_pixels(wid, seen["jump"], 299, 0)
         mark = table_mark()
-        seen["edge"] = look_keys(st, ["ctrl+End"], 299, 29, "look edge")
-        seen["edge pixels"] = band_pixels(wid, seen["edge"], 299, 29)
+        seen["edge"] = look_settled(st, look_keys(st, ["ctrl+End"], 299, 29, "look edge"), "look edge")
         table_shot("table-look-edge", mark)
         t, opened = table_typed(st, error, "e1", error.name)
         if not (opened and table_reply("e1", "rows", t, "error rows")):
@@ -42520,22 +42552,39 @@ def scenario_table_look():
         if not (opened and table_reply("e1", "rows", t, "the first rows (dark)")
                 and table_reply("e1", "cell", t, "A1's value (dark)", row=0, col=0)):
             return
-        mark = table_mark()
-        t = grid_click(wid, grid_probe(st, "look dark"), 5, 2)
-        g = t is not None and look_cell(st, t, "look dark long", 5, 2)
+        t = grid_click(wid, grid_probe(st, "look dark"), 4, 2)
+        g = t is not None and look_cell(st, t, "look dark C5", 4, 2)
         if g:
-            seen["dark pixels"] = band_pixels(wid, g, 5, 2, dark=True)
-            table_shot("table-look-long-dark", mark)
+            seen["dark pixels"] = band_pixels(wid, g, 4, 2, dark=True)
+            mark = table_mark()
+            t = grid_click(wid, g, 5, 2)
+            if t is not None and look_settled(st, look_cell(st, t, "look dark long", 5, 2), "look dark long"):
+                table_shot("table-look-long-dark", mark)
+
+    def still(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows (reduced motion)")
+                and table_reply("e1", "cell", t, "A1's value (reduced motion)", row=0, col=0)):
+            return
+        t = grid_click(wid, grid_probe(st, "look still"), 5, 2)
+        seen["still"] = t is not None and look_cell(st, t, "look still long", 5, 2)
 
     steps_run(None, drive)
     steps_run(None, dark, extra={"GTK_THEME": "Adwaita:dark"})
+    quiet = WORK / f"look-still-{time.time_ns()}"
+    (quiet / "gtk-3.0").mkdir(parents=True)
+    (quiet / "gtk-3.0" / "settings.ini").write_text("[Settings]\ngtk-enable-animations=false\n")
+    steps_run(None, still, extra={"XDG_CONFIG_HOME": str(quiet)})
     label = "W7 table look"
     g = seen.get("click") or {}
     check(f"{label}: a click on B4 bands its row and column, B4 alone selected; its short value fits, so no box; "
           "the status region names it and says its value",
           grid_bands(g, 3, 1) and grid_item(g, "full", None, None) is None and g.get("said") == "B4, n3",
           (g.get("name"), g.get("said"), [(i["row"], i["col"]) for i in g.get("items", []) if i.get("band")][:12]))
-    for key, dark in (("click pixels", False), ("pixels", False), ("dark pixels", True)):
+    for key, dark in (("click pixels", False), ("dark pixels", True)):
         greys = table_greys(dark)
         check(f"{label}: {key}: the band is drawn in the {'dark' if dark else 'light'} --chrome grey, a cell outside it in "
               "the --field grey (read from the screen)",
@@ -42554,18 +42603,48 @@ def scenario_table_look():
           g.get("name") == "C5" and grid_bands(g, 4, 2) and g.get("said") == "C5, short4", (g.get("name"), g.get("said")))
     g = seen.get("medium") or {}
     full, cell = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 2, 1) or {}
-    check(f"{label}: a value longer than its cell shows whole in a box at the cell, wider than it, not scrolling",
-          full.get("text") == LOOK_MEDIUM and bool(cell) and abs(full["rect"][0] - cell["rect"][0]) < 1
-          and abs(full["rect"][1] - cell["rect"][1]) < 1 and full["rect"][2] > cell["rect"][2]
-          and full["size"][1] <= full["size"][3] and grid_full_inside(g, full),
-          (full.get("rect"), full.get("size"), cell.get("rect")))
+    area = grid_area(g)
+    ok = bool(full) and bool(cell) and bool(area)
+    covers = toward = False
+    w = 0
+    if ok:
+        ax, ay = (area[0] + area[2]) / 2, (area[1] + area[3]) / 2
+        fx, fy = full["rect"][0] + full["rect"][2] / 2, full["rect"][1] + full["rect"][3] / 2
+        cx, cy = cell["rect"][0] + cell["rect"][2] / 2, cell["rect"][1] + cell["rect"][3] / 2
+        x, y, w, h = full["rect"]
+        covers = x <= cell["rect"][0] + 0.5 and y <= cell["rect"][1] + 0.5 and x + w >= cell["rect"][0] + cell["rect"][2] - 0.5 \
+            and y + h >= cell["rect"][1] + cell["rect"][3] - 0.5
+        clampf = lambda v, lo, hi: max(lo, min(v, hi))
+        # Grown about the cell's own centre, then moved toward the area's
+        # centre only as far as it must to lie in the area.
+        toward = abs(x - clampf(cx - w / 2, area[0], area[2] - w)) < 1 and abs(y - clampf(cy - h / 2, area[1], area[3] - h)) < 1 \
+            and abs(fx - ax) < abs(cx - ax) - 1
+    check(f"{label}: a value longer than its cell: the cell grows over its own place, wider, about its own centre and "
+          "moved toward the grid's centre just as far as it must to stay in view (B3 is near the left edge), the whole "
+          "value shown, not scrolling",
+          ok and full.get("text") == LOOK_MEDIUM and covers and toward and w > cell["rect"][2]
+          and full["size"][0] <= full["size"][2] and full["size"][1] <= full["size"][3] and grid_full_inside(g, full),
+          (full.get("rect"), full.get("size"), cell.get("rect"), area))
     g = seen.get("long") or {}
     full = grid_item(g, "full", None, None) or {}
-    check(f"{label}: a very long value shows whole in the box, 480 px wide, which scrolls within itself, stays in the "
-          "grid's data area, and is hidden from assistive technology",
-          g.get("name") == "C6" and grid_bands(g, 5, 2) and full.get("text") == LOOK_LONG and abs(full["rect"][2] - 480) < 1
-          and full["size"][1] > full["size"][3] and grid_full_inside(g, full) and full.get("hidden") == "true",
-          (g.get("name"), full.get("rect"), full.get("size"), full.get("hidden")))
+    area = grid_area(g)
+    fills = bool(full) and bool(area) and all(abs(a - b) < 1 for a, b in zip(
+        (full["rect"][0], full["rect"][1], full["rect"][0] + full["rect"][2], full["rect"][1] + full["rect"][3]), area))
+    check(f"{label}: a value too long for the grid's visible area: the cell grows to fill it and the value wraps and "
+          "scrolls within it; hidden from assistive technology until it has the focus",
+          g.get("name") == "C6" and grid_bands(g, 5, 2) and full.get("text") == LOOK_LONG and fills
+          and full["size"][1] > full["size"][3] and full.get("hidden") == "true",
+          (g.get("name"), full.get("rect"), area, full.get("size"), full.get("hidden")))
+    check(f"{label}: the growth is animated: it ran its transition to its end (data-grown counted it)",
+          g.get("reduced") is False and (full.get("grown") or 0) >= 1, (g.get("reduced"), full.get("grown")))
+    st_ = seen.get("still") or {}
+    sf, sa = grid_item(st_, "full", None, None) or {}, grid_area(st_)
+    check(f"{label}: with reduced motion (GTK animations off), the cell is grown at once: its first probe after the value "
+          "sees it filling the area, no transition run or running",
+          st_.get("reduced") is True and bool(sa) and bool(sf) and not sf.get("growing") and sf.get("grown") == 0
+          and all(abs(a - b) < 1 for a, b in zip((sf["rect"][0], sf["rect"][1], sf["rect"][0] + sf["rect"][2],
+                                                  sf["rect"][1] + sf["rect"][3]), sa)),
+          (st_.get("reduced"), sf.get("rect"), sa, sf.get("growing"), sf.get("grown")))
     said = g.get("said") or ""
     check(f"{label}: the status region says the name, the first 200 characters and the length, not the whole value",
           said == f"C6, {LOOK_LONG[:200]}…, {len(LOOK_LONG):,} characters", said[:60] + " … " + said[-40:])
@@ -42587,6 +42666,12 @@ def scenario_table_look():
           and ((seen.get("after drag") or {}).get("detail") or {}).get("col") == 3
           and ((seen.get("after drag") or {}).get("detail") or {}).get("row") == 5,
           (b.get("name"), b.get("chosen"), b.get("active"), (seen.get("after drag") or {}).get("detail")))
+    d, ds = seen.get("box drag") or {}, seen.get("drag scrolled") or {}
+    df, dsf = grid_item(d, "full", None, None) or {}, grid_item(ds, "full", None, None) or {}
+    check(f"{label}: scrolling the grid under the grown cell keeps its text, its scroll and the text selected in it",
+          bool(ds) and d.get("chosen", 0) > 0 and ds.get("chosen") == d.get("chosen") and dsf.get("text") == df.get("text")
+          and (dsf.get("size") or [0] * 5)[4] == (df.get("size") or [1] * 5)[4],
+          (d.get("chosen"), ds.get("chosen"), (df.get("size") or [None] * 5)[4], (dsf.get("size") or [None] * 5)[4]))
     w = seen.get("wheel") or []
     scrolled = [x for x, _ in w if x]
     check(f"{label}: the wheel over the box scrolls the box to its end, then the grid",
@@ -42630,11 +42715,11 @@ def scenario_table_look():
           and grid_item(g, "full", None, None) is None, (g.get("name"), g.get("said")))
     g = seen.get("edge") or {}
     full, cell = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 299, 29) or {}
-    check(f"{label}: at the grid's bottom right the box is moved left and up from its cell to stay in the data area",
+    check(f"{label}: at the grid's bottom right the cell grows left and up, toward the centre, staying in the data area",
           full.get("text") == LOOK_LONG and bool(cell) and full["rect"][0] < cell["rect"][0] - 1
           and full["rect"][1] < cell["rect"][1] - 1 and grid_full_inside(g, full), (full.get("rect"), cell.get("rect"), g.get("view")))
     greys = table_greys()
-    check(f"{label}: edge pixels: the band at the bottom right drawn in --chrome, a cell outside it in --field",
+    check(f"{label}: edge pixels: the band at A300 drawn in --chrome, a cell outside it in --field",
           seen.get("edge pixels") == [greys["chrome"], greys["chrome"], greys["field"]], seen.get("edge pixels"))
     g = seen.get("error") or {}
     check(f"{label}: a cell the reader can't read is said as its error", (g.get("said") or "").startswith("B4, Error: "),
