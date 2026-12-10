@@ -1301,6 +1301,18 @@ the page shown at once: a change within the page (`pushState`, a
 fragment), or a failed load's address going back, which
 WebKitGTK sends once the view has stopped loading.
 
+A limit, on Linux only, which fails closed: a change of the address that
+comes while the view loads after a navigation was marked, and before it
+commits or the view stops loading, is never kept, though no navigation
+commits. That happens when main marks a navigation that turns out to
+change the page only within itself (Back or Forward to a `pushState` or
+fragment entry, asked while the page still loads), when main marks one
+and the engine starts nothing, and when a navigation the page started
+becomes a download. The page then shows an address the check doesn't
+know, and a report naming it isn't heard until the next change of the
+address or the next commit, which may be never; the link then does
+nothing, with no question.
+
 ```rust
 #[derive(Default)]
 struct ShownAddress {
@@ -1352,7 +1364,7 @@ impl ShownAddress {
     }
 }
 
-type ShownOf = (glib::WeakRef<webkit2gtk::WebView>, Rc<RefCell<ShownAddress>>);
+type ShownOf = (glib::WeakRef<webkit2gtk::WebView>, std::rc::Weak<RefCell<ShownAddress>>);
 
 thread_local! {
     static SHOWN_ADDRESSES: RefCell<Vec<ShownOf>> = const { RefCell::new(Vec::new()) };
@@ -1362,8 +1374,8 @@ pub fn navigation_asked(view: &WebView) {
     let webview = view.webview();
     SHOWN_ADDRESSES.with(|all| {
         let mut all = all.borrow_mut();
-        all.retain(|(v, _)| v.upgrade().is_some());
-        if let Some((_, shown)) = all.iter().find(|(v, _)| v.upgrade().as_ref() == Some(&webview)) {
+        all.retain(|(v, shown)| v.upgrade().is_some() && shown.strong_count() > 0);
+        if let Some(shown) = all.iter().find(|(v, _)| v.upgrade().as_ref() == Some(&webview)).and_then(|(_, s)| s.upgrade()) {
             shown.borrow_mut().asked();
         }
     });
@@ -1392,7 +1404,11 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
     manager.register_script_message_handler_in_world(GUARD_HANDLER, super::ANCHORING_WORLD);
     let (told, now) = (stopping.clone(), place.clone());
     let shown: Rc<RefCell<ShownAddress>> = Rc::default();
-    SHOWN_ADDRESSES.with(|all| all.borrow_mut().push((webview.downgrade(), shown.clone())));
+    SHOWN_ADDRESSES.with(|all| {
+        let mut all = all.borrow_mut();
+        all.retain(|(v, shown)| v.upgrade().is_some() && shown.strong_count() > 0);
+        all.push((webview.downgrade(), Rc::downgrade(&shown)));
+    });
     let page_shown = shown.clone();
     manager.connect_script_message_received(Some(GUARD_HANDLER), move |_, result| {
         let Some(text) = result.js_value().map(|value| value.to_str()) else {
