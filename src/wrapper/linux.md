@@ -5607,8 +5607,8 @@ pub fn appearance_is_dark(_window: &Window) -> bool {
 ## The installed monospace fonts
 
 `monospace_families` lists the installed font families pango marks
-monospace, for the Settings window's Terminal font (`ui::font_families`,
-W1-c). Pango's families on Linux are fontconfig's, so these are the
+monospace, for the Settings window's Terminal font (`ui::font_families`).
+Pango's families on Linux are fontconfig's, so these are the
 families fontconfig gives a mono spacing, the ones `fc-list
 :spacing=mono` lists; a family named for its emoji may be among them,
 as fontconfig marks it. A label's pango context reaches the default font

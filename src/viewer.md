@@ -805,7 +805,24 @@ pub fn link_display(url: &str) -> String {
     }
     shown
 }
+```
 
+A terminal's question about a link (`main.md`, "Terminal messages") is
+`link_question`: where the link leads, by the address's scheme as the
+URL parser reads it (a `file:` address a file on this computer, any
+other this computer or the local network, the only other addresses a
+terminal asks about), then the address as `link_display` shows it. The
+page shows the text as it is given.
+
+```rust
+pub fn link_question(url: &str) -> String {
+    let file = Url::parse(url).is_ok_and(|u| u.scheme() == "file");
+    let leads = if file { "a file on this computer" } else { "this computer or your local network" };
+    format!("This link leads to {leads}:\n{}", link_display(url))
+}
+```
+
+```rust
 pub fn link_refusal(url: &str) -> &'static str {
     let scheme = url.split_once(':').map(|(s, _)| s);
     if url.chars().any(|c| c.is_whitespace() || c.is_control() || is_hidden(c)) {
@@ -1250,9 +1267,7 @@ fish, and refused for the POSIX shells; and for any other shell no name
 is typed. The unit tests run bash, zsh, fish, dash, `sh`, mksh and ksh93
 where installed on crafted names, and check each byte comes back and
 nothing runs; they say which shells they ran, and fail if none of bash,
-zsh, dash or fish was there. The review of 4b5d97f also ran bash, zsh,
-dash, fish, mksh and ksh93, interactive and not, on some 39,000 names,
-and found no break-out (a one-off run, not repeated by the tests).
+zsh, dash or fish was there.
 
 ```rust
 pub fn shell_quote(name: &[u8], shell: ShellKind) -> Option<String> {
@@ -1355,7 +1370,7 @@ the terminal inside it, that a paste went to the shell, whether the
 Mac's Option key is Meta (`OptionAsMeta`, the setting Terminal: Option as
 Meta, D180, D166), which the page gives xterm.js as its own option,
 `macOptionIsMeta`, read on the Mac only, or its font (`Font`, the
-settings Terminal: Font and its size, W1-c: a family, empty for the
+settings Terminal: Font and its size: a family, empty for the
 system's monospace font, and a size in points), which the page gives
 xterm.js as `fontFamily` and `fontSize`. Main sends those two, not the
 session (`main.md`, "Terminal messages"). `script` is
@@ -1373,9 +1388,9 @@ can end the call. `TooLarge` shows the page's own notice for a paste
 over the limit, and `Notice` a notice in the words given, for a drop or
 a selection refused before it reached the page. `AskOpen` is the
 question a link reaching past a page's reach asks (`main.md`,
-"Terminal messages"): the page shows the address as `link_display`
-shows it, with Open and Dismiss, and answers with the question's
-number. `LinkTarget` is what the hover shows for the hover numbered
+"Terminal messages"): the page shows its text (`link_question`: where
+the link leads and the address), with Open and Dismiss, and answers
+with the question's number. `LinkTarget` is what the hover shows for the hover numbered
 `n`; the page shows it only while that hover is still the current one.
 The texts go as JSON strings.
 
@@ -1613,7 +1628,7 @@ impl Pty {
 path are both portable-pty's default program, which is `$SHELL` as the
 command holds it, started as a login shell: with no arguments and `-`
 and its file's name as its name (`-zsh`), as `login` starts a shell. For
-a shell by its path (W1-b) the command's `$SHELL` is that path, so
+a shell by its path (the Shell setting's) the command's `$SHELL` is that path, so
 portable-pty starts it, and the shell and the programs it starts (those
 that start "the user's shell") see it as `$SHELL`. portable-pty takes
 `$SHELL` only if it can be run, and falls back to the password
@@ -1670,22 +1685,21 @@ pub fn default_shell() -> String {
 }
 ```
 
-`runnable_shell` says whether a Shell setting's path is a program this
-account can run, or why not, in words that follow the path in a
-sentence: not a full path, not there, not reached (with the system's
-error), not a file (a folder), or not executable by this account. It is
+`runnable_shell` says whether a Shell setting's path, a full path
+(`ui::shell_setting` checks that), is a program this account can run,
+or why not, in words that follow the path in a sentence: not there,
+not reached (with the system's error), not a file (a folder), or not
+executable by this account. It is
 asked of the system (`access`, `can_execute` in `wrapper/unix.md`), not
 read from the file's mode bits, which say nothing of the account's
-groups or of root. Main asks it as the Settings window sets the Shell
-and as each terminal starts (`main.md`). A file that passes can still
+groups or of root. Main asks it, after the full-path check
+(`settings_shell`), as the Settings window sets the Shell and as each
+terminal starts (`main.md`). A file that passes can still
 fail to start (a script whose interpreter is missing); that is a shell
 that couldn't start, as for any program (`Ended::CouldntStart`).
 
 ```rust
 pub fn runnable_shell(path: &std::path::Path) -> Result<(), String> {
-    if !path.is_absolute() {
-        return Err("isn't a full path".to_string());
-    }
     match std::fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("isn't there".to_string()),
         Err(e) => Err(format!("can't be reached ({e})")),

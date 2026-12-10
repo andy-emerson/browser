@@ -830,14 +830,17 @@ fn a_files_download_reads_it_afresh_with_its_permissions() {
 ```
 
 A web page's `file:` link report (`W`, then the page's origin, the
-page's address, `1` or `0` for a new lane, `p` for a press or `k` for a
-key, and the link's address, each after a tab) reads only in that form;
-the link's address may hold tabs of its own, being last. Fails if a
-field is read out of place or a malformed report is taken.
+page's address, `1` or `0` for a new lane, how it was clicked, and the
+link's address, each after a tab) reads only in that form; the link's
+address may hold tabs of its own, being last. How it was clicked is the
+button (`p`, `m` or `k`) and then `c` for Ctrl and `m` for ⌘, in that
+order. Fails if a field is read out of place, a button or modifier is
+misread, or a malformed report is taken.
 
 ```rust
 #[test]
 fn a_web_file_link_report_reads_only_in_its_form() {
+    use mako::ui::{Button, Mods};
     let link = web_file_link("W\thttps://x.test\thttps://x.test/a\t1\tk\tfile:///tmp/a\tb").expect("a report");
     assert_eq!(
         link,
@@ -846,15 +849,27 @@ fn a_web_file_link_report_reads_only_in_its_form() {
             origin: "https://x.test".into(),
             page: "https://x.test/a".into(),
             new_lane: true,
-            keyed: true,
+            button: Button::Keyboard,
+            mods: Mods::default(),
         }
     );
     let pressed = web_file_link("W\tnull\thttps://x.test/\t0\tp\tfile:///x").expect("a report");
-    assert!(!pressed.new_lane && !pressed.keyed && pressed.origin == "null");
+    assert!(!pressed.new_lane && pressed.button == Button::Left && pressed.mods == Mods::default() && pressed.origin == "null");
+    let how = |how: &str| web_file_link(&format!("W\thttps://x.test\thttps://x.test/\t0\t{how}\tfile:///x")).map(|l| (l.button, l.mods));
+    let (ctrl, command) = (Mods { ctrl: true, ..Mods::default() }, Mods { command: true, ..Mods::default() });
+    assert_eq!(how("m"), Some((Button::Middle, Mods::default())));
+    assert_eq!(how("pc"), Some((Button::Left, ctrl)));
+    assert_eq!(how("pm"), Some((Button::Left, command)));
+    assert_eq!(how("kc"), Some((Button::Keyboard, ctrl)));
+    assert_eq!(how("pcm"), Some((Button::Left, Mods { ctrl: true, command: true, ..Mods::default() })));
     for bad in [
         "W\thttps://x.test\t1\tfile:///x",
         "W\thttps://x.test\thttps://x.test/\t2\tp\tfile:///x",
         "W\thttps://x.test\thttps://x.test/\t1\tq\tfile:///x",
+        "W\thttps://x.test\thttps://x.test/\t1\t\tfile:///x",
+        "W\thttps://x.test\thttps://x.test/\t1\tpmc\tfile:///x",
+        "W\thttps://x.test\thttps://x.test/\t1\tps\tfile:///x",
+        "W\thttps://x.test\thttps://x.test/\t1\tpcc\tfile:///x",
         "L\thttps://x.test\thttps://x.test/\t1\tp\tfile:///x",
         "",
     ] {

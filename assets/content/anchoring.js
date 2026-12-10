@@ -429,27 +429,32 @@
   };
   if (topLevel) for (const type of ['click', 'auxclick']) listen(type, fileLink);
 
-  // A web page's link to a file: address (W1, the Human's ruling of
-  // 2026-12-08): WebKit refuses it without asking the browser, so the
-  // user's own plain click on one, in the top-level page, is reported and
-  // its default prevented; the browser asks before it opens. Reported
-  // with the page's origin as this script sees it (the browser checks it
+  // A web page's link to a file: address (W1, the Human's rulings of
+  // 2026-12-08 and 2026-12-09): WebKit refuses it without asking the
+  // browser, so the user's own click on one, in the top-level page, is
+  // reported and its default prevented; the browser asks before it
+  // opens. Reported: a click of the primary button (plain, or with Ctrl
+  // or ⌘), a middle click (auxclick), and Return on a focused link
+  // (the engine's click from the key, trusted, with the key's Ctrl or ⌘),
+  // each with its button and modifiers, from which the browser tells a
+  // link opened behind from one opened here (ui::opens_behind); a click
+  // with Shift or Alt is left to WebKit, which refuses it. Reported with
+  // the page's origin as this script sees it (the browser checks it
   // against the page it holds) and whether the link names another window
   // (its target, or the page's <base target>), which opens in a new lane.
-  // A download attribute is ignored. Return on a focused link gives the
-  // engine's click, trusted, and is reported too, for keyboard users.
-  // The address is the one pressed: the link, its address and its target
-  // are noted at the user's press (pointerdown), and a click whose link
-  // or address isn't that one, as when the page swaps the address or
-  // moves what was pressed into another link, is prevented and not
-  // reported. A press vouches for one click only: each click from a
-  // press forgets it, and so does a rewrite (document.open(), below). A
-  // click that is part of a double click (detail 2 or more) is never
-  // reported, so a double click asks once. A click from a key (detail 0)
-  // has no press: it is reported as a key's, and the browser always asks
-  // for it. The origin is the page's own (self.origin: "null" when
-  // sandboxed), sent with the page's address, which the browser checks
-  // against the page it holds. Both systems. Known limits:
+  // A download attribute is ignored.
+  // The address is the one pressed: the link, its address, its target and
+  // the button are noted at the user's press (pointerdown), and a click
+  // whose link, address or button isn't that one, as when the page swaps
+  // the address or moves what was pressed into another link, is
+  // prevented and not reported. A press vouches for one click only: each
+  // click from a press forgets it, and so does a rewrite (document.open(),
+  // below). A click that is part of a double click (detail 2 or more) is
+  // never reported, so a double click asks once. A click from a key
+  // (detail 0) has no press: it is reported as a key's, and the browser
+  // always asks for it. The origin is the page's own (self.origin: "null"
+  // when sandboxed), sent with the page's address, which the browser
+  // checks against the page it holds. Both systems. Known limits:
   // - A link inside a shadow root, or an SVG link, isn't found by
   //   closest() from the event's target, and is left to WebKit, which
   //   refuses it.
@@ -479,37 +484,43 @@
   let pressedLink = null;
   let pressedHref = null;
   let pressedLane = false;
+  let pressedButton = null;
   const forgetPress = () => {
     pressedLink = null;
     pressedHref = null;
     pressedLane = false;
+    pressedButton = null;
   };
   const pressLink = (e) => {
-    const el = e.button === 0 && e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
+    const el = (e.button === 0 || e.button === 1) && e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
     pressedLink = el;
     pressedHref = el ? linkHref(el) : null;
     pressedLane = el ? linkLane(el) : false;
+    pressedButton = el ? e.button : null;
   };
   const webFileLink = (e) => {
     const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.makoGuard;
     if (!handler || !/^https?:$/.test(location.protocol)) return;
-    if (e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+    if (e.button !== (e.type === 'auxclick' ? 1 : 0) || e.shiftKey || e.altKey) return;
     const el = e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
     if (!el) return;
     const href = linkHref(el);
     if (!href || !/^file:/i.test(href)) return;
-    const keyed = e.detail === 0;
-    const press = { link: pressedLink, href: pressedHref, lane: pressedLane };
+    const keyed = e.detail === 0 && e.type === 'click';
+    const press = { link: pressedLink, href: pressedHref, lane: pressedLane, button: pressedButton };
     if (!keyed) forgetPress();
-    if (e.detail > 1 || (!keyed && (el !== press.link || href !== press.href))) {
+    if (e.detail > 1 || (!keyed && (el !== press.link || href !== press.href || e.button !== press.button))) {
       e.preventDefault();
       return;
     }
     const newLane = keyed ? linkLane(el) : press.lane;
     const page = location.href.split('#')[0];
+    // The button (p primary, m middle, k a key) and then the modifiers
+    // held, c for Ctrl and m for ⌘.
+    const how = (keyed ? 'k' : e.button === 1 ? 'm' : 'p') + (e.ctrlKey ? 'c' : '') + (e.metaKey ? 'm' : '');
     e.preventDefault();
     try {
-      handler.postMessage(['W', self.origin, page, newLane ? '1' : '0', keyed ? 'k' : 'p', href].join('\t'));
+      handler.postMessage(['W', self.origin, page, newLane ? '1' : '0', how, href].join('\t'));
     } catch (err) {
       // The handler went: the link does what WebKit does with it.
     }
@@ -517,6 +528,7 @@
   if (topLevel) {
     listen('pointerdown', pressLink);
     listen('click', webFileLink);
+    listen('auxclick', webFileLink);
   }
 
   // A rewrite: document.open() empties the document (a change of its
