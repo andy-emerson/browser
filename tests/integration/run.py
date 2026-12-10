@@ -40396,6 +40396,8 @@ def scenario_table_json_array():
                                                        {"id": 3, "city": "Rome"}], "meta": {"page": 1}}, indent=2))
     numbers = folder / "numbers.json"
     numbers.write_text("[1, 2, 3]\n")
+    csv = folder / "people.csv"
+    csv.write_text("id,name\n1,Ann\n")
     url = lambda p: "file://" + str(p)
     seen = {}
 
@@ -40467,7 +40469,7 @@ def scenario_table_json_array():
         t = time.time()
         st.send("grid-post", {"message": {"type": "open-key", "index": 5}})
         seen["bad index"] = logged(is_event("open-key-ignored", entry="e1", index=5), "open-key 5 ignored", after=t)
-        seen["bad index opened"] = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] == "entry-opened"]
+        seen["bad index opened"] = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] in ("entry-opened", "open-key-as-table")]
         t = click_at(wid, key["rect"])
         seen["key chose"] = logged(is_event("open-key-as-table", entry="e1", index=0), "Open results as a table", after=t)
         seen["key grid"] = table_opened("e1", url(api), t, "api.json's results in the grid")
@@ -40491,6 +40493,14 @@ def scenario_table_json_array():
         seen["text load"] = seen["text page"] and logged(
             lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["url"] == url(numbers),
             "numbers.json loaded as text", after=t)
+        # Open as text from a CSV's grid, which isn't marked: ignored.
+        t, opened = table_typed(st, csv, "e1", csv.name)
+        if not opened:
+            return
+        t = time.time()
+        st.send("grid-post", {"message": {"type": "open-as-text"}})
+        seen["csv text"] = logged(is_event("open-as-text-ignored", entry="e1"), "open-as-text on the CSV ignored", after=t)
+        seen["csv text opened"] = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] in ("entry-opened", "open-as-text")]
         seen["end"] = True
 
     steps_run(None, drive)
@@ -40540,6 +40550,8 @@ def scenario_table_json_array():
           bool(seen.get("bad index")) and seen.get("bad index opened") == [], seen.get("bad index opened"))
     check(f"{label}: open-key from a table already opened on its key is ignored, and nothing opens",
           bool(seen.get("again")) and seen.get("again opened") == [], seen.get("again opened"))
+    check(f"{label}: open-as-text from a CSV's grid (not marked for the grid) is ignored, and nothing opens",
+          bool(seen.get("csv text")) and seen.get("csv text opened") == [], seen.get("csv text opened"))
     n = seen.get("numbers") or {}
     ng = n.get("grid") or {}
     check(f"{label}: an array of numbers says so, with Open as text its one way forward",

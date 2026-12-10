@@ -827,6 +827,12 @@ fn json_that_cant_be_a_table_says_what_it_is_and_offers_a_way() {
         "It holds one JSON object on one line, too long to read as a row: the first row is longer than 4 MB, too long to find the columns in. \
          Its key \u{201C}data\u{201D} holds an array of objects, which can be a table."
     );
+    for (name, body) in [("bad.json", "{\"data\": [{\"a\": 1}], \"x\": tru}\n"), ("range.json", "{\"data\": [{\"a\": 1}], \"n\": 1e400}\n")] {
+        let short = unfit(&dir, name, body, None);
+        let lines = Text::open(File::open(dir.join(name)).unwrap(), false).err().map(|e| e.0);
+        assert!(short.keys.is_empty(), "{name}: {short:?}");
+        assert_eq!(Some(short.message), lines, "{name}: a short line keeps the lines' own error");
+    }
     let path = dir.join("long.json");
     let mut t = Table::open_json(File::open(&path).unwrap(), Some("data"), &Stop::default()).unwrap();
     assert_eq!(t.row_count().unwrap(), 100_001);

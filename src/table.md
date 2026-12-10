@@ -711,7 +711,7 @@ impl Text {
         })?;
         if walked == Walked::Limit && (if csv { header.is_none() } else { rows == 0 }) {
             let what = if csv { "header" } else { "first row" };
-            return error(format!("the {what} is longer than {} MB, too long to find the columns in", SAMPLE_BYTES >> 20));
+            return error(too_long_to_sample(what));
         }
         file.seek(SeekFrom::Start(origin.offset))?;
         let mut sample = Vec::new();
@@ -1604,7 +1604,7 @@ fn one_object(file: &File, at: Mark, lines: Error, stop: &Stop) -> Unfit {
         Ok(object) => object,
         Err(unfit) => return unfit,
     };
-    if object.end_line == at.line && (object.more.is_some() || object.keys.is_empty()) {
+    if object.end_line == at.line && (object.more.is_some() || object.keys.is_empty() || lines.0 != too_long_to_sample("first row")) {
         return Unfit::says(lines.0);
     }
     if object.end_line == at.line {
@@ -1619,6 +1619,10 @@ fn one_object(file: &File, at: Mark, lines: Error, stop: &Stop) -> Unfit {
         keys => format!("It holds one JSON object, not rows of data. {}", offer(keys)),
     };
     Unfit { message, keys: object.keys }
+}
+
+fn too_long_to_sample(what: &str) -> String {
+    format!("the {what} is longer than {} MB, too long to find the columns in", SAMPLE_BYTES >> 20)
 }
 
 fn offer(keys: &[String]) -> String {
