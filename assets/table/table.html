@@ -216,6 +216,7 @@ body { display: flex; flex-direction: column; }
   // most one ask may hold (grid::MAX_ASK_ROWS, grid::MAX_ASK_COLUMNS).
   const MARGIN_ROWS = 20, MARGIN_COLS = 2, MAX_ROWS = 200, MAX_COLS = 100;
   const KEEP = 4000;
+  const MEASURE = 70;
 
   let columns = [], lefts = [0], numWidth = 48, format = "";
   // total: the row count once known; end: where a read found the end
@@ -427,7 +428,7 @@ body { display: flex; flex-direction: column; }
         box.style.width = "max-content";
         box.style.height = "auto";
         box.style.minWidth = Math.min(at.w, areaW) + "px";
-        box.style.maxWidth = areaW + "px";
+        box.style.maxWidth = `min(${areaW}px, max(${at.w}px, ${MEASURE}ch))`;
         box.style.minHeight = ROW + "px";
         box.style.maxHeight = areaH + "px";
         box.style.textAlign = columns[held.col].numeric ? "right" : "";

@@ -11208,6 +11208,7 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
                  growing: el.classList.contains('grow'), \
                  sort: el.getAttribute('aria-sort'), label: el.getAttribute('aria-label'), \
                  focused: document.activeElement === el, \
+                 look: (({ backgroundColor, color, boxShadow }) => ({ background: backgroundColor, color, shadow: boxShadow }))(getComputedStyle(el)), \
                  rect: [r.x, r.y, r.width, r.height] }; }); \
     return { active: document.activeElement ? (document.activeElement.dataset.mako || document.activeElement.id || document.activeElement.tagName) : null, \
              document: document.hasFocus(), name: t('#name'), filter: q('#filter') ? q('#filter').value : null, \
@@ -11224,7 +11225,11 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
              file: t('#failed-file'), message: t('#failed-message'), \
              said: t('#said'), reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, boxMeasures: q('#full') ? Number(q('#full').dataset.measures) : null, saidChanges: (() => { const s = q('#said'); if (!s) return null; \
                  if (!s.makoCount) { s.makoCount = { n: 0 }; new MutationObserver((m) => { s.makoCount.n += m.length; }) \
-                 .observe(s, { childList: true, characterData: true, subtree: true }); } return s.makoCount.n; })(), chosen: String(getSelection()).length, view: pane ? [pane.clientWidth, pane.clientHeight] : null, \
+                 .observe(s, { childList: true, characterData: true, subtree: true }); } return s.makoCount.n; })(), chosen: String(getSelection()).length, \
+             ch: q('#full') ? (() => { const s = document.createElement('span'); const f = getComputedStyle(q('#full')); \
+                 for (const k of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontStretch']) s.style[k] = f[k]; \
+                 s.style.position = 'absolute'; s.style.whiteSpace = 'pre'; s.textContent = '0'.repeat(100); document.body.appendChild(s); \
+                 const w = s.getBoundingClientRect().width / 100; s.remove(); return w; })() : null, view: pane ? [pane.clientWidth, pane.clientHeight] : null, \
              strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, items }; })()";
 
 #[cfg(feature = "test-hooks")]
