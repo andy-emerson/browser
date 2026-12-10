@@ -1436,6 +1436,10 @@ whose keys hold arrays of objects, open one of them as the table
   the array, with the line. Past the sample such a fault is the walk's
   error for the count and the reads that reach it, as a bad line of
   newline-delimited JSON is;
+- one object on one line, longer than `SAMPLE_BYTES` (4 MB), too long to
+  sample as a row: the reason, and the keys that hold an array of
+  objects, which open as any object's do (an `{"data": [...]}` written
+  on one line). With no such key, the reason alone;
 - newline-delimited JSON that isn't (its first object ends on its first
   line, and a later line isn't one object): the walk's error, "not
   newline-delimited JSON (line N)";
@@ -1450,7 +1454,10 @@ scan does, so a page closed while a large file is scanned stops it.
 
 `Table::open_json` with a key opens that key's array: the object is
 scanned to the key, and the array read from there, its walk ending at
-its `]` (`keyed`) rather than checking that only whitespace follows.
+its `]` (`keyed`). What follows that `]` in the object is not checked
+when a key opens: the scan that offered the key read the object
+through, and a file changed since is read as it is now, its fault, if
+any, found only by a later open as a whole.
 
 ```rust
 pub const MAX_KEYS: usize = 20;
@@ -1587,7 +1594,9 @@ fn next_byte(file: &File, from: Mark) -> io::Result<Option<(u8, Mark)>> {
 ```
 
 `one_object` says what a file starting with `{` is when it isn't
-newline-delimited JSON.
+newline-delimited JSON: one object over lines, with its keys (`offer`);
+one object on one line that the sample couldn't take, with the sample's
+reason and its keys, when it has any; otherwise the lines' error.
 
 ```rust
 fn one_object(file: &File, at: Mark, lines: Error, stop: &Stop) -> Unfit {
@@ -1663,8 +1672,11 @@ followed by `{` makes the key one that can open. With `want`, it stops
 at that key's array and gives the mark just after its `[` (`found`).
 Otherwise it gives the keys found, the line the object ends on, and the
 line of anything but whitespace after it (`more`). A key longer than
-`MAX_KEY_BYTES` isn't offered. Brackets are only counted, not matched:
-the object's own reading, or Arrow's of its array, finds a mismatch.
+`MAX_KEY_BYTES` isn't offered. Each bracket opened is kept by its kind
+(`Nest`, one bit a level, so deep nesting costs an eighth of a byte a
+level), and a closing bracket of the other kind is "a closing bracket
+doesn't match its opening one", at its line: a `]` closing an object
+ends neither the object nor an item, and offers no key.
 
 ```rust
 const MAX_KEY_BYTES: usize = 1024;
@@ -1859,6 +1871,10 @@ shown as their JSON text anyway, so when the items as they are can't be
 inferred, they are inferred again with each nested value (a top-level
 key's object or list) taken as text, and those columns are text. An item
 that isn't valid JSON is `Unfit`, with its line (the outer `Result`).
+The two faults that aren't (a number too large, nesting past
+`serde_json`'s limit) are told by their messages: `serde_json` classes
+them as syntax errors, as it does invalid JSON (`Error::classify`), so
+the class can't tell them apart; the 1e400 test catches a rewording.
 
 ```rust
 type Inferred = std::result::Result<Schema, ArrowError>;
@@ -1930,7 +1946,8 @@ from the byte before the mark, as `walk` reads a `\r`). A record is one
 item, from its `{` to its `}`, the line it starts on, and its fields (its
 commas and colons). Between items only whitespace and one comma may
 stand; anything else is an error naming its line: an item that isn't an
-object, a missing comma, a raw line break in a string. The walk ends
+object, a missing comma, a raw line break in a string, a closing
+bracket of the other kind than the one it closes (`Nest`). The walk ends
 (`End`) at the array's `]`, and for an array that is the whole file
 (not `keyed`), only after checking that nothing but whitespace follows
 it; a file that ends first is an error. As in `walk`, strings and the

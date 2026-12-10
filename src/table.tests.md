@@ -785,7 +785,8 @@ The empty array, and every other JSON that can't be a table, is `Unfit`:
 what the file is, and the keys that can open where there are any. An
 object whose keys hold arrays of objects offers them in its order, each
 once; a key holding an array of numbers, an empty array or an object
-isn't offered. Newline-delimited JSON that breaks on a later line keeps
+isn't offered. An object on one line too long to sample (over 4 MB)
+says so and offers its keys too, and the key opens. Newline-delimited JSON that breaks on a later line keeps
 the walk's error. `Table::open`'s error is the same message.
 
 ```rust
@@ -852,6 +853,11 @@ fn json_that_cant_be_a_table_says_what_it_is_and_offers_a_way() {
     }
 }
 ```
+
+A closing bracket of the other kind than the one it closes is an error
+at its line, in an array's first item, in a later one, and in an object
+whose key's array is closed by a `]` where its `}` belongs (no key is
+offered from it).
 
 ```rust
 #[test]

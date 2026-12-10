@@ -40368,8 +40368,11 @@ def scenario_table_json_array():
        Open as Table shows the error page, headed "This file can't be
        shown as a table", saying it holds one object and naming the key,
        with two buttons, Open "results" as a table (focused) and Open as
-       text. A click on the first opens the key's array in the grid, its
-       3 rows drawn.
+       text. Before the click, the page's message asking for key 5 (one
+       never offered; the `grid-post` step) is ignored and nothing opens.
+       A click on the first opens the key's array in the grid, its 3 rows
+       drawn; asking that grid for key 0 (it was offered none) is ignored
+       too.
     4. numbers.json, an array of numbers: the page says so, with Open as
        text only; a click on it opens the file as text in a web page's
        view, at the same address."""

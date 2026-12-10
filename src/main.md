@@ -6878,7 +6878,15 @@ only on a page marked for the grid, and is logged as `open-as-text`.
 Open "key" as a table (`open-key`, by its place in `offered`) keeps that
 key with the mark (`Ui::open_key_as_table`) and builds the view again,
 whose reader `open_table` opens on the key (`Ui::table_key`); it is
-logged as `open-key-as-table`, with the place, not the key.
+logged as `open-key-as-table`, with the place, not the key. Either one
+that can't act (a place the reader never offered, as from a table
+already opened on its key, which was offered nothing; Open as text on a
+page not marked for the grid) changes nothing and is logged as
+`open-key-ignored` or `open-as-text-ignored`.
+
+In a test-hooks build, `grid-post` posts a message to Rust as the focused
+grid's page does (`window.ipc.postMessage`), so a scenario can send what
+the page's buttons never would.
 
 A sort or a filter the reader refuses (`grid::Reply::SortRefused`,
 `FilterRefused`: too large for the memory available now, Mako can't tell
