@@ -284,7 +284,7 @@ pub type Drops = Rc<dyn Fn(Carried) -> bool>;
 ```
 
 `WebFileLink` is a web page's `file:` link the user clicked, as the
-anchoring script reports it through `makoGuard` on both systems (W1):
+anchoring script reports it through `makoGuard` on both systems:
 `W`, then, each after a tab, the page's origin as its script saw it
 (`self.origin`, `null` when sandboxed), the page's address without its
 fragment, `1` if the link names another window or `0`, how it was
@@ -503,7 +503,7 @@ What a page's view or shell reports:
   it). The
   anchoring script reports the click and prevents it (`linux.md`, "The
   guard at the widget"; `macos.md`, "A local page's links out of its
-  folder"), and main asks before it opens (W1).
+  folder"), and main asks before it opens.
 - `LinkLabel`: the link's address and its text, as the anchoring script
   reported them (D218), or as a Markdown page's own render kept them
   (`Serving::link_text`), so a lane opened behind can show that text

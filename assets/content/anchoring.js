@@ -448,9 +448,13 @@
   // whose link, address or button isn't that one, as when the page swaps
   // the address or moves what was pressed into another link, is
   // prevented and not reported. A press vouches for one click only: each
-  // click from a press forgets it, and so does a rewrite (document.open(),
-  // below). A click that is part of a double click (detail 2 or more) is
-  // never reported, so a double click asks once. A click from a key
+  // click from a pointer forgets it, reported or not (a Shift- or
+  // Alt-click left to WebKit too), and so does a rewrite (document.open(),
+  // below). WebKitGTK gives a held button no click once another button
+  // has clicked (probed), so there one press can't make two clicks
+  // anyway; the forgetting keeps the rule on an engine that would. A
+  // click that is part of a double click (detail 2 or more) is never
+  // reported, so a double click asks once. A click from a key
   // (detail 0) has no press: it is reported as a key's, and the browser
   // always asks for it. The origin is the page's own (self.origin: "null"
   // when sandboxed), sent with the page's address, which the browser

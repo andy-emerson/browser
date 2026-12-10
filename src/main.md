@@ -3833,8 +3833,13 @@ D20). A report whose address isn't `file:` is dropped
 A plain click asks, and so do the clicks that open a link behind
 (`ui::opens_behind`, D166: a middle click, a Ctrl-click on Linux or a
 ⌘-click on the Mac, and Return with that key on a focused link; the
-Human's ruling of 2026-12-09); a click with any other modifier is
-dropped (`page-file-link-ignored`), as WebKit drops it. The
+Human's ruling of 2026-12-09). A report with any other modifier, a
+⌘-click on Linux or a Ctrl+⌘-click on the Mac, is dropped
+(`page-file-link-ignored`): it neither asks nor opens. The script
+leaves a Shift- or Alt-click to WebKit, which refuses it, so Mako asks
+nothing. WebKitGTK gives a page no ⌘ (`metaKey`) for Super, so on Linux
+a Super-click reaches the browser as a plain click, and asks as one, as
+it is a plain click to WebKit. The
 report carries the page's own origin, as its script saw it
 (`self.origin`, the environment's, which is `null` for a sandboxed
 page, where `location.origin` would give the address's), and the
@@ -3853,7 +3858,9 @@ counted as the second of a double click (one soon after a near miss,
 say) does nothing; the user clicks again. The script's known limits,
 the rewrite by `document.open()` among them, are in
 `assets/content/anchoring.js`. A `file:` link always asks, unless it is
-refused, with its notice and `page-file-link-refused`: another host's,
+refused (the decision's `Open`, for an address that reaches past no
+page, can't come for a `file:` one; it shares the asking arm, so were it
+to come it would ask too), with its notice and `page-file-link-refused`: another host's,
 one holding a hidden or bidi character, a folder on macOS, or one the
 typed checks refuse (logged as a typed refusal is, never as opened).
 The question is a notice in the right pane
@@ -5202,6 +5209,11 @@ its state after (`push_settings`):
   (`change_settings`, which applies it).
 - **At launch**: whether the switch starts trusted after a restart
   (`change_settings`, which saves it; the next launch applies it).
+
+A setting-missing notice's answer comes here too, as the window's own
+**Trust** or **At launch** message (`handle_settings`, "The notices"),
+so it is handled as the window's is: logged as `settings-message`, the
+window's notice cleared (`settings_notice`), and a held drag ended.
 
 A message that ended a held drag applies what the drag left shown after
 it is handled (`apply_for`), unless the change it made ended every web
@@ -11860,9 +11872,13 @@ focused page isn't a terminal:
 - `type`: keystrokes, sent through its page as the page sends typed input.
 - `screen`: logs its text, as the page reports it.
 - `web-file-link`: a web page's `file:` link report for the focused
-  page, as if its script had sent it, with the `url` and `origin`
-  given: so a test can send one whose origin isn't the page's, or whose
-  address isn't `file:`, which a real page can't.
+  page, as if its script had sent it, with the `url`, `origin` and
+  `page` given and how it was clicked (`how`, as the report writes it,
+  `p` by default), read by the report's own reader
+  (`wrapper::web_file_link`): so a test can send one whose origin isn't
+  the page's, whose address isn't `file:`, or with a modifier no key
+  gives here (⌘, which WebKitGTK never reports), which a real page
+  can't.
 - `open-link`: the address given, sent by the terminal's page as its
   `open-link` message, as a Ctrl-click on a link would send it: so a
   test can ask a second question while the mouse is held on the first

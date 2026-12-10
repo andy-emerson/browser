@@ -1014,7 +1014,7 @@ only a viewer's file, which runs nothing, opens from outside the folder
 (the security review of 2026-12-05). Each report is logged
 (`file-link`).
 
-The same handler hears a web page's `file:` link (W1): a `W` message,
+The same handler hears a web page's `file:` link: a `W` message,
 read by the function both systems share (`wrapper::web_file_link`,
 `mod.md`). It is heard only from a remembered content
 view's main frame showing an `http:` or `https:` page, logged
