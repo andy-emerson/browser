@@ -286,3 +286,67 @@ fn the_table_card_s_filter_shows_its_files_in_any_case() {
     });
 }
 ```
+
+## A web page's file: link report
+
+A web page's `file:` link report is heard by the platform only from a
+view showing a web page, and only if it names that page, fragments
+aside. Fails if a report from a frame (another address), a local or
+blank page, or a page the view has left is heard, or the page's own
+isn't.
+
+```rust
+#[test]
+fn a_web_file_link_report_is_heard_only_from_the_page_shown() {
+    let from = |page: &str| super::super::WebFileLink {
+        url: "file:///tmp/a".into(),
+        origin: "https://x.test".into(),
+        page: page.into(),
+        new_lane: false,
+        button: mako::ui::Button::Left,
+        mods: mako::ui::Mods::default(),
+    };
+    assert!(web_report_heard(&from("https://x.test/a?b"), "https://x.test/a?b#c"));
+    assert!(web_report_heard(&from("http://x.test/"), "http://x.test/"));
+    assert!(!web_report_heard(&from("https://x.test/frame"), "https://x.test/a"), "a frame's address");
+    assert!(!web_report_heard(&from("https://x.test/a"), "https://x.test/b"), "a page the view left");
+    assert!(!web_report_heard(&from("file:///tmp/p.html"), "file:///tmp/p.html"), "a local page");
+    assert!(!web_report_heard(&from("about:blank"), "about:blank"));
+    assert!(!web_report_heard(&from(""), ""), "no address");
+}
+```
+
+The page a report is checked against is the one shown: the address
+WebKitGTK moves to as a navigation starts (with the view loading), a
+redirect, and a load that finishes without committing leave it the last
+committed page's; a commit makes it the new page's; a change of the
+address with the view not loading (`pushState`) is taken, and one made
+while the page loaded is taken when that load finishes. Fails if the
+requested address stands in for the shown page while a load is pending,
+or a `pushState` is lost.
+
+```rust
+#[test]
+fn the_page_shown_is_the_committed_one_and_follows_pushstate() {
+    use webkit2gtk::LoadEvent;
+    let mut a = ShownAddress::default();
+    a.moved("https://x.test/a", true);
+    a.load(LoadEvent::Started, "https://x.test/a");
+    a.load(LoadEvent::Committed, "https://x.test/a");
+    a.moved("https://x.test/a?early=1", true);
+    a.load(LoadEvent::Finished, "https://x.test/a?early=1");
+    assert_eq!(a.shown, "https://x.test/a?early=1", "pushState while the page loaded, taken as it finished");
+    a.moved("https://x.test/a?pushed=1", false);
+    assert_eq!(a.shown, "https://x.test/a?pushed=1", "pushState, not loading");
+    a.moved("https://x.test/slow", true);
+    a.load(LoadEvent::Started, "https://x.test/slow");
+    a.load(LoadEvent::Redirected, "https://y.test/b");
+    a.moved("https://y.test/b", true);
+    assert_eq!(a.shown, "https://x.test/a?pushed=1", "a pending load: the old page is still shown");
+    a.load(LoadEvent::Finished, "https://y.test/b");
+    assert_eq!(a.shown, "https://x.test/a?pushed=1", "it finished without committing: still the old page");
+    a.load(LoadEvent::Started, "https://y.test/c");
+    a.load(LoadEvent::Committed, "https://y.test/c");
+    assert_eq!(a.shown, "https://y.test/c");
+}
+```

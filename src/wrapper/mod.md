@@ -293,8 +293,14 @@ How it was clicked is the button, `p` for the primary one, `m` for the
 middle one or `k` for a key (Return on a focused link), then the
 modifiers held, `c` for Ctrl and `m` for ⌘, each at most once and in
 that order (`ui::Button`, `ui::Mods`). `web_file_link` reads that form
-and nothing else, for both systems' handlers; what it holds is judged
-by main.
+and nothing else, for both systems' handlers. Each handler first checks
+where a report came from, with what its engine shows it: on macOS, the
+main frame of a view showing an `http:` or `https:` page (WebKit names
+the frame); on Linux, a view whose page shown, its last commit or a
+change within it, is an `http:` or `https:` page that the report names
+(`linux.md`, `web_report_heard`), since WebKitGTK doesn't name the
+frame. What it holds is judged by main, against the page it has
+committed.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -328,20 +334,6 @@ pub fn web_file_link(message: &str) -> Option<WebFileLink> {
         _ => return None,
     };
     Some(WebFileLink { url: url.to_string(), origin: origin.to_string(), page: page.to_string(), new_lane, button, mods })
-}
-```
-
-`web_report_heard` is the platform's own check of such a report, before
-main's: the view shows an `http:` or `https:` page (`view`, its address
-as the engine gives it), and the report names that page, fragments
-aside, so a report from a frame, which names the frame's own address,
-or from a page the view has left, isn't heard. Linux's handler asks it,
-since WebKitGTK doesn't say which frame sent a message.
-
-```rust
-pub fn web_report_heard(link: &WebFileLink, view: &str) -> bool {
-    let without_fragment = |u: &str| u.split('#').next().unwrap_or_default().to_string();
-    (view.starts_with("http:") || view.starts_with("https:")) && without_fragment(&link.page) == without_fragment(view)
 }
 ```
 
