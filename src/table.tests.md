@@ -598,8 +598,9 @@ fn a_byte_that_is_not_utf8_shows_as_a_replacement_character() {
 
 ## One JSON object per line
 
-A `.json` file whose objects are not one per line is an error naming the
-line, never rows counted one way and read another. Here an object is
+A `.json` file whose first object is on its first line, and whose later
+objects are not one a line, is an error naming the line, never rows
+counted one way and read another. Here an object is
 spread over three lines at line 1200: the rows before its block read, and
 any read or count that reaches it is that error.
 
@@ -668,6 +669,19 @@ fn a_json_first_line_over_a_megabyte_opens() {
 }
 ```
 
+## One array of objects
+
+A JSON file whose top level is an array of objects opens as a table, one
+row an item, pretty-printed or not (`table.md`, "One array of objects").
+Its columns are every sampled item's keys in the order first seen (here
+`extra`, which only the third item has, comes after the first item's
+keys, and `team`, which the fourth lacks, keeps its place); a missing key
+is a null; a nested value is its compact JSON (and a column of them is
+text when Arrow's inference refuses its nesting, a list of strings and
+objects); a column of mixed types is read as written; a number too large
+for a float, or an integer too large for 64 bits, is shown as written
+and doesn't stop the file opening.
+
 ```rust
 fn unfit(dir: &Folder, name: &str, body: &str, key: Option<&str>) -> Unfit {
     let path = dir.join(name);
@@ -724,6 +738,12 @@ fn an_array_of_objects_opens_one_row_an_item() {
 }
 ```
 
+A large array pages as newline-delimited JSON does: through the index, a
+read far down is the right rows, the count is the items', and the table
+is read whole, sorted and filtered like any other. Both compact items, a
+line each, and pretty-printed ones are read; the rule table as an array
+gives the rule table's rows.
+
 ```rust
 fn rule_array(dir: &Folder, rows: usize, pretty: bool) -> PathBuf {
     let lines = dir.join("rule.ndjson");
@@ -760,6 +780,13 @@ fn a_large_array_pages_counts_and_sorts_as_any_table() {
     }
 }
 ```
+
+The empty array, and every other JSON that can't be a table, is `Unfit`:
+what the file is, and the keys that can open where there are any. An
+object whose keys hold arrays of objects offers them in its order, each
+once; a key holding an array of numbers, an empty array or an object
+isn't offered. Newline-delimited JSON that breaks on a later line keeps
+the walk's error. `Table::open`'s error is the same message.
 
 ```rust
 #[test]
@@ -813,6 +840,10 @@ fn json_that_cant_be_a_table_says_what_it_is_and_offers_a_way() {
     }
 }
 ```
+
+A key offered opens: its array is the table, its walk ends at the
+array's `]`, and whatever follows in the object is no part of it. A key
+that no longer holds an array of objects says so.
 
 ```rust
 #[test]
@@ -1165,7 +1196,9 @@ then long; bytes that aren't UTF-8; and JSON whose nested strings hold
 raw control characters, which are written back escaped. The counts of
 both are checked. `how_loose_the_text_estimate_is` measures how far over
 the bound is, against what is in use and against the file's size, for
-the cases `table.md` ("What the bound costs") lists.
+the cases `table.md` ("What the bound costs") lists, among them the rule
+table as one JSON array, an item a line and pretty-printed with spaces
+and with tabs (a tab counted as the one byte its escape adds).
 
 ```rust
 fn held_bytes(batches: &[RecordBatch]) -> Result<u64> {
@@ -2178,7 +2211,8 @@ fn json_held_as_text_compares_as_its_types_too() {
 Not a pass or fail check, and not run by default: the process's peak
 resident memory, above where it started, over the estimate, for a whole
 read, a sort by a text column, a filter on it and a sort of the filter's
-rows. `peak_fixtures` writes the files into `MAKO_PEAK_DIR`;
+rows. `peak_fixtures` writes the files into `MAKO_PEAK_DIR` (the rule
+table as each format, and as one pretty-printed JSON array);
 `peak_measure` measures the one `MAKO_PEAK_FILE` names, each in a
 process of its own, as task 1's probe did. Run them in a release build:
 

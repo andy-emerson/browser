@@ -11800,6 +11800,12 @@ fn open_as_table_applies_to_a_local_json_page_and_marks_it_for_this_run() {
 }
 ```
 
+A key opened from the grid's page (Open "key" as a table) is kept with
+the mark (`open_key_as_table`), only on a page marked for the grid, and
+only while its address is the one marked; Open as Table again doesn't
+take it off, and `not_as_table` (Open as text) does, with the mark.
+Nothing of it is saved.
+
 ```rust
 #[test]
 fn a_key_opened_as_the_table_is_kept_with_the_mark_for_this_run() {
@@ -11826,6 +11832,7 @@ fn a_key_opened_as_the_table_is_kept_with_the_mark_for_this_run() {
     assert_eq!(ui.table_key("nobody"), None);
 }
 ```
+
 A menu item runs only if it is in this system's menus and applies now
 (`Ui::menu_applies`, which main asks before it acts on the popup's
 `command`): a greyed item doesn't, nor does a command the system's menus

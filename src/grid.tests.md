@@ -522,6 +522,13 @@ fn a_bad_file_is_a_failure_and_no_panic() {
 }
 ```
 
+A JSON file whose top level is an array of objects opens as any table.
+One that can't be a table is `not-table`, not `failed`: what the file is
+(`table::Unfit`'s message, inert), and the keys that can open, shown
+inert for the page and kept raw for main (`raw`, never sent: the page
+answers with a key's place in the list). The reader opened with one of
+those keys opens its array.
+
 ```rust
 #[test]
 fn a_json_array_opens_and_json_that_isnt_a_table_says_so_with_its_keys() {

@@ -10948,7 +10948,12 @@ file's, and not marked already, which it says it marked. The mark holds the page
 holds only while the page's address is that one (`shows_as_table`), so a
 page the user takes elsewhere shows its next JSON file as text again;
 `not_as_table` takes it off, for an address typed or dropped on the bar,
-which opens as it would anywhere.
+which opens as it would anywhere, and for the grid's Open as text. A JSON
+file that is one object whose keys hold arrays of objects opens in the
+grid as a page saying so, with a button for each key (`grid.md`, "The
+replies"); the key chosen is kept with the mark (`open_key_as_table`,
+only on a page marked for the grid) and read back for its reader
+(`table_key`), and goes with the mark.
 
 The mark is this run's alone: nothing of it is saved. The navigator saves
 the page as any web page, at its `file:` address, so a relaunch opens it

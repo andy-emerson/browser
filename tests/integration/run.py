@@ -39815,7 +39815,8 @@ def scenario_quit_command():
 #   (main.md's GRID): `name`, `value` and `note` (the query bar: the
 #   selected cell's name, its value, and the note beside it), `status`
 #   (the count), `failed`, `heading`, `file` and `message` (the error
-#   page), `said` (the status region a screen reader reads for the
+#   page), `ways` (its buttons, for JSON that can't be a table: {text,
+#   mako ("open-key" or "open-as-text"), focused, rect}), `said` (the status region a screen reader reads for the
 #   selected cell), `reduced` (whether the page asks for reduced
 #   motion), `boxMeasures` (the box's measurings, shown or
 #   not), `saidChanges` (the changes to it a mutation observer
@@ -39833,7 +39834,8 @@ def scenario_quit_command():
 #   is null when the focused page isn't such a table.
 #
 # The browser logs `grid-ready`, each `grid-ask` the page sends, and each
-# `grid-reply` the reader sends back ({type: opened, failed, counted,
+# `grid-reply` the reader sends back ({type: opened, failed, not-table
+# (message, keys: how many), counted,
 # count-failed, rows (seq, from, lines, errors) or cell (seq, row, col,
 # cut)}). A probe sent after a reply is logged runs after that reply's
 # script in the page (one view runs its scripts in order), so it sees it.
@@ -40239,9 +40241,11 @@ def scenario_table_errors():
     error row there. Page Up three times brings the block's edge into view:
     every row there is cells with their values, row 1,024's word with
     U+FFFD where the byte was. Then a file that isn't Parquet, typed in its
-    place, and a pretty-printed JSON file, typed there (it opens as text)
-    and then opened with Open as Table from the ☰ menu: the grid shows its
-    error page with the file's name and the reader's error, and the
+    place: the grid shows its error page with the file's name and the
+    reader's error. Then a pretty-printed JSON object, typed there (it
+    opens as text) and opened with Open as Table from the ☰ menu: the
+    grid's page says it can't be shown as a table, that it holds one
+    object, and offers Open as text (table-json-array has the rest). The
     browser goes on (a third file still opens)."""
     folder = table_folder()
     path = folder / "broken.csv"

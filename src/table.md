@@ -12,8 +12,8 @@ the grid asks of it:
 - one cell's value.
 
 It reads four formats: CSV (comma-separated, a header line first),
-Parquet, newline-delimited JSON (one object per line) and the Arrow IPC
-file format (also called Feather 2). Which of them the browser shows here by itself
+Parquet, JSON (one object per line, or one array of objects) and the
+Arrow IPC file format (also called Feather 2). Which of them the browser shows here by itself
 is the grid's to say (`grid.md`, "Which addresses": JSON only when the
 user asks). Paging the grid holds no whole file in memory (see "The
 memory budget"); a sort or a filter reads the table whole, and only when
@@ -49,6 +49,9 @@ The whole interface the grid page (W6's third task) builds on:
 
 - `Table::open(path)` picks the format from the file's extension
   (`Format::from_path`); `Table::open_as(path, format)` names it.
+  `Table::open_json(file, key, stop)` opens JSON by its shape, or says
+  why it can't be a table and what can (`Unfit`; "One array of
+  objects").
 - `table.format()` and `table.schema()`: the format, and the columns'
   names and Arrow types.
 - `table.row_count()`: the number of rows. For Parquet and Arrow IPC this
@@ -117,10 +120,12 @@ pub enum Format {
 }
 ```
 
-The extensions, compared without case. `.json` is read as newline-delimited
-JSON, the form a data file in JSON usually takes; a file holding one JSON
-array, or one object spread over several lines, is an error ("not
-newline-delimited JSON", with the line).
+The extensions, compared without case. `.json`, `.ndjson` and `.jsonl`
+are all JSON (`Format::Ndjson`, named for the shape it was first read
+in), read by the shape the file has, whatever its extension: one object
+a line, or one array of objects ("One array of objects"). JSON of any
+other shape (one object over several lines, an array of numbers, a
+single value) is no table, and says what it is instead (`Unfit`).
 
 ```rust
 impl Format {
@@ -630,6 +635,11 @@ rows counted so far, `frontier` the mark just past the last row counted,
 and `done` whether the walk has reached the end. `text_schema` is the
 file's columns with every one text, which is what the readers decode.
 
+A file's records are its lines for CSV and newline-delimited JSON, or the
+items of one JSON array (`Shape::Array`, "One array of objects" below):
+the file's whole value, or the value of one key of its top-level object
+(`keyed`).
+
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shape {
@@ -655,7 +665,9 @@ as many whole rows as end within the first `SAMPLE_BYTES`. Arrow's CSV
 inference finds integers, floats, booleans, dates (`2024-01-31`) and
 timestamps, and anything else is text; its JSON inference takes the JSON
 types, so a date there is a string. A column with no value in the sample
-(a CSV with only its header, a JSON key always null) is text.
+(a CSV with only its header, a JSON key always null) is text. (This is
+newline-delimited JSON's sample; an array's columns and types are found
+as "One array of objects" says.)
 
 The types are what `schema()` reports, for the grid to align and, later,
 sort by; they are a guess from the sample, so the rows are read as text,
@@ -1108,6 +1120,8 @@ find, or the index would point into the middle of one:
   counted several, and every row after it would be the wrong one. A
   record's fields are its commas and colons, a measure of its size.
   Lines are counted at `\n`.
+- **A JSON array's items** are walked by `walk_array` ("Walking an
+  array", under "One array of objects").
 
 The loop takes the bytes that change nothing (inside a CSV field or a
 JSON string, or inside a JSON object and not a bracket) on a short path
@@ -1345,6 +1359,99 @@ impl Json {
 }
 ```
 
+## One array of objects
+
+The JSON most often meant as a table is not one object a line but one
+array of objects, often pretty-printed over many lines:
+
+```json
+[
+  {"id": 1, "name": "Ben B.", "team": "Build", "score": 91.1},
+  {"id": 2, "name": "Ada K.", "team": "Run", "remote": true}
+]
+```
+
+`Table::open_json` opens a JSON file by its shape, read from its first
+byte that isn't whitespace (after a byte order mark):
+
+- `[` whose first item is an object: one row for each item. The records
+  are the array's items (`Shape::Array`), walked by `walk_array` as a
+  line is by `walk`, so the index, the paging, the memory budget and the
+  whole read are the same as for newline-delimited JSON.
+- `{`: newline-delimited JSON (`Text::open`, "CSV and JSON"). If it is
+  not, and the object does not end on its first line, it is one object,
+  which is no table (below).
+- Anything else is no table (below).
+
+The columns are every key of the sampled items (the first `SAMPLE`
+items, or those that end within `SAMPLE_BYTES`), in the order first
+seen: the first item's keys in its order, then each key no earlier item
+had, in the order the items bring them. The types are Arrow's
+inference from the same items, as newline-delimited JSON's are, and are
+only the grid's guess for aligning, sorting and filtering: the
+cells are read as text (`AsText`), so a nested object or list is its
+compact JSON, and a number is as the file wrote it. A number too large
+for a float (`1e400`) or nesting deeper than `serde_json` follows (128)
+can't be given to Arrow's inference: that item is left out of the
+inference (its keys are still columns; a column with no other value is
+text), and its cells still show as written. A sampled item that isn't
+valid JSON is no table (below); one past the sample is the reader's
+error for its rows, as a bad line of newline-delimited JSON is.
+
+The reader is given the bytes of the items a read takes, which start
+after the array's `[` or after an item's `}`, so they begin with the
+whitespace and comma between items; Arrow's reader is given them inside
+`[` and `]` and told to make each item of a top-level array a row
+(`with_flatten`), which skips the commas. No second copy of the file is
+made: the bytes go to the reader as they are read, as for one object a
+line.
+
+The memory budget and the whole read's estimate count an item's bytes
+as they count a line's ("The memory budget"; "The whole table"): the
+whitespace of a pretty-printed file is in the bytes counted and not in
+what the reader holds, so both stay upper bounds and are only looser
+("What the bound costs" measures how much).
+
+### What isn't a table
+
+A JSON file that can't be a table is not refused bare (the Human's
+principle, solve loudly, 2026-12-09): `Unfit` says what the file is and
+what would make it one, for the grid to show with its way forward
+(`grid.md`, "The replies"): open it as text, always, and, for an object
+whose keys hold arrays of objects, open one of them as the table
+(`keys`, in the object's order, at most `MAX_KEYS`).
+
+- an empty file, or one of only whitespace;
+- an empty array: no rows to show;
+- an array whose first item isn't an object (an array of numbers,
+  strings, arrays, booleans or nulls);
+- one object spread over lines, with the keys that hold an array whose
+  first item is an object;
+- a single string, number, boolean or null;
+- not JSON: a first byte that starts no JSON value, an object the file
+  ends inside, or a sampled item that isn't valid JSON, with the line;
+- an array whose walk over the sample fails (`walk_array`): a later item
+  that isn't an object, a missing comma or one before the `]`, anything
+  after the array, a line break inside a string, an end of file inside
+  the array, with the line. Past the sample such a fault is the walk's
+  error for the count and the reads that reach it, as a bad line of
+  newline-delimited JSON is;
+- newline-delimited JSON that isn't (its first object ends on its first
+  line, and a later line isn't one object): the walk's error, "not
+  newline-delimited JSON (line N)";
+- objects with no keys at all: no columns to show.
+
+An object is read through by `scan_object`, without holding it: its
+top-level keys are followed, and a key whose value is `[` followed by `{`
+is one that can open. The scan goes to the object's end, and past it to
+the end of the file, so that "one object" is said only of a file that is
+one; it checks the table's `Stop` each megabyte, as the estimate's byte
+scan does, so a page closed while a large file is scanned stops it.
+
+`Table::open_json` with a key opens that key's array: the object is
+scanned to the key, and the array read from there, its walk ending at
+its `]` (`keyed`) rather than checking that only whitespace follows.
+
 ```rust
 pub const MAX_KEYS: usize = 20;
 
@@ -1451,6 +1558,9 @@ fn kind(byte: u8) -> Option<(&'static str, &'static str)> {
 }
 ```
 
+`next_byte` finds the first byte at or after a mark that isn't JSON's
+whitespace (space, tab, `\r`, `\n`), and its mark.
+
 ```rust
 fn next_byte(file: &File, from: Mark) -> io::Result<Option<(u8, Mark)>> {
     let mut f = file;
@@ -1476,6 +1586,9 @@ fn next_byte(file: &File, from: Mark) -> io::Result<Option<(u8, Mark)>> {
 }
 ```
 
+`one_object` says what a file starting with `{` is when it isn't
+newline-delimited JSON.
+
 ```rust
 fn one_object(file: &File, at: Mark, lines: Error, stop: &Stop) -> Unfit {
     let object = match scan_object(file, at, None, stop) {
@@ -1499,6 +1612,16 @@ fn one_object(file: &File, at: Mark, lines: Error, stop: &Stop) -> Unfit {
     Unfit { message, keys: object.keys }
 }
 ```
+
+`scan_object` reads the object starting at `at` (its `{`) through. It
+follows strings (a raw line break in one is not JSON) and brackets; at
+depth 1, a string after `{` or `,` is a key, and a value that is `[`
+followed by `{` makes the key one that can open. With `want`, it stops
+at that key's array and gives the mark just after its `[` (`found`).
+Otherwise it gives the keys found, the line the object ends on, and the
+line of anything but whitespace after it (`more`). A key longer than
+`MAX_KEY_BYTES` isn't offered. Brackets are only counted, not matched:
+the object's own reading, or Arrow's of its array, finds a mismatch.
 
 ```rust
 const MAX_KEY_BYTES: usize = 1024;
@@ -1625,6 +1748,13 @@ fn scan_object(file: &File, at: Mark, want: Option<&str>, stop: &Stop) -> std::r
 }
 ```
 
+`array_text` opens an array whose items start at `open` (just after its
+`[`): the sample's items are walked, then each is parsed once for its
+keys in order (`keys_in_order`) and once as a value for Arrow's
+inference, one at a time, so the sample is held as bytes only. Bytes
+that aren't UTF-8 are replaced in each item's text, as a read replaces
+them.
+
 ```rust
 fn array_text(file: File, open: Mark, keyed: bool) -> std::result::Result<(SchemaRef, Text), Unfit> {
     let shape = Shape::Array { keyed };
@@ -1676,6 +1806,14 @@ fn array_text(file: File, open: Mark, keyed: bool) -> std::result::Result<(Schem
 }
 ```
 
+`infer_items` runs Arrow's inference over the sample's items, parsed one
+at a time. Arrow's inference refuses some nesting that is valid JSON (a
+list holding both strings and objects); the cells of such a column are
+shown as their JSON text anyway, so when the items as they are can't be
+inferred, they are inferred again with each nested value (a top-level
+key's object or list) taken as text, and those columns are text. An item
+that isn't valid JSON is `Unfit`, with its line (the outer `Result`).
+
 ```rust
 type Inferred = std::result::Result<Schema, ArrowError>;
 
@@ -1710,6 +1848,11 @@ fn infer_items(sample: &[u8], spans: &[(usize, usize, u64)], flat: bool) -> std:
 }
 ```
 
+`keys_in_order` reads one object's top-level keys in the order written,
+skipping their values unparsed (`IgnoredAny`, which reads a number
+without converting it, so `1e400` is no error here). An item that isn't
+an object, or isn't valid JSON, gives the keys read before the fault.
+
 ```rust
 fn keys_in_order(text: &str) -> Vec<String> {
     struct Keys<'a>(&'a mut Vec<String>);
@@ -1732,6 +1875,21 @@ fn keys_in_order(text: &str) -> Vec<String> {
     keys
 }
 ```
+
+### Walking an array
+
+`walk_array` is `walk` for the items of an array, from a mark just after
+its `[` or just after an item's closing `}` (which of the two, it reads
+from the byte before the mark, as `walk` reads a `\r`). A record is one
+item, from its `{` to its `}`, the line it starts on, and its fields (its
+commas and colons). Between items only whitespace and one comma may
+stand; anything else is an error naming its line: an item that isn't an
+object, a missing comma, a raw line break in a string. The walk ends
+(`End`) at the array's `]`, and for an array that is the whole file
+(not `keyed`), only after checking that nothing but whitespace follows
+it; a file that ends first is an error. As in `walk`, strings and the
+bytes inside an item that change nothing are skipped on a short path,
+since they are most of a file.
 
 ```rust
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2269,13 +2427,20 @@ column, a filter on it and a sort of the rows it kept:
 | Arrow IPC, the rule table | 1.08 | 1.69 | 2.00 |
 | CSV, the rule table | 1.30 | 1.67 | 1.75 |
 | JSON, the rule table | 0.73 | 0.97 | 1.02 |
+| JSON, the rule table as one array, pretty-printed (97 MB) | 0.71 | 0.89 | 0.92 |
 
 The worst is 2.57, under 4.5, and the same in every run so far (2.54 to
 2.57). JSON's is the one that moves between runs: 1.02 in six runs in a
-row here, 1.17 in an earlier run of this code's predecessor, and 0.91,
+row here, 1.17 in an earlier run of this code's predecessor, 0.91,
 1.13 and 1.18 (read, sort, filter and sort) in a reviewer's run on
-another machine; the allocator's timing of returning memory may be what
-moves it. These are seven files on one machine
+another machine, and 0.92, 1.15 and 1.19 in two runs beside the array's
+(the array: 0.71, 0.89 and 0.92 in all three of its runs); the
+allocator's timing of returning memory may be what moves it. The array
+holds the same table as the lines (51 MB in use for both) at the same
+peak (about 80 MB for a read of either): its items reach Arrow's reader
+as the lines do, with no second copy, and its larger estimate (113 MB to
+87 MB, its indentation counted) makes its ratio the lower. These are
+eight files on one machine
 (Linux), not a proof: a table whose sort keys are many text columns, or
 a file shaped unlike these, can go higher, and nothing here has run on
 a Mac.
@@ -2291,6 +2456,9 @@ estimate tests in `table.tests.md`; 20,000-row files):
 |---|---|---|
 | JSON, 30 keys and one-digit values | 4.83 | 1.21 |
 | JSON, the rule table | 1.79 | 1.25 |
+| JSON, the rule table as one array, an item a line | 1.81 | 1.25 |
+| the same, pretty-printed, indented 2 spaces | 2.35 | 1.18 |
+| the same, indented with tabs | 2.35 | 1.32 |
 | CSV of one-digit numbers, 10 columns | 1.23 | 3.06 |
 | CSV, half its rows one field of 10 | 1.08 | 1.88 |
 | CSV, rows of commas only after full ones | 1.20 | |
@@ -2381,14 +2549,20 @@ doesn't say enough to bound it:
   `decode`), and a JSON value nested in an object or list is written back
   by `serde_json` (`AsText`), which escapes a raw control character (one
   below U+0020; JSON's own rules forbid them unescaped, but Arrow's reader
-  takes them) as up to 6 bytes (`\u0001`). It escapes nothing else the
+  takes them) as up to 6 bytes (`\u0001`), a tab or carriage return as
+  2 (`\t`, `\r`). It escapes nothing else the
   file doesn't already hold escaped: quotes and backslashes in a string
   are escaped in the file too, and other characters are written as they
   are. So the bound is the rows (the walk's exact count, `Text::count`)
   times the columns times 4.125, plus 5 bytes a column for each piece,
-  plus the file's bytes after the header, plus 2 bytes for each byte that
-  isn't UTF-8 and, for JSON, 5 for each control byte other than a line's
-  end (`scan`, one pass over the file counting both). A value a record
+  plus the file's bytes after the header (after an array's `[`, the rest
+  of the file, so a key's array counts what follows it too), plus 2
+  bytes for each byte that isn't UTF-8 and, for JSON, 1 for each tab or
+  carriage return and 5 for each other control byte but a line's end
+  (`scan`, one pass over the file counting them). An array's whitespace
+  between and inside its items (a pretty-printed file's indentation) is
+  in the bytes counted and not in what is held, so the bound is looser
+  there, never under. A value a record
   lacks (a short CSV row padded with nulls, a JSON object without some
   keys) costs its offset and bit with no byte in the file, which is why
   the rows and columns are counted rather than the bytes scaled. The

@@ -721,7 +721,9 @@ once it is), as a terminal's session holds its shell's output, and the
 seq of the filter its page last asked for (`filtering`): a cancel from
 the page is passed to the reader only for that filter
 (`cancels_filter`), so a page can't cancel one it never asked for, nor
-an earlier one.
+an earlier one; and the keys a not-table reply offered, as the file has
+them (`offered`), so the page's Open "key" as a table names one by its
+place and can open no key the reader didn't offer.
 
 ```rust
 struct TableView {
@@ -6864,8 +6866,19 @@ is each reply (`grid-reply`, what it answered and how many lines, a
 sort's keys and the selected row's new place, a filter's rows kept and
 the table's, the columns and choices said and the unread counts, a
 question's columns and mismatches, a failure's or refusal's text, a
+not-table's text and how many keys it offers, a
 stopped filter's seq; not the file's text), whose
 time the tests measure a scroll by.
+
+The not-table page's two ways forward (`grid.md`, "The replies") are
+main's, not the reader's. Open as text (`open-as-text`) takes the page's
+table mark off (`Ui::not_as_table`) and builds its view again, which
+`open` now builds as a web page's, showing the file as text; it acts
+only on a page marked for the grid, and is logged as `open-as-text`.
+Open "key" as a table (`open-key`, by its place in `offered`) keeps that
+key with the mark (`Ui::open_key_as_table`) and builds the view again,
+whose reader `open_table` opens on the key (`Ui::table_key`); it is
+logged as `open-key-as-table`, with the place, not the key.
 
 A sort or a filter the reader refuses (`grid::Reply::SortRefused`,
 `FilterRefused`: too large for the memory available now, Mako can't tell

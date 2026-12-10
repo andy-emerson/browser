@@ -1,8 +1,8 @@
 # Grid: the table viewer's page and the reader behind it
 
 A CSV, Parquet or Arrow IPC file opens as a page of its own kind, and a
-newline-delimited JSON file does when the user asks (Open as Table): a
-grid laid out as Excel's (W6, D228). The grid page
+JSON file of rows (one object a line, or one array of objects) does when
+the user asks (Open as Table): a grid laid out as Excel's (W6, D228). The grid page
 (`assets/table/table.html`) is one of our own trusted pages, as the
 terminal's is, and the file stays in Rust: the page is sent the file's
 columns, its row count, and only the rows it shows, and asks for more as
@@ -54,9 +54,10 @@ cards, or followed from a local page's link (`main.md`, "A table"). A
 JSON file (`is_json`) opens as it would in any browser, in WebKit's own
 view, as text; the user may then ask for it in the grid, with Open as
 Table (`ui.md`, `Ui::open_as_table`). JSON is the web's own format, read
-far more often than it is a table's file, and much of it (a pretty-printed
-object, an API's answer) is no newline-delimited table at all, which the
-grid would show only as an error.
+far more often than it is a table's file, and much of it (an API's
+answer, one object) is no table at all. Asked for one, the grid shows
+such a file's page saying what it is, with its ways forward (`not-table`,
+"The replies").
 
 Which file a grid reads is fixed here, from its page's address in the
 navigator, when its view is built (`main.md`, "A table"): the grid's page
@@ -116,6 +117,10 @@ ready, and ask for:
   the choices the user just made in the message line (`choose`, none
   unless a button was pressed: a column and `numbers`, `booleans`,
   `text`, `number` or `forget`). Its length is bounded only by the message's;
+- `open-as-text`: show the file as text instead (the not-table page's
+  button), and `open-key`: open the array the not-table page offered as
+  `index` (its place in the list sent, never the key's text). Neither
+  goes to the reader: main acts on them (`main.md`, "A table");
 - `cancel`: stop the filter asked for as `seq` (Escape while it runs).
   Main passes it on only for the filter it last saw asked
   (`TableView::filtering`, `main.md`) and gives it to the reader at once
@@ -912,6 +917,12 @@ own:
 - `failed`: the file couldn't be opened (a bad, truncated or wrong-format
   file, a file not there), with the reader's error: the page shows its
   error page instead of the grid;
+- `not-table`: a JSON file that can't be a table (`table::Unfit`): what
+  it is (`message`, inert) and the keys of its object that hold arrays
+  of objects (`keys`, each inert): the page shows its error page with a
+  button for each key, Open "key" as a table, and Open as text. The keys
+  as the file has them (`raw`) are kept for main, which opens the one a
+  button names by its place, and are never sent;
 - `refused`: the file was refused before anything of it was read (a
   `judged` file whose name now leads elsewhere, "The reader"), with why:
   the page shows its error page, saying the file was refused;
@@ -1172,8 +1183,12 @@ fn file_name(path: &Path) -> String {
 }
 ```
 
-`serve` opens the file and says so (`opened`, or `failed` or `refused`
-and the thread ends), then answers the asks (`answer`).
+`serve` opens the file and says so (`opened`, or `failed`, `not-table`
+or `refused` and the thread ends), then answers the asks (`answer`). A
+JSON file is opened by its shape (`Table::open_json`) under the reader's
+stop, so a page closed while a large object is scanned stops the scan;
+with `key` (main's, for a page whose not-table key the user chose), it
+opens that key's array.
 
 ```rust
 fn serve(
@@ -1252,6 +1267,8 @@ table's count, and a count then would be the filter's. A `cancel`
 never comes through the queue in the browser (`Reader::ask` routes it
 to `Cancels`); the queue's arm for it, which does the same, keeps the
 match whole and serves tests that send one straight to the queue.
+`open-as-text` and `open-key` are main's and never reach the reader;
+their arm does nothing.
 
 A CSV or JSON file's rows are counted once the page has been sent the
 first rows it asked for, and only while no ask is waiting: the first
