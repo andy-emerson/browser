@@ -723,8 +723,9 @@ once it is), as a terminal's session holds its shell's output, and the
 seq of the filter its page last asked for (`filtering`): a cancel from
 the page is passed to the reader only for that filter
 (`cancels_filter`), so a page can't cancel one it never asked for, nor
-an earlier one. It also holds the table's column names once the reader
-has opened it (`columns`, `None` until then), which the saved queries
+an earlier one. It also holds the table's column names as the file has
+them once the reader has opened it (`columns`, from `opened`'s `names`,
+which the page isn't sent; `None` until then), which the saved queries
 are fitted to, and the saved query its page last removed, with where it
 was (`removed`), for that page's Undo ("The saved queries", below).
 
@@ -7033,8 +7034,9 @@ impl Browser {
 The saved queries (W7 task 6; `ui::Queries`, `grid.md`, "Saved
 queries"): every filter that ran with a text, the one that ran (after a
 "compare as" rewrite, the rewritten text), is used (`ui::Queries::used`)
-when its `filtered` reply comes; a refused, failed, stopped or asked
-filter never gets there. The page's × is `forget`: the query is removed
+when its `filtered` reply comes. A refused, failed or asked filter is
+answered otherwise, and so is one cancelled, even after its last stop
+check (`grid.md`, `filtered`), so none of them is saved. The page's × is `forget`: the query is removed
 and the view keeps it, and where it was (`TableView::removed`, the last
 one only), for its Undo, `restore`, which puts it back only if the text
 is the one removed. After each change the file is written
@@ -7044,9 +7046,14 @@ is sent its suggestions (`push_queries`, `grid::suggestions`); a page is
 sent them too once it is ready and its table opened. Each is logged:
 `query-saved` with how many queries the list holds, `queries-saved` or
 `queries-save-failed` for the file, and `queries-sent` with how many of
-a table's suggestions fit it and how many don't; never a query's text.
-The suggestions themselves, the × and the Undo are the page's
-(`assets/table/table.html`).
+a table's suggestions fit it and how many don't. These events carry no
+query's text; a test-hooks build's `grid` probe does (the suggestions it
+shows), and a damaged file's notice names a line or a query's place,
+not its text (`ui.md`, "The saved queries"). The suggestions themselves,
+the × and the Undo are the page's (`assets/table/table.html`). That page
+is Mako's own, bundled and loaded in its own view, never a website's, so
+a `forget` from it, which names a query by its text, is taken as the
+user's; its `restore` puts back only what that view removed.
 
 ```rust
 impl Browser {

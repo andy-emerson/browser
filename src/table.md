@@ -4364,7 +4364,9 @@ quoted one exactly, and a bare name two columns answer to is no fit).
 named amount". In a filter every identifier is a column (a value is
 quoted or a number), so the names are every `Identifier` in the parsed
 condition, walked with a stack of its own, as a long OR chain is deep.
-Text that doesn't parse is no fit, with the parser's message.
+`condition` is the parse a filter's text and a saved query share: an
+optional `WHERE`, one condition, and nothing after it. Text that doesn't
+parse is no fit, with the parser's message.
 
 ```rust
 pub fn query_fits(text: &str, names: &[&str]) -> std::result::Result<(), String> {

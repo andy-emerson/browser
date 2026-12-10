@@ -10519,7 +10519,12 @@ text = "city = 'Oslo'"
 
 `from_toml` reads it whole: a file that isn't TOML, has another version
 or a key the format doesn't have, a query whose text is blank, or a text
-in the list twice, is damaged, with the reason.
+in the list twice, is damaged, with the reason. The reason quotes no
+query, so the pane's notice (and a test-hooks build's log of the pane)
+never shows one: TOML's own message, which can quote the file, is left
+out for the line it found the fault at, and a query is named by its
+place in the list ("query 2 is in the list twice"). The favorites'
+reasons still quote what they found (a favorite's address).
 
 ```rust
 pub const QUERIES_VERSION: u32 = 1;

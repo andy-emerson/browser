@@ -41957,7 +41957,8 @@ def scenario_table_filter_cancel():
     answers filter-stopped (the time from Escape is printed, a
     measurement of this run, not a check), then answers the clear; the
     field is empty, no message, and every row is shown, the file's first
-    rows first."""
+    rows first. The stopped filter isn't saved as a query (W7 T6); then
+    `id < 3`, left to run, is, the positive control."""
     folder = table_folder()
     n = 1_000_000
     csv = folder / "million.csv"
@@ -42417,7 +42418,9 @@ def scenario_table_filter_refused():
     with the notice "A table couldn't be filtered", acknowledge-only, its
     text "big.csv is too large to sort or filter in the memory available
     now.", and the bell counts it; the grid keeps every row, "5 rows".
-    The refused filter isn't saved as a query (W7 T6: no query-saved)."""
+    The refused filter isn't saved as a query (W7 T6: no query-saved); a
+    second launch with the memory there is runs the same filter, and it
+    is saved, the positive control."""
     folder = table_folder()
     path = folder / "big.csv"
     path.write_text(SORT_CSV)

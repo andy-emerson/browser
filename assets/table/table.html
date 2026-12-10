@@ -744,7 +744,8 @@ body { display: flex; flex-direction: column; }
   // keyCode 229 WebKit can give the Enter that commits): the field's text,
   // unless it is the filter last asked for (waiting, running or applied:
   // wanted) and no message is showing (an Undo line alone isn't one).
-  // Escape: the field and its message, the Undo line included, emptied; a filter running is cancelled (the reader stops it and
+  // Escape: the field and its message, the Undo line included, emptied;
+  // a filter running is cancelled (the reader stops it and
   // answers filter-stopped), and the filter cleared if one is applied or
   // running (else any waiting is dropped). A failure answered once Escape
   // has queued the clear isn't shown.
@@ -873,10 +874,10 @@ body { display: flex; flex-direction: column; }
   // this table first, each later one with the reason it doesn't (saved).
   // Typing in the field opens the list of those whose text holds the
   // field's, in any case (shown), under it, as the address bar's
-  // suggestions; so does Down. It is a combobox's listbox: Down and Up
-  // move the active one (active; -1 is the field itself), named to
-  // assistive technology by aria-activedescendant while the focus stays in
-  // the field; Enter or a click puts its text in the field and runs it
+  // suggestions; so does Down, its first option active, or Up, its last.
+  // It is a combobox's listbox: Down and Up move the active one (active;
+  // -1 is the field itself), named to assistive technology by
+  // aria-activedescendant while the focus stays in the field; Enter or a click puts its text in the field and runs it
   // (one that doesn't fit runs too, and the line says why it failed).
   // Escape closes the list; Escape again clears the filter, as before.
   // The list closes when the field loses the focus. A press in the list

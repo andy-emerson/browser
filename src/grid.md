@@ -937,7 +937,10 @@ own:
   gives it (Parquet and Arrow IPC; `rows`, none for CSV and JSON until
   counted), and the reader's cut, `limit` (`table::MAX_CHARS`), which
   the page no longer shows (the bar's note on a cut value went with the
-  cell's value, D255; left for task 5, as `cell` is);
+  cell's value, D255; left for task 5, as `cell` is); and, for main
+  alone, never sent to the page (`#[serde(skip)]`), the columns' names
+  as the file has them (`names`), which saved queries are fitted to
+  ("Saved queries");
 - `failed`: the file couldn't be opened (a bad, truncated or wrong-format
   file, a file not there), with the reader's error: the page shows its
   error page instead of the grid;
@@ -974,7 +977,8 @@ own:
   the bar says it, and nothing else changes;
 - `filter-refused`: a `filter` ask refused, with why, as `sort-refused`
   is, and said in a notice the same way;
-- `filter-stopped`: a `filter` ask cancelled: nothing changes.
+- `filter-stopped`: a `filter` ask cancelled, before it ended or as it
+  did (above, `filtered`): nothing changes.
 
 `script` is each as the page's own call, `window.mako.take`, with the
 reply as JSON, which is a JavaScript expression: its strings can hold no
@@ -1034,7 +1038,10 @@ impl Reply {
 The filters that ran are kept as saved queries (W7 task 6; main keeps
 the list, `ui::Queries`), and every table's page is sent them all, for
 the suggestions under its filter field. `suggestions` orders them for
-one table, whose columns are `columns`: first those that fit it
+one table, whose columns are `columns`, the file's own names (not those
+the grid shows, made inert and cut: a name of 250 characters, or one
+holding a control character, is named whole in a query that runs):
+first those that fit it
 (`table::query_fits`), then the rest, each with why not (`reason`);
 within each, the most recent first (`queries` is oldest first, as the
 file is). `queries_script` is the list as the page's own call, as a
@@ -1386,8 +1393,16 @@ fn answer(
 `sorted` answers one `sort`: the click's next state of `Sort`, kept only
 if the source sorts by it. `filtered` answers one `filter`, under its
 own cancel (`Cancels::start`); a panic on its path is caught as a
-sort's is, and a filter that ended in an error after its cancel was set
-is answered `filter-stopped`. `Sheet::filter` puts its reader's own
+sort's is, and a filter whose cancel is set when it ends, in an error
+or done (a cancel that came after its last stop check), is answered
+`filter-stopped`. One done is then undone: `Sheet::arrange` keeps what
+the new rows and order replaced (`Before`: none held, the held table
+whole for a clear, or its keys, rows and order), and `Sorts::settle`
+puts that back, or drops it once the filter is answered `filtered`. So
+a stopped filter is never reported filtered, the reader's rows are
+those it had, and main never saves it as a query. A cancel that comes
+after that last look finds the filter answered `filtered`; the clear
+the page sends with every cancel follows it. `Sheet::filter` puts its reader's own
 stop back on the table on every path out, a panic in the work included
 (caught, put back, and resumed for `filtered` to answer). A sort's
 answer carries the unread cells of its key columns (`Sorts::unread`),
