@@ -704,28 +704,58 @@ safe, if stricter than a typed address. The page can't know the
 machine's name, so such a link still shows as one on hover; only Rust
 refuses it.
 
+A refusal says why (`LinkRefused`), in the order the checks run: a
+space, control, hidden or bidi character anywhere; not a web or file
+address; no `//` after a web or file scheme; a file on another
+computer. Its words (`reason`) are what the hover shows after "Won't
+open:" (`main.md`, `hover_link`), so the hover and the refusal can't
+tell different reasons.
+
 ```rust
 pub const TERMINAL_LINK_SCHEMES: [&str; 3] = ["http", "https", "file"];
 
-pub fn terminal_link(url: &str, own_host: Option<&str>) -> Option<String> {
-    let (scheme, rest) = url.split_once(':')?;
-    let ok = rest.starts_with("//")
-        && TERMINAL_LINK_SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s))
-        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || is_hidden(c));
-    if !ok {
-        return None;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkRefused {
+    Characters,
+    NotWebOrFile,
+    NoSlashes,
+    OtherComputer,
+}
+
+impl LinkRefused {
+    pub fn reason(self) -> &'static str {
+        match self {
+            LinkRefused::Characters => "It holds a space, a control character, or a hidden or bidi character.",
+            LinkRefused::NotWebOrFile => "Only web and file addresses open from a terminal.",
+            LinkRefused::NoSlashes => "It has no // after its scheme.",
+            LinkRefused::OtherComputer => "It names a file on another computer.",
+        }
     }
+}
+
+pub fn terminal_link(url: &str, own_host: Option<&str>) -> Result<String, LinkRefused> {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control() || is_hidden(c)) {
+        return Err(LinkRefused::Characters);
+    }
+    let Some((scheme, rest)) = url.split_once(':') else { return Err(LinkRefused::NotWebOrFile) };
+    if !TERMINAL_LINK_SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
+        return Err(LinkRefused::NotWebOrFile);
+    }
+    let Some(after) = rest.strip_prefix("//") else { return Err(LinkRefused::NoSlashes) };
     if !scheme.eq_ignore_ascii_case("file") {
-        return Some(url.to_string());
+        return Ok(url.to_string());
     }
-    let after = &rest[2..];
     let (host, path) = after.find('/').map_or((after, ""), |at| after.split_at(at));
     if host.is_empty() {
-        return Some(url.to_string());
+        return Ok(url.to_string());
     }
     let local = host.eq_ignore_ascii_case("localhost")
         || own_host.is_some_and(|own| !own.is_empty() && host.eq_ignore_ascii_case(own));
-    local.then(|| format!("file://{}", if path.is_empty() { "/" } else { path }))
+    if local {
+        Ok(format!("file://{}", if path.is_empty() { "/" } else { path }))
+    } else {
+        Err(LinkRefused::OtherComputer)
+    }
 }
 ```
 
@@ -748,7 +778,7 @@ would end the authority, so it is conservative: everything from the
 first colon after `://` to the last `@` is masked, wherever a `/`, `?`
 or `#` falls in it (`https://u:p#w@x/` shows `https://u:•••@x/`), and
 the host shown is what follows that `@`. Such a link opens nothing
-(`terminal_link`), and its hover says so, and why (`link_refusal`: a
+(`terminal_link`), and its hover says so, and why (`LinkRefused`: a
 space, a control, hidden or bidi character, which a masked password
 may hold out of sight; a file on another computer; or not a web or
 file address).
@@ -822,29 +852,11 @@ pub fn link_question(url: &str) -> String {
 }
 ```
 
-```rust
-pub fn link_refusal(url: &str) -> &'static str {
-    let scheme = url.split_once(':').map(|(s, _)| s);
-    if url.chars().any(|c| c.is_whitespace() || c.is_control() || is_hidden(c)) {
-        "It holds a space, a control character, or a hidden or bidi character."
-    } else if scheme.is_some_and(|s| TERMINAL_LINK_SCHEMES.iter().any(|t| s.eq_ignore_ascii_case(t)))
-        && !url.split_once(':').is_some_and(|(_, rest)| rest.starts_with("//"))
-    {
-        "It has no // after its scheme."
-    } else if url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
-        "It names a file on another computer."
-    } else {
-        "Only web and file addresses open from a terminal."
-    }
-}
+The machine's own name is asked of the system by the wrapper
+(`own_host_name`, in `wrapper/unix.md`), and is the viewer's to give.
 
-pub fn own_host_name() -> Option<String> {
-    let mut buf = [0u8; 256];
-    // SAFETY: the buffer is valid for its length, which is what is passed.
-    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
-    let end = buf.iter().position(|&b| b == 0)?;
-    ok.then(|| String::from_utf8(buf[..end].to_vec()).ok()).flatten().filter(|h| !h.is_empty())
-}
+```rust
+pub use unix::own_host_name;
 ```
 
 ### The paste guard
@@ -1074,15 +1086,17 @@ paste guard cleans it. The items are joined by single spaces, and a
 path or link at the end is followed by one, so the cursor waits after
 it, ready for the next argument.
 
-A drop is refused, its source told nothing was dropped (`DropRefused`),
-when its text is only white space, which types nothing; when its text
-is over the paste limit (`MAX_PASTE_BYTES`), which the page would refuse
-anyway, measured here so no larger text is built into the call to the
-page; when a path's name or a link can't be typed exactly for the shell
-(`Name`, `Link`), or the shell is one Mako doesn't quote for and the
-drop holds a path or a link (`UnknownShell`, `UnknownShellLink`,
-below). All but the first say so in the terminal's notice (`to_page`): the page's own too-large
-notice, as for a paste, or words naming the shell. Where the drag started doesn't matter here, unlike on the bar
+A drop whose text is only white space makes no text (`None`), types
+nothing, and says nothing. A drop is refused (`DropRefused`) when its
+text is over the paste limit (`MAX_PASTE_BYTES`), which the page would
+refuse anyway, measured here so no larger text is built into the call
+to the page; when a path's name or a link can't be typed exactly for
+the shell (`Name`, `Link`); or when the shell is one Mako doesn't quote
+for and the drop holds a path or a link (`UnknownShell`,
+`UnknownShellLink`, below). Either way its source is told nothing was
+dropped, and a refusal says why in the terminal's notice (`to_page`):
+the page's own too-large notice, as for a paste, or words naming the
+shell. Where the drag started doesn't matter here, unlike on the bar
 and the launcher (D147): a `file:` link dragged from one of our pages
 becomes a path at the prompt, which runs nothing until the user presses
 Enter.
@@ -1136,7 +1150,6 @@ pub fn shell_kind(program: &str) -> ShellKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DropRefused {
-    Nothing,
     TooLarge,
     Name,
     Link,
@@ -1145,23 +1158,22 @@ pub enum DropRefused {
 }
 
 impl DropRefused {
-    pub fn to_page(&self, shell: &str) -> Option<ToPage> {
+    pub fn to_page(&self, shell: &str) -> ToPage {
         let name = shell.rsplit('/').next().unwrap_or(shell);
         match self {
-            DropRefused::Nothing => None,
-            DropRefused::TooLarge => Some(ToPage::TooLarge),
-            DropRefused::Name => Some(ToPage::Notice(format!(
+            DropRefused::TooLarge => ToPage::TooLarge,
+            DropRefused::Name => ToPage::Notice(format!(
                 "Drop refused: this file's name can't be typed exactly for {name}, so nothing was typed."
-            ))),
-            DropRefused::Link => Some(ToPage::Notice(format!(
+            )),
+            DropRefused::Link => ToPage::Notice(format!(
                 "Drop refused: this link can't be typed exactly for {name}, so nothing was typed."
-            ))),
-            DropRefused::UnknownShell => Some(ToPage::Notice(format!(
+            )),
+            DropRefused::UnknownShell => ToPage::Notice(format!(
                 "Drop refused: {name}, this terminal's shell, isn't one Mako can quote a file's name for, so nothing was typed."
-            ))),
-            DropRefused::UnknownShellLink => Some(ToPage::Notice(format!(
+            )),
+            DropRefused::UnknownShellLink => ToPage::Notice(format!(
                 "Drop refused: {name}, this terminal's shell, isn't one Mako can quote a link for, so nothing was typed."
-            ))),
+            )),
         }
     }
 }
@@ -1174,7 +1186,7 @@ pub enum Selection {
 
 pub const SELECTION_NOT_TEXT: &str = "Paste refused: the selection isn't text.";
 
-pub fn dropped_text(items: &[String], dropped_as_text: bool, shell: ShellKind) -> Result<String, DropRefused> {
+pub fn dropped_text(items: &[String], dropped_as_text: bool, shell: ShellKind) -> Result<Option<String>, DropRefused> {
     let mut text = String::new();
     let mut last_was_word = false;
     for item in items {
@@ -1196,11 +1208,11 @@ pub fn dropped_text(items: &[String], dropped_as_text: bool, shell: ShellKind) -
         text.push(' ');
     }
     if text.trim().is_empty() {
-        Err(DropRefused::Nothing)
+        Ok(None)
     } else if text.len() > MAX_PASTE_BYTES {
         Err(DropRefused::TooLarge)
     } else {
-        Ok(text)
+        Ok(Some(text))
     }
 }
 ```

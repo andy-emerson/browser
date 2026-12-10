@@ -110,6 +110,20 @@ pub(super) fn can_execute(path: &std::path::Path) -> bool {
 }
 ```
 
+`own_host_name` asks the system for this machine's name (`gethostname`),
+for the viewer's terminal links (`viewer.md`, `terminal_link`): none if
+the call fails, the name isn't UTF-8, or it is empty.
+
+```rust
+pub fn own_host_name() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer is valid for its length, which is what is passed.
+    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+    let end = buf.iter().position(|&b| b == 0)?;
+    ok.then(|| String::from_utf8(buf[..end].to_vec()).ok()).flatten().filter(|h| !h.is_empty())
+}
+```
+
 `wait` blocks, with no timeout, until the master is ready for `events` or
 the terminal is closed. The close is checked first, so a busy shell whose
 master is always ready can't hold it off. A wait interrupted by a signal is
