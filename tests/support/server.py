@@ -2668,6 +2668,11 @@ def make_handler(port):
                        "try { history.pushState(null, '', location.pathname + location.search + '&pushed=1');"
                        " fetch('/report/pushed', { keepalive: true }); }"
                        " catch (e) { fetch('/report/push-refused', { keepalive: true }); }")
+                    + ("" if not q.get("img") else
+                       # &img=<gate>: an image held until the harness
+                       # releases <gate>, so the page commits but doesn't
+                       # finish loading.
+                       f"document.body.appendChild(Object.assign(new Image(), {{ src: '/hold/' + {json.dumps(q.get('img')[0])} }}));")
                     + ("" if q.get("report") != ["1"] else
                        # &report=1: the page reports each click and
                        # auxclick on its link, its button and the
@@ -2678,9 +2683,9 @@ def make_handler(port):
                        # where it doesn't know the name). Every report is
                        # numbered in the page's own order (n).
                        "let reportN = 0; const held = (e, m) => { try { return +e.getModifierState(m); } catch (x) { return 0; } };"
-                       "for (const t of ['click', 'auxclick']) document.getElementById('a').addEventListener(t, (e) => "
+                       "for (const t of ['click', 'auxclick', 'pointerdown', 'pointerup']) document.getElementById('a').addEventListener(t, (e) => "
                        "fetch(`/report/link-${t}?button=${e.button}&ctrl=${+e.ctrlKey}&shift=${+e.shiftKey}"
-                       "&alt=${+e.altKey}&meta=${+e.metaKey}&prevented=${+e.defaultPrevented}&n=${++reportN}`, { keepalive: true }));"
+                       "&alt=${+e.altKey}&meta=${+e.metaKey}&prevented=${+e.defaultPrevented}&n=${++reportN}&at=${Date.now()}`, { keepalive: true }));"
                        "addEventListener('keydown', (e) => fetch(`/report/link-keydown?key=${encodeURIComponent(e.key)}"
                        "&meta=${held(e, 'Meta')}&os=${held(e, 'OS')}&super=${held(e, 'Super')}&n=${++reportN}`, { keepalive: true }), true);")
                     + ("" if not swap else

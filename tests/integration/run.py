@@ -3985,6 +3985,11 @@ def scenario_page_file_links_modifiers():
        answer is held (/hold/<gate>, answered only once released, so
        nothing commits) is under way when the still-shown link page's
        file: link is clicked: it asks, as on any page shown.
+    6. The same while the shown page hasn't finished loading (its image
+       held): WebKitGTK finishes the old load at once as the browser's
+       navigation starts, with the requested address; the click still
+       asks. A press on a page still loading reaches it only at the next
+       press (WebKitGTK; probed), so the step clicks twice.
 
     A press vouching for a second click (the script forgets the noted
     press at every click from a pointer, a Shift- or Alt-click among
@@ -3994,7 +3999,7 @@ def scenario_page_file_links_modifiers():
     from urllib.parse import quote
     reset_server_log()
     fpage = file_page()
-    link = lambda tag: "https://public.test:8443/link?report=1&to=" + quote(f"{fpage}?{tag}", safe="")
+    link = lambda tag, extra="": "https://public.test:8443/link?report=1&to=" + quote(f"{fpage}?{tag}", safe="") + extra
     seen = {}
 
     def spot(wid):
@@ -4147,12 +4152,51 @@ def scenario_page_file_links_modifiers():
                                      and e["detail"]["entry"] == "e1" and "/hold/" in e["detail"]["url"]
                                      and not e["detail"]["started"]]
         direct_get(f"http://127.0.0.1:8080/release/{gate}")
+        # 6. A page committed but unfinished (its image held), then a
+        # navigation the browser asks for, held too.
+        img, gate2 = f"pfx-img-{time.time_ns()}", f"pfx-held2-{time.time_ns()}"
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": link("pfx-unfinished", f"&img={img}")}):
+            return
+        seen["img_held"] = wait_server(lambda p: p == f"/hold/{img}", "the page's held image asked for", after=t)
+        if not seen["img_held"]:
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": f"https://public.test:8443/hold/{gate2}"}):
+            return
+        seen["held2"] = wait_server(lambda p: p == f"/hold/{gate2}", "the second held page asked for", after=t)
+        watch_on(time.time(), 0.5)  # both stay pending
+        t = seen["t_unfinished"] = spot(wid)
+        if not placed(t, "the click on the unfinished page"):
+            return
+        xdo("click", "1")
+        # WebKitGTK passes a press on a page still loading to the page only
+        # at the next press (probed: a move or a key doesn't), so a second
+        # click, a second later, brings the first.
+        watch_on(time.time(), 1.0)
+        spot(wid)
+        xdo("click", "1")
+        seen["unfinished_click"] = reported("click", t, button="0")
+        seen["unfinished_asked"] = dismiss_asked(st, t, "the click on the unfinished page")
+        watch_on(time.time(), 1.0)
+        seen["t_unfinished_end"] = time.time()
+        direct_get(f"http://127.0.0.1:8080/release/{gate2}")
+        direct_get(f"http://127.0.0.1:8080/release/{img}")
 
     log = steps_run(link("pfx-plain"), drive)
     ev = events(log) if log else []
     check("page file links, modifiers: control: the held page was asked for, the click reached the shown page, and "
           "the held page hadn't loaded when the click asked", bool(seen.get("held")) and bool(seen.get("pending_click"))
           and seen.get("pending_still") is True, (seen.get("held"), seen.get("pending_click"), seen.get("pending_still")))
+    unheard = [e["detail"] for e in ev if e["event"] == "file-link" and e["detail"].get("heard") is False
+               and seen.get("t_unfinished", float("inf")) <= e["t"] < seen.get("t_unfinished_end", 0)]
+    check("page file links, modifiers: control: the unfinished page's image and the second held page were asked "
+          "for, and the click reached the page", bool(seen.get("img_held")) and bool(seen.get("held2"))
+          and bool(seen.get("unfinished_click")), (seen.get("img_held"), seen.get("held2"), seen.get("unfinished_click")))
+    ua = (seen.get("unfinished_asked") or {}).get("detail") or {}
+    check("page file links, modifiers: on a page shown but unfinished, with a navigation pending, a click on its "
+          "file: link asks, and no report is unheard", ua.get("url") == f"{fpage}?pfx-unfinished" and not unheard,
+          (ua, unheard))
     pa = (seen.get("pending_asked") or {}).get("detail") or {}
     check("page file links, modifiers: a click on the shown page's file: link while a navigation is pending asks",
           pa.get("url") == f"{fpage}?pfx-pending", pa)

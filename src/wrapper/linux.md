@@ -1290,27 +1290,39 @@ it was.
 #[derive(Default)]
 struct ShownAddress {
     shown: String,
-    committed: bool,
+    moving: Option<String>,
 }
 
 impl ShownAddress {
     fn load(&mut self, event: webkit2gtk::LoadEvent, uri: &str) {
         use webkit2gtk::LoadEvent;
         match event {
-            LoadEvent::Started => self.committed = false,
+            LoadEvent::Started => self.moving = None,
             LoadEvent::Committed => {
                 self.shown = uri.to_string();
-                self.committed = true;
+                self.moving = None;
             }
-            LoadEvent::Finished if self.committed => self.shown = uri.to_string(),
             _ => {}
         }
     }
 
     fn moved(&mut self, uri: &str, loading: bool) {
-        if !loading {
+        if loading {
+            self.moving = Some(uri.to_string());
+        } else {
             self.shown = uri.to_string();
+            self.moving = None;
         }
+    }
+
+    fn settled(&mut self) {
+        if let Some(uri) = self.moving.take() {
+            self.shown = uri;
+        }
+    }
+
+    fn pages(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.shown.as_str()).chain(self.moving.as_deref())
     }
 }
 ```
@@ -1350,7 +1362,7 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
         }
         if text.starts_with("W\t") {
             let Some(link) = super::web_file_link(&text) else { return };
-            let heard = web_report_heard(&link, &page_shown.borrow().shown);
+            let heard = page_shown.borrow().pages().any(|page| web_report_heard(&link, page));
             crate::testlog::event!("file-link", { "url": link.url, "how": "web", "heard": heard });
             if heard {
                 file_link(link);
@@ -1408,9 +1420,15 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
         let uri = view.uri().map(|u| u.to_string()).unwrap_or_default();
         loads.borrow_mut().load(event, &uri);
     });
+    let moves = shown.clone();
     webview.connect_uri_notify(move |view| {
         let uri = view.uri().map(|u| u.to_string()).unwrap_or_default();
-        shown.borrow_mut().moved(&uri, view.is_loading());
+        moves.borrow_mut().moved(&uri, view.is_loading());
+    });
+    webview.connect_is_loading_notify(move |view| {
+        if !view.is_loading() {
+            shown.borrow_mut().settled();
+        }
     });
     let held: Rc<RefCell<HeldPresses>> = Rc::default();
     let released = held.clone();

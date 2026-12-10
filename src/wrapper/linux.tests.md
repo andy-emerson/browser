@@ -329,24 +329,38 @@ or a `pushState` is lost.
 #[test]
 fn the_page_shown_is_the_committed_one_and_follows_pushstate() {
     use webkit2gtk::LoadEvent;
+    let shown = |a: &ShownAddress| a.pages().map(String::from).collect::<Vec<_>>();
     let mut a = ShownAddress::default();
     a.moved("https://x.test/a", true);
     a.load(LoadEvent::Started, "https://x.test/a");
     a.load(LoadEvent::Committed, "https://x.test/a");
     a.moved("https://x.test/a?early=1", true);
+    assert_eq!(shown(&a), ["https://x.test/a", "https://x.test/a?early=1"], "pushState while the page loads");
     a.load(LoadEvent::Finished, "https://x.test/a?early=1");
-    assert_eq!(a.shown, "https://x.test/a?early=1", "pushState while the page loaded, taken as it finished");
+    a.settled();
+    assert_eq!(shown(&a), ["https://x.test/a?early=1"], "taken once the view stops loading");
     a.moved("https://x.test/a?pushed=1", false);
-    assert_eq!(a.shown, "https://x.test/a?pushed=1", "pushState, not loading");
+    assert_eq!(shown(&a), ["https://x.test/a?pushed=1"], "pushState, not loading");
+    // A new load the browser asks for: the address moves first.
     a.moved("https://x.test/slow", true);
     a.load(LoadEvent::Started, "https://x.test/slow");
     a.load(LoadEvent::Redirected, "https://y.test/b");
     a.moved("https://y.test/b", true);
-    assert_eq!(a.shown, "https://x.test/a?pushed=1", "a pending load: the old page is still shown");
+    a.load(LoadEvent::Started, "https://y.test/b");
+    assert_eq!(shown(&a), ["https://x.test/a?pushed=1"], "a pending load: the old page is still shown");
+    // It fails: the address goes back once the view stops loading.
     a.load(LoadEvent::Finished, "https://y.test/b");
-    assert_eq!(a.shown, "https://x.test/a?pushed=1", "it finished without committing: still the old page");
+    a.moved("https://x.test/a?pushed=1", false);
+    assert_eq!(shown(&a), ["https://x.test/a?pushed=1"], "failed: still the old page");
     a.load(LoadEvent::Started, "https://y.test/c");
     a.load(LoadEvent::Committed, "https://y.test/c");
-    assert_eq!(a.shown, "https://y.test/c");
+    assert_eq!(shown(&a), ["https://y.test/c"]);
+    // The shown page committed but unfinished (an image held), and a new
+    // load asked for: WebKitGTK moves the address, then finishes the old
+    // load at once (Finished, with the new address), then starts the new.
+    a.moved("https://z.test/held", true);
+    a.load(LoadEvent::Finished, "https://z.test/held");
+    a.load(LoadEvent::Started, "https://z.test/held");
+    assert_eq!(shown(&a), ["https://y.test/c"], "the old load finishing takes no address that hasn't committed");
 }
 ```
