@@ -3988,8 +3988,11 @@ def scenario_page_file_links_modifiers():
     6. The same while the shown page hasn't finished loading (its image
        held): WebKitGTK finishes the old load at once as the browser's
        navigation starts, with the requested address; the click still
-       asks. A press on a page still loading reaches it only at the next
-       press (WebKitGTK; probed), so the step clicks twice.
+       asks. WebKitGTK can hold a press on a page still loading until
+       the next press (probed; sometimes the first click arrives at
+       once), so the step clicks twice.
+    7. A page that changes its address by pushState while it still loads
+       (its image held): a click on its file: link is heard and asks.
 
     A press vouching for a second click (the script forgets the noted
     press at every click from a pointer, a Shift- or Alt-click among
@@ -4182,6 +4185,28 @@ def scenario_page_file_links_modifiers():
         seen["t_unfinished_end"] = time.time()
         direct_get(f"http://127.0.0.1:8080/release/{gate2}")
         direct_get(f"http://127.0.0.1:8080/release/{img}")
+        # 7. A page that changes its address by pushState while it still
+        # loads (its image held): a click on its file: link is heard.
+        img3 = f"pfx-img3-{time.time_ns()}"
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": link("pfx-pushing", f"&push=1&img={img3}")}):
+            return
+        seen["pushed7"] = wait_server(lambda p: p == "/report/pushed", "the page's pushState", after=t)
+        seen["img7"] = wait_server(lambda p: p == f"/hold/{img3}", "its held image asked for", after=t)
+        watch_on(time.time(), 0.5)  # the page stays loading
+        t = seen["t_pushing"] = spot(wid)
+        if not placed(t, "the click on the pushing page"):
+            return
+        xdo("click", "1")
+        # A press on a page still loading can reach it only at the next
+        # press (WebKitGTK), so a second click, a second later.
+        watch_on(time.time(), 1.0)
+        spot(wid)
+        xdo("click", "1")
+        seen["pushing_asked"] = dismiss_asked(st, t, "the click on the pushing page")
+        watch_on(time.time(), 1.0)
+        seen["t_pushing_end"] = time.time()
+        direct_get(f"http://127.0.0.1:8080/release/{img3}")
 
     log = steps_run(link("pfx-plain"), drive)
     ev = events(log) if log else []
@@ -4197,6 +4222,14 @@ def scenario_page_file_links_modifiers():
     check("page file links, modifiers: on a page shown but unfinished, with a navigation pending, a click on its "
           "file: link asks, and no report is unheard", ua.get("url") == f"{fpage}?pfx-unfinished" and not unheard,
           (ua, unheard))
+    heard7 = [e["detail"].get("heard") for e in ev if e["event"] == "file-link"
+              and seen.get("t_pushing", float("inf")) <= e["t"] < seen.get("t_pushing_end", 0)]
+    check("page file links, modifiers: control: the page changed its address by pushState and its image was held",
+          bool(seen.get("pushed7")) and bool(seen.get("img7")), (seen.get("pushed7"), seen.get("img7")))
+    pu = (seen.get("pushing_asked") or {}).get("detail") or {}
+    check("page file links, modifiers: on a page that changed its address by pushState while it still loads, a "
+          "click on its file: link is heard and asks", pu.get("url") == f"{fpage}?pfx-pushing" and heard7
+          and False not in heard7, (pu, heard7))
     pa = (seen.get("pending_asked") or {}).get("detail") or {}
     check("page file links, modifiers: a click on the shown page's file: link while a navigation is pending asks",
           pa.get("url") == f"{fpage}?pfx-pending", pa)

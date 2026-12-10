@@ -3263,6 +3263,15 @@ define_class!(
 );
 ```
 
+`navigation_asked` is told before each navigation the browser asks of a
+page's view (`main.md`, `user_navigates`). The Linux handler of a page's
+`file:` link reports uses it; here the handler asks WebKit for the
+frame, so it does nothing.
+
+```rust
+pub fn navigation_asked(_view: &WebView) {}
+```
+
 `current_url` is the view's address as WebKit has it, or empty before its
 first page has committed, when WKWebView has none. It reads WKWebView's
 own `URL` rather than wry's `url()`, which panics on a view with no

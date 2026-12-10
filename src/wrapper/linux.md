@@ -1298,40 +1298,68 @@ started makes it the page shown (`settled`).
 #[derive(Default)]
 struct ShownAddress {
     shown: String,
-    moving: Option<String>,
+    own: Option<String>,
+    navigating: bool,
 }
 
 impl ShownAddress {
+    fn asked(&mut self) {
+        self.navigating = true;
+        self.own = None;
+    }
+
     fn load(&mut self, event: webkit2gtk::LoadEvent, uri: &str) {
         use webkit2gtk::LoadEvent;
         match event {
-            LoadEvent::Started => self.moving = None,
+            LoadEvent::Started => {
+                self.navigating = true;
+                self.own = None;
+            }
             LoadEvent::Committed => {
                 self.shown = uri.to_string();
-                self.moving = None;
+                self.navigating = false;
+                self.own = None;
             }
             _ => {}
         }
     }
 
     fn moved(&mut self, uri: &str, loading: bool) {
-        if loading {
-            self.moving = Some(uri.to_string());
-        } else {
+        if !loading {
             self.shown = uri.to_string();
-            self.moving = None;
+            self.own = None;
+        } else if !self.navigating {
+            self.own = Some(uri.to_string());
         }
     }
 
-    fn settled(&mut self) {
-        if let Some(uri) = self.moving.take() {
+    fn stopped(&mut self) {
+        self.navigating = false;
+        if let Some(uri) = self.own.take() {
             self.shown = uri;
         }
     }
 
     fn pages(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.shown.as_str()).chain(self.moving.as_deref())
+        std::iter::once(self.shown.as_str()).chain(self.own.as_deref())
     }
+}
+
+type ShownOf = (glib::WeakRef<webkit2gtk::WebView>, Rc<RefCell<ShownAddress>>);
+
+thread_local! {
+    static SHOWN_ADDRESSES: RefCell<Vec<ShownOf>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn navigation_asked(view: &WebView) {
+    let webview = view.webview();
+    SHOWN_ADDRESSES.with(|all| {
+        let mut all = all.borrow_mut();
+        all.retain(|(v, _)| v.upgrade().is_some());
+        if let Some((_, shown)) = all.iter().find(|(v, _)| v.upgrade().as_ref() == Some(&webview)) {
+            shown.borrow_mut().asked();
+        }
+    });
 }
 ```
 
@@ -1357,6 +1385,7 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
     manager.register_script_message_handler_in_world(GUARD_HANDLER, super::ANCHORING_WORLD);
     let (told, now) = (stopping.clone(), place.clone());
     let shown: Rc<RefCell<ShownAddress>> = Rc::default();
+    SHOWN_ADDRESSES.with(|all| all.borrow_mut().push((webview.downgrade(), shown.clone())));
     let page_shown = shown.clone();
     manager.connect_script_message_received(Some(GUARD_HANDLER), move |_, result| {
         let Some(text) = result.js_value().map(|value| value.to_str()) else {
@@ -1435,7 +1464,7 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
     });
     webview.connect_is_loading_notify(move |view| {
         if !view.is_loading() {
-            shown.borrow_mut().settled();
+            shown.borrow_mut().stopped();
         }
     });
     let held: Rc<RefCell<HeldPresses>> = Rc::default();
