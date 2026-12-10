@@ -42303,7 +42303,14 @@ LOOK_CUT = "c" * 10050
 LOOK_WORDS = " ".join(("genie", "table", "value", "wraps", "grows", "column", "quick", "brown", "fox", "browser")[i % 10]
                       for i in range(600))
 LOOK_SHORTISH = "a value a little longer than its cell"
+LOOK_PARA = " ".join(LOOK_WORDS.split()[:80])
 LOOK_MEASURE = 70
+
+
+def look_centred(full, area):
+    """Whether the grown cell's centre is the data area's, within 2 px each way."""
+    return bool(full) and bool(area) and abs(full["rect"][0] + full["rect"][2] / 2 - (area[0] + area[2]) / 2) < 2 \
+        and abs(full["rect"][1] + full["rect"][3] / 2 - (area[1] + area[3]) / 2) < 2
 
 
 def look_measured(full, cell, ch, area=None):
@@ -42453,7 +42460,7 @@ def scenario_table_look():
     path = folder / "look.csv"
     lines = ["id,name,note,d,e,f"]
     for r in range(300):
-        name = {2: LOOK_MEDIUM, 8: LOOK_CUT, 14: LOOK_SHORTISH}.get(r, f"n{r}")
+        name = {2: LOOK_MEDIUM, 8: LOOK_CUT, 14: LOOK_SHORTISH, 25: LOOK_PARA}.get(r, f"n{r}")
         note = {5: LOOK_LONG, 10: "", 12: LOOK_WORDS}.get(r, f"short{r}")
         lines.append(f"{r + 1},{name},{note},d{r},e{r},f{r}")
     path.write_text("\n".join(lines) + "\n")
@@ -42499,12 +42506,20 @@ def scenario_table_look():
             seen["cut item"] = cut
         table_shot("table-look-band", mark)
         seen["keys"] = look_keys(st, ["Down", "Right"], 4, 2, "look keys")
+        mark = table_mark()
         t = grid_click(wid, seen["keys"], 12, 2)
         if t is None:
             return
         seen["words"] = look_settled(st, look_cell(st, t, "look words", 12, 2), "look words")
+        table_shot("table-look-scrolling", mark)
         seen["shortish"] = look_settled(st, look_keys(st, ["Down", "Down", "Left"], 14, 1, "look shortish"), "look shortish")
-        t = grid_click(wid, seen["shortish"], 2, 1)
+        t = grid_click(wid, seen["shortish"], 25, 1)
+        if t is None:
+            return
+        mark = table_mark()
+        seen["para"] = look_settled(st, look_cell(st, t, "look para", 25, 1), "look para")
+        table_shot("table-look-fitting", mark)
+        t = grid_click(wid, seen["para"], 2, 1)
         if t is None:
             return
         seen["medium"] = look_settled(st, look_cell(st, t, "look medium", 2, 1), "look medium")
@@ -42538,7 +42553,7 @@ def scenario_table_look():
                                       and "col" in e["detail"],
                                       "the next cell asked for after Escape in the box", after=t)
         seen["asks after escape"] = [e["detail"] for e in events(CURRENT.get("log")) if e["event"] == "grid-ask" and e["t"] >= t]
-        g = look_keys(st, ["Left"], 5, 2, "look back")
+        g = look_settled(st, look_keys(st, ["Left"], 5, 2, "look back"), "look back")
         full = grid_item(g, "full", None, None)
         if not full:
             check("tables: control: the box drawn to drag in", False)
@@ -42562,7 +42577,7 @@ def scenario_table_look():
         xdo("key", "Right")
         seen["after drag"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "col" in e["detail"],
                                     "the next cell asked for after a drag in the box", after=t)
-        g = look_keys(st, ["Left"], 5, 2, "look wheel")
+        g = look_settled(st, look_keys(st, ["Left"], 5, 2, "look wheel"), "look wheel")
         full = grid_item(g, "full", None, None)
         if not full:
             return
@@ -42696,7 +42711,7 @@ def scenario_table_look():
         clampf = lambda v, lo, hi: max(lo, min(v, hi))
         # Grown about the cell's own centre, then moved toward the area's
         # centre only as far as it must to lie in the area.
-        toward = abs(x - clampf(cx - w / 2, area[0], area[2] - w)) < 1 and abs(y - clampf(cy - h / 2, area[1], area[3] - h)) < 1 \
+        toward = abs(x - clampf(cx - w / 2, area[0], area[2] - w)) < 1 and abs(y - clampf(cell["rect"][1], area[1], area[3] - h)) < 1 \
             and abs(fx - ax) < abs(cx - ax) - 1
     check(f"{label}: a value longer than its cell: the cell grows over its own place, wider, about its own centre and "
           "moved toward the grid's centre just as far as it must to stay in view (B3 is near the left edge), the whole "
@@ -42718,9 +42733,22 @@ def scenario_table_look():
           ok and full.get("text") == LOOK_WORDS and look_measured(full, cell, g.get("ch"), area)
           and abs(full["rect"][1] - area[1]) < 1 and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1
           and full["size"][1] > full["size"][3] and full["size"][0] <= full["size"][2] and grid_full_inside(g, full)
+          and look_centred(full, area),
+          (full.get("rect"), full.get("size"), cell.get("rect"), area, g.get("ch")))
+    g = seen.get("para") or {}
+    full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 25, 1) or {}, grid_area(g)
+    ok = bool(full) and bool(cell) and bool(area)
+    check(f"{label}: control: B26's wrapped value would fit centred on its cell but not hanging from its top",
+          ok and cell["rect"][1] + full["rect"][3] > area[3] + 1
+          and cell["rect"][1] + cell["rect"][3] / 2 + full["rect"][3] / 2 < area[3] - 1,
+          (full.get("rect"), cell.get("rect"), area))
+    check(f"{label}: a wrapped value that fits, near the bottom (B26): the cell grows down from its row, moved up only as "
+          "far as it must: its bottom on the area's, its width the measure's at most, sideways about its own centre",
+          ok and full.get("text") == LOOK_PARA and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1
+          and full["size"][1] <= full["size"][3] and look_measured(full, cell, g.get("ch"))
           and abs(full["rect"][0] - max(area[0], min(cell["rect"][0] + cell["rect"][2] / 2 - full["rect"][2] / 2,
                                                        area[2] - full["rect"][2]))) < 1,
-          (full.get("rect"), full.get("size"), cell.get("rect"), area, g.get("ch")))
+          (full.get("rect"), full.get("size"), cell.get("rect"), area))
     g = seen.get("shortish") or {}
     full, cell = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 14, 1) or {}
     check(f"{label}: a value longer than its cell but within the measure stays one line, as wide as the value",
@@ -42736,7 +42764,8 @@ def scenario_table_look():
     full = grid_item(g, "full", None, None) or {}
     area = grid_area(g)
     fills = bool(full) and bool(area) and look_measured(full, grid_item(g, "cell", 5, 2), g.get("ch"), area) \
-        and abs(full["rect"][1] - area[1]) < 1 and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1 and grid_full_inside(g, full)
+        and abs(full["rect"][1] - area[1]) < 1 and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1 and grid_full_inside(g, full) \
+        and look_centred(full, area)
     check(f"{label}: a value too long for the grid's visible area: the cell is the measure wide (0.9 of it at least) and "
           "the area's height, and the value wraps and scrolls within it; hidden from assistive technology until it has "
           "the focus",
@@ -42751,7 +42780,7 @@ def scenario_table_look():
           "sees it the area's height and the measure's width at most, no transition run or running",
           st_.get("reduced") is True and bool(sa) and bool(sf) and not sf.get("growing") and sf.get("grown") == 0
           and look_measured(sf, grid_item(st_, "cell", 5, 2), st_.get("ch"), sa)
-          and abs(sf["rect"][1] - sa[1]) < 1 and abs(sf["rect"][1] + sf["rect"][3] - sa[3]) < 1,
+          and abs(sf["rect"][1] - sa[1]) < 1 and abs(sf["rect"][1] + sf["rect"][3] - sa[3]) < 1 and look_centred(sf, sa),
           (st_.get("reduced"), sf.get("rect"), sa, sf.get("growing"), sf.get("grown")))
     g = seen.get("word") or {}
     full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 8, 1) or {}, grid_area(g)
