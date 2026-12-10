@@ -116,6 +116,10 @@ ready, and ask for:
   the choices the user just made in the message line (`choose`, none
   unless a button was pressed: a column and `numbers`, `booleans`,
   `text`, `number` or `forget`). Its length is bounded only by the message's;
+- `forget`: remove the saved query whose text is `text` (its × in the
+  suggestions), and `restore`: put back the one this page last removed,
+  if its text is `text` (Undo). Main answers both ("Saved queries");
+  neither goes to the reader.
 - `cancel`: stop the filter asked for as `seq` (Escape while it runs).
   Main passes it on only for the filter it last saw asked
   (`TableView::filtering`, `main.md`) and gives it to the reader at once
@@ -142,6 +146,8 @@ pub enum GridMessage {
         choose: Vec<Chosen>,
     },
     Cancel { seq: u64 },
+    Forget { text: String },
+    Restore { text: String },
 }
 ```
 
@@ -990,6 +996,43 @@ impl Reply {
 }
 ```
 
+## Saved queries
+
+The filters that ran are kept as saved queries (W7 task 6; main keeps
+the list, `ui::Queries`), and every table's page is sent them all, for
+the suggestions under its filter field. `suggestions` orders them for
+one table, whose columns are `columns`: first those that fit it
+(`table::query_fits`), then the rest, each with why not (`reason`);
+within each, the most recent first (`queries` is oldest first, as the
+file is). `queries_script` is the list as the page's own call, as a
+reply is (`queries`).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Suggestion {
+    pub text: String,
+    pub fits: bool,
+    pub reason: Option<String>,
+}
+
+pub fn suggestions<'a>(queries: impl DoubleEndedIterator<Item = &'a str>, columns: &[&str]) -> Vec<Suggestion> {
+    let (mut fit, mut rest) = (Vec::new(), Vec::new());
+    for text in queries.rev() {
+        match table::query_fits(text, columns) {
+            Ok(()) => fit.push(Suggestion { text: text.to_string(), fits: true, reason: None }),
+            Err(why) => rest.push(Suggestion { text: text.to_string(), fits: false, reason: Some(inert(&why)) }),
+        }
+    }
+    fit.extend(rest);
+    fit
+}
+
+pub fn queries_script(list: &[Suggestion]) -> String {
+    let json = serde_json::json!({ "type": "queries", "list": list });
+    format!("window.mako && window.mako.take({json});")
+}
+```
+
 ## The reader
 
 Each grid has a reader: a thread of its own that holds the `Table` and
@@ -1282,7 +1325,7 @@ fn answer(
                     reply(done);
                 }
                 GridMessage::Cancel { seq } => cancels.cancel(seq),
-                GridMessage::Ready {} => {}
+                GridMessage::Ready {} | GridMessage::Forget { .. } | GridMessage::Restore { .. } => {}
             }
         }
         if let Some(GridMessage::Cell { seq, row, col }) = cell {

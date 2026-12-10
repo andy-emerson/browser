@@ -10450,6 +10450,177 @@ pub fn shell_shown(program: &str) -> String {
 }
 ```
 
+## The saved queries
+
+Every filter a table ran is a saved query (W7 task 6): one list for every
+table, kept in `queries.toml` in the data folder, beside
+`favorites.toml`. A query is its `name` and its `text`; it is named by
+its text (the name is there for a later renaming). The list is in order
+of use, the most recent last, with no cap; a text is in it once
+(`used` moves a query used again to the end). `remove` takes one out
+and says where it was, so `restore` can put it back there (Undo); a text
+already back in the list (run again since) isn't put in twice.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Query {
+    pub name: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Queries {
+    list: Vec<Query>,
+}
+
+impl Queries {
+    pub fn list(&self) -> &[Query] {
+        &self.list
+    }
+
+    pub fn used(&mut self, text: &str) {
+        let query = match self.list.iter().position(|q| q.text == text) {
+            Some(at) => self.list.remove(at),
+            None => Query { name: text.to_string(), text: text.to_string() },
+        };
+        self.list.push(query);
+    }
+
+    pub fn remove(&mut self, text: &str) -> Option<(usize, Query)> {
+        let at = self.list.iter().position(|q| q.text == text)?;
+        Some((at, self.list.remove(at)))
+    }
+
+    pub fn restore(&mut self, at: usize, query: Query) -> bool {
+        if self.list.iter().any(|q| q.text == query.text) {
+            return false;
+        }
+        self.list.insert(at.min(self.list.len()), query);
+        true
+    }
+}
+```
+
+`queries.toml` is TOML with its format's version first, as the
+favorites' file is: version 1, one `[[query]]` table per query, oldest
+first. An empty list is the version alone.
+
+```toml
+version = 1
+
+[[query]]
+name = "city = 'Oslo'"
+text = "city = 'Oslo'"
+```
+
+`from_toml` reads it whole: a file that isn't TOML, has another version
+or a key the format doesn't have, a query whose text is blank, or a text
+in the list twice, is damaged, with the reason.
+
+```rust
+pub const QUERIES_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueriesText {
+    version: u32,
+    #[serde(default, rename = "query", skip_serializing_if = "Vec::is_empty")]
+    list: Vec<Query>,
+}
+
+impl Queries {
+    pub fn to_toml(&self) -> String {
+        toml::to_string(&QueriesText { version: QUERIES_VERSION, list: self.list.clone() }).expect("the queries are strings")
+    }
+
+    pub fn from_toml(text: &str) -> Result<Queries, Damaged> {
+        match toml::from_str::<Version>(text).map_err(damaged)?.version {
+            QUERIES_VERSION => {}
+            v => return Err(Damaged(format!("format version {v} isn't {QUERIES_VERSION}"))),
+        }
+        let list = toml::from_str::<QueriesText>(text).map_err(damaged)?.list;
+        for (n, q) in list.iter().enumerate() {
+            if q.text.trim().is_empty() {
+                return Err(Damaged("a query has no text".to_string()));
+            }
+            if list[..n].iter().any(|p| p.text == q.text) {
+                return Err(Damaged(format!("{:?} is in the list twice", q.text)));
+            }
+        }
+        Ok(Queries { list })
+    }
+}
+```
+
+`QueriesFile` is `queries.toml`, read and written as `FavoritesFile` is:
+no file is no queries; a damaged one is set aside
+(`queries.toml.damaged-<stamp>`, kept whole), the list starts empty, and
+the pane says so, and if it can't be moved aside saving is off for the
+run; a save writes only a changed list, atomically, and a failure is
+reported once.
+
+```rust
+pub struct QueriesFile {
+    dir: Option<PathBuf>,
+    saved: Option<String>,
+    failure_reported: bool,
+}
+
+const QUERIES_FILE: &str = "queries.toml";
+
+impl QueriesFile {
+    pub fn read(dir: &Path) -> (QueriesFile, Queries, Option<SetAside>) {
+        let file = |saved, saving: bool| QueriesFile { dir: saving.then(|| dir.to_path_buf()), saved, failure_reported: false };
+        let why = match std::fs::read_to_string(dir.join(QUERIES_FILE)).map(|text| Queries::from_toml(&text)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(None, true), Queries::default(), None),
+            Err(e) => e.to_string(),
+            Ok(Err(damaged)) => damaged.0,
+            Ok(Ok(list)) => return (file(Some(list.to_toml()), true), list, None),
+        };
+        let aside = set_queries_aside(dir, &why);
+        (file(None, aside.saving), Queries::default(), Some(aside))
+    }
+
+    pub fn save(&mut self, queries: &Queries) -> Saved {
+        let text = queries.to_toml();
+        let Some(dir) = &self.dir else { return Saved::Unchanged };
+        if self.saved.as_ref() == Some(&text) {
+            return Saved::Unchanged;
+        }
+        match write_file(dir, QUERIES_FILE, &text) {
+            Ok(()) => {
+                self.saved = Some(text);
+                Saved::Written
+            }
+            Err(error) => {
+                let notice = (!self.failure_reported).then(|| format!("The saved queries couldn't be saved ({error})."));
+                self.failure_reported = true;
+                Saved::Failed { error, notice }
+            }
+        }
+    }
+}
+```
+
+```rust
+fn set_queries_aside(dir: &Path, why: &str) -> SetAside {
+    let kept_name = format!("{QUERIES_FILE}.damaged-{}", Clock::unix_nanos());
+    let kept = dir.join(&kept_name);
+    let (notice, saving) = match std::fs::rename(dir.join(QUERIES_FILE), &kept) {
+        Ok(()) => (format!("Your saved queries couldn't be read ({why}). The file was kept as {kept_name}, and the list starts empty."), true),
+        Err(e) => (
+            format!(
+                "Your saved queries couldn't be read ({why}) or moved aside ({e}): \
+                 the list starts empty, and changes won't be saved until the browser restarts."
+            ),
+            false,
+        ),
+    };
+    SetAside { kept, saving, notice }
+}
+```
+
 ## The pane's History and Favorites tabs
 
 The pane's three tabs (M6 T36, the Human's ruling of 2026-11-25; `Tab`,

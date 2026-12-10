@@ -1371,3 +1371,45 @@ fn a_reader_s_hold_holds_it_alone_and_a_cancel_lets_it_go() {
     assert_eq!(next(), Reply::FilterStopped { seq: 1 }, "the cancel let the held reader go, and stopped its filter");
 }
 ```
+
+## Saved queries
+
+For one table, the queries that fit it come first, then the rest with
+why not; each part most recent first (the list is oldest first). A bare
+name fits in any case, a quoted one only exactly, and a bare name two
+columns answer to doesn't fit; a long OR chain is walked without
+overflowing the stack. The page may ask to forget or restore one by its
+text. This fails if a column's case keeps a query from fitting, or a
+query naming a column the table lacks is offered as fitting.
+
+```rust
+#[test]
+fn saved_queries_that_fit_a_table_come_first() {
+    let queries = ["n >= 10", "city = 'Oslo'", "\"City\" = 'Lima' AND amount > 5", "CITY = 'x'", "\"city\" = 'x'"];
+    let list = suggestions(queries.iter().copied(), &["Amount", "City"]);
+    let got: Vec<(&str, bool, Option<&str>)> = list.iter().map(|s| (s.text.as_str(), s.fits, s.reason.as_deref())).collect();
+    assert_eq!(
+        got,
+        [
+            ("CITY = 'x'", true, None),
+            ("\"City\" = 'Lima' AND amount > 5", true, None),
+            ("city = 'Oslo'", true, None),
+            ("\"city\" = 'x'", false, Some("there is no column named \"city\"")),
+            ("n >= 10", false, Some("there is no column named n")),
+        ]
+    );
+    assert_eq!(
+        crate::table::query_fits("city = 'x'", &["city", "City"]),
+        Err("city names \"city\" and \"City\": put the one meant in double quotes".to_string())
+    );
+    assert_eq!(crate::table::query_fits("WHERE NOT (a IS NULL) AND b LIKE 'x%' OR c IS NOT NULL", &["a", "b", "c"]), Ok(()));
+    assert!(crate::table::query_fits("a LIKE 'x%' AND d = -1", &["a"]).is_err());
+    let long = vec!["a = 1"; 20_000].join(" OR ");
+    assert_eq!(crate::table::query_fits(&long, &["A"]), Ok(()));
+    assert!(crate::table::query_fits("a = (", &["a"]).is_err());
+    assert!(queries_script(&list).starts_with("window.mako && window.mako.take({\"list\":[{"));
+    assert_eq!(parse_grid(r#"{"type":"forget","text":"a = 1"}"#), Some(GridMessage::Forget { text: "a = 1".into() }));
+    assert_eq!(parse_grid(r#"{"type":"restore","text":"a = 1"}"#), Some(GridMessage::Restore { text: "a = 1".into() }));
+    assert_eq!(parse_grid(r#"{"type":"forget","text":"a","at":1}"#), None);
+}
+```

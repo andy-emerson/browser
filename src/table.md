@@ -4349,18 +4349,60 @@ one place: a column name's case in `column_named`, a value of another
 kind in `value_for` (with the types after it), and LIKE's case and its
 columns in `like` and `likes_text`.
 
+### The columns a saved query names
+
+`query_fits` says whether a saved query (W7 task 6) fits a table whose
+columns are `names`: every column it names is found there by the rule a
+filter's names are read by (`column_in`: a bare name in any case, a
+quoted one exactly, and a bare name two columns answer to is no fit).
+`Err` is why not, the message a filter would give: "there is no column
+named amount". In a filter every identifier is a column (a value is
+quoted or a number), so the names are every `Identifier` in the parsed
+condition, walked with a stack of its own, as a long OR chain is deep.
+Text that doesn't parse is no fit, with the parser's message.
+
+```rust
+pub fn query_fits(text: &str, names: &[&str]) -> std::result::Result<(), String> {
+    use sqlparser::ast::Expr;
+    use sqlparser::dialect::GenericDialect;
+    use sqlparser::keywords::Keyword;
+    use sqlparser::parser::Parser;
+    let dialect = GenericDialect {};
+    let mut parser = Parser::new(&dialect).try_with_sql(text).map_err(|e| unparsed(e).0)?;
+    let _ = parser.parse_keyword(Keyword::WHERE);
+    let expr = parser.parse_expr().map_err(|e| unparsed(e).0)?;
+    let mut stack = vec![&expr];
+    while let Some(e) = stack.pop() {
+        match e {
+            Expr::Identifier(id) => {
+                column_in(id, names).map_err(|e| e.0)?;
+            }
+            Expr::Nested(e) | Expr::UnaryOp { expr: e, .. } | Expr::IsNull(e) | Expr::IsNotNull(e) => stack.push(e),
+            Expr::BinaryOp { left, right, .. } => stack.extend([right.as_ref(), left.as_ref()]),
+            Expr::Like { expr, pattern, .. } | Expr::ILike { expr, pattern, .. } => stack.extend([pattern.as_ref(), expr.as_ref()]),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+```
+
 ```rust
 fn column_named(id: &sqlparser::ast::Ident, schema: &Schema) -> Result<usize> {
-    let names = schema.fields().iter().map(|f| f.name());
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    column_in(id, &names)
+}
+
+fn column_in(id: &sqlparser::ast::Ident, names: &[&str]) -> Result<usize> {
     let found: Vec<usize> = match id.quote_style {
-        Some(_) => names.enumerate().filter(|(_, n)| **n == id.value).map(|(at, _)| at).collect(),
-        None => names.enumerate().filter(|(_, n)| n.to_lowercase() == id.value.to_lowercase()).map(|(at, _)| at).collect(),
+        Some(_) => names.iter().enumerate().filter(|(_, n)| **n == id.value).map(|(at, _)| at).collect(),
+        None => names.iter().enumerate().filter(|(_, n)| n.to_lowercase() == id.value.to_lowercase()).map(|(at, _)| at).collect(),
     };
     match found[..] {
         [at] => Ok(at),
         [] => error(format!("there is no column named {}", cut_text(&id.to_string()))),
         [..] => {
-            let names: Vec<String> = found.iter().map(|&at| format!("\"{}\"", cut_text(schema.field(at).name()))).collect();
+            let names: Vec<String> = found.iter().map(|&at| format!("\"{}\"", cut_text(names[at]))).collect();
             error(format!("{} names {}: put the one meant in double quotes", cut_text(&id.value), names.join(" and ")))
         }
     }

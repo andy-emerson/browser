@@ -445,6 +445,8 @@ struct Browser {
     settings: ui::SettingsFile,
     settings_notice: (String, String),
     favorites: ui::FavoritesFile,
+    queries_file: ui::QueriesFile,
+    queries: ui::Queries,
     lists: Lists,
     downloads: wrapper::Downloads,
     icons: wrapper::Icons,
@@ -730,6 +732,8 @@ struct TableView {
     reader: grid::Reader,
     pending: Option<Vec<grid::Reply>>,
     filtering: u64,
+    columns: Option<Vec<String>>,
+    removed: Option<(usize, ui::Query)>,
 }
 
 fn cancels_filter(filtering: u64, seq: u64) -> bool {
@@ -867,8 +871,19 @@ impl Browser {
         if let Some(a) = &favorites_aside {
             testlog::event!("favorites-damaged", { "kept": a.kept, "saving": a.saving });
         }
+        let (queries_file, queries, queries_aside) = ui::QueriesFile::read(&data);
+        if let Some(a) = &queries_aside {
+            testlog::event!("queries-damaged", { "kept": a.kept, "saving": a.saving });
+        }
         wrapper::set_downloads_folder(settings.downloads.clone());
-        let notice = [move_notice, aside.map(|a| a.notice), history_aside.map(|a| a.notice), settings_notice, favorites_aside.map(|a| a.notice)]
+        let notice = [
+            move_notice,
+            aside.map(|a| a.notice),
+            history_aside.map(|a| a.notice),
+            settings_notice,
+            favorites_aside.map(|a| a.notice),
+            queries_aside.map(|a| a.notice),
+        ]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -1008,6 +1023,8 @@ impl Browser {
             settings: settings_file,
             settings_notice: Default::default(),
             favorites: favorites_file,
+            queries_file,
+            queries,
             downloads,
             icons,
             #[cfg(feature = "test-hooks")]
@@ -6832,7 +6849,7 @@ impl Browser {
             }
             replies.send(ViewEvent::TableReply(reply));
         });
-        self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()), filtering: 0 }));
+        self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()), filtering: 0, columns: None, removed: None }));
         testlog::event!("entry-opened", { "entry": id, "kind": "table", "url": url, "judged": judged.is_some() });
         true
     }
@@ -6888,6 +6905,7 @@ impl Browser {
                 for reply in t.pending.take().unwrap_or_default() {
                     let _ = t.view.evaluate_script(&reply.script());
                 }
+                self.push_queries(id);
                 self.read_background(id);
             }
             grid::GridMessage::Rows { seq, from, to, left, right } => {
@@ -6913,6 +6931,22 @@ impl Browser {
                     t.reader.cancel(seq);
                 }
             }
+            grid::GridMessage::Forget { ref text } => {
+                let removed = self.queries.remove(text);
+                testlog::event!("query-forget", { "entry": id, "found": removed.is_some() });
+                if let Some(removed) = removed {
+                    t.removed = Some(removed);
+                    self.queries_changed();
+                }
+            }
+            grid::GridMessage::Restore { ref text } => {
+                let removed = t.removed.take_if(|(_, q)| q.text == *text);
+                let restored = removed.is_some_and(|(at, q)| self.queries.restore(at, q));
+                testlog::event!("query-restore", { "entry": id, "restored": restored });
+                if restored {
+                    self.queries_changed();
+                }
+            }
         }
     }
 
@@ -6921,6 +6955,7 @@ impl Browser {
         match &reply {
             grid::Reply::Opened { rows, columns, .. } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "opened", "rows": rows, "columns": columns.len() });
+                t.columns = Some(columns.iter().map(|c| c.name.clone()).collect());
             }
             grid::Reply::Failed { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "failed", "message": message }),
             grid::Reply::Refused { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "refused", "message": message }),
@@ -6964,6 +6999,11 @@ impl Browser {
             grid::Reply::FilterRefused { message, .. } => Some(ui::NoticeKind::TableNotFiltered(message.clone())),
             _ => None,
         };
+        let ran = match &reply {
+            grid::Reply::Filtered { text, .. } if !text.trim().is_empty() => Some(text.clone()),
+            _ => None,
+        };
+        let opened = matches!(reply, grid::Reply::Opened { .. });
         match &mut t.pending {
             Some(pending) => pending.push(reply),
             None => {
@@ -6973,6 +7013,59 @@ impl Browser {
         if let Some(kind) = refused {
             self.notify(kind);
         }
+        if let Some(text) = ran {
+            self.queries.used(&text);
+            testlog::event!("query-saved", { "entry": id, "count": self.queries.list().len() });
+            self.queries_changed();
+        } else if opened {
+            self.push_queries(id);
+        }
+    }
+}
+```
+
+The saved queries (W7 task 6; `ui::Queries`, `grid.md`, "Saved
+queries"): every filter that ran with a text, the one that ran (after a
+"compare as" rewrite, the rewritten text), is used (`ui::Queries::used`)
+when its `filtered` reply comes; a refused, failed, stopped or asked
+filter never gets there. The page's × is `forget`: the query is removed
+and the view keeps it, and where it was (`TableView::removed`, the last
+one only), for its Undo, `restore`, which puts it back only if the text
+is the one removed. After each change the file is written
+(`ui::QueriesFile::save`, as the favorites' is, a failure logged and its
+first notice in the pane) and every table's page whose columns are known
+is sent its suggestions (`push_queries`, `grid::suggestions`); a page is
+sent them too once it is ready and its table opened.
+
+```rust
+impl Browser {
+    fn queries_changed(&mut self) {
+        match self.queries_file.save(&self.queries) {
+            ui::Saved::Unchanged => {}
+            ui::Saved::Written => testlog::event!("queries-saved", { "count": self.queries.list().len() }),
+            ui::Saved::Failed { error, notice } => {
+                eprintln!("saved queries couldn't be saved: {error}");
+                testlog::event!("queries-save-failed", { "error": error.to_string() });
+                if let Some(notice) = notice {
+                    self.ui.set_pane_notice(notice);
+                    self.push_pane();
+                }
+            }
+        }
+        let tables: Vec<String> =
+            self.running.iter().filter(|(_, r)| matches!(r, Running::Table(_))).map(|(id, _)| id.clone()).collect();
+        for id in tables {
+            self.push_queries(&id);
+        }
+    }
+
+    fn push_queries(&self, id: &str) {
+        let Some(Running::Table(t)) = self.running.get(id) else { return };
+        let (None, Some(columns)) = (&t.pending, &t.columns) else { return };
+        let names: Vec<&str> = columns.iter().map(String::as_str).collect();
+        let list = grid::suggestions(self.queries.list().iter().map(|q| q.text.as_str()), &names);
+        testlog::event!("queries-sent", { "entry": id, "fit": list.iter().filter(|s| s.fits).count(), "rest": list.iter().filter(|s| !s.fits).count() });
+        let _ = t.view.evaluate_script(&grid::queries_script(&list));
     }
 }
 ```
@@ -11198,6 +11291,15 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
                                       field: q('#filter') ? Math.round(q('#filter').getBoundingClientRect().left) : null } : null, \
              grid_top: q('#grid') ? q('#grid').getBoundingClientRect().top : null, \
              note_buttons: [...document.querySelectorAll('#note button')].map((b) => b.textContent), \
+             note_button_rects: [...document.querySelectorAll('#note button')].map((b) => (({ x, y, width, height }) => [x, y, width, height])(b.getBoundingClientRect())), \
+             suggest: q('#suggest') ? { open: !q('#suggest').hidden, expanded: q('#filter').getAttribute('aria-expanded'), \
+                 activedescendant: q('#filter').getAttribute('aria-activedescendant'), role: q('#filter').getAttribute('role'), \
+                 items: [...document.querySelectorAll('#suggest [role=option]')].map((li) => ({ id: li.id, \
+                   text: li.querySelector('.q-text').textContent, fits: !li.classList.contains('unfit'), \
+                   reason: li.querySelector('.q-why') ? li.querySelector('.q-why').textContent : null, \
+                   selected: li.getAttribute('aria-selected'), \
+                   rect: (({ x, y, width, height }) => [x, y, width, height])(li.querySelector('.q-text').getBoundingClientRect()), \
+                   forget: (({ x, y, width, height }) => [x, y, width, height])(li.querySelector('.forget').getBoundingClientRect()) })) } : null, \
              busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \
@@ -11251,6 +11353,14 @@ fn log_grid(browser: &mut Browser, label: String) {
                 match (key.as_str(), value) {
                     ("filter_rect", rect) => rects.push(rect),
                     ("items", serde_json::Value::Array(items)) => rects.extend(items.iter_mut().filter_map(|i| i.get_mut("rect"))),
+                    ("note_button_rects", serde_json::Value::Array(list)) => rects.extend(list.iter_mut()),
+                    ("suggest", serde_json::Value::Object(suggest)) => {
+                        if let Some(serde_json::Value::Array(items)) = suggest.get_mut("items") {
+                            for item in items.iter_mut().filter_map(|i| i.as_object_mut()) {
+                                rects.extend(item.iter_mut().filter(|(k, _)| *k == "rect" || *k == "forget").map(|(_, v)| v));
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
