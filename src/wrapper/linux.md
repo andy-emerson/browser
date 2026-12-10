@@ -1275,16 +1275,24 @@ which frame sent a message; the macOS handler asks for the main frame
 itself.
 
 The page a report is checked against is the one the view shows
-(`ShownAddress`), not WebKitGTK's address (`uri`), which becomes the
-requested address as soon as a navigation starts (before its
-`Started`, with the view already loading), and follows its redirects,
-while the old page is still shown and can be clicked. It is the address
-at the last commit; then, while the view isn't loading, each change of
-the address, which is a change within the page (`pushState`, a
-fragment); and the address when a load that committed finishes, which
-takes a change made within the page while it loaded. A load that starts
-and finishes without committing (refused, failed, stopped) leaves it as
-it was.
+(`ShownAddress`), not WebKitGTK's address (`uri`), which, for a load
+the browser asks for (an address typed, Back), becomes the requested
+address as soon as it is asked (before its `Started`, with the view
+already loading), and follows its redirects, while the old page is
+still shown and can be clicked. If that old page hadn't finished
+loading, WebKitGTK finishes its load then (`Finished`), with the
+address already the requested one, so a finish says nothing of the
+page shown.
+
+The page shown is the address at the last commit, or a change of the
+address made while the view isn't loading: a change within the page
+(`pushState`, a fragment), or, after a load that failed or was stopped
+before committing, the address going back to the page's, which
+WebKitGTK sends once the view has stopped loading. A change made while
+the view loads may be the page's own (`pushState` during its load) or a
+navigation's request, so it is kept aside (`moving`) and heard too; a
+load that starts drops it, and the view stopping loading with none
+started makes it the page shown (`settled`).
 
 ```rust
 #[derive(Default)]
