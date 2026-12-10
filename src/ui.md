@@ -10538,17 +10538,21 @@ impl Queries {
     }
 
     pub fn from_toml(text: &str) -> Result<Queries, Damaged> {
-        match toml::from_str::<Version>(text).map_err(damaged)?.version {
+        let unread = |e: toml::de::Error| {
+            let line = e.span().map_or(1, |span| text.as_bytes()[..span.start.min(text.len())].iter().filter(|&&b| b == b'\n').count() + 1);
+            Damaged(format!("it can't be read as the format, at line {line}"))
+        };
+        match toml::from_str::<Version>(text).map_err(unread)?.version {
             QUERIES_VERSION => {}
             v => return Err(Damaged(format!("format version {v} isn't {QUERIES_VERSION}"))),
         }
-        let list = toml::from_str::<QueriesText>(text).map_err(damaged)?.list;
+        let list = toml::from_str::<QueriesText>(text).map_err(unread)?.list;
         for (n, q) in list.iter().enumerate() {
             if q.text.trim().is_empty() {
-                return Err(Damaged("a query has no text".to_string()));
+                return Err(Damaged(format!("query {} has no text", n + 1)));
             }
             if list[..n].iter().any(|p| p.text == q.text) {
-                return Err(Damaged(format!("{:?} is in the list twice", q.text)));
+                return Err(Damaged(format!("query {} is in the list twice", n + 1)));
             }
         }
         Ok(Queries { list })

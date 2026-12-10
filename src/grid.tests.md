@@ -121,6 +121,8 @@ impl Sorts for Fake {
         Ok(at.and_then(|at| self.ids.iter().position(|&id| id == at)).unwrap_or(0))
     }
 
+    fn settle(&mut self, _keep: bool) {}
+
     fn filter(&mut self, text: &str, row: usize, _cancel: &table::Stop, _choose: &[Chosen]) -> Result<Filtered, NotFiltered> {
         assert!(!self.panic, "a filter that fails unexpectedly");
         if let Some(refused) = &self.refuse {
@@ -460,7 +462,7 @@ fn the_reader_opens_answers_and_counts_after_the_first_rows() {
     let folder = Folder::new("reader");
     let path = folder.write("t.csv", "id,name\n1,ann\n2,\"b\u{202e}c\"\n3,\n");
     let (reader, replies) = reader(path);
-    let Reply::Opened { name, format, columns, rows, limit } = replies.recv().unwrap() else { panic!("not opened") };
+    let Reply::Opened { name, format, columns, rows, limit, .. } = replies.recv().unwrap() else { panic!("not opened") };
     assert_eq!((name.as_str(), format, rows, limit), ("t.csv", "CSV", None, table::MAX_CHARS));
     assert_eq!(columns[0], Column { name: "id".into(), kind: "Int64".into(), numeric: true });
     assert_eq!(columns[1], Column { name: "name".into(), kind: "Utf8".into(), numeric: false });
@@ -1411,5 +1413,104 @@ fn saved_queries_that_fit_a_table_come_first() {
     assert_eq!(parse_grid(r#"{"type":"forget","text":"a = 1"}"#), Some(GridMessage::Forget { text: "a = 1".into() }));
     assert_eq!(parse_grid(r#"{"type":"restore","text":"a = 1"}"#), Some(GridMessage::Restore { text: "a = 1".into() }));
     assert_eq!(parse_grid(r#"{"type":"forget","text":"a","at":1}"#), None);
+}
+```
+
+A table is fitted by its file's own column names (`Reply::Opened`'s
+`names`, which the page isn't sent), not those the grid shows, which are
+made inert and cut at 200 characters: a query naming a column of 250
+characters, or one holding a control character, runs, and fits. This
+fails if the shown names are used.
+
+```rust
+#[test]
+fn saved_queries_fit_by_the_files_own_column_names() {
+    let long = "c".repeat(250);
+    let folder = Folder::new("raw-names");
+    let path = folder.write("t.csv", &format!("{long},a\u{1}b\n1,2\n3,4\n"));
+    let (reader, replies) = reader(path);
+    let Reply::Opened { columns, names, .. } = replies.recv().unwrap() else { panic!("not opened") };
+    assert_eq!(names, [long.clone(), "a\u{1}b".to_string()]);
+    assert_ne!(columns[0].name, long, "control: the grid shows the long name cut");
+    assert_ne!(columns[1].name, "a\u{1}b", "control: and the control character made visible");
+    let raw: Vec<&str> = names.iter().map(String::as_str).collect();
+    let shown: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+    for (seq, query) in [(1, format!("\"{long}\" > 1")), (2, "\"a\u{1}b\" > 2".to_string())] {
+        reader.ask(GridMessage::Filter { seq, text: query.clone(), row: 0, choose: vec![] });
+        let ran = loop {
+            match replies.recv().unwrap() {
+                Reply::Counted { .. } => continue,
+                other => break other,
+            }
+        };
+        assert!(matches!(ran, Reply::Filtered { rows: Some(1), .. }), "the query runs: {ran:?}");
+        assert!(suggestions([query.as_str()].into_iter(), &raw)[0].fits, "{query} fits by the file's names");
+        assert!(!suggestions([query.as_str()].into_iter(), &shown)[0].fits, "control: it wouldn't by the shown names");
+    }
+}
+```
+
+A cancel that comes after a filter's last stop check, while it finishes,
+is answered stopped, not filtered, and the rows are put back as they
+were (`settle`): a filter over a filter, a sort, no table held, and a
+clear. This fails if `filtered` reports such a filter filtered, or the
+reader keeps its rows.
+
+```rust
+struct LateCancel<'a>(&'a mut Sheet);
+
+impl Source for LateCancel<'_> {
+    fn row_count(&mut self) -> table::Result<usize> {
+        self.0.row_count()
+    }
+    fn rows(&mut self, a: usize, b: usize) -> table::Result<Vec<Vec<String>>> {
+        self.0.rows(a, b)
+    }
+    fn cell(&mut self, row: usize, col: usize) -> table::Result<Option<Cell>> {
+        self.0.cell(row, col)
+    }
+}
+
+impl Sorts for LateCancel<'_> {
+    fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld> {
+        self.0.sort(keys, row)
+    }
+    fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop, choose: &[Chosen]) -> Result<Filtered, NotFiltered> {
+        let done = self.0.filter(text, row, cancel, choose);
+        cancel.stop();
+        done
+    }
+    fn settle(&mut self, keep: bool) {
+        self.0.settle(keep);
+    }
+    fn unread(&mut self, columns: &[usize]) -> Vec<Unread> {
+        self.0.unread(columns)
+    }
+}
+
+#[test]
+fn a_filter_cancelled_after_its_last_check_is_stopped_and_put_back() {
+    let folder = Folder::new("late-cancel");
+    let path = folder.write("t.csv", "n,name\n3,b\n1,c\n2,a\n");
+    let cancels = Cancels::default();
+    let all = vec![vec!["3", "b"], vec!["1", "c"], vec!["2", "a"]];
+    let rows = |sheet: &mut Sheet| sheet.rows(0, 5).unwrap();
+    let ran = |sheet: &mut Sheet, seq, text: &str| filtered(sheet, &cancels, "t.csv", seq, text, 0, &[]);
+    let late = |sheet: &mut Sheet, seq, text: &str| filtered(&mut LateCancel(sheet), &cancels, "t.csv", seq, text, 0, &[]);
+
+    let mut sheet = Sheet::new(Table::open(&path).unwrap());
+    assert_eq!(late(&mut sheet, 1, "n > 1"), Reply::FilterStopped { seq: 1 }, "no table held");
+    assert_eq!(rows(&mut sheet), all);
+    assert!(matches!(ran(&mut sheet, 2, "n > 1"), Reply::Filtered { rows: Some(2), .. }), "control: it runs uncancelled");
+    assert_eq!(rows(&mut sheet), [vec!["3", "b"], vec!["2", "a"]]);
+    assert_eq!(late(&mut sheet, 3, "n > 2"), Reply::FilterStopped { seq: 3 }, "over a filter");
+    assert_eq!(rows(&mut sheet), [vec!["3", "b"], vec!["2", "a"]]);
+    assert_eq!(late(&mut sheet, 4, ""), Reply::FilterStopped { seq: 4 }, "a clear");
+    assert_eq!(rows(&mut sheet), [vec!["3", "b"], vec!["2", "a"]]);
+    assert!(matches!(ran(&mut sheet, 5, ""), Reply::Filtered { .. }));
+    sheet.sort(&[SortKey { column: 0, descending: false }], 0).unwrap();
+    assert_eq!(rows(&mut sheet), [vec!["1", "c"], vec!["2", "a"], vec!["3", "b"]], "control: sorted");
+    assert_eq!(late(&mut sheet, 6, "n > 1"), Reply::FilterStopped { seq: 6 }, "over a sort");
+    assert_eq!(rows(&mut sheet), [vec!["1", "c"], vec!["2", "a"], vec!["3", "b"]]);
 }
 ```

@@ -6959,9 +6959,9 @@ impl Browser {
     fn table_reply(&mut self, id: &str, reply: grid::Reply) {
         let Some(Running::Table(t)) = self.running.get_mut(id) else { return };
         match &reply {
-            grid::Reply::Opened { rows, columns, .. } => {
+            grid::Reply::Opened { rows, columns, names, .. } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "opened", "rows": rows, "columns": columns.len() });
-                t.columns = Some(columns.iter().map(|c| c.name.clone()).collect());
+                t.columns = Some(names.clone());
             }
             grid::Reply::Failed { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "failed", "message": message }),
             grid::Reply::Refused { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "refused", "message": message }),

@@ -4113,21 +4113,10 @@ pub fn read_filter(text: &str, schema: &Schema, choices: &Choices) -> Result<Fil
 }
 
 fn parse_text(text: &str, schema: &Schema, choices: &Choices) -> Result<FilterRead> {
-    use sqlparser::dialect::GenericDialect;
-    use sqlparser::keywords::Keyword;
-    use sqlparser::parser::Parser;
-    use sqlparser::tokenizer::Token;
     if text.trim().is_empty() {
         return Ok(FilterRead { filter: None, text: text.to_string(), asked: Vec::new(), said: Vec::new() });
     }
-    let dialect = GenericDialect {};
-    let mut parser = Parser::new(&dialect).try_with_sql(text).map_err(unparsed)?;
-    let _ = parser.parse_keyword(Keyword::WHERE);
-    let expr = parser.parse_expr().map_err(unparsed)?;
-    let next = parser.peek_token().token;
-    if next != Token::EOF {
-        return error(format!("the filter's condition ends before {}", cut_text(&next.to_string())));
-    }
+    let expr = condition(text)?;
     let r = Reading { schema, choices, text, found: Default::default() };
     let filter = filter_of(&expr, &r)?;
     let found = r.found.into_inner();
@@ -4144,6 +4133,22 @@ fn parse_text(text: &str, schema: &Schema, choices: &Choices) -> Result<FilterRe
         }
     }
     Ok(FilterRead { text: rewritten(text, found.edits), filter: asked.is_empty().then_some(filter), asked, said })
+}
+
+fn condition(text: &str) -> Result<sqlparser::ast::Expr> {
+    use sqlparser::dialect::GenericDialect;
+    use sqlparser::keywords::Keyword;
+    use sqlparser::parser::Parser;
+    use sqlparser::tokenizer::Token;
+    let dialect = GenericDialect {};
+    let mut parser = Parser::new(&dialect).try_with_sql(text).map_err(unparsed)?;
+    let _ = parser.parse_keyword(Keyword::WHERE);
+    let expr = parser.parse_expr().map_err(unparsed)?;
+    let next = parser.peek_token().token;
+    if next != Token::EOF {
+        return error(format!("the filter's condition ends before {}", cut_text(&next.to_string())));
+    }
+    Ok(expr)
 }
 
 fn quoted_keywords(text: &str, schema: &Schema) -> Option<(String, String)> {
@@ -4364,13 +4369,7 @@ Text that doesn't parse is no fit, with the parser's message.
 ```rust
 pub fn query_fits(text: &str, names: &[&str]) -> std::result::Result<(), String> {
     use sqlparser::ast::Expr;
-    use sqlparser::dialect::GenericDialect;
-    use sqlparser::keywords::Keyword;
-    use sqlparser::parser::Parser;
-    let dialect = GenericDialect {};
-    let mut parser = Parser::new(&dialect).try_with_sql(text).map_err(|e| unparsed(e).0)?;
-    let _ = parser.parse_keyword(Keyword::WHERE);
-    let expr = parser.parse_expr().map_err(|e| unparsed(e).0)?;
+    let expr = condition(text).map_err(|e| e.0)?;
     let mut stack = vec![&expr];
     while let Some(e) = stack.pop() {
         match e {

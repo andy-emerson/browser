@@ -41744,7 +41744,8 @@ def scenario_table_queries():
     it back where it was. Down and Shift+Delete removes the active one
     from the keyboard. Escape closes the list and leaves the filter;
     Escape again clears the filter. Run 2, relaunched: the list is as the
-    file left it."""
+    file left it; Escape closes it, and Up opens it with its last option
+    active."""
     folder = table_folder()
     first, other = folder / "first.csv", folder / "amounts.csv"
     first.write_text(SORT_CSV)
@@ -41884,6 +41885,10 @@ def scenario_table_queries():
                 return
             xdo("key", "Down")
             seen["again"] = grid_until(st, "queries relaunched open", lambda p: (p.get("suggest") or {}).get("open"))
+            xdo("key", "Escape")
+            if grid_until(st, "queries relaunched closed", lambda p: (p.get("suggest") or {}).get("open") is False):
+                xdo("key", "Up")
+                seen["up"] = grid_until(st, "queries relaunched up", lambda p: (p.get("suggest") or {}).get("open"))
 
     try:
         steps_run(None, drive, data_dir=data)
@@ -41894,7 +41899,9 @@ def scenario_table_queries():
     label = "W7 table queries"
     check(f"{label}: control: every step was reached", seen.get("end") is True and bool(seen.get("again")), sorted(seen))
     check(f"{label}: a filter that runs is saved in queries.toml", seen.get("file 1") == ["n >= 10"], seen.get("file 1"))
-    check(f"{label}: a filter that fails or is asked about and left unanswered isn't saved", seen.get("unsaved") == [], seen.get("unsaved"))
+    check(f"{label}: a filter that fails or is asked about and left unanswered isn't saved; those that ran before and after it are",
+          seen.get("unsaved") == [] and bool(seen.get("first saved")) and bool(seen.get("rewritten saved")),
+          (seen.get("unsaved"), bool(seen.get("first saved")), bool(seen.get("rewritten saved"))))
     check(f"{label}: after Compare as text, the text that ran is saved",
           bool(seen.get("rewritten field")) and bool(seen.get("rewritten saved"))
           and seen.get("file 2") == ["n >= 10", "city = '5'", "city = 'Oslo'"], seen.get("file 2"))
@@ -41933,6 +41940,9 @@ def scenario_table_queries():
           (cl.get("status"), x))
     check(f"{label}: control: exactly the five runs that ran were saved",
           [e["detail"]["count"] for e in seen.get("all saves") or []] == [1, 2, 3, 3, 3], seen.get("all saves"))
+    up = (seen.get("up") or {}).get("suggest") or {}
+    check(f"{label}: Up opens the list too, its last option active",
+          up.get("activedescendant") == "query-1" and [i["selected"] for i in up.get("items", [])] == ["false", "true"], up)
     check(f"{label}: the list outlives a restart",
           suggested(seen.get("again")) == [("city = '5'", True, None), ("n >= 10", False, "there is no column named n")],
           suggested(seen.get("again")))
@@ -41985,6 +41995,11 @@ def scenario_table_filter_cancel():
         rows = cleared and grid_rows_after("e1", cleared["t"], "the rows after the clear")
         seen["after"] = rows and next((p for p in (grid_probe(st, f"cancel after {k}") for k in range(40))
                                        if (p or {}).get("busy") == "" and selected_text(p)), None)
+        seen["saved"] = [e for e in events(CURRENT["log"]) if e["event"] == "query-saved"]
+        # The positive control: a filter left to run is saved.
+        t = seen["after"] and grid_filter_typed(st, wid, seen["after"], "id < 3", "filter after the cancel")
+        ran = t and table_reply("e1", "filtered", t, "the filter after the cancel", rows=3, timeout=120)
+        seen["control"] = ran and logged(is_event("query-saved", entry="e1", count=1), "the filter after the cancel saved", after=t)
 
     try:
         steps_run(None, drive)
@@ -42000,6 +42015,8 @@ def scenario_table_filter_cancel():
           and g.get("filter") == "" and g.get("note") == "" and grid_cells(g).get((0, 0)) == "0"
           and g.get("status") == "1,000,000 rows · 3 columns · CSV",
           (seen.get("cleared"), g.get("filter"), g.get("note"), grid_cells(g).get((0, 0)), g.get("status")))
+    check(f"{label}: the stopped filter isn't saved as a query, and one left to run is (W7 T6)",
+          seen.get("saved") == [] and bool(seen.get("control")), (seen.get("saved"), bool(seen.get("control"))))
 
 
 def scenario_table_filter_message():
@@ -42424,8 +42441,22 @@ def scenario_table_filter_refused():
                               if (p or {}).get("busy") == ""), None)
         seen["saved"] = [e for e in events(CURRENT["log"]) if e["event"] == "query-saved"]
 
+    def control(st):
+        # The positive control: the same filter with the memory there is runs, and is saved.
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "control: the first rows") and grid_named(st, "refused control A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "refused control before"), "n > 9", "refused control")
+        ran = t and table_reply("e1", "filtered", t, "control: the filter runs")
+        seen["control"] = ran and logged(is_event("query-saved", entry="e1", count=1), "control: the filter saved", after=t)
+
     steps_run(None, drive, extra={"MAKO_TEST_AVAILABLE_MEMORY": "1"})
-    check("W7 table filter refused: a refused filter isn't saved as a query (W7 T6)", seen.get("saved") == [], seen.get("saved"))
+    steps_run(None, control)
+    check("W7 table filter refused: a refused filter isn't saved as a query, and the same filter that runs is (W7 T6)",
+          seen.get("saved") == [] and bool(seen.get("control")), (seen.get("saved"), bool(seen.get("control"))))
     label = "W7 table filter refused"
     text = "big.csv is too large to sort or filter in the memory available now."
     n = (seen.get("notice") or {}).get("detail") or {}

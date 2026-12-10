@@ -503,6 +503,7 @@ arrows do (they move the selected cell, D258), so it isn't done.
 pub trait Sorts: Source {
     fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld>;
     fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop, choose: &[Chosen]) -> Result<Filtered, NotFiltered>;
+    fn settle(&mut self, keep: bool);
     fn unread(&mut self, columns: &[usize]) -> Vec<Unread>;
 }
 
@@ -574,8 +575,15 @@ pub struct Sheet {
     unread: std::collections::HashMap<(usize, Option<ReadAs>), arrow_buffer::BooleanBuffer>,
     pool: &'static table::Pool,
     held: Option<Held>,
+    before: Option<Before>,
     #[cfg(feature = "test-hooks")]
     fault: (usize, Option<usize>),
+}
+
+enum Before {
+    Unheld,
+    Whole(Held),
+    Parts { keys: Vec<SortKey>, kept: Option<Option<Vec<u32>>>, sorted: Option<Vec<u32>> },
 }
 
 struct Held {
@@ -599,6 +607,7 @@ impl Sheet {
             table,
             pool: &table::MEMORY,
             held: None,
+            before: None,
             #[cfg(feature = "test-hooks")]
             fault: (0, None),
         }
@@ -628,7 +637,7 @@ impl Sheet {
             None => self.held.as_ref().is_some_and(|h| h.kept.is_some()),
         };
         if keys.is_empty() && !filtered {
-            self.held = None;
+            self.before = Some(self.held.take().map_or(Before::Unheld, Before::Whole));
             return Ok(at.map_or(0, |at| at as usize));
         }
         let stop = self.table.stop().clone();
@@ -638,7 +647,7 @@ impl Sheet {
                 #[cfg(feature = "test-hooks")]
                 fault(&mut self.fault);
                 held.arranged(keys, filter, &stop, self.pool).map(|arranged| {
-                    held.apply(keys, arranged);
+                    self.before = Some(held.apply(keys, arranged));
                     place(held)
                 })
             }
@@ -651,6 +660,7 @@ impl Sheet {
                     held.apply(keys, arranged);
                     let at = place(&held);
                     self.held = Some(held);
+                    self.before = Some(Before::Unheld);
                     at
                 })
             }
@@ -663,12 +673,9 @@ impl Sheet {
 }
 
 impl Held {
-    fn apply(&mut self, keys: &[SortKey], arranged: Arranged) {
-        if let Some(kept) = arranged.kept {
-            self.kept = kept;
-        }
-        self.keys = keys.to_vec();
-        self.sorted = arranged.sorted;
+    fn apply(&mut self, keys: &[SortKey], arranged: Arranged) -> Before {
+        let kept = arranged.kept.map(|kept| std::mem::replace(&mut self.kept, kept));
+        Before::Parts { keys: std::mem::replace(&mut self.keys, keys.to_vec()), kept, sorted: std::mem::replace(&mut self.sorted, arranged.sorted) }
     }
 
     fn order(&self) -> &[u32] {
@@ -775,7 +782,25 @@ impl Sheet {
 
 impl Sorts for Sheet {
     fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld> {
-        self.arrange(keys, None, row)
+        let sorted = self.arrange(keys, None, row);
+        self.before = None;
+        sorted
+    }
+
+    fn settle(&mut self, keep: bool) {
+        match (self.before.take(), keep) {
+            (_, true) | (None, false) => {}
+            (Some(Before::Unheld), false) => self.held = None,
+            (Some(Before::Whole(held)), false) => self.held = Some(held),
+            (Some(Before::Parts { keys, kept, sorted }), false) => {
+                if let Some(held) = &mut self.held {
+                    (held.keys, held.sorted) = (keys, sorted);
+                    if let Some(kept) = kept {
+                        held.kept = kept;
+                    }
+                }
+            }
+        }
     }
 
     fn unread(&mut self, columns: &[usize]) -> Vec<Unread> {
@@ -966,7 +991,15 @@ pub struct Column {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Reply {
-    Opened { name: String, format: &'static str, columns: Vec<Column>, rows: Option<usize>, limit: usize },
+    Opened {
+        name: String,
+        format: &'static str,
+        columns: Vec<Column>,
+        rows: Option<usize>,
+        limit: usize,
+        #[serde(skip)]
+        names: Vec<String>,
+    },
     Failed { name: String, message: String },
     Refused { name: String, message: String },
     Counted { rows: usize },
@@ -1247,13 +1280,14 @@ fn serve(
         .iter()
         .map(|f| Column { name: shown(f.name()), kind: inert(&f.data_type().to_string()), numeric: f.data_type().is_numeric() })
         .collect();
+    let names = table.schema().fields().iter().map(|f| f.name().clone()).collect();
     let format = match table.format() {
         Format::Csv => "CSV",
         Format::Parquet => "Parquet",
         Format::Ndjson => "JSON",
         Format::Ipc => "Arrow",
     };
-    reply(Reply::Opened { name: name.clone(), format, columns, rows, limit: table::MAX_CHARS });
+    reply(Reply::Opened { name: name.clone(), format, columns, rows, limit: table::MAX_CHARS, names });
     answer(&mut Sheet::new(table), &name, rows.is_some(), cancels, asks, reply);
 }
 ```
@@ -1387,9 +1421,11 @@ fn filtered(source: &mut impl Sorts, cancels: &Cancels, name: &str, seq: u64, te
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.filter(text, row, &cancel, choose)));
     cancels.end();
     let done = done.unwrap_or_else(|_| Err(NotFiltered::NotHeld(NotHeld::Failed(table::Error(FILTER_PANICKED.into())))));
+    let stopped = cancel.stopped();
+    source.settle(done.is_ok() && !stopped);
     match done {
+        _ if stopped => Reply::FilterStopped { seq },
         Ok(Filtered { row, rows, total, text, said, unread }) => Reply::Filtered { seq, rows, total, row, text, said, unread },
-        Err(_) if cancel.stopped() => Reply::FilterStopped { seq },
         Err(NotFiltered::Asked(asked)) => Reply::FilterAsked { seq, asked },
         Err(NotFiltered::Wrong(e)) => Reply::FilterFailed { seq, message: inert(&e.0) },
         Err(NotFiltered::NotHeld(e)) => Reply::FilterRefused { seq, message: inert(&e.message(name)) },

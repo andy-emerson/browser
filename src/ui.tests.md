@@ -15788,3 +15788,26 @@ fn the_queries_file_is_written_read_and_set_aside_when_damaged() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 ```
+
+A damaged `queries.toml`'s reason names a line or a query's place,
+never a query's text, so the pane's notice can't carry one.
+
+```rust
+#[test]
+fn a_damaged_queries_files_reason_quotes_no_query() {
+    for (bad, why) in [
+        ("version = 1\n[[query]]\nname = \"secret\"\ntext = \"secret\"\n[[query]]\nname = \"secret\"\ntext = \"secret\"\n", "query 2 is in the list twice"),
+        ("version = 1\n[[query]]\nname = \"secret\"\ntext = \"secret\"\nsecret = true\n", "at line 5"),
+        ("version = 1\n\n[[query]]\nname = \"secret\ntext = \"secret\"\n", "at line 4"),
+    ] {
+        let reason = Queries::from_toml(bad).unwrap_err().0;
+        assert!(reason.contains(why) && !reason.contains("secret"), "{reason}");
+    }
+    let dir = favorites_folder("queries-quiet");
+    std::fs::write(dir.join("queries.toml"), "version = 1\n[[query]]\nname = \"secret\"\ntext = \"secret\"\nsecret = 1\n").unwrap();
+    let (_, _, aside) = QueriesFile::read(&dir);
+    let notice = aside.expect("set aside").notice;
+    assert!(!notice.contains("secret"), "{notice}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
