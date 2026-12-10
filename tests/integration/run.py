@@ -40375,7 +40375,9 @@ def scenario_table_json_array():
        too.
     4. numbers.json, an array of numbers: the page says so, with Open as
        text only; a click on it opens the file as text in a web page's
-       view, at the same address."""
+       view, at the same address. Last, people.csv in the grid: Open as
+       text posted from its page (it isn't marked for the grid) is
+       ignored, and nothing opens."""
     folder = table_folder()
     teams = ["Build", "Run", "Ship"]
     items = []

@@ -1595,8 +1595,11 @@ fn next_byte(file: &File, from: Mark) -> io::Result<Option<(u8, Mark)>> {
 
 `one_object` says what a file starting with `{` is when it isn't
 newline-delimited JSON: one object over lines, with its keys (`offer`);
-one object on one line that the sample couldn't take, with the sample's
-reason and its keys, when it has any; otherwise the lines' error.
+one object on one line that the sample's limit stopped (`SAMPLE_BYTES`,
+the lines' error `too_long_to_sample` gives, and no other), with that
+reason and its keys, when it has any; otherwise the lines' error, so a
+short line that is bad JSON, or holds a number too large, says that and
+offers nothing.
 
 ```rust
 fn one_object(file: &File, at: Mark, lines: Error, stop: &Stop) -> Unfit {

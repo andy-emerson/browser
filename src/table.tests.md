@@ -786,7 +786,9 @@ what the file is, and the keys that can open where there are any. An
 object whose keys hold arrays of objects offers them in its order, each
 once; a key holding an array of numbers, an empty array or an object
 isn't offered. An object on one line too long to sample (over 4 MB)
-says so and offers its keys too, and the key opens. Newline-delimited JSON that breaks on a later line keeps
+says so and offers its keys too, and the key opens; a short one-line
+object that fails for another reason (bad JSON, a number too large)
+keeps that error and offers nothing. Newline-delimited JSON that breaks on a later line keeps
 the walk's error. `Table::open`'s error is the same message.
 
 ```rust
