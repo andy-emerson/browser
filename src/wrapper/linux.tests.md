@@ -316,15 +316,17 @@ fn a_web_file_link_report_is_heard_only_from_the_page_shown() {
 }
 ```
 
-The page a report is checked against is the one shown: the address
-WebKitGTK moves to as a navigation starts (with the view loading), a
-redirect, a failed load, and the old load's finish when a new one
-starts on an unfinished page leave it the last committed page's; a
-commit makes it the new page's; a change of the address with the view
-not loading (`pushState`, a failed load's address going back) is taken,
-and one made while the page loads is heard too and taken once the view
-stops loading. Fails if a requested address stands in for the shown
-page while a load is pending, or a `pushState` is lost.
+The page a report is checked against is the one shown, with
+WebKitGTK's events in the order it sends them (probed; no `Started`
+after `Redirected`): the address of a load asked for, a redirect's
+target (of a load asked for or one the page started), a failed load,
+and the old load's finish when a new one starts on an unfinished page
+leave it the last committed page's; a commit makes it the new page's; a
+change of the address with the view not loading (`pushState`, a failed
+load's address going back) is taken, and one made while the page loads
+with no navigation under way is heard too and taken once the view stops
+loading. Fails if an address of a navigation that hasn't committed is
+heard, or a `pushState` is lost.
 
 ```rust
 #[test]

@@ -4173,9 +4173,10 @@ def scenario_page_file_links_modifiers():
         if not placed(t, "the click on the unfinished page"):
             return
         xdo("click", "1")
-        # WebKitGTK passes a press on a page still loading to the page only
-        # at the next press (probed: a move or a key doesn't), so a second
-        # click, a second later, brings the first.
+        # WebKitGTK can hold a press on a page still loading until the
+        # next press (probed: sometimes the first click arrives at once,
+        # and a move or a key doesn't bring a held one), so a second
+        # click, a second later, brings the first if it was held.
         watch_on(time.time(), 1.0)
         spot(wid)
         xdo("click", "1")
