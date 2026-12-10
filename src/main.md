@@ -723,7 +723,10 @@ once it is), as a terminal's session holds its shell's output, and the
 seq of the filter its page last asked for (`filtering`): a cancel from
 the page is passed to the reader only for that filter
 (`cancels_filter`), so a page can't cancel one it never asked for, nor
-an earlier one.
+an earlier one. It also holds the table's column names once the reader
+has opened it (`columns`, `None` until then), which the saved queries
+are fitted to, and the saved query its page last removed, with where it
+was (`removed`), for that page's Undo ("The saved queries", below).
 
 ```rust
 struct TableView {
@@ -779,7 +782,9 @@ kept from before (`Lists::open`), the history of trusted visits (`ui::History::o
 file set aside too, and the settings (`ui::SettingsFile::read`, D180),
 logging a file not wholly read (`settings-damaged`, with the notice), and
 the favorites (`ui::FavoritesFile::read`, M6 T16), logging a damaged file
-set aside (`favorites-damaged`); the
+set aside (`favorites-damaged`), and the saved queries
+(`ui::QueriesFile::read`, W7 task 6), logging a damaged file set aside
+(`queries-damaged`); the
 pane's notice says what each set aside or couldn't read. The settings
 are the UI's from the start (`ui::Ui::start_with`), and the downloads
 folder they name is given to the download hooks
@@ -6873,8 +6878,9 @@ reader has replied so far, and from then on each reply as it comes
 launcher's is. Its asks go to its reader. Each is logged for the tests
 (`grid-ready`, `grid-ask`, a header's sort with its column as `sort`, a
 filter with the length of its text as `filter`, not the text, and how
-many choices it carries, and a cancel as `cancel` with the filter last
-asked), and so
+many choices it carries, a cancel as `cancel` with the filter last
+asked, and a saved query's removal as `query-forget` and its Undo as
+`query-restore`), and so
 is each reply (`grid-reply`, what it answered and how many lines, a
 sort's keys and the selected row's new place, a filter's rows kept and
 the table's, the columns and choices said and the unread counts, a
@@ -7035,7 +7041,12 @@ is the one removed. After each change the file is written
 (`ui::QueriesFile::save`, as the favorites' is, a failure logged and its
 first notice in the pane) and every table's page whose columns are known
 is sent its suggestions (`push_queries`, `grid::suggestions`); a page is
-sent them too once it is ready and its table opened.
+sent them too once it is ready and its table opened. Each is logged:
+`query-saved` with how many queries the list holds, `queries-saved` or
+`queries-save-failed` for the file, and `queries-sent` with how many of
+a table's suggestions fit it and how many don't; never a query's text.
+The suggestions themselves, the × and the Undo are the page's
+(`assets/table/table.html`).
 
 ```rust
 impl Browser {
@@ -11242,7 +11253,11 @@ window's coordinates, for the tests to click), the bar's message
 or scrolled out of its box), its box (`note_box`: its height, its
 maximum height, its line height, its overflow, its Tab index, where its
 text starts, and where the field starts), its buttons' labels
-(`note_buttons`), the grid's top (`grid_top`), and whether it says a
+(`note_buttons`) and rectangles (`note_button_rects`), the saved
+queries' list (`suggest`: whether it is open, the field's `role`,
+`aria-expanded` and `aria-activedescendant`, and each option's id,
+text, whether it fits, its reason, `aria-selected`, and the rectangles
+of its text and its ×), the grid's top (`grid_top`), and whether it says a
 sort or filter is running (`busy`); the
 count's status; whether the grid shows its
 error page, and that page's heading, file and message; how many elements
@@ -11255,7 +11270,8 @@ that is on screen, by its `data-mako` (`cell`, `error-row`,
 headers, `heads` and `strip`), with its row and column, its text, whether it is
 marked cut or selected, its `aria-sort` (a header's) and `aria-label` (a
 header's button), whether it has the focus, and its rectangle as `[x, y, width, height]` in
-the window's coordinates (the view's place added), for the tests to click;
+the window's coordinates (the view's place added, as it is to every
+rectangle the probe gives), for the tests to click;
 and, for where the keyboard is in the page, the focused element
 (`active`: its `data-mako`, else its id or tag) and whether the document
 has the focus (`document`), so a focus on a header the strip doesn't show

@@ -42399,7 +42399,8 @@ def scenario_table_filter_refused():
     in the bar of SORT_CSV (big.csv) and Enter is answered filter-refused,
     with the notice "A table couldn't be filtered", acknowledge-only, its
     text "big.csv is too large to sort or filter in the memory available
-    now.", and the bell counts it; the grid keeps every row, "5 rows"."""
+    now.", and the bell counts it; the grid keeps every row, "5 rows".
+    The refused filter isn't saved as a query (W7 T6: no query-saved)."""
     folder = table_folder()
     path = folder / "big.csv"
     path.write_text(SORT_CSV)

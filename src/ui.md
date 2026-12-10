@@ -59,6 +59,9 @@ what it means:
    **the pane's History and Favorites tabs** are what those two tabs show
    and how their lists are filtered, paged and sent (`history_pane`,
    `favorites_pane`, M6 T36).
+   **The saved queries** are `queries.toml`, every table filter that ran,
+   one list for every table in order of use, which each table's filter
+   field suggests (`Queries`, `QueriesFile`, W7 task 6).
 11. **The keys** (D166, D180) are which command each key is on each
    system, which a page may never take, the second keys of Next and
    Previous lane (Linux's way out of a terminal), where a key goes by what holds the keyboard, the menus that carry them on each system (the Mac's

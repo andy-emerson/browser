@@ -684,8 +684,10 @@ body { display: flex; flex-direction: column; }
   // first and last column; with Ctrl (or Command), the arrows to the
   // table's edge, and Home and End to its first and last cell. The end of
   // a CSV or JSON file not yet counted is gone to once it is. In the
-  // filter field the keys are the field's, and Enter applies the filter;
-  // Escape, anywhere on the page, clears it.
+  // filter field the keys are the field's but for the saved queries' list
+  // (Down and Up move through it, Enter runs the active one, Shift+Delete
+  // removes it), and Enter applies the filter; Escape, anywhere on the
+  // page, closes the list when it is open, and otherwise clears the filter.
   document.addEventListener("keydown", (e) => {
     if (!columns.length || e.altKey) return;
     const composing = e.isComposing || e.keyCode === 229;
@@ -739,8 +741,8 @@ body { display: flex; flex-direction: column; }
   // Enter (not while an input method is composing: isComposing, or the
   // keyCode 229 WebKit can give the Enter that commits): the field's text,
   // unless it is the filter last asked for (waiting, running or applied:
-  // wanted) and no message is showing. Escape: the field and its message
-  // emptied; a filter running is cancelled (the reader stops it and
+  // wanted) and no message is showing (an Undo line alone isn't one).
+  // Escape: the field and its message, the Undo line included, emptied; a filter running is cancelled (the reader stops it and
   // answers filter-stopped), and the filter cleared if one is applied or
   // running (else any waiting is dropped). A failure answered once Escape
   // has queued the clear isn't shown.
