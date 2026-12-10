@@ -489,9 +489,9 @@ fn a_terminal_link_to_a_folder_is_refused_where_the_engine_shows_none() {
     assert_eq!(opens(&file, false), TerminalLink::Ask(file.clone()));
     let named = folder.replacen("file://", "file://myhost", 1);
     assert_eq!(opens(&named, false), TerminalLink::Folder(folder.clone()));
-    assert_eq!(opens(&folder.replacen("file://", "file://otherhost", 1), false), TerminalLink::Refused);
+    assert_eq!(opens(&folder.replacen("file://", "file://otherhost", 1), false), TerminalLink::Refused(viewer::LinkRefused::OtherComputer));
     assert_eq!(opens("https://x.test/", false), TerminalLink::Open("https://x.test/".into()));
-    assert_eq!(opens("javascript://x", false), TerminalLink::Refused);
+    assert_eq!(opens("javascript://x", false), TerminalLink::Refused(viewer::LinkRefused::NotWebOrFile));
     let _ = std::fs::remove_dir_all(&dir);
 }
 ```
@@ -531,7 +531,7 @@ fn a_terminal_link_past_a_pages_reach_is_asked_about() {
     let plain = ui::Refused::Policy(viewer::Reason::PlainHttp);
     assert_eq!(opens("http://x.test/"), TerminalLink::Typed("http://x.test/".into(), plain), "plain HTTP: refused as typed");
     let hidden = "https://evil%E2%80%AE.test/";
-    assert!(matches!(opens(hidden), TerminalLink::Typed(..) | TerminalLink::Refused), "{:?}", opens(hidden));
+    assert!(matches!(opens(hidden), TerminalLink::Typed(..) | TerminalLink::Refused(_)), "{:?}", opens(hidden));
 }
 ```
 

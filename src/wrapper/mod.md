@@ -329,7 +329,23 @@ pub fn web_file_link(message: &str) -> Option<WebFileLink> {
     };
     Some(WebFileLink { url: url.to_string(), origin: origin.to_string(), page: page.to_string(), new_lane, button, mods })
 }
+```
 
+`web_report_heard` is the platform's own check of such a report, before
+main's: the view shows an `http:` or `https:` page (`view`, its address
+as the engine gives it), and the report names that page, fragments
+aside, so a report from a frame, which names the frame's own address,
+or from a page the view has left, isn't heard. Linux's handler asks it,
+since WebKitGTK doesn't say which frame sent a message.
+
+```rust
+pub fn web_report_heard(link: &WebFileLink, view: &str) -> bool {
+    let without_fragment = |u: &str| u.split('#').next().unwrap_or_default().to_string();
+    (view.starts_with("http:") || view.starts_with("https:")) && without_fragment(&link.page) == without_fragment(view)
+}
+```
+
+```rust
 #[derive(Clone)]
 pub struct Takes {
     pub take: Drops,
@@ -578,7 +594,7 @@ What a page's view or shell reports:
 pub enum ViewEvent {
     Terminal(TerminalMessage),
     TerminalDrop(String),
-    TerminalRefused(Option<viewer::ToPage>),
+    TerminalRefused(viewer::ToPage),
     TerminalSelection { read: Option<viewer::Selection>, asked: u64 },
     Launcher(LauncherMessage),
     Grid(grid::GridMessage),
@@ -1164,11 +1180,11 @@ reason sent on; either way its source is told nothing was dropped.
 ```rust
 fn terminal_drops(shell: viewer::ShellKind, send: impl Fn(Result<String, viewer::DropRefused>) + 'static) -> Drops {
     Rc::new(move |c: Carried| match viewer::dropped_text(&c.items, c.text, shell) {
-        Ok(text) => {
+        Ok(Some(text)) => {
             send(Ok(text));
             true
         }
-        Err(viewer::DropRefused::Nothing) => false,
+        Ok(None) => false,
         Err(why) => {
             send(Err(why));
             false

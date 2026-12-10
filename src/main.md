@@ -3907,7 +3907,7 @@ A hovered link's `hover-link` gets back what to show
 (`ToPage::LinkTarget`, `hover_link`): `viewer::link_display` of the
 address the link would open, or, for one that won't open, the same
 after "Won't open:", with why on a second line: refused outright
-(`viewer::link_refusal`), a folder the engine shows nothing for, or
+(`viewer::LinkRefused::reason`), a folder the engine shows nothing for, or
 refused by the typed checks (`TerminalLink::Typed`, the refusal's own
 reason, such as plain HTTP to a public site or a password at the
 safer form). The hover and the opening read one decision
@@ -3971,12 +3971,10 @@ impl Browser {
         let _ = t.view.evaluate_script(&ToPage::Paste(text).script());
     }
 
-    fn refuse_in_terminal(&mut self, id: &str, what: &str, to: Option<ToPage>) {
+    fn refuse_in_terminal(&mut self, id: &str, what: &str, to: ToPage) {
         let Some(Running::Terminal(t)) = self.running.get(id) else { return };
         testlog::event!(what, { "entry": id });
-        if let Some(to) = to {
-            let _ = t.view.evaluate_script(&to.script());
-        }
+        let _ = t.view.evaluate_script(&to.script());
     }
 
     fn paste_selection(&mut self, key: &wrapper::ViewKey) {
@@ -3995,12 +3993,12 @@ impl Browser {
             None => {}
             Some(viewer::Selection::Text(text)) if text.is_empty() => {}
             Some(viewer::Selection::Text(text)) if text.len() > viewer::MAX_PASTE_BYTES => {
-                self.refuse_in_terminal(id, "terminal-selection-refused", Some(ToPage::TooLarge));
+                self.refuse_in_terminal(id, "terminal-selection-refused", ToPage::TooLarge);
             }
             Some(viewer::Selection::Text(text)) => self.paste_into_terminal(id, "terminal-selection", text),
             Some(viewer::Selection::NotText) => {
                 let notice = ToPage::Notice(viewer::SELECTION_NOT_TEXT.to_string());
-                self.refuse_in_terminal(id, "terminal-selection-refused", Some(notice));
+                self.refuse_in_terminal(id, "terminal-selection-refused", notice);
             }
         }
     }
@@ -4025,7 +4023,7 @@ impl Browser {
         let Some(Running::Terminal(t)) = self.running.get(id) else { return };
         let wont = |url: &str, why: &str| format!("Won't open: {}\n{why}", viewer::link_display(url));
         let text = match self.link_decision(url) {
-            TerminalLink::Refused => wont(url, viewer::link_refusal(url)),
+            TerminalLink::Refused(why) => wont(url, why.reason()),
             TerminalLink::Folder(url) => wont(&url, ui::Refused::Folder.reason()),
             TerminalLink::Typed(url, why) => wont(&url, why.reason()),
             TerminalLink::Ask(url) | TerminalLink::Open(url) => viewer::link_display(&url),
@@ -4037,17 +4035,10 @@ impl Browser {
         if !matches!(self.running.get(id), Some(Running::Terminal(_))) {
             return;
         }
-        let url = match self.link_decision(url) {
-            TerminalLink::Refused => {
-                testlog::event!("terminal-link-refused", { "entry": id, "url": url });
-                return;
-            }
-            TerminalLink::Folder(url) => {
-                let _ = self.user_address(&url, true);
-                self.notify(ui::NoticeKind::Refused(ui::Refused::Folder));
-                return;
-            }
-            TerminalLink::Ask(url) => {
+        let decision = self.link_decision(url);
+        let Some(allowed) = self.refuse_link(id, url, decision, false, false) else { return };
+        let url = match allowed {
+            Allowed::Ask(url) => {
                 let Some(Running::Terminal(t)) = self.running.get(id) else { return };
                 let (shown, text) = (viewer::link_display(&url), viewer::link_question(&url));
                 let seq = self.link_asked.ask(id, url.clone());
@@ -4055,12 +4046,7 @@ impl Browser {
                 let _ = t.view.evaluate_script(&ToPage::AskOpen { seq, text }.script());
                 return;
             }
-            TerminalLink::Typed(url, why) => {
-                testlog::event!("terminal-link-refused", { "entry": id, "url": url, "why": format!("{why:?}") });
-                self.refuse_link_as_typed(&url, why);
-                return;
-            }
-            TerminalLink::Open(url) => url,
+            Allowed::Open(url) => url,
         };
         testlog::event!("terminal-link", { "entry": id, "url": url });
         self.open_link_lane(&url);
@@ -4084,22 +4070,30 @@ impl Browser {
     }
 
     fn decided_again(&mut self, entry: &str, url: &str, page: bool) -> Option<String> {
+        let decision = self.link_decision(url);
+        match self.refuse_link(entry, url, decision, page, true)? {
+            Allowed::Ask(url) | Allowed::Open(url) => Some(url),
+        }
+    }
+
+    fn refuse_link(&mut self, entry: &str, url: &str, decision: TerminalLink, page: bool, again: bool) -> Option<Allowed> {
         let what = if page { "page-file-link-refused" } else { "terminal-link-refused" };
-        match self.link_decision(url) {
-            TerminalLink::Ask(url) | TerminalLink::Open(url) => return Some(url),
-            TerminalLink::Refused => {
-                testlog::event!(what, { "entry": entry, "url": url, "again": true });
+        match decision {
+            TerminalLink::Ask(url) => return Some(Allowed::Ask(url)),
+            TerminalLink::Open(url) => return Some(Allowed::Open(url)),
+            TerminalLink::Refused(why) => {
+                testlog::event!(what, { "entry": entry, "url": url, "why": format!("{why:?}"), "again": again });
                 if page {
                     self.notify(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other)));
                 }
             }
             TerminalLink::Folder(url) => {
-                testlog::event!(what, { "entry": entry, "url": url, "why": "Folder", "again": true });
+                testlog::event!(what, { "entry": entry, "url": url, "why": "Folder", "again": again });
                 let _ = self.user_address(&url, true);
                 self.notify(ui::NoticeKind::Refused(ui::Refused::Folder));
             }
             TerminalLink::Typed(url, why) => {
-                testlog::event!(what, { "entry": entry, "url": url, "why": format!("{why:?}"), "again": true });
+                testlog::event!(what, { "entry": entry, "url": url, "why": format!("{why:?}"), "again": again });
                 self.refuse_link_as_typed(&url, why);
             }
         }
@@ -4151,21 +4145,10 @@ impl Browser {
         };
         let remember = (origin != "null").then(|| origin.to_string());
         let site = if origin == "null" { format!("A sandboxed page on {committed}") } else { committed };
-        match self.link_decision(url) {
-            TerminalLink::Refused => {
-                testlog::event!("page-file-link-refused", { "entry": id, "url": url });
-                self.notify(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other)));
-            }
-            TerminalLink::Folder(url) => {
-                testlog::event!("page-file-link-refused", { "entry": id, "url": url, "why": "Folder" });
-                let _ = self.user_address(&url, true);
-                self.notify(ui::NoticeKind::Refused(ui::Refused::Folder));
-            }
-            TerminalLink::Typed(url, why) => {
-                testlog::event!("page-file-link-refused", { "entry": id, "url": url, "why": format!("{why:?}") });
-                self.refuse_link_as_typed(&url, why);
-            }
-            TerminalLink::Ask(url)
+        let decision = self.link_decision(url);
+        let Some(allowed) = self.refuse_link(id, url, decision, true, false) else { return };
+        match allowed {
+            Allowed::Ask(url)
                 if link.button != ui::Button::Keyboard
                     && self.maker.trusted.get()
                     && remember.as_ref().is_some_and(|r| self.file_link_files.contains(&(r.clone(), url.clone()))) =>
@@ -4173,7 +4156,7 @@ impl Browser {
                 testlog::event!("page-file-link-remembered", { "entry": id, "url": url, "site": remember });
                 self.open_page_link(id, &url, &opens);
             }
-            TerminalLink::Ask(url) | TerminalLink::Open(url) => {
+            Allowed::Ask(url) | Allowed::Open(url) => {
                 let shown = viewer::link_display(&url);
                 let (new_lane, behind) = (opens == Opens::NewLane, matches!(opens, Opens::Behind(_)));
                 let seq = self.link_asked.ask_page(id, url.clone(), opens, remember.clone());
@@ -4250,15 +4233,24 @@ matter.
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TerminalLink {
-    Refused,
+    Refused(viewer::LinkRefused),
     Folder(String),
     Ask(String),
     Open(String),
     Typed(String, ui::Refused),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Allowed {
+    Ask(String),
+    Open(String),
+}
+
 fn terminal_link_opens(url: &str, own_host: Option<&str>, loads_folders: bool, passwords: bool) -> TerminalLink {
-    let Some(url) = viewer::terminal_link(url, own_host) else { return TerminalLink::Refused };
+    let url = match viewer::terminal_link(url, own_host) {
+        Ok(url) => url,
+        Err(why) => return TerminalLink::Refused(why),
+    };
     match ui::user_address(&url, loads_folders, passwords) {
         Err(ui::Refused::Folder) => TerminalLink::Folder(url),
         Ok(normal) if reaches_past_a_page(&normal) => TerminalLink::Ask(normal),
@@ -6076,7 +6068,7 @@ sent as `ViewEvent::MarkdownBehind`, whose lane opens here once selected
 
 The last two give the page the address of the file the link resolved to,
 which the page's rule for links let through then, and note it in `judged` with the
-kind of link (`ui::LinkFrom`), whose refusal it gets (`link_refusal`:
+kind of link (`ui::LinkFrom`), whose refusal it gets (`moved_refusal`:
 `ui::Refused::MarkdownLink` from a Markdown page, `PageMarkdownLink`
 from a web page). Such a page is
 opened as `judged` (`markdown::Reach::judged`) for as long as it keeps
@@ -6124,7 +6116,7 @@ impl Browser {
         let reach = if viewer::markdown::is_new_document(url) { Some(viewer::markdown::Reach::new_document()) } else { viewer::markdown::Reach::of(url) };
         let Some(reach) = reach else { return false };
         let page = reach.page().to_string();
-        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| link_refusal(url, from));
+        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| moved_refusal(url, from));
         let (reach, moved) = match judged {
             Some(why) => (reach.judged(), why),
             None => (reach, ui::Refused::MarkdownLink(ui::LinkWhy::Moved)),
@@ -6198,7 +6190,7 @@ went to since. A Markdown page that is the last showing a file with
 unsaved edits asks about them first (`leave_asked`, "Closing with
 unsaved edits"), unless the link is to the text it shows already.
 
-`link_refusal` is the refusal a page noted in `judged` gets if its name
+`moved_refusal` is the refusal a page noted in `judged` gets if its name
 leads elsewhere when it opens, from its address and the kind of link it
 was noted with: a table file's (`PageTableLink`, from a local web page or
 a Markdown page), or a Markdown file's by the kind of link
@@ -6207,7 +6199,7 @@ a Markdown page), or a Markdown file's by the kind of link
 to another file (`ui::LinkWhy::Moved`).
 
 ```rust
-fn link_refusal(url: &str, from: ui::LinkFrom) -> ui::Refused {
+fn moved_refusal(url: &str, from: ui::LinkFrom) -> ui::Refused {
     if grid::is_table(url) {
         ui::Refused::PageTableLink(ui::LinkWhy::Moved)
     } else {
@@ -7449,7 +7441,7 @@ Markdown page"), and is opened `judged` by its reader for as long as it
 keeps that address (`grid::Reader::open`, with `markdown::Reach::judged`):
 if its name now leads elsewhere, the reader refuses it (`grid::Reply::Refused`)
 and nothing of the file it leads to is read, and the table link's
-refusal (`PageTableLink`, `link_refusal`) is sent to main as the page's (`ViewEvent::Refused`),
+refusal (`PageTableLink`, `moved_refusal`) is sent to main as the page's (`ViewEvent::Refused`),
 which shows it in a notice if the page is focused. A judged table whose
 address can't be placed (`Reach::of`) doesn't open, as a Markdown page
 doesn't. A table the user named is opened by its name. `judged` outlives
@@ -7472,7 +7464,7 @@ before the count is known, on a file of any size (`test_count_delay`).
 impl Browser {
     fn open_table(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let Some(path) = grid::table_path(url) else { return false };
-        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| link_refusal(url, from));
+        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| moved_refusal(url, from));
         let reach = match judged {
             None => None,
             Some(_) => match viewer::markdown::Reach::of(url) {

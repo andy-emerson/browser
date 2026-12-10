@@ -723,7 +723,7 @@ or dropped, the `//` stops being required, or whitespace passes.
 ```rust
 #[test]
 fn a_terminal_opens_only_web_and_file_links() {
-    let link = |u: &str| terminal_link(u, Some("myhost"));
+    let link = |u: &str| terminal_link(u, Some("myhost")).ok();
     for url in ["https://x.test/a?b#c", "http://localhost:8080/", "file:///tmp/a.txt", "HTTPS://X.TEST/", "File:///tmp/"] {
         assert_eq!(link(url).as_deref(), Some(url), "{url}");
     }
@@ -761,7 +761,7 @@ made the plain local address.
 ```rust
 #[test]
 fn a_terminal_file_link_is_local_or_refused() {
-    let link = |u: &str| terminal_link(u, Some("MyHost"));
+    let link = |u: &str| terminal_link(u, Some("MyHost")).ok();
     assert_eq!(link("file:///tmp/a").as_deref(), Some("file:///tmp/a"));
     assert_eq!(link("file://localhost/tmp/a").as_deref(), Some("file:///tmp/a"));
     assert_eq!(link("FILE://LOCALHOST/tmp/a").as_deref(), Some("file:///tmp/a"));
@@ -770,11 +770,11 @@ fn a_terminal_file_link_is_local_or_refused() {
     for url in ["file://otherhost/tmp/a", "file://myhost.example/tmp/a", "file://127.0.0.1/tmp/a", "file://myhos/tmp"] {
         assert_eq!(link(url), None, "{url}");
     }
-    assert_eq!(terminal_link("file://myhost/tmp/a", None), None, "no name of its own: only localhost is local");
-    assert_eq!(terminal_link("file://localhost/tmp/a", None).as_deref(), Some("file:///tmp/a"));
-    assert_eq!(terminal_link("file://x/tmp/a", Some("")), None);
+    assert_eq!(terminal_link("file://myhost/tmp/a", None).ok(), None, "no name of its own: only localhost is local");
+    assert_eq!(terminal_link("file://localhost/tmp/a", None).ok().as_deref(), Some("file:///tmp/a"));
+    assert_eq!(terminal_link("file://x/tmp/a", Some("")).ok(), None);
     for hidden in ["https://x.test/\u{202E}gnp.exe", "https://evil\u{2066}.test/", "https://x.test/\u{200F}", "https://x.test/#\u{061C}"] {
-        assert_eq!(terminal_link(hidden, None), None, "a link holding a hidden or bidi character opens nothing: {hidden:?}");
+        assert_eq!(terminal_link(hidden, None).ok(), None, "a link holding a hidden or bidi character opens nothing: {hidden:?}");
     }
     if let Some(own) = own_host_name() {
         assert!(!own.is_empty(), "a name, when the machine has one, is never empty");
@@ -835,13 +835,18 @@ fn a_terminal_link_is_shown_whole_where_it_matters() {
     // A hidden character inside a password: masked, and the reason named.
     let hidden_pw = "https://u:p\u{202E}w@x.test/";
     assert_eq!(link_display(hidden_pw), "https://u:•••@x.test/");
-    assert_eq!(terminal_link(hidden_pw, None), None);
-    assert!(link_refusal(hidden_pw).contains("hidden or bidi"));
-    assert!(link_refusal("file://other/a").contains("another computer"));
-    assert!(link_refusal("mailto:a@x.test").contains("Only web and file"));
+    let why = |u: &str| terminal_link(u, None).err();
+    assert_eq!(why(hidden_pw), Some(LinkRefused::Characters));
+    assert!(LinkRefused::Characters.reason().contains("hidden or bidi"));
+    assert_eq!(why("file://other/a"), Some(LinkRefused::OtherComputer));
+    assert!(LinkRefused::OtherComputer.reason().contains("another computer"));
+    assert_eq!(why("mailto:a@x.test"), Some(LinkRefused::NotWebOrFile));
+    assert!(LinkRefused::NotWebOrFile.reason().contains("Only web and file"));
     for no_slashes in ["file:/tmp/x", "file:x", "https:x.test", "HTTP:x"] {
-        assert!(link_refusal(no_slashes).contains("no //"), "{no_slashes}");
+        assert_eq!(why(no_slashes), Some(LinkRefused::NoSlashes), "{no_slashes}");
     }
+    assert!(LinkRefused::NoSlashes.reason().contains("no //"));
+    assert_eq!(why("FILE://other/a b"), Some(LinkRefused::Characters), "the characters are checked first");
     assert_eq!(link_display("http://2130706433/x"), "http://127.0.0.1/x", "the host as the engine reads it");
     assert_eq!(link_display("https://evil\u{202E}tset.x/"), "https://evil⟨U+202E⟩tset.x/", "unparsed, shown escaped");
     let unparsed = format!("https://{host}\u{202E}/{}", "p".repeat(400));
@@ -1204,15 +1209,15 @@ first.
 #[test]
 fn a_dropped_file_is_its_path_quoted() {
     let one = |u: &str| dropped_text(&[u.to_string()], false, ShellKind::Ansi);
-    assert_eq!(one("file:///tmp/plain.txt"), Ok("'/tmp/plain.txt' ".into()));
+    assert_eq!(one("file:///tmp/plain.txt"), Ok(Some("'/tmp/plain.txt' ".into())));
     assert_eq!(
         one("file:///tmp/My%20File%20it's%20$HOME%20%60id%60%20%22q%22.txt"),
-        Ok(r#"'/tmp/My File it'\''s $HOME `id` "q".txt' "#.into())
+        Ok(Some(r#"'/tmp/My File it'\''s $HOME `id` "q".txt' "#.into()))
     );
-    assert_eq!(one("file:///tmp/a%5Cb"), Ok(r"'/tmp/a'\\'b' ".into()));
-    assert_eq!(one("file://localhost/tmp/a"), Ok("'/tmp/a' ".into()));
+    assert_eq!(one("file:///tmp/a%5Cb"), Ok(Some(r"'/tmp/a'\\'b' ".into())));
+    assert_eq!(one("file://localhost/tmp/a"), Ok(Some("'/tmp/a' ".into())));
     let two = dropped_text(&["file:///tmp/a%20b".to_string(), "file:///tmp/c".to_string()], false, ShellKind::Posix);
-    assert_eq!(two, Ok("'/tmp/a b' '/tmp/c' ".into()));
+    assert_eq!(two, Ok(Some("'/tmp/a b' '/tmp/c' ".into())));
 }
 ```
 
@@ -1351,15 +1356,15 @@ over the paste limit is refused before it reaches the page.
 #[test]
 fn anything_else_dropped_is_its_text() {
     let one = |u: &str| dropped_text(&[u.to_string()], true, ShellKind::Posix);
-    assert_eq!(one("echo one\necho two"), Ok("echo one\necho two".into()));
-    assert_eq!(one("https://example.com/a b"), Ok("https://example.com/a b".into()));
+    assert_eq!(one("echo one\necho two"), Ok(Some("echo one\necho two".into())));
+    assert_eq!(one("https://example.com/a b"), Ok(Some("https://example.com/a b".into())));
     for t in ["file://server/share/a", "file:///a?x", "file:///a#x", "file:///a%2", "file:///a\nb", "file:///a b"] {
-        assert_eq!(one(t), Ok(t.to_string()), "{t:?}");
+        assert_eq!(one(t), Ok(Some(t.to_string())), "{t:?}");
     }
-    assert_eq!(dropped_text(&[], false, ShellKind::Ansi), Err(DropRefused::Nothing));
-    assert_eq!(dropped_text(&[], true, ShellKind::Ansi), Err(DropRefused::Nothing));
-    assert_eq!(one(" \n"), Err(DropRefused::Nothing));
-    assert_eq!(one(&"x".repeat(MAX_PASTE_BYTES)), Ok("x".repeat(MAX_PASTE_BYTES)));
+    assert_eq!(dropped_text(&[], false, ShellKind::Ansi), Ok(None));
+    assert_eq!(dropped_text(&[], true, ShellKind::Ansi), Ok(None));
+    assert_eq!(one(" \n"), Ok(None));
+    assert_eq!(one(&"x".repeat(MAX_PASTE_BYTES)), Ok(Some("x".repeat(MAX_PASTE_BYTES))));
     assert_eq!(one(&"x".repeat(MAX_PASTE_BYTES + 1)), Err(DropRefused::TooLarge));
 }
 ```
@@ -1376,19 +1381,19 @@ This fails if a link is typed bare, or a link drop is read as text.
 fn a_dropped_link_is_quoted_as_one_word() {
     let link = |u: &str, k| dropped_text(&[u.to_string()], false, k);
     let evil = "https://x.test/a;curl x|sh";
-    assert_eq!(link(evil, ShellKind::Ansi), Ok("'https://x.test/a;curl x|sh' ".into()));
-    assert_eq!(link(evil, ShellKind::Fish), Ok("'https://x.test/a;curl x|sh' ".into()));
-    assert_eq!(link(evil, ShellKind::Posix), Ok("'https://x.test/a;curl x|sh' ".into()));
-    assert_eq!(link("https://x.test/it's", ShellKind::Ansi), Ok(r"'https://x.test/it'\''s' ".into()));
-    assert_eq!(link("file://server/share/a", ShellKind::Ansi), Ok("'file://server/share/a' ".into()));
+    assert_eq!(link(evil, ShellKind::Ansi), Ok(Some("'https://x.test/a;curl x|sh' ".into())));
+    assert_eq!(link(evil, ShellKind::Fish), Ok(Some("'https://x.test/a;curl x|sh' ".into())));
+    assert_eq!(link(evil, ShellKind::Posix), Ok(Some("'https://x.test/a;curl x|sh' ".into())));
+    assert_eq!(link("https://x.test/it's", ShellKind::Ansi), Ok(Some(r"'https://x.test/it'\''s' ".into())));
+    assert_eq!(link("file://server/share/a", ShellKind::Ansi), Ok(Some("'file://server/share/a' ".into())));
     let two = dropped_text(&["https://a.test/$(id)".to_string(), "file:///tmp/b".to_string()], false, ShellKind::Ansi);
-    assert_eq!(two, Ok("'https://a.test/$(id)' '/tmp/b' ".into()));
+    assert_eq!(two, Ok(Some("'https://a.test/$(id)' '/tmp/b' ".into())));
     assert_eq!(link("https://x.test/a\nb", ShellKind::Posix), Err(DropRefused::Link));
     let notice = DropRefused::Link.to_page("/bin/dash");
-    assert!(matches!(notice, Some(ToPage::Notice(ref t)) if t.contains("link") && t.contains("dash")), "{notice:?}");
-    assert_eq!(dropped_text(&[evil.to_string()], true, ShellKind::Ansi), Ok(evil.into()), "dropped text stays as it is");
+    assert!(matches!(notice, ToPage::Notice(ref t) if t.contains("link") && t.contains("dash")), "{notice:?}");
+    assert_eq!(dropped_text(&[evil.to_string()], true, ShellKind::Ansi), Ok(Some(evil.into())), "dropped text stays as it is");
     let as_text = dropped_text(&["file:///tmp/a%20b".to_string()], true, ShellKind::Ansi);
-    assert_eq!(as_text, Ok("'/tmp/a b' ".into()), "a local file's URL dropped as text is still its path");
+    assert_eq!(as_text, Ok(Some("'/tmp/a b' ".into())), "a local file's URL dropped as text is still its path");
 }
 ```
 
@@ -1404,11 +1409,11 @@ fn a_file_dropped_on_a_shell_mako_doesnt_know_is_refused() {
     assert_eq!(dropped_text(&["file:///tmp/plain".to_string()], false, tcsh), Err(DropRefused::UnknownShell));
     assert_eq!(dropped_text(&["https://x.test/a".to_string()], false, tcsh), Err(DropRefused::UnknownShellLink));
     let notice = DropRefused::UnknownShellLink.to_page("/usr/bin/tcsh");
-    assert!(matches!(notice, Some(ToPage::Notice(ref t)) if t.contains("tcsh") && t.contains("a link")), "{notice:?}");
+    assert!(matches!(notice, ToPage::Notice(ref t) if t.contains("tcsh") && t.contains("a link")), "{notice:?}");
     assert_eq!(shell_quote(b"/tmp/plain", tcsh), None);
-    assert_eq!(dropped_text(&["echo hi!".to_string()], true, tcsh), Ok("echo hi!".into()));
+    assert_eq!(dropped_text(&["echo hi!".to_string()], true, tcsh), Ok(Some("echo hi!".into())));
     let notice = DropRefused::UnknownShell.to_page("/usr/bin/tcsh");
-    assert!(matches!(notice, Some(ToPage::Notice(ref t)) if t.contains("tcsh")), "{notice:?}");
+    assert!(matches!(notice, ToPage::Notice(ref t) if t.contains("tcsh")), "{notice:?}");
 }
 ```
 

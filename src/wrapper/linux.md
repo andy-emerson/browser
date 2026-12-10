@@ -1221,11 +1221,14 @@ so the page's own world has no `window.webkit` of ours. A message is
 on is `"L"` then a tab, the link's address, a tab and its text (D218):
 that is kept for the lane opened behind, and is not a copy's report. A
 web page's `file:` link the user clicked is `"W"` and its fields
-(`wrapper::web_file_link`, `mod.md`; W1): handed on (`file_link`, as
-`ViewEvent::WebFileLink`), not a copy's report either. WebKitGTK's
-script message doesn't say which frame sent it, so here only the
-script's own top-level check keeps a frame's link from being reported
-(the macOS handler checks the main frame too). The copies whose last
+(`wrapper::web_file_link`, `mod.md`): handed on (`file_link`, as
+`ViewEvent::WebFileLink`) only if the view shows an `http:` or `https:`
+page and the report names that page's address
+(`wrapper::web_report_heard`), logged (`file-link`, how `web`), and not
+a copy's report either. WebKitGTK's script message doesn't say which
+frame sent it, so the script's own top-level check is backed here by
+the address: a frame's report names the frame's address, not the
+view's (the macOS handler asks for the main frame itself). The copies whose last
 message was a 1 are kept, except a 1 for a place at least a pixel from
 where the pointer now is on the screen, which was sent before that copy
 saw the pointer move. Where the pointer is comes from the widget's own
@@ -1276,6 +1279,7 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
     let place: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
     manager.register_script_message_handler_in_world(GUARD_HANDLER, super::ANCHORING_WORLD);
     let (told, now) = (stopping.clone(), place.clone());
+    let shown = webview.downgrade();
     manager.connect_script_message_received(Some(GUARD_HANDLER), move |_, result| {
         let Some(text) = result.js_value().map(|value| value.to_str()) else {
             return;
@@ -1287,7 +1291,11 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_l
             return;
         }
         if text.starts_with("W\t") {
-            if let Some(link) = super::web_file_link(&text) {
+            let Some(link) = super::web_file_link(&text) else { return };
+            let page = shown.upgrade().and_then(|v| v.uri()).map(|u| u.to_string()).unwrap_or_default();
+            let heard = super::web_report_heard(&link, &page);
+            crate::testlog::event!("file-link", { "url": link.url, "how": "web", "heard": heard });
+            if heard {
                 file_link(link);
             }
             return;

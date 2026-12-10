@@ -241,7 +241,7 @@ web page's link opened behind to a file that is neither Markdown nor a
 table, which macOS lets through only from the page's folder or below
 (`Refused::PageFileLink`; `wrapper/mod.md`, `judge`), and whose lane is
 checked again as it loads (main's `open_page`). A table file's page gets
-the table link's refusal from any (main's `link_refusal`). `file` is new
+the table link's refusal from any (main's `moved_refusal`). `file` is new
 in version 6's files as W6's builds write them, and version 7 keeps it
 (W5's `mode` is version 7's change). This build reads a
 value it doesn't know as a mark checked as the page opens, whatever its
