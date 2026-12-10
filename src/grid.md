@@ -503,7 +503,7 @@ arrows do (they move the selected cell, D258), so it isn't done.
 pub trait Sorts: Source {
     fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld>;
     fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop, choose: &[Chosen]) -> Result<Filtered, NotFiltered>;
-    fn settle(&mut self, keep: bool);
+    fn settle(&mut self, done: bool, stopped: bool);
     fn unread(&mut self, columns: &[usize]) -> Vec<Unread>;
 }
 
@@ -576,6 +576,7 @@ pub struct Sheet {
     pool: &'static table::Pool,
     held: Option<Held>,
     before: Option<Before>,
+    chosen_before: Option<table::Choices>,
     #[cfg(feature = "test-hooks")]
     fault: (usize, Option<usize>),
 }
@@ -608,6 +609,7 @@ impl Sheet {
             pool: &table::MEMORY,
             held: None,
             before: None,
+            chosen_before: None,
             #[cfg(feature = "test-hooks")]
             fault: (0, None),
         }
@@ -787,8 +789,11 @@ impl Sorts for Sheet {
         sorted
     }
 
-    fn settle(&mut self, keep: bool) {
-        match (self.before.take(), keep) {
+    fn settle(&mut self, done: bool, stopped: bool) {
+        if let Some(choices) = self.chosen_before.take().filter(|_| stopped) {
+            self.choices = choices;
+        }
+        match (self.before.take(), done && !stopped) {
             (_, true) | (None, false) => {}
             (Some(Before::Unheld), false) => self.held = None,
             (Some(Before::Whole(held)), false) => self.held = Some(held),
@@ -813,6 +818,7 @@ impl Sorts for Sheet {
     }
 
     fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop, choose: &[Chosen]) -> Result<Filtered, NotFiltered> {
+        self.chosen_before = Some(self.choices.clone());
         for chosen in choose {
             match chosen.choice {
                 Chose::Numbers => self.choices.insert(chosen.column, Choice::Numbers),
@@ -1437,7 +1443,7 @@ fn filtered(source: &mut impl Sorts, cancels: &Cancels, name: &str, seq: u64, te
     cancels.end();
     let done = done.unwrap_or_else(|_| Err(NotFiltered::NotHeld(NotHeld::Failed(table::Error(FILTER_PANICKED.into())))));
     let stopped = cancel.stopped();
-    source.settle(done.is_ok() && !stopped);
+    source.settle(done.is_ok(), stopped);
     match done {
         _ if stopped => Reply::FilterStopped { seq },
         Ok(Filtered { row, rows, total, text, said, unread }) => Reply::Filtered { seq, rows, total, row, text, said, unread },

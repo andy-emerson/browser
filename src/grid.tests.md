@@ -121,7 +121,7 @@ impl Sorts for Fake {
         Ok(at.and_then(|at| self.ids.iter().position(|&id| id == at)).unwrap_or(0))
     }
 
-    fn settle(&mut self, _keep: bool) {}
+    fn settle(&mut self, _done: bool, _stopped: bool) {}
 
     fn filter(&mut self, text: &str, row: usize, _cancel: &table::Stop, _choose: &[Chosen]) -> Result<Filtered, NotFiltered> {
         assert!(!self.panic, "a filter that fails unexpectedly");
@@ -1480,8 +1480,8 @@ impl Sorts for LateCancel<'_> {
         cancel.stop();
         done
     }
-    fn settle(&mut self, keep: bool) {
-        self.0.settle(keep);
+    fn settle(&mut self, done: bool, stopped: bool) {
+        self.0.settle(done, stopped);
     }
     fn unread(&mut self, columns: &[usize]) -> Vec<Unread> {
         self.0.unread(columns)
@@ -1512,5 +1512,59 @@ fn a_filter_cancelled_after_its_last_check_is_stopped_and_put_back() {
     assert_eq!(rows(&mut sheet), [vec!["1", "c"], vec!["2", "a"], vec!["3", "b"]], "control: sorted");
     assert_eq!(late(&mut sheet, 6, "n > 1"), Reply::FilterStopped { seq: 6 }, "over a sort");
     assert_eq!(rows(&mut sheet), [vec!["1", "c"], vec!["2", "a"], vec!["3", "b"]]);
+    assert!(matches!(ran(&mut sheet, 7, "n > 1"), Reply::Filtered { rows: Some(2), .. }));
+    assert!(sheet.before.is_none() && sheet.chosen_before.is_none(), "nothing is kept to undo once a filter is answered");
+}
+```
+
+A stopped filter leaves the choices as they were: one that answers
+"compare as numbers" for a text column and is cancelled after its last
+check leaves the column unanswered, so the same filter asks again; one
+answered and left to run keeps the answer. A filter that is asked
+about another column, not stopped, keeps the answer it brought. This
+fails if a stopped filter's answers are kept.
+
+```rust
+#[test]
+fn a_stopped_filter_leaves_the_choices_as_they_were() {
+    let folder = Folder::new("late-choices");
+    let path = folder.write("t.csv", "zip,code\n1,3\nN/A,1\n3,2\n");
+    let cancels = Cancels::default();
+    let numbers = [Chosen { column: 0, choice: Chose::Numbers }];
+    let mut sheet = Sheet::new(Table::open(&path).unwrap());
+    let stopped = filtered(&mut LateCancel(&mut sheet), &cancels, "t.csv", 1, "zip > 1", 0, &numbers);
+    assert_eq!(stopped, Reply::FilterStopped { seq: 1 });
+    assert!(matches!(filtered(&mut sheet, &cancels, "t.csv", 2, "zip > 1", 0, &[]), Reply::FilterAsked { seq: 2, .. }),
+            "the column is unanswered: asked again");
+    let asked = filtered(&mut sheet, &cancels, "t.csv", 3, "zip > 1 AND code = '5'", 0, &numbers);
+    assert!(matches!(asked, Reply::FilterAsked { seq: 3, .. }), "control: asked about code, not stopped: {asked:?}");
+    assert!(matches!(filtered(&mut sheet, &cancels, "t.csv", 4, "zip > 1", 0, &[]), Reply::Filtered { seq: 4, rows: Some(1), .. }),
+            "the answer it brought is kept");
+}
+```
+
+A saved query with text after its condition doesn't fit, as such a
+filter doesn't run: the two share one parse (`table::condition`). The
+page's `opened` has no `names` (the file's own names stay in Rust), while
+the reply main gets holds them.
+
+```rust
+#[test]
+fn trailing_text_is_no_fit_and_the_page_is_never_sent_the_raw_names() {
+    let names = ["a", "b"];
+    assert_eq!(crate::table::query_fits("a = 1", &names), Ok(()), "control");
+    let trailing = crate::table::query_fits("a = 1 b", &names);
+    assert!(trailing.as_ref().is_err_and(|e| e.contains("ends before")), "{trailing:?}");
+    assert!(crate::table::query_fits("WHERE a = 1 2", &names).is_err());
+
+    let folder = Folder::new("opened-names");
+    let path = folder.write("t.csv", "a\u{1}b,c\n1,2\n");
+    let (_reader, replies) = reader(path);
+    let opened = replies.recv().unwrap();
+    let Reply::Opened { names, .. } = &opened else { panic!("not opened") };
+    assert_eq!(names, &["a\u{1}b", "c"]);
+    let sent = serde_json::to_value(&opened).unwrap();
+    assert_eq!(sent["type"], "opened", "control: the page's reply");
+    assert!(sent.get("names").is_none() && !opened.script().contains("a\u{1}b"), "{sent}");
 }
 ```
