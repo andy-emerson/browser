@@ -39829,7 +39829,9 @@ def scenario_quit_command():
 #   cell's row or column), hidden (aria-hidden), role, measures (the
 #   box's measurings), grown and growing (its finished growths, and
 #   whether one runs), size (scroll and client
-#   width and height, and scrollTop), rect (window coordinates)}. `grid`
+#   width and height, and scrollTop), look (its computed background,
+#   colour and box shadow), rect (window coordinates)}; and ch (the
+#   width of a '0' in the box's font, for the measure). `grid`
 #   is null when the focused page isn't such a table.
 #
 # The browser logs `grid-ready`, each `grid-ask` the page sends, and each
@@ -42371,8 +42373,9 @@ def scenario_table_look():
 
     look.csv: 300 rows and 6 columns (id 1 to 300, name, note and three
     more); row 2's name is LOOK_MEDIUM, row 5's note LOOK_LONG, row 8's
-    name LOOK_CUT (past the reader's 10,000 characters, so marked cut), and
-    row 10's note empty. Filtered by `id > 0` first (all 300 rows, "300 of
+    name LOOK_CUT (past the reader's 10,000 characters, so marked cut),
+    row 10's note empty, row 12's note LOOK_WORDS and row 14's name
+    LOOK_SHORTISH. Filtered by `id > 0` first (all 300 rows, "300 of
     300"), so the box's keys are seen not to touch the filter.
 
     A click on B4: every drawn cell in row 4 and column B but B4 is
@@ -42383,11 +42386,21 @@ def scenario_table_look():
     bottom: the row above B4, outside the band); a line elsewhere (C2's
     bottom) in --grid; B9's cut mark, in the band, is drawn in
     --muted, which is at least 3:1 against both greys, light and dark (read
-    from the page's own values). Down and Right (C5): the band follows. A
-    click on B3: the cell grows (the box) to show the medium value whole,
+    from the page's own values); the row number 4 has the column letter
+    B's computed background and text colour, each with its inset mark on
+    its inner edge (as in the dark run's C5). Down and Right (C5): the
+    band follows. A click on C13 (LOOK_WORDS, 600 words): the cell grows
+    (the box) no wider than the measure (LOOK_MEASURE characters of its
+    font, the probe's ch) and no narrower than itself, to the visible
+    area's height, scrolling downward only, moved toward the centre only
+    as far as it must. Down, Down, Left (B15, LOOK_SHORTISH, longer than
+    its cell and shorter than the measure): one line, as wide as the
+    value. A click on B3: the cell grows to show the medium value whole,
     wider, about its own centre and moved right just as far as it must to
-    stay right of the row numbers, not scrolling. Down three times and
-    Right (C6): the cell grows to fill the visible data area, the long
+    stay right of the row numbers, not scrolling, wrapped at the measure
+    and so taller than a row. Down three times and
+    Right (C6): the cell grows to the measure's width and the visible
+    data area's height, the long
     value wrapped and scrolling inside it, its growth animated to its end
     (data-grown), a region named "C6, whole value", hidden from assistive
     technology; a wheel step down and back over the row numbers moves the
@@ -42412,7 +42425,9 @@ def scenario_table_look():
     value is answered before its row, and the box is never measured for
     it (boxMeasures stays 0: no flash of the box), and the band shows
     there. Ctrl+End selects AD300 at the grid's bottom right: the cell
-    grows left and up, toward the centre, staying in the data area. error.csv: its
+    grows left and up, toward the centre, staying in the data area, and
+    the row's band shows beside it: a band cell left of it is drawn in
+    --chrome (read from the screen). error.csv: its
     last row longer than one CSV read may hold; Ctrl+End selects it, and
     the region says "B4, Error: …".
 
@@ -42421,8 +42436,8 @@ def scenario_table_look():
     for the screenshot. Relaunched with GTK's animations off
     (gtk-enable-animations=false in a settings.ini under its own
     XDG_CONFIG_HOME), which the page sees as reduced motion: C6 clicked,
-    the first probe after its value sees it grown to fill the area, with no
-    transition run or running. Screenshots,
+    the first probe after its value sees it grown to the area's height and
+    at most the measure's width, with no transition run or running. Screenshots,
     for the reader's eyes (no check reads them): table-look-band,
     table-look-long, table-look-edge and table-look-long-dark."""
     folder = table_folder()

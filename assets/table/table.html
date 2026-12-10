@@ -124,10 +124,11 @@ body { display: flex; flex-direction: column; }
 .band { background-color: var(--chrome); }
 /* The selected cell, grown to show its whole value when it can't show
    it all (the Human's "genie", 2026-12-09): it grows from its own place,
-   taller and wider, about its own centre and moved toward the centre of
-   the grid's visible area just as far as it must be to stay in it, until
-   the whole value shows; a value the visible area can't hold fills it,
-   wrapped, and scrolls downward inside it (place, below). On the cells'
+   about its own centre, wider up to a readable measure (MEASURE) and then
+   taller, its lines wrapped, moved toward the centre of the grid's
+   visible area just as far as it must be to stay in it, until the whole
+   value shows; a value taller than the visible area grows to its height
+   and scrolls downward inside it (place, below). On the cells'
    ground, outlined as the selection (more thickly while it has the
    focus). It grows and shrinks back in 160 ms (.grow, only while it
    moves, so it follows a scroll at once); with reduced motion, at once. */
@@ -216,6 +217,7 @@ body { display: flex; flex-direction: column; }
   // most one ask may hold (grid::MAX_ASK_ROWS, grid::MAX_ASK_COLUMNS).
   const MARGIN_ROWS = 20, MARGIN_COLS = 2, MAX_ROWS = 200, MAX_COLS = 100;
   const KEEP = 4000;
+  // A grown cell's widest, in ch of its font: past a readable line's length the eye loses its place.
   const MEASURE = 70;
 
   let columns = [], lefts = [0], numWidth = 48, format = "";
@@ -389,9 +391,11 @@ body { display: flex; flex-direction: column; }
   // The cell grown with held's value (at: the cell's element and place
   // in the pane, null when it isn't drawn), if the cell doesn't show that
   // value all: its text was cut for the grid (grid::shown, at
-  // GRID_CHARS), or is wider than the cell. Its size is the value's own,
-  // at most the data area's (wrapped at its width, scrolling past its
-  // height), measured once for each answer, cell width, drawn text (rows
+  // GRID_CHARS), or is wider than the cell. Its size is the value's own:
+  // as wide as the value up to MEASURE characters (never narrower than
+  // the cell, never wider than the data area), wrapped there, and as tall
+  // as the wrapped value up to the area's height, scrolling past it;
+  // measured once for each answer, cell width, drawn text (rows
   // arriving change it) and pane size (fit, counted in data-measures).
   // Its place: centred on the cell, then moved toward the area's centre
   // only as far as it must be to lie inside it (never over the headers or
