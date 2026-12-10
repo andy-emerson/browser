@@ -194,6 +194,18 @@ fn the_table_card_s_extensions_are_the_ones_that_open_by_themselves() {
 }
 
 #[test]
+fn the_anchoring_script_names_the_same_viewer_files() {
+    let script = include_str!("../assets/content/anchoring.js");
+    let mark = "const viewerFile = /\\.(";
+    let at = script.find(mark).expect("viewerFile");
+    let rest = &script[at + mark.len()..];
+    let end = rest.find(")$/i").expect("the end of viewerFile");
+    let got: Vec<&str> = rest[..end].split('|').collect();
+    let want: Vec<&str> = std::iter::once("md").chain(OPENS_BY_ITSELF.iter().copied()).collect();
+    assert_eq!(got, want);
+}
+
+#[test]
 fn nothing_else_opens_in_the_grid() {
     for address in [
         "https://example.com/a.csv",

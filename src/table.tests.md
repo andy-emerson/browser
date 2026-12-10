@@ -539,7 +539,9 @@ A `.csv` whose header record has no comma outside quotes and at least one
 semicolon is read with a semicolon; a comma in that header, or a semicolon
 only inside quotes, keeps the comma. Rows below the header are not asked.
 Reading a few thousand rows from a checkpoint, or the whole table, gives
-the same cells as reading those rows from the top.
+the same cells as reading those rows from the top. A quoted field right
+after a semicolon, holding a comma and a newline, is one cell on that
+far read and in the whole table, the same as from the top.
 
 ```rust
 #[test]
@@ -672,6 +674,47 @@ fn a_tsv_read_far_down_or_whole_matches_reading_from_the_top() {
     assert_eq!(far.separator(), Some(b'\t'));
     assert_eq!(far.rows(2500, 2503).unwrap(), &from_top[2500..2503]);
     assert_eq!(far.rows(1500, 1501).unwrap(), [from_top[1500].clone()]);
+    let whole = far.whole_within(u64::MAX).unwrap();
+    assert_eq!(whole.row_count(), n);
+    assert_eq!(whole.rows(&[0, 1500, 2500, 2999]).unwrap(), [row(0), row(1500), row(2500), row(2999)]);
+}
+
+#[test]
+fn a_semicolon_csv_read_far_down_or_whole_matches_reading_from_the_top() {
+    let dir = folder("semi-far");
+    let path = dir.join("many.csv");
+    let n = 3000;
+    let mut text = String::from("id;note\n");
+    for i in 0..n {
+        if i == 1500 || i == 2500 {
+            text.push_str(&format!("{i};\""));
+            text.push_str(",\nstill, the field");
+            text.push_str("\"\n");
+        } else {
+            text.push_str(&format!("{i};row {i}, ok\n"));
+        }
+    }
+    std::fs::write(&path, text).unwrap();
+    let row = |i: usize| -> Vec<String> {
+        if i == 1500 || i == 2500 {
+            vec![i.to_string(), ",\nstill, the field".into()]
+        } else {
+            vec![i.to_string(), format!("row {i}, ok")]
+        }
+    };
+    let mut top = Table::open(&path).unwrap();
+    assert_eq!(top.separator(), Some(b';'));
+    let from_top = top.rows(0, 2503).unwrap();
+    assert_eq!(from_top[0], row(0));
+    assert_eq!(from_top[1500], row(1500));
+    assert_eq!(&from_top[2500..2503], &[row(2500), row(2501), row(2502)]);
+    assert_eq!(cell(&mut top, 1500, 1).as_deref(), Some(",\nstill, the field"));
+    assert_eq!(top.row_count().unwrap(), n);
+    let mut far = Table::open(&path).unwrap();
+    assert_eq!(far.separator(), Some(b';'));
+    assert_eq!(far.rows(2500, 2503).unwrap(), &from_top[2500..2503]);
+    assert_eq!(far.rows(1500, 1501).unwrap(), [from_top[1500].clone()]);
+    assert_eq!(cell(&mut far, 2500, 1).as_deref(), Some(",\nstill, the field"));
     let whole = far.whole_within(u64::MAX).unwrap();
     assert_eq!(whole.row_count(), n);
     assert_eq!(whole.rows(&[0, 1500, 2500, 2999]).unwrap(), [row(0), row(1500), row(2500), row(2999)]);
