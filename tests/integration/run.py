@@ -3812,21 +3812,37 @@ def scenario_page_file_links_cases():
 
 def scenario_page_file_links_prompt():
     """Page file links asked in the page's own view (the Human, 2026-12-10
-    20:33), on Linux, one run, untrusted, on public.test link pages: the
-    question is shown where the click was, in the box the browser draws a
-    page's dialogs in, over that page's view (the nearest in-view prompt:
-    the terminal's question is its own page's, which a web page can't
-    hold), with the notice's words and Open and Dismiss; the notice in the
-    pane stays, and one answer settles both:
+    20:33), on Linux, untrusted, on public.test link pages: the question
+    is shown where the click was, in the box the browser draws a page's
+    dialogs in, over that page's view, with the notice's words and Open
+    and Dismiss; the notice in the pane stays, and one answer settles both.
+    Open is only a pointer's: a press that starts and ends on it, not the
+    second of a double click. Return never answers Open; Escape is
+    Dismiss.
 
     1. A click asks: the box (kind file-link) is drawn over the page's
-       view, headed as the notice is, with Open and Dismiss; the notice is
-       added. Return (the keyboard is in the box) is Open: the file opens,
-       and the notice goes.
-    2. Escape is Dismiss: nothing opens, and the notice goes.
+       view, headed as the notice is. Return does nothing; a real click on
+       its Open button opens the file, and the notice goes.
+    2. Return held on the link focused (Tab): its first press asks, its
+       repeats reach the box and open nothing; Escape dismisses, and the
+       notice goes.
     3. Dismiss in the notices pane takes the box down (dialog-withdrawn).
-    4. The page navigating away forgets the question: the box goes with
-       the page's load, and nothing is dismissed or opened by it."""
+    4. The page's alert from the link's own click handler, then Return,
+       Return: nothing opens.
+    5. The page navigating away: the box goes as the load starts
+       (dialogs-ended), the question at the commit; nothing is answered.
+
+    Then, a run each, the right pane over the boxes, checked by real
+    clicks in the pane:
+    6. A page's alert showing first (on load), the question asked behind
+       it (the web-file-link step): Return answers the alert, the question
+       shows, and a real click on its notice's Dismiss in the pane answers
+       it (the pane is over the question's box).
+    7. The question first, the page's alert half a second after the click
+       behind it, and a refused link's notice (acknowledge-only) in the
+       pane: a real click on the question's Dismiss in the pane answers it,
+       the alert shows, and a real click on the refused notice's ✓ then
+       reaches no one (the alert's panel is over the pane)."""
     from urllib.parse import quote
     reset_server_log()
     fpage = file_page()
@@ -3879,7 +3895,7 @@ def scenario_page_file_links_prompt():
         wid = window_id()
         if not (wid and bar_ready() and logged(loaded("e1"), "the link page")):
             return
-        # 1. Asked in the page; Return is Open.
+        # 1. Asked in the page; Return does nothing; a click on Open opens.
         t = seen["t1"] = click_page(wid)
         a, n, b = seen["a1"], seen["n1"], seen["b1"] = prompted(t, "the first click")
         if not (a and n and b):
@@ -3895,7 +3911,7 @@ def scenario_page_file_links_prompt():
                                                       "opened by a click on Open", after=tc)
         seen["report1"] = wait_server(lambda p: p == "/report/file-page-loaded?pfp1", "the file page", after=t)
         seen["gone1"] = gone(n["detail"]["id"], t, "Open in the page")
-        # 2. Escape is Dismiss.
+        # 2. Return held on the focused link: its repeats open nothing.
         if not to_page(st, link("pfp2")):
             return
         t = seen["t2"] = time.time()

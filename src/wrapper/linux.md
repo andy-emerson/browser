@@ -1201,8 +1201,9 @@ pub fn watch_menus(view: &WebView) -> Rc<Cell<bool>> {
 }
 ```
 
-`on_dialog` gives a content view's dialogs what to call each time the
-page asks one (`push`), once it is queued and the panel settled. Every
+`on_dialog` gives a content view's dialogs what to call each time a box
+is shown (`settle`), and each time one is asked behind a box showing
+(`push`), once it is queued and the panel settled. Every
 content view has its dialogs (`watch_dialogs`, which `build_content`
 runs for each, trusted or not); our own views have none, so for one of
 them `on_dialog` sets nothing, and none is ever asked.
@@ -4517,9 +4518,10 @@ preview's render is a reload of its page. It is placed, focused and
 clicked as a content view's (`place`, `focus`, `on_click`).
 
 `ask_open` shows the browser's question about a page's `file:` link in
-a content view's box, with the notice's words: Open as OK (Return) and
-Dismiss as Cancel (Escape); its answer is given to `answered`, Open or
-not, only when one is pressed. `withdraw_open` takes it down unanswered.
+a content view's box, with the notice's words: Open as OK, which only a
+pointer's single click answers (`button`), and Dismiss as Cancel
+(Escape); its answer is given to `answered`, Open or not, only when one
+is pressed. `withdraw_open` takes it down unanswered.
 
 `ask_unsaved` shows the question in the view's box: the heading and
 words given, Download as OK (Return), Cancel (Escape), and Discard, the
@@ -4648,7 +4650,10 @@ page's place for input while it is there:
   in a ring, so the keyboard stays in the dialog. Every other key that
   reaches the panel stops there, so GTK's own handling of the window
   (arrows and Tab moving the focus) can't take the keyboard out of the
-  dialog. The buttons can't be focused, so Return is always OK.
+  dialog. The buttons can't be focused, so Return is always OK, but for
+  the browser's question about a page's `file:` link (`ask_open`),
+  whose OK is Open: there Return does nothing, so no key that reaches
+  the box (a held key's repeats, one meant for the page) opens the file.
 
 ```rust
 fn new_panel(me: &Rc<Dialogs>) -> gtk::Layout {
@@ -4717,7 +4722,9 @@ A box is only ever shown for the first dialog in the queue. So one rule
 sets the panel right after any change to the queue (`settle`): with no
 dialog queued, the panel goes (`close`); with one queued and none shown,
 the first is laid out and shown, on a panel made if there is none, and
-takes the keyboard if `focus` says so; otherwise nothing changes. A dialog
+takes the keyboard if `focus` says so, and main is told a box is shown
+(`tell_asked`, `on_dialog`), so the views over the pages are put in
+their order for it; otherwise nothing changes. A dialog
 is pushed (`push`), answered (`answer`), withdrawn by WebKit (`withdraw`)
 or ended with its page or load (`end_dialogs`), and each then settles the
 panel, and only then is any reply given.
@@ -4788,8 +4795,8 @@ impl Dialogs {
 ```
 
 `push` queues a dialog (telling the test log its kind) and settles the
-panel, which shows it if none is showing, and then says a dialog was
-asked (`on_dialog`). The keyboard goes into it only if it was in its page already: a
+panel, which shows it if none is showing (and says so, below), or else
+says a dialog was asked (`on_dialog`). The keyboard goes into it only if it was in its page already: a
 dialog from a row that isn't shown, or from another page of the row,
 doesn't take the keyboard from the page the user is in. It gets the
 keyboard when its page is focused (`focus`).
@@ -5439,7 +5446,13 @@ fn log_focus(me: &Rc<Dialogs>, widget: &gtk::Widget) {
 ```
 
 `button` makes one of the box's buttons, which answers as `pressed`, and
-can't take the keyboard.
+can't take the keyboard. On the browser's question about a page's
+`file:` link, Open answers only for a click whose press began on it and
+wasn't the second of a double click: a press within the double-click
+time (GTK's `gtk-double-click-time`) of the last press on the page or
+its panel (`last_press`, `single_press`) doesn't count, so the second
+click of a double click begun on the page's link, landing on Open as
+the box appears, opens nothing.
 
 ```rust
 fn button(me: &Rc<Dialogs>, title: &str, pressed: Pressed) -> gtk::Button {

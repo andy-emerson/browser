@@ -5951,7 +5951,9 @@ the box, take the keys and swallow every other event:
   (`control:textView:doCommandBySelector:`): a new line is OK, and
   `cancelOperation:` (Esc) is Cancel; an alert or a confirm has no field,
   so the panel takes the keyboard itself (`acceptsFirstResponder`) and
-  reads Return (and the keypad's Enter) and Esc by their key codes. Tab
+  reads Return (and the keypad's Enter) and Esc by their key codes
+  (Return answers nothing on the browser's question about a page's
+  `file:` link, `ask_open`). Tab
   moves between the fields, in a ring (`nextKeyView`); a prompt's one
   field is its own next view, so Tab is expected to stay in it, inside
   the dialog (unchecked on a Mac: what AppKit's Tab does with a field
@@ -6840,10 +6842,17 @@ with the view, so `watch_questions` does nothing here. All unchecked on
 a Mac.
 
 `ask_open` puts the browser's question about a page's `file:` link on a
-content view's panel the same way: the notice's words, Open as OK
-(Return) and Dismiss as Cancel (Esc); its answer is given to `answered`
-only when one is pressed, and the front piece's `end_dialogs_of` at the
-page's next load takes it down answering nothing. `withdraw_open` takes
+content view's panel the same way: the notice's words, Open as OK and
+Dismiss as Cancel (Esc). Return doesn't answer it (`keyDown:` passes
+Return by while it shows, `front_is_open`), and Open answers only when
+the action's event is a left mouse-up with a click count of 1
+(`single_click_now`): not a key on a button, and not a double click's
+second, so one begun on the page's link and landing on Open as the box
+appears opens nothing (unchecked: that AppKit counts a press on the
+page's view toward the click count of one on the box's button). Its answer is
+given to `answered` only when one is pressed, and the front piece's
+`end_dialogs_of` at the start of the page's next load takes it down
+answering nothing. `withdraw_open` takes
 it down unanswered when main has answered or forgotten the question.
 Unchecked on a Mac.
 

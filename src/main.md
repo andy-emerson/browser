@@ -2266,7 +2266,8 @@ closes it itself, under "Events from a page's view"), the pane
 or a divider (`AppEvent::DividerPressed`); and when the window loses the
 keyboard (as a popover closes when its app is left), when a page shown
 goes full screen (`full_screen_changed`) and when a page shown asks a
-dialog (`ViewEvent::Dialog`), which needs the user's attention. A press
+dialog or shows the next one (`ViewEvent::Dialog`), which needs the
+user's attention. A press
 in the popup itself closes nothing. Only a change is acted on: the views
 are arranged and the popup and the bar told. The popup had the keyboard
 (`arrange`), and where it goes next (`Handover`) depends on what closed
@@ -3875,17 +3876,26 @@ looked dead). It is a notice in the right pane
 file as `viewer::link_display` shows it, with Open and Dismiss; and the
 same words in the box the browser draws a page's dialogs in, over the
 view whose link was clicked (`ask_in_page`, `wrapper::ask_open`), with
-Open (Return) and Dismiss (Escape), which has the keyboard if the page
-had it. The terminal's own question is drawn by its page, which a web
-page can't be trusted to draw, so the box is the nearest prompt in the
-page's view. One answer settles both (`file_link_answered`): the box's
-comes back as `ViewEvent::FileLinkAnswered` and takes the notice away;
-any current answer, a newer question from the page, and the page's
-commit take the box down (`wrapper::withdraw_open`). A box that ends
-with its page's load or view answers nothing, so the question is then
-forgotten as below. On Linux the right pane stays over such a box, so
-the notice can still be clicked, and the views over the pages are put
-in their order again after each question (`show_outline`). A page's question lasts only while the page
+Open and Dismiss, which has the keyboard if the page had it. It follows
+the terminal's question's rules: Return never answers Open (a held
+Return's repeats, or a Return meant for the page's own alert, would
+otherwise open the file, and downloads don't ask, D94); Escape is
+Dismiss; Open is only a pointer's press that starts and ends on it and
+isn't the second of a double click. The keyboard answers Open in the
+notices pane, where the same question is. The terminal's own question
+is drawn by its page, which a web page can't be trusted to draw, so the
+box is the nearest prompt in the page's view. One answer settles both
+(`file_link_answered`): the box's comes back as
+`ViewEvent::FileLinkAnswered` and takes the notice away; any current
+answer, and a newer question from the page, take the box down
+(`wrapper::withdraw_open`). The box goes when a load of the page's main
+frame starts, as every dialog of the page does (D159), answering
+nothing; the question itself is forgotten only at a commit (below), so a
+load that starts and never commits (a 204, a failure) leaves the notice
+to answer. On Linux the right pane stays over such a box, so the notice
+can still be clicked, and the views over the pages are put in their
+order again each time a box is shown (`ViewEvent::Dialog`,
+`show_outline`). A page's question lasts only while the page
 shows what asked: its next load commit forgets it (a change within the
 same document, by `pushState` or a fragment, isn't a load and keeps
 it, its origin unchanged)
@@ -8857,7 +8867,10 @@ impl Browser {
 `raise_over` is the one place the views over the pages are put in their
 order, bottom to top, each over the ones before it: the right pane;
 the pages' dialogs (`wrapper::raise_dialogs`), each its page's and to be
-answered there, so never under the pane; the find bar, beside the pane
+answered there, so never under the pane, but for a box showing the
+browser's question about a page's `file:` link, which the pane asks
+too, so the pane stays over it (raised again each time a box is
+shown, `ViewEvent::Dialog`); the find bar, beside the pane
 (`ui::find_bar_beside`) and over the pane only on a page with no room
 beside it; the suggestion list, which the user is typing into, so over
 the pane too; and the popup.
