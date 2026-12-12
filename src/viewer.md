@@ -9,8 +9,8 @@ halves.
   the local-network guard's content rules, which WebKit enforces on a page's
   own requests.
 - **The terminal** is ours: its page's messages, the paste guard at its
-  door, the session between the page and the shell, and the user's shell in
-  a pseudo-terminal.
+  door, what a drop onto it types, the session between the page and the
+  shell, and the user's shell in a pseudo-terminal.
 
 Everything here is plain Rust with no view or window, so it is tested
 directly; the tests are in `viewer.tests.md`, in the same order, except
@@ -48,7 +48,11 @@ for these (D20). What is left here is what WebKit doesn't refuse:
   its own untrusted page.
 
 Everything else is allowed: a typed `file:` URL opens, as WebKit opens it,
-and a local page is an ordinary untrusted page.
+and a local page is an ordinary untrusted page. One of WebKit's own
+refusals is turned into a question (the Human's ruling of
+2026-12-08): a web page's `file:` link the user clicks asks before it
+opens (`main.md`, "Terminal messages"); a page's script navigation to
+`file:` is still WebKit's refusal.
 
 ### Checking a navigation
 
@@ -565,7 +569,25 @@ accepted (D7). A terminal view may say it is ready, and send:
 - `paste`: text the user pasted, and whether the shell has bracketed
   paste on (`bracketed`, as the page's xterm.js tracks it), which the
   paste guard (below) cleans, and wraps while the mode is on, before it
-  reaches the shell;
+  reaches the shell. A paste from the clipboard, a drop (D221) and a
+  middle-click's primary selection (D222) all come as this one message;
+- `paste-selection`: the user middle-clicked, asking for the primary
+  selection to be pasted (D222). It carries no text: the page can't read
+  the selection, so main does (`main.md`, "Terminal messages") and hands
+  its text back to the page to paste, as a `paste`; the session ignores
+  it;
+- `open-link`: the address of a link the user ⌘-clicked (Mac) or
+  Ctrl-clicked (Linux) in the terminal (D249, below), which main opens
+  or asks about (`main.md`, "Terminal messages"); the session ignores it
+  too;
+- `hover-link`: the address of a link the pointer is over, with the
+  hover's number (`n`), for main to say how to show it (below); the
+  session ignores it;
+- `open-asked` and `ask-dismissed`: the user's answer to the question a
+  link asked (Open, or Dismiss, Escape or a click elsewhere), with the
+  question's number (`seq`) and no address: main acts on the address it
+  kept for that question, if it is still the terminal's current one;
+  the session ignores them;
 - `ack`: how many bytes of output the view has drawn. The shell's output is
   paused while too much of it is sent but not yet drawn (below), and
   these acknowledgements let it continue.
@@ -586,6 +608,11 @@ pub enum TerminalMessage {
     Input { data: String },
     Resize { cols: u16, rows: u16 },
     Paste { data: String, bracketed: bool },
+    PasteSelection {},
+    OpenLink { url: String },
+    HoverLink { url: String, n: u32 },
+    OpenAsked { seq: u64 },
+    AskDismissed { seq: u64 },
     Ack { bytes: u32 },
 }
 ```
@@ -608,19 +635,228 @@ times the largest paste, plus 1 KiB for the rest of the object; a paste at
 the limit then parses even if every character in it is escaped. Once the
 message is parsed, the limits are applied to what it holds:
 
-- typed text and a paste each at most `MAX_PASTE_BYTES`, measured as UTF-8
-  after unescaping;
+- typed text, a paste and a link's address each at most
+  `MAX_PASTE_BYTES`, measured as UTF-8 after unescaping;
 - a size of 1 to 1000 columns and 1 to 500 rows.
 
 ```rust
 pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
     let message: TerminalMessage = crate::ui::parse_within(raw, 6 * MAX_PASTE_BYTES + 1024)?;
     match &message {
-        TerminalMessage::Input { data } | TerminalMessage::Paste { data, .. } if data.len() > MAX_PASTE_BYTES => None,
+        TerminalMessage::Input { data }
+        | TerminalMessage::Paste { data, .. }
+        | TerminalMessage::OpenLink { url: data }
+        | TerminalMessage::HoverLink { url: data, .. }
+            if data.len() > MAX_PASTE_BYTES =>
+        {
+            None
+        }
         TerminalMessage::Resize { cols, rows } if *cols == 0 || *rows == 0 || *cols > 1000 || *rows > 500 => None,
         _ => Some(message),
     }
 }
+```
+
+### A terminal's links
+
+Links in a terminal open (D249): those a program marks (OSC 8
+hyperlinks) and URLs found in its text, each with ⌘-click on the Mac or
+Ctrl-click on Linux, in a new lane that is selected; a plain click still
+selects text. The page finds them with xterm.js's own link support
+(`assets/terminal/terminal.html`) and sends the address; main opens it
+by the path every typed address takes, so the trust switch, the
+local-file rules (D88) and every refusal apply as they do to an address
+typed. Hovering a link shows its target address, so an OSC 8 link whose
+text says one thing and leads to another can be read before a click;
+and a link that would reach what a page's link may not, a `file:`
+address or this machine or the local network, asks before it opens
+(the Human, 2026-12-08; `main.md`, "Terminal messages").
+
+Only web and file addresses are links: `http://`, `https://` and
+`file://`, the scheme in any letter case (`terminal_link`), with no
+hidden or bidi character anywhere in them. Anything
+else a program marks (`javascript:`, `data:`, `mailto:`, …) is not made
+a link: the page never sends it, and main, which can't trust the page
+to have checked, refuses it again and opens nothing. The `//` is
+required: `https:x.test` and `https:bob@x.test`, which the address
+field reads in ways of its own (a host; a name and password, refused
+while the trust switch's Passwords in addresses member is at its safer
+form), are no links. An address holding white space or a control
+character isn't a link either: the address field reads text with a
+space as a search (`https://x.test/a b`), and a link is never searched
+for; the URL parser drops a tab or a line break and percent-encodes
+other control characters, so the address opened wouldn't be the one
+the terminal showed.
+
+A `file://` link names a host, or none. With none it opens as given.
+`localhost`, and this machine's own name (`own_host_name`, compared
+without letter case), which is how `ls --hyperlink` writes its links,
+are this machine: the link opens as the plain local address,
+`file:///` and its path, query and fragment kept, so the local-file
+checks read it as any typed local address. Any other host is refused,
+and opens nothing: GIO would open the same path on this machine, while
+the address's own checks (`Url::to_file_path`, which a folder's check
+uses) read it as another machine's. The host is read up to the first
+`/`, so a local host written with nothing after it but a query or a
+fragment (`file://localhost?q`, `file://myhost#x`), or with a trailing
+dot (`file://localhost./tmp`), is taken as another host and refused:
+safe, if stricter than a typed address. The page can't know the
+machine's name, so such a link still shows as one on hover; only Rust
+refuses it.
+
+A refusal says why (`LinkRefused`), in the order the checks run: a
+space, control, hidden or bidi character anywhere; not a web or file
+address; no `//` after a web or file scheme; a file on another
+computer. Its words (`reason`) are what the hover shows after "Won't
+open:" (`main.md`, `hover_link`), so the hover and the refusal can't
+tell different reasons.
+
+```rust
+pub const TERMINAL_LINK_SCHEMES: [&str; 3] = ["http", "https", "file"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkRefused {
+    Characters,
+    NotWebOrFile,
+    NoSlashes,
+    OtherComputer,
+}
+
+impl LinkRefused {
+    pub fn reason(self) -> &'static str {
+        match self {
+            LinkRefused::Characters => "It holds a space, a control character, or a hidden or bidi character.",
+            LinkRefused::NotWebOrFile => "Only web and file addresses open from a terminal.",
+            LinkRefused::NoSlashes => "It has no // after its scheme.",
+            LinkRefused::OtherComputer => "It names a file on another computer.",
+        }
+    }
+}
+
+pub fn terminal_link(url: &str, own_host: Option<&str>) -> Result<String, LinkRefused> {
+    if url.chars().any(|c| c.is_whitespace() || c.is_control() || is_hidden(c)) {
+        return Err(LinkRefused::Characters);
+    }
+    let Some((scheme, rest)) = url.split_once(':') else { return Err(LinkRefused::NotWebOrFile) };
+    if !TERMINAL_LINK_SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
+        return Err(LinkRefused::NotWebOrFile);
+    }
+    let Some(after) = rest.strip_prefix("//") else { return Err(LinkRefused::NoSlashes) };
+    if !scheme.eq_ignore_ascii_case("file") {
+        return Ok(url.to_string());
+    }
+    let (host, path) = after.find('/').map_or((after, ""), |at| after.split_at(at));
+    if host.is_empty() {
+        return Ok(url.to_string());
+    }
+    let local = host.eq_ignore_ascii_case("localhost")
+        || own_host.is_some_and(|own| !own.is_empty() && host.eq_ignore_ascii_case(own));
+    if local {
+        Ok(format!("file://{}", if path.is_empty() { "/" } else { path }))
+    } else {
+        Err(LinkRefused::OtherComputer)
+    }
+}
+```
+
+What a terminal shows of a link, on hover and in its question, is
+`link_display`, made here so both show the same thing. The address is
+the URL parser's, so the host reads as the engine will read it
+(`http://2130706433/` shows `http://127.0.0.1/`, and a name as its
+`xn--` form). The authority, scheme, user name, host and port, is
+shown whole, however long: a long chain of names can't push the real
+host out of sight. A password is shown as `•••` (the logs keep it, as
+they keep every address). Only the rest, path, query and fragment, is
+cut, in the middle, past `LINK_REST_SHOWN` characters, between
+characters. Every control, hidden or bidi character
+(`is_hidden`) is shown as its code, `⟨U+202E⟩`, so a right-to-left
+override can't reorder what is read; the parser already writes most of
+them as `%` escapes, and where it can't parse the address (a bidi
+override in a host, say), its own text is shown that way, the
+authority still whole. Masking such text can't trust where the parser
+would end the authority, so it is conservative: everything from the
+first colon after `://` to the last `@` is masked, wherever a `/`, `?`
+or `#` falls in it (`https://u:p#w@x/` shows `https://u:•••@x/`), and
+the host shown is what follows that `@`. Such a link opens nothing
+(`terminal_link`), and its hover says so, and why (`LinkRefused`: a
+space, a control, hidden or bidi character, which a masked password
+may hold out of sight; a file on another computer; or not a web or
+file address).
+
+```rust
+pub const LINK_REST_SHOWN: usize = 200;
+
+pub fn link_display(url: &str) -> String {
+    let (authority, rest) = match Url::parse(url) {
+        Ok(u) if u.has_authority() => {
+            let mut a = format!("{}://", u.scheme());
+            if !u.username().is_empty() || u.password().is_some() {
+                a.push_str(u.username());
+                if u.password().is_some() {
+                    a.push_str(":•••");
+                }
+                a.push('@');
+            }
+            a.push_str(u.host_str().unwrap_or(""));
+            if let Some(port) = u.port() {
+                a.push_str(&format!(":{port}"));
+            }
+            (a, u[url::Position::BeforePath..].to_string())
+        }
+        _ => {
+            let after = url.find("://").map_or(0, |at| at + 3);
+            let (shown, from) = match url[after..].rfind('@') {
+                Some(at) => {
+                    let user = &url[after..after + at];
+                    let user = user.find(':').map_or(user.to_string(), |colon| format!("{}:•••", &user[..colon]));
+                    (format!("{}{user}@", &url[..after]), after + at + 1)
+                }
+                None => (url[..after].to_string(), after),
+            };
+            let end = url[from..].find(['/', '?', '#']).map_or(url.len(), |at| from + at);
+            (format!("{shown}{}", &url[from..end]), url[end..].to_string())
+        }
+    };
+    let rest: Vec<char> = rest.chars().collect();
+    let rest: String = if rest.len() > LINK_REST_SHOWN {
+        let head = LINK_REST_SHOWN * 3 / 5;
+        let tail = LINK_REST_SHOWN - head - 1;
+        rest[..head].iter().chain(std::iter::once(&'…')).chain(&rest[rest.len() - tail..]).collect()
+    } else {
+        rest.into_iter().collect()
+    };
+    let mut shown = String::new();
+    for c in authority.chars().chain(rest.chars()) {
+        if c.is_control() || is_hidden(c) {
+            shown.push_str(&format!("⟨U+{:04X}⟩", c as u32));
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
+}
+```
+
+A terminal's question about a link (`main.md`, "Terminal messages") is
+`link_question`: where the link leads, by the address's scheme as the
+URL parser reads it (a `file:` address a file on this computer, any
+other this computer or the local network, the only other addresses a
+terminal asks about), then the address as `link_display` shows it. The
+page shows the text as it is given.
+
+```rust
+pub fn link_question(url: &str) -> String {
+    let file = Url::parse(url).is_ok_and(|u| u.scheme() == "file");
+    let leads = if file { "a file on this computer" } else { "this computer or your local network" };
+    format!("This link leads to {leads}:\n{}", link_display(url))
+}
+```
+
+The machine's own name is asked of the system by the wrapper
+(`own_host_name`, in `wrapper/unix.md`), and is the viewer's to give.
+
+```rust
+pub use unix::own_host_name;
 ```
 
 ### The paste guard
@@ -830,6 +1066,296 @@ fn is_noncharacter(c: char) -> bool {
 }
 ```
 
+### Drops
+
+A terminal takes what is dropped on it from outside (D221): the drop is
+read natively, out of the page's sight (`wrapper::build_terminal`), and
+`dropped_text` turns what it carried into text, which the page then
+pastes as it pastes the clipboard, so a drop meets the same paste guard
+as a paste, bracketed or not as the shell has it. There is no second
+path for drops.
+
+What it carried is a list of addresses (a file or folder as its `file:`
+URL, a link), or one text (`wrapper::Carried`, whose `text` says which).
+A local `file:` URL (no host, or `localhost`), an address or text,
+becomes its path quoted for the shell (`shell_quote`). Any other
+address, a link, is quoted the same way, as one word (the Human,
+2026-12-08), so a link holding `;curl x|sh` or `$(…)` is one argument
+and runs nothing, even after Enter. Text is itself, as it is, and the
+paste guard cleans it. The items are joined by single spaces, and a
+path or link at the end is followed by one, so the cursor waits after
+it, ready for the next argument.
+
+A drop whose text is only white space makes no text (`None`), types
+nothing, and says nothing. A drop is refused (`DropRefused`) when its
+text is over the paste limit (`MAX_PASTE_BYTES`), which the page would
+refuse anyway, measured here so no larger text is built into the call
+to the page; when a path's name or a link can't be typed exactly for
+the shell (`Name`, `Link`); or when the shell is one Mako doesn't quote
+for and the drop holds a path or a link (`UnknownShell`,
+`UnknownShellLink`, below). Either way its source is told nothing was
+dropped, and a refusal says why in the terminal's notice (`to_page`):
+the page's own too-large notice, as for a paste, or words naming the
+shell. Where the drag started doesn't matter here, unlike on the bar
+and the launcher (D147): a `file:` link dragged from one of our pages
+becomes a path at the prompt, which runs nothing until the user presses
+Enter.
+
+A `file:` URL is read as a path only when it is plainly one: no white
+space or control character in it, which the URL parser would quietly
+remove (text such as `file:///a` + line break + `b` is text, not the path
+`/ab`), and no query, fragment or broken `%` escape. Its escapes are
+decoded to bytes, not to a string, since a file's name on Linux is bytes
+and need not be UTF-8.
+
+How a name is quoted depends on the shell (`ShellKind`), known by its
+program's name (`shell_kind`): bash, zsh, ksh and mksh read `$'…'`
+(`Ansi`); fish reads its own escapes (`Fish`); the known POSIX shells
+(`sh`, `dash`, `ash`, BusyBox's, `yash`, `posh`) read neither, and are
+held to what POSIX `sh` reads (`Posix`). Any other shell (`Unknown`)
+may read quotes in its own way (tcsh and csh expand `!` even inside
+single quotes), so Mako types no file's path for it at all, plain or
+not: the drop is refused, with a notice that the terminal's shell isn't
+one Mako can quote a file's name for, which is the safer path; so is a
+dropped link, with a notice that says it can't quote a link. Dropped text still goes to it,
+through the paste guard, as a paste does. The
+shell is the one the terminal started (the Shell setting,
+the account's, or a test's; `main.md`, "A terminal"), not whatever is
+running in it when the drop comes: a fish started from bash at the
+prompt gets bash's quoting.
+
+`Selection` is what a read of the primary selection gives, for a
+middle-click (D222; `main.md`, "Terminal messages"): its text, or that
+it isn't text (bytes that aren't UTF-8), which the terminal's notice
+says in the words of `SELECTION_NOT_TEXT`.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellKind {
+    Ansi,
+    Fish,
+    Posix,
+    Unknown,
+}
+
+pub fn shell_kind(program: &str) -> ShellKind {
+    let name = program.rsplit('/').next().unwrap_or(program).trim_start_matches('-');
+    match name {
+        "bash" | "zsh" | "ksh" | "ksh93" | "mksh" => ShellKind::Ansi,
+        "fish" => ShellKind::Fish,
+        "sh" | "dash" | "ash" | "busybox" | "yash" | "posh" => ShellKind::Posix,
+        _ => ShellKind::Unknown,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DropRefused {
+    TooLarge,
+    Name,
+    Link,
+    UnknownShell,
+    UnknownShellLink,
+}
+
+impl DropRefused {
+    pub fn to_page(&self, shell: &str) -> ToPage {
+        let name = shell.rsplit('/').next().unwrap_or(shell);
+        match self {
+            DropRefused::TooLarge => ToPage::TooLarge,
+            DropRefused::Name => ToPage::Notice(format!(
+                "Drop refused: this file's name can't be typed exactly for {name}, so nothing was typed."
+            )),
+            DropRefused::Link => ToPage::Notice(format!(
+                "Drop refused: this link can't be typed exactly for {name}, so nothing was typed."
+            )),
+            DropRefused::UnknownShell => ToPage::Notice(format!(
+                "Drop refused: {name}, this terminal's shell, isn't one Mako can quote a file's name for, so nothing was typed."
+            )),
+            DropRefused::UnknownShellLink => ToPage::Notice(format!(
+                "Drop refused: {name}, this terminal's shell, isn't one Mako can quote a link for, so nothing was typed."
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selection {
+    Text(String),
+    NotText,
+}
+
+pub const SELECTION_NOT_TEXT: &str = "Paste refused: the selection isn't text.";
+
+pub fn dropped_text(items: &[String], dropped_as_text: bool, shell: ShellKind) -> Result<Option<String>, DropRefused> {
+    let mut text = String::new();
+    let mut last_was_word = false;
+    for item in items {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        let path = local_file(item);
+        last_was_word = path.is_some() || !dropped_as_text;
+        if last_was_word && shell == ShellKind::Unknown {
+            return Err(if path.is_some() { DropRefused::UnknownShell } else { DropRefused::UnknownShellLink });
+        }
+        match path {
+            Some(path) => text.push_str(&shell_quote(&path, shell).ok_or(DropRefused::Name)?),
+            None if dropped_as_text => text.push_str(item),
+            None => text.push_str(&shell_quote(item.as_bytes(), shell).ok_or(DropRefused::Link)?),
+        }
+    }
+    if last_was_word {
+        text.push(' ');
+    }
+    if text.trim().is_empty() {
+        Ok(None)
+    } else if text.len() > MAX_PASTE_BYTES {
+        Err(DropRefused::TooLarge)
+    } else {
+        Ok(Some(text))
+    }
+}
+```
+
+`local_file` is that test, giving the path's bytes; `percent_decode`
+decodes the escapes, refusing a `%` not followed by two hex digits.
+
+```rust
+fn local_file(item: &str) -> Option<Vec<u8>> {
+    if !item.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+        return None;
+    }
+    if item.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let url = Url::parse(item).ok()?;
+    if url.scheme() != "file" || url.host().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    percent_decode(url.path())
+}
+
+fn percent_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let hex = [bytes.next()?, bytes.next()?];
+        out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+    }
+    Some(out)
+}
+```
+
+`shell_quote` gives a name as one word the shell reads back as exactly
+its bytes, with nothing in it run, or nothing if the shell can't be
+given it exactly. The word is built from three kinds of piece:
+
+- Text in single quotes, holding neither a quote nor a backslash: each
+  shell Mako quotes for (every kind but `Unknown`) reads it as it is (`$`, backticks, `"`, `*`, `!`
+  and spaces included). A backslash can't go inside them, since fish
+  reads `\\` and `\'` there as escapes: in a name such as
+  `x\';echo PWNED;#` the quote would end the word, and fish run the rest.
+- A quote or a backslash, outside the quotes, escaped: `\'` and `\\`,
+  which each of those shells reads as the character itself.
+- Bytes the paste guard would remove or change (a line break, a tab,
+  another control character, a hidden character, a space other than the
+  plain one: `survives_paste`), or that aren't UTF-8, also outside the
+  quotes: `$'\xHH'` for `Ansi`, fish's `\XHH` for `Fish`, each byte its
+  two hex digits. So the word holds nothing the guard touches and no line
+  break, and a name with a line break can't end the line and run what
+  follows. `$'…'` holds only these escapes, never a quote, so a shell
+  that misreads it (`dash` reads `$'…'` as `$` and plain quotes, so a
+  quote in there would end the word) still can't leave it. For `Posix`
+  there is no such escape, and a name needing one isn't quoted at all:
+  its drop is refused.
+
+So for the shells Mako quotes for, a name that needs no escapes is typed
+exactly in each; one that does is exact in bash, zsh, ksh, mksh and
+fish, and refused for the POSIX shells; and for any other shell no name
+is typed. The unit tests run bash, zsh, fish, dash, `sh`, mksh and ksh93
+where installed on crafted names, and check each byte comes back and
+nothing runs; they say which shells they ran, and fail if none of bash,
+zsh, dash or fish was there.
+
+```rust
+pub fn shell_quote(name: &[u8], shell: ShellKind) -> Option<String> {
+    if shell == ShellKind::Unknown {
+        return None;
+    }
+    let mut quoted = String::new();
+    let mut run = String::new();
+    let mut escaped: Vec<u8> = Vec::new();
+    for chunk in name.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if survives_paste(c) {
+                flush_escaped(&mut quoted, &mut escaped, shell)?;
+                match c {
+                    '\'' | '\\' => {
+                        flush_run(&mut quoted, &mut run);
+                        quoted.push('\\');
+                        quoted.push(c);
+                    }
+                    c => run.push(c),
+                }
+            } else {
+                flush_run(&mut quoted, &mut run);
+                escaped.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+        }
+        if !chunk.invalid().is_empty() {
+            flush_run(&mut quoted, &mut run);
+            escaped.extend_from_slice(chunk.invalid());
+        }
+    }
+    flush_escaped(&mut quoted, &mut escaped, shell)?;
+    flush_run(&mut quoted, &mut run);
+    if quoted.is_empty() {
+        quoted.push_str("''");
+    }
+    Some(quoted)
+}
+
+fn flush_run(quoted: &mut String, run: &mut String) {
+    if !run.is_empty() {
+        quoted.push('\'');
+        quoted.push_str(run);
+        quoted.push('\'');
+        run.clear();
+    }
+}
+
+fn flush_escaped(quoted: &mut String, escaped: &mut Vec<u8>, shell: ShellKind) -> Option<()> {
+    if escaped.is_empty() {
+        return Some(());
+    }
+    match shell {
+        ShellKind::Posix | ShellKind::Unknown => return None,
+        ShellKind::Ansi => {
+            quoted.push_str("$'");
+            for b in escaped.iter() {
+                quoted.push_str(&format!("\\x{b:02X}"));
+            }
+            quoted.push('\'');
+        }
+        ShellKind::Fish => {
+            for b in escaped.iter() {
+                quoted.push_str(&format!("\\X{b:02X}"));
+            }
+        }
+    }
+    escaped.clear();
+    Some(())
+}
+
+fn survives_paste(c: char) -> bool {
+    c == ' ' || !(c.is_control() || c.is_whitespace() || is_line_break(c) || is_hidden(c))
+}
+```
+
 ### The session
 
 A terminal's session stands between its page and its shell: what the page
@@ -852,25 +1378,49 @@ pub struct Terminal {
 ```
 
 What the session tells the page: output to write, to give the keyboard to
-the terminal inside it, that a paste went to the shell, or whether the
+the terminal inside it, that a paste went to the shell, whether the
 Mac's Option key is Meta (`OptionAsMeta`, the setting Terminal: Option as
-Meta, D180, D166; main sends it, not the session: `main.md`, "Terminal
-messages"), which the page gives xterm.js as its own option,
-`macOptionIsMeta`, read on the Mac only. `script` is
+Meta, D180, D166), which the page gives xterm.js as its own option,
+`macOptionIsMeta`, read on the Mac only, or its font (`Font`, the
+settings Terminal: Font and its size: a family, empty for the
+system's monospace font, and a size in points), which the page gives
+xterm.js as `fontFamily` and `fontSize`. Main sends those two, not the
+session (`main.md`, "Terminal messages"). `script` is
 each as the page's own call: output goes as base64 text to
 `window.mako.write`, since base64 has no character that could end the
 script's string, whatever bytes the shell writes. `Pasted` carries how
 many bytes went to the shell, markers included, for the tests' log
-(`main.md`, "Terminal messages").
+(`main.md`, "Terminal messages"). The font goes as JSON, which is a
+JavaScript object literal, so no family's name can end the call. `Paste`
+is text for the page to paste as it pastes the clipboard, through the
+paste guard: what a drop typed (`dropped_text`, D221) or the primary
+selection a middle-click asked for (D222), sent by main
+(`main.md`, "Terminal messages"); it goes as a JSON string, so no text
+can end the call. `TooLarge` shows the page's own notice for a paste
+over the limit, and `Notice` a notice in the words given, for a drop or
+a selection refused before it reached the page. `AskOpen` is the
+question a link reaching past a page's reach asks (`main.md`,
+"Terminal messages"): the page shows its text (`link_question`: where
+the link leads and the address), with Open and Dismiss, and answers
+with the question's number. `LinkTarget` is what the hover shows for the hover numbered
+`n`; the page shows it only while that hover is still the current one.
+The texts go as JSON strings.
 
 ```rust
 use base64::Engine as _;
 
+#[derive(Debug)]
 pub enum ToPage {
     Write(Vec<u8>),
     Focus,
     Pasted { bytes: usize },
     OptionAsMeta(bool),
+    Font { family: String, size: u32 },
+    Paste(String),
+    TooLarge,
+    Notice(String),
+    AskOpen { seq: u64, text: String },
+    LinkTarget { n: u32, text: String },
 }
 
 impl ToPage {
@@ -880,6 +1430,19 @@ impl ToPage {
             ToPage::Focus => "window.mako && window.mako.focus();".to_string(),
             ToPage::Pasted { .. } => "window.mako.pasted();".to_string(),
             ToPage::OptionAsMeta(on) => format!("window.mako && window.mako.optionAsMeta({on});"),
+            ToPage::Font { family, size } => {
+                let font = serde_json::json!({ "family": family, "size": size });
+                format!("window.mako && window.mako.font({font});")
+            }
+            ToPage::Paste(text) => format!("window.mako && window.mako.paste({});", serde_json::Value::from(text.as_str())),
+            ToPage::TooLarge => "window.mako && window.mako.tooLarge();".to_string(),
+            ToPage::Notice(text) => format!("window.mako && window.mako.notice({});", serde_json::Value::from(text.as_str())),
+            ToPage::AskOpen { seq, text } => {
+                format!("window.mako && window.mako.ask({seq}, {});", serde_json::Value::from(text.as_str()))
+            }
+            ToPage::LinkTarget { n, text } => {
+                format!("window.mako && window.mako.linkTarget({n}, {});", serde_json::Value::from(text.as_str()))
+            }
         }
     }
 }
@@ -895,7 +1458,9 @@ acknowledgements of the output the page has written. A paste goes to the
 shell as the paste guard prepares it (`prepare_paste`), and the page is
 told it went. A session whose shell couldn't start has nothing to send
 keystrokes, pastes, resizes or acknowledgements to, and drops them,
-telling the page nothing. Shell output (`output`) is held until the page
+telling the page nothing. A middle-click's `paste-selection` and a
+link's `open-link` are main's to answer, so the session does nothing
+with them. Shell output (`output`) is held until the page
 is ready, and written straight to the page after that.
 
 ```rust
@@ -922,6 +1487,14 @@ impl Terminal {
             (TerminalMessage::Input { data }, Some(pty)) => pty.write(data.as_bytes()),
             (TerminalMessage::Resize { cols, rows }, Some(pty)) => pty.resize(cols, rows),
             (TerminalMessage::Ack { bytes }, Some(pty)) => pty.ack(bytes as usize),
+            (
+                TerminalMessage::PasteSelection {}
+                | TerminalMessage::OpenLink { .. }
+                | TerminalMessage::HoverLink { .. }
+                | TerminalMessage::OpenAsked { .. }
+                | TerminalMessage::AskDismissed { .. },
+                Some(_),
+            ) => {}
         }
         Vec::new()
     }
@@ -1010,10 +1583,12 @@ pub struct Pty {
 
 #### Starting a shell
 
-`spawn` starts a shell in a new terminal of `cols` by `rows`. `program` is
-`None` for the user's default shell, which portable-pty starts as a login
-shell, or a program and its arguments, which the tests use (and `main.md`
-too, when a test run names a shell in `MAKO_TEST_SHELL`).
+`spawn` starts a shell in a new terminal of `cols` by `rows`. What it
+starts (`Program`) is the account's shell (`Account`), which portable-pty
+starts as a login shell; a shell by its path (`Shell`), the Shell
+setting's program (`main.md`, "A terminal"), started the same way; or a
+program and its arguments as they are (`Run`), which the tests use (here,
+and in `main.md` when a test run names a shell in `MAKO_TEST_SHELL`).
 
 `on_output` receives everything the shell writes while the terminal is open,
 in chunks; each chunk counts as in flight until it is acknowledged with
@@ -1032,9 +1607,16 @@ portable-pty's errors are `anyhow` errors, which become `std::io::Error`s
 carrying the same message.
 
 ```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Program<'a> {
+    Account,
+    Shell(&'a str),
+    Run(&'a [&'a str]),
+}
+
 impl Pty {
     pub fn spawn(
-        program: Option<&[&str]>,
+        program: Program,
         cols: u16,
         rows: u16,
         on_output: impl Fn(Vec<u8>) + Send + 'static,
@@ -1054,8 +1636,18 @@ impl Pty {
 }
 ```
 
-`shell_command` says what to run: the default shell or the given program.
-The shell is told it runs in an xterm-compatible terminal with 256 colours
+`shell_command` says what to run. The account's shell and a shell by its
+path are both portable-pty's default program, which is `$SHELL` as the
+command holds it, started as a login shell: with no arguments and `-`
+and its file's name as its name (`-zsh`), as `login` starts a shell. For
+a shell by its path (the Shell setting's) the command's `$SHELL` is that path, so
+portable-pty starts it, and the shell and the programs it starts (those
+that start "the user's shell") see it as `$SHELL`. portable-pty takes
+`$SHELL` only if it can be run, and falls back to the password
+database's shell without a word otherwise, so main checks the path first
+(`runnable_shell`), and gives the account's shell itself, with a
+notice, when the path can't be run. A program with arguments (`Run`) is
+started as it is, by its own name. The shell is told it runs in an xterm-compatible terminal with 256 colours
 and 24-bit colour, which is what the terminal view (xterm.js) draws, and it
 starts in `start_folder`: the user's home folder when there is one, and
 otherwise the browser's own working folder (the shell would inherit it
@@ -1065,10 +1657,15 @@ shows that folder for the terminal (D176): where the shell started, not
 where it is now, which the browser isn't told.
 
 ```rust
-fn shell_command(program: Option<&[&str]>) -> CommandBuilder {
+fn shell_command(program: Program) -> CommandBuilder {
     let mut cmd = match program {
-        None => CommandBuilder::new_default_prog(),
-        Some(argv) => {
+        Program::Account => CommandBuilder::new_default_prog(),
+        Program::Shell(shell) => {
+            let mut c = CommandBuilder::new_default_prog();
+            c.env("SHELL", shell);
+            c
+        }
+        Program::Run(argv) => {
             let mut c = CommandBuilder::new(argv[0]);
             c.args(&argv[1..]);
             c
@@ -1097,6 +1694,31 @@ it on its Terminal card (`main.md`, `push_launcher`).
 ```rust
 pub fn default_shell() -> String {
     CommandBuilder::new_default_prog().get_shell()
+}
+```
+
+`runnable_shell` says whether a Shell setting's path, a full path
+(`ui::shell_setting` checks that), is a program this account can run,
+or why not, in words that follow the path in a sentence: not there,
+not reached (with the system's error), not a file (a folder), or not
+executable by this account. It is
+asked of the system (`access`, `can_execute` in `wrapper/unix.md`), not
+read from the file's mode bits, which say nothing of the account's
+groups or of root. Main asks it, after the full-path check
+(`settings_shell`), as the Settings window sets the Shell and as each
+terminal starts (`main.md`). A file that passes can still
+fail to start (a script whose interpreter is missing); that is a shell
+that couldn't start, as for any program (`Ended::CouldntStart`).
+
+```rust
+pub fn runnable_shell(path: &std::path::Path) -> Result<(), String> {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("isn't there".to_string()),
+        Err(e) => Err(format!("can't be reached ({e})")),
+        Ok(m) if !m.is_file() => Err("isn't a file".to_string()),
+        Ok(_) if !can_execute(path) => Err("isn't a program this account can run".to_string()),
+        Ok(_) => Ok(()),
+    }
 }
 ```
 

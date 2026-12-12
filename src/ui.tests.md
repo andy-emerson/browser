@@ -6898,7 +6898,7 @@ fn the_notice_kinds_read_as_ruled() {
     assert_eq!((k.title(), k.detail().as_str()), ("Started untrusted", "Your trust-at-launch setting couldn't be read, so Mako started untrusted."));
     assert_eq!(k.actions(), &[NoticeAction::TrustNow, NoticeAction::Settings]);
     assert!(!k.acknowledge_only() && k.has_condition());
-    assert_eq!((NoticeAction::TrustNow.label(), NoticeAction::Settings.label()), ("Trust now", "Settings"));
+    assert_eq!((k.label(NoticeAction::TrustNow).as_str(), k.label(NoticeAction::Settings).as_str()), ("Trust now", "Settings"));
     let refused = NoticeKind::Refused(Refused::Policy(crate::viewer::Reason::PlainHttp));
     assert_eq!(refused.title(), "This address was refused");
     assert_eq!(refused.detail(), "Refused: plain HTTP is only allowed on your local network");
@@ -6954,7 +6954,14 @@ condition, goes while it still holds, or a state's notice is doubled.
 #[test]
 fn a_notice_goes_when_its_condition_ends() {
     let not_opened = |page: &str, name: &str| NoticeKind::PageNotOpened { page: page.into(), name: name.into() };
-    let unread = NoticeConditions { trusted: false, launch_unread: true, unopened: vec!["e1".into(), "e2".into()], passwords_open: false };
+    let unread = NoticeConditions {
+        trusted: false,
+        launch_unread: true,
+        unopened: vec!["e1".into(), "e2".into()],
+        passwords_open: false,
+        missing: vec![],
+        asks: vec![],
+    };
     let mut n = Notices::default();
     let tal = n.add(NoticeKind::TrustAtLaunch, "10:00".into()).expect("added");
     let page = n.add(not_opened("e1", "a.test"), "10:01".into()).expect("added");
@@ -7027,6 +7034,9 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::ErrorPageUnshown { heading: "h", reason: "r".into() },
         NoticeKind::PasswordRefused,
         NoticeKind::SignInSent { site: "s".into(), name: "n".into() },
+        NoticeKind::ShellFellBack { shell: "/x".into(), why: "isn't there".into(), fallback: "/bin/sh".into() },
+        NoticeKind::SettingMissing(Missing::TrustAtLaunch),
+        NoticeKind::FileLinkAsk { page: "e1".into(), seq: 1, site: "s".into(), shown: "f".into() },
     ];
     let which = |k: &NoticeKind| match k {
         NoticeKind::TrustAtLaunch => 0,
@@ -7036,8 +7046,11 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::ErrorPageUnshown { .. } => 4,
         NoticeKind::PasswordRefused => 5,
         NoticeKind::SignInSent { .. } => 6,
+        NoticeKind::ShellFellBack { .. } => 7,
+        NoticeKind::SettingMissing(_) => 8,
+        NoticeKind::FileLinkAsk { .. } => 9,
     };
-    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..7).collect::<Vec<_>>(), "one of each kind");
+    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..10).collect::<Vec<_>>(), "one of each kind");
     let mut checked = 0;
     for kind in every.iter().filter(|k| k.actions().contains(&NoticeAction::Settings)) {
         let want = match kind {
@@ -7379,12 +7392,14 @@ fn an_unread_trust_at_launch_is_told_apart() {
 }
 ```
 
-The version (the Human, 2026-12-04, Q1, D230): an older file, version 1
-or 2, is read with each key it lacks at its default (At launch as it
-was at quit, a member following the switch, unreported) and is written
-again at once as version 3, the settings it held kept. A version-2 file
-as the browser before passwords in addresses wrote it, every key but
-`address-passwords`, is no damage. A version-3 file lacking a key is
+The version (the Human, 2026-12-04, Q1, D230): an older file,
+version 1, 2 or 3, is read with each key it lacks at its default (At
+launch as it was at quit, a member following the switch, the account's
+shell, the system's monospace font at 13 points, unreported) and is
+written again at once as version 4, the settings it held kept. A
+version-2 file as the browser before passwords in addresses wrote it,
+and a version-3 file as the browser before the terminal's settings
+wrote it, are no damage. A version-4 file lacking a key is
 damaged: that key, a `[trust]` member, or the table, each reported as
 missing and at its default, the file left as it is until the first
 change. This fails if an old file were left old, lost a setting it
@@ -7394,7 +7409,7 @@ file's missing key passed unreported.
 ```rust
 #[test]
 fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() {
-    assert_eq!(SETTINGS_VERSION, 3);
+    assert_eq!(SETTINGS_VERSION, 4);
     let dir = settings_folder("older");
     std::fs::write(dir.join(SETTINGS_FILE), "version = 1\nzoom = 1.5\n[trust]\nhistory = \"always-safer\"\n").unwrap();
     let (file, s, notice) = SettingsFile::read(&dir, false);
@@ -7402,7 +7417,7 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     assert_eq!((s.zoom, s.trust.history, s.trust_at_launch), (1.5, Link::Safer, TrustAtLaunch::AsQuit));
     let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
     assert_eq!(written, s.to_toml(), "written again at once, whole");
-    assert!(written.starts_with("version = 3\n") && written.contains("trust-at-launch = \"as-quit\""), "{written}");
+    assert!(written.starts_with("version = 4\n") && written.contains("trust-at-launch = \"as-quit\""), "{written}");
     let (_, again, notice) = SettingsFile::read(&dir, false);
     assert!(notice.is_none() && again == s, "the next launch reads a current file");
     assert_eq!(s.trust.address_passwords, Link::Follows, "a member the old file never had follows the switch");
@@ -7410,16 +7425,41 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
 
     let v2 = Settings { zoom: 1.5, trust: TrustLinks::default().with(Member::History, Link::Safer), ..Settings::default() }
         .to_toml()
-        .replace("version = 3\n", "version = 2\n")
-        .replace("address-passwords = \"follow-trust\"\n", "");
+        .replace("version = 4\n", "version = 2\n")
+        .replace("address-passwords = \"follow-trust\"\n", "")
+        .replace("shell = \"\"\n", "")
+        .replace("terminal-font = \"\"\n", "")
+        .replace("terminal-font-size = 13\n", "");
     let dir3 = settings_folder("older-v2");
     std::fs::write(dir3.join(SETTINGS_FILE), &v2).unwrap();
     let (file, s2, notice) = SettingsFile::read(&dir3, false);
     assert!(!file.launch_unread() && notice.is_none(), "a version-2 file without the new member is no damage: {notice:?}");
     assert_eq!((s2.zoom, s2.trust.history, s2.trust.address_passwords), (1.5, Link::Safer, Link::Follows));
     let written = std::fs::read_to_string(dir3.join(SETTINGS_FILE)).unwrap();
-    assert_eq!(written, s2.to_toml(), "written again at once as version 3, whole");
+    assert_eq!(written, s2.to_toml(), "written again at once as version 4, whole");
     let _ = std::fs::remove_dir_all(&dir3);
+
+    // Version 3, before the terminal's settings (D230's way): each
+    // is its default, unreported, and the file is written again as 4.
+    let v3 = Settings { zoom: 1.5, option_as_meta: true, ..Settings::default() }
+        .to_toml()
+        .replace("version = 4\n", "version = 3\n")
+        .replace("shell = \"\"\n", "")
+        .replace("terminal-font = \"\"\n", "")
+        .replace("terminal-font-size = 13\n", "");
+    assert!(!v3.contains("terminal") && !v3.contains("shell"), "control: as version 3 wrote it: {v3}");
+    let dir4 = settings_folder("older-v3");
+    std::fs::write(dir4.join(SETTINGS_FILE), &v3).unwrap();
+    let (file, s3, notice) = SettingsFile::read(&dir4, false);
+    assert!(!file.launch_unread() && notice.is_none(), "a version-3 file without the terminal's settings is no damage: {notice:?}");
+    assert_eq!((s3.zoom, s3.option_as_meta), (1.5, true), "what it held is kept");
+    assert_eq!((s3.shell.as_str(), s3.terminal_font.as_str(), s3.terminal_font_size), ("", "", DEFAULT_TERMINAL_FONT_SIZE));
+    let written = std::fs::read_to_string(dir4.join(SETTINGS_FILE)).unwrap();
+    assert_eq!(written, s3.to_toml(), "written again at once as version 4, whole");
+    assert!(written.contains("\nshell = \"\"\nterminal-font = \"\"\nterminal-font-size = 13\n"), "{written}");
+    let (_, again, notice) = SettingsFile::read(&dir4, false);
+    assert!(notice.is_none() && again == s3, "the next launch reads a current file");
+    let _ = std::fs::remove_dir_all(&dir4);
     let aside = |dir: &Path| std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("damaged")).count();
     assert_eq!(aside(&dir), 0, "nothing set aside: nothing was damaged");
 
@@ -7430,7 +7470,7 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     assert_eq!(aside(&dir), 1, "a damaged old file is set aside before it is written again");
     let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
     assert_eq!(s.zoom, 1.0, "the bad zoom at its default in memory");
-    assert!(written.starts_with("version = 3\n") && written.contains("zoom = 7\n"), "the bad value kept as written: {written}");
+    assert!(written.starts_with("version = 4\n") && written.contains("zoom = 7\n"), "the bad value kept as written: {written}");
     let (_, _, notice) = SettingsFile::read(&dir, false);
     assert!(notice.is_some_and(|n| n.contains("zoom (")), "still damage at the next launch");
 
@@ -7441,11 +7481,11 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     let (file, s, _) = SettingsFile::read(&dir2, false);
     assert!(file.launch_unread() && s.trust_at_launch == TrustAtLaunch::AsQuit, "untrusted this launch");
     let written = std::fs::read_to_string(dir2.join(SETTINGS_FILE)).unwrap();
-    assert!(written.starts_with("version = 3\n") && written.contains("trust-at-launch = \"sometimes\"") && written.contains("mystery = 3"), "{written}");
+    assert!(written.starts_with("version = 4\n") && written.contains("trust-at-launch = \"sometimes\"") && written.contains("mystery = 3"), "{written}");
     let (again, _, notice) = SettingsFile::read(&dir2, false);
     assert!(again.launch_unread(), "and the next launch untrusted too, not as-quit: {written}");
     assert!(notice.is_some_and(|n| n.contains("mystery")), "the unknown key still reported");
-    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta"] {
+    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "shell", "terminal-font", "terminal-font-size"] {
         assert!(written.contains(&format!("\n{key} = ")), "{key} filled in: {written}");
     }
     assert!(
@@ -7454,7 +7494,7 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     );
     let _ = std::fs::remove_dir_all(&dir2);
 
-    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "trust"] {
+    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "shell", "terminal-font", "terminal-font-size", "trust"] {
         let text = if key == "trust" {
             let full = Settings::default().to_toml();
             full[..full.find("[trust]").unwrap()].to_string()
@@ -7474,6 +7514,207 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     assert!(notice.is_some_and(|n| n.contains("zoom (missing)") && n.contains("left as it is")), "a current file is not rewritten at launch");
     assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), current_without("zoom"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+An older file lacking a setting its version required (the Human's
+ruling, by D230's rule): a version-3 file without `trust-at-launch` asks
+(`Missing::TrustAtLaunch`), is no damage, and holds Always untrusted
+meanwhile, so it launches untrusted though trusted at quit; without
+members, each is asked and at its safer form. Each version's own set
+counts: version 2 never held passwords in addresses, version 1 required
+nothing, a version-3 file with no `[trust]` asks every member, and
+another required key missing is damage. The file is left as it is
+while asked, so the next launch asks again; another change saved first
+writes version 4 with the question still open (`ask`), still asked at
+the next launch; the answer takes it out, and then nothing is asked. A
+whole version-3 file asks nothing. This fails if a required trust
+setting missing is taken at its looser default, a key a version never
+had is asked, or an unanswered question is lost by a rewrite at launch
+or by another change.
+
+```rust
+fn v3_settings() -> String {
+    Settings::default()
+        .to_toml()
+        .replace("version = 4\n", "version = 3\n")
+        .replace("shell = \"\"\n", "")
+        .replace("terminal-font = \"\"\n", "")
+        .replace("terminal-font-size = 13\n", "")
+}
+
+#[test]
+fn an_older_file_missing_a_trust_setting_it_required_asks_and_starts_safe() {
+    let v3 = v3_settings();
+    let r = Settings::read(&v3, false);
+    assert!(r.older && r.missing.is_empty() && r.problems.is_empty(), "control: a whole v3 file asks nothing: {r:?}");
+
+    let no_launch = v3.replace("trust-at-launch = \"as-quit\"\n", "");
+    let r = Settings::read(&no_launch, false);
+    assert_eq!(r.missing, vec![Missing::TrustAtLaunch], "{r:?}");
+    assert!(r.problems.is_empty() && !r.launch_unread, "a question, not damage: {r:?}");
+    assert_eq!(r.settings.trust_at_launch, TrustAtLaunch::AlwaysUntrusted, "the safe way meanwhile");
+    assert!(!r.settings.trust_at_launch.at_launch(true), "so it launches untrusted, though trusted at quit");
+
+    let no_member = v3.replace("history = \"follow-trust\"\n", "").replace("address-passwords = \"follow-trust\"\n", "");
+    let r = Settings::read(&no_member, false);
+    assert_eq!(r.missing, vec![Missing::Member(Member::History), Missing::Member(Member::AddressPasswords)], "{r:?}");
+    assert_eq!((r.settings.trust.history, r.settings.trust.address_passwords, r.settings.trust.blocking), (Link::Safer, Link::Safer, Link::Follows));
+
+    // Each version's own required set (D230): version 2 had no
+    // address-passwords, and version 1 required nothing.
+    let v2 = no_member.replace("version = 3\n", "version = 2\n");
+    assert_eq!(Settings::read(&v2, false).missing, vec![Missing::Member(Member::History)], "v2 never held address-passwords");
+    let v1 = no_launch.replace("version = 3\n", "version = 1\n").replace("history = \"follow-trust\"\n", "");
+    let r = Settings::read(&v1, false);
+    assert!(r.missing.is_empty() && r.problems.is_empty() && r.settings.trust_at_launch == TrustAtLaunch::AsQuit, "{r:?}");
+    let no_table = format!("{}\n", v3[..v3.find("[trust]").unwrap()].trim_end());
+    assert_eq!(Settings::read(&no_table, false).missing, MEMBERS.map(Missing::Member).to_vec(), "no [trust] at all: every member asked");
+    let no_zoom = v3.replace("zoom = 1.0\n", "");
+    let r = Settings::read(&no_zoom, false);
+    assert_eq!((r.problems.clone(), r.missing.clone()), (vec!["zoom (missing)".to_string()], vec![]), "another required key missing is damage: {r:?}");
+
+    // The file: left as it is while asked, so the next launch asks again.
+    // Another change saved before an answer keeps the question open in
+    // version 4 (`ask`), so a launch after it asks again; only the answer
+    // takes it out.
+    let dir = settings_folder("older-asks");
+    std::fs::write(dir.join(SETTINGS_FILE), &no_launch).unwrap();
+    let (mut file, s, notice) = SettingsFile::read(&dir, false);
+    assert_eq!((s.ask.clone(), notice), (vec![Missing::TrustAtLaunch], None));
+    assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), no_launch, "not rewritten while asked");
+    let (_, again, _) = SettingsFile::read(&dir, false);
+    assert_eq!(again.ask, vec![Missing::TrustAtLaunch], "asked again at the next launch");
+    assert!(matches!(file.save(&Settings { zoom: 1.5, ..s.clone() }), Saved::Written), "another setting changed first");
+    let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+    assert!(written.starts_with("version = 4\n") && written.contains("ask = [\"trust-at-launch\"]\n"), "{written}");
+    let (_, after, notice) = SettingsFile::read(&dir, false);
+    assert_eq!((after.ask.clone(), after.trust_at_launch, after.zoom, notice), (vec![Missing::TrustAtLaunch], TrustAtLaunch::AlwaysUntrusted, 1.5, None), "still asked, safe meanwhile");
+    assert!(matches!(file.save(&Settings { zoom: 1.5, ask: vec![], ..s }), Saved::Written), "the safe answer");
+    let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+    assert!(!written.contains("ask") && written.contains("trust-at-launch = \"always-untrusted\"\n"), "{written}");
+    let (_, after, notice) = SettingsFile::read(&dir, false);
+    assert!(after.ask.is_empty() && notice.is_none(), "answered: asked no more");
+    std::fs::write(dir.join(SETTINGS_FILE), &no_launch).unwrap();
+    let (mut file, s, _) = SettingsFile::read(&dir, false);
+    assert!(matches!(file.save(&Settings { trust_at_launch: TrustAtLaunch::AsQuit, ask: vec![], ..s }), Saved::Written));
+    let (_, s, _) = SettingsFile::read(&dir, false);
+    assert!(s.ask.is_empty() && s.trust_at_launch == TrustAtLaunch::AsQuit, "the other answer kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+```
+
+A question still open is kept in version 4 (`ask`, each by its key),
+written only while one is open, and read again: each is asked, its
+setting at its safe value whatever the file says. One of two answered
+leaves the other, and a question listed twice is written once. An `ask`
+that can't say which were open (not a list, empty, or none of its
+entries valid) is damage, reported, and asks every trust setting, so
+the launch is untrusted though the file says as-quit; a partly bad
+list asks its valid entries and reports the rest. The notice's words
+are true at every launch. This fails if a question open at a save is
+lost, one answered comes back, or a damaged `ask` lets the file's
+looser value through. The Sidebar's notice for a damaged `ask` says
+the trust settings still to choose are at their safer values, and
+without a question says only defaults; the question's own words say
+nothing of why it was asked, so they hold for a damaged `ask` too.
+
+```rust
+#[test]
+fn a_question_still_open_is_kept_in_the_file_and_asked_again() {
+    let asked = Settings { ask: vec![Missing::TrustAtLaunch, Missing::Member(Member::History)], ..Settings::default() };
+    let text = asked.to_toml();
+    assert!(text.contains("ask = [\"trust-at-launch\", \"trust.history\"]\n"), "{text}");
+    assert!(!Settings::default().to_toml().contains("ask"), "written only while a question is open");
+    let r = Settings::read(&text, false);
+    assert!(r.problems.is_empty() && !r.older, "{r:?}");
+    assert_eq!(r.missing, asked.ask, "each asked again");
+    assert_eq!((r.settings.trust_at_launch, r.settings.trust.history), (TrustAtLaunch::AlwaysUntrusted, Link::Safer), "the safe values in effect, whatever the file says");
+    // One of two answered (set in Settings): the other is still asked.
+    let one = Settings { ask: vec![Missing::Member(Member::History)], trust_at_launch: TrustAtLaunch::AsQuit, ..asked.clone() };
+    let r = Settings::read(&one.to_toml(), false);
+    assert_eq!((r.missing, r.settings.trust_at_launch, r.settings.trust.history), (vec![Missing::Member(Member::History)], TrustAtLaunch::AsQuit, Link::Safer));
+    // A damaged ask can't say which questions were open: every trust
+    // setting is asked, the safer way, with the damage reported.
+    let every: Vec<Missing> = std::iter::once(Missing::TrustAtLaunch).chain(MEMBERS.map(Missing::Member)).collect();
+    for (bad, why) in [
+        ("ask = [\"zoom\"]", "isn't trust-at-launch"),
+        ("ask = [7]", "isn't trust-at-launch"),
+        ("ask = \"trust-at-launch\"", "not a list"),
+        ("ask = []", "no setting to ask about"),
+    ] {
+        let text = Settings::default().to_toml().replace("\n[trust]", &format!("{bad}\n\n[trust]"));
+        assert!(text.contains("trust-at-launch = \"as-quit\""), "control: the file says as-quit");
+        let r = Settings::read(&text, false);
+        assert!(r.problems.len() == 1 && r.problems[0].starts_with("ask (") && r.problems[0].contains(why), "{bad}: {r:?}");
+        assert_eq!(r.missing, every, "{bad}: every trust setting asked");
+        assert_eq!(r.settings.trust_at_launch, TrustAtLaunch::AlwaysUntrusted, "{bad}: so the launch is untrusted");
+        assert!(MEMBERS.iter().all(|&m| r.settings.trust.get(m) == Link::Safer), "{bad}: every member at its safer form");
+    }
+    // Partly bad: its valid entries asked, the rest reported; repeats once.
+    let text = Settings::default().to_toml().replace("\n[trust]", "ask = [\"trust.history\", \"zoom\", \"trust.history\"]\n\n[trust]");
+    let r = Settings::read(&text, false);
+    assert_eq!((r.missing.clone(), r.problems.len()), (vec![Missing::Member(Member::History)], 1), "{r:?}");
+    assert_eq!(r.settings.trust_at_launch, TrustAtLaunch::AsQuit, "a valid list asks only what it names");
+    // The Sidebar's notice says where the settings are: at their
+    // defaults, and the trust settings still to choose at their safer values.
+    let dir = settings_folder("damaged-ask");
+    std::fs::write(dir.join(SETTINGS_FILE), Settings::default().to_toml().replace("\n[trust]", "ask = 3\n\n[trust]")).unwrap();
+    let (_, _, notice) = SettingsFile::read(&dir, false);
+    let notice = notice.expect("the damage is said");
+    assert!(notice.contains("They are at their defaults; trust settings still to choose are at their safer values."), "{notice}");
+    std::fs::write(dir.join(SETTINGS_FILE), Settings::default().to_toml().replace("zoom = 1.0", "zoom = 7")).unwrap();
+    let (_, _, notice) = SettingsFile::read(&dir, false);
+    assert!(notice.is_some_and(|n| n.contains("They are at their defaults. ")), "nothing asked: defaults alone");
+    let _ = std::fs::remove_dir_all(&dir);
+    let twice = Settings { ask: vec![Missing::TrustAtLaunch, Missing::TrustAtLaunch], ..Settings::default() };
+    assert!(twice.to_toml().contains("ask = [\"trust-at-launch\"]\n"), "written once: {}", twice.to_toml());
+    for m in [Missing::TrustAtLaunch, Missing::Member(Member::AddressPasswords)] {
+        assert_eq!(Missing::from_key(&m.key()), Some(m));
+    }
+    assert_eq!(Missing::from_key("trust.nothing"), None);
+}
+
+```
+
+Its notice asks with the setting's own choices, in the Settings window's
+words: for At launch, Keep untrusted at launch or Use "as it was at
+quit"; for a member, Keep its safer form or Follow the trust switch. It
+is no acknowledge-only notice, one per question, and lasts while its
+question stands. This fails if the buttons aren't the setting's own
+words, or the notice outlives its answer.
+
+```rust
+#[test]
+fn a_missing_settings_notice_offers_the_settings_own_choices() {
+    let launch = NoticeKind::SettingMissing(Missing::TrustAtLaunch);
+    assert_eq!(launch.actions(), &[NoticeAction::KeepSafe, NoticeAction::UseDefault]);
+    assert_eq!(launch.label(NoticeAction::KeepSafe), "Keep untrusted at launch");
+    assert_eq!(launch.label(NoticeAction::UseDefault), "Use \u{201c}as it was at quit\u{201d}");
+    assert_eq!(
+        launch.detail(),
+        "Mako needs your choice for At launch. Until you choose, Mako starts untrusted.",
+        "true at every launch, the file holding the safe value or not"
+    );
+    let member = NoticeKind::SettingMissing(Missing::Member(Member::History));
+    assert_eq!(member.label(NoticeAction::KeepSafe), "Keep \u{201c}Never record\u{201d}", "the Settings window's own words");
+    assert_eq!(member.label(NoticeAction::UseDefault), "Follow the trust switch");
+    assert_eq!(
+        member.detail(),
+        "Mako needs your choice for History in Trust. Until you choose, it is \u{201c}Never record\u{201d}."
+    );
+    let page = include_str!("../assets/chrome/settings.html");
+    for m in MEMBERS {
+        assert!(page.contains(&format!(">{}</option>", m.safer_label())), "{m:?}'s safer label is the page's");
+    }
+    assert!(!launch.acknowledge_only() && launch.has_condition() && launch.settings_tab() == SettingsTab::Trust);
+    let asked = NoticeConditions { missing: vec![Missing::TrustAtLaunch], ..NoticeConditions::default() };
+    assert!(launch.relevant(&asked) && !member.relevant(&asked), "each while its own question stands");
+    let mut n = Notices::default();
+    let id = n.add(launch.clone(), "10:00".into()).unwrap();
+    assert_eq!(n.add(launch, "10:01".into()), None, "one per question");
+    assert_eq!(n.prune(&NoticeConditions::default()), vec![id], "gone once answered, in the notice or in Settings");
 }
 ```
 
@@ -12769,11 +13010,13 @@ their code (M5 part 2, T9 part b), against this shape:
   or an address as the address field writes it), `downloads` (`None` for
   the system's Downloads folder, D94, or a folder), `zoom` (one of T5's
   `ZOOM_LEVELS`), `appearance` (light, dark or the system's, the
-  default; M6 T34) and `option_as_meta` (the terminal's Option key as Meta,
-  the Mac's only, off by default, D166). `Settings::default()` is all of
-  those defaults.
+  default; M6 T34), `option_as_meta` (the terminal's Option key as Meta,
+  the Mac's only, off by default, D166), and the terminal's `shell`,
+  `terminal_font` and `terminal_font_size` (the account's
+  shell, the system's monospace font, 13 points). `Settings::default()`
+  is all of those defaults.
 - `Settings::to_toml` writes `settings.toml`'s text, version first
-  (`SETTINGS_VERSION`, 1); `Settings::from_toml(text, loads_folders)`
+  (`SETTINGS_VERSION`, 1 when these tests were written, 4 now); `Settings::from_toml(text, loads_folders)`
   reads it back value by value, giving the settings and the problems
   found, one line each naming its key: a value that can't be used falls
   back to its default alone, and a file that can't be read at all (not
@@ -12817,10 +13060,11 @@ fn settings_folder(tag: &str) -> std::path::PathBuf {
 ### The defaults and the file's text
 
 With no file every setting is its default: home is the launcher, the
-system's Downloads folder, actual size, Option as Option. The text
-written holds the version first, then every setting, and reads back as
-what was written, with nothing to report. This fails if a default is
-other than D180's, the version isn't first, or a value doesn't survive
+system's Downloads folder, actual size, Option as Option, the account's
+shell, the system's monospace font at 13 points. The text written holds
+the version first, then every setting, and reads back as what was
+written, with nothing to report. This fails if a default is other than
+D180's and W1's, the version isn't first, or a value doesn't survive
 being written and read.
 
 ```rust
@@ -12833,9 +13077,10 @@ fn the_settings_default_and_survive_their_file() {
     assert!(!d.option_as_meta, "off by default (D166)");
     assert_eq!(d.appearance, Appearance::System, "the system's by default (M6 T34)");
     assert_eq!(d.trust_at_launch, TrustAtLaunch::AsQuit, "as it was at quit (D227)");
-    assert_eq!(SETTINGS_VERSION, 3);
+    assert_eq!((d.shell.as_str(), d.terminal_font.as_str(), d.terminal_font_size), ("", "", 13), "the account's shell, the system's monospace font at 13 points");
+    assert_eq!(SETTINGS_VERSION, 4);
     let text = d.to_toml();
-    assert!(text.starts_with("version = 3\n"), "{text}");
+    assert!(text.starts_with("version = 4\n"), "{text}");
     assert!(text.contains("trust-at-launch = \"as-quit\""), "{text}");
     assert_eq!(Settings::from_toml(&text, false), (d.clone(), vec![]));
 
@@ -12846,6 +13091,9 @@ fn the_settings_default_and_survive_their_file() {
         zoom: 1.25,
         appearance: Appearance::Dark,
         option_as_meta: true,
+        shell: "/bin/zsh".into(),
+        terminal_font: "DejaVu Sans Mono".into(),
+        terminal_font_size: 18,
         trust: TrustLinks {
             blocking: Link::Looser,
             site_data: Link::Safer,
@@ -12853,9 +13101,10 @@ fn the_settings_default_and_survive_their_file() {
             address_passwords: Link::Looser,
         },
         trust_at_launch: TrustAtLaunch::AlwaysUntrusted,
+        ask: vec![],
     };
     let text = set.to_toml();
-    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta"] {
+    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "shell", "terminal-font", "terminal-font-size"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{key} = "))), "{key} in\n{text}");
     }
     let (read, problems) = Settings::from_toml(&text, false);
@@ -12867,6 +13116,8 @@ fn the_settings_default_and_survive_their_file() {
     assert_eq!(read.appearance, set.appearance);
     assert_eq!(read.trust, set.trust);
     assert_eq!(read.trust_at_launch, TrustAtLaunch::AlwaysUntrusted);
+    assert_eq!((read.shell.as_str(), read.terminal_font.as_str(), read.terminal_font_size), ("/bin/zsh", "DejaVu Sans Mono", 18));
+    assert_eq!(read, set, "every setting survives");
     let _ = std::fs::remove_dir_all(&somewhere);
 }
 ```
@@ -13162,6 +13413,94 @@ fn each_damaged_value_falls_back_to_its_default_alone() {
 }
 ```
 
+The terminal's settings are read each on its own too: a
+Shell that isn't a full path or isn't text, a Font that isn't text or
+holds a control character, and a Font size that isn't a whole number
+from 9 to 32 each falls back to its default alone, reported by its key,
+the other two and the zoom kept. A Shell that is a full path with
+nothing there is no bad value here: it is kept, and checked as a
+terminal starts. This fails if a bad terminal setting is kept, costs
+another setting, or goes unreported, or the sizes' bounds or default
+move.
+
+```rust
+#[test]
+fn each_terminal_setting_falls_back_to_its_default_alone() {
+    let good = Settings {
+        zoom: 1.5,
+        shell: "/no/such/shell".into(),
+        terminal_font: "Liberation Mono".into(),
+        terminal_font_size: 20,
+        ..Settings::default()
+    };
+    let text = good.to_toml();
+    assert_eq!(Settings::from_toml(&text, false), (good.clone(), vec![]), "a shell not there is kept: it is checked as a terminal starts");
+    let cases: [(&str, &str); 12] = [
+        ("shell", "shell = \"bin/zsh\""),
+        ("shell", "shell = \"/bin/zsh\\n-l\""),
+        ("shell", "shell = \"zsh\""),
+        ("shell", "shell = 7"),
+        ("shell", "shell = [\"/bin/zsh\", \"-l\"]"),
+        ("terminal-font", "terminal-font = 12"),
+        ("terminal-font", "terminal-font = \"Mono\\nspace\""),
+        ("terminal-font-size", "terminal-font-size = 8"),
+        ("terminal-font-size", "terminal-font-size = 33"),
+        ("terminal-font-size", "terminal-font-size = 13.5"),
+        ("terminal-font-size", "terminal-font-size = \"13\""),
+        ("terminal-font-size", "terminal-font-size = -13"),
+    ];
+    for (key, line) in cases {
+        let text: String = text.lines().map(|l| if l.starts_with(&format!("{key} = ")) { line } else { l }).map(|l| format!("{l}\n")).collect();
+        assert!(text.contains(line), "control: {line} is in the file\n{text}");
+        let (s, problems) = Settings::from_toml(&text, false);
+        assert_eq!(problems.len(), 1, "{line}: {problems:?}");
+        assert!(problems[0].starts_with(&format!("{key} (")), "{line}: {problems:?}");
+        let d = Settings::default();
+        assert_eq!(s.shell, if key == "shell" { d.shell.clone() } else { good.shell.clone() }, "{line}");
+        assert_eq!(s.terminal_font, if key == "terminal-font" { d.terminal_font.clone() } else { good.terminal_font.clone() }, "{line}");
+        assert_eq!(s.terminal_font_size, if key == "terminal-font-size" { d.terminal_font_size } else { 20 }, "{line}");
+        assert_eq!(s.zoom, 1.5, "{line}: the other settings kept");
+    }
+    for (size, ok) in [(8, false), (9, true), (13, true), (32, true), (33, false)] {
+        assert_eq!(font_size_step(size), ok.then_some(size), "{size}");
+    }
+    assert_eq!(*TERMINAL_FONT_SIZES.start(), 9);
+    assert_eq!(*TERMINAL_FONT_SIZES.end(), 32);
+    assert_eq!(DEFAULT_TERMINAL_FONT_SIZE, 13, "as the terminal's page drew it before the setting");
+}
+```
+
+A Shell is a full path, kept whole with its spaces (at its ends too,
+untrimmed), with no control character (a tab alone is refused, not
+taken for blank), and blank for the account's shell; a Font is one line of text no longer than
+`MAX_FONT_FAMILY`, blank for the system's monospace font, quotes and
+all (the page escapes them). The Settings window's list is the
+installed families each once, in alphabetical order whatever the case,
+none blank or unusable. This fails if a relative path or a bare name is
+taken as a Shell, a space splits one, a family's name with a control
+character is kept, or the list repeats, drops or misorders a family.
+
+```rust
+#[test]
+fn a_shell_is_a_full_path_and_a_font_one_line_of_text() {
+    assert_eq!(shell_setting("  "), Ok(String::new()), "blank: the account's shell");
+    assert_eq!(shell_setting("/bin/zsh"), Ok("/bin/zsh".to_string()));
+    assert_eq!(shell_setting("/Users/a b/fish "), Ok("/Users/a b/fish ".to_string()), "kept whole: spaces are part of the path");
+    for bad in ["zsh", "bin/zsh", "./zsh", "~/bin/fish", " /bin/zsh"] {
+        assert_eq!(shell_setting(bad), Err("not a full path".to_string()), "{bad}");
+    }
+    for bad in ["/bin/zsh\n", "/bin/\tzsh", "/bin/zsh\u{7f}", "\t", " \n "] {
+        assert_eq!(shell_setting(bad), Err("a path with a control character, which Mako refuses in a Shell".to_string()), "{bad:?}: refused, not blank");
+    }
+    assert_eq!(font_family_setting(" "), Ok(String::new()), "blank: the system's monospace");
+    assert_eq!(font_family_setting("Fira \"Code\""), Ok("Fira \"Code\"".to_string()), "quotes are the page's to escape");
+    assert!(font_family_setting("a\tb").is_err() && font_family_setting("a\u{7f}").is_err());
+    assert!(font_family_setting(&"m".repeat(MAX_FONT_FAMILY)).is_ok() && font_family_setting(&"m".repeat(MAX_FONT_FAMILY + 1)).is_err());
+    let listed = font_families(["mono".to_string(), "DejaVu Sans Mono".into(), "Anonymous Pro".into(), "DejaVu Sans Mono".into(), "".into(), "a\nb".into()]);
+    assert_eq!(listed, ["Anonymous Pro", "DejaVu Sans Mono", "mono"], "each once, alphabetical whatever the case, none blank or unusable");
+}
+```
+
 ### A file that can't be read at all
 
 A file that isn't TOML, has no version, or has a version this browser
@@ -13173,7 +13512,7 @@ file whose format isn't known, or the problem isn't reported.
 #[test]
 fn a_file_of_no_known_version_gives_every_default() {
     for (text, named) in [
-        ("version = 4\nzoom = 1.5\n", "version 4"),
+        ("version = 5\nzoom = 1.5\n", "version 5"),
         ("zoom = 1.5\n", "version"),
         ("version = \"1\"\nzoom = 1.5\n", "version"),
         ("zoom = = 1.5\n", ""),
@@ -13311,10 +13650,10 @@ fn a_damaged_file_is_left_and_set_aside_at_the_first_change() {
     assert_eq!(aside, 1, "set aside once");
 
     let later = settings_folder("later");
-    std::fs::write(later.join("settings.toml"), "version = 4\nzoom = 1.5\n").unwrap();
+    std::fs::write(later.join("settings.toml"), "version = 5\nzoom = 1.5\n").unwrap();
     let (mut file, s, notice) = SettingsFile::read(&later, false);
     assert_eq!(s, Settings::default());
-    assert!(notice.is_some_and(|n| n.contains("version 4")));
+    assert!(notice.is_some_and(|n| n.contains("version 5")));
     assert!(matches!(file.save(&Settings { zoom: 2.0, ..s }), Saved::Written));
     let aside: Vec<_> = std::fs::read_dir(&later).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(aside.iter().any(|n| n.starts_with("settings.toml.damaged-")), "{aside:?}");
@@ -13565,11 +13904,11 @@ of 2026-11-25) is `SETTINGS_WIDTH` wide, with no heading of its own
 2026-12-05), so choosing a tab never resizes it. A panel is
 `SETTINGS_PADDING` above and below its groups, each group a
 `SETTINGS_HEADING` for its label and its rows. General's panel is
-General's four rows, and on the Mac Terminal's heading and Option as
-Meta's row too; Trust's is the Trust group, a row for its note, one for
-At launch and one for each member, and Block lists' heading and row.
-Trust's is the taller on both systems, the Mac's Terminal group
-included, so the window is one size on both. It is no panel of
+General's four rows, then Terminal's heading, its Shell and Font rows,
+and on the Mac Option as Meta's row too; Trust's is the Trust group, a
+row for its note, one for At launch and one for each member, and Block
+lists' heading and row. Trust's is the taller on both systems, the
+Mac's Option as Meta included, so the window is one size on both. It is no panel of
 the main window: the layout gives it no place, and the panels closing
 (`close_panels`) or the popup opening leave the panels' rule as it
 was, one panel at a time. This fails if the window is shorter
@@ -13580,10 +13919,10 @@ page's CSS numbers, or a panel's place is given to it.
 #[test]
 fn the_settings_window_is_as_big_as_its_taller_tab() {
     let panel = |groups: u32, rows: u32| SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + SETTINGS_PADDING;
-    let general = |mac: u32| panel(1 + mac, 4 + mac);
+    let general = |mac: u32| panel(2, 4 + 2 + mac);
     let trust = panel(2, 2 + MEMBERS.len() as u32) + SETTINGS_LISTS_ROW;
     assert_eq!(trust, panel(2, 6) + SETTINGS_LISTS_ROW, "Trust's note, At launch and its four members, then the lists");
-    assert!(trust > general(1) && general(1) > general(0), "Trust's panel is the taller, the Mac's Terminal group included");
+    assert!(trust > general(1) && general(1) > general(0), "Trust's panel is the taller, the Mac's Option as Meta included");
     for system in [System::Linux, System::Mac] {
         let (width, height) = settings_size(system);
         assert_eq!(width, SETTINGS_WIDTH);
@@ -13821,12 +14160,14 @@ The Settings window's messages are its own, of a closed set: it is
 ready, a key that may close it (Escape or W, with all four modifiers
 given), a Home address typed (any text: Rust checks it), a default zoom
 (one of the steps only), an appearance (one of the three only), Option
-as Meta on or off, Choose… for the
+as Meta on or off, a Shell typed (any text), a terminal font family
+(any text) and a font size (a whole number from 9 to 32 only), Choose… for the
 downloads folder, Check for updates now, and a member of the trust
 switch with its setting, each only one this browser has. This fails if
 another view's message, an unknown field or key, a zoom that isn't a
-step, an appearance that isn't one, or a member or setting that isn't
-one is taken.
+step, an appearance that isn't one, a font size that isn't one, a Shell
+with arguments of its own, or a member or setting that isn't one is
+taken.
 
 ```rust
 #[test]
@@ -13845,6 +14186,14 @@ fn the_settings_windows_messages_are_its_own() {
     assert_eq!(parse_settings(r#"{"type":"home","address":""}"#), Some(M::Home { address: String::new() }));
     assert_eq!(parse_settings(r#"{"type":"zoom","level":1.25}"#), Some(M::Zoom { level: 1.25 }));
     assert_eq!(parse_settings(r#"{"type":"option-as-meta","on":true}"#), Some(M::OptionAsMeta { on: true }));
+    assert_eq!(parse_settings(r#"{"type":"shell","path":"/bin/zsh"}"#), Some(M::Shell { path: "/bin/zsh".into() }));
+    assert_eq!(parse_settings(r#"{"type":"shell","path":""}"#), Some(M::Shell { path: String::new() }));
+    assert_eq!(parse_settings(r#"{"type":"terminal-font","family":"Liberation Mono"}"#), Some(M::TerminalFont { family: "Liberation Mono".into() }));
+    assert_eq!(parse_settings(r#"{"type":"terminal-font","family":""}"#), Some(M::TerminalFont { family: String::new() }));
+    for size in [9, 13, 32] {
+        let raw = format!(r#"{{"type":"terminal-font-size","size":{size}}}"#);
+        assert_eq!(parse_settings(&raw), Some(M::TerminalFontSize { size }), "{raw}");
+    }
     for (appearance, word) in [(Appearance::System, "system"), (Appearance::Light, "light"), (Appearance::Dark, "dark")] {
         let raw = format!(r#"{{"type":"appearance","appearance":"{word}"}}"#);
         assert_eq!(parse_settings(&raw), Some(M::Appearance { appearance }), "{raw}");
@@ -13883,6 +14232,15 @@ fn the_settings_windows_messages_are_its_own() {
         r#"{"type":"trust-at-launch","value":true}"#,
         r#"{"type":"trust-at-launch"}"#,
         r#"{"type":"option-as-meta","on":1}"#,
+        r#"{"type":"shell"}"#,
+        r#"{"type":"shell","path":["/bin/sh"]}"#,
+        r#"{"type":"shell","path":"/bin/sh","args":"-l"}"#,
+        r#"{"type":"terminal-font","family":7}"#,
+        r#"{"type":"terminal-font-size","size":8}"#,
+        r#"{"type":"terminal-font-size","size":33}"#,
+        r#"{"type":"terminal-font-size","size":13.5}"#,
+        r#"{"type":"terminal-font-size","size":"13"}"#,
+        r#"{"type":"terminal-font-size","size":-13}"#,
         r#"{"type":"close"}"#,
         r#"{"type":"key","key":"q","ctrl":true,"shift":false,"alt":false,"meta":false}"#,
         r#"{"type":"key","key":"escape"}"#,
@@ -13962,7 +14320,7 @@ fn the_settings_pages_tabs_hold_their_groups() {
     let end = body.find("</main>").unwrap();
     assert!(body[trust..].starts_with(r#"id="panel-trust" role="tabpanel" aria-labelledby="tab-trust" hidden>"#), "Trust's hidden at first");
     let at = |id: &str| body.find(&format!(r#"id="{id}""#)).unwrap_or_else(|| panic!("{id}"));
-    for id in ["general-head", "home", "choose-downloads", "zoom", "appearance", "terminal-head", "option-as-meta"] {
+    for id in ["general-head", "home", "choose-downloads", "zoom", "appearance", "terminal-head", "shell", "terminal-font", "terminal-font-size", "option-as-meta"] {
         assert!((general..trust).contains(&at(id)), "{id} is in General's panel");
     }
     for id in ["trust-head", "trust-note", "trust-blocking", "trust-at-launch", "lists-head", "check-lists", "lists-updated"] {
@@ -15686,5 +16044,36 @@ fn a_markdown_pages_views_share_its_place_by_mode() {
     assert_eq!(preview, Some(Rect { y: 44 + MARKDOWN_BAR_HEIGHT, height: 700 - MARKDOWN_BAR_HEIGHT, ..place }));
     let short = Rect { height: 10, ..place };
     assert_eq!(markdown_places(short, Mode::Preview), (Some(short), Some(Rect { y: 54, height: 0, ..short })));
+}
+```
+
+A web page's link to a file asks with a notice (the Human's ruling
+of 2026-12-08) that names the site and the file, offers Open and
+Dismiss, can't be acknowledged away unanswered, and holds only while
+its question is the asking page's current one. Fails if it could be
+cleared by Acknowledge all, or outlives its question.
+
+```rust
+#[test]
+fn a_file_link_question_is_a_notice_with_open_and_dismiss_while_it_is_current() {
+    let kind = NoticeKind::FileLinkAsk {
+        page: "e1".into(),
+        seq: 4,
+        site: "https://x.test".into(),
+        shown: "file:///tmp/a.html".into(),
+    };
+    assert_eq!(kind.actions(), &[NoticeAction::OpenLink, NoticeAction::DismissLink]);
+    assert_eq!(kind.label(NoticeAction::OpenLink), "Open");
+    assert!(!kind.acknowledge_only());
+    assert_eq!(kind.detail(), "https://x.test links to file:///tmp/a.html. Open it?");
+    let now = |asks: Vec<(String, u64)>| NoticeConditions { asks, ..Default::default() };
+    assert!(kind.relevant(&now(vec![("e1".into(), 4)])));
+    assert!(!kind.relevant(&now(vec![("e1".into(), 5)])), "a newer question replaced it");
+    assert!(!kind.relevant(&now(vec![])), "answered, or its page gone");
+    let mut notices = Notices::default();
+    let id = notices.add(kind, "12:00".into()).unwrap();
+    assert_eq!(notices.acknowledge_all(), 0);
+    assert!(!notices.acknowledge(id));
+    assert_eq!(notices.act(id, NoticeAction::DismissLink), Some(NoticeAction::DismissLink));
 }
 ```

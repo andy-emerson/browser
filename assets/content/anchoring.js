@@ -429,6 +429,118 @@
   };
   if (topLevel) for (const type of ['click', 'auxclick']) listen(type, fileLink);
 
+  // A web page's link to a file: address (the Human's rulings of
+  // 2026-12-08 and 2026-12-09): WebKit refuses it without asking the
+  // browser, so the user's own click on one, in the top-level page, is
+  // reported and its default prevented; the browser asks before it
+  // opens. Reported: a click of the primary button (plain, or with Ctrl
+  // or ⌘), a middle click (auxclick), and Return on a focused link
+  // (the engine's click from the key, trusted, with the key's Ctrl or ⌘),
+  // each with its button and modifiers, from which the browser tells a
+  // link opened behind from one opened here (ui::opens_behind); a click
+  // with Shift or Alt is left to WebKit, which refuses it. Reported with
+  // the page's origin as this script sees it (the browser checks it
+  // against the page it holds) and whether the link names another window
+  // (its target, or the page's <base target>), which opens in a new lane.
+  // A download attribute is ignored.
+  // The address is the one pressed: the link, its address, its target and
+  // the button are noted at the user's press (pointerdown), and a click
+  // whose link, address or button isn't that one, as when the page swaps
+  // the address or moves what was pressed into another link, is
+  // prevented and not reported. A press vouches for one click only: a
+  // click of the primary button, or an auxclick of the middle one, from a
+  // pointer forgets it, reported or not (a Shift- or Alt-click left to
+  // WebKit too), and so does a rewrite (document.open(), below). An
+  // auxclick of another button (the right one, back, forward) returns
+  // before forgetting, which is harmless: it is never reported; its own
+  // press, if no other button was held, had a pointerdown, which noted no
+  // link (only the primary and middle buttons note one); and a press
+  // noted before it vouches only for a click of its own button. WebKitGTK gives a held button no click once another button
+  // has clicked (probed), so there one press can't make two clicks
+  // anyway; the forgetting keeps the rule on an engine that would. A
+  // click that is part of a double click (detail 2 or more) is never
+  // reported, so a double click asks once. A click from a key
+  // (detail 0) has no press: it is reported as a key's, and the browser
+  // always asks for it. The origin is the page's own (self.origin: "null"
+  // when sandboxed), sent with the page's address, which the browser
+  // checks against the page it holds. Both systems. Known limits:
+  // - A link inside a shadow root, or an SVG link, isn't found by
+  //   closest() from the event's target, and is left to WebKit, which
+  //   refuses it.
+  // - After document.open() this script puts its listeners back only
+  //   once it sees the rewrite, so a page's own capture listener on the
+  //   window can then run before ours. In that case the swap-at-press
+  //   guard doesn't hold: the page can change the link's address at the
+  //   press before this script notes it, and the click is reported with
+  //   the changed address. It is still the user's own click, and the
+  //   question names the address that would open. Opened with no
+  //   question only if the changed address is a file Open was already
+  //   remembered for, from this site, while trusted (memory is per file):
+  //   the page can't reach any other file this way. The press
+  //   noted before the rewrite is forgotten, so it can't vouch for a
+  //   later click. Untested: the harness can't order the page's listener
+  //   ahead of ours reliably.
+  // - A tap with no pointerdown before its click is prevented and not
+  //   reported: the link does nothing (it fails closed).
+  // - A click counted as the second of a double click (a click soon
+  //   after a near miss, say) is prevented and not reported: it does
+  //   nothing; click again (it fails closed).
+  const linkLane = (el) => {
+    const base = document.querySelector('base[target]');
+    const named = (el.getAttribute('target') ?? (base ? base.getAttribute('target') : '') ?? '').toLowerCase();
+    return named !== '' && named !== '_self' && named !== '_top' && named !== '_parent';
+  };
+  let pressedLink = null;
+  let pressedHref = null;
+  let pressedLane = false;
+  let pressedButton = null;
+  const forgetPress = () => {
+    pressedLink = null;
+    pressedHref = null;
+    pressedLane = false;
+    pressedButton = null;
+  };
+  const pressLink = (e) => {
+    const el = (e.button === 0 || e.button === 1) && e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
+    pressedLink = el;
+    pressedHref = el ? linkHref(el) : null;
+    pressedLane = el ? linkLane(el) : false;
+    pressedButton = el ? e.button : null;
+  };
+  const webFileLink = (e) => {
+    const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.makoGuard;
+    if (!handler || !/^https?:$/.test(location.protocol)) return;
+    if (e.button !== (e.type === 'auxclick' ? 1 : 0)) return;
+    const keyed = e.detail === 0 && e.type === 'click';
+    const press = { link: pressedLink, href: pressedHref, lane: pressedLane, button: pressedButton };
+    if (!keyed) forgetPress();
+    if (e.shiftKey || e.altKey) return;
+    const el = e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
+    if (!el) return;
+    const href = linkHref(el);
+    if (!href || !/^file:/i.test(href)) return;
+    if (e.detail > 1 || (!keyed && (el !== press.link || href !== press.href || e.button !== press.button))) {
+      e.preventDefault();
+      return;
+    }
+    const newLane = keyed ? linkLane(el) : press.lane;
+    const page = location.href.split('#')[0];
+    // The button (p primary, m middle, k a key) and then the modifiers
+    // held, c for Ctrl and m for ⌘.
+    const how = (keyed ? 'k' : e.button === 1 ? 'm' : 'p') + (e.ctrlKey ? 'c' : '') + (e.metaKey ? 'm' : '');
+    e.preventDefault();
+    try {
+      handler.postMessage(['W', self.origin, page, newLane ? '1' : '0', how, href].join('\t'));
+    } catch (err) {
+      // The handler went: the link does what WebKit does with it.
+    }
+  };
+  if (topLevel) {
+    listen('pointerdown', pressLink);
+    listen('click', webFileLink);
+    listen('auxclick', webFileLink);
+  }
+
   // A rewrite: document.open() empties the document (a change of its
   // children, which this observer sees once the page's script has run)
   // and takes every listener away. If the engine then runs this script
@@ -457,6 +569,8 @@
     scrolling = false;
     keying = false;
     pressed = false;
+    // The noted press of a link is forgotten too (see webFileLink).
+    forgetPress();
     take(null);
     if (here) tell(true);
   });

@@ -286,3 +286,103 @@ fn the_table_card_s_filter_shows_its_files_in_any_case() {
     });
 }
 ```
+
+## A web page's file: link report
+
+A web page's `file:` link report is heard by the platform only from a
+view showing a web page, and only if it names that page, fragments
+aside. Fails if a report from a frame (another address), a local or
+blank page, or a page the view has left is heard, or the page's own
+isn't.
+
+```rust
+#[test]
+fn a_web_file_link_report_is_heard_only_from_the_page_shown() {
+    let from = |page: &str| super::super::WebFileLink {
+        url: "file:///tmp/a".into(),
+        origin: "https://x.test".into(),
+        page: page.into(),
+        new_lane: false,
+        button: mako::ui::Button::Left,
+        mods: mako::ui::Mods::default(),
+    };
+    assert!(web_report_heard(&from("https://x.test/a?b"), "https://x.test/a?b#c"));
+    assert!(web_report_heard(&from("http://x.test/"), "http://x.test/"));
+    assert!(!web_report_heard(&from("https://x.test/frame"), "https://x.test/a"), "a frame's address");
+    assert!(!web_report_heard(&from("https://x.test/a"), "https://x.test/b"), "a page the view left");
+    assert!(!web_report_heard(&from("file:///tmp/p.html"), "file:///tmp/p.html"), "a local page");
+    assert!(!web_report_heard(&from("about:blank"), "about:blank"));
+    assert!(!web_report_heard(&from(""), ""), "no address");
+}
+```
+
+The page a report is checked against is the one shown, with
+WebKitGTK's events in the order it sends them (probed; no `Started`
+after `Redirected`): the address of a load asked for, a redirect's
+target (of a load asked for or one the page started), a failed load,
+and the old load's finish when a new one starts on an unfinished page
+leave it the last committed page's; a commit makes it the new page's; a
+change of the address with the view not loading (`pushState`, a failed
+load's address going back) is taken, and one made while the page loads
+with no navigation under way is heard too and taken once the view stops
+loading. Fails if an address of a navigation that hasn't committed is
+heard, or a `pushState` is lost.
+
+```rust
+#[test]
+fn the_page_shown_is_the_committed_one_and_follows_pushstate() {
+    use webkit2gtk::LoadEvent::{Committed, Finished, Redirected, Started};
+    let pages = |a: &ShownAddress| a.pages().map(String::from).collect::<Vec<_>>();
+    let mut a = ShownAddress::default();
+    // A load the browser asks for, in WebKitGTK's order (probed): the
+    // address moves at the request, with the view loading; Started comes
+    // later; the address and Committed together.
+    a.asked();
+    a.moved("https://x.test/a", true);
+    assert_eq!(pages(&a), [""], "the request's address isn't the page shown");
+    a.load(Started, "https://x.test/a");
+    a.load(Committed, "https://x.test/a");
+    // pushState while the page still loads: heard, then the page shown.
+    a.moved("https://x.test/a?early=1", true);
+    assert_eq!(pages(&a), ["https://x.test/a", "https://x.test/a?early=1"]);
+    a.load(Finished, "https://x.test/a?early=1");
+    a.stopped();
+    assert_eq!(pages(&a), ["https://x.test/a?early=1"]);
+    a.moved("https://x.test/a?pushed=1", false);
+    assert_eq!(pages(&a), ["https://x.test/a?pushed=1"], "pushState, not loading");
+    // A load asked for that redirects, as WebKitGTK sends it (probed): the
+    // request's address, a Finished (WebKitGTK ends the old load as the new
+    // one starts), Started, the target's address, then Redirected. Neither
+    // address is the page shown. It never commits: it fails, below.
+    a.asked();
+    a.moved("https://x.test/redirect", true);
+    a.load(Finished, "https://x.test/redirect");
+    a.load(Started, "https://x.test/redirect");
+    assert_eq!(pages(&a), ["https://x.test/a?pushed=1"]);
+    a.moved("https://y.test/b", true);
+    assert_eq!(pages(&a), ["https://x.test/a?pushed=1"], "the redirect's target isn't the page shown");
+    a.load(Redirected, "https://y.test/b");
+    assert_eq!(pages(&a), ["https://x.test/a?pushed=1"]);
+    // It fails: the view stops loading, and the address goes back.
+    a.stopped();
+    a.moved("https://x.test/a?pushed=1", false);
+    assert_eq!(pages(&a), ["https://x.test/a?pushed=1"], "failed: still the old page");
+    // A load the page starts (a link) that redirects: Started, the
+    // target's address, Redirected, then the address with Committed.
+    a.load(Started, "https://x.test/a?pushed=1");
+    a.moved("https://z.test/r", true);
+    assert_eq!(pages(&a), ["https://x.test/a?pushed=1"], "a redirect's target isn't the page shown");
+    a.load(Redirected, "https://z.test/r");
+    a.moved("https://z.test/c", true);
+    assert_eq!(pages(&a), ["https://x.test/a?pushed=1"], "its address only with its commit");
+    a.load(Committed, "https://z.test/c");
+    assert_eq!(pages(&a), ["https://z.test/c"]);
+    // The page shown committed but unfinished, and a load asked for: the
+    // old load finishes at once, with the new address.
+    a.asked();
+    a.moved("https://z.test/held", true);
+    a.load(Finished, "https://z.test/held");
+    a.load(Started, "https://z.test/held");
+    assert_eq!(pages(&a), ["https://z.test/c"], "no address that hasn't committed");
+}
+```

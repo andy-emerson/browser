@@ -83,6 +83,9 @@ platform (D49). Each platform's document takes these in this order:
   whole application, its windows and every view in them
   (`set_appearance`): GTK's `gtk-application-prefer-dark-theme` on
   Linux, the application's `NSAppearance` on macOS.
+- the **installed monospace fonts**, for the terminal's Font
+  setting (`monospace_families`): pango's monospace families on Linux,
+  `NSFontManager`'s fixed-pitch fonts on macOS.
 - the **browser's keys** (D166): on Linux read by the container itself,
   ahead of the page for the keys a page may not take, and after it for
   the others, by what has GTK's focus (`on_command`, `mark_keyboard`); on
@@ -121,13 +124,13 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
+`UrlWatch`, `current_url`, `navigation_asked`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
 `watch_icon`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`,
 `watch_questions`, `ask_unsaved`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
 and `mock_capture`, and
 `catch_termination` (with its `Termination`), `set_appearance`,
-`system_appearance_changed` and `appearance_is_dark`, `watch_wake`, `menu_bar`
+`system_appearance_changed` and `appearance_is_dark`, `monospace_families`, `watch_wake`, `menu_bar`
 (with its `MenuBar` and its `show`), and `ViewWindow` (with its `new`,
 `build`, `window`, `show` and `choose_folder`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
@@ -252,13 +255,14 @@ pub struct LoadFailed {
 ```
 
 `Drops` is called with what a drag from outside dropped on a view that
-takes drops (the launcher, D118, D143; the bar, M5 T12) carried
+takes drops (the launcher, D118, D143; the bar, M5 T12; a terminal, D221) carried
 (`Carried`), as the platform's native drop gave it, never the page: each
 address it dropped (`file:` URLs for files and folders, and links), in the
-source's order, or the text it dropped as one item; and whether the drag
+source's order, or the text it dropped as one item, and which of the two
+it is (`text`, which only a terminal reads); and whether the drag
 came from one of the browser's own views, which is a web page dragging a
 link (D147). Nothing in it is checked yet. It returns whether the view
-took the drop, which the drag's source is told. Both views take anything
+took the drop, which the drag's source is told. These views take anything
 that offers addresses or text, so the cursor shows a drop would be taken
 for any such drag, a file's included (M5 Q10, the Human, which ended
 Q18's refusal of a file dragged over the bar).
@@ -272,11 +276,73 @@ never sees the drag. `over` may be called with the same value twice.
 ```rust
 pub struct Carried {
     pub items: Vec<String>,
+    pub text: bool,
     pub from_view: bool,
 }
 
 pub type Drops = Rc<dyn Fn(Carried) -> bool>;
+```
 
+`WebFileLink` is a web page's `file:` link the user clicked, as the
+anchoring script reports it through `makoGuard` on both systems:
+`W`, then, each after a tab, the page's origin as its script saw it
+(`self.origin`, `null` when sandboxed), the page's address without its
+fragment, `1` if the link names another window or `0`, how it was
+clicked, and the link's address, last, so it may hold tabs of its own.
+How it was clicked is the button, `p` for the primary one, `m` for the
+middle one or `k` for a key (Return on a focused link), then the
+modifiers held, `c` for Ctrl and `m` for ⌘, each at most once and in
+that order (`ui::Button`, `ui::Mods`). `web_file_link` reads that form
+and nothing else, for both systems' handlers. Each handler first checks
+where a report came from, with what its engine shows it: on macOS, the
+main frame of a view showing an `http:` or `https:` page (WebKit names
+the frame); on Linux, a view whose page shown is an `http:` or `https:`
+page that the report names (`linux.md`, `web_report_heard`), since
+WebKitGTK doesn't name the frame. The page shown is the address of the
+last commit, or a change to it since that the check takes: one with the
+view not loading (`pushState`, a fragment, Back or Forward within the
+page asked while it isn't loading, a failed load's address going back), or one while the page still
+loads with no navigation marked (`pushState` during its load); never
+the address of a navigation that hasn't committed (`linux.md`,
+`ShownAddress`, with its limit). What it holds is judged by main,
+against the page it has committed.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebFileLink {
+    pub url: String,
+    pub origin: String,
+    pub page: String,
+    pub new_lane: bool,
+    pub button: mako::ui::Button,
+    pub mods: mako::ui::Mods,
+}
+
+pub fn web_file_link(message: &str) -> Option<WebFileLink> {
+    let mut parts = message.strip_prefix("W\t")?.splitn(5, '\t');
+    let (origin, page, lane, how, url) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let new_lane = match lane {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    let (button, held) = match how.split_at_checked(1)? {
+        ("p", held) => (mako::ui::Button::Left, held),
+        ("m", held) => (mako::ui::Button::Middle, held),
+        ("k", held) => (mako::ui::Button::Keyboard, held),
+        _ => return None,
+    };
+    let held = held.strip_prefix('c').map_or((false, held), |rest| (true, rest));
+    let mods = match held {
+        (ctrl, "") => mako::ui::Mods { ctrl, ..Default::default() },
+        (ctrl, "m") => mako::ui::Mods { ctrl, command: true, ..Default::default() },
+        _ => return None,
+    };
+    Some(WebFileLink { url: url.to_string(), origin: origin.to_string(), page: page.to_string(), new_lane, button, mods })
+}
+```
+
+```rust
 #[derive(Clone)]
 pub struct Takes {
     pub take: Drops,
@@ -389,6 +455,13 @@ pub enum ListsEvent {
 What a page's view or shell reports:
 
 - `Terminal`: a validated message from a terminal view's page.
+- `TerminalDrop`: the text a drop from outside onto a terminal types
+  (`terminal_drops`, below; D221), for its page to paste.
+- `TerminalRefused`: a drop onto a terminal refused before it reached
+  the page, with the notice its page is to show, if any (D221).
+- `TerminalSelection`: what reading the primary selection gave, for a
+  terminal's middle-click (`read_selection`, by platform; D222), with the
+  number of the click it answers (`asked`), for its page to paste.
 - `Launcher`: a validated message from a launcher view's page (D118).
 - `Grid`: a validated message from a table's grid page (W6; `grid.md`).
 - `TableReply`: a table's reader answered, or opened its file or counted
@@ -436,6 +509,14 @@ What a page's view or shell reports:
   a middle click or a Ctrl/⌘-click (D166, D126), with its address, which
   the navigation policy has already allowed; the page itself didn't
   navigate. The lane waits unloaded until it is selected (D218).
+- `WebFileLink`: a web page's `file:` link the user clicked, which
+  WebKit would refuse without asking (`WebFileLink`, above: its
+  address, the page's origin and address as its script saw them,
+  whether the link names another window, and whether a key clicked
+  it). The
+  anchoring script reports the click and prevents it (`linux.md`, "The
+  guard at the widget"; `macos.md`, "A local page's links out of its
+  folder"), and main asks before it opens.
 - `LinkLabel`: the link's address and its text, as the anchoring script
   reported them (D218), or as a Markdown page's own render kept them
   (`Serving::link_text`), so a lane opened behind can show that text
@@ -509,6 +590,9 @@ What a page's view or shell reports:
 #[derive(Debug)]
 pub enum ViewEvent {
     Terminal(TerminalMessage),
+    TerminalDrop(String),
+    TerminalRefused(viewer::ToPage),
+    TerminalSelection { read: Option<viewer::Selection>, asked: u64 },
     Launcher(LauncherMessage),
     Grid(grid::GridMessage),
     TableReply(grid::Reply),
@@ -531,6 +615,7 @@ pub enum ViewEvent {
     Background([u8; 3]),
     OpenBehind(String),
     LinkLabel { url: String, title: String },
+    WebFileLink(WebFileLink),
     Found(ui::FindAnswer),
     Selection(String),
     Icon(Option<Vec<u8>>),
@@ -564,8 +649,8 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   to Rust, and every message it sends is validated (by `ui.md` for every
   one but a terminal and a grid, by `viewer.md` for a terminal, by
   `grid.md` for a grid) and dropped if it isn't valid. They never navigate away from that page, never show
-  their page a drag from outside (D45; the launcher and the bar take one
-  natively, D118, M5 T12), open no windows, have no developer tools, and keep no data on
+  their page a drag from outside (D45; the launcher, the bar and the
+  terminals take one natively, D118, M5 T12, D221), open no windows, have no developer tools, and keep no data on
   disk (D28). The Markdown editor's page (W5) is one too, one per Markdown
   page that shows it.
 - **Content views** show web pages, and are untrusted. They have no message
@@ -650,9 +735,7 @@ the trusted view's contract (D7):
 - **Drags.** A drag that starts outside the view is refused before the
   page sees it (`wrapper::guard_drags`), and logged with `name`, once for
   each refused pointer motion over the view and once for a refused drop.
-  wry's drag-and-drop handler returns `true` on the terminals,
-  which blocks the system's handling of anything dropped from inside, too.
-  On the pane it returns `false`, so drags that start in the pane reach its
+  On the pane wry's drag-and-drop handler returns `false`, so drags that start in the pane reach its
   page (D45; spike T1), and so it does on the Markdown editor, so text
   dragged within its text area moves there (the Human, 2026-12-05). A
   drag from outside the editor is refused before the page sees it on
@@ -660,14 +743,16 @@ the trusted view's contract (D7):
   view without `takes`, the editor's page refuses it itself: it takes a
   drop only from a drag that started in the page (its `dragstart`), so
   text or a file from outside never lands in the text area (unchecked on
-  a Mac). A view given `takes` (the launcher and the bar)
+  a Mac). The other views without `takes` have the handler return `true`,
+  which blocks the system's handling of anything dropped from inside them,
+  too. A view given `takes` (the launcher, the bar and the terminals)
   has no such handler on Linux, and on macOS has wry's handler, which
   returns `true` (`wrapper::take_drops`); it
   takes a drop from outside natively instead (on macOS a drop target of
   ours over the view), still out of its page's sight, and hands
   what it carried to `takes` (`wrapper::guard_drags` and
   `wrapper::take_drops`, which set up wry's handler for it by platform;
-  D118, D143).
+  D118, D143, D221).
 - **New windows** are denied.
 
 Every trusted view is built in the browser's window (its `Container`)
@@ -1012,8 +1097,8 @@ pub fn build_card(container: &Container, proxy: EventLoopProxy<AppEvent>, place:
 }
 ```
 
-In a test-hooks build the setup script of each view that takes drops (the
-launcher and the bar) holds a drag listener, the tests' evidence that a
+In a test-hooks build the setup script of the launcher and the bar, two
+of the views that take drops, holds a drag listener, the tests' evidence that a
 drop on it never reaches its page: it sends `{"type":"test-saw-drag"}` on
 any `dragenter`, `dragover` or `drop` the page sees, before the page's own
 listeners, and `{"type":"test-drag-hook"}` once, as the control that it is
@@ -1046,16 +1131,62 @@ defines a frozen `window.makoLimits` before the page runs. The page then
 refuses an oversized paste itself, with the same limit the viewer holds the
 messages to (`viewer::MAX_PASTE_BYTES`), so the two can't disagree.
 
+A terminal takes drops from outside (D221), as the launcher and the bar
+do: natively, never shown to its page, through `takes`, which tells the
+drag it may copy (`over` does nothing: a terminal shows no drop card).
+What the drop carried becomes text (`terminal_drops`), which goes to main
+as `TerminalDrop`, and from there to the page, which pastes it as it
+pastes the clipboard (`main.md`, "Terminal messages"): the paste guard
+stands between a drop and the shell as between a paste and the shell.
+`shell` is the program the terminal runs, whose name says how a file's
+name is quoted (`viewer::shell_kind`), and is named in the notice of a
+drop refused for it; a refused drop goes to main as `TerminalRefused`,
+with what the page is to show.
+
 ```rust
-pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
+pub fn build_terminal(container: &Container, to: &ViewSender, shell: &str) -> wry::Result<WebView> {
     let limits = format!("window.makoLimits = Object.freeze({{ maxPaste: {} }});", viewer::MAX_PASTE_BYTES);
     let setup = format!("{limits}\n{}", terminal_test_hooks());
     let me = to.clone();
-    let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", to.proxy.clone(), Some(setup), None, move |raw| {
+    let dropped = to.clone();
+    let shell = shell.to_string();
+    let take = terminal_drops(viewer::shell_kind(&shell), move |typed| {
+        dropped.send(match typed {
+            Ok(text) => ViewEvent::TerminalDrop(text),
+            Err(why) => ViewEvent::TerminalRefused(why.to_page(&shell)),
+        })
+    });
+    let takes = Takes { take, over: Rc::new(|_| {}) };
+    let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", to.proxy.clone(), Some(setup), Some(takes), move |raw| {
         viewer::parse_terminal(raw).map(|message| me.event(ViewEvent::Terminal(message)))
     })?;
     report_clicks(&view, to);
     Ok(view)
+}
+```
+
+`terminal_drops` is what a terminal does with a drag from outside, given
+the shell and where to send what came of it: it takes a drop that makes
+text (`viewer::dropped_text`: a file's path or a link, quoted, or the text itself),
+sends that text and says it took it. It refuses a drop that makes none
+silently, and one refused for a reason the user should see (a name or a
+link the shell can't be given exactly, a file or a link for a shell Mako doesn't
+quote for, text over the paste limit) with that
+reason sent on; either way its source is told nothing was dropped.
+
+```rust
+fn terminal_drops(shell: viewer::ShellKind, send: impl Fn(Result<String, viewer::DropRefused>) + 'static) -> Drops {
+    Rc::new(move |c: Carried| match viewer::dropped_text(&c.items, c.text, shell) {
+        Ok(Some(text)) => {
+            send(Ok(text));
+            true
+        }
+        Ok(None) => false,
+        Err(why) => {
+            send(Err(why));
+            false
+        }
+    })
 }
 ```
 
@@ -1088,7 +1219,8 @@ pub fn build_editor(container: &Container, to: &ViewSender) -> wry::Result<WebVi
 In a test-hooks build the setup script also carries the terminal's test
 hook, `assets/terminal/test-hooks.js`, which gives the page a
 `window.mako.screen()` for the integration tests to read the terminal's text
-with. The shipped page has no such function, and a plain build doesn't
+with, and a `window.mako.options()` to read xterm.js's font, size, columns
+and rows. The shipped page has neither function, and a plain build doesn't
 include the file. That file's own comments say how it reaches the
 terminal from outside the page.
 
@@ -1204,8 +1336,8 @@ served with:
   `PANE_CSP`, is `PAGE_CSP` with images from `data:` addresses allowed,
   and from nowhere else: the pane still loads nothing, and no site is
   asked for anything by it.
-- The terminal page loads the vendored xterm.js, its fit add-on and its
-  stylesheet (`assets/terminal/vendor/`) from the same origin, so its
+- The terminal page loads the vendored xterm.js, its fit and web-links
+  add-ons and its stylesheet (`assets/terminal/vendor/`) from the same origin, so its
   policy, `TERMINAL_CSP`, also allows scripts and styles from
   `app://localhost`. The vendored files are served with the same policy.
 
@@ -1238,6 +1370,9 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
         "/terminal/addon-fit.js" => {
             (include_bytes!("../../assets/terminal/vendor/addon-fit.js"), "text/javascript", TERMINAL_CSP)
+        }
+        "/terminal/addon-web-links.js" => {
+            (include_bytes!("../../assets/terminal/vendor/addon-web-links.js"), "text/javascript", TERMINAL_CSP)
         }
         "/terminal/xterm.css" => (include_bytes!("../../assets/terminal/vendor/xterm.css"), "text/css", TERMINAL_CSP),
         _ => return None,
@@ -1495,10 +1630,15 @@ pub fn build_content_view(
     report_clicks(&view, to);
     report_dialogs(&view, to);
     let titled = to.clone();
-    crate::wrapper::guard_presses(&view, move |url, title| {
-        note_link_title(&titled.key, url, title);
-        titled.send(ViewEvent::LinkLabel { url: url.to_string(), title: title.to_string() });
-    });
+    let filed = to.clone();
+    crate::wrapper::guard_presses(
+        &view,
+        move |url, title| {
+            note_link_title(&titled.key, url, title);
+            titled.send(ViewEvent::LinkLabel { url: url.to_string(), title: title.to_string() });
+        },
+        move |link| filed.send(ViewEvent::WebFileLink(link)),
+    );
     Ok(view)
 }
 ```

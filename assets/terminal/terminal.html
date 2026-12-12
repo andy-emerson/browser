@@ -13,18 +13,104 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 #notice { position: absolute; right: 12px; bottom: 12px; max-width: 70%; padding: 8px 12px; border-radius: 8px;
   background: var(--notice-bg); color: var(--notice-fg); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
 [hidden] { display: none !important; }
+#notice-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
+#notice-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+#notice-actions button { font: inherit; padding: 3px 12px; border-radius: 6px; border: 1px solid #5a5a5a;
+  background: #3a3a3a; color: var(--notice-fg); }
+#link-target { position: absolute; left: 8px; bottom: 8px; max-width: 60%; padding: 3px 8px; border-radius: 6px;
+  background: var(--notice-bg); color: var(--notice-fg); font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI",
+  system-ui, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; }
+/* A link shows as one only while the modifier that opens it is held
+   (D249), as in Terminal.app and iTerm2: xterm.js shows the hand and
+   underlines a link on any hover, so its pointer class on the screen and
+   the inline underline its DOM renderer draws on the hovered cells are
+   undone until the page marks the terminal (.mako-link-live). A
+   program's own underline (SGR 4) and the dashed one xterm.js draws under
+   every OSC 8 link are classes, and stay. */
+#term:not(.mako-link-live) .xterm-screen.xterm-cursor-pointer { cursor: inherit; }
+#term:not(.mako-link-live) .xterm-rows span[style*="underline"]:not([class*="xterm-underline-"]) { text-decoration: none !important; }
 </style>
 </head>
 <body>
 <div id="term"></div>
-<div id="notice" role="status" hidden></div>
+<div id="notice" role="status" hidden>
+<div id="notice-text"></div>
+<div id="notice-actions" hidden><button id="ask-open" type="button">Open</button><button id="ask-dismiss" type="button">Dismiss</button></div>
+</div>
+<div id="link-target" role="status" hidden></div>
 <script src="app://localhost/terminal/xterm.js"></script>
 <script src="app://localhost/terminal/addon-fit.js"></script>
+<script src="app://localhost/terminal/addon-web-links.js"></script>
 <script>
 "use strict";
 (() => {
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   const colours = getComputedStyle(document.documentElement);
+  const SYSTEM_MONOSPACE = 'ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace';
+
+  // Links (D249; viewer.md, "A terminal's links"). xterm.js finds them:
+  // OSC 8 links through linkHandler (allowNonHttpProtocols, so a file://
+  // link such as `ls --hyperlink`'s is one), and URLs in the text through
+  // the web-links add-on, its own pattern with file:// added. Only web
+  // and file addresses (LINK) open, with ⌘ on the Mac or Ctrl on Linux
+  // held, and only when no text is selected, so a drag that ends on a
+  // link selects and opens nothing; a plain click selects as before. The
+  // address goes to Rust, which checks it again (a file:// link to
+  // another machine, which this page can't tell, is refused there) and
+  // opens it as a typed address in a new lane. Any other OSC 8 link
+  // (javascript:, data:, ...) opens nothing and never shows as a link on
+  // hover, though xterm.js still draws its dashed underline.
+  //
+  // Hovering a link that opens shows its target address (#link-target,
+  // lower left), with or without the modifier, so an OSC 8 link whose
+  // text differs from where it leads can be read before a click (the
+  // Human, 2026-12-08). The page asks Rust what to show (hover-link,
+  // numbered; viewer::link_display: the whole host, a password masked,
+  // bidi characters as codes, "Won't open:" for a link Rust refuses), and
+  // shows the answer only if it is for the hover still current, as
+  // plain text, wrapped. Leaving the link hides it.
+  //
+  // The pointer and underline show (CSS, above) while the pointer is over a link that
+  // opens and the modifier is held: held is read from every key and mouse
+  // event; for the modifier's own key, from whether it went down or up,
+  // since its own event may report the modifiers as they were before it
+  // (GTK's does). Leaving
+  // the window lets it go. A known limit (seen once on Linux): a row
+  // xterm.js draws again while it is hovered loses its hover underline
+  // until the mouse moves; the hand stays. Another (seen once): after the
+  // mouse leaves the screen (over the notice, say), xterm.js hovers
+  // nothing if it comes back to the very cell it last hovered, so a
+  // Ctrl-click there does nothing until the mouse moves a cell.
+  const MAC = navigator.platform.startsWith("Mac");
+  const LINK = /^(?:https?|file):\/\/[^\s\x00-\x1f\x7f-\x9f]*$/i;
+  const held = (e) => (MAC ? e.metaKey : e.ctrlKey) === true;
+  const area = document.getElementById("term");
+  let overLink = false;
+  let modifier = false;
+  const showLink = () => area.classList.toggle("mako-link-live", overLink && modifier);
+  const modifierHeld = (e) => {
+    modifier = e.key === (MAC ? "Meta" : "Control") ? e.type === "keydown" : held(e);
+    showLink();
+  };
+  const target = document.getElementById("link-target");
+  let hoverN = 0;
+  const linkHover = (e, uri) => {
+    overLink = LINK.test(uri);
+    hoverN += 1;
+    target.hidden = true;
+    if (overLink) send({ type: "hover-link", url: uri, n: hoverN });
+    modifierHeld(e);
+  };
+  const linkLeave = () => { overLink = false; hoverN += 1; target.hidden = true; showLink(); };
+  const linkTarget = (n, text) => {
+    if (n !== hoverN || !overLink || typeof text !== "string") return;
+    target.textContent = text;
+    target.hidden = false;
+  };
+  const openLink = (e, uri) => {
+    if (!held(e) || !LINK.test(uri) || term.hasSelection()) return;
+    send({ type: "open-link", url: uri });
+  };
   const term = new Terminal({
     // The cursor blinks. In xterm.js's DOM renderer, used here, the blink is
     // a CSS animation: there is no timer for it in this page or the browser.
@@ -33,30 +119,115 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     // active viewer, and hollow otherwise (D176): xterm.js's own focus.
     cursorStyle: "block",
     cursorInactiveStyle: "outline",
-    fontFamily: 'ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace',
+    fontFamily: SYSTEM_MONOSPACE,
     fontSize: 13,
     scrollback: 5000,
     theme: { background: colours.getPropertyValue("--bg").trim(), foreground: colours.getPropertyValue("--fg").trim() },
-    // Links in output open nothing (no dialog, no window).
-    linkHandler: { activate() {} },
+    linkHandler: { activate: openLink, hover: linkHover, leave: linkLeave, allowNonHttpProtocols: true },
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
+  const URL_IN_TEXT = /(?:https?|file):[/]{2}[^\s"'!*(){}|\\^<>`]*[^\s"':,.!?{}|\\^~\[\]`()<>]/i;
+  const webLinks = { urlRegex: URL_IN_TEXT, hover: linkHover, leave: linkLeave };
+  term.loadAddon(new WebLinksAddon.WebLinksAddon(openLink, webLinks));
   term.open(document.getElementById("term"));
   const notice = document.getElementById("notice");
 
   // The one notice is for a paste larger than Rust takes (below). It stays
   // until the user's next action in this view: a click, a key (typing, or
-  // Escape to dismiss it) or a paste. No timer hides it. These are listened
-  // for in the capture phase, before the action itself runs, so a paste
-  // that is too large again shows its notice afresh. They are added before
-  // the paste handler below, which stops the event there.
+  // Escape to dismiss it) or a paste, a drop or a middle-click's included.
+  // No timer hides it. A click and a key are listened for in the capture
+  // phase, before the action itself runs; a paste hides it as it starts
+  // (paste, below), so a paste that is too large again shows its notice
+  // afresh.
+  // The notice also asks about a link that reaches a file or this
+  // machine or the local network (ask, called by Rust with the question's
+  // number and the address as Rust shows it; main.md, "Terminal
+  // messages"), with Open and Dismiss. Each answer carries the number and
+  // no address: Open sends `open-asked`; Dismiss, Escape or a click
+  // anywhere but the notice sends `ask-dismissed`. A new question replaces
+  // the last without a dismissal. Ordinary keys go to the shell and leave
+  // the question up, so typing doesn't lose it; Escape isn't sent to the
+  // shell; F6 moves the keyboard to Open, then Tab and Shift+Tab move
+  // between Open and Dismiss (the page moves it: WebKitGTK would give
+  // Shift+Tab out of the view, and under Xvfb reports it as key
+  // "Unidentified", code "Tab"), Return and Space press, a modifier
+  // pressed alone does nothing, and any other key goes back to the
+  // terminal (that key is lost). Escape and F6 are taken from the shell
+  // only while a question shows: by design, so the question can be
+  // answered from the keyboard. Open counts only for a press that began on it for this
+  // question, never one of a double click (detail > 1), so a Ctrl
+  // double-click on a link can't land on Open; a keyboard press (detail
+  // 0) counts. A notice of another kind (a paste too large) replaces a
+  // question, as a dismissal.
+  const noticeText = document.getElementById("notice-text");
+  const actions = document.getElementById("notice-actions");
+  const openButton = document.getElementById("ask-open");
+  let asking = false;
+  let askSeq = 0;
+  let pressed = 0;
+  const dismiss = () => {
+    if (!asking) return;
+    asking = false;
+    notice.hidden = true;
+    send({ type: "ask-dismissed", seq: askSeq });
+  };
+  const hideNotice = () => { if (!asking) notice.hidden = true; };
   const showNotice = (text) => {
-    notice.textContent = text;
+    dismiss();
+    noticeText.textContent = text;
+    actions.hidden = true;
     notice.hidden = false;
   };
-  const hideNotice = () => { notice.hidden = true; };
-  for (const ev of ["pointerdown", "keydown", "paste"]) document.addEventListener(ev, hideNotice, true);
+  document.addEventListener("pointerdown", (e) => {
+    if (!asking) hideNotice();
+    else if (!notice.contains(e.target)) dismiss();
+  }, true);
+  document.addEventListener("keydown", (e) => {
+    if (!asking) {
+      hideNotice();
+      return;
+    }
+    if (e.key === "Escape" || e.key === "F6") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.key === "Escape") {
+        dismiss();
+        term.focus();
+      } else {
+        openButton.focus();
+      }
+    } else if (notice.contains(document.activeElement) && (e.key === "Tab" || e.code === "Tab")) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      (document.activeElement === openButton ? dismissButton : openButton).focus();
+    } else if (
+      notice.contains(document.activeElement)
+      && !["Enter", " ", "Shift", "Control", "Alt", "AltGraph", "Meta", "OS", "Super", "Hyper", "Fn", "FnLock", "CapsLock", "NumLock"]
+        .includes(e.key)
+    ) {
+      term.focus();
+    }
+  }, true);
+  const ask = (seq, text) => {
+    if (!asking) hideNotice();
+    noticeText.textContent = text;
+    actions.hidden = false;
+    notice.hidden = false;
+    asking = true;
+    askSeq = seq;
+  };
+  openButton.addEventListener("pointerdown", () => { pressed = askSeq; });
+  openButton.addEventListener("click", (e) => {
+    if (!asking || e.detail > 1 || (e.detail === 1 && pressed !== askSeq)) return;
+    asking = false;
+    notice.hidden = true;
+    send({ type: "open-asked", seq: askSeq });
+  });
+  const dismissButton = document.getElementById("ask-dismiss");
+  dismissButton.addEventListener("click", () => { dismiss(); term.focus(); });
+  for (const ev of ["keydown", "keyup", "mousemove", "mousedown"]) document.addEventListener(ev, modifierHeld, true);
+  window.addEventListener("blur", () => { modifier = false; showLink(); });
 
   // The shell is told the terminal's size only when it changes: xterm.js
   // reports a resize only when the columns or rows differ, and the fit
@@ -75,6 +246,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // term.modes, from the output written to it so far. With the mode off, a
   // paste's lines run. Rust gives the size limit (window.makoLimits) before
   // this page runs, and a larger paste is refused here, with a notice.
+  // Every paste takes this one path (paste, below): the clipboard's paste
+  // event, a drop (D221) and a middle-click's primary selection (D222),
+  // the last two given by Rust through window.mako.paste.
   //
   // A page's string can hold a lone surrogate (half of a UTF-16 pair, with
   // no other half), which no Rust string can: JSON carries it as "\ud800",
@@ -86,20 +260,43 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // Safari 16.4 (macOS 13.3), and the minimum is macOS 13 (D155).
   // A pair is matched first and kept, so only a lone half is taken.
   const wellFormed = (s) => s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, (m) => (m.length === 2 ? m : ""));
-  document.addEventListener("paste", (e) => {
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    const text = wellFormed(e.clipboardData ? e.clipboardData.getData("text/plain") : "");
+  const tooLarge = () => showNotice("Paste refused: it is larger than " + window.makoLimits.maxPaste / (1024 * 1024) + " MB.");
+  const paste = (raw) => {
+    hideNotice();
+    const text = wellFormed(raw);
     if (!text) return;
-    const max = window.makoLimits.maxPaste;
-    if (new TextEncoder().encode(text).length > max) {
-      showNotice("Paste refused: it is larger than " + max / (1024 * 1024) + " MB.");
+    if (new TextEncoder().encode(text).length > window.makoLimits.maxPaste) {
+      tooLarge();
       return;
     }
     send({ type: "paste", data: text, bracketed: term.modes.bracketedPasteMode });
+  };
+  document.addEventListener("paste", (e) => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    paste(e.clipboardData ? e.clipboardData.getData("text/plain") : "");
   }, true);
 
-  // Dropped files and links are ignored (D7).
+  // A middle-click pastes the primary selection (D222), which only Rust
+  // can read: WebKit's own middle-click paste gives the paste event the
+  // clipboard's text instead. So it is stopped here, at the button's
+  // release, and Rust asked for the selection, which comes back through
+  // window.mako.paste. WebKit's paste is stopped always, since xterm.js
+  // doesn't stop it with Shift held or in X10 mouse mode. While a program
+  // has the mouse (mouseTrackingMode), the middle-click is the program's,
+  // which xterm.js sends it, and nothing is pasted unless Shift is held;
+  // otherwise Rust is asked. (No scenario covers a middle-click while a
+  // program has the mouse, with Shift or without: unchecked.)
+  document.addEventListener("mouseup", (e) => {
+    if (e.button !== 1) return;
+    e.preventDefault();
+    if (term.modes.mouseTrackingMode === "none" || e.shiftKey) send({ type: "paste-selection" });
+  }, true);
+
+  // A drop from outside never reaches the page: Rust takes it natively and
+  // gives the page its text (window.mako.paste, below). A drag that starts
+  // in the page itself does reach it on Linux, and is stopped here, so
+  // nothing is dropped into xterm.js's text area.
   for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
 
   const decoder = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -113,10 +310,28 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
       term.write(bytes, () => send({ type: "ack", bytes: bytes.length }));
     },
     pasted() { term.scrollToBottom(); },
+    // What a drop onto the terminal types (D221), and the primary
+    // selection a middle-click pastes (D222): pasted as a paste is.
+    paste(text) { if (typeof text === "string") paste(text); },
+    // A paste or drop Rust refused: the too-large notice, or its words.
+    tooLarge() { hideNotice(); tooLarge(); },
+    notice(text) { if (typeof text === "string") { hideNotice(); showNotice(text); } },
+    ask(seq, text) { if (Number.isInteger(seq) && typeof text === "string") ask(seq, text); },
+    linkTarget(n, text) { linkTarget(n, text); },
     focus() { term.focus(); },
     // The setting Terminal: Option as Meta (D180, D166): xterm.js reads it
     // on the Mac only, where Option otherwise types characters.
     optionAsMeta(on) { term.options.macOptionIsMeta = on === true; },
+    // The settings Terminal: Font and its size. A family chosen is
+    // put before the system's monospace fonts, which stand in while it
+    // isn't installed; its name is quoted as a CSS string. The terminal is
+    // fitted again to its new cells, and the shell told its new size.
+    font({ family, size }) {
+      const named = typeof family === "string" && family ? '"' + family.replace(/["\\]/g, "\\$&") + '", ' : "";
+      term.options.fontFamily = named + SYSTEM_MONOSPACE;
+      if (Number.isInteger(size)) term.options.fontSize = size;
+      fitSize();
+    },
   };
 
   new ResizeObserver(fitSize).observe(document.getElementById("term"));

@@ -68,6 +68,7 @@ input[type="text"], select { height: 30px; border: 1px solid var(--field-line); 
   color: var(--text); padding: 0 8px; font: inherit; min-width: 0; }
 input[type="text"] { width: 100%; user-select: text; }
 select { align-self: flex-start; }
+select.family { flex: 1; min-width: 0; }
 input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--focus); align-self: flex-start; }
 button { height: 28px; padding: 0 10px; border: 1px solid var(--field-line); border-radius: 7px; background: var(--field);
   color: var(--text); font: inherit; cursor: pointer; flex: none; }
@@ -123,10 +124,27 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
       <option value="dark">Dark</option></select></div>
   </div>
   </div>
-  <!-- The Mac's only: the whole group is hidden elsewhere. -->
-  <div class="group" id="option-row" role="group" aria-labelledby="terminal-head">
+  <!-- The terminal's: its Shell, as a full path, and its
+       Font, the family's list and the size's on one row; Option as Meta
+       is the Mac's only, its row hidden elsewhere. -->
+  <div class="group" role="group" aria-labelledby="terminal-head">
   <div class="group-head" id="terminal-head">Terminal</div>
   <div class="setting">
+    <label class="name" for="shell">Shell</label>
+    <div class="control">
+      <input id="shell" type="text" spellcheck="false" autocomplete="off" autocapitalize="off"
+        placeholder="Your account's shell" title="The program a new terminal runs, as a full path. Leave it empty for your account's shell.">
+      <p id="shell-notice" class="notice" role="status" data-mako-text hidden></p>
+    </div>
+  </div>
+  <div class="setting">
+    <label class="name" for="terminal-font">Font</label>
+    <div class="control"><div class="line">
+      <select id="terminal-font" class="family" title="The terminal's font, from the monospace fonts installed."></select>
+      <select id="terminal-font-size" aria-label="Font size" title="The terminal's font size, in points."></select>
+    </div></div>
+  </div>
+  <div class="setting" id="option-row">
     <label class="name" for="option-as-meta">Option as Meta</label>
     <div class="control"><input id="option-as-meta" type="checkbox"
       title="Off, Option types characters, as in other Mac terminals."></div>
@@ -200,6 +218,7 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   const $ = (id) => document.getElementById(id);
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   const home = $("home"), zoom = $("zoom"), appearance = $("appearance"), meta = $("option-as-meta");
+  const shell = $("shell"), family = $("terminal-font"), size = $("terminal-font-size");
   let state = null;
 
   // The Home address goes to Rust when the user is done with it (Return,
@@ -211,6 +230,15 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   zoom.addEventListener("change", () => send({ type: "zoom", level: Number(zoom.value) }));
   appearance.addEventListener("change", () => send({ type: "appearance", appearance: appearance.value }));
   meta.addEventListener("change", () => send({ type: "option-as-meta", on: meta.checked }));
+  // The Shell goes to Rust as the Home address does, when the user is done
+  // with it, where it is checked as a program this account can run; a
+  // family or a size chosen goes at once. The family's list is the
+  // installed monospace fonts Rust lists, never typed here.
+  const sendShell = () => { if (state && shell.value !== state.shell) send({ type: "shell", path: shell.value }); };
+  shell.addEventListener("change", sendShell);
+  shell.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendShell(); } });
+  family.addEventListener("change", () => send({ type: "terminal-font", family: family.value }));
+  size.addEventListener("change", () => send({ type: "terminal-font-size", size: Number(size.value) }));
   // The folder comes from the system's chooser, never from this page.
   $("choose-downloads").addEventListener("click", () => send({ type: "choose-downloads" }));
   $("check-lists").addEventListener("click", () => send({ type: "check-lists" }));
@@ -270,7 +298,7 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
-      if (state) home.value = state.home;
+      if (state) { home.value = state.home; shell.value = state.shell; }
       key(e, "escape");
     } else if ((e.ctrlKey || e.metaKey) && (e.code === "KeyW" || e.key.toLowerCase() === "w")) {
       e.preventDefault();
@@ -297,6 +325,7 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   window.mako = {
     update(next) {
       const was = state && state.home;
+      const wasShell = state && state.shell;
       state = next;
       // The Home field keeps what the user is typing while it has the
       // keyboard, whatever else the state brings (the block lists' answers,
@@ -308,6 +337,28 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
       // since it took it, so its change sends nothing, then or later.
       if (document.activeElement !== home || next.home !== was || !next.open) home.value = next.home;
       if (!next.open && document.activeElement === home) home.blur();
+      // The Shell field keeps what the user is typing as the Home field
+      // does, and is put back as the window closes.
+      if (document.activeElement !== shell || next.shell !== wasShell || !next.open) shell.value = next.shell;
+      if (!next.open && document.activeElement === shell) shell.blur();
+      showNotice($("shell-notice"), next.noticeFor === "shell" ? next.notice : "");
+      // The Font list: the system's monospace font first (the setting
+      // empty), then the installed families; a family set but not
+      // installed now is kept as the choice and shown so. The list is
+      // remade only when it changes, so an open list isn't taken away.
+      const families = ["", ...next.terminalFonts];
+      if (next.terminalFont && !families.includes(next.terminalFont)) families.push(next.terminalFont);
+      const listed = JSON.stringify(families);
+      if (family.dataset.listed !== listed) {
+        family.dataset.listed = listed;
+        family.replaceChildren(...families.map((f) => new Option(
+          f === "" ? "The system's monospace" : next.terminalFonts.includes(f) ? f : f + " (not installed)", f)));
+      }
+      family.value = next.terminalFont;
+      if (size.options.length !== next.terminalFontSizes.length) {
+        size.replaceChildren(...next.terminalFontSizes.map((n) => new Option(n + " pt", String(n))));
+      }
+      size.value = String(next.terminalFontSize);
       // Closed, it is put back at General, so it opens there next time,
       // with the keyboard on no tab.
       if (!next.open) {

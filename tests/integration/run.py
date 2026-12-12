@@ -3141,6 +3141,1148 @@ class Port80Auth:
         self.httpd.server_close()
 
 
+def scenario_page_file_links():
+    """W1 (the Human's ruling of 2026-12-08, option a; D20 unchanged): a
+    web page's link to a file: address, which WebKit refuses without asking
+    the browser, asks first when the user clicks it: the anchoring script
+    reports the user's own click (Linux), and a notice (file-link-ask)
+    names the page's site and the file, with Open and Dismiss. One run,
+    starting untrusted, on public.test pages (/link?to=…, a link that
+    fills the window), each link to the file page with its own query, so
+    whether it opened is seen from outside (/report/file-page-loaded?…):
+
+    1. Untrusted: a click asks; Dismiss opens nothing. A second click asks
+       again; Open opens the file page in the page's place.
+    2. Untrusted asks every time: a third click asks again (dismissed).
+    3. Trusted: a click asks; Open opens it and keeps that file for that
+       site; a click on the same file's link from the same site opens with
+       no question, and a link to a different file from that site asks.
+    4. Untrusted again (the flip forgets): the kept file's link asks again.
+    5. Trusted once more: the kept file's link still asks, since the flip
+       to untrusted forgot it (fails with the flip's forgetting removed).
+
+    Then, each in a run of its own: a page's script navigation to a file:
+    address is still refused (no question, nothing loads); a page's link
+    to the local network still opens with no question (D20)."""
+    from urllib.parse import quote
+    reset_server_log()
+    fpage = file_page()
+    link = lambda tag: "https://public.test:8443/link?to=" + quote(f"{fpage}?{tag}", safe="")
+    seen = {}
+
+    def report(tag):
+        return [e for e in server_log() if e["path"] == f"/report/file-page-loaded?{tag}"]
+
+    def click_page(wid, what):
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        r = a and arranged_at(a[-1], 0)
+        if not r:
+            return None
+        # From another place: a page loaded under a still pointer holds
+        # the press back (the click guard, D135) until the pointer moves.
+        xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200), "click", "1")
+        return t
+
+    def to_link_page(st, tag):
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": link(tag)}):
+            return False
+        # Its own commit first, then a finish after it: a finish reported
+        # for the load before can carry the new address.
+        c = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                   and e["detail"]["url"] == link(tag), f"the link page ({tag})", after=t)
+        return bool(c and logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == link(tag), f"the link page ({tag})", after=c["t"]))
+
+    def asked(t, what):
+        a = logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
+        n = a and logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                         f"{what}'s notice", after=t)
+        return a, n
+
+    def act(st, n, action, what):
+        t = st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": action})
+        return logged(is_event("notice-action", id=n["detail"]["id"], action=action), f"{what}: {action}", after=t)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the first link page to load")):
+            return
+        # 1. Untrusted: Dismiss, then Open.
+        t = seen["t1"] = click_page(wid, "first click")
+        a, n = seen["a1"], seen["n1"] = asked(t, "the first click")
+        if not (a and n and act(st, n, "dismiss-link", "first")):
+            return
+        seen["dismissed1"] = logged(lambda e: e["event"] == "page-file-link-dismissed" and e["t"] >= t, "dismissed", after=t)
+        watch_on(t, 1.5)  # the subject: nothing opens
+        seen["t1_end"] = time.time()
+        t = seen["t2"] = click_page(wid, "second click")
+        a, n = seen["a2"], seen["n2"] = asked(t, "the second click")
+        if not (a and n and act(st, n, "open-link", "second")):
+            return
+        seen["opened2"] = wait_server(lambda p: p == "/report/file-page-loaded?pf1", "the file page opened", after=t)
+        # 2. Untrusted asks every time.
+        if not to_link_page(st, "pf2"):
+            return
+        t = seen["t3"] = click_page(wid, "third click")
+        a, n = seen["a3"], seen["n3"] = asked(t, "the third click")
+        if not (a and n and act(st, n, "dismiss-link", "third")):
+            return
+        # 3. Trusted: Open keeps the file (for the site); the same file
+        # opens unasked, a different file from the site asks.
+        if not flip(st, True):
+            return
+        if not to_link_page(st, "pf3"):
+            return
+        t = seen["t4"] = click_page(wid, "trusted click")
+        a, n = seen["a4"], seen["n4"] = asked(t, "the trusted click")
+        if not (a and n and act(st, n, "open-link", "trusted")):
+            return
+        seen["kept4"] = logged(lambda e: e["event"] == "page-file-link-kept" and e["t"] >= t, "the file kept", after=t)
+        seen["opened4"] = wait_server(lambda p: p == "/report/file-page-loaded?pf3", "opened, trusted", after=t)
+        if not to_link_page(st, "pf3"):
+            return
+        t = seen["t5"] = click_page(wid, "trusted second click, the same file")
+        seen["remembered5"] = logged(lambda e: e["event"] == "page-file-link-remembered" and e["t"] >= t,
+                                     "opened without asking", after=t)
+        seen["opened5"] = wait_server(lambda p: p == "/report/file-page-loaded?pf3", "opened, remembered", after=t)
+        seen["t5_end"] = time.time()
+        if not to_link_page(st, "pf4"):
+            return
+        t = seen["t5b"] = click_page(wid, "trusted, a different file from the site")
+        a, n = seen["a5b"], seen["n5b"] = asked(t, "the different file")
+        if not (a and n and act(st, n, "dismiss-link", "the different file")):
+            return
+        # 4. Untrusted again: the kept file's link asks.
+        if not flip(st, False):
+            return
+        if not to_link_page(st, "pf3"):
+            return
+        t = seen["t6"] = click_page(wid, "untrusted again, the kept file")
+        a, n = seen["a6"], seen["n6"] = asked(t, "after the flip")
+        if not (a and n and act(st, n, "dismiss-link", "after the flip")):
+            return
+        # 5. Trusted once more: forgotten, so it asks.
+        if not (flip(st, True) and to_link_page(st, "pf3")):
+            return
+        t = seen["t7"] = click_page(wid, "trusted again, the forgotten file")
+        a, n = seen["a7"], seen["n7"] = asked(t, "trusted again")
+        if a and n:
+            act(st, n, "dismiss-link", "trusted again")
+
+    log = steps_run(link("pf1"), drive)
+    ev = events(log) if log else []
+    n1 = (seen.get("n1") or {}).get("detail") or {}
+    check("page file links: a click on a public page's file: link asks, naming the site and the file",
+          bool(seen.get("a1")) and n1.get("title") == "A page links to a file on this computer"
+          and n1.get("detail", "").startswith("https://public.test:8443 links to " + fpage + "?pf1"), n1)
+    early = [e for e in server_log() if e["path"].startswith("/report/file-page-loaded?pf1")
+             and e["t"] < seen.get("t1_end", 0)]
+    check("page file links: Dismiss opens nothing", bool(seen.get("dismissed1")) and bool(seen.get("t1_end")) and not early,
+          early)
+    opened = [e["detail"] for e in ev if e["event"] == "page-file-link-opened" and e["t"] >= seen.get("t2", float("inf"))][:1]
+    check("page file links: Open opens it, as typed, in the page's place",
+          bool(seen.get("opened2")) and bool(opened) and opened[0].get("here") is True
+          and commits(log, lambda u: u == fpage + "?pf1") != [], opened)
+    kept_untrusted = [e for e in ev if e["event"] == "page-file-link-kept" and e["t"] < seen.get("t4", float("inf"))]
+    check("page file links: untrusted, Open is never remembered, and the next click asks again",
+          bool(seen.get("a3")) and not kept_untrusted, kept_untrusted)
+    kept4 = (seen.get("kept4") or {}).get("detail") or {}
+    check("page file links: trusted, Open keeps that file for that site, and the same file's link opens with no "
+          "question",
+          kept4 == {"site": "https://public.test:8443", "url": fpage + "?pf3"} and bool(seen.get("opened4"))
+          and bool(seen.get("remembered5")) and bool(seen.get("opened5"))
+          and not [e for e in ev if e["event"] == "page-file-link-asked"
+                   and seen.get("t5", float("inf")) <= e["t"] < seen.get("t5_end", 0)],
+          (kept4, seen.get("remembered5")))
+    remembered_other = [e for e in ev if e["event"] == "page-file-link-remembered"
+                        and seen.get("t5b", float("inf")) <= e["t"] < seen.get("t6", float("inf"))]
+    n5b = (seen.get("n5b") or {}).get("detail") or {}
+    check("page file links: trusted, a different file from a remembered site asks again",
+          bool(seen.get("a5b")) and n5b.get("detail", "").startswith("https://public.test:8443 links to " + fpage + "?pf4")
+          and not remembered_other, (n5b, remembered_other))
+    check("page file links: flipped to untrusted, the kept file's link asks again",
+          bool(seen.get("a6")), seen.get("a6"))
+    remembered7 = [e for e in ev if e["event"] == "page-file-link-remembered" and e["t"] >= seen.get("t7", float("inf"))]
+    a7 = (seen.get("a7") or {}).get("detail") or {}
+    check("page file links: a flip to untrusted forgets the kept file: trusted again, its link asks again",
+          a7.get("url") == fpage + "?pf3" and not remembered7, (a7, remembered7))
+    # A script's navigation to a file: address: still refused, no question.
+    reset_server_log()
+    log = steps_run("https://public.test:8443/nav?to=" + quote(fpage + "?pfjs", safe=""),
+                    until(lambda: "/report/nav-ran" in paths(), "the page's script to run"))
+    watch_on(time.time(), 1.5)
+    ev = events(log) if log else []
+    check("page file links: a page's script navigation to file: is still refused, with no question",
+          "/report/nav-ran" in paths() and not [e for e in ev if e["event"] == "page-file-link-asked"]
+          and not report("pfjs") and not commits(log, lambda u: u.startswith("file:")), paths())
+    # A page's link to the local network: opens, with no question (D20).
+    reset_server_log()
+    local = "http://localhost:8080/pf-local"
+    loc = {}
+
+    def drive_local(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the local link page to load")):
+            return
+        loc["t"] = click_page(wid, "local click")
+        loc["committed"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["url"] == local, "the local page",
+                                  after=loc["t"])
+    log = steps_run("https://public.test:8443/link?to=" + quote(local, safe=""), drive_local)
+    ev = events(log) if log else []
+    check("page file links: a public page's link to the local network still opens with no question (D20)",
+          bool(loc.get("committed")) and not [e for e in ev if e["event"] == "page-file-link-asked"], loc)
+
+
+def scenario_page_file_links_more():
+    """Page file links, more cases, on Linux:
+
+    1. Real clicks on the notice's buttons: a public page's file: link
+       asks; the notice pane, opened by the bar's bell, shows the
+       notice's Open and Dismiss once its line is expanded; a real click
+       on Dismiss opens nothing; asked again, a real click on Open opens
+       it in the page's place.
+    2. A link with target=_blank asks, and Open opens it in a new
+       selected lane (here false).
+    3. A question outlives no navigation: asked on public.test, the page
+       then goes to other.test (a typed address, which commits): the
+       question is forgotten and its notice goes; Open on the old notice
+       is refused, nothing opens, and the page stays on other.test.
+    4. Open when the asking page isn't focused (New made a launcher lane,
+       which has the keyboard) opens in a new selected lane.
+    5. A question goes with its page: the page closed, its notice goes.
+
+    Then, each a run of its own, nothing asked: the page's own script
+    clicking its file: link (click() and dispatchEvent); a real click on
+    a file: link inside a frame (an https page, so only the script's
+    top-level guard stops it; the framed page reporting its own click is
+    the control that the click reached it); and a file: link to another host, or one
+    whose host holds a right-to-left override, refused with no question."""
+    from urllib.parse import quote
+    reset_server_log()
+    fpage = file_page()
+    link = lambda tag, extra="": "https://public.test:8443/link?to=" + quote(f"{fpage}?{tag}", safe="") + extra
+    seen = {}
+
+    def page_rect():
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        return a and arranged_at(a[-1], 0)
+
+    def click_page(wid):
+        r = page_rect()
+        if not r:
+            return None
+        # From another place: a page loaded under a still pointer holds
+        # the press back (the click guard, D135) until the pointer moves.
+        xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200), "click", "1")
+        return t
+
+    def to_page(st, url):
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url}):
+            return False
+        # Its own commit first, then a finish after it: a finish reported
+        # for the load before can carry the new address.
+        c = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                   and e["detail"]["url"] == url, f"{url} loaded", after=t)
+        return bool(c and logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == url, f"{url} loaded", after=c["t"]))
+
+    def asked(t, what):
+        a = logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
+        n = a and logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                         f"{what}'s notice", after=t)
+        return a, n and n["detail"]["id"]
+
+    def act(st, nid, action):
+        t = st.send("notices", {"type": "act", "id": nid, "action": action})
+        return logged(lambda e: e["event"] in ("notice-action", "notice-refused") and e["detail"]["id"] == nid
+                      and e["t"] >= t, f"the notice's {action} handled", after=t)
+
+    def press_button(st, wid, nid, action, event, after, what):
+        # A real click on the notice's button, once it shows; if its
+        # answer isn't heard within 5 s, read the pane again and click
+        # once more, saying so (a click lost while the window regains the
+        # keyboard under load, seen with --jobs 2).
+        for attempt in (1, 2):
+            shown = notices_until(st, f"pfm {what} {attempt}", lambda i: visible(i, f"notice-act-{nid}-{action}"))
+            t = click_item(wid, shown.get(f"notice-act-{nid}-{action}"))
+            heard = t and logged(lambda e: e["event"] == event and e["t"] >= after, f"{what} heard", after=t,
+                                 timeout=5 if attempt == 1 else WAIT)
+            if heard or attempt == 2:
+                return heard, shown
+            print(f"page file links: {what}: the real click wasn't heard; clicking once more", flush=True)
+        return None, {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the link page")):
+            return
+        # 1. Real clicks on the notice pane's buttons.
+        t = seen["t1"] = click_page(wid)
+        a, nid = asked(t, "the first click")
+        if not (a and nid and handled(st, "bar", {"type": "toggle-right-pane"})):
+            return
+        # The line once the pane has opened and laid it out at its own
+        # width (the pane's first read can come while it is still opening,
+        # its line drawn as wide as the window).
+        line = notices_until(st, "pfm line", lambda i: visible(i, f"notice-line-{nid}")
+                             and i[f"notice-line-{nid}"]["rect"][2] < 400)
+        click_item(wid, line.get(f"notice-line-{nid}"))
+        seen["shown1"] = notices_until(st, "pfm buttons", lambda i: visible(i, f"notice-act-{nid}-open-link")
+                                       and visible(i, f"notice-act-{nid}-dismiss-link"))
+        seen["dismissed1"], _ = press_button(st, wid, nid, "dismiss-link", "page-file-link-dismissed", t, "Dismiss")
+        if not seen["dismissed1"]:
+            return
+        t = seen["dismissed1"]["t"]
+        watch_on(t, 1.0)  # the subject: nothing opens
+        seen["t1_end"] = time.time()
+        t = click_page(wid)
+        a, nid = asked(t, "the second click")
+        if not (a and nid):
+            return
+        # The line once the pane has opened and laid it out at its own
+        # width (the pane's first read can come while it is still opening,
+        # its line drawn as wide as the window).
+        line = notices_until(st, "pfm line 2", lambda i: visible(i, f"notice-line-{nid}")
+                             and i[f"notice-line-{nid}"]["rect"][2] < 400)
+        click_item(wid, line.get(f"notice-line-{nid}"))
+        seen["opened1"], _ = press_button(st, wid, nid, "open-link", "page-file-link-opened", t, "Open")
+        seen["report1"] = seen["opened1"] and wait_server(lambda p: p == "/report/file-page-loaded?pfm1", "opened",
+                                                          after=t)
+        handled(st, "bar", {"type": "toggle-right-pane"})
+        # 2. target=_blank: a new selected lane.
+        if not to_page(st, link("pfm2", "&target=_blank")):
+            return
+        t = click_page(wid)
+        a, nid = seen["a2"] = asked(t, "the _blank link")
+        if a and nid and act(st, nid, "open-link"):
+            seen["opened2"] = logged(lambda e: e["event"] == "page-file-link-opened" and e["t"] >= t, "opened", after=t)
+            seen["report2"] = wait_server(lambda p: p == "/report/file-page-loaded?pfm2", "opened (_blank)", after=t)
+        if not handled(st, "pane", {"type": "select", "row": "e2"}):
+            return
+        # 3. The page navigates away before the answer.
+        if not to_page(st, link("pfm3")):
+            return
+        t = seen["t3"] = click_page(wid)
+        a, nid = asked(t, "before the navigation")
+        if not (a and nid):
+            return
+        other = "https://other.test:8443/link?to=" + quote(f"{fpage}?pfm3other", safe="")
+        if not to_page(st, other):
+            return
+        seen["forgotten3"] = logged(lambda e: e["event"] == "page-file-link-forgotten" and e["t"] >= t, "forgotten",
+                                    after=t)
+        seen["gone3"] = logged(lambda e: e["event"] == "notice-gone" and e["detail"].get("id") == nid, "its notice gone",
+                               after=t)
+        seen["late3"] = act(st, nid, "open-link")
+        watch_on(time.time(), 1.0)  # the subject: nothing opens
+        seen["t3_end"] = time.time()
+        # 4. Open when the page isn't focused.
+        if not to_page(st, link("pfm4")):
+            return
+        t = click_page(wid)
+        a, nid = asked(t, "before New")
+        if not (a and nid and handled(st, "bar", {"type": "new"})):
+            return
+        seen["t4"] = time.time()
+        if act(st, nid, "open-link"):
+            seen["opened4"] = logged(lambda e: e["event"] == "page-file-link-opened" and e["t"] >= t, "opened (new)",
+                                     after=t)
+            seen["report4"] = wait_server(lambda p: p == "/report/file-page-loaded?pfm4", "opened (not focused)", after=t)
+        # 5. The page closed: its notice goes.
+        if not handled(st, "pane", {"type": "select", "row": "e2"}):
+            return
+        if not to_page(st, link("pfm5")):
+            return
+        t = click_page(wid)
+        a, nid = asked(t, "before the close")
+        if a and nid and handled(st, "pane", {"type": "close", "page": "e1"}):
+            seen["gone5"] = logged(lambda e: e["event"] == "notice-gone" and e["detail"].get("id") == nid,
+                                   "its notice gone with the page", after=t)
+
+    log = steps_run(link("pfm1"), drive)
+    ev = events(log) if log else []
+    sh = seen.get("shown1") or {}
+    check("page file links: the notice shows Open and Dismiss, and a real click on Dismiss opens nothing",
+          bool(seen.get("dismissed1")) and bool(seen.get("t1_end"))
+          and not [e for e in server_log() if e["path"].endswith("?pfm1") and e["t"] < seen.get("t1_end", 0)],
+          sorted(k for k in sh if k.startswith("notice-act")))
+    o1 = (seen.get("opened1") or {}).get("detail") or {}
+    check("page file links: a real click on Open opens it in the page's place",
+          bool(seen.get("report1")) and o1.get("here") is True, o1)
+    a2, o2 = (seen.get("a2") or (None, None))[0], (seen.get("opened2") or {}).get("detail") or {}
+    check("page file links: a target=_blank file: link asks, and Open opens it in a new lane",
+          bool(a2) and (a2 or {}).get("detail", {}).get("new_lane") is True and o2.get("here") is False
+          and bool(seen.get("report2")), (a2 and a2["detail"], o2))
+    late = seen.get("late3")
+    opened3 = [e for e in server_log() if e["path"].endswith("?pfm3")]
+    check("page file links: the page navigating away forgets its question; its notice goes, and a late Open opens "
+          "nothing", bool(seen.get("forgotten3")) and bool(seen.get("gone3")) and bool(late)
+          and late["event"] == "notice-refused" and not opened3 and bool(seen.get("t3_end")),
+          (seen.get("forgotten3"), seen.get("gone3"), late, opened3))
+    o4 = (seen.get("opened4") or {}).get("detail") or {}
+    check("page file links: Open when the asking page isn't focused opens in a new selected lane",
+          o4.get("here") is False and bool(seen.get("report4")), o4)
+    check("page file links: a closed page's question goes with it (its notice gone)", bool(seen.get("gone5")),
+          seen.get("gone5"))
+    # The page's own script clicking: nothing asked.
+    reset_server_log()
+    log = steps_run(link("pfsyn", "&synthetic=1"),
+                    until(lambda: "/report/synthetic-clicked" in paths(), "the page's script to click"))
+    watch_on(time.time(), 1.5)
+    ev = events(log) if log else []
+    check("page file links: the page's own click() and dispatchEvent on its file: link ask nothing, open nothing",
+          "/report/synthetic-clicked" in paths() and not [e for e in ev if e["event"].startswith("page-file-link")]
+          and not [p for p in paths() if p.endswith("?pfsyn")], [e["event"] for e in ev if e["event"].startswith("page-")])
+    # A file: link in a frame: nothing asked.
+    reset_server_log()
+    fr = {}
+
+    def drive_frame(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the frame page")):
+            return
+        # The framed page loaded (its own request), then a real click on it.
+        if not wait_server(lambda p: p.startswith("/link?to="), "the framed page asked for"):
+            return
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        r = a and arranged_at(a[-1], 0)
+        if not r:
+            check("page file links: control: the frame page's place was read", False, a[-1:])
+            return
+        # The pointer brought onto the frame and left still, then moved
+        # to where it clicks: the click guard holds back a press while the
+        # page under a still pointer has changed (D135), which a frame
+        # that loaded under it has; a move to a new place ends that hold.
+        # The subject here is the click, not the hold.
+        xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
+        watch_on(time.time(), 1.0)
+        fr["t"] = click_page(wid)
+        # Control: the click reached the framed page (its own listener
+        # reports it).
+        fr["clicked"] = fr["t"] and wait_server(lambda p: p == "/report/link-clicked", "the framed page's click",
+                                                after=fr["t"])
+        watch_on(fr["t"] or time.time(), 1.5)
+    log = steps_run("https://public.test:8443/frame-link?to=" + quote(f"{fpage}?pffrm", safe=""), drive_frame)
+    ev = events(log) if log else []
+    check("page file links: control: the real click reached the framed page (it reported its own click)",
+          bool(fr.get("clicked")), fr)
+    check("page file links: a real click on a file: link in a frame asks nothing and opens nothing",
+          bool(fr.get("clicked")) and not [e for e in ev if e["event"].startswith("page-file-link")]
+          and not [p for p in paths() if p.endswith("?pffrm")], [e["event"] for e in ev if e["event"].startswith("page-")])
+    # Another host, and a host with a right-to-left override: refused.
+    rf = {}
+
+    def drive_refused(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the other-host link page")):
+            return
+        t = click_page(wid)
+        rf["other"] = logged(lambda e: e["event"] == "page-file-link-refused" and e["t"] >= t, "other host refused",
+                             after=t)
+        bidi = "https://public.test:8443/link?to=" + quote("file://evil‮host/x", safe="")
+        if to_page(st, bidi):
+            t = click_page(wid)
+            rf["bidi"] = logged(lambda e: e["event"] == "page-file-link-refused" and e["t"] >= t, "bidi refused",
+                                after=t)
+    log = steps_run("https://public.test:8443/link?to=" + quote("file://other.invalid/x", safe=""), drive_refused)
+    ev = events(log) if log else []
+    asked_any = [e for e in ev if e["event"] == "page-file-link-asked"]
+    check("page file links: a file: link to another host, and one whose host holds a right-to-left override, are "
+          "refused with no question", bool(rf.get("other")) and bool(rf.get("bidi")) and not asked_any,
+          (rf, asked_any))
+
+
+def scenario_page_file_links_cases():
+    """Page file links, the page's own tricks and odd reports, on Linux, one
+    run on public.test link pages (each to the file page with its own query):
+
+    1. The page's script swaps the link's address as it is pressed (from
+       one file: address to another): nothing is asked and nothing opens;
+       nor when it moves what was pressed into another link (&move=), so
+       the click lands on a link other than the one pressed. A real double
+       click on a file: link asks once.
+    2. A link under the page's <base target=_blank> asks with a new lane;
+       one with target=_parent asks with none; one with a download
+       attribute asks like any link.
+    3. A sandboxed page (CSP sandbox, its origin opaque): asked, named as
+       a sandboxed page on its site; trusted, Open keeps nothing, and the
+       next click asks again. A sandboxed page that changed its address
+       by pushState (&push=1) has its report dropped. Then, with a file
+       Open has kept for the site, Return on its link focused (a key's
+       click) still asks.
+    4. A report whose origin isn't the page's (the web-file-link test
+       step, as a report from a page the view has left would be) is
+       dropped, and one whose address isn't file: is dropped too; a
+       sandboxed ("null") one naming another page's address is dropped,
+       and one naming this page's, a fragment added, is asked about."""
+    from urllib.parse import quote
+    reset_server_log()
+    fpage = file_page()
+    link = lambda tag, extra="": "https://public.test:8443/link?to=" + quote(f"{fpage}?{tag}", safe="") + extra
+    seen = {}
+
+    def click_page(wid):
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        r = a and arranged_at(a[-1], 0)
+        if not r:
+            return None
+        # From another place: a page loaded under a still pointer holds
+        # the press back (the click guard, D135) until the pointer moves.
+        xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200), "click", "1")
+        return t
+
+    def to_page(st, url):
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url}):
+            return False
+        # Its own commit first, then a finish after it: a finish reported
+        # for the load before can carry the new address.
+        c = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                   and e["detail"]["url"] == url, f"{url} loaded", after=t)
+        return bool(c and logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == url, f"{url} loaded", after=c["t"]))
+
+    def asked(t, what):
+        return logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
+
+    def dismiss_last(st, t):
+        n = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                   "the notice", after=t)
+        if n:
+            st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "dismiss-link"})
+        return n
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the swapping link page")):
+            return
+        # 1. Swapped as pressed.
+        t = seen["t1"] = click_page(wid)
+        seen["swapped"] = wait_server(lambda p: p == "/report/swapped", "the page's swap", after=t)
+        watch_on(t, 1.5)  # the subject: nothing asked, nothing opens
+        seen["t1_end"] = time.time()
+        # 1b. The pressed part moved into another link as it is pressed:
+        # the click lands on a link other than the one pressed.
+        if not to_page(st, link("pfc-m", "&move=" + quote(f"{fpage}?pfc-moved", safe=""))):
+            return
+        t = seen["t1m"] = click_page(wid)
+        seen["moved"] = wait_server(lambda p: p == "/report/moved", "the page's move", after=t)
+        watch_on(t, 1.5)  # the subject: nothing asked, nothing opens
+        seen["t1m_end"] = time.time()
+        # 1c. A real double click on a file: link: one question, not two
+        # (the second click, part of a double click, isn't reported).
+        if not to_page(st, link("pfc-dbl")):
+            return
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        r = a and arranged_at(a[-1], 0)
+        if r:
+            xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
+            t = seen["tdbl"] = time.time()
+            xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200), "click", "--repeat", "2", "--delay", "80", "1")
+            seen["dbl_first"] = asked(t, "the double click")
+            watch_on(t, 1.5)  # the subject: no second question
+            seen["tdbl_end"] = time.time()
+            dismiss_last(st, t)
+        # 2. <base target=_blank>, target=_parent, download.
+        for key, extra in [("base", "&base=_blank"), ("parent", "&target=_parent"), ("download", "&download=1")]:
+            if not to_page(st, link(f"pfc-{key}", extra)):
+                return
+            t = click_page(wid)
+            seen[key] = asked(t, key)
+            dismiss_last(st, t)
+        # 3. A sandboxed page.
+        if not (flip(st, True) and to_page(st, link("pfc-sbx", "&sandbox=1"))):
+            return
+        t = click_page(wid)
+        seen["sbx"] = asked(t, "the sandboxed page")
+        n = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                   "the sandboxed page's notice", after=t)
+        if not n:
+            return
+        st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "open-link"})
+        seen["sbx_opened"] = wait_server(lambda p: p == "/report/file-page-loaded?pfc-sbx", "opened", after=t)
+        if not to_page(st, link("pfc-sbx2", "&sandbox=1")):
+            return
+        t = click_page(wid)
+        seen["sbx2"] = asked(t, "the sandboxed page again")
+        dismiss_last(st, t)
+        # 3a. A sandboxed page that changed its address by pushState: its
+        # report names the new address, not the one committed: dropped.
+        # Waited for by its commit and its report, not its finish: the
+        # finish names the address it pushed.
+        pushing = link("pfc-push", "&sandbox=1&push=1")
+        t = time.time()
+        if not (handled(st, "bar", {"type": "navigate", "input": pushing})
+                and logged(lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                           and e["detail"]["url"] == pushing, "the pushing page", after=t)):
+            return
+        seen["pushed"] = wait_server(lambda p: p in ("/report/pushed", "/report/push-refused"), "the page's pushState",
+                                     after=t)
+        t = seen["tpush"] = click_page(wid)
+        seen["push_stale"] = logged(lambda e: e["event"] == "page-file-link-stale" and e["t"] >= t,
+                                    "the pushed page's report dropped", after=t, timeout=5)
+        watch_on(t, 1.0)
+        seen["tpush_end"] = time.time()
+        # 3b. Trusted, a remembered file: a click on its link opens unasked,
+        # but Return on the same link focused (the engine's click, from a
+        # key) asks.
+        if not to_page(st, link("pfc-k1")):
+            return
+        t = seen["tk1"] = click_page(wid)
+        n = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                   "pfc-k1's notice", after=t)
+        if not n:
+            return
+        st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "open-link"})
+        seen["kept_k"] = logged(lambda e: e["event"] == "page-file-link-kept" and e["t"] >= t, "the file kept",
+                                after=t)
+        if not to_page(st, link("pfc-k1")):
+            return
+        t = seen["tk"] = time.time()
+        xdo("key", "Tab")
+        xdo("key", "Return")
+        seen["keyed"] = asked(t, "Return on the focused link")
+        dismiss_last(st, t)
+        # 4. Reports the page couldn't have sent.
+        t = seen["t4"] = st.send("web-file-link", {"url": f"{fpage}?pfc-stale", "origin": "https://other.test:8443"})
+        seen["stale"] = logged(lambda e: e["event"] == "page-file-link-stale" and e["t"] >= t, "dropped (origin)", after=t)
+        t = st.send("web-file-link", {"url": "https://public.test:8443/pfc-notfile", "origin": "https://public.test:8443"})
+        seen["notfile"] = logged(lambda e: e["event"] == "page-file-link-not-file" and e["t"] >= t, "dropped (not file:)",
+                                 after=t)
+        # A sandboxed report ("null") is taken only from the page whose
+        # address it names.
+        t = st.send("web-file-link", {"url": f"{fpage}?pfc-null-other", "origin": "null",
+                                      "page": "https://other.test:8443/x"})
+        seen["null_other"] = logged(lambda e: e["event"] == "page-file-link-stale" and e["t"] >= t,
+                                    "dropped (null, another page)", after=t)
+        watch_on(seen["t4"], 1.0)
+        seen["t4_end"] = time.time()
+        page = [e["detail"]["url"] for e in events(CURRENT["log"]) if e["event"] == "page-load"
+                and e["detail"]["started"] and e["detail"]["entry"] == "e1"][-1]
+        t = st.send("web-file-link", {"url": f"{fpage}?pfc-null-same", "origin": "null", "page": page + "#x"})
+        seen["null_same"] = asked(t, "null, this page")
+        dismiss_last(st, t)
+
+    log = steps_run(link("pfc-a", "&swap=" + quote(f"{fpage}?pfc-b", safe="")), drive)
+    ev = events(log) if log else []
+    in1 = [e for e in ev if e["event"].startswith("page-file-link") and seen.get("t1", 0) <= e["t"] < seen.get("t1_end", 0)]
+    check("page file links: an address swapped by the page as the link is pressed asks nothing and opens nothing",
+          bool(seen.get("swapped")) and bool(seen.get("t1_end")) and not in1
+          and not [p for p in paths() if p in ("/report/file-page-loaded?pfc-a", "/report/file-page-loaded?pfc-b")], in1)
+    in1m = [e for e in ev if e["event"].startswith("page-file-link")
+            and seen.get("t1m", 0) <= e["t"] < seen.get("t1m_end", 0)]
+    check("page file links: a click that lands on another link than the one pressed asks nothing and opens nothing",
+          bool(seen.get("moved")) and bool(seen.get("t1m_end")) and not in1m
+          and not [p for p in paths() if p in ("/report/file-page-loaded?pfc-m", "/report/file-page-loaded?pfc-moved")],
+          in1m)
+    dbl = [e for e in ev if e["event"] == "page-file-link-asked"
+           and seen.get("tdbl", float("inf")) <= e["t"] < seen.get("tdbl_end", 0)]
+    check("page file links: a real double click on a file: link asks once (its second click isn't reported)",
+          bool(seen.get("dbl_first")) and bool(seen.get("tdbl_end")) and len(dbl) == 1, dbl)
+    pushed = (seen.get("pushed") or {}).get("path")
+    asked_push = [e for e in ev if e["event"] == "page-file-link-asked"
+                  and seen.get("tpush", float("inf")) <= e["t"] < seen.get("tpush_end", 0)]
+    check("page file links: a sandboxed page that changed its address by pushState: its report is dropped, "
+          "nothing asked", pushed == "/report/pushed" and bool(seen.get("push_stale")) and not asked_push,
+          (pushed, seen.get("push_stale"), asked_push))
+    d = lambda k: ((seen.get(k) or {}).get("detail") or {})
+    remembered_k = [e for e in ev if e["event"] == "page-file-link-remembered" and e["t"] >= seen.get("tk", float("inf"))]
+    check("page file links: Return on a focused link to a remembered file still asks (keyboard clicks always ask)", bool(seen.get("kept_k")) and bool(seen.get("keyed")) and not remembered_k, (d("keyed"), remembered_k))
+    check("page file links: a sandboxed (null) report is taken only from the page it names, its fragment aside",
+          bool(seen.get("null_other")) and bool(seen.get("null_same")), (seen.get("null_other"), d("null_same")))
+    check("page file links: under <base target=_blank> a file: link asks with a new lane; target=_parent with none; "
+          "a download attribute asks as any link", d("base").get("new_lane") is True
+          and d("parent").get("new_lane") is False and bool(seen.get("download")) and d("download").get("new_lane") is False,
+          (d("base"), d("parent"), d("download")))
+    kept = [e for e in ev if e["event"] == "page-file-link-kept" and e["t"] < seen.get("tk1", 0)]
+    check("page file links: a sandboxed page is asked, named as one, never remembered, and asks again",
+          d("sbx").get("site", "").startswith("A sandboxed page on https://public.test:8443")
+          and d("sbx").get("remember") is None and bool(seen.get("sbx_opened")) and not kept and bool(seen.get("sbx2")),
+          (d("sbx"), kept))
+    after4 = [e for e in ev if e["event"] in ("page-file-link-asked", "notice-added")
+              and seen.get("t4", 0) <= e["t"] < seen.get("t4_end", 0)]
+    check("page file links: a report whose origin isn't the page's, or whose address isn't file:, is dropped",
+          bool(seen.get("stale")) and bool(seen.get("notfile")) and not after4, after4)
+
+
+def scenario_page_file_links_behind():
+    """Page file links opened behind (the Human's ruling of 2026-12-09,
+    D166), on Linux, one run on public.test link pages (each to the file
+    page with its own query; the link's text is "link"). A Ctrl-click,
+    a middle click and Ctrl+Return on a web page's file: link ask, as a
+    plain click does; Open opens the file in a new lane behind the page's,
+    which waits unloaded, named by the link's text, as any link opened
+    behind does:
+
+    1. Untrusted: a Ctrl-click asks, marked as opening behind; Open makes
+       a waiting lane (open-behind, titled "link"): nothing is fetched and
+       the page stays where it is; selected, the lane loads the file.
+    2. A middle click asks the same way; Open opens it behind too.
+    3. Trusted: a plain click's Open keeps the file for the site; a
+       Ctrl-click on the same file's link then opens it behind with no
+       question.
+    4. Ctrl+Return on that link focused (a key's click) still asks, and
+       opens behind."""
+    from urllib.parse import quote
+    reset_server_log()
+    fpage = file_page()
+    link = lambda tag: "https://public.test:8443/link?to=" + quote(f"{fpage}?{tag}", safe="")
+    seen = {}
+
+    def page_rect():
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        return a and arranged_at(a[-1], 0)
+
+    def click_page(wid, button="1", ctrl=False):
+        r = page_rect()
+        if not r:
+            return None
+        # From another place: a page loaded under a still pointer holds
+        # the press back (the click guard, D135) until the pointer moves.
+        xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200))
+        if ctrl:
+            xdo("keydown", "ctrl")
+        xdo("click", button)
+        if ctrl:
+            xdo("keyup", "ctrl")
+        return t
+
+    def to_page(st, url):
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url}):
+            return False
+        # Its own commit first, then a finish after it: a finish reported
+        # for the load before can carry the new address.
+        c = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                   and e["detail"]["url"] == url, f"{url} loaded", after=t)
+        return bool(c and logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == url, f"{url} loaded", after=c["t"]))
+
+    def ask_open(st, t, what):
+        a = logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
+        n = a and logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                         f"{what}'s notice", after=t)
+        if not n:
+            return a, None
+        st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "open-link"})
+        b = logged(lambda e: e["event"] == "open-behind" and e["t"] >= t, f"{what} opened behind", after=t)
+        return a, b
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the link page")):
+            return
+        # 1. Ctrl-click, untrusted.
+        t = seen["t1"] = click_page(wid, ctrl=True)
+        seen["a1"], seen["b1"] = ask_open(st, t, "the Ctrl-click")
+        if not seen["b1"]:
+            return
+        watch_on(seen["b1"]["t"], 1.5)  # the subject: the lane waits, the page stays
+        seen["t1_end"] = time.time()
+        pane = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "pane"][-1]
+        row_of = {p.get("id"): r["id"] for r in pane["rows"] for p in row_pages(r)}
+        seen["pane1"] = pane
+        behind_row = row_of.get(seen["b1"]["detail"]["page"])
+        t = time.time()
+        if behind_row and handled(st, "pane", {"type": "select", "row": behind_row}):
+            seen["selected1"] = wait_server(lambda p: p == "/report/file-page-loaded?pfb1", "the lane, selected, loads",
+                                            after=t)
+        if not handled(st, "pane", {"type": "select", "row": row_of.get("e1")}):
+            return
+        # 2. A middle click.
+        if not to_page(st, link("pfb2")):
+            return
+        t = seen["t2"] = click_page(wid, button="2")
+        seen["a2"], seen["b2"] = ask_open(st, t, "the middle click")
+        if seen["b2"]:
+            watch_on(seen["b2"]["t"], 1.0)
+        seen["t2_end"] = time.time()
+        # 3. Trusted: kept by a plain click's Open, then a Ctrl-click opens
+        # it behind unasked.
+        if not (flip(st, True) and to_page(st, link("pfb3"))):
+            return
+        t = click_page(wid)
+        n = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                   "the plain click's notice", after=t)
+        if not n:
+            return
+        st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "open-link"})
+        seen["kept3"] = logged(lambda e: e["event"] == "page-file-link-kept" and e["t"] >= t, "the file kept", after=t)
+        if not (seen["kept3"] and to_page(st, link("pfb3"))):
+            return
+        t = seen["t3"] = click_page(wid, ctrl=True)
+        seen["r3"] = logged(lambda e: e["event"] == "page-file-link-remembered" and e["t"] >= t, "remembered", after=t)
+        seen["b3"] = logged(lambda e: e["event"] == "open-behind" and e["t"] >= t, "opened behind, unasked", after=t)
+        seen["t3_end"] = time.time()
+        # 4. Ctrl+Return on the same link: asked.
+        if not to_page(st, link("pfb3")):
+            return
+        t = seen["t4"] = time.time()
+        xdo("key", "Tab")
+        xdo("key", "ctrl+Return")
+        seen["a4"], seen["b4"] = ask_open(st, t, "Ctrl+Return")
+
+    log = steps_run(link("pfb1"), drive)
+    ev = events(log) if log else []
+    d = lambda k: ((seen.get(k) or {}).get("detail") or {})
+    check("page file links behind: a Ctrl-click on a file: link asks, marked as opening behind",
+          d("a1").get("url") == fpage + "?pfb1" and d("a1").get("behind") is True and d("a1").get("new_lane") is False,
+          d("a1"))
+    t1, t1e = seen.get("t1", float("inf")), seen.get("t1_end", 0)
+    early = [e for e in server_log() if e["path"] == "/report/file-page-loaded?pfb1" and e["t"] < t1e]
+    moved = [e["detail"] for e in ev if t1 <= e["t"] < t1e and e["event"] == "page-load" and e["detail"]["entry"] == "e1"]
+    check("page file links behind: Open makes a waiting lane named by the link's text; nothing loads and the page "
+          "stays", d("b1").get("url") == fpage + "?pfb1" and d("b1").get("title") == "link" and bool(seen.get("t1_end"))
+          and not early and not moved, (d("b1"), early, moved))
+    check("page file links behind: the lane, selected, loads the file", bool(seen.get("selected1")), seen.get("selected1"))
+    early2 = [e for e in server_log() if e["path"] == "/report/file-page-loaded?pfb2" and e["t"] < seen.get("t2_end", 0)]
+    check("page file links behind: a middle click asks, and Open opens it behind, unloaded",
+          d("a2").get("behind") is True and d("b2").get("url") == fpage + "?pfb2" and not early2, (d("a2"), d("b2"), early2))
+    asked3 = [e for e in ev if e["event"] == "page-file-link-asked"
+              and seen.get("t3", float("inf")) <= e["t"] < seen.get("t3_end", 0)]
+    check("page file links behind: trusted, a Ctrl-click on a kept file opens it behind with no question",
+          bool(seen.get("kept3")) and bool(seen.get("r3")) and d("b3").get("url") == fpage + "?pfb3" and not asked3,
+          (seen.get("r3"), d("b3"), asked3))
+    remembered4 = [e for e in ev if e["event"] == "page-file-link-remembered" and e["t"] >= seen.get("t4", float("inf"))]
+    check("page file links behind: Ctrl+Return on a kept file's link still asks, and opens behind",
+          d("a4").get("behind") is True and d("b4").get("url") == fpage + "?pfb3" and not remembered4,
+          (d("a4"), d("b4"), remembered4))
+
+def scenario_page_file_links_modifiers():
+    """Page file links and the clicks that neither ask nor open behind, on
+    Linux, one run, untrusted, on public.test link pages that report each
+    click and auxclick on their link with its button and modifiers
+    (&report=1, the control that the click reached the page as sent):
+
+    0. Control: a plain click asks (dismissed).
+    1. A Super-click and a Ctrl+Super-click, real: WebKitGTK gives the
+       page no metaKey for Super (nor for Meta_L or Hyper_L under the
+       suite's Xvfb, probed), so they reach the page as a plain click and
+       a Ctrl-click, and ask as those do (here, and opening behind). The
+       control that Super was held: the page reports the Super key's own
+       keydown (key Super here) before the click, by its own numbering.
+    2. The reports a ⌘-click and a Ctrl+⌘-click make (`pm`, `pcm`, the
+       web-file-link test step, through the report's own reader, since no
+       key here gives metaKey): on Linux neither opens a link behind
+       (ui::opens_behind) nor is a plain click, so the browser drops them
+       (page-file-link-ignored): no question, nothing loads.
+    3. A Shift-click and an Alt-click are left to WebKit by the script:
+       Mako asks nothing and nothing loads; what WebKit did with each (its
+       link-action and navigation events) is printed, not checked.
+    4. A middle click whose press isn't the noted one: the left button
+       pressed on the link (noted, the primary button), the middle button
+       pressed and released there while it is held (no pointerdown of its
+       own), then the left released. The auxclick's button isn't the
+       pressed one's, so it is prevented and not reported: nothing is
+       asked and nothing loads.
+    5. A click while the page is leaving: a navigation to a page whose
+       answer is held (/hold/<gate>, answered only once released, so
+       nothing commits) is under way when the still-shown link page's
+       file: link is clicked: it asks, as on any page shown.
+    6. The same while the shown page hasn't finished loading (its image
+       held): WebKitGTK finishes the old load at once as the browser's
+       navigation starts, with the requested address; the click still
+       asks. WebKitGTK can hold a press on a page still loading until
+       the next press (probed; sometimes the first click arrives at
+       once), so the step clicks twice.
+    7. A page that changes its address by pushState while it still loads
+       (its image held): a click on its file: link is heard and asks.
+
+    A press vouching for a second click (the script forgets the noted
+    press at every click from a pointer, a Shift- or Alt-click among
+    them) isn't driven: WebKitGTK gives a held button no click once
+    another button has clicked (probed: a Shift-click inside a held middle
+    press, then the middle released, gave no auxclick)."""
+    from urllib.parse import quote
+    reset_server_log()
+    fpage = file_page()
+    link = lambda tag, extra="": "https://public.test:8443/link?report=1&to=" + quote(f"{fpage}?{tag}", safe="") + extra
+    seen = {}
+
+    def spot(wid):
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        r = a and arranged_at(a[-1], 0)
+        if not r:
+            return None
+        # From another place: a page loaded under a still pointer holds
+        # the press back (the click guard, D135) until the pointer moves.
+        xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
+        xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200))
+        return time.time()
+
+    def modified_click(wid, keys):
+        t = spot(wid)
+        if t is None:
+            return None
+        for k in keys:
+            xdo("keydown", k)
+        xdo("click", "1")
+        for k in reversed(keys):
+            xdo("keyup", k)
+        return t
+
+    def to_page(st, url):
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url}):
+            return False
+        c = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                   and e["detail"]["url"] == url, f"{url} loaded", after=t)
+        return bool(c and logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == url, f"{url} loaded", after=c["t"]))
+
+    def query(p):
+        from urllib.parse import parse_qs, urlsplit
+        return {k: v[0] for k, v in parse_qs(urlsplit(p).query).items()}
+
+    def reported(kind, t, **want):
+        # Only a report sent after `t`: with no time (the page's place
+        # wasn't read), none is taken, so an earlier one can't match.
+        if t is None:
+            return None
+
+        def match(p):
+            return p.startswith(f"/report/link-{kind}?") and all(query(p).get(k) == v for k, v in want.items())
+        return wait_server(match, f"the page's {kind} report {want}", after=t)
+
+    def super_first(t, click):
+        # The Super key's own keydown, reported by the page before the
+        # click (by the page's numbering): the control that Super was held.
+        if t is None or not click:
+            return None
+        n = int(query(click["path"]).get("n", 0))
+        downs = [query(e["path"]) for e in server_log() if e["t"] >= t and e["path"].startswith("/report/link-keydown?")]
+        return next((d for d in downs if d.get("key") in ("Meta", "OS", "Super") and int(d.get("n", 0)) < n), None)
+
+    def placed(t, what):
+        if t is None:
+            check(f"page file links, modifiers: control: the page's place was read for {what}", False, None)
+        return t is not None
+
+    def dismiss_asked(st, t, what):
+        a = logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
+        n = a and logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask"
+                         and e["t"] >= t, f"{what}'s notice", after=t)
+        if n:
+            st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "dismiss-link"})
+        return a
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the link page")):
+            return
+        # 0. Control: a plain click asks.
+        t = spot(wid)
+        if not placed(t, "the plain click"):
+            return
+        xdo("click", "1")
+        seen["plain"] = dismiss_asked(st, t, "the plain click")
+        if not seen["plain"]:
+            return
+        # 1. Super and Ctrl+Super, real: no metaKey here.
+        for key, keys, ctrl in [("super", ["super"], "0"), ("ctrl-super", ["ctrl", "super"], "1")]:
+            if not to_page(st, link(f"pfx-{key}")):
+                return
+            t = modified_click(wid, keys)
+            if not placed(t, f"the {key} click"):
+                return
+            seen[f"report_{key}"] = reported("click", t, button="0", ctrl=ctrl, meta="0", shift="0", alt="0")
+            seen[f"down_{key}"] = super_first(t, seen[f"report_{key}"])
+            seen[f"asked_{key}"] = dismiss_asked(st, t, f"the {key} click")
+        # 2. The reports of a ⌘-click and a Ctrl+⌘-click: dropped.
+        if not to_page(st, link("pfx-meta")):
+            return
+        page = link("pfx-meta")
+        for how in ("pm", "pcm"):
+            t = seen[f"t_{how}"] = st.send("web-file-link", {"url": f"{fpage}?pfx-{how}", "origin": "https://public.test:8443",
+                                                             "page": page, "how": how})
+            seen[f"ignored_{how}"] = logged(lambda e: e["event"] == "page-file-link-ignored" and e["t"] >= t,
+                                            f"the {how} report dropped", after=t)
+            watch_on(t, 1.5)  # the subject: nothing asked, nothing loads
+            seen[f"t_{how}_end"] = time.time()
+        # 3. Shift, Alt: left to WebKit.
+        for key, mods in [("shift", {"shift": "1"}), ("alt", {"alt": "1"})]:
+            if not to_page(st, link(f"pfx-{key}")):
+                return
+            t = seen[f"t_{key}"] = modified_click(wid, [key])
+            if not placed(t, f"the {key} click"):
+                return
+            seen[f"report_{key}"] = reported("click", t, button="0", **mods)
+            watch_on(t, 1.5)  # the subject: nothing asked, nothing loads
+            seen[f"t_{key}_end"] = time.time()
+        # 4. A middle click inside a held left press.
+        if not to_page(st, link("pfx-chord")):
+            return
+        t = seen["t_chord"] = spot(wid)
+        if not placed(t, "the held-press middle click"):
+            return
+        xdo("mousedown", "1")
+        xdo("click", "2")
+        xdo("mouseup", "1")
+        seen["report_chord"] = reported("auxclick", t, button="1")
+        watch_on(t, 1.5)  # the subject: nothing asked, nothing loads
+        seen["t_chord_end"] = time.time()
+        # 5. A click while a navigation is pending.
+        if not to_page(st, link("pfx-pending")):
+            return
+        gate = f"pfx-held-{time.time_ns()}"
+        # The pointer on the page first, and a click there that asks, so
+        # the page is known to have learned what is under the pointer
+        # before the navigation starts (the click guard, D135).
+        t = spot(wid)
+        if not placed(t, "the page before the held navigation"):
+            return
+        xdo("click", "1")
+        if not dismiss_asked(st, t, "the click before the held navigation"):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": f"https://public.test:8443/hold/{gate}"}):
+            return
+        seen["held"] = wait_server(lambda p: p == f"/hold/{gate}", "the held page asked for", after=t)
+        watch_on(time.time(), 0.5)  # the navigation stays pending: nothing commits
+        # The click at the pointer's place, unmoved since the page learned
+        # it (above): a move while a navigation is pending isn't always
+        # passed to the page.
+        t = time.time()
+        xdo("click", "1")
+        seen["pending_click"] = reported("click", t, button="0")
+        seen["pending_asked"] = dismiss_asked(st, t, "the click while a load is pending")
+        seen["pending_still"] = not [e for e in events(CURRENT["log"]) if e["event"] == "page-load" and e["t"] >= t
+                                     and e["detail"]["entry"] == "e1" and "/hold/" in e["detail"]["url"]
+                                     and not e["detail"]["started"]]
+        direct_get(f"http://127.0.0.1:8080/release/{gate}")
+        # 6. A page committed but unfinished (its image held), then a
+        # navigation the browser asks for, held too.
+        img, gate2 = f"pfx-img-{time.time_ns()}", f"pfx-held2-{time.time_ns()}"
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": link("pfx-unfinished", f"&img={img}")}):
+            return
+        seen["img_held"] = wait_server(lambda p: p == f"/hold/{img}", "the page's held image asked for", after=t)
+        if not seen["img_held"]:
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": f"https://public.test:8443/hold/{gate2}"}):
+            return
+        seen["held2"] = wait_server(lambda p: p == f"/hold/{gate2}", "the second held page asked for", after=t)
+        watch_on(time.time(), 0.5)  # both stay pending
+        t = seen["t_unfinished"] = spot(wid)
+        if not placed(t, "the click on the unfinished page"):
+            return
+        xdo("click", "1")
+        # WebKitGTK can hold a press on a page still loading until the
+        # next press (probed: sometimes the first click arrives at once,
+        # and a move or a key doesn't bring a held one), so a second
+        # click, a second later, brings the first if it was held.
+        watch_on(time.time(), 1.0)
+        spot(wid)
+        xdo("click", "1")
+        seen["unfinished_click"] = reported("click", t, button="0")
+        seen["unfinished_asked"] = dismiss_asked(st, t, "the click on the unfinished page")
+        watch_on(time.time(), 1.0)
+        seen["t_unfinished_end"] = time.time()
+        direct_get(f"http://127.0.0.1:8080/release/{gate2}")
+        direct_get(f"http://127.0.0.1:8080/release/{img}")
+        # 7. A page that changes its address by pushState while it still
+        # loads (its image held): a click on its file: link is heard.
+        img3 = f"pfx-img3-{time.time_ns()}"
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": link("pfx-pushing", f"&push=1&img={img3}")}):
+            return
+        seen["pushed7"] = wait_server(lambda p: p == "/report/pushed", "the page's pushState", after=t)
+        seen["img7"] = wait_server(lambda p: p == f"/hold/{img3}", "its held image asked for", after=t)
+        watch_on(time.time(), 0.5)  # the page stays loading
+        t = seen["t_pushing"] = spot(wid)
+        if not placed(t, "the click on the pushing page"):
+            return
+        xdo("click", "1")
+        # A press on a page still loading can reach it only at the next
+        # press (WebKitGTK), so a second click, a second later.
+        watch_on(time.time(), 1.0)
+        spot(wid)
+        xdo("click", "1")
+        seen["pushing_asked"] = dismiss_asked(st, t, "the click on the pushing page")
+        watch_on(time.time(), 1.0)
+        seen["t_pushing_end"] = time.time()
+        direct_get(f"http://127.0.0.1:8080/release/{img3}")
+
+    log = steps_run(link("pfx-plain"), drive)
+    ev = events(log) if log else []
+    check("page file links, modifiers: control: the held page was asked for, the click reached the shown page, and "
+          "the held page hadn't loaded when the click asked", bool(seen.get("held")) and bool(seen.get("pending_click"))
+          and seen.get("pending_still") is True, (seen.get("held"), seen.get("pending_click"), seen.get("pending_still")))
+    unheard = [e["detail"] for e in ev if e["event"] == "file-link" and e["detail"].get("heard") is False
+               and seen.get("t_unfinished", float("inf")) <= e["t"] < seen.get("t_unfinished_end", 0)]
+    check("page file links, modifiers: control: the unfinished page's image and the second held page were asked "
+          "for, and the click reached the page", bool(seen.get("img_held")) and bool(seen.get("held2"))
+          and bool(seen.get("unfinished_click")), (seen.get("img_held"), seen.get("held2"), seen.get("unfinished_click")))
+    ua = (seen.get("unfinished_asked") or {}).get("detail") or {}
+    check("page file links, modifiers: on a page shown but unfinished, with a navigation pending, a click on its "
+          "file: link asks, and no report is unheard", ua.get("url") == f"{fpage}?pfx-unfinished" and not unheard,
+          (ua, unheard))
+    heard7 = [e["detail"].get("heard") for e in ev if e["event"] == "file-link"
+              and seen.get("t_pushing", float("inf")) <= e["t"] < seen.get("t_pushing_end", 0)]
+    check("page file links, modifiers: control: the page changed its address by pushState and its image was held",
+          bool(seen.get("pushed7")) and bool(seen.get("img7")), (seen.get("pushed7"), seen.get("img7")))
+    pu = (seen.get("pushing_asked") or {}).get("detail") or {}
+    check("page file links, modifiers: on a page that changed its address by pushState while it still loads, a "
+          "click on its file: link is heard and asks", pu.get("url") == f"{fpage}?pfx-pushing" and heard7
+          and False not in heard7, (pu, heard7))
+    pa = (seen.get("pending_asked") or {}).get("detail") or {}
+    check("page file links, modifiers: a click on the shown page's file: link while a navigation is pending asks",
+          pa.get("url") == f"{fpage}?pfx-pending", pa)
+    print(f"     (reported, not checked) the page's reports: "
+          f"{[e['path'] for e in server_log() if e['path'].startswith('/report/link-c') or e['path'].startswith('/report/link-a')]}")
+
+    def within(key):
+        a, b = seen.get(f"t_{key}", float("inf")), seen.get(f"t_{key}_end", 0)
+        return [e for e in ev if a <= e["t"] < b], [e for e in server_log() if a <= e["t"] < b
+                                                     and e["path"].startswith("/report/file-page-loaded")]
+
+    check("page file links, modifiers: control: a plain click asks", bool(seen.get("plain")), seen.get("plain"))
+    d = lambda k: ((seen.get(k) or {}).get("detail") or {})
+    for key in ("super", "ctrl-super"):
+        check(f"page file links, modifiers: control: the {key} click's Super keydown reached the page before it",
+              bool(seen.get(f"down_{key}")), (seen.get(f"down_{key}"), seen.get(f"report_{key}")))
+    print(f"     (reported, not checked) the page's keydowns: "
+          f"{[e['path'] for e in server_log() if e['path'].startswith('/report/link-keydown')]}")
+    check("page file links, modifiers: a real Super-click reaches the page with no metaKey (WebKitGTK), and asks as "
+          "a plain click", bool(seen.get("down_super")) and bool(seen.get("report_super"))
+          and d("asked_super").get("behind") is False, (seen.get("report_super"), d("asked_super")))
+    check("page file links, modifiers: a real Ctrl+Super-click reaches the page as a Ctrl-click, and asks as one, "
+          "opening behind", bool(seen.get("down_ctrl-super")) and bool(seen.get("report_ctrl-super"))
+          and d("asked_ctrl-super").get("behind") is True, (seen.get("report_ctrl-super"), d("asked_ctrl-super")))
+    for how, name in (("pm", "a ⌘-click"), ("pcm", "a Ctrl+⌘-click")):
+        got, loads = within(how)
+        ours = [e for e in got if e["event"] in ("page-file-link-asked", "notice-added", "page-file-link-opened",
+                                                 "page-file-link-remembered", "open-behind")]
+        ign = d(f"ignored_{how}")
+        check(f"page file links, modifiers: {name}'s report is dropped on Linux (page-file-link-ignored): no "
+              "question, nothing opens or loads", ign.get("url") == f"{fpage}?pfx-{how}" and not ours and not loads,
+              (ign, ours, loads))
+    for key in ("shift", "alt"):
+        got, loads = within(key)
+        ours = [e for e in got if e["event"].startswith("page-file-link") or e["event"] == "notice-added"]
+        check(f"page file links, modifiers: control: the {key} click reached the page with its modifier",
+              bool(seen.get(f"report_{key}")), seen.get(f"report_{key}"))
+        check(f"page file links, modifiers: the {key} click is left to WebKit: Mako asks nothing, nothing loads",
+              bool(seen.get(f"t_{key}_end")) and not ours and not loads, (ours, loads))
+        webkit = [(e["event"], e["detail"]) for e in got if e["event"] in ("link-action", "navigation", "new-window",
+                                                                         "open-behind", "download-started")]
+        print(f"     (reported, not checked) what WebKit did with the {key} click: {webkit}")
+    got, loads = within("chord")
+    ours = [e for e in got if e["event"].startswith("page-file-link") or e["event"] == "notice-added"]
+    aux = (seen.get("report_chord") or {}).get("path", "")
+    check("page file links, modifiers: control: the middle click inside a held left press reached the link",
+          bool(aux), seen.get("report_chord"))
+    check("page file links, modifiers: a middle click whose press was another button's is prevented and not "
+          "reported: nothing asked, nothing loads",
+          "prevented=1" in aux and bool(seen.get("t_chord_end")) and not ours and not loads, (aux, ours, loads))
+
+
 def scenario_typed_password():
     """A password typed before the host is a member of the trust switch (the
     Human, 2026-12-04, rulings a1 and b1), shown with the test server's
@@ -5007,6 +6149,947 @@ def scenario_paste():
           sc and f"GOT {len(want)} {hashlib.sha256(want).hexdigest()}" in sc[-1], sc[-1][-200:] if sc else sc)
 
 
+def scenario_terminal_drops():
+    """Drops onto a terminal (D221), from another program (the
+    drag source's file window, a native GTK drag as a file manager and an
+    editor make them), at bash's prompt with bracketed paste on (its
+    default). Each drop is taken: the terminal tells the drag it may copy
+    (drag-over, never drag-refused), the source is told it was copied, the
+    browser logs it (terminal-drop) and the page pastes it, through the
+    paste guard (paste).
+
+    1. A file whose name holds a quote, spaces, `$(...)`, backticks and a
+       line break, dropped after a typed `ls -d `: its path shows at the
+       prompt quoted (single quotes, the quote outside them as `\\'`, the
+       line break as `$'\\x0A'`), followed by a space, and nothing runs
+       (no `uid=` from the backticks' `id`, no new prompt); then
+       `; echo status-$?` and Enter: ls finds the file (status 0) and the
+       backticks and `$(...)` never ran.
+    2. Two files at once, after `ls -d `: both paths, single-quoted, in
+       order, separated by a space, the quote in the second outside the
+       quotes, escaped; Enter: ls finds both.
+    3. Two lines of text: the paste goes bracketed (its markers' 12 bytes
+       more than the cleaned text) and waits at the prompt, neither line
+       run; Enter runs both.
+
+    A drop onto a page that isn't a terminal is outside-drops'."""
+    if not DRAG_SOURCE.exists():
+        check("terminal drops: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    folder = WORK / "d"
+    folder.mkdir(exist_ok=True)
+    odd = folder / "it's a $(id -un) `id` \nx.txt"
+    odd.write_text("odd\n")
+    two = [folder / "second file.txt", folder / "third's.txt"]
+    for f in two:
+        f.write_text("two\n")
+    TEXT = "echo one-$((5+5))\necho two-$((1+1))"
+    want_odd = "'" + str(folder) + "/it'\\''s a $(id -un) `id` '$'\\x0A''x.txt' "
+    want_two = f"'{two[0]}' '{folder}/third'\\''s.txt' "
+    LINK = "https://public.test:8443/drop;curl x|sh"
+    want_link = f"'{LINK}' "
+    src_out = WORK / f"w1-drops-source-{time.time_ns()}.log"
+    seen = {"drags": []}
+
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
+    def flat(t):
+        # The screen's text with its rows joined: a long line wraps.
+        return (t or "").replace("\n", "")
+
+    def drive(st):
+        wid = window_id()
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(odd), "SPIKE_FILES": "\n".join(map(str, two)),
+                         "SPIKE_TEXT": TEXT, "SPIKE_LINK": LINK})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            sid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-source").split(),
+                             "the drag source's window", x=True, pids=[src.pid])
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            if not (wid and sid and fid and wait_until(lambda: source_says("source-loaded"), "the drag source's page")):
+                return
+            bo, so, fo = window_origin(wid), window_origin(sid[0]), window_origin(fid[0])
+            if not (bo and so and fo):
+                return
+            if not (new_terminal(st) and screen_until(st, lambda t: t.strip(), "the shell's prompt")):
+                return
+            items = {"native": (fo[0] + 200, fo[1] + 20), "natives": (fo[0] + 200, fo[1] + 60),
+                     "text": (fo[0] + 200, fo[1] + 180), "link": (fo[0] + 200, fo[1] + 220)}
+            # The terminal's left part, away from the source's windows.
+            tx, ty = bo[0] + 300, bo[1] + 600
+
+            def dropped(kind):
+                # A click on the source's page's empty part first clears any
+                # selection a drag left (see scenario_outside_drops).
+                xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
+                n = len(source_says("source-dragend"))
+                t0 = time.time()
+                ok = drag_onto("terminal", *items[kind], tx, ty)
+                ended = wait_until(lambda: len(source_says("source-dragend")) > n, f"the source to end the {kind} drag")
+                drop = logged(is_event("terminal-drop", entry="e1"), f"the {kind} drop to reach the terminal", after=t0)
+                paste = drop and logged(lambda e: e["event"] == "paste", f"the {kind} drop's paste", after=drop["t"])
+                seen["drags"].append((kind, bool(ok and ended), t0, time.time()))
+                seen[kind] = {"drop": drop and drop["detail"], "paste": paste and paste["detail"], "t": t0}
+                return paste
+
+            # 1. The odd name, after a typed `ls -d `.
+            st.send("type", "ls -d ")
+            screen_until(st, lambda t: "ls -d" in t, "the typed ls")
+            p = dropped("native")
+            if not p:
+                return
+            seen["native"]["before"] = screen_until(st, lambda t: want_odd.strip() in flat(t), "the quoted odd path")
+            seen["native"]["quiet"] = screen_after(st, p["t"], 1.0, "1 s after the odd path's paste")
+            st.send("type", "; echo status-$?\r")
+            seen["native"]["after"] = screen_until(st, lambda t: re.search(r"^status-\d", t, re.M), "ls's status")
+            # 2. Two files at once.
+            st.send("type", "ls -d ")
+            screen_until(st, lambda t: flat(t).rstrip().endswith("ls -d"), "the second typed ls")
+            p = dropped("natives")
+            if not p:
+                return
+            seen["natives"]["before"] = screen_until(st, lambda t: want_two.strip() in flat(t), "the two quoted paths")
+            st.send("type", "; echo status2-$?\r")
+            seen["natives"]["after"] = screen_until(st, lambda t: re.search(r"^status2-\d", t, re.M), "ls's status")
+            # 3. Two lines of text.
+            p = dropped("text")
+            if not p:
+                return
+            if screen_until(st, lambda t: "echo two-$((1+1))" in t, "the dropped lines"):
+                seen["text"]["before"] = screen_after(st, p["t"], 1.0, "1 s after the text's paste")
+            st.send("type", "\r")
+            seen["text"]["after"] = screen_until(st, lambda t: "one-10" in t and "two-2" in t, "both lines' output")
+            # 4. A link holding `;curl x|sh`, after a typed printf, with a
+            # curl that says so if it ever runs.
+            st.send("type", "curl() { echo CURL-$((1+1))-RAN; }; clear; printf '[%s]\\n' ")
+            screen_until(st, lambda t: flat(t).rstrip().endswith("printf '[%s]\\n'"), "the typed printf")
+            p = dropped("link")
+            if not p:
+                return
+            seen["link"]["before"] = screen_until(st, lambda t: want_link.strip() in flat(t), "the quoted link")
+            seen["link"]["quiet"] = screen_after(st, p["t"], 1.0, "1 s after the link's paste")
+            st.send("type", "; echo status3-$?\r")
+            seen["link"]["after"] = screen_until(st, lambda t: re.search(r"^status3-\d", t, re.M), "printf's status")
+        finally:
+            src.terminate()
+            wait_proc(src, "the drag source")
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log) if log else []
+    ends = []
+    for ln in source_says("source-dragend"):
+        try:
+            m = json.loads(ln[len("IPC source "):])
+        except ValueError:
+            continue
+        ends.append((m.get("id"), m.get("dropEffect")))
+    kinds = [k for k, *_ in seen["drags"]]
+    check("terminal drops: control: the four drags were made and ended (the odd file, two files, two lines, a link)",
+          kinds == ["native", "natives", "text", "link"] and all(ok for _, ok, _, _ in seen["drags"]), seen["drags"])
+    check("terminal drops: the source is told each drop was copied",
+          ends == [("s-native-file", "copy"), ("s-native-files", "copy"), ("s-native-text", "copy"),
+                   ("s-native-link", "copy")], ends)
+    refused = [e for e in ev if e["event"] == "drag-refused" and e["detail"].get("view") == "terminal"]
+    check("terminal drops: the terminal refuses none of them (no drag-refused)", not refused, refused[:3])
+    g = lambda k, f: (seen.get(k) or {}).get(f) or ""
+    n = seen.get("native") or {}
+    check("D221: a dropped file reaches the paste guard as its quoted path, a space after it, unbracketed bytes "
+          "12 fewer than sent (bracketed)",
+          (n.get("drop") or {}).get("bytes") == len(want_odd.encode())
+          and (n.get("paste") or {}).get("bytes") == len(want_odd.encode()) + 12, (n.get("drop"), n.get("paste")))
+    check("D221: the odd name shows at the prompt quoted: single quotes, its quote outside them escaped, $(...), "
+          "backticks and spaces literal, its line break $'\\x0A'", want_odd.strip() in flat(g("native", "before")), g("native", "before")[-400:])
+    check("D221: ... and nothing of it runs before Enter (no id output, no status line)",
+          "uid=" not in g("native", "quiet") and "status-" not in g("native", "quiet"), g("native", "quiet")[-400:])
+    check("D221: after Enter, ls finds the file the quoted path names (status 0), and neither $(...) nor the "
+          "backticks ran", "status-0" in g("native", "after") and "uid=" not in g("native", "after"),
+          g("native", "after")[-400:])
+    check("D221: two files dropped at once become both paths, quoted, in order, separated by a space",
+          want_two.strip() in flat(g("natives", "before")), g("natives", "before")[-400:])
+    check("D221: ... and ls finds both (status 0)", "status2-0" in g("natives", "after"), g("natives", "after")[-400:])
+    cleaned = len(TEXT.replace("\n", "\r").encode())
+    tx = seen.get("text") or {}
+    check("D221: dropped text goes through the paste guard, bracketed at bash's prompt (its markers' 12 bytes more)",
+          (tx.get("paste") or {}).get("bytes") == cleaned + 12, tx.get("paste"))
+    check("D221: dropped text with a line break waits at the prompt: neither line runs before Enter",
+          "echo two-$((1+1))" in g("text", "before") and "one-10" not in g("text", "before")
+          and "two-2" not in g("text", "before"), g("text", "before")[-400:])
+    check("D221: ... and both lines run after Enter", "one-10" in g("text", "after") and "two-2" in g("text", "after"),
+          g("text", "after")[-400:])
+    lk = seen.get("link") or {}
+    check("D221 (the Human, 2026-12-08): a dropped link reaches the paste guard quoted for the shell, a space after it",
+          (lk.get("drop") or {}).get("bytes") == len(want_link.encode()), (lk.get("drop"), lk.get("paste")))
+    check("D221: ... it shows at the prompt as one single-quoted word, `;curl x|sh` inside it, and nothing runs "
+          "before Enter", want_link.strip() in flat(g("link", "before")) and "CURL-2-RAN" not in g("link", "quiet")
+          and "[" + LINK + "]" not in g("link", "quiet"), g("link", "quiet")[-400:])
+    out = re.findall(r"^\[.*\]$", g("link", "after"), re.M)
+    check("D221: ... and after Enter it comes back exactly, as one argument, and curl never ran",
+          out == ["[" + LINK + "]"] and "CURL-2-RAN" not in g("link", "after") and "status3-0" in g("link", "after"),
+          g("link", "after")[-400:])
+
+
+def scenario_terminal_drops_sh():
+    """Drops onto a terminal (D221): with a shell that can't be given every
+    name exactly (dash, as /bin/sh on Debian: it has no `$'...'`), a file
+    whose name needs escapes (a line break in it) is refused: the source is
+    told nothing was dropped, the terminal logs the refusal
+    (terminal-drop-refused), its notice comes on screen, and nothing is
+    pasted or typed. Two files whose names need no escapes (a space, a
+    quote) are still taken, quoted as for any shell, and `ls` finds both."""
+    if not DRAG_SOURCE.exists():
+        check("terminal drops (sh): control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    folder = WORK / "s"
+    folder.mkdir(exist_ok=True)
+    odd = folder / "odd\nname.txt"
+    odd.write_text("odd\n")
+    two = [folder / "second file.txt", folder / "third's.txt"]
+    for f in two:
+        f.write_text("two\n")
+    want_two = f"'{two[0]}' '{folder}/third'\\''s.txt' "
+    src_out = WORK / f"w1-drops-sh-source-{time.time_ns()}.log"
+    seen = {}
+
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
+    def drive(st):
+        wid = window_id()
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(odd), "SPIKE_FILES": "\n".join(map(str, two))})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            sid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-source").split(),
+                             "the drag source's window", x=True, pids=[src.pid])
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            if not (wid and sid and fid and wait_until(lambda: source_says("source-loaded"), "the drag source's page")):
+                return
+            bo, so, fo = window_origin(wid), window_origin(sid[0]), window_origin(fid[0])
+            if not (bo and so and fo):
+                return
+            if not (new_terminal(st) and screen_until(st, lambda t: t.strip(), "the shell's prompt")):
+                return
+            tx, ty = bo[0] + 300, bo[1] + 600
+
+            def dropped(at):
+                xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
+                n = len(source_says("source-dragend"))
+                t0 = time.time()
+                ok = drag_onto("terminal", *at, tx, ty)
+                ended = wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the drag")
+                return t0 if ok and ended else None
+
+            st.send("type", "ls -d ")
+            screen_until(st, lambda t: "ls -d" in t, "the typed ls")
+            t0 = seen["odd"] = dropped((fo[0] + 200, fo[1] + 20))
+            if not t0:
+                return
+            seen["refused"] = logged(is_event("terminal-drop-refused", entry="e1"), "the odd name's refusal", after=t0)
+            seen["notice"] = logged(lambda e: e["event"] == "ipc-dropped" and e["detail"]["page"] == "/terminal.html"
+                                    and e["detail"]["len"] == TERMINAL_NOTICE_LEN, "the terminal's notice", after=t0)
+            seen["quiet"] = screen_after(st, t0, 1.0, "1 s after the refused drop")
+            t0 = seen["two"] = dropped((fo[0] + 200, fo[1] + 60))
+            if not t0:
+                return
+            seen["paste"] = logged(lambda e: e["event"] == "paste", "the two files' paste", after=t0)
+            screen_until(st, lambda t: want_two.strip() in t.replace("\n", ""), "the two quoted paths")
+            st.send("type", "; echo status-$?\r")
+            seen["after"] = screen_until(st, lambda t: re.search(r"^status-\d", t, re.M), "ls's status")
+        finally:
+            src.terminate()
+            wait_proc(src, "the drag source")
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": "/usr/bin/dash"})
+    ev = events(log) if log else []
+    ends = []
+    for ln in source_says("source-dragend"):
+        try:
+            m = json.loads(ln[len("IPC source "):])
+        except ValueError:
+            continue
+        ends.append((m.get("id"), m.get("dropEffect")))
+    odd_t, two_t = seen.get("odd") or 0, seen.get("two") or float("inf")
+    between = [e["event"] for e in ev if odd_t <= e["t"] < two_t and e["event"] in ("paste", "terminal-drop", "terminal-input")]
+    check("terminal drops (sh): control: both drags were made and ended", bool(seen.get("odd") and seen.get("two")), seen)
+    check("terminal drops (sh): the name dash can't be given exactly is refused (terminal-drop-refused) ...",
+          bool(seen.get("refused")), seen.get("refused"))
+    check("terminal drops (sh): ... the source is told nothing was dropped, the next drop is copied",
+          ends == [("s-native-file", "none"), ("s-native-files", "copy")], ends)
+    check("terminal drops (sh): ... its notice comes on screen", bool(seen.get("notice")), seen.get("notice"))
+    check("terminal drops (sh): ... and nothing of it is pasted or typed (no paste, drop or input before the next drop)",
+          between == [] and "odd" not in (seen.get("quiet") or ""), (between, (seen.get("quiet") or "")[-200:]))
+    check("terminal drops (sh): two names that need no escapes are taken, quoted, and ls finds both (status 0)",
+          bool(seen.get("paste")) and "status-0" in (seen.get("after") or ""), (seen.get("after") or "")[-300:])
+
+
+def scenario_middle_click_paste():
+    """Middle-click paste (D222, Linux): a middle-click into a terminal pastes the
+    primary selection through the paste guard, as any paste. The primary
+    selection is seeded by xclip (from outside the browser) with two lines,
+    once a click has focused the terminal at bash's prompt (bracketed paste
+    on, its default), and the system clipboard with another line; then a
+    real middle-click on the terminal. The selection's paste reaches the
+    guard (paste: bracketed, its markers' 12 bytes more than the cleaned
+    text), once, and the clipboard's line never (WebKit's own middle-click
+    paste gives the page the clipboard's text: what the code before task
+    3 pasted); none of it reaches the shell as typed input (no
+    terminal-input between the click and Enter); and it waits at the
+    prompt: neither line runs before Enter; both run after it. Then a
+    selection of bytes that aren't UTF-8 (served as UTF8_STRING) is
+    refused, with the terminal's notice, and nothing is pasted."""
+    TEXT = "echo one-$((5+5))\necho two-$((1+1))"
+    primary = Clipboard(primary=True)
+    clip = Clipboard()
+    seeded = {}
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and new_terminal(st) and screen_until(st, lambda t: t.strip(), "the shell's prompt")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+        if not logged(is_event("focus", page="e1"), "the click to focus the terminal", after=t):
+            return
+        seeded["two lines"] = primary.seed(TEXT)
+        seeded["clipboard"] = clip.seed("echo clip-$((3+3))")
+        t = seen["click"] = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "2")
+        e = logged(lambda e: e["event"] == "paste", "the middle-click's paste to reach the guard", after=t)
+        seen["paste"] = e
+        if e and screen_until(st, lambda t: "echo two-$((1+1))" in t, "the pasted lines"):
+            seen["before"] = screen_after(st, e["t"], 1.0, "1 s after the paste")
+        seen["enter"] = time.time()
+        st.send("type", "\r")
+        seen["after"] = screen_until(st, lambda t: "one-10" in t and "two-2" in t, "both lines' output")
+        # A selection that isn't UTF-8: a notice, and nothing pasted.
+        seeded["not text"] = primary.seed(None, raw=b"echo bad-\xff\xfe")
+        t = seen["bad"] = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "2")
+        seen["refused"] = logged(is_event("terminal-selection-refused", entry="e1"), "the selection refused", after=t)
+        seen["notice"] = logged(lambda e: e["event"] == "ipc-dropped" and e["detail"]["page"] == "/terminal.html"
+                                and e["detail"]["len"] == TERMINAL_NOTICE_LEN, "the terminal's notice", after=t)
+        seen["bad_quiet"] = screen_after(st, t, 1.0, "1 s after the refused selection")
+    try:
+        log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": BASH})
+    finally:
+        primary.stop()
+        clip.stop()
+    ev = events(log) if log else []
+    cleaned = len(TEXT.replace("\n", "\r").encode())
+    p = seen.get("paste")
+    before, after = seen.get("before") or "", seen.get("after") or ""
+    typed = [e for e in ev if e["event"] == "terminal-input" and seen.get("click", 0) <= e["t"] < seen.get("enter", 0)]
+    pastes = [e["detail"] for e in ev if e["event"] == "paste" and seen.get("click", 0) <= e["t"] < seen.get("enter", 0)]
+    check("middle-click: control: the primary selection was seeded with the two lines, the clipboard with another, "
+          "then with bytes that aren't UTF-8", seeded == {"two lines": True, "clipboard": True, "not text": True}, seeded)
+    late = [e for e in ev if e["event"] in ("paste", "terminal-input") and seen.get("bad", float("inf")) <= e["t"]]
+    check("middle-click: a selection that isn't UTF-8 is refused with the terminal's notice, and nothing is pasted",
+          bool(seen.get("refused")) and bool(seen.get("notice")) and not late
+          and "bad-" not in (seen.get("bad_quiet") or ""), (seen.get("refused"), seen.get("notice"), late))
+    check("D222: a middle-click into the terminal pastes the primary selection through the paste guard, bracketed "
+          "(its markers' 12 bytes more)", bool(p) and p["detail"].get("bytes") == cleaned + 12, p and p["detail"])
+    check("D222: ... once, and the clipboard's text never (one paste between the click and Enter; no clip- line)",
+          len(pastes) == 1 and "clip-" not in before + after, (pastes, before[-300:]))
+    check("D222: ... and none of it reaches the shell as typed input (no terminal-input between the click and Enter)",
+          not typed, typed[:3])
+    check("D222: the middle-clicked two lines wait at the prompt: neither runs before Enter",
+          "echo two-$((1+1))" in before and "one-10" not in before and "two-2" not in before, before[-300:])
+    check("D222: ... and both run after Enter", "one-10" in after and "two-2" in after, after[-300:])
+
+
+def scenario_terminal_links():
+    """Links in a terminal (D249, Linux). bash prints, at the
+    top of a cleared screen (a file of raw bytes, `cat`), one link a row:
+
+    0. a URL in the text, https://public.test:8443/tl-plain;
+    1. an OSC 8 link whose shown text is another URL (…/tl-osc-text) and
+       whose target is …/tl-osc;
+    2. an OSC 8 link to `javascript:`, shown as `js-link`;
+    3. a URL the address field refuses, plain HTTP to a public host;
+    4. a file: URL of a page on disk (file_page, ?tl), which a typed
+       address opens on Linux (typed-addresses);
+    5. and 6. an address with a name and password before its host, on
+       the test server's /auth (HTTP Basic), ?n=tl and ?n=tt;
+    7. and 8. (printed by bash, which has the machine's name as
+       $HOSTNAME) OSC 8 file: links as `ls --hyperlink` writes them: to
+       this machine by its name (the file page, ?osc), and to another
+       host, other.invalid.
+
+    Then, by real clicks: a plain click on row 0 opens nothing (no
+    terminal-link, no new page, nothing asked of the server), and a plain
+    drag across it selects its text. While Ctrl is held over row 0 the
+    pointer is the hand and the link is underlined; once Ctrl is let go
+    neither. A drag across row 0 with Ctrl held selects its text and opens
+    nothing. Ctrl-click on row 0 opens a new lane that is selected, at that
+    address (the server asked, the page loaded there) and the terminal
+    keeps running; on row 1 the server gets the target, never the shown
+    text; on row 2 nothing opens. Row 3 is refused as a typed address is,
+    plain HTTP to a public host, with its notice and no lane; row 4 opens the
+    file's page (it commits at the file: URL and reports itself). Row 5,
+    untrusted, is refused as a typed password is: the password-refused
+    notice, no lane, and the server never asked; row 6, with the
+    switch flipped to trusted, opens with the name and password sent as
+    the sign-in (the trust switch applies to a link as to a typed address).
+    Row 7 opens the file page at the plain local address (file:///…?osc);
+    row 8 is refused (terminal-link-refused) and no lane opens.
+    The terminal row is selected again (the pane's select) before each
+    click after the first lane opens.
+
+    The Human's ruling of 2026-12-08: hovering row 1 shows its target
+    (…/tl-osc), not its text, and leaving it hides it. A link to a file
+    or to this machine asks first, in the terminal's notice, naming the
+    full address, with Open and Dismiss, each pressed by a real click:
+    row 4: a key typed goes to the shell and the question stays, Escape
+    dismisses and isn't typed; a click elsewhere dismisses; Dismissed
+    opens nothing; F6, Tab, Space dismisses (this passes without the
+    Shift+Tab fix too; the Shift+Tab case below is the one that guards
+    it); a Ctrl double-click on a
+    link printed under where Open shows asks, and its second press, on
+    Open, opens nothing; a press begun on Open, released after another
+    question replaced it (the open-link step), opens nothing; F6, Tab,
+    Shift+Tab, Space opens it; again, Open opens it. Row 6 (its password masked in
+    the question) opens by the keyboard, F6 then Return; asked first while
+    trusted and the switch flipped to untrusted before Open, Open checks
+    again and refuses the password, with no lane. Two asks
+    back to back (the open-link step twice, no click): the second
+    replaces the first with no dismissal, and Open opens the second.
+    Rows 0 and 1, public, never ask. Hovering row 0 (a URL in the text)
+    shows its address; row 5, its password masked; row 9, an OSC 8 link
+    whose host holds a right-to-left override, shows "Won't open:" and
+    the override as ⟨U+202E⟩, and Ctrl-click refuses it."""
+    import base64
+    reset_server_log()
+    want_auth = "Basic " + base64.b64encode(b"ub-user:ub-pass").decode()
+    fpage = file_page() + "?tl"
+    E = "\x1b"
+    rows = [
+        "https://public.test:8443/tl-plain",
+        f"{E}]8;;https://public.test:8443/tl-osc{E}\\https://public.test:8443/tl-osc-text{E}]8;;{E}\\",
+        f"{E}]8;;javascript:location='https://public.test:8443/tl-js'{E}\\js-link{E}]8;;{E}\\",
+        "http://public.test/tl-http",
+        fpage,
+        "http://ub-user:ub-pass@localhost:8080/auth?n=tl",
+        "http://ub-user:ub-pass@localhost:8080/auth?n=tt",
+    ]
+    links = WORK / f"terminal-links-{time.time_ns()}.txt"
+    links.write_text("\n".join(rows) + "\n")
+    # Rows 7 and 8, by bash, which knows the machine's name as the browser
+    # does ($HOSTNAME): OSC 8 file: links as `ls --hyperlink` writes them,
+    # to this machine (the file page, ?osc) and to another host.
+    fpath = fpage[len("file://"):].split("?")[0]
+    osc_file = WORK / f"terminal-links-{time.time_ns()}.sh"
+    osc_file.write_text("printf '\\e]8;;file://%s%s\\e\\\\osc-file\\e]8;;\\e\\\\\\n' \"$HOSTNAME\" "
+                        f"'{fpath}?osc'\n"
+                        "printf '\\e]8;;file://other.invalid%s\\e\\\\osc-other\\e]8;;\\e\\\\\\n' "
+                        f"'{fpath}'\n")
+    # Row 9: an OSC 8 link whose host holds a right-to-left override.
+    bidi = WORK / f"terminal-links-bidi-{time.time_ns()}.txt"
+    bidi.write_text(f"{E}]8;;https://evil\u202etset.public.test/{E}\\bidi-link{E}]8;;{E}\\\n")
+    seen = {}
+    st_box, wid_box, rect_box = [None], [None], [None]
+
+    def cell(rect, opts, row, col):
+        # The middle of a cell: the terminal is inset 8 px left and 6 px
+        # from the top of its view (terminal.html), its cells as the fit
+        # add-on made them from the rest of the view.
+        cw = (rect[2] - 12) / opts["cols"]
+        ch = (rect[3] - 10) / opts["rows"]
+        return str(int(rect[0] + 8 + (col + 0.5) * cw)), str(int(rect[1] + 6 + (row + 0.5) * ch))
+
+    def options(st, what):
+        ev = logged(lambda e: e["event"] == "terminal-options", f"the terminal's options ({what})",
+                    after=st.send("terminal-options"))
+        return ev and ev["detail"]["options"]
+
+    def options_until(st, ok, what):
+        # Read again after each redraw of the terminal until `ok`: the
+        # hover follows the mouse through xterm.js's own link providers,
+        # and the underline and the selection are drawn.
+        last = None
+        for _ in range(20):
+            XCONN.drain()
+            since = XCONN.drawn_count
+            last = options(st, what)
+            if last and ok(last):
+                return last
+            if not drawn_after(TERMINAL_AREA, f"a redraw ({what})", since=since):
+                return last
+        return last
+
+    def ctrl_click(wid, at):
+        t = time.time()
+        xdo("mousemove", "--window", wid, *at)
+        xdo("keydown", "ctrl")
+        xdo("click", "1")
+        xdo("keyup", "ctrl")
+        return t
+
+    def back_to_terminal(st):
+        t = time.time()
+        return handled(st, "pane", {"type": "select", "row": "e2"}) and logged(
+            lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1"], "the terminal shown again", after=t)
+
+    def answer(t, which, what):
+        # The question a link asked after t, answered by a real click on
+        # its Open or Dismiss button, read from the page where it shows.
+        asked = logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, f"{what} asked about", after=t)
+        o = asked and options_until(st_box[0], lambda o: o.get("notice") and (o.get("askButtons") or {}).get(which),
+                                    f"{what}'s question shown")
+        if not o:
+            return None, o
+        bx, by = o["askButtons"][which]
+        xdo("mousemove", "--window", wid_box[0], str(int(rect_box[0][0] + bx)), str(int(rect_box[0][1] + by)),
+            "click", "1")
+        return asked, o
+
+    def lane_after(t):
+        # The page a new lane made after t: its entry-opened, or the error
+        # page shown in its launcher's place.
+        e = logged(lambda e: (e["event"] == "entry-opened" and e["detail"]["kind"] == "page")
+                   or (e["event"] == "error-page" and e["detail"]["entry"] not in ("", "e1")),
+                   "a new lane's page", after=t)
+        return e and e["detail"]["entry"]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and new_terminal(st) and screen_until(st, lambda t: t.strip(), "the shell's prompt")):
+            return
+        st.send("type", f"clear; cat '{links}'; bash '{osc_file}'; cat '{bidi}'\r")
+        if not screen_until(st, lambda t: "bidi-link" in t and "js-link" in t and t.startswith(rows[0]), "the links"):
+            return
+        opts = options(st, "the size")
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        rect = a and arranged_at(a[-1], 0)
+        if not (opts and rect):
+            check("terminal links: control: the terminal's size and place were read", False, (opts, rect))
+            return
+        at = lambda row, col=4: cell(rect, opts, row, col)
+        st_box[0], wid_box[0], rect_box[0] = st, wid, rect
+        # Hovering a link shows its target: row 1's, not its shown text.
+        xdo("mousemove", "--window", wid, *at(1, 6))
+        seen["target1"] = options_until(st, lambda o: o.get("linkTarget") == "https://public.test:8443/tl-osc",
+                                        "row 1's target shown on hover")
+        xdo("mousemove", "--window", wid, *at(20, 60))
+        seen["target_gone"] = options_until(st, lambda o: o.get("linkTarget") is None, "the target gone off the link")
+        # ... a URL found in the text (row 0), a password masked (row 5),
+        # and a bidi override shown as its code, with "Won't open" (row 9).
+        for row, key, want in [(0, "target0", "https://public.test:8443/tl-plain"),
+                               (5, "target5", "Won't open: http://ub-user:•••@localhost:8080/auth?n=tl\n"),
+                               (9, "target9", "Won't open: https://evil⟨U+202E⟩tset.public.test/\nIt holds")]:
+            xdo("mousemove", "--window", wid, *at(row, 3))
+            seen[key] = options_until(st, lambda o, w=want: (o.get("linkTarget") or "").startswith(w),
+                                      f"row {row}'s target on hover")
+            xdo("mousemove", "--window", wid, *at(20, 60))
+            options_until(st, lambda o: o.get("linkTarget") is None, "the target gone")
+        t = seen["t9"] = ctrl_click(wid, at(9, 5))
+        seen["refused9"] = logged(lambda e: e["event"] == "terminal-link-refused" and e["t"] >= t, "row 9 refused",
+                                  after=t)
+        # A plain click opens nothing.
+        t = seen["plain"] = time.time()
+        xdo("mousemove", "--window", wid, *at(0), "click", "1")
+        watch_on(t, 1.5)  # the subject: nothing opens
+        seen["plain_end"] = time.time()
+        # A plain drag selects the text.
+        x0, y0 = at(0, 0)
+        x1, _ = at(0, 12)
+        xdo("mousemove", "--window", wid, x0, y0, "mousedown", "1")
+        xdo("mousemove", "--window", wid, x1, y0)
+        xdo("mouseup", "1")
+        seen["selected"] = options_until(st, lambda o: o.get("selection"), "after the drag")
+        xdo("mousemove", "--window", wid, *at(12, 20), "click", "1")  # clears the selection, off any link
+        seen["cleared"] = options_until(st, lambda o: not o.get("selection"), "the selection cleared")
+        # The hover: shown only while Ctrl is held. Over the link first, then
+        # Ctrl pressed there, the mouse not moved.
+        xdo("mousemove", "--window", wid, *at(0, 6))
+        seen["hover_plain"] = options(st, "hovered, no Ctrl")
+        xdo("keydown", "ctrl")
+        seen["hover_ctrl"] = options_until(st, lambda o: o.get("linkCursor") == "pointer" and o.get("linkUnderlined"),
+                                           "hovered with Ctrl")
+        xdo("keyup", "ctrl")
+        seen["hover_up"] = options_until(st, lambda o: o.get("linkCursor") != "pointer" and not o.get("linkUnderlined"),
+                                         "Ctrl let go")
+        # A drag with Ctrl held selects, and opens nothing.
+        t = seen["ctrl_drag"] = time.time()
+        xdo("mousemove", "--window", wid, x0, y0)
+        xdo("keydown", "ctrl")
+        xdo("mousedown", "1")
+        xdo("mousemove", "--window", wid, x1, y0)
+        xdo("mouseup", "1")
+        xdo("keyup", "ctrl")
+        seen["ctrl_selected"] = options_until(st, lambda o: o.get("selection"), "after the Ctrl-drag")
+        watch_on(t, 1.5)  # the subject: nothing opens
+        seen["ctrl_drag_end"] = time.time()
+        xdo("mousemove", "--window", wid, *at(12, 20), "click", "1")
+        options_until(st, lambda o: not o.get("selection"), "the selection cleared again")
+        # Row 0: a URL in the text.
+        t = seen["t0"] = ctrl_click(wid, at(0))
+        seen["link0"] = logged(is_event("terminal-link", entry="e1"), "row 0's link", after=t)
+        seen["lane0"] = lane_after(t)
+        seen["asked0"] = wait_server(lambda p: p == "/tl-plain", "row 0's address asked for", after=t)
+        seen["loaded0"] = finished("https://public.test:8443/tl-plain", t)
+        seen["arrange0"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == [seen["lane0"]]
+                                  and e["detail"]["selected"] not in (None, "e2"), "the new lane selected", after=t)
+        # Row 1: an OSC 8 link opens its target.
+        if not back_to_terminal(st):
+            return
+        t = seen["t1"] = ctrl_click(wid, at(1))
+        seen["link1"] = logged(lambda e: e["event"] == "terminal-link" and e["t"] >= t, "row 1's link", after=t)
+        seen["asked1"] = wait_server(lambda p: p == "/tl-osc", "row 1's target asked for", after=t)
+        # Row 2: a javascript: OSC 8 link opens nothing.
+        if not back_to_terminal(st):
+            return
+        t = seen["t2"] = ctrl_click(wid, at(2))
+        watch_on(t, 1.5)  # the subject: nothing opens
+        seen["t2_end"] = time.time()
+        # Row 3: refused as typed.
+        t = seen["t3"] = ctrl_click(wid, at(3))
+        seen["refused3"] = logged(lambda e: e["event"] == "terminal-link-refused" and e["t"] >= t, "row 3 refused",
+                                  after=t)
+        seen["notice3"] = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "refused"
+                                 and e["t"] >= t, "row 3's notice", after=t)
+        watch_on(t, 1.0)  # the subject: no lane is made
+        seen["t3_end"] = time.time()
+        # Row 4: a file: URL opens as typed.
+        if not back_to_terminal(st):
+            return
+        # Asked, then a key typed: it goes to the shell and the question
+        # stays; Escape dismisses, and isn't typed.
+        t = seen["t4k"] = ctrl_click(wid, at(4, 8))
+        if logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, "row 4 asked (keys)", after=t):
+            options_until(st, lambda o: o.get("notice"), "row 4's question shown")
+            tq = time.time()
+            xdo("type", "q")
+            seen["typed4"] = logged(lambda e: e["event"] == "terminal-input" and e["t"] >= tq, "q typed", after=tq)
+            seen["still4"] = options(st, "the question after q")
+            te = seen["t4esc"] = time.time()
+            xdo("key", "Escape")
+            seen["esc4"] = logged(lambda e: e["event"] == "terminal-link-dismissed" and e["t"] >= te,
+                                  "Escape dismissing", after=te)
+            watch_on(te, 1.0)  # the subject: Escape never reaches the shell
+            seen["t4esc_end"] = time.time()
+            xdo("key", "BackSpace")
+        # Asked, then a click elsewhere in the terminal dismisses.
+        t = seen["t4c"] = ctrl_click(wid, at(4, 9))
+        if logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, "row 4 asked (click)", after=t):
+            options_until(st, lambda o: o.get("notice"), "row 4's question shown again")
+            tc = time.time()
+            xdo("mousemove", "--window", wid, *at(20, 30), "click", "1")
+            seen["click4"] = logged(lambda e: e["event"] == "terminal-link-dismissed" and e["t"] >= tc,
+                                    "a click elsewhere dismissing", after=tc)
+        t = seen["t4d"] = ctrl_click(wid, at(4))
+        seen["asked4d"], seen["question4"] = answer(t, "dismiss", "row 4")
+        seen["dismissed4"] = logged(lambda e: e["event"] == "terminal-link-dismissed" and e["t"] >= t,
+                                    "row 4's question dismissed", after=t)
+        watch_on(t, 1.5)  # the subject: nothing opens, asked or dismissed
+        seen["t4d_end"] = time.time()
+        # The question's buttons by the keyboard: F6, Tab to Dismiss, Space.
+        t = seen["t4tab"] = ctrl_click(wid, at(4, 11))
+        if logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, "row 4 asked (Tab)", after=t):
+            options_until(st, lambda o: o.get("notice"), "the question (Tab)")
+            for k in ("F6", "Tab", "space"):
+                xdo("key", k)
+            seen["tab_dismissed"] = logged(lambda e: e["event"] == "terminal-link-dismissed" and e["t"] >= t,
+                                           "Tab then Space dismissing", after=t)
+            watch_on(t, 1.0)  # the subject: nothing opens, nothing typed
+            seen["t4tab_end"] = time.time()
+        # A Ctrl double-click on a link under where Open shows: the
+        # second press lands on Open, part of a double click: ignored.
+        b = ((seen.get("question4") or {}).get("askButtons") or {}).get("open")
+        if b:
+            cw, ch = (rect[2] - 12) / opts["cols"], (rect[3] - 10) / opts["rows"]
+            brow, bcol = int((b[1] - 6) / ch), int((b[0] - 8) / cw)
+            st.send("type", f"printf '\\e[{brow + 1};{max(1, bcol - 3)}H\\e]8;;file://{fpath}?dbl\\e\\\\"
+                            f"DBLDBLDBL\\e]8;;\\e\\\\'\r")
+            screen_until(st, lambda t: "DBLDBLDBL" in t, "the link under Open")
+            bx, by = str(int(rect[0] + b[0])), str(int(rect[1] + b[1]))
+            t = seen["tdbl"] = time.time()
+            xdo("mousemove", "--window", wid, bx, by)
+            xdo("keydown", "ctrl")
+            xdo("click", "--repeat", "2", "--delay", "250", "1")
+            xdo("keyup", "ctrl")
+            seen["dbl_asked"] = logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t
+                                       and e["detail"]["url"].endswith("?dbl"), "the double-click's question", after=t)
+            watch_on(t, 1.5)  # the subject: the second press doesn't open
+            seen["tdbl_end"] = time.time()
+            seen["dbl_still"] = options(st, "after the double click")
+            xdo("key", "Escape")
+            # A press that began on Open for one question, released after
+            # another replaced it: not the new question's Open.
+            t = seen["tpress"] = ctrl_click(wid, at(4, 12))
+            o = logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, "row 4 asked (press)", after=t) \
+                and options_until(st, lambda o: (o.get("askButtons") or {}).get("open"), "the question (press)")
+            if o:
+                ox, oy = o["askButtons"]["open"]
+                xdo("mousemove", "--window", wid, str(int(rect[0] + ox)), str(int(rect[1] + oy)))
+                tm = time.time()
+                xdo("mousedown", "1")
+                # The page's own word that the press reached Open, before
+                # the question is replaced: under load the X press can
+                # reach the page after the next step's question, and a
+                # press that begins on the new Open rightly opens it.
+                seen["press_down"] = logged(
+                    lambda e: e["event"] == "ipc-dropped" and e["detail"]["page"] == "/terminal.html"
+                    and e["detail"]["len"] == len('{"type":"test-open-pressed-x"}') and e["t"] >= tm,
+                    "the press on Open", after=tm)
+                if not seen["press_down"]:
+                    xdo("mouseup", "1")
+                    return
+                t2 = st.send("open-link", f"file://{fpath}?press")
+                seen["press_asked"] = logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t2
+                                             and e["detail"]["url"].endswith("?press"), "the replacing question", after=t2)
+                options_until(st, lambda o: "?press" in (o.get("notice") or ""), "the replacing question shown")
+                xdo("mouseup", "1")
+                watch_on(time.time(), 1.5)  # the subject: the release doesn't open
+                seen["tpress_end"] = time.time()
+                seen["press_still"] = options(st, "after the release")
+                xdo("key", "Escape")
+        # By the keyboard, Shift+Tab back to Open: F6, Tab, Shift+Tab, Space.
+        t = seen["t4st"] = ctrl_click(wid, at(4, 13))
+        if logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, "row 4 asked (Shift+Tab)", after=t):
+            options_until(st, lambda o: o.get("notice"), "the question (Shift+Tab)")
+            for k in ("F6", "Tab", "shift+Tab", "space"):
+                xdo("key", k)
+            seen["st_opened"] = logged(lambda e: e["event"] == "terminal-link" and e["t"] >= t, "Shift+Tab then Space",
+                                       after=t)
+            seen["t4st_end"] = time.time()
+        if not back_to_terminal(st):
+            return
+        # Another cell of the link: xterm.js hovers nothing when the mouse
+        # comes back to the cell it last hovered, after leaving the screen.
+        t = seen["t4"] = ctrl_click(wid, at(4, 7))
+        seen["asked4"], _ = answer(t, "open", "row 4 again")
+        seen["reported4"] = wait_server(lambda p: p == "/report/file-page-loaded?tl", "row 4's file page", after=t)
+        # Row 5: a password, untrusted: refused as typed.
+        if not back_to_terminal(st):
+            return
+        t = seen["t5"] = ctrl_click(wid, at(5))
+        seen["refused5"] = logged(lambda e: e["event"] == "terminal-link-refused" and e["t"] >= t, "row 5 refused",
+                                  after=t)
+        seen["notice5"] = logged(is_event("notice-added", kind="password-refused"), "the password notice", after=t)
+        watch_on(t, 1.0)  # the subject: /auth?n=tl is never asked for
+        # Row 6: trusted, it opens with the sign-in.
+        if not (back_to_terminal(st) and flip(st, True)):
+            return
+        if not back_to_terminal(st):
+            return
+        # Asked while trusted, the switch flipped to untrusted before Open:
+        # Open checks again, and the password is refused, with no lane.
+        t = seen["t6f"] = ctrl_click(wid, at(6, 6))
+        if logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, "row 6 asked (trusted)", after=t):
+            if not (flip(st, False) and back_to_terminal(st)):
+                return
+            o = options_until(st, lambda o: (o.get("askButtons") or {}).get("open"), "row 6's question, untrusted now")
+            if o:
+                bx, by = o["askButtons"]["open"]
+                tf = time.time()
+                xdo("mousemove", "--window", wid, str(int(rect[0] + bx)), str(int(rect[1] + by)), "click", "1")
+                seen["again6"] = logged(lambda e: e["event"] == "terminal-link-refused" and e["t"] >= tf
+                                        and e["detail"].get("again") is True, "refused again at Open", after=tf)
+                seen["again6_notice"] = logged(is_event("notice-added", kind="password-refused"), "its notice", after=tf)
+                watch_on(tf, 1.0)  # the subject: no lane
+                seen["t6f_end"] = time.time()
+            if not (flip(st, True) and back_to_terminal(st)):
+                return
+        # By the keyboard: F6 to the question's Open, then Return.
+        t = seen["t6"] = ctrl_click(wid, at(6))
+        seen["q6"] = logged(lambda e: e["event"] == "terminal-link-asked" and e["t"] >= t, "row 6 asked", after=t)
+        seen["question6"] = seen["q6"] and options_until(st, lambda o: o.get("notice"), "row 6's question shown")
+        xdo("key", "F6")
+        xdo("key", "Return")
+        seen["asked6"] = wait_until(lambda: next((e for e in server_log() if e["path"] == "/auth?n=tt" and e["t"] >= t
+                                                  and e["auth"] == want_auth), None),
+                                    "row 6 asked for with the sign-in", alive=CURRENT.get("proc"))
+        seen["signed6"] = logged(is_event("typed-sign-in", host="localhost"), "row 6's sign-in answered", after=t)
+        # Row 7: an OSC 8 file: link to this machine, by its name, opens.
+        if not back_to_terminal(st):
+            return
+        # Row 7, by its Ctrl-click, then Open.
+        t = seen["t7"] = ctrl_click(wid, at(7))
+        answer(t, "open", "row 7")
+        seen["link7"] = logged(lambda e: e["event"] == "terminal-link" and e["t"] >= t, "row 7's link", after=t)
+        seen["reported7"] = wait_server(lambda p: p == "/report/file-page-loaded?osc", "row 7's file page", after=t)
+        # Row 8: one to another host is refused, and opens nothing.
+        if not back_to_terminal(st):
+            return
+        t = seen["t8"] = ctrl_click(wid, at(8))
+        seen["refused8"] = logged(lambda e: e["event"] == "terminal-link-refused" and e["t"] >= t, "row 8 refused",
+                                  after=t)
+        watch_on(t, 1.5)  # the subject: no lane opens
+        seen["t8_end"] = time.time()
+        # Two asks back to back, with no click between (the page's
+        # open-link twice, as two Ctrl-clicks would send): the second
+        # replaces the first with no dismissal, and Open opens the second.
+        if not back_to_terminal(st):
+            return
+        t = seen["trace"] = st.send("open-link", f"file://{fpath}?raceA")
+        st.send("open-link", f"file://{fpath}?raceB")
+        seen["race_asks"] = wait_until(lambda: [e for e in events(CURRENT["log"]) if e["event"] == "terminal-link-asked"
+                                                and e["t"] >= t][1:2], "both asked", alive=CURRENT.get("proc"))
+        o = options_until(st, lambda o: "?raceB" in (o.get("notice") or "") and (o.get("askButtons") or {}).get("open"),
+                          "the second question shown")
+        if o:
+            bx, by = o["askButtons"]["open"]
+            xdo("mousemove", "--window", wid, str(int(rect[0] + bx)), str(int(rect[1] + by)), "click", "1")
+        seen["race_opened"] = logged(lambda e: e["event"] == "terminal-link" and e["t"] >= t, "the second opened", after=t)
+        seen["race_end"] = time.time()
+
+    log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": BASH})
+    ev = events(log) if log else []
+    srv = server_log()
+    between = lambda a, b, name: [e for e in ev if e["event"] == name and seen.get(a, 0) <= e["t"] < seen.get(b, 0)]
+    plain_opened = between("plain", "plain_end", "terminal-link") + between("plain", "plain_end", "entry-opened")
+    check("D249: a plain click on a URL in a terminal opens nothing (no link, no new page, nothing asked)",
+          bool(seen.get("plain_end")) and not plain_opened
+          and not [e for e in srv if e["path"] == "/tl-plain" and e["t"] < seen.get("plain_end", 0)], plain_opened)
+    sel = (seen.get("selected") or {}).get("selection") or ""
+    check("D249: a plain drag across a URL selects its text", sel.startswith("https://pu"), sel)
+    hp, hc, hu = seen.get("hover_plain") or {}, seen.get("hover_ctrl") or {}, seen.get("hover_up") or {}
+    check("D249: over a link with Ctrl held, the pointer is the hand and the link is underlined",
+          hc.get("linkCursor") == "pointer" and hc.get("linkUnderlined") is True, hc)
+    check("D249: ... and once Ctrl is let go, neither (nor before it was held)",
+          hu.get("linkCursor") not in (None, "pointer") and hu.get("linkUnderlined") is False
+          and hp.get("linkCursor") != "pointer" and hp.get("linkUnderlined") is False, (hp, hu))
+    l0 = seen.get("link0")
+    check("D249: Ctrl-click on a URL in the text opens it in a new lane that is selected, at that address",
+          bool(l0) and l0["detail"]["url"] == "https://public.test:8443/tl-plain" and bool(seen.get("asked0"))
+          and bool(seen.get("loaded0")) and bool(seen.get("arrange0")), (l0, seen.get("lane0"), seen.get("arrange0")))
+    stopped = [e for e in ev if e["event"] == "entry-stopped" and e["detail"]["entry"] == "e1"]
+    check("D249: ... and the terminal keeps running (never stopped)", bool(seen.get("t6")) and not stopped, stopped)
+    l1 = seen.get("link1")
+    text_asked = [e["path"] for e in srv if e["path"] == "/tl-osc-text"]
+    check("D249: Ctrl-click on an OSC 8 link opens its target, never its shown text",
+          bool(l1) and l1["detail"]["url"] == "https://public.test:8443/tl-osc" and bool(seen.get("asked1"))
+          and not text_asked, (l1, text_asked))
+    js = between("t2", "t2_end", "terminal-link") + between("t2", "t2_end", "terminal-link-refused") \
+        + between("t2", "t2_end", "entry-opened") + between("t2", "t2_end", "error-page")
+    check("D249: Ctrl-click on a javascript: OSC 8 link opens nothing (nothing sent, no lane, nothing asked)",
+          bool(seen.get("t2_end")) and not js and not [e for e in srv if e["path"] == "/tl-js"], js)
+    r3, n3 = seen.get("refused3"), (seen.get("notice3") or {}).get("detail") or {}
+    lane3 = between("t3", "t3_end", "entry-opened") + between("t3", "t3_end", "error-page")
+    check("D249: a link the address field refuses (plain HTTP) is refused as typed, with its notice, and no lane is made",
+          bool(r3) and r3["detail"]["url"] == "http://public.test/tl-http" and "PlainHttp" in r3["detail"]["why"]
+          and n3.get("detail", "").startswith("Refused: plain HTTP") and bool(seen.get("t3_end")) and not lane3,
+          (r3 and r3["detail"], n3, lane3))
+    check("D249, D88: a file: link opens as a typed file: address does on Linux (the page reports itself)",
+          bool(seen.get("reported4")) and commits(log, lambda u: u == fpage) != [], commits(log, lambda u: u.startswith("file:")))
+    untrusted = [e for e in srv if e["path"] == "/auth?n=tl"]
+    lane5 = [e for e in ev if e["event"] in ("entry-opened", "error-page")
+             and seen.get("t5", float("inf")) <= e["t"] < seen.get("t5", 0) + 1.0]
+    check("D249: untrusted, a link with a password is refused as typed: the password notice, no lane, never asked",
+          bool(seen.get("refused5")) and bool(seen.get("notice5")) and not untrusted and not lane5,
+          (seen.get("refused5"), seen.get("notice5"), untrusted, lane5))
+    a6 = seen.get("asked6")
+    check("D249: trusted, the same link opens with the name and password as its sign-in, as typed",
+          bool(a6) and a6.get("auth") == want_auth and bool(seen.get("signed6")), (a6, seen.get("signed6")))
+    tg, tgo = seen.get("target1") or {}, seen.get("target_gone") or {}
+    check("D249 (the Human, 2026-12-08): hovering an OSC 8 link shows its target address, not its shown text, "
+          "and leaving it hides it", tg.get("linkTarget") == "https://public.test:8443/tl-osc"
+          and "linkTarget" in tgo and tgo.get("linkTarget") is None, (tg.get("linkTarget"), tgo.get("linkTarget")))
+    q4 = seen.get("question4") or {}
+    early4 = between("t4d", "t4d_end", "terminal-link") + between("t4d", "t4d_end", "entry-opened")
+    check("D249: a file: link asks first, its notice naming the full target with Open and Dismiss, "
+          "and Dismiss opens nothing",
+          bool(seen.get("asked4d")) and fpage in (q4.get("notice") or "") and bool(seen.get("dismissed4"))
+          and bool(seen.get("t4d_end")) and not early4
+          and not [e for e in srv if e["path"] == "/report/file-page-loaded?tl" and e["t"] < seen.get("t4d_end", 0)],
+          (q4.get("notice"), early4))
+    a4 = seen.get("asked4")
+    opened4 = [e for e in ev if e["event"] == "terminal-link" and a4 and e["t"] >= a4["t"]][:1]
+    check("D249: ... and Open opens it, once asked, in a new lane (the page reports itself)",
+          bool(a4) and bool(opened4) and opened4[0]["detail"]["url"] == fpage and bool(seen.get("reported4")),
+          (a4 and a4["detail"], opened4))
+    q6 = seen.get("q6")
+    check("D249: a local-machine link (trusted, with its sign-in) asks first, and opens on Open",
+          bool(q6) and q6["detail"]["url"].startswith("http://ub-user:ub-pass@localhost:8080/auth?n=tt")
+          and bool(seen.get("asked6")), q6 and q6["detail"])
+    asked_public = [e["detail"]["url"] for e in ev if e["event"] == "terminal-link-asked" and "public.test" in e["detail"]["url"]]
+    check("D249: a public https link never asks (rows 0 and 1 opened straight away)", not asked_public, asked_public)
+    for key, want in [("target0", "https://public.test:8443/tl-plain"),
+                      ("target5", "Won't open: http://ub-user:•••@localhost:8080/auth?n=tl\n"),
+                      ("target9", "Won't open: https://evil⟨U+202E⟩tset.public.test/\nIt holds")]:
+        got = (seen.get(key) or {}).get("linkTarget") or ""
+        exact = key == "target0"
+        check(f"D249: hovering shows {want!r}{'' if exact else ' and why'}",
+              got == want if exact else got.startswith(want) and len(got) > len(want) + 10, got)
+    tab_typed = between("t4tab", "t4tab_end", "terminal-input") + between("t4tab", "t4tab_end", "terminal-link")
+    check("D249: by the keyboard, F6 then Tab moves to Dismiss and Space presses it: nothing opens, nothing is typed",
+          bool(seen.get("tab_dismissed")) and bool(seen.get("t4tab_end")) and not tab_typed, tab_typed)
+    st_typed = between("t4st", "t4st_end", "terminal-input")
+    check("D249: ... and Shift+Tab moves back to Open (Shift alone doesn't leave the question), Space opens it, "
+          "and nothing reaches the shell", bool(seen.get("st_opened")) and not st_typed, st_typed)
+    dbl_open = between("tdbl", "tdbl_end", "terminal-link") + [e for e in server_log() if e["path"].endswith("?dbl")]
+    open_presses = [e["detail"]["len"] for e in ev if e["event"] == "ipc-dropped"
+                    and e["detail"]["page"] == "/terminal.html"
+                    and seen.get("tdbl", float("inf")) <= e["t"] < seen.get("tdbl_end", 0)]
+    check("D249: control: the double-click's second press landed on Open, as a double click's (count 2)",
+          len('{"type":"test-open-pressed-xx"}') in open_presses, open_presses)
+    da = seen.get("dbl_asked")
+    check("D249: control: the double-click's question came before its second press (250 ms after the first)",
+          bool(da) and da["t"] < seen.get("tdbl", 0) + 0.25, da and round(da["t"] - seen.get("tdbl", 0), 3))
+    check("D249: a Ctrl double-click on a link under Open: the question shows, and the second press, on Open, "
+          "opens nothing", bool(seen.get("dbl_asked")) and bool(seen.get("tdbl_end")) and not dbl_open
+          and "?dbl" in ((seen.get("dbl_still") or {}).get("notice") or ""), (dbl_open, seen.get("dbl_still")))
+    press_open = between("tpress", "tpress_end", "terminal-link") + [e for e in server_log() if e["path"].endswith("?press")]
+    pd, pa = seen.get("press_down"), seen.get("press_asked")
+    check("D249: control: the press reached Open before its question was replaced",
+          bool(pd) and bool(pa) and pd["t"] < pa["t"], (pd, pa))
+    check("D249: a press that began on Open before its question was replaced opens nothing when released",
+          bool(seen.get("press_asked")) and bool(seen.get("tpress_end")) and not press_open
+          and "?press" in ((seen.get("press_still") or {}).get("notice") or ""), (press_open, seen.get("press_still")))
+    r9 = seen.get("refused9")
+    check("D249: a link holding a bidi override opens nothing (refused)", bool(r9), r9)
+    st4 = seen.get("still4") or {}
+    esc_typed = between("t4esc", "t4esc_end", "terminal-input")
+    check("D249: a key typed while a question shows goes to the shell and leaves the question up; Escape dismisses "
+          "it and isn't typed", bool(seen.get("typed4")) and bool(st4.get("notice")) and bool(seen.get("esc4"))
+          and bool(seen.get("t4esc_end")) and not esc_typed, (st4.get("notice"), seen.get("esc4"), esc_typed))
+    check("D249: a click elsewhere in the terminal dismisses the question", bool(seen.get("click4")), seen.get("click4"))
+    lane6f = between("t6f", "t6f_end", "entry-opened") + between("t6f", "t6f_end", "terminal-link")
+    check("D249: asked while trusted, then flipped untrusted: Open checks again and refuses the password, no lane",
+          bool(seen.get("again6")) and bool(seen.get("again6_notice")) and bool(seen.get("t6f_end")) and not lane6f,
+          (seen.get("again6"), lane6f))
+    q6n = (seen.get("question6") or {}).get("notice") or ""
+    check("D249: the question masks a password (ub-user:•••@), never shows it",
+          "ub-user:•••@localhost:8080/auth?n=tt" in q6n and "ub-pass" not in q6n, q6n)
+    q4n = q4.get("notice") or ""
+    check("D249: each question says where its link leads, in the words Rust sends: a file on this computer, or "
+          "this computer or the local network",
+          q4n.startswith("This link leads to a file on this computer:\n")
+          and q6n.startswith("This link leads to this computer or your local network:\n"), (q4n, q6n))
+    race_asks = [e["detail"]["url"][-6:] for e in ev if e["event"] == "terminal-link-asked"
+                 and seen.get("trace", float("inf")) <= e["t"] < seen.get("race_end", 0)]
+    race_dismissed = between("trace", "race_end", "terminal-link-dismissed") \
+        + between("trace", "race_end", "terminal-link-answer-stale")
+    ro = seen.get("race_opened")
+    check("D249: two asks back to back: the second replaces the first with no dismissal (none heard, stale or not), "
+          "and Open opens the second",
+          race_asks == ["?raceA", "?raceB"] and not race_dismissed and bool(ro)
+          and ro["detail"]["url"].endswith("?raceB"), (race_asks, race_dismissed, ro and ro["detail"]))
+    l7 = seen.get("link7")
+    check("D249: row 7, Ctrl-clicked and opened on Open, opens at the plain local address",
+          bool(l7) and bool(seen.get("reported7")) and l7["detail"]["url"].endswith("?osc"), l7 and l7["detail"])
+    cs = (seen.get("ctrl_selected") or {}).get("selection") or ""
+    ctrl_opened = between("ctrl_drag", "ctrl_drag_end", "terminal-link") + between("ctrl_drag", "ctrl_drag_end", "entry-opened")
+    check("D249: a drag with Ctrl held across a link selects its text and opens nothing",
+          cs.startswith("https://pu") and bool(seen.get("ctrl_drag_end")) and not ctrl_opened, (cs, ctrl_opened))
+    l7 = seen.get("link7")
+    check("D249: an OSC 8 file: link naming this machine (as ls --hyperlink writes it) opens as the local address",
+          bool(l7) and l7["detail"]["url"] == "file://" + fpath + "?osc" and bool(seen.get("reported7"))
+          and commits(log, lambda u: u == "file://" + fpath + "?osc") != [], l7 and l7["detail"])
+    r8 = seen.get("refused8")
+    late8 = between("t8", "t8_end", "entry-opened") + between("t8", "t8_end", "terminal-link")
+    check("D249: an OSC 8 file: link to another host is refused and opens nothing",
+          bool(r8) and r8["detail"]["url"].startswith("file://other.invalid/") and bool(seen.get("t8_end")) and not late8,
+          (r8 and r8["detail"], late8))
+
+
 def scenario_pane_and_navigator():
     """M2 and M3: the rows-pane button opens and closes the pane, which leaves
     nothing on screen when closed; New; a refused typed address makes no
@@ -6727,6 +8810,15 @@ def scenario_test_hooks():
 #   main-load-failed {entry, url, domain, code, before_commit}   url: the address whose
 #                                 load failed; domain, code: WebKit's error (O7, D174)
 #   screen {entry, text}; paste {entry, accepted, ...}
+#   terminal-drop {entry, bytes}; terminal-selection {entry, bytes}   W1
+#                                 (D221, D222): the text a drop onto a
+#                                 terminal types, or the primary selection a
+#                                 middle-click asked for, handed to its page
+#                                 to paste (its paste event follows)
+#   terminal-drop-refused {entry}; terminal-selection-refused {entry};
+#   terminal-selection-stale {entry}   a drop or a selection refused before
+#                                 reaching the page (its notice follows), or
+#                                 a selection's reply for an older click
 #   address        {url, domain, notice, terminal}   for the focused page
 #   layout         {width, height, bar, content}     content: the applied
 #                                 bounds of the selected row's first (left,
@@ -6834,6 +8926,18 @@ def scenario_test_hooks():
 #            of the shell's output.
 #   terminal-resize {entry, cols, rows}  a terminal's page reported its new
 #            size (and the shell is told it).
+#
+# Added for the terminal's settings:
+#   notices gains {buttons}: [[id, [label, ...]], ...], each notice's
+#            button labels (the older-settings questions).
+#   shell-started {entry, argv, login}  the program a terminal runs, with
+#            its arguments (the account's shell's path alone when none is
+#            set), and whether it is started as a login shell.
+#   shell-fell-back {entry, shell, why}  the Shell setting couldn't be run
+#            as a terminal started; it runs the account's shell.
+#   terminal-font {entry, family, size}  a terminal's page told its font.
+#   terminal-options {entry, options}  the `terminal-options` step's answer:
+#            {fontFamily, fontSize, cols, rows} as xterm.js holds them.
 #
 # Live steps (MAKO_TEST_STEPS, the Steps class): the same targets as the
 # script's, sent by the harness when it has seen what each must follow,
@@ -9758,10 +11862,10 @@ def drag(x1, y1, x2, y2, start=DRAG_START):
 
 
 def drag_onto(view, x1, y1, x2, y2, start=DRAG_START, told="drag-over"):
-    """`drag`, onto a view that takes drops from outside it (`view`: "bar"
-    or "launcher"), released only once that view has been told of the
-    drag's motion over it (drag-over). With `told` "drag-refused", onto one
-    of our views that refuses drags (the terminal, the pane), released
+    """`drag`, onto a view that takes drops from outside it (`view`: "bar",
+    "launcher" or, D221, "terminal"), released only once that view has been
+    told of the drag's motion over it (drag-over). With `told` "drag-refused", onto one
+    of our views that refuses drags (the pane), released
     once it has refused the drag's motion over it. Given `told` as a
     function of the drag's start time returning what shows it (such as a
     page's report of the drag over it), once that shows it. GTK sends a view a drag's motions
@@ -9901,9 +12005,13 @@ def scenario_outside_drops():
     """T8, D7, D45, B15: a text, a file URI and a link dragged in from
     another program, and (M4 T4) a file dragged natively, as a file manager
     does, reach no trusted view's page: the address field (then Return,
-    which would send what was dropped), a terminal, and the pane.
+    which would send what was dropped), a terminal, and the pane. The pane
+    refuses them. W1 (D221): the terminal takes each (drag-over, never
+    drag-refused; the source told copy), and each reaches it as the text it
+    types (terminal-drop: the text, the file URI's and the native file's
+    quoted paths, the link's address quoted too); terminal-drops has the rest.
     The drag source is the T1 spike's source window (a second process), and
-    the source is told no drop happened. Each drag is matched to the item
+    the source is told no drop happened on the pane. Each drag is matched to the item
     the source reports it ended, so a moved layout can't swap them.
     M5 T12: the address field now takes a link or text natively (still
     never its page): with e1 focused, the link opens in e1, the text (not
@@ -10027,9 +12135,10 @@ def scenario_outside_drops():
                     # page under the bar, so a drop missed its view. (Under
                     # load, before these waits, the bar's and the page's
                     # drops missed their views in runs of 0ae37b5 too.)
-                    # Onto the terminal or the pane, released once it has
-                    # refused the drag (B45: the pane logged no refusal of
-                    # the native file's drag).
+                    # Onto the terminal, released once it has the drag's
+                    # motion (it takes drops, D221), as the bar; onto the
+                    # pane, once it has refused the drag (B45: the pane
+                    # logged no refusal of the native file's drag).
                     if view == "bar" or view.startswith("launcher"):
                         drag_onto("launcher" if view.startswith("launcher") else "bar", *at, *to(x, y))
                     elif view.startswith("page"):
@@ -10042,7 +12151,9 @@ def scenario_outside_drops():
                         drag_onto(view, *at, *to(x, y), told=lambda t0: next(
                             (e for e in server_log() if e["path"].startswith("/report/drop-target-drag?")
                              and e["t"] >= t0), None))
-                    elif view in ("terminal", "pane"):
+                    elif view == "terminal":
+                        drag_onto(view, *at, *to(x, y))
+                    elif view == "pane":
                         drag_onto(view, *at, *to(x, y), told="drag-refused")
                     else:
                         drag(*at, *to(x, y))
@@ -10397,7 +12508,20 @@ def scenario_outside_drops():
                 check("M5 Q10: the source is told the native file was copied on the bar, which takes a file",
                       effects.get(("bar", "native")) == "copy", effects)
             continue
-        if view not in ("terminal", "pane"):
+        if view == "terminal":
+            # W1 (D221): the terminal takes each, as the text it pastes.
+            typed = {"text": "outside-text", "file": "'/etc/hostname' ", "link": "'https://example.invalid/outside' ",
+                     "native": f"'{dropped}' "}[kind]
+            took = [e["detail"] for e in ev if e["event"] == "terminal-drop" and t0 <= e["t"]
+                    and e["t"] <= t1 + WAIT and e["detail"].get("entry") == "e5"]
+            check(f"D221: the terminal takes the outside {kind} drag (drag-over, never drag-refused, during it)",
+                  not any(v == view and t0 <= t <= t1 for v, t in refused), refused)
+            check(f"D221: the source is told the {kind} was copied onto the terminal",
+                  effects.get((view, kind)) == "copy", effects)
+            check(f"D221: the {kind} dropped on the terminal reaches it as {typed!r}",
+                  took[:1] == [{"entry": "e5", "bytes": len(typed.encode())}], took)
+            continue
+        if view != "pane":
             continue
         kind = {"native": "native file"}.get(kind, kind)
         check(f"the {view} refuses the outside {kind} drag (drag-refused logged during it)",
@@ -17427,31 +19551,37 @@ XENV = {"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}
 
 
 class Clipboard:
-    """The display's system clipboard (CLIPBOARD selection), seen with
-    xclip from outside the browser. `seed` makes xclip own it with a text,
-    so that "unchanged" means something; `read` returns what its owner
-    gives now, or None when nothing owns it."""
-    def __init__(self):
+    """The display's system clipboard (CLIPBOARD selection), or with
+    `primary` its primary selection (PRIMARY, what a middle-click pastes),
+    seen with xclip from outside the browser. `seed` makes xclip own it
+    with a text, so that "unchanged" means something; `read` returns what
+    its owner gives now, or None when nothing owns it."""
+    def __init__(self, primary=False):
         self.owner = None
+        self.primary = primary
+        self.name = "primary" if primary else "clipboard"
 
-    def seed(self, text):
+    def seed(self, text, raw=None):
         """Seeds the clipboard: xclip is given the text and, once the X
         server reports the clipboard's owner changed to another window
-        (XFixes), a read must give the text back; returns whether it did."""
+        (XFixes), a read must give the text back; returns whether it did.
+        With `raw`, bytes given as UTF8_STRING instead (text then None),
+        which may not be UTF-8: only the owner's change is waited for."""
         self.stop()
-        old = XCONN.clipboard_owner()
-        self.owner = subprocess.Popen(["xclip", "-selection", "clipboard", "-quiet", "-i"], env=XENV,
+        old = XCONN.clipboard_owner(self.primary)
+        target = ["-t", "UTF8_STRING"] if raw is not None else []
+        self.owner = subprocess.Popen(["xclip", "-selection", self.name, *target, "-quiet", "-i"], env=XENV,
                                       stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL)
-        self.owner.stdin.write(text.encode())
+        self.owner.stdin.write(raw if raw is not None else text.encode())
         self.owner.stdin.close()
-        owned = wait_until(lambda: XCONN.clipboard_owner() not in (0, old), "xclip to own the clipboard",
+        owned = wait_until(lambda: XCONN.clipboard_owner(self.primary) not in (0, old), f"xclip to own the {self.name}",
                            x=True, pids=[self.owner.pid])
-        return bool(owned) and self.read() == text
+        return bool(owned) and (raw is not None or self.read() == text)
 
     def read(self):
         try:
-            r = subprocess.run(["xclip", "-selection", "clipboard", "-o"], env=XENV,
+            r = subprocess.run(["xclip", "-selection", self.name, "-o"], env=XENV,
                                capture_output=True, text=True, timeout=5)
         except subprocess.TimeoutExpired:
             return None
@@ -29434,11 +31564,13 @@ def scenario_favicons():
 # It holds D180's settings, kept in settings.toml in the data folder
 # beside navigator.toml: the Home address (empty for the launcher), the
 # Downloads folder (with Choose…, the system's folder chooser), the
-# Default zoom (T5's steps), Terminal: Option as Meta (the Mac's only) and
+# Default zoom (T5's steps), Terminal: Shell, Font and its size (W1) and
+# Option as Meta (the Mac's only) and
 # the block lists' Check for updates now with when they last updated. The
 # browser window's minimum width is 600 (D198). The events the scenarios
 # read:
 #   settings {open, home, downloads, zoom, option_as_meta, lists_updated,
+#             shell, terminal_font, terminal_fonts, terminal_font_size,
 #             checking, notice, trust}  the state sent to the window's page,
 #                                       and whether the window is open;
 #                                       trust: [[member, setting]] (M6 T28)
@@ -29473,13 +31605,14 @@ GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
 # px, the Human, 2026-12-05), then the taller of its two panels, Trust's:
 # 8 px above and below its two groups, each under a 28 px heading (M6
 # T35), Trust's note, At launch and its four members' rows, and the block
-# lists'. General's panel (General's four rows; Terminal's group is the
-# Mac's only) is shorter, so it shows empty ground under it.
+# lists'. General's panel (General's four rows, then Terminal's Shell and
+# Font; its Option as Meta is the Mac's only) is shorter, so it shows
+# empty ground under it.
 SETTINGS_SIZE = (400, 38 + 8 + 2 * 28 + 6 * 44 + 56 + 8)
 # Its tabs, in order, and the groups each one's panel holds on Linux (M6
 # T35): each a role=group labelled by its heading's id.
 SETTINGS_TABS = ("general", "trust")
-SETTINGS_TAB_GROUPS = {"general": (("general-head", "General"),),
+SETTINGS_TAB_GROUPS = {"general": (("general-head", "General"), ("terminal-head", "Terminal")),
                        "trust": (("trust-head", "Trust"), ("lists-head", "Block lists"))}
 SETTINGS_GROUPS = SETTINGS_TAB_GROUPS["general"] + SETTINGS_TAB_GROUPS["trust"]
 # Which group each of the window's elements sits in on Linux (M6 T35), by
@@ -29490,6 +31623,8 @@ SETTINGS_MEMBERSHIP = {
     "button#choose-downloads": "general-head", "p#downloads-notice": "general-head", "select#zoom": "general-head",
     "select#appearance": "general-head",
     "div#option-row": "terminal-head", "div#terminal-head": "terminal-head", "input#option-as-meta": "terminal-head",
+    "input#shell": "terminal-head", "p#shell-notice": "terminal-head", "select#terminal-font": "terminal-head",
+    "select#terminal-font-size": "terminal-head",
     "div#trust-head": "trust-head", "span#trust-note": "trust-head", "select#trust-blocking": "trust-head",
     "select#trust-site-data": "trust-head", "select#trust-history": "trust-head",
     "select#trust-address-passwords": "trust-head", "select#trust-at-launch": "trust-head",
@@ -29686,14 +31821,16 @@ def inside_all(items, names, place):
 # The window's controls and lines on Linux, by the tab whose panel holds
 # them (the Human, 2026-12-05).
 SETTINGS_TAB_CONTROLS = {
-    "general": ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance"),
+    "general": ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance",
+                "input#shell", "select#terminal-font", "select#terminal-font-size"),
     "trust": ("span#trust-note", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
               "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists", "span#lists-updated"),
 }
 # What Tab goes round on each tab, from the shown tab, on Linux: the tab,
 # then its panel's controls that take the keyboard, in the page's order.
 SETTINGS_TAB_ORDER = {
-    "general": ("button#tab-general", "input#home", "button#choose-downloads", "select#zoom", "select#appearance"),
+    "general": ("button#tab-general", "input#home", "button#choose-downloads", "select#zoom", "select#appearance",
+                "input#shell", "select#terminal-font", "select#terminal-font-size"),
     "trust": ("button#tab-trust", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
               "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists"),
 }
@@ -30162,7 +32299,8 @@ def scenario_settings():
         heads = [f"div#{h}" for h, _ in SETTINGS_TAB_GROUPS[tab]]
         for n, ok, r in inside_all(shown, heads, SETTINGS_PLACE):
             check(f"{label}: the group heading {n} is shown, inside the window, on the {tab.capitalize()} tab", ok, r)
-    orders = {"general": ["div#tabs", "div#general-head", "input#home", "select#appearance"],
+    orders = {"general": ["div#tabs", "div#general-head", "input#home", "select#appearance", "div#terminal-head",
+                          "input#shell", "select#terminal-font"],
               "trust": ["div#tabs", "div#trust-head", "span#trust-note", "select#trust-history",
                         "select#trust-at-launch", "div#lists-head", "button#check-lists"]}
     for tab, shown in (("general", items), ("trust", trust_items)):
@@ -30178,13 +32316,14 @@ def scenario_settings():
           or groups)
     heads = re.findall(r'<div class="group-head" id="([\w-]+)">([^<]*)</div>', page)
     check(f"{label}: ... the headings are labels, not controls, named as asked",
-          [h for h in heads if h[0] != "terminal-head"] == list(SETTINGS_GROUPS)
-          and ("terminal-head", "Terminal") in heads, heads)
+          heads == list(SETTINGS_GROUPS), heads)
     first = seen.get("first") or {}
     check(f"{label}: it starts at the defaults: home the launcher, zoom 1, the system's Downloads folder, Option off, "
+          "the account's shell, the system's monospace font at 13 points, "
           "every member of the trust switch following it, At launch as it was at quit",
           first.get("home") == "" and first.get("zoom") == 1.0 and first.get("downloads") == str(system_folder)
           and first.get("option_as_meta") is False and first.get("trust") == TRUST_DEFAULTS
+          and first.get("shell") == "" and first.get("terminal_font") == "" and first.get("terminal_font_size") == 13
           and first.get("trust_at_launch") == "as-quit", first)
     clear = "rgba(0, 0, 0, 0)"
     check(f"{label}: the ☰ button shows nothing of the window: aria-expanded false, no ground",
@@ -30375,10 +32514,11 @@ def scenario_settings():
     # 7. A damaged value, and a navigator file holding the old settings page.
     bad = WORK / f"settings-bad-{time.time_ns()}"
     bad.mkdir()
-    # A current, version-3 file (the Human, 2026-12-04, Q1, D230), every key there: a
-    # version-1 file is written again at launch, its damage set aside.
-    text = (f'version = 3\nhome = "{SETTINGS_HOME}"\ndownloads = ""\nzoom = 1.3\nappearance = "system"\n'
-            'option-as-meta = false\ntrust-at-launch = "as-quit"\n\n[trust]\nblocking = "follow-trust"\n'
+    # A current, version-4 file (the Human, 2026-12-04, Q1, D230), every key there: an
+    # older file is written again at launch, its damage set aside.
+    text = (f'version = 4\nhome = "{SETTINGS_HOME}"\ndownloads = ""\nzoom = 1.3\nappearance = "system"\n'
+            'option-as-meta = false\nshell = ""\nterminal-font = ""\nterminal-font-size = 13\n'
+            'trust-at-launch = "as-quit"\n\n[trust]\nblocking = "follow-trust"\n'
             'history = "follow-trust"\nsite-data = "follow-trust"\naddress-passwords = "follow-trust"\n')
     (bad / "settings.toml").write_text(text)
     write_rows(bad, [("e2", ("e1", FIND_A, "page"), ("e3", "", "settings")), ("e5", ("e4", "", "settings"), None)])
@@ -31737,9 +33877,11 @@ def scenario_notice_launch_reads():
        couldn't be read (the other settings' problem).
     3. A version-1 settings.toml without trust-at-launch, kept trusted at
        quit: trusted (as at quit), no notice, and the file is written again
-       at once as version 3, trust-at-launch = "as-quit".
-    4. A version-3 settings.toml without trust-at-launch, kept trusted at
-       quit: damage, so untrusted with the notice."""
+       at once as version 4, trust-at-launch = "as-quit".
+    4. A version-4 settings.toml without trust-at-launch, kept trusted at
+       quit: damage, so untrusted with the notice. A version-3 one, which
+       required it too: untrusted, with the notice that asks (its buttons
+       are older-settings')."""
     reset_server_log()
     label = "notice launch reads"
     first = {}
@@ -31778,12 +33920,15 @@ def scenario_notice_launch_reads():
     check(f"{label}: ... and the Sidebar still says the file couldn't be read",
           any("Some settings couldn't be read" in (n or "") and "trust-at-launch" not in (n or "") for n in panes), panes)
 
-    for version, name in [(1, "older"), (3, "current")]:
+    v3 = 'version = 3\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n\n[trust]\n' \
+         'address-passwords = "follow-trust"\nblocking = "follow-trust"\nhistory = "follow-trust"\n' \
+         'site-data = "follow-trust"\n'
+    v4 = v3.replace("version = 3\n", "version = 4\n").replace(
+        'option-as-meta = false\n', 'option-as-meta = false\nshell = ""\nterminal-font = ""\nterminal-font-size = 13\n')
+    for version, name in [(1, "older"), (3, "version-3"), (4, "current")]:
         run = {}
         data = WORK / f"notice-{name}-{time.time_ns()}"
-        text = 'version = 3\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n\n[trust]\n' \
-               'address-passwords = "follow-trust"\nblocking = "follow-trust"\nhistory = "follow-trust"\n' \
-               'site-data = "follow-trust"\n' if version == 3 else 'version = 1\nzoom = 1.5\n'
+        text = {1: 'version = 1\nzoom = 1.5\n', 3: v3, 4: v4}[version]
         write_unread_launch(data, text)
 
         def run3(st, run=run):
@@ -31800,14 +33945,451 @@ def scenario_notice_launch_reads():
         if version == 1:
             check(f"{label}: a version-1 file without trust-at-launch launches as at quit (trusted), with no notice",
                   addr.get("trust") == "trusted" and added == [], (addr.get("trust"), added))
-            check(f"{label}: ... and is written again at once as version 3, its zoom kept, trust-at-launch as-quit",
-                  written.startswith("version = 3\n") and 'trust-at-launch = "as-quit"' in written and "zoom = 1.5" in written,
+            check(f"{label}: ... and is written again at once as version 4, its zoom kept, trust-at-launch as-quit",
+                  written.startswith("version = 4\n") and 'trust-at-launch = "as-quit"' in written and "zoom = 1.5" in written,
                   written)
+        elif version == 3:
+            # Version 3 required trust-at-launch (D230): its lack asks (the
+            # Human's ruling on W1's review): untrusted, and a notice with
+            # the setting's two choices (older-settings presses them).
+            check(f"{label}: a version-3 file without trust-at-launch launches untrusted, with the notice that asks",
+                  addr.get("trust") == "untrusted" and added == ["setting-missing"], (addr.get("trust"), added))
+            check(f"{label}: ... and is left as it is until answered", written == text, written)
         else:
-            check(f"{label}: a version-3 file without trust-at-launch is damaged: untrusted, with the notice",
+            check(f"{label}: a version-4 file without trust-at-launch is damaged: untrusted, with the notice",
                   addr.get("trust") == "untrusted" and added == ["trust-at-launch"], (addr.get("trust"), added))
             check(f"{label}: ... and is left as it is", written == text, written)
 
+
+
+def scenario_older_settings():
+    """Older settings (the Human's ruling, D230): a settings.toml of an
+    earlier version that lacks a key its version required (D230's rule:
+    for version 3, trust-at-launch and each [trust] member) launches the
+    safe way, and a notice says what was missing, with the setting's own
+    choices; the answer is saved as version 4, and the next launch asks
+    nothing. A whole version-3 file is moved to version 4 silently.
+
+    1. Version 3 without trust-at-launch, trusted at quit: untrusted, the
+       notice "A setting was missing" with Keep untrusted at launch and Use
+       "as it was at quit". Each button, in a run of its own: the file is
+       written as version 4 with its answer; relaunched trusted at quit,
+       no notice, untrusted (Keep) or trusted (as it was at quit).
+    2. Version 3 without the history member: it is "always-safer" and
+       its notice offers Keep "Never record" and Follow the trust switch;
+       Follow saves follow-trust.
+    2b. Unanswered, Zoom changed: version 4 is written with the question
+       open (ask), and the next launch is untrusted with the notice again.
+    2c. Two missing, History set in Settings: History is settled, At
+       launch still asked at the next launch.
+    2d. A version-4 file whose ask is a string, not a list, beside
+       trust-at-launch = "as-quit": every trust setting asked (five
+       notices), untrusted, and the Sidebar says ask couldn't be read.
+    2e. A bad At launch and its open question: both notices; answering
+       the question takes the unread At launch notice away too.
+    3. A whole version-3 file: trusted, as at quit, no notice, written
+       again as version 4."""
+    label = "older-settings"
+    v3 = ('version = 3\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
+          'trust-at-launch = "as-quit"\n\n[trust]\naddress-passwords = "follow-trust"\nblocking = "follow-trust"\n'
+          'history = "follow-trust"\nsite-data = "follow-trust"\n')
+
+    def launch(data, what, answer=None, setting=None):
+        """One launch on `data`; presses `answer` on the setting-missing
+        notice if one comes, or else sends the Settings window's message
+        `setting` and waits for it to be saved. Returns (trust at launch,
+        notices added, what the run saw)."""
+        run = {}
+
+        def drive(st):
+            if not bar_ready():
+                return
+            run["address"] = logged(lambda e: e["event"] == "address", f"the bar's first state ({what})")
+            if setting is not None:
+                t = st.send("settings", setting)
+                run["saved"] = logged(is_event("settings-saved"), f"the setting saved ({what})", after=t)
+                return
+            if answer is None:
+                watch_on(time.time(), 0.5)  # the subject: whether a notice comes
+                return
+            n = logged(is_event("notice-added", kind="setting-missing"), f"the notice that asks ({what})")
+            run["notice"] = n and n["detail"]
+            state = n and logged(lambda e: e["event"] == "notices" and n["detail"]["id"] in e["detail"]["ids"],
+                                 f"the pane's notices ({what})")
+            run["buttons"] = state and dict((i, b) for i, b in state["detail"]["buttons"]).get(n["detail"]["id"])
+            t = n and st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": answer})
+            run["acted"] = t and logged(lambda e: e["event"] == "notice-action", f"the answer taken ({what})", after=t)
+            run["saved"] = t and logged(is_event("settings-saved"), f"the answer saved ({what})", after=t)
+
+        steps_run(None, drive, data_dir=data)
+        ev = events(CURRENT["log"])
+        addr = (run.get("address") or {}).get("detail") or {}
+        return addr.get("trust"), [e["detail"]["kind"] for e in ev if e["event"] == "notice-added"], run
+
+    # 1. trust-at-launch missing, each answer.
+    for answer, value, then in (("keep-safe", "always-untrusted", "untrusted"), ("use-default", "as-quit", "trusted")):
+        data = WORK / f"older-launch-{answer}-{time.time_ns()}"
+        text = v3.replace('trust-at-launch = "as-quit"\n', "")
+        write_unread_launch(data, text)
+        trust, added, run = launch(data, f"no trust-at-launch, {answer}", answer)
+        check(f"{label}: a version-3 file without trust-at-launch launches untrusted, though trusted at quit, with the "
+              "notice that asks", trust == "untrusted" and added == ["setting-missing"], (trust, added))
+        if answer == "keep-safe":
+            check(f"{label}: ... its buttons are the setting's own: Keep untrusted at launch, Use “as it was at quit”",
+                  run.get("buttons") == ["Keep untrusted at launch", "Use “as it was at quit”"], run.get("buttons"))
+            check(f"{label}: ... it says what it needs", "needs your choice for At launch" in ((run.get("notice") or {}).get("detail") or ""),
+                  run.get("notice"))
+        written = settings_file(data) or ""
+        check(f"{label}: {answer}: the answer is saved as version 4, trust-at-launch = \"{value}\"",
+              bool(run.get("saved")) and written.startswith("version = 4\n") and f'trust-at-launch = "{value}"\n' in written,
+              written)
+        write_unread_launch(data, None)  # trusted at quit again
+        trust2, added2, _ = launch(data, f"relaunched after {answer}")
+        check(f"{label}: {answer}: the next launch asks nothing, and starts {then}", trust2 == then and added2 == [],
+              (trust2, added2))
+
+    # 2. A member missing.
+    data = WORK / f"older-member-{time.time_ns()}"
+    write_unread_launch(data, v3.replace('history = "follow-trust"\n', ""))
+    trust, added, run = launch(data, "no history member", "use-default")
+    check(f"{label}: a version-3 file without the history member asks, the launch as at quit (trusted)",
+          trust == "trusted" and added == ["setting-missing"], (trust, added))
+    check(f"{label}: ... its buttons are the setting's own: Keep “Never record”, Follow the trust switch",
+          run.get("buttons") == ["Keep “Never record”", "Follow the trust switch"], run.get("buttons"))
+    written = settings_file(data) or ""
+    check(f"{label}: ... Follow saves it following the switch, as version 4",
+          written.startswith("version = 4\n") and 'history = "follow-trust"\n' in written, written)
+
+    # 2b. No answer: another setting changed first keeps the question.
+    data = WORK / f"older-unanswered-{time.time_ns()}"
+    write_unread_launch(data, v3.replace('trust-at-launch = "as-quit"\n', ""))
+    trust, added, run = launch(data, "unanswered, Zoom changed", setting={"type": "zoom", "level": 1.25})
+    written = settings_file(data) or ""
+    check(f"{label}: unanswered, a Zoom change saves version 4 with the question still open (ask), untrusted at launch",
+          bool(run.get("saved")) and written.startswith("version = 4\n") and 'ask = ["trust-at-launch"]\n' in written
+          and 'trust-at-launch = "always-untrusted"\n' in written and "zoom = 1.25\n" in written, written)
+    write_unread_launch(data, None)  # trusted at quit again
+    trust2, added2, _ = launch(data, "relaunched unanswered")
+    check(f"{label}: ... relaunched, still untrusted at launch, and the notice is back",
+          trust2 == "untrusted" and added2 == ["setting-missing"], (trust2, added2))
+
+    # 2c. Two missing: one set in Settings leaves the other asked.
+    data = WORK / f"older-two-{time.time_ns()}"
+    write_unread_launch(data, v3.replace('trust-at-launch = "as-quit"\n', "").replace('history = "follow-trust"\n', ""))
+    trust, added, run = launch(data, "two missing, History set in Settings",
+                               setting={"type": "trust", "member": "history", "link": "always-looser"})
+    written = settings_file(data) or ""
+    check(f"{label}: two missing ask twice; History set in Settings settles it alone",
+          added == ["setting-missing", "setting-missing"] and 'ask = ["trust-at-launch"]\n' in written
+          and 'history = "always-looser"\n' in written and 'trust-at-launch = "always-untrusted"\n' in written,
+          (added, written))
+    write_unread_launch(data, None)
+    trust2, added2, _ = launch(data, "relaunched after History set")
+    check(f"{label}: ... relaunched, At launch is still asked (untrusted, one notice)",
+          trust2 == "untrusted" and added2 == ["setting-missing"], (trust2, added2))
+
+    # 2d. A damaged ask (a string, not a list) beside a file saying as-quit:
+    # every trust setting asked, untrusted, and the damage said.
+    v4 = (v3.replace("version = 3\n", "version = 4\n")
+          .replace('option-as-meta = false\n', 'option-as-meta = false\nshell = ""\nterminal-font = ""\nterminal-font-size = 13\n')
+          .replace('trust-at-launch = "as-quit"\n', 'trust-at-launch = "as-quit"\nask = "trust-at-launch"\n'))
+    data = WORK / f"older-damaged-ask-{time.time_ns()}"
+    write_unread_launch(data, v4)
+    trust, added, _ = launch(data, "a damaged ask")
+    panes = [e["detail"].get("notice") or "" for e in events(CURRENT["log"]) if e["event"] == "pane"]
+    check(f"{label}: a damaged ask asks every trust setting (At launch and the four members), untrusted, though the "
+          "file says as-quit and the switch was trusted at quit",
+          trust == "untrusted" and added == ["setting-missing"] * 5, (trust, added))
+    check(f"{label}: ... and the Sidebar says the ask couldn't be read, the trust settings still to choose at their "
+          "safer values", any("ask (not a list)" in n and "trust settings still to choose are at their safer values" in n
+                              for n in panes), panes)
+
+    # 2e. A bad At launch too (hand-edited): both notices; the question's
+    # answer settles the launch's unread notice as well.
+    data = WORK / f"older-two-notices-{time.time_ns()}"
+    write_unread_launch(data, v4.replace('ask = "trust-at-launch"', 'ask = ["trust-at-launch"]')
+                        .replace('trust-at-launch = "as-quit"', 'trust-at-launch = "sometimes"'))
+    both = {}
+
+    def answer_both(st):
+        if not bar_ready():
+            return
+        tal = logged(is_event("notice-added", kind="trust-at-launch"), "the unread At launch notice")
+        ask = logged(is_event("notice-added", kind="setting-missing"), "the question")
+        both["seen"] = bool(tal and ask)
+        if not (tal and ask):
+            return
+        t = st.send("notices", {"type": "act", "id": ask["detail"]["id"], "action": "keep-safe"})
+        both["gone"] = logged(lambda e: e["event"] == "notice-gone" and e["detail"].get("id") == tal["detail"]["id"],
+                              "the unread At launch notice gone with the answer", after=t)
+
+    steps_run(None, answer_both, data_dir=data)
+    check(f"{label}: a bad At launch and its question give both notices; answering the question takes the other away",
+          both.get("seen") is True and bool(both.get("gone")), both)
+
+    # 3. A whole version-3 file.
+    data = WORK / f"older-whole-{time.time_ns()}"
+    write_unread_launch(data, v3)
+    trust, added, _ = launch(data, "a whole version-3 file")
+    written = settings_file(data) or ""
+    check(f"{label}: a whole version-3 file launches as at quit (trusted), with no notice",
+          trust == "trusted" and added == [], (trust, added))
+    check(f"{label}: ... and is written again at once as version 4, the terminal's settings at their defaults",
+          written.startswith("version = 4\n") and 'shell = ""\n' in written and "terminal-font-size = 13\n" in written, written)
+
+
+def terminal_options(st, what):
+    """Reads the focused terminal's xterm.js options (a terminal-options
+    step): {fontFamily, fontSize, cols, rows}, or None. The page runs the
+    browser's scripts in the order they were sent, so a read sent after a
+    terminal-font event sees the font that event told."""
+    t = st.send("terminal-options")
+    ev = logged(lambda e: e["event"] == "terminal-options", f"the terminal's options ({what})", after=t)
+    return ev and ev["detail"]["options"]
+
+
+def scenario_launcher_shell():
+    """The launcher's Terminal card names the shell a terminal made now
+    would run, the Shell setting's when it is set and runnable (Settings
+    › General › Terminal), and follows the setting as it changes. No test
+    shell is named for these runs (MAKO_TEST_SHELL unset), so the
+    browser's own choice is what shows. The account's shell is read here
+    as the browser reads it: no SHELL in its environment, so the account's
+    entry (its program's file name).
+
+    1. At launch, with the Shell field empty, the empty view's launcher
+       names the account's shell.
+    2. The Shell set to /usr/bin/dash: the launcher showing is sent its
+       state again, naming dash.
+    3. A launcher made then (New) names dash, and its Terminal button
+       starts /usr/bin/dash.
+    4. The Shell emptied: a launcher made then names the account's shell
+       again.
+    5. A run of its own, its settings.toml naming /bin/fsh, which isn't
+       there: the card names the account's shell, as a terminal would
+       run it."""
+    import pwd
+    account = os.path.basename(pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh")
+    seen = {}
+
+    def shells(after, entry):
+        return logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == entry and e["t"] >= after,
+                      f"the launcher {entry!r}'s state", after=after)
+
+    def drive(st):
+        if not bar_ready():
+            return
+        seen["start"] = shells(0, "")
+        t = time.time()
+        if not settings_step(st, {"type": "shell", "path": "/usr/bin/dash"}):
+            return
+        seen["set"] = shells(t, "")
+        t = time.time()
+        if handled(st, "bar", {"type": "new"}):
+            seen["new"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] != "" and e["t"] >= t,
+                                 "the new launcher's state", after=t)
+            entry = seen["new"] and seen["new"]["detail"]["entry"]
+            pressed = entry and press_terminal_button(st, "the new launcher's Terminal button")
+            seen["started"] = pressed and logged(lambda e: e["event"] == "shell-started" and e["t"] >= pressed,
+                                                 "the terminal's shell started", after=pressed)
+        # The launcher became a terminal: a new one shows the card again.
+        if settings_step(st, {"type": "shell", "path": ""}):
+            t = time.time()
+            if handled(st, "bar", {"type": "new"}):
+                seen["emptied"] = logged(lambda e: e["event"] == "launcher-state" and e["t"] >= t,
+                                         "a new launcher's state", after=t)
+
+    steps_run(None, drive)
+    sh = lambda k: ((seen.get(k) or {}).get("detail") or {}).get("shell")
+    check(f"launcher shell: at launch, with no Shell set, the Terminal card names the account's shell ({account})",
+          sh("start") == account, sh("start"))
+    check("launcher shell: the Shell set to /usr/bin/dash, the launcher showing names dash at once",
+          sh("set") == "dash", sh("set"))
+    started = (seen.get("started") or {}).get("detail") or {}
+    check("launcher shell: a launcher made then names dash, and its Terminal button starts /usr/bin/dash",
+          sh("new") == "dash" and started.get("argv") == ["/usr/bin/dash"], (sh("new"), started))
+    check("launcher shell: the Shell emptied, a launcher made then names the account's shell again",
+          sh("emptied") == account, sh("emptied"))
+    # 5. A Shell set to a program that isn't there.
+    data = WORK / f"launcher-shell-{time.time_ns()}"
+    data.mkdir()
+    (data / "settings.toml").write_text(
+        'version = 4\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
+        'shell = "/bin/fsh"\nterminal-font = ""\nterminal-font-size = 13\n'
+        'trust-at-launch = "as-quit"\n\n[trust]\naddress-passwords = "follow-trust"\nblocking = "follow-trust"\n'
+        'history = "follow-trust"\nsite-data = "follow-trust"\n')
+    missing = {}
+
+    def drive_missing(st):
+        if bar_ready():
+            missing["state"] = shells(0, "")
+    steps_run(None, drive_missing, data_dir=data)
+    got = ((missing.get("state") or {}).get("detail") or {}).get("shell")
+    check(f"launcher shell: a Shell that isn't there (/bin/fsh): the card names the account's shell ({account}), "
+          "as a terminal would run it", got == account, got)
+
+def scenario_terminal_settings():
+    """Settings › General › Terminal's Shell,
+    Font and its size, in settings.toml version 4.
+
+    1. A settings.toml (version 4) naming a copy of /bin/sh, under a name
+       of its own with a space in it, as the Shell, Liberation Mono and 20
+       points: Settings lists the installed monospace families
+       (fontconfig's, through pango); a new terminal runs that copy as a
+       login shell, as the account's shell is run ($0 is "-" and its name;
+       $SHELL names its path), and xterm.js has the font
+       and its size. Then, with the terminal running, the size and the
+       family are changed in Settings: the running terminal takes both
+       (xterm.js's options, and fewer columns at the larger size), and the
+       file holds them.
+    2. The Settings window refuses a Shell that isn't a program the account
+       can run (a file without its execute bit) or isn't a full path, says
+       why, and keeps the old one; a good one is taken and saved.
+    3. A settings.toml whose Shell isn't there: a new terminal runs the
+       account's shell (a command's output comes back), with a notice
+       naming the setting and the shell run instead."""
+    label = "terminal-settings"
+    data = WORK / f"terminal-settings-{time.time_ns()}"
+    data.mkdir()
+    # A program of its own name, not a script: a script's interpreter is
+    # given the script's path, not the name it was started under, so only
+    # a program shows the login shell's "-". A space in its path: the path
+    # is one argument.
+    script = data / "w1 shell"
+    shutil.copy("/bin/sh", script)
+    script.chmod(0o755)
+    plain = data / "not-a-program.sh"
+    plain.write_text("#!/bin/sh\necho no\n")
+    plain.chmod(0o644)
+
+    def settings_text(shell, family, size):
+        return (f'version = 4\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
+                f'shell = {json.dumps(shell)}\nterminal-font = {json.dumps(family)}\nterminal-font-size = {size}\n'
+                'trust-at-launch = "as-quit"\n\n[trust]\naddress-passwords = "follow-trust"\nblocking = "follow-trust"\n'
+                'history = "follow-trust"\nsite-data = "follow-trust"\n')
+    first = settings_text(str(script), "Liberation Mono", 20)
+    (data / "settings.toml").write_text(first)
+    seen = {}
+
+    def run1(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        seen["open"] = settings_by_key("for its font list")
+        seen["state"] = seen["open"] and settings_state(t, lambda d: d.get("open") is True, "the state as it opens")
+        if not seen["open"]:
+            return
+        t = time.time()
+        xdo("key", "Escape")
+        if not settings_closed(t, "by Escape"):
+            return
+        opened = new_terminal(st)
+        if not opened:
+            return
+        seen["started"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "shell-started"), None)
+        seen["ready font"] = logged(is_event("terminal-font", entry="e1"), "the font told as the page is ready")
+        st.send("type", 'echo "w1-zero=[$0] w1-shell=[$SHELL] w1-$((40+2))"\r')
+        seen["screen"] = screen_until(st, lambda t: "w1-42" in t, "the shell's answer")
+        seen["options"] = seen["ready font"] and terminal_options(st, "as started")
+        # A change while the terminal runs: the size first, then the family.
+        t = time.time()
+        seen["size step"] = settings_step(st, {"type": "terminal-font-size", "size": 28})
+        seen["size told"] = logged(lambda e: e["event"] == "terminal-font" and e["detail"]["size"] == 28,
+                                   "the new size told to the terminal", after=t)
+        seen["resized"] = logged(lambda e: e["event"] == "terminal-resize", "the terminal fitted again", after=t)
+        seen["bigger"] = seen["size told"] and terminal_options(st, "at 28 points")
+        t = time.time()
+        seen["family step"] = settings_step(st, {"type": "terminal-font", "family": "DejaVu Sans Mono"})
+        seen["family told"] = logged(lambda e: e["event"] == "terminal-font" and e["detail"]["family"] == "DejaVu Sans Mono",
+                                     "the new family told to the terminal", after=t)
+        seen["other family"] = seen["family told"] and terminal_options(st, "in DejaVu Sans Mono")
+        # 2. The Shell in the Settings window.
+        for name, path in (("plain", str(plain)), ("relative", "bin/sh"), ("good", "/bin/sh")):
+            t = time.time()
+            settings_step(st, {"type": "shell", "path": path})
+            seen[f"shell {name}"] = settings_state(t, what=f"the state after the {name} shell")
+        seen["written"] = settings_file(data)
+
+    steps_run(None, run1, data_dir=data)
+    ev = events(CURRENT["log"])
+    state = seen.get("state") or {}
+    fonts = state.get("terminal_fonts") or []
+    check(f"{label}: the Settings window lists the installed monospace families, alphabetically, each once",
+          "DejaVu Sans Mono" in fonts and "Liberation Mono" in fonts and fonts == sorted(set(fonts), key=lambda f: (f.lower(), f)),
+          fonts)
+    check(f"{label}: ... and shows the file's Shell, font and size",
+          (state.get("shell"), state.get("terminal_font"), state.get("terminal_font_size")) == (str(script), "Liberation Mono", 20),
+          state)
+    check(f"{label}: a new terminal starts the Shell setting's program, as one argument (a space in its path)",
+          (seen.get("started") or {}).get("argv") == [str(script)], seen.get("started"))
+    sc = seen.get("screen") or ""
+    flat = sc.replace("\n", "")  # the answer as one line: the terminal wraps it at its width
+    check(f"{label}: ... which runs as a login shell: $0 is -w1 shell, and $SHELL names its path",
+          "w1-42" in flat and "w1-zero=[-w1 shell]" in flat and f"w1-shell=[{script}]" in flat, sc[-400:])
+    check(f"{label}: ... logged as a login shell", (seen.get("started") or {}).get("login") is True, seen.get("started"))
+    ready = (seen.get("ready font") or {}).get("detail") or {}
+    check(f"{label}: the terminal's page is told the font as it is ready",
+          (ready.get("family"), ready.get("size")) == ("Liberation Mono", 20), ready)
+    o = seen.get("options") or {}
+    check(f"{label}: ... and xterm.js has it: Liberation Mono before the system's monospace fonts, at 20",
+          str(o.get("fontFamily", "")).startswith('"Liberation Mono", ') and "monospace" in str(o.get("fontFamily"))
+          and o.get("fontSize") == 20, o)
+    b = seen.get("bigger") or {}
+    check(f"{label}: a size changed in Settings reaches the running terminal: 28 points, fewer columns",
+          bool(seen.get("size told")) and b.get("fontSize") == 28 and isinstance(b.get("cols"), int)
+          and isinstance(o.get("cols"), int) and b["cols"] < o["cols"] and bool(seen.get("resized")), (o, b))
+    f = seen.get("other family") or {}
+    check(f"{label}: ... and so does a family: DejaVu Sans Mono, the size kept",
+          bool(seen.get("family told")) and str(f.get("fontFamily", "")).startswith('"DejaVu Sans Mono", ')
+          and f.get("fontSize") == 28, f)
+    for name, why in (("plain", "isn't a program this account can run"), ("relative", "is not a full path")):
+        st_ = seen.get(f"shell {name}") or {}
+        check(f"{label}: the Settings window refuses a Shell that {why}, says so, and keeps the old one",
+              "This can't be the shell" in (st_.get("notice") or "") and why in (st_.get("notice") or "")
+              and st_.get("shell") == str(script), st_)
+    good = seen.get("shell good") or {}
+    written = seen.get("written") or ""
+    check(f"{label}: a good Shell is taken", good.get("shell") == "/bin/sh" and not good.get("notice"), good)
+    check(f"{label}: settings.toml holds the changes as version 4",
+          written.startswith("version = 4\n") and 'shell = "/bin/sh"\n' in written
+          and 'terminal-font = "DejaVu Sans Mono"\n' in written and "terminal-font-size = 28\n" in written, written)
+    check(f"{label}: control: no shell fell back in this run",
+          not any(e["event"] == "shell-fell-back" for e in ev))
+
+    # 3. A Shell that isn't there.
+    data3 = WORK / f"terminal-settings-gone-{time.time_ns()}"
+    data3.mkdir()
+    (data3 / "settings.toml").write_text(settings_text("/no/such/shell", "", 13))
+    gone = {}
+
+    def run3(st):
+        if not bar_ready():
+            return
+        opened = new_terminal(st)
+        if not opened:
+            return
+        gone["notice"] = logged(is_event("notice-added", kind="shell-fell-back"), "the shell's notice")
+        gone["started"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "shell-started"), None)
+        st.send("type", "echo fallback-$((2+3))\r")
+        gone["screen"] = screen_until(st, lambda t: "fallback-5" in t.replace("echo fallback-$((2+3))", ""),
+                                      "the account's shell's output")
+        told = logged(is_event("terminal-font", entry="e1"), "the font told as the page is ready")
+        gone["options"] = told and terminal_options(st, "the defaults")
+
+    steps_run(None, run3, data_dir=data3)
+    notice = (gone.get("notice") or {}).get("detail") or {}
+    argv = (gone.get("started") or {}).get("argv") or []
+    check(f"{label}: a Shell that isn't there: the new terminal runs the account's shell",
+          len(argv) == 1 and argv[0] != "/no/such/shell" and "fallback-5" in (gone.get("screen") or ""),
+          (argv, (gone.get("screen") or "")[-200:]))
+    check(f"{label}: ... with a notice naming the setting, why, and the shell run instead",
+          notice.get("acknowledge") is True and "\"/no/such/shell\" isn't there" in (notice.get("detail") or "")
+          and bool(argv) and argv[0] in (notice.get("detail") or ""), notice)
+    o3 = gone.get("options") or {}
+    check(f"{label}: ... and at the defaults the terminal has the system's monospace fonts at 13 points",
+          str(o3.get("fontFamily", "")).startswith("ui-monospace") and o3.get("fontSize") == 13, o3)
+    check(f"{label}: ... the file is left as it was (nothing about it was damaged)",
+          settings_file(data3) == settings_text("/no/such/shell", "", 13), settings_file(data3))
 
 REPEAT_TARGET = "http://public.test:8080/nav-target-http"
 REPEAT_PAGE = "https://public.test:8443/nav-repeat?n=12&to=" + REPEAT_TARGET
@@ -41590,9 +44172,16 @@ SCENARIOS = {
     "old-data-folder": scenario_old_data_folder,
     "out-of-range-ids": scenario_out_of_range_ids,
     "terminal": scenario_terminal,
+    "terminal-settings": scenario_terminal_settings,
+    "launcher-shell": scenario_launcher_shell,
+    "older-settings": scenario_older_settings,
     "shell-end": scenario_shell_end,
     "address-after-last-terminal": scenario_address_after_last_terminal,
     "paste": scenario_paste,
+    "terminal-drops": scenario_terminal_drops,
+    "terminal-drops-sh": scenario_terminal_drops_sh,
+    "middle-click-paste": scenario_middle_click_paste,
+    "terminal-links": scenario_terminal_links,
     "pane-navigator": scenario_pane_and_navigator,
     "navigator-writes": scenario_navigator_writes,
     "page-changes": scenario_page_changes_wait_for_the_user,
@@ -41640,6 +44229,11 @@ SCENARIOS = {
     "plain-http": scenario_plain_http,
     "typed": scenario_typed_addresses,
     "typed-password": scenario_typed_password,
+    "page-file-links": scenario_page_file_links,
+    "page-file-links-more": scenario_page_file_links_more,
+    "page-file-links-cases": scenario_page_file_links_cases,
+    "page-file-links-behind": scenario_page_file_links_behind,
+    "page-file-links-modifiers": scenario_page_file_links_modifiers,
     "pdf": scenario_pdf,
     "address": scenario_address_field,
     "chrome-lock": scenario_chrome_lock,

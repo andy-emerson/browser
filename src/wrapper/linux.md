@@ -1219,7 +1219,16 @@ anchoring script's world only
 so the page's own world has no `window.webkit` of ours. A message is
 `"<copy> 0"`, `"<copy> 1"`, or `"<copy> 1 <x> <y>"`. A link the pointer is
 on is `"L"` then a tab, the link's address, a tab and its text (D218):
-that is kept for the lane opened behind, and is not a copy's report. The copies whose last
+that is kept for the lane opened behind, and is not a copy's report. A
+web page's `file:` link the user clicked is `"W"` and its fields
+(`wrapper::web_file_link`, `mod.md`): handed on (`file_link`, as
+`ViewEvent::WebFileLink`) only if the view shows an `http:` or `https:`
+page and the report names that page's address
+(`web_report_heard`, below), logged (`file-link`, how `web`), and not
+a copy's report either. WebKitGTK's script message doesn't say which
+frame sent it, so the script's own top-level check is backed here by
+the address: a frame's report names the frame's address, not the
+view's (the macOS handler asks for the main frame itself). The copies whose last
 message was a 1 are kept, except a 1 for a place at least a pixel from
 where the pointer now is on the screen, which was sent before that copy
 saw the pointer move. Where the pointer is comes from the widget's own
@@ -1256,10 +1265,134 @@ stopped, so the script learns from them as before. This is connected
 after every other press handler of the view (`wrapper/mod.md`), so a
 press held back still reaches those.
 
+`web_report_heard` is this handler's own check of a web page's `file:`
+link report (`wrapper::WebFileLink`), before main's: the view shows an
+`http:` or `https:` page (`view`, the address it shows: `ShownAddress`),
+and the report names that page, fragments aside, so a report from a
+frame, which names the frame's own address, or from a page the view has
+left, isn't heard. It is Linux's alone, since WebKitGTK doesn't say
+which frame sent a message; the macOS handler asks for the main frame
+itself.
+
+The page a report is checked against is the one the view shows
+(`ShownAddress`), not WebKitGTK's address (`uri`), which can name a
+navigation that hasn't committed while the old page is still shown and
+can be clicked. The rule: an address of a navigation that hasn't
+committed is never taken. In WebKitGTK's order (probed):
+
+- A load the browser asks for (an address typed, Back, Reload) moves
+  the address at the request, with the view already loading, long
+  before its `Started`. Main tells the view first (`navigation_asked`,
+  from `user_navigates`), so the request is known as a navigation. If
+  the old page hadn't finished loading, WebKitGTK finishes its load then
+  (`Finished`), with the address already the requested one, so a finish
+  says nothing of the page shown.
+- A load the page starts (a link, a script) moves the address only with
+  its `Committed`; a redirect's target comes after the load's `Started`,
+  and before its `Redirected`.
+
+So a navigation is under way from the request or its `Started` until
+its `Committed`, or until the view stops loading (refused, failed,
+stopped), and no change of the address is taken meanwhile. With none
+under way, a change made while the view loads is the page's own
+(`pushState` while it still loads): heard, and the page shown once the
+view stops loading (`stopped`). A change with the view not loading is
+the page shown at once: a change within the page (`pushState`, a
+fragment), or a failed load's address going back, which
+WebKitGTK sends once the view has stopped loading.
+
+A limit, on Linux only, which fails closed: a change of the address that
+comes while the view loads after a navigation was marked, and before it
+commits or the view stops loading, is never kept, though no navigation
+commits. That happens when main marks a navigation that turns out to
+change the page only within itself (Back or Forward to a `pushState` or
+fragment entry, asked while the page still loads), when main marks one
+and the engine starts nothing, and when a navigation the page started
+becomes a download. The page then shows an address the check doesn't
+know, and a report naming it isn't heard until the next change of the
+address or the next commit, which may be never; the link then does
+nothing, with no question.
+
+```rust
+#[derive(Default)]
+struct ShownAddress {
+    shown: String,
+    own: Option<String>,
+    navigating: bool,
+}
+
+impl ShownAddress {
+    fn asked(&mut self) {
+        self.navigating = true;
+        self.own = None;
+    }
+
+    fn load(&mut self, event: webkit2gtk::LoadEvent, uri: &str) {
+        use webkit2gtk::LoadEvent;
+        match event {
+            LoadEvent::Started => {
+                self.navigating = true;
+                self.own = None;
+            }
+            LoadEvent::Committed => {
+                self.shown = uri.to_string();
+                self.navigating = false;
+                self.own = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn moved(&mut self, uri: &str, loading: bool) {
+        if !loading {
+            self.shown = uri.to_string();
+            self.own = None;
+        } else if !self.navigating {
+            self.own = Some(uri.to_string());
+        }
+    }
+
+    fn stopped(&mut self) {
+        self.navigating = false;
+        if let Some(uri) = self.own.take() {
+            self.shown = uri;
+        }
+    }
+
+    fn pages(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.shown.as_str()).chain(self.own.as_deref())
+    }
+}
+
+type ShownOf = (glib::WeakRef<webkit2gtk::WebView>, std::rc::Weak<RefCell<ShownAddress>>);
+
+thread_local! {
+    static SHOWN_ADDRESSES: RefCell<Vec<ShownOf>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn navigation_asked(view: &WebView) {
+    let webview = view.webview();
+    SHOWN_ADDRESSES.with(|all| {
+        let mut all = all.borrow_mut();
+        all.retain(|(v, shown)| v.upgrade().is_some() && shown.strong_count() > 0);
+        if let Some(shown) = all.iter().find(|(v, _)| v.upgrade().as_ref() == Some(&webview)).and_then(|(_, s)| s.upgrade()) {
+            shown.borrow_mut().asked();
+        }
+    });
+}
+```
+
+```rust
+fn web_report_heard(link: &super::WebFileLink, view: &str) -> bool {
+    let without_fragment = |u: &str| u.split('#').next().unwrap_or_default().to_string();
+    (view.starts_with("http:") || view.starts_with("https:")) && without_fragment(&link.page) == without_fragment(view)
+}
+```
+
 ```rust
 const GUARD_HANDLER: &str = "makoGuard";
 
-pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static) {
+pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static, file_link: impl Fn(super::WebFileLink) + 'static) {
     use javascriptcore::ValueExt;
     use webkit2gtk::{LoadEvent, UserContentManagerExt};
     let webview = view.webview();
@@ -1270,6 +1403,13 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static) {
     let place: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
     manager.register_script_message_handler_in_world(GUARD_HANDLER, super::ANCHORING_WORLD);
     let (told, now) = (stopping.clone(), place.clone());
+    let shown: Rc<RefCell<ShownAddress>> = Rc::default();
+    SHOWN_ADDRESSES.with(|all| {
+        let mut all = all.borrow_mut();
+        all.retain(|(v, shown)| v.upgrade().is_some() && shown.strong_count() > 0);
+        all.push((webview.downgrade(), Rc::downgrade(&shown)));
+    });
+    let page_shown = shown.clone();
     manager.connect_script_message_received(Some(GUARD_HANDLER), move |_, result| {
         let Some(text) = result.js_value().map(|value| value.to_str()) else {
             return;
@@ -1277,6 +1417,15 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static) {
         if let Some(rest) = text.strip_prefix("L\t") {
             if let Some((href, title)) = rest.split_once('\t') {
                 note(href, title);
+            }
+            return;
+        }
+        if text.starts_with("W\t") {
+            let Some(link) = super::web_file_link(&text) else { return };
+            let heard = page_shown.borrow().pages().any(|page| web_report_heard(&link, page));
+            crate::testlog::event!("file-link", { "url": link.url, "how": "web", "heard": heard });
+            if heard {
+                file_link(link);
             }
             return;
         }
@@ -1323,9 +1472,22 @@ pub fn guard_presses(view: &WebView, note: impl Fn(&str, &str) + 'static) {
         glib::Propagation::Proceed
     });
     let loading = stopping.clone();
-    webview.connect_load_changed(move |_, event| {
+    let loads = shown.clone();
+    webview.connect_load_changed(move |view, event| {
         if matches!(event, LoadEvent::Started | LoadEvent::Committed) {
             loading.borrow_mut().clear();
+        }
+        let uri = view.uri().map(|u| u.to_string()).unwrap_or_default();
+        loads.borrow_mut().load(event, &uri);
+    });
+    let moves = shown.clone();
+    webview.connect_uri_notify(move |view| {
+        let uri = view.uri().map(|u| u.to_string()).unwrap_or_default();
+        moves.borrow_mut().moved(&uri, view.is_loading());
+    });
+    webview.connect_is_loading_notify(move |view| {
+        if !view.is_loading() {
+            shown.borrow_mut().stopped();
         }
     });
     let held: Rc<RefCell<HeldPresses>> = Rc::default();
@@ -2289,15 +2451,16 @@ can tell a drag has reached the view before they release it (GTK sends a
 view a drag's motions late under load, and a release drops where the last
 one sent was: B45, T19).
 
-A view given `takes` (the launcher, D118, D143; the bar, M5 T12) takes a
-drop from outside itself, here, natively, and still never shows it to its page: a drag
+A view given `takes` (the launcher, D118, D143; the bar, M5 T12; a
+terminal, D221) takes a drop from outside itself, here, natively, and still never shows it to its page: a drag
 offering addresses (`text/uri-list`: files, folders and links) or text is
 told at every motion that it may copy, so the cursor shows the drop would
 be taken, and its drop asks the source for its data here, as addresses if
-it offers them and otherwise as text. Both views take a file as anything
+it offers them and otherwise as text, and says which (`Carried::text`). These views take a file as anything
 else with an address (on the bar M5 Q10, the Human, which ended Q18's
-refusal of a file at motion), so nothing in the data changes the answer,
-and the motion never asks for it. GTK delivers the data in
+refusal of a file at motion), so nothing in the data changes the answer
+at motion, and the motion never asks for it; only `takes`, at the drop,
+can still refuse what came (a terminal, a drop of only white space). GTK delivers the data in
 `drag-data-received`, which this handler takes only for the drop it asked
 for, by its drag, and then ends, so WebKit's own handler, which would pass
 the data to the page, never runs; nothing else of WebKit's asks for data
@@ -2394,10 +2557,37 @@ pub fn guard_drags(
         asked.replace(None);
         w.stop_signal_emission_by_name("drag-data-received");
         let uris: Vec<String> = data.uris().iter().map(|u| u.to_string()).collect();
-        let items = if uris.is_empty() { data.text().map(|t| vec![t.to_string()]).unwrap_or_default() } else { uris };
+        let text = uris.is_empty();
+        let items = if text { data.text().map(|t| vec![t.to_string()]).unwrap_or_default() } else { uris };
         let from_view = ctx.drag_get_source_widget().is_some();
-        let taken = !items.is_empty() && takes(super::Carried { items, from_view });
+        let taken = !items.is_empty() && takes(super::Carried { items, text, from_view });
         ctx.drag_finish(taken, false, time);
+    });
+}
+```
+
+## The primary selection
+
+`read_selection` reads the primary selection, what a middle-click pastes
+(D222), and hands what it holds to `done` when GTK has it: first as
+`UTF8_STRING`, whose bytes are the text if they are UTF-8 and otherwise
+`NotText`; if the owner offers no `UTF8_STRING` (an older program's
+`STRING` only), as any text GTK can convert; nothing if there is no
+selection, or none GTK can read as text.
+
+```rust
+pub fn read_selection(done: impl FnOnce(Option<mako::viewer::Selection>) + 'static) {
+    use mako::viewer::Selection;
+    let primary = gtk::Clipboard::get(&gdk::SELECTION_PRIMARY);
+    primary.clone().request_contents(&gdk::Atom::intern("UTF8_STRING"), move |_, data| {
+        if data.length() >= 0 {
+            let bytes = data.data();
+            return done(match String::from_utf8(bytes) {
+                Ok(text) => Some(Selection::Text(text)),
+                Err(_) => Some(Selection::NotText),
+            });
+        }
+        primary.request_text(move |_, text| done(text.map(|t| Selection::Text(t.to_string()))));
     });
 }
 ```
@@ -2471,9 +2661,9 @@ fn watch_drops(view: &WebView, nav: Rc<RefCell<mako::ui::ViewNavigator>>) {
 }
 ```
 
-## Taking drops on the launcher and the bar
+## Taking drops on the launcher, the bar and the terminals
 
-`take_drops` is how a view given `takes` (the launcher, the bar) is built: on Linux with no
+`take_drops` is how a view given `takes` (the launcher, the bar, a terminal) is built: on Linux with no
 drag-and-drop handler of wry's. The guard above takes its drops, and
 wry's handler would only get in the way: it keeps the paths of any
 `text/uri-list` the view receives, the guard's own request included, and
@@ -5561,6 +5751,26 @@ pub fn system_appearance_changed(window: &Window, dark: bool, appearance: mako::
 
 pub fn appearance_is_dark(_window: &Window) -> bool {
     gtk::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
+}
+```
+
+## The installed monospace fonts
+
+`monospace_families` lists the installed font families pango marks
+monospace, for the Settings window's Terminal font (`ui::font_families`).
+Pango's families on Linux are fontconfig's, so these are the
+families fontconfig gives a mono spacing, the ones `fc-list
+:spacing=mono` lists; a family named for its emoji may be among them,
+as fontconfig marks it. A label's pango context reaches the default font
+map, which GTK set up; it is asked on the main thread, as the window
+opens, and no cache is kept, so a font installed since the last opening
+is listed.
+
+```rust
+pub fn monospace_families() -> Vec<String> {
+    use gtk::pango::prelude::FontFamilyExt;
+    let context = gtk::Label::new(None).pango_context();
+    context.list_families().iter().filter(|f| f.is_monospace()).map(|f| f.name().to_string()).collect()
 }
 ```
 

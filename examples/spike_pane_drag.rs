@@ -33,9 +33,15 @@
 //! `s-native-folder` drags the folder `SPIKE_FOLDER` (default `/tmp`), each
 //! as the first does. A fourth, `s-native-file-text` (M5 Q10), drags the
 //! first file's `file://` URI as text only (`text/plain`), as an editor
-//! drags a selection, and prints its end the same way; the window is
-//! 400x160. The page has two more items under its link: text
-//! that is an address, `localhost:8080/red` (`s-address`), and a link to
+//! drags a selection, and prints its end the same way. The window is
+//! 400x160, and 40px taller for each of two more: with `SPIKE_TEXT` set,
+//! `s-native-text` (W1, D221) drags that text the same way; with
+//! `SPIKE_LINK` set, `s-native-link` (W1, the Human's 2026-12-08 addition
+//! to D221) then drags that address as `text/uri-list`, as the first does
+//! a file's.
+//!
+//! The page has two more items under its link: text that is an address,
+//! `localhost:8080/red` (`s-address`), and a link to
 //! `http://localhost:8080/bright` (`s-served-link`); and two a page offers
 //! as links (`text/uri-list` and `text/plain`): a `javascript:` URL
 //! (`s-js`) and a URL over 8 KiB (`s-long`).
@@ -138,10 +144,12 @@ fn native_file_source() -> gtk::Window {
     let file = std::env::var("SPIKE_FILE").unwrap_or_else(|_| "/etc/hostname".into());
     let files = std::env::var("SPIKE_FILES").unwrap_or_default();
     let folder = std::env::var("SPIKE_FOLDER").unwrap_or_else(|_| "/tmp".into());
+    let text = std::env::var("SPIKE_TEXT").ok();
+    let link = std::env::var("SPIKE_LINK").ok();
     let win = gtk::Window::new(gtk::WindowType::Toplevel);
     win.set_title("spike-file-source");
     win.set_decorated(false);
-    win.set_default_size(400, 160);
+    win.set_default_size(400, 160 + 40 * (text.is_some() as i32 + link.is_some() as i32));
     win.move_(500, 420);
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let items = [
@@ -153,6 +161,12 @@ fn native_file_source() -> gtk::Window {
         column.pack_start(&native_item(id, label, uris), false, false, 0);
     }
     column.pack_start(&native_text_item("s-native-file-text", "outside file uri as text", uri(&file)), false, false, 0);
+    if let Some(text) = text {
+        column.pack_start(&native_text_item("s-native-text", "outside native text", text), false, false, 0);
+    }
+    if let Some(link) = link {
+        column.pack_start(&native_item("s-native-link", "outside native link", vec![link]), false, false, 0);
+    }
     win.add(&column);
     win.show_all();
     win

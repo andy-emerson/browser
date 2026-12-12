@@ -171,10 +171,10 @@ class X:
     top-level windows (created, mapped, unmapped, destroyed, and each new
     geometry the server gives one: `configured`), through the
     Damage extension every drawing on the screen, and through the XFixes
-    extension every change of the CLIPBOARD selection's owner. Any of these
-    wakes a wait that has this connection among its sources. It also reads
-    pixels (`rgb`), from the same screen contents a screenshot reads, and
-    the clipboard's owner (`clipboard_owner`)."""
+    extension every change of the CLIPBOARD and PRIMARY selections' owners.
+    Any of these wakes a wait that has this connection among its sources.
+    It also reads pixels (`rgb`), from the same screen contents a
+    screenshot reads, and the selections' owners (`clipboard_owner`)."""
 
     def __init__(self, name):
         x = self.x = ctypes.CDLL("libX11.so.6")
@@ -207,6 +207,7 @@ class X:
         x.XInternAtom.restype, x.XInternAtom.argtypes = c_ulong, [c_void_p, c_char_p, c_int]
         x.XGetSelectionOwner.restype, x.XGetSelectionOwner.argtypes = c_ulong, [c_void_p, c_ulong]
         self.clipboard = x.XInternAtom(d, b"CLIPBOARD", 0)
+        self.primary = x.XInternAtom(d, b"PRIMARY", 0)
         fx = ctypes.CDLL("libXfixes.so.3")
         fx.XFixesQueryExtension.argtypes = [c_void_p, POINTER(c_int), POINTER(c_int)]
         fx.XFixesQueryVersion.argtypes = [c_void_p, POINTER(c_int), POINTER(c_int)]
@@ -216,6 +217,7 @@ class X:
         major, minor = c_int(5), c_int(0)
         fx.XFixesQueryVersion(d, byref(major), byref(minor))
         fx.XFixesSelectSelectionInput(d, self.root, self.clipboard, 7)  # owner set, window destroyed, client gone
+        fx.XFixesSelectSelectionInput(d, self.root, self.primary, 7)
         x.XSync(d, 0)
         # (time, kind, window) for each top-level window
         # created, mapped, unmapped or destroyed.
@@ -268,9 +270,10 @@ class X:
         return any(rx < ax + aw and ax < rx + w and ry < ay + ah and ay < ry + h
                    for rx, ry, w, h in list(self.drawn)[len(self.drawn) - new:])
 
-    def clipboard_owner(self):
-        """The window that owns the CLIPBOARD selection now (0 for none)."""
-        return self.x.XGetSelectionOwner(self.d, self.clipboard)
+    def clipboard_owner(self, primary=False):
+        """The window that owns the CLIPBOARD selection now, or with
+        `primary` the PRIMARY selection (0 for none)."""
+        return self.x.XGetSelectionOwner(self.d, self.primary if primary else self.clipboard)
 
     def rgb(self, wid, points):
         """The (r, g, b) at each of `points` (window coordinates) in window

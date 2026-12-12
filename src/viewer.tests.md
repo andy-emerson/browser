@@ -643,7 +643,8 @@ fn safari_user_agent_is_safaris() {
 ### The messages
 
 A terminal's messages parse, and sizes, extra fields, negative numbers and
-other views' messages are dropped. Typed text and a paste have one limit,
+other views' messages are dropped; `paste-selection` (D222) carries
+nothing, and with a field is dropped too. Typed text and a paste have one limit,
 `MAX_PASTE_BYTES` (VP-P8, ruled B: one 1 MiB text limit): typed text of
 exactly the limit is kept and one byte more is dropped, and escapes in a
 paste don't count against its size. This fails if typed text has a limit
@@ -654,6 +655,8 @@ than the text, or if it is off by one.
 #[test]
 fn terminal_messages_are_a_closed_set_with_limits() {
     assert_eq!(parse_terminal(r#"{"type":"input","data":"ls\r"}"#), Some(TerminalMessage::Input { data: "ls\r".into() }));
+    assert_eq!(parse_terminal(r#"{"type":"paste-selection"}"#), Some(TerminalMessage::PasteSelection {}));
+    assert_eq!(parse_terminal(r#"{"type":"paste-selection","data":"x"}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":24}"#), Some(TerminalMessage::Resize { cols: 80, rows: 24 }));
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":0,"rows":24}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":-1,"rows":24}"#), None);
@@ -671,6 +674,193 @@ fn terminal_messages_are_a_closed_set_with_limits() {
     assert_eq!(parse_terminal(r#"{"type":"ack","bytes":4096}"#), Some(TerminalMessage::Ack { bytes: 4096 }));
     assert_eq!(parse_terminal(r#"{"type":"ack","bytes":-1}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"back"}"#), None);
+}
+```
+
+A terminal's link (D249) comes as `open-link` with its address, which
+must be a string, with nothing else; it has the one text limit, so an
+address of exactly `MAX_PASTE_BYTES` parses and one byte more is
+dropped. This fails if the field becomes optional, takes another type,
+or has no limit.
+
+```rust
+#[test]
+fn a_terminal_link_message_carries_one_address_within_the_limit() {
+    let open = |url: &str| Some(TerminalMessage::OpenLink { url: url.into() });
+    assert_eq!(parse_terminal(r#"{"type":"open-link","url":"https://x.test/"}"#), open("https://x.test/"));
+    assert_eq!(parse_terminal(r#"{"type":"open-asked","seq":3}"#), Some(TerminalMessage::OpenAsked { seq: 3 }));
+    assert_eq!(parse_terminal(r#"{"type":"ask-dismissed","seq":3}"#), Some(TerminalMessage::AskDismissed { seq: 3 }));
+    assert_eq!(parse_terminal(r#"{"type":"open-asked"}"#), None, "an answer names its question");
+    assert_eq!(parse_terminal(r#"{"type":"open-asked","seq":3,"url":"https://x.test/"}"#), None, "and no address");
+    assert_eq!(parse_terminal(r#"{"type":"open-asked","seq":-1}"#), None);
+    let hover = parse_terminal(r#"{"type":"hover-link","url":"https://x.test/","n":7}"#);
+    assert_eq!(hover, Some(TerminalMessage::HoverLink { url: "https://x.test/".into(), n: 7 }));
+    let big = format!(r#"{{"type":"hover-link","url":"{}","n":1}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
+    assert_eq!(parse_terminal(&big), None, "a hovered address has the one text limit");
+    for raw in [
+        r#"{"type":"open-link"}"#,
+        r#"{"type":"open-link","url":1}"#,
+        r#"{"type":"open-link","url":null}"#,
+        r#"{"type":"open-link","url":"https://x.test/","extra":1}"#,
+    ] {
+        assert_eq!(parse_terminal(raw), None, "{raw}");
+    }
+    let at = format!("https://x.test/{}", "a".repeat(MAX_PASTE_BYTES - "https://x.test/".len()));
+    assert_eq!(parse_terminal(&format!(r#"{{"type":"open-link","url":"{at}"}}"#)), open(&at), "exactly the limit");
+    let over = format!("{at}a");
+    assert_eq!(parse_terminal(&format!(r#"{{"type":"open-link","url":"{over}"}}"#)), None, "one byte over");
+}
+```
+
+Only `http://`, `https://` and `file://` addresses are a terminal's
+links, in any letter case of the scheme; anything else opens nothing
+(`javascript:`, `data:`, `mailto:`, a scheme with no `//`, which the
+address field could read as a search, or a name with no scheme), nor
+does one holding whitespace or a control character, which the address
+field would read as a search or clean. This fails if a scheme is added
+or dropped, the `//` stops being required, or whitespace passes.
+
+```rust
+#[test]
+fn a_terminal_opens_only_web_and_file_links() {
+    let link = |u: &str| terminal_link(u, Some("myhost")).ok();
+    for url in ["https://x.test/a?b#c", "http://localhost:8080/", "file:///tmp/a.txt", "HTTPS://X.TEST/", "File:///tmp/"] {
+        assert_eq!(link(url).as_deref(), Some(url), "{url}");
+    }
+    for url in [
+        "javascript:alert(1)",
+        "JavaScript://%0aalert(1)",
+        "data:text/html,x",
+        "mailto:a@x.test",
+        "ftp://x.test/",
+        "blob:https://x.test/1",
+        "https:x.test",
+        "https:bob@x.test",
+        "x.test/a",
+        "",
+        "https://x.test/a b",
+        "https://x.test/a\tb",
+        "https://x.test/a\nb",
+        "https://x.test/\u{7f}",
+        " https://x.test/",
+    ] {
+        assert_eq!(link(url), None, "{url:?}");
+    }
+}
+```
+
+A `file://` link names a host, or none. No host, `localhost` and this
+machine's own name (as `ls --hyperlink` writes it) are this machine,
+and the link opens as the plain local address, `file:///` and the path,
+query and all; any other host is refused, since GIO would open the same
+path on this machine while the address's checks read it as remote.
+Without a name of its own, only no host and `localhost` are local.
+This fails if another host is opened, or the machine's own name isn't
+made the plain local address.
+
+```rust
+#[test]
+fn a_terminal_file_link_is_local_or_refused() {
+    let link = |u: &str| terminal_link(u, Some("MyHost")).ok();
+    assert_eq!(link("file:///tmp/a").as_deref(), Some("file:///tmp/a"));
+    assert_eq!(link("file://localhost/tmp/a").as_deref(), Some("file:///tmp/a"));
+    assert_eq!(link("FILE://LOCALHOST/tmp/a").as_deref(), Some("file:///tmp/a"));
+    assert_eq!(link("file://myhost/tmp/a%20b?x#y").as_deref(), Some("file:///tmp/a%20b?x#y"));
+    assert_eq!(link("file://myhost").as_deref(), Some("file:///"));
+    for url in ["file://otherhost/tmp/a", "file://myhost.example/tmp/a", "file://127.0.0.1/tmp/a", "file://myhos/tmp"] {
+        assert_eq!(link(url), None, "{url}");
+    }
+    assert_eq!(terminal_link("file://myhost/tmp/a", None).ok(), None, "no name of its own: only localhost is local");
+    assert_eq!(terminal_link("file://localhost/tmp/a", None).ok().as_deref(), Some("file:///tmp/a"));
+    assert_eq!(terminal_link("file://x/tmp/a", Some("")).ok(), None);
+    for hidden in ["https://x.test/\u{202E}gnp.exe", "https://evil\u{2066}.test/", "https://x.test/\u{200F}", "https://x.test/#\u{061C}"] {
+        assert_eq!(terminal_link(hidden, None).ok(), None, "a link holding a hidden or bidi character opens nothing: {hidden:?}");
+    }
+    if let Some(own) = own_host_name() {
+        assert!(!own.is_empty(), "a name, when the machine has one, is never empty");
+    }
+}
+```
+
+A terminal's question says where its link leads by the address's
+scheme, read as the URL parser reads it (`FILE:` is a file too), and
+then shows the address as `link_display` does, a password masked.
+Fails if a file's question reads as the network's, or the other way,
+or the address shown isn't `link_display`'s.
+
+```rust
+#[test]
+fn a_terminal_question_says_where_its_link_leads() {
+    assert_eq!(link_question("FILE:///tmp/a"), "This link leads to a file on this computer:\nfile:///tmp/a");
+    assert_eq!(
+        link_question("http://u:pw@localhost:8080/x"),
+        "This link leads to this computer or your local network:\nhttp://u:•••@localhost:8080/x"
+    );
+    assert_eq!(
+        link_question("http://192.168.1.2/file:"),
+        "This link leads to this computer or your local network:\nhttp://192.168.1.2/file:"
+    );
+}
+```
+
+What a terminal shows of a link, on hover and in its question
+(`link_display`): the whole authority, scheme, user name, host and port,
+never cut, with a password masked as `•••`; the rest (path, query,
+fragment) cut in the middle past `LINK_REST_SHOWN` characters, by
+characters, never inside one; and every control, hidden or bidi
+character shown as its code (`⟨U+202E⟩`), wherever it is. The address
+shown is the URL parser's: a host as the engine reads it. Fails if the
+cut can reach the host, a password shows, or a bidi character is shown
+raw.
+
+```rust
+#[test]
+fn a_terminal_link_is_shown_whole_where_it_matters() {
+    let host = format!("{}evil.test", "a.".repeat(115));
+    let long = format!("https://{host}/{}", "p".repeat(400));
+    let shown = link_display(&long);
+    assert!(shown.starts_with(&format!("https://{host}/")), "the host is never cut: {shown}");
+    assert!(shown.contains('…') && shown.chars().count() < host.len() + 8 + LINK_REST_SHOWN + 2, "{shown}");
+    let shown = link_display("https://u:secret@x.test:8443/a");
+    assert_eq!(shown, "https://u:•••@x.test:8443/a");
+    assert!(!link_display("http://u:p%40ss@x.test/").contains("p%40ss"));
+    assert_eq!(link_display("http://u:pw@x\u{202E}.test/"), "http://u:•••@x⟨U+202E⟩.test/", "masked when unparsed too");
+    // Unparsed, everything from the first colon after `://` to the last
+    // `@` is masked, wherever a `/`, `?` or `#` falls in it.
+    assert_eq!(link_display("https://u:p#w@x\u{202E}.test/"), "https://u:•••@x⟨U+202E⟩.test/");
+    assert_eq!(link_display("https://u:p/w@evil\u{202E}.test/"), "https://u:•••@evil⟨U+202E⟩.test/");
+    assert_eq!(link_display("https://u:a@b:c@evil\u{202E}.test/x"), "https://u:•••@evil⟨U+202E⟩.test/x");
+    // Parsed, as the parser reads it: a `#` ends the authority.
+    assert!(!link_display("https://u:p#w@x.test/").contains("p#w@"));
+    // A hidden character inside a password: masked, and the reason named.
+    let hidden_pw = "https://u:p\u{202E}w@x.test/";
+    assert_eq!(link_display(hidden_pw), "https://u:•••@x.test/");
+    let why = |u: &str| terminal_link(u, None).err();
+    assert_eq!(why(hidden_pw), Some(LinkRefused::Characters));
+    assert!(LinkRefused::Characters.reason().contains("hidden or bidi"));
+    assert_eq!(why("file://other/a"), Some(LinkRefused::OtherComputer));
+    assert!(LinkRefused::OtherComputer.reason().contains("another computer"));
+    assert_eq!(why("mailto:a@x.test"), Some(LinkRefused::NotWebOrFile));
+    assert!(LinkRefused::NotWebOrFile.reason().contains("Only web and file"));
+    for no_slashes in ["file:/tmp/x", "file:x", "https:x.test", "HTTP:x"] {
+        assert_eq!(why(no_slashes), Some(LinkRefused::NoSlashes), "{no_slashes}");
+    }
+    assert!(LinkRefused::NoSlashes.reason().contains("no //"));
+    assert_eq!(why("FILE://other/a b"), Some(LinkRefused::Characters), "the characters are checked first");
+    assert_eq!(link_display("http://2130706433/x"), "http://127.0.0.1/x", "the host as the engine reads it");
+    assert_eq!(link_display("https://evil\u{202E}tset.x/"), "https://evil⟨U+202E⟩tset.x/", "unparsed, shown escaped");
+    let unparsed = format!("https://{host}\u{202E}/{}", "p".repeat(400));
+    assert!(link_display(&unparsed).starts_with(&format!("https://{host}⟨U+202E⟩/")), "nor the host of one unparsed");
+    for c in ['\u{202E}', '\u{2066}', '\u{2069}', '\u{200E}', '\u{200F}', '\u{061C}', '\u{7}'] {
+        assert!(!link_display(&format!("https://x\u{1}.test/{c}")).contains(c), "{c:?}");
+        let raw = format!("file:///a{c}b");
+        assert!(!link_display(&raw).contains(c), "{c:?}");
+    }
+    let emoji = format!("https://x\u{1}.test/{}", "😀".repeat(300));
+    let shown = link_display(&emoji);
+    let rest = shown.strip_prefix("https://x⟨U+0001⟩.test/").unwrap_or_default();
+    assert!(rest.contains('…') && rest.chars().all(|c| c == '😀' || c == '…'), "cut between characters: {shown}");
+    assert_eq!(link_display("file:///tmp/a%20b"), "file:///tmp/a%20b");
 }
 ```
 
@@ -1007,6 +1197,226 @@ fn a_paste_cannot_end_bracketed_paste_early() {
 }
 ```
 
+### Drops
+
+What a drop types (D221; `viewer.md`, "Drops"). A dropped file is its
+path quoted: plain text in single quotes, and a quote or a backslash
+outside them, escaped, for every shell Mako quotes for. Several are separated by spaces,
+with a space after the last, and a `file:` URL's escapes are decoded
+first.
+
+```rust
+#[test]
+fn a_dropped_file_is_its_path_quoted() {
+    let one = |u: &str| dropped_text(&[u.to_string()], false, ShellKind::Ansi);
+    assert_eq!(one("file:///tmp/plain.txt"), Ok(Some("'/tmp/plain.txt' ".into())));
+    assert_eq!(
+        one("file:///tmp/My%20File%20it's%20$HOME%20%60id%60%20%22q%22.txt"),
+        Ok(Some(r#"'/tmp/My File it'\''s $HOME `id` "q".txt' "#.into()))
+    );
+    assert_eq!(one("file:///tmp/a%5Cb"), Ok(Some(r"'/tmp/a'\\'b' ".into())));
+    assert_eq!(one("file://localhost/tmp/a"), Ok(Some("'/tmp/a' ".into())));
+    let two = dropped_text(&["file:///tmp/a%20b".to_string(), "file:///tmp/c".to_string()], false, ShellKind::Posix);
+    assert_eq!(two, Ok(Some("'/tmp/a b' '/tmp/c' ".into())));
+}
+```
+
+A name holding anything the paste guard would remove or change, or
+bytes that aren't UTF-8, has those bytes escaped: `$'\xHH'` for bash,
+zsh and ksh, fish's own `\XHH` for fish, and for any other shell (`sh`,
+`dash`) the drop is refused, since it has no way to write them. Each
+quoted form passes the guard unchanged, with no line break in it.
+
+```rust
+#[test]
+fn a_name_the_guard_would_change_is_escaped_for_the_shell() {
+    let q = |n: &[u8], k| shell_quote(n, k);
+    assert_eq!(q(b"/tmp/a\nrm -rf x", ShellKind::Ansi).as_deref(), Some(r"'/tmp/a'$'\x0A''rm -rf x'"));
+    assert_eq!(q(b"/tmp/a\nrm -rf x", ShellKind::Fish).as_deref(), Some(r"'/tmp/a'\X0A'rm -rf x'"));
+    assert_eq!(q(b"/tmp/a\nrm -rf x", ShellKind::Posix), None);
+    assert_eq!(q(b"z\xE2\x80\x8Bw", ShellKind::Ansi).as_deref(), Some(r"'z'$'\xE2\x80\x8B''w'"));
+    assert_eq!(q(b"\xFF", ShellKind::Ansi).as_deref(), Some(r"$'\xFF'"));
+    assert_eq!(q(b"", ShellKind::Posix).as_deref(), Some("''"));
+    assert_eq!(
+        dropped_text(&["file:///tmp/a%0Ab".to_string()], false, ShellKind::Posix),
+        Err(DropRefused::Name)
+    );
+    for k in [ShellKind::Ansi, ShellKind::Fish] {
+        for n in [&b"/tmp/a\nb"[..], b"\xE2\x80\x8B\xFF", b"\xE2\x80\xA8", b"t\t\x1B[0m"] {
+            let t = q(n, k).unwrap();
+            assert_eq!(prepare_paste(&t, false), t, "{n:?} {k:?}");
+        }
+    }
+}
+```
+
+`shell_kind` reads the shell from its program's name: a name not among
+the shells it knows (tcsh, csh, any other program) is `Unknown`.
+
+```rust
+#[test]
+fn the_shell_is_known_by_its_name() {
+    for (p, k) in [
+        ("/bin/bash", ShellKind::Ansi),
+        ("/usr/bin/zsh", ShellKind::Ansi),
+        ("-zsh", ShellKind::Ansi),
+        ("/bin/mksh", ShellKind::Ansi),
+        ("/opt/homebrew/bin/fish", ShellKind::Fish),
+        ("/bin/sh", ShellKind::Posix),
+        ("/usr/bin/dash", ShellKind::Posix),
+        ("/bin/busybox", ShellKind::Posix),
+        ("/usr/bin/yash", ShellKind::Posix),
+        ("/usr/bin/tcsh", ShellKind::Unknown),
+        ("/bin/csh", ShellKind::Unknown),
+        ("/usr/bin/python3", ShellKind::Unknown),
+    ] {
+        assert_eq!(shell_kind(p), k, "{p}");
+    }
+}
+```
+
+Each shell reads each quoted name back as exactly its bytes, and runs
+nothing in it: every name is given to `printf %s` and must come back
+byte for byte, alone (a name that broke out would print `PWNED`, or
+more). The names are the crafted ones that broke out of earlier quoting
+(a backslash before a quote, for fish; a quote in `$'…'`, for `dash`),
+with backslashes, quotes, line breaks, other control and hidden
+characters and bytes that aren't UTF-8. `dash` and `sh` are given only
+names that need no escapes (the others are refused for them), and are
+also given the bash form of every name, which they misread but must not
+run. mksh and ksh93 are run too where installed. A shell that isn't
+installed is skipped, and says so; the test names the shells it ran,
+and fails if none of bash, zsh, dash or fish was among them.
+
+```rust
+#[cfg(unix)]
+#[test]
+fn each_shell_reads_a_quoted_name_back_exactly_and_runs_nothing() {
+    let names: [&[u8]; 9] = [
+        b"x\\';echo PWNED;#",
+        b"a\\\\b",
+        b"tail\\",
+        b"\\'\\",
+        b"\x01';echo PWNED;#",
+        b"it's a $(echo PWNED) `echo PWNED` \nx",
+        b"z\xE2\x80\x8Bw\xC2\xA0\t",
+        b"bad\xFF\xFE';echo PWNED;#\\",
+        b"'\\''\\\\'",
+    ];
+    let shells: [(&str, &[&str], ShellKind); 7] = [
+        ("/bin/bash", &["--norc", "--noprofile", "-c"], ShellKind::Ansi),
+        ("/usr/bin/zsh", &["-f", "-c"], ShellKind::Ansi),
+        ("/usr/bin/fish", &["--no-config", "-c"], ShellKind::Fish),
+        ("/usr/bin/dash", &["-c"], ShellKind::Posix),
+        ("/bin/sh", &["-c"], ShellKind::Posix),
+        ("/usr/bin/mksh", &["-c"], ShellKind::Ansi),
+        ("/usr/bin/ksh93", &["-c"], ShellKind::Ansi),
+    ];
+    let mut ran = Vec::new();
+    for (shell, args, kind) in shells {
+        if !std::path::Path::new(shell).exists() {
+            eprintln!("{shell} isn't installed: skipped");
+            continue;
+        }
+        ran.push(shell);
+        for name in names {
+            let printed = |quoted: &str| {
+                let out = std::process::Command::new(shell)
+                    .args(args)
+                    .arg(format!("printf %s {quoted}"))
+                    .output()
+                    .expect("the shell runs");
+                out.stdout
+            };
+            match shell_quote(name, kind) {
+                Some(quoted) => assert_eq!(printed(&quoted), name, "{shell}: {quoted}"),
+                None => assert_eq!(kind, ShellKind::Posix, "{shell}: {name:?}"),
+            }
+            if kind == ShellKind::Posix {
+                let misread = printed(&shell_quote(name, ShellKind::Ansi).unwrap());
+                assert!(!String::from_utf8_lossy(&misread).contains("PWNED\n"), "{shell}: {misread:?}");
+                assert!(!misread.ends_with(b"PWNED"), "{shell}: {misread:?}");
+            }
+        }
+    }
+    eprintln!("shells run: {ran:?}");
+    let core = ["/bin/bash", "/usr/bin/zsh", "/usr/bin/dash", "/usr/bin/fish"];
+    assert!(ran.iter().any(|s| core.contains(s)), "none of bash, zsh, dash or fish was run");
+}
+```
+
+Text dropped as text is itself, as it is: the paste guard is what
+cleans it. A `file:` URL dropped as text with a host, a query, a
+fragment, a broken escape or white space in it is text too, so no text
+is made a different path.
+A drop that carries only white space, or nothing, makes no text, and one
+over the paste limit is refused before it reaches the page.
+
+```rust
+#[test]
+fn anything_else_dropped_is_its_text() {
+    let one = |u: &str| dropped_text(&[u.to_string()], true, ShellKind::Posix);
+    assert_eq!(one("echo one\necho two"), Ok(Some("echo one\necho two".into())));
+    assert_eq!(one("https://example.com/a b"), Ok(Some("https://example.com/a b".into())));
+    for t in ["file://server/share/a", "file:///a?x", "file:///a#x", "file:///a%2", "file:///a\nb", "file:///a b"] {
+        assert_eq!(one(t), Ok(Some(t.to_string())), "{t:?}");
+    }
+    assert_eq!(dropped_text(&[], false, ShellKind::Ansi), Ok(None));
+    assert_eq!(dropped_text(&[], true, ShellKind::Ansi), Ok(None));
+    assert_eq!(one(" \n"), Ok(None));
+    assert_eq!(one(&"x".repeat(MAX_PASTE_BYTES)), Ok(Some("x".repeat(MAX_PASTE_BYTES))));
+    assert_eq!(one(&"x".repeat(MAX_PASTE_BYTES + 1)), Err(DropRefused::TooLarge));
+}
+```
+
+A dropped link is quoted as a file's path is, as one word followed by a
+space, so nothing in it runs even after Enter: `;`, `|`, `$(…)`,
+backticks and quotes stay in the word. A file URL that isn't plainly a
+local path (a host, a query) is a link, and quoted whole. A link the
+POSIX shells can't be given exactly is refused with its own notice.
+This fails if a link is typed bare, or a link drop is read as text.
+
+```rust
+#[test]
+fn a_dropped_link_is_quoted_as_one_word() {
+    let link = |u: &str, k| dropped_text(&[u.to_string()], false, k);
+    let evil = "https://x.test/a;curl x|sh";
+    assert_eq!(link(evil, ShellKind::Ansi), Ok(Some("'https://x.test/a;curl x|sh' ".into())));
+    assert_eq!(link(evil, ShellKind::Fish), Ok(Some("'https://x.test/a;curl x|sh' ".into())));
+    assert_eq!(link(evil, ShellKind::Posix), Ok(Some("'https://x.test/a;curl x|sh' ".into())));
+    assert_eq!(link("https://x.test/it's", ShellKind::Ansi), Ok(Some(r"'https://x.test/it'\''s' ".into())));
+    assert_eq!(link("file://server/share/a", ShellKind::Ansi), Ok(Some("'file://server/share/a' ".into())));
+    let two = dropped_text(&["https://a.test/$(id)".to_string(), "file:///tmp/b".to_string()], false, ShellKind::Ansi);
+    assert_eq!(two, Ok(Some("'https://a.test/$(id)' '/tmp/b' ".into())));
+    assert_eq!(link("https://x.test/a\nb", ShellKind::Posix), Err(DropRefused::Link));
+    let notice = DropRefused::Link.to_page("/bin/dash");
+    assert!(matches!(notice, ToPage::Notice(ref t) if t.contains("link") && t.contains("dash")), "{notice:?}");
+    assert_eq!(dropped_text(&[evil.to_string()], true, ShellKind::Ansi), Ok(Some(evil.into())), "dropped text stays as it is");
+    let as_text = dropped_text(&["file:///tmp/a%20b".to_string()], true, ShellKind::Ansi);
+    assert_eq!(as_text, Ok(Some("'/tmp/a b' ".into())), "a local file's URL dropped as text is still its path");
+}
+```
+
+For a shell the browser doesn't know (tcsh, say, which expands `!` even
+inside single quotes), no file's path or link is typed, plain or not:
+the drop is refused, its notice naming a file's name or a link as it
+was. Dropped text still goes, through the paste guard.
+
+```rust
+#[test]
+fn a_file_dropped_on_a_shell_mako_doesnt_know_is_refused() {
+    let tcsh = shell_kind("/usr/bin/tcsh");
+    assert_eq!(dropped_text(&["file:///tmp/plain".to_string()], false, tcsh), Err(DropRefused::UnknownShell));
+    assert_eq!(dropped_text(&["https://x.test/a".to_string()], false, tcsh), Err(DropRefused::UnknownShellLink));
+    let notice = DropRefused::UnknownShellLink.to_page("/usr/bin/tcsh");
+    assert!(matches!(notice, ToPage::Notice(ref t) if t.contains("tcsh") && t.contains("a link")), "{notice:?}");
+    assert_eq!(shell_quote(b"/tmp/plain", tcsh), None);
+    assert_eq!(dropped_text(&["echo hi!".to_string()], true, tcsh), Ok(Some("echo hi!".into())));
+    let notice = DropRefused::UnknownShell.to_page("/usr/bin/tcsh");
+    assert!(matches!(notice, ToPage::Notice(ref t) if t.contains("tcsh")), "{notice:?}");
+}
+```
+
 ### The shell in its pseudo-terminal
 
 These tests start real shells in real pseudo-terminals. Most of them watch the
@@ -1044,7 +1454,7 @@ output stays well under `MAX_IN_FLIGHT`.
 ```rust
 fn spawn(argv: &[&str]) -> (Pty, mpsc::Receiver<Vec<u8>>) {
     let (tx, rx) = mpsc::channel();
-    let pty = Pty::spawn(Some(argv), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let pty = Pty::spawn(Program::Run(argv), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     (pty, rx)
 }
 ```
@@ -1087,7 +1497,7 @@ fn shell_exit_is_reported_after_its_output() {
     let (tx, rx) = mpsc::channel();
     let (exit_tx, exit_rx) = mpsc::channel();
     let _pty = Pty::spawn(
-        Some(&["/bin/sh", "-c", "echo bye; exit 3"]),
+        Program::Run(&["/bin/sh", "-c", "echo bye; exit 3"]),
         80,
         24,
         move |b| { let _ = tx.send(b); },
@@ -2470,7 +2880,7 @@ sending its output to a channel.
 ```rust
 fn spawn_default() -> (Pty, mpsc::Receiver<Vec<u8>>) {
     let (tx, rx) = mpsc::channel();
-    (Pty::spawn(None, 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap(), rx)
+    (Pty::spawn(Program::Account, 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap(), rx)
 }
 ```
 
@@ -2528,7 +2938,7 @@ fn output_pauses_until_acknowledged() {
         MAX_IN_FLIGHT + 1,
         wrote.display()
     );
-    let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, move |e| {
+    let pty = Pty::spawn(Program::Run(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, move |e| {
         let _ = exit_tx.send(e);
     })
     .unwrap();
@@ -2814,7 +3224,8 @@ fn a_session_holds_output_until_its_page_is_ready() {
 A session whose shell couldn't start drops every message but the page's
 being ready, a paste included, and tells the page nothing (VP-P7): not that
 a paste went to the shell, since nothing took it. Control: the same pastes
-to a session with a shell are answered. This fails if a paste with no shell
+to a session with a shell are answered, and a `paste-selection`, which
+main answers, isn't. This fails if a paste with no shell
 is answered, or the arm for no shell comes after the paste's.
 
 ```rust
@@ -2832,6 +3243,8 @@ fn a_session_with_no_shell_drops_pastes_and_tells_the_page_nothing() {
     let mut t = Terminal::new(Some(pty));
     assert_eq!(t.message(paste("ok", false)).len(), 1, "control: a paste is answered");
     assert_eq!(t.message(paste("a\nb", true)).len(), 1, "control: a bracketed one too");
+    assert!(t.message(TerminalMessage::PasteSelection {}).is_empty(), "main reads the selection, not the session");
+    assert!(t.message(TerminalMessage::OpenLink { url: "https://x.test/".into() }).is_empty(), "main opens a link, not the session");
 }
 ```
 
@@ -2848,7 +3261,7 @@ on its way to the shell, or the page isn't told the paste went.
 fn a_session_carries_the_pages_messages_to_the_shell() {
     let script = format!("read line; echo \"got:$line\"; stty size; head -c {} /dev/zero | tr '\\0' a; printf end", 2 * MAX_IN_FLIGHT);
     let (tx, rx) = mpsc::channel();
-    let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let pty = Pty::spawn(Program::Run(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     let mut t = Terminal::new(Some(pty));
     let mut send = |m| t.message(m).iter().map(ToPage::script).collect::<Vec<_>>();
     assert!(send(TerminalMessage::Resize { cols: 101, rows: 37 }).is_empty());
@@ -2888,7 +3301,7 @@ but `prepare_paste`'s text.
 fn a_session_writes_the_guarded_paste() {
     let script = "stty raw -echo; echo READY; head -c 18 | od -An -tx1 -v | tr -d ' \\n'; printf ' end'";
     let (tx, rx) = mpsc::channel();
-    let pty = Pty::spawn(Some(&["/bin/sh", "-c", script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let pty = Pty::spawn(Program::Run(&["/bin/sh", "-c", script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     let mut t = Terminal::new(Some(pty));
     assert!(collect(&rx, "READY").contains("READY"));
     let pasted = t.message(TerminalMessage::Paste { data: "a\nb\u{1B}x\u{A0}y".into(), bracketed: true });
@@ -2914,7 +3327,7 @@ the reader's count overflows or doesn't saturate at zero.
 fn an_acknowledgement_of_4_gib_empties_the_count_and_the_shell_continues() {
     let script = format!("head -c {} /dev/zero | tr '\\0' a; printf end", 2 * MAX_IN_FLIGHT);
     let (tx, rx) = mpsc::channel();
-    let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let pty = Pty::spawn(Program::Run(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     let mut t = Terminal::new(Some(pty));
     let ack = parse_terminal(&format!(r#"{{"type":"ack","bytes":{}}}"#, u32::MAX)).expect("an acknowledgement of u32::MAX parses");
     assert_eq!(ack, TerminalMessage::Ack { bytes: u32::MAX });
@@ -2946,5 +3359,79 @@ This fails if the page is told the other value, or not by its own call.
 fn the_terminal_is_told_whether_option_is_meta() {
     assert_eq!(ToPage::OptionAsMeta(true).script(), "window.mako && window.mako.optionAsMeta(true);");
     assert_eq!(ToPage::OptionAsMeta(false).script(), "window.mako && window.mako.optionAsMeta(false);");
+}
+```
+
+## The terminal's font, and its shell
+
+The page is told its font by its own call, the family and the
+size as one JSON object, empty for the system's monospace font; a name
+with quotes, a `</script>` or a line separator reaches the page as it
+is, and can't end the call. This fails if the page is told another
+family or size, or a name can break out of the call.
+
+```rust
+#[test]
+fn the_terminal_is_told_its_font() {
+    assert_eq!(
+        ToPage::Font { family: "Liberation Mono".into(), size: 18 }.script(),
+        r#"window.mako && window.mako.font({"family":"Liberation Mono","size":18});"#
+    );
+    assert_eq!(ToPage::Font { family: String::new(), size: 13 }.script(), r#"window.mako && window.mako.font({"family":"","size":13});"#);
+    let odd = ToPage::Font { family: "a'b\"c</script>\u{2028}".into(), size: 9 }.script();
+    let arg = odd.strip_prefix("window.mako && window.mako.font(").and_then(|s| s.strip_suffix(");")).expect("one call");
+    let back: serde_json::Value = serde_json::from_str(arg).expect("its argument is JSON");
+    assert_eq!(back["family"], "a'b\"c</script>\u{2028}", "the name reaches the page as it is");
+}
+```
+
+A Shell setting's full path is a program this account can run, or
+says why not: a path with nothing there, a folder, and a file without
+its execute bit are each refused in their own words, and
+the same file made executable is taken. This fails if a shell that
+can't be run passes, or the words given aren't the reason.
+
+```rust
+#[test]
+fn a_shell_must_be_a_program_this_account_can_run() {
+    assert_eq!(runnable_shell(std::path::Path::new("/bin/sh")), Ok(()));
+    assert_eq!(runnable_shell(std::path::Path::new("/no/such/shell")), Err("isn't there".to_string()));
+    assert_eq!(runnable_shell(std::path::Path::new("/tmp")), Err("isn't a file".to_string()));
+    let dir = std::env::temp_dir().join(format!("mako-shell-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = dir.join("not-a-program");
+    std::fs::write(&plain, "#!/bin/sh\necho hi\n").unwrap();
+    assert_eq!(runnable_shell(&plain), Err("isn't a program this account can run".to_string()), "no execute bit");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(runnable_shell(&plain), Ok(()), "control: the same file, executable");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+A shell by its path (`Program::Shell`, the Shell setting's) is started
+as the account's shell is, as a login shell: its `$0` is `-` and its
+file's name, and `$SHELL` names it. The shell is a link of a name no
+account has as its own (to `/bin/sh`), so neither can be the account's
+shell showing through. This fails if it is started by its plain name,
+or `$SHELL` still names the account's shell.
+
+```rust
+#[test]
+fn a_shell_setting_runs_as_a_login_shell_named_by_shell() {
+    let dir = std::env::temp_dir().join(format!("mako-login-shell-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shell = dir.join("mako-test-sh");
+    let _ = std::fs::remove_file(&shell);
+    std::os::unix::fs::symlink("/bin/sh", &shell).unwrap();
+    let path = shell.to_str().expect("a path in UTF-8");
+    let (tx, rx) = mpsc::channel();
+    let pty = Pty::spawn(Program::Shell(path), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    pty.write(b"echo \"zero=[$0] shell=[$SHELL]\"\n");
+    let want = format!("zero=[-mako-test-sh] shell=[{path}]");
+    let out = collect(&rx, &want);
+    drop(pty);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.contains(&want), "a login shell, as the account's own is started: {out}");
 }
 ```

@@ -2,7 +2,7 @@
 
 A browser for running browser apps, whether they're served from the web or from your own machine. It's written in Rust, on top of the WebKit that comes with macOS and Linux.
 
-> **Status: early development. Nothing is ready to use yet.** The first eleven stages are built and pass their checks on Linux and macOS. A Chromium-based version is being built alongside, in its own repository.
+> **Status: early development. Nothing is ready to use yet.** The first twelve stages are built and pass their checks on Linux and macOS. A Chromium-based version is being built alongside, in its own repository.
 
 ## What it does today
 
@@ -13,7 +13,7 @@ These work on Linux and macOS, except where noted:
 - **Lanes of up to three pages** in a Sidebar. A lane shows its pages side by side, with dividers you can drag. The page you're using has a thin grey outline and gets the keys. Drag a page within its lane, onto another lane, or between lanes to make a new one. Group lanes in named sections you can collapse. Your lanes and sections are still there when you reopen the browser, which starts at the launcher with nothing loaded until you choose. New lanes go at the top. Drop a favorite or a History item on the Open tab to add a lane without loading it. A link you open in the background waits, named by its text, until you select it.
 - **History and Favorites** are tabs of the Sidebar beside Open, each with a filter. Favorites can be pages or whole lanes, kept in sections: add one with the star, by right-clicking a lane, or by dragging a page or lane onto the Favorites tab. Clear History is at the foot of the History tab.
 - **Keyboard shortcuts** as in Safari on macOS and Chrome or Firefox on Linux: new lane, close lane, reopen a closed lane, next and previous lane, the address field, reload, back and forward, find, zoom, print, history and favorites. A terminal gets every key while you use it, except the keys that move to the next or previous lane (Ctrl+Page Down and Up on Linux, ⇧⌘] and ⇧⌘[ on macOS). Middle-click or ⌘-click (Ctrl-click on Linux) opens a link in a lane in the background.
-- **Menus** as each system has them: the menu bar on macOS, and a ☰ menu on Linux, whose submenus (File, Edit, View, History, Window, Help) mirror the Mac's menus, with Settings and Quit (Ctrl+Q) at its foot; each shows only what can apply to the page you're on. A Settings window with two tabs: General (your home page, downloads folder, default zoom, light or dark appearance) and Trust (what the trust switch changes, how it starts, and the block lists); Keyboard Shortcuts; and Clear Browsing Data.
+- **Menus** as each system has them: the menu bar on macOS, and a ☰ menu on Linux, whose submenus (File, Edit, View, History, Window, Help) mirror the Mac's menus, with Settings and Quit (Ctrl+Q) at its foot; each shows only what can apply to the page you're on. A Settings window with two tabs: General (your home page, downloads folder, default zoom, light or dark appearance, and the terminal's shell and font) and Trust (what the trust switch changes, how it starts, and the block lists); Keyboard Shortcuts; and Clear Browsing Data.
 - **Find in page, zoom and printing**, WebKit's own. On Linux, find says how many matches there are; on macOS it says only when there are none.
 - **New opens a launcher:** type an address, click Terminal or New Markdown, or click one of your favorites. Drop a file on it, or on the address field, to open it, or click Open File… to pick one. Home takes the page you're in back to your home page, the launcher unless you set one.
 - **Read Markdown files.** Drop a `.md` file on the launcher, pick one, or follow a link to one, and Mako shows it as a readable page: tables, footnotes, task lists, callouts, maths, and the small set of HTML GitHub allows, such as collapsible sections. It runs no scripts, and it reads only images from the file's own folder and below.
@@ -37,12 +37,14 @@ These work on Linux and macOS, except where noted:
 - **Safe by default.**
   - Websites load over HTTPS. Apps on your own machine and devices on your local network, such as a router, may use plain HTTP.
   - A website's own requests can't reach your local network, with two known exceptions: a public page framed inside a local app, and a public name that points at a local address.
-  - Websites can't open files on your computer or launch other programs, and can't talk to the browser itself or to the terminal.
+  - Websites can't launch other programs, and can't talk to the browser itself or to the terminal. A website's link to a file on your computer opens only if you say Open when Mako asks; while trusted, that answer is remembered for that site and that file until you switch to untrusted.
   - An address you type never runs as code. An address carrying a username or password is refused, except a password you type yourself while trusted (above).
 - **Full screen**, the way each platform's WebKit does it. Esc always leaves it. On macOS there's no "Press Esc" notice, as WebKit shows none there.
 - **Files you type** (`file:` addresses) open, a Markdown file as a readable page and a data file as a grid, and on macOS a file can use the files in its own folder and below.
-- **Built-in terminals** running your usual shell, as many as you like, from the launcher.
-  - A multi-line paste waits at the prompt when your shell supports it (zsh does, and bash from 5.1). Characters you can't see are removed from every paste.
+- **Built-in terminals** running your usual shell, or one you choose in Settings, in the font and size you choose, as many as you like, from the launcher.
+  - A multi-line paste waits at the prompt when your shell supports it (zsh does, and bash from 5.1). Characters you can't see are removed from every paste. On Linux, middle-click pastes your selection the same way.
+  - Links in a terminal's output open with ⌘-click (Ctrl-click on Linux) in a new lane. Hovering a link shows where it really leads, and a link to a file, your own machine or your local network asks first.
+  - Drop a file on a terminal to type its path, quoted for your shell; a dropped link is quoted the same way, and dropped text goes in as a paste does.
   - Closing a terminal works like closing a terminal window on your desktop.
 
 On macOS a web page can't take over Mako's ⌘ keys, and web pages are told the browser is Safari, so sites treat it as one.

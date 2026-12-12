@@ -2618,21 +2618,94 @@ def make_handler(port):
                 to = q.get("to", [""])[0]
                 target = q.get("target", [""])[0]
                 tattr = f' target="{html.escape(target, quote=True)}"' if target else ""
+                # W1: &base=<name> gives the page <base target>; &download=1
+                # gives the link a download attribute; &swap=<url> has the
+                # page's script change the link's address as it is pressed;
+                # &sandbox=1 serves the page sandboxed (CSP), its origin
+                # opaque.
+                base = q.get("base", [""])[0]
+                bhead = f'<base target="{html.escape(base, quote=True)}">' if base else ""
+                if q.get("download") == ["1"]:
+                    tattr += " download"
+                swap = q.get("swap", [""])[0]
+                # &move=<url>: a second link, to <url>, under the first;
+                # as the first is pressed, the page moves what was pressed
+                # into the second and takes the first away, so the click
+                # lands on another link than the one pressed.
+                move = q.get("move", [""])[0]
+                moved = (f'<a id="d" href="{html.escape(move, quote=True)}" style="z-index:-1"></a>' if move else "")
+                csp = {"Content-Security-Policy": "sandbox allow-scripts"} if q.get("sandbox") == ["1"] else None
                 inner = q.get("inner", [""])[0]
                 src = html.escape(q.get("src", [""])[0], quote=True)
                 content = {"": "link", "img": f'<img src="{src}">', "video": f'<video src="{src}"></video>',
                            "audio": f'<audio controls src="{src}"></audio>'}[inner]
+                if move:
+                    content = '<span id="s" style="display:block;width:100%;height:100%">link</span>'
                 body = (
-                    "<!doctype html><title>link</title>"
+                    f"<!doctype html><title>link</title>{bhead}"
                     "<style>a { position: fixed; inset: 0; display: block; background: #eef; }"
                     " a > * { display: block; width: 100%; height: 100%; }</style>"
-                    f'<a id="a" href="{html.escape(to, quote=True)}"{tattr}>{content}</a><script>'
+                    f'<a id="a" href="{html.escape(to, quote=True)}"{tattr}>{content}</a>{moved}<script>'
                     "document.getElementById('a').addEventListener('click', () => "
                     "fetch('/report/link-clicked', { keepalive: true }));"
                     "for (const m of document.querySelectorAll('video, audio')) m.addEventListener('loadedmetadata', () => "
                     "fetch('/report/media-ready', { keepalive: true }));"
-                    "</script>"
+                    + ("" if q.get("synthetic") != ["1"] else
+                       # &synthetic=1 (W1): once loaded, the page's own
+                       # script clicks the link, by click() and by
+                       # dispatchEvent, then reports that it did.
+                       "addEventListener('load', () => { const a = document.getElementById('a');"
+                       " a.click(); a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));"
+                       " fetch('/report/synthetic-clicked', { keepalive: true }); });")
+                    + ("" if not move else
+                       "document.getElementById('a').addEventListener('pointerdown', () => {"
+                       " document.getElementById('d').appendChild(document.getElementById('s'));"
+                       " document.getElementById('a').remove(); fetch('/report/moved', { keepalive: true }); });")
+                    + ("" if q.get("push") != ["1"] else
+                       # &push=1: once loaded, the page changes its
+                       # address by pushState (a new query), and says
+                       # whether that was allowed.
+                       "try { history.pushState(null, '', location.pathname + location.search + '&pushed=1');"
+                       " fetch('/report/pushed', { keepalive: true }); }"
+                       " catch (e) { fetch('/report/push-refused', { keepalive: true }); }")
+                    + ("" if not q.get("img") else
+                       # &img=<gate>: an image held until the harness
+                       # releases <gate>, so the page commits but doesn't
+                       # finish loading.
+                       f"document.body.appendChild(Object.assign(new Image(), {{ src: '/hold/' + {json.dumps(q.get('img')[0])} }}));")
+                    + ("" if q.get("report") != ["1"] else
+                       # &report=1: the page reports each click and
+                       # auxclick on its link, its button and the
+                       # modifiers the engine gave it, and whether its
+                       # default was prevented by the time it bubbled;
+                       # and each key pressed, its key and the state of
+                       # Meta, OS and Super as the engine gives them (0
+                       # where it doesn't know the name). Every report is
+                       # numbered in the page's own order (n).
+                       "let reportN = 0; const held = (e, m) => { try { return +e.getModifierState(m); } catch (x) { return 0; } };"
+                       "for (const t of ['click', 'auxclick', 'pointerdown', 'pointerup']) document.getElementById('a').addEventListener(t, (e) => "
+                       "fetch(`/report/link-${t}?button=${e.button}&ctrl=${+e.ctrlKey}&shift=${+e.shiftKey}"
+                       "&alt=${+e.altKey}&meta=${+e.metaKey}&prevented=${+e.defaultPrevented}&n=${++reportN}&at=${Date.now()}`, { keepalive: true }));"
+                       "addEventListener('keydown', (e) => fetch(`/report/link-keydown?key=${encodeURIComponent(e.key)}"
+                       "&meta=${held(e, 'Meta')}&os=${held(e, 'OS')}&super=${held(e, 'Super')}&n=${++reportN}`, { keepalive: true }), true);")
+                    + ("" if not swap else
+                       "document.getElementById('a').addEventListener('pointerdown', (e) => {"
+                       f" e.currentTarget.href = {json.dumps(swap)}; fetch('/report/swapped', {{ keepalive: true }}); }});")
+                    + "</script>"
                 )
+                self._send(200, "text/html", body.encode(), csp)
+                return
+            if path == "/frame-link":
+                # /frame-link?to=<url> (W1): a frame filling the window,
+                # holding this server's /link?to=<url>, an https page.
+                from urllib.parse import parse_qs, urlsplit
+                import html
+                to = parse_qs(urlsplit(self.path).query).get("to", [""])[0]
+                from urllib.parse import quote
+                inner = "/link?to=" + quote(to, safe="")
+                body = ("<!doctype html><title>frame link</title>"
+                        "<style>iframe{position:fixed;inset:0;width:100%;height:100%;border:0}</style>"
+                        f'<iframe src="{html.escape(inner, quote=True)}"></iframe>')
                 self._send(200, "text/html", body.encode())
                 return
             if path == "/no-content":

@@ -353,7 +353,12 @@ once the loop has ended, when there is no one left to tell.
   Markdown has made this run, the only ones that open as a document ("A
   new document"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
-  hands it to that page's load (`load_user`);
+  hands it to that page's load (`load_user`); `link_asked`, the
+  question each terminal's notice, or a notice for a web page, asks
+  about a link, numbered, with its address (`LinkAsks`, "Terminal
+  messages"); and `file_link_files`, the `file:` addresses each site's
+  links open without asking, kept in memory only while trusted (same
+  place);
 - `backgrounds`, the background the engine last reported for each view
   that has one read, by page id, or `error ` and the page id for an error
   page, for the outline's grey (D176; "The outline's grey");
@@ -373,7 +378,8 @@ once the loop has ended, when there is no one left to tell.
 - `settings`, the settings' file (`ui::SettingsFile`, D180), described
   under "The settings"; the settings themselves are the UI's
   (`ui.settings`); `settings_notice`, the notice the Settings window
-  shows (under "The settings");
+  shows, and `terminal_fonts`, the installed monospace families its Font
+  list offers, read as it opens (both under "The settings");
 - `favorites`, the favorites' file (`ui::FavoritesFile`, M6 T16),
   described under "The favorites"; the list itself is the UI's
   (`ui.favorites`);
@@ -408,6 +414,9 @@ struct Browser {
     settings_tab: ui::SettingsTabAsk,
     keys: ui::KeyWindows,
     proxy: EventLoopProxy<AppEvent>,
+    selection_asked: u64,
+    link_asked: LinkAsks,
+    file_link_files: std::collections::HashSet<(String, String)>,
     menus: wrapper::MenuBar,
     bar: WebView,
     pane: WebView,
@@ -444,6 +453,7 @@ struct Browser {
     history: ui::History,
     settings: ui::SettingsFile,
     settings_notice: (String, String),
+    terminal_fonts: Vec<String>,
     favorites: ui::FavoritesFile,
     lists: Lists,
     downloads: wrapper::Downloads,
@@ -784,7 +794,12 @@ it starts untrusted, never as at quit (the Human, 2026-12-01), and is
 given the notice that says so (`ui::NoticeKind::TrustAtLaunch`, logged
 as `trust-at-launch-unread`; "The notices"), which lasts while the
 switch stays untrusted and At launch is not set (`ui::Ui::launch_unread`);
-the Sidebar's notice leaves it out. A first launch, with no
+the Sidebar's notice leaves it out. An older settings file that lacks At
+launch or a member of the trust switch its version required asks
+instead (the settings' `ask`, read from the older file or kept open in
+version 4's): the setting is at its safe value, so At launch missing starts
+untrusted, and each question is a notice (`ui::NoticeKind::SettingMissing`),
+answered by its buttons (`handle_notices`). A first launch, with no
 settings file, has nothing unread and no notice. In a test-hooks build
 acknowledge-only notices may be added too (`extra_notice`, under "Test
 hooks"), for the right pane's tests. Each is logged as `notify`'s are
@@ -923,6 +938,9 @@ impl Browser {
             testlog::event!("trust-at-launch-unread", {});
             ui.notices.add(ui::NoticeKind::TrustAtLaunch, notice_time());
         }
+        for &missing in &ui.settings.ask.clone() {
+            ui.notices.add(ui::NoticeKind::SettingMissing(missing), notice_time());
+        }
         extra_notice(&mut ui);
         for n in ui.notices.sorted().into_iter().rev() {
             let k = &n.kind;
@@ -962,6 +980,9 @@ impl Browser {
             keys: ui::KeyWindows::default(),
             lists,
             proxy,
+            selection_asked: 0,
+            link_asked: LinkAsks::default(),
+            file_link_files: Default::default(),
             menus,
             bar,
             pane,
@@ -998,6 +1019,7 @@ impl Browser {
             history,
             settings: settings_file,
             settings_notice: Default::default(),
+            terminal_fonts: Vec::new(),
             favorites: favorites_file,
             downloads,
             icons,
@@ -1659,6 +1681,8 @@ impl Browser {
             launch_unread: self.ui.launch_unread,
             unopened,
             passwords_open: self.maker.looser(ui::Member::AddressPasswords),
+            missing: self.ui.settings.ask.clone(),
+            asks: self.link_asked.current(),
         }
     }
 
@@ -1774,11 +1798,20 @@ and does nothing. An answer (`act`, logged `notice-action`) removes the
 notice and then runs: Trust now flips the switch as the shield does
 (`toggle_trust`), only from untrusted, so a user who has trusted since
 isn't untrusted by it; Settings opens the Settings window
-(`open_settings`), on both systems. ✓ removes one acknowledge-only notice
+(`open_settings`), on both systems; a setting-missing notice's two
+answers (`KeepSafe`, `UseDefault`) are the Settings window's own
+message setting it to the safe value or the default
+(`handle_settings`, `Trust` or `TrustAtLaunch`), so the notice and the
+window answer by one path: setting At launch or a member settles its
+own question and no other, taking it out of the settings' `ask`
+(`change_settings` writes `settings.toml` as version 4), and At launch
+also settles an unread At launch (`ui::Ui::launch_unread`), so its
+notice goes too; any other change keeps every question open. ✓ removes one acknowledge-only notice
 (`notice-acknowledged`); Acknowledge All every one, leaving those that
 need an answer (`notices-acknowledged`, with how many). The order is the
 pane's Sort button (`notices-sort`). After each, the bar and the pane are
-sent their states. The Downloads tab's controls cancel, pause or resume
+sent their states, the notices' logged as `notices` with their ids and
+each one's button labels (made only while the test log is on). The Downloads tab's controls cancel, pause or resume
 a download, named by the number of the id the list gave it (the message
 holds the number `ui::parse_notices` read); the platform does it
 (`wrapper::Downloads`).
@@ -1788,7 +1821,10 @@ impl Browser {
     fn push_notices(&mut self) {
         let Some(state) = self.ui.notices_state() else { return };
         let ids: Vec<u64> = state.items.iter().map(|i| i.id).collect();
-        testlog::event!("notices", { "ids": ids, "newest": state.newest, "acknowledgeable": state.acknowledgeable });
+        testlog::event!("notices", {
+            "ids": ids, "newest": state.newest, "acknowledgeable": state.acknowledgeable,
+            "buttons": state.items.iter().map(|i| (i.id, i.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>())).collect::<Vec<_>>(),
+        });
         let json = serde_json::to_string(&state).expect("the notices' state serializes");
         let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.update({json});"));
     }
@@ -1806,8 +1842,9 @@ impl Browser {
                 let _ = self.notices.evaluate_script(&format!("window.mako && window.mako.tab({tab:?});"));
             }
             ui::NoticesMessage::Act { id, action } => {
-                // The tab its setting lives on, read while it is open.
+                // The tab its setting lives on, and its kind, read while it is open.
                 let tab = self.ui.notices.get(id).map(|n| n.kind.settings_tab());
+                let kind = self.ui.notices.get(id).map(|n| n.kind.clone());
                 let Some(action) = self.ui.notices.act(id, action) else {
                     testlog::event!("notice-refused", { "id": id, "action": action });
                     return;
@@ -1821,6 +1858,24 @@ impl Browser {
                         }
                     }
                     ui::NoticeAction::Settings => self.open_settings(tab),
+                    ui::NoticeAction::OpenLink | ui::NoticeAction::DismissLink => {
+                        let Some(ui::NoticeKind::FileLinkAsk { page, seq, .. }) = kind else { return };
+                        self.file_link_answered(&page, seq, action == ui::NoticeAction::OpenLink);
+                    }
+                    ui::NoticeAction::KeepSafe | ui::NoticeAction::UseDefault => {
+                        let Some(ui::NoticeKind::SettingMissing(missing)) = kind else { return };
+                        let safe = action == ui::NoticeAction::KeepSafe;
+                        // The answer is the Settings window's own message for that setting.
+                        self.handle_settings(match missing {
+                            ui::Missing::TrustAtLaunch => ui::SettingsMessage::TrustAtLaunch {
+                                value: if safe { ui::TrustAtLaunch::AlwaysUntrusted } else { ui::TrustAtLaunch::AsQuit },
+                            },
+                            ui::Missing::Member(member) => ui::SettingsMessage::Trust {
+                                member,
+                                link: if safe { ui::Link::Safer } else { ui::Link::Follows },
+                            },
+                        });
+                    }
                 }
             }
             ui::NoticesMessage::Acknowledge { id } => {
@@ -3033,7 +3088,8 @@ and kept for the pane (`ui::Ui::set_icon`), which is sent its state if
 that changed it. A change of full screen goes
 to `full_screen_changed`. A page that closed its window goes to
 `page_closed`. A link the user opened behind goes to `open_behind` (under
-"The browser's commands"). A Markdown file a page linked to opens in its
+"The browser's commands"). A terminal's link the user opened goes to
+`open_terminal_link` (under "Terminal messages"). A Markdown file a page linked to opens in its
 place (`open_markdown_here`), and a web page a Markdown page linked to as
 a new lane (`open_web_lane`; both under "A Markdown page").
 
@@ -3042,7 +3098,15 @@ impl Browser {
     fn handle_view(&mut self, key: &wrapper::ViewKey, event: ViewEvent) {
         let id = key.page.as_str();
         match event {
+            ViewEvent::Terminal(TerminalMessage::PasteSelection {}) => self.paste_selection(key),
+            ViewEvent::Terminal(TerminalMessage::OpenLink { url }) => self.open_terminal_link(id, &url),
+            ViewEvent::Terminal(TerminalMessage::HoverLink { url, n }) => self.hover_link(id, &url, n),
+            ViewEvent::Terminal(TerminalMessage::OpenAsked { seq }) => self.asked_link_answered(id, seq, true),
+            ViewEvent::Terminal(TerminalMessage::AskDismissed { seq }) => self.asked_link_answered(id, seq, false),
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
+            ViewEvent::TerminalDrop(text) => self.paste_into_terminal(id, "terminal-drop", text),
+            ViewEvent::TerminalRefused(to) => self.refuse_in_terminal(id, "terminal-drop-refused", to),
+            ViewEvent::TerminalSelection { read, asked } => self.selection_read(id, read, asked),
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
             ViewEvent::Grid(message) => self.handle_grid(id, message),
             ViewEvent::TableReply(reply) => self.table_reply(id, reply),
@@ -3076,6 +3140,10 @@ impl Browser {
             ViewEvent::Background(rgb) => self.background_read(id.to_string(), rgb),
             ViewEvent::OpenBehind(url) => self.open_behind(id, &url, &wrapper::take_link_title(key, &url)),
             ViewEvent::LinkLabel { url, title } => self.name_unvisited(id, &url, &title),
+            ViewEvent::WebFileLink(link) => {
+                let title = wrapper::take_link_title(key, &link.url);
+                self.web_file_link(id, link, title);
+            }
             ViewEvent::OpenMarkdown { file, asked } => self.open_markdown_here(id, &file, asked),
             ViewEvent::OpenAsTable => self.open_as_table(id),
             ViewEvent::OpenWeb(url) => self.open_web_lane(&url),
@@ -3202,6 +3270,9 @@ impl Browser {
 
     fn committed(&mut self, id: &str, user: bool, url: &str) {
         self.loads.insert(id.to_string());
+        if self.link_asked.forget(id) {
+            testlog::event!("page-file-link-forgotten", { "entry": id });
+        }
         let other_site = self.ui.rows.page(id).is_some_and(|p| !ui::same_site(&p.url, url));
         let appended = self.history.commit(id, url, self.maker.looser(ui::Member::History), visit_time());
         self.appended(id, appended);
@@ -3668,7 +3739,9 @@ bytes more than its cleaned text), and so is
 the page saying it is ready (`terminal-ready`): from then on it takes
 input and draws the shell's output, and nothing else tells the tests so.
 A terminal's page, once ready, is told whether the Mac's Option key is
-Meta (`tell_option_as_meta`, "The settings"). A terminal that is the
+Meta (`tell_option_as_meta`, "The settings"), and its font and size
+(`tell_terminal_font`, the same), before the output held for it is
+written, so its first lines are drawn in the setting's font. A terminal that is the
 active viewer when its page says it is ready is given the keyboard then (`focus_ready_terminal`, O16): the keyboard was
 given to its view as it was arranged, before its page had loaded, and a
 terminal chosen on the launcher must take the keys typed next with no
@@ -3685,6 +3758,187 @@ once it has written the shell's output into its screen, after which a
 `screen` step reads it. And so is each new size the page reports
 (`terminal-resize`), which the shell is told next.
 
+Two more kinds of text reach a terminal to be pasted, each handed to its
+page (`paste_into_terminal`, `ToPage::Paste`), which pastes it as it
+pastes the clipboard, so it meets the paste guard: what a drop from
+outside onto it types (`TerminalDrop`, D221; `wrapper::build_terminal`),
+logged as `terminal-drop`, and the primary selection a middle-click
+asked for (D222), logged as `terminal-selection`, each with the length
+of its text in bytes. A middle-click's `paste-selection` message is
+taken before the session sees it (`handle_view`): main reads the
+primary selection (`wrapper::read_selection`, which on Linux has GTK
+read it, and calls back when the text comes) and sends the text back to
+itself as `TerminalSelection`, by the terminal's view key, so text that
+comes after the terminal was closed or replaced is a stale event, and
+dropped (`is_current`). Each click is numbered (`selection_asked`), and
+only the reply to the latest is pasted (`selection_read`): one that
+comes late, after another click, is logged (`terminal-selection-stale`)
+and dropped, so an old selection never lands after a newer one. An
+empty selection, or none (the Mac's), pastes nothing; one over the
+paste limit gets the page's too-large notice, and one that isn't text
+(bytes that aren't UTF-8) a notice saying so, each logged
+(`terminal-selection-refused`), before any text reaches the page. A drop
+refused before it reached the page (`TerminalRefused`: a name or a link
+the shell can't be given exactly, a file or a link for a shell Mako
+doesn't quote for, or text over the limit; `viewer::dropped_text`)
+shows its notice the same way (`refuse_in_terminal`), logged as
+`terminal-drop-refused`.
+
+A link the user ⌘-clicked or Ctrl-clicked in a terminal (D249,
+`open-link`; `viewer.md`, "A terminal's links") is taken before the
+session sees it (`handle_view`), by `open_terminal_link`, and only from
+a running terminal's view. An address that isn't a terminal's link
+(`viewer::terminal_link`: the page checked it, but Rust doesn't trust
+it to have; a `file://` link to another host) opens nothing, logged
+(`terminal-link-refused`). Any other is logged (`terminal-link`), as
+the address it opens (a `file://` link to this machine's name or
+`localhost` as the plain local address). One the engine would show
+nothing for, a folder on macOS (`ui::Refused::Folder`), gets no lane,
+and is logged and told as the same address typed is: the `navigation`
+refusal (`user_address`) and the folder notice, and no
+`terminal-link`, which is logged only for a link that opens. The
+decision is `terminal_link_opens`, given the engine's answer
+(`wrapper::LOADS_FOLDERS`) as a parameter, so its test runs on Linux
+(`main.tests.md`); the folder refusal itself happens only on the Mac.
+A link the typed checks take that reaches what a page's link may not
+(`reaches_past_a_page`, with the tests the browser already applies to
+pages: `ui::page_may_hand` for a `file:` address, D147, and
+`viewer::is_local_network` for a host on this machine or the local
+network, D20, D223; the Human's ruling, 2026-12-08) is not opened
+straight away: the terminal's notice names its address, normalised as
+the typed checks give it and shown as `viewer::link_display` shows it
+(the whole host, a password masked, bidi characters as codes), and
+asks, with Open and Dismiss (`ToPage::AskOpen`), logged
+`terminal-link-asked`. Each terminal (and each web page asking about a `file:` link, below)
+has at most one question, numbered (`LinkAsks`): a new one replaces its
+own last one, and another's is kept apart. The page's answer carries the number and no
+address: `open-asked` opens the address kept, if it answers that
+terminal's current question and the terminal still runs
+(`asked_link_answered`); `ask-dismissed` drops it, logged
+`terminal-link-dismissed`; an answer to an earlier question is logged
+`terminal-link-answer-stale` and does nothing, so two quick asks leave
+the second one live. A terminal that stops forgets its question
+(`stop`). Nothing is remembered: the next click on the same link asks
+again.
+
+A web page's `file:` link the user clicked (`ViewEvent::WebFileLink`:
+WebKit refuses it without asking the browser, so the anchoring script
+reports the user's own click, on both systems; `wrapper/mod.md`) is
+judged by the same decision (`terminal_link_opens`) and asked about with
+the same numbered questions, by the page's id (`web_file_link`; the
+Human's ruling of 2026-12-08, option a: only `file:` links ask; a
+page's links, redirects and forms to the local network open as before,
+D20). A report whose address isn't `file:` is dropped
+(`page-file-link-not-file`): only the script checks that otherwise.
+A plain click asks, and so do the clicks that open a link behind
+(`ui::opens_behind`, D166: a middle click, a Ctrl-click on Linux or a
+⌘-click on the Mac, and Return with that key on a focused link; the
+Human's ruling of 2026-12-09). A report with any other modifier, a
+⌘-click on Linux or a Ctrl+⌘-click on the Mac, is dropped
+(`page-file-link-ignored`): it neither asks nor opens. The script
+leaves a Shift- or Alt-click to WebKit, which refuses it, so Mako asks
+nothing. WebKitGTK gives a page no ⌘ (`metaKey`) for Super, so on Linux
+a Super-click reaches the browser as a plain click, and asks as one, as
+it is a plain click to WebKit. The
+report carries the page's own origin, as its script saw it
+(`self.origin`, the environment's, which is `null` for a sandboxed
+page, where `location.origin` would give the address's), and the
+page's address: one whose origin isn't that of the address the page
+has committed is dropped (`page-file-link-stale`), so a report sent by
+a page the view has since left can't be credited to the one now in
+it; a sandboxed one (`null`) is taken only if the page's address it
+names is the committed one, fragments aside (a sandboxed page that
+changes its address by `pushState` is refused, which fails closed),
+and is named as a sandboxed page on its committed site. A click made
+by a key (Return on a focused link) always asks, even to a
+remembered file: it has no press to check the link against, and the
+question names the address that would open. A double click asks
+once: the page's script reports its first click only, so a click
+counted as the second of a double click (one soon after a near miss,
+say) does nothing; the user clicks again. The script's known limits,
+the rewrite by `document.open()` among them, are in
+`assets/content/anchoring.js`. A `file:` link always asks, unless it is
+refused (the decision's `Open`, for an address that reaches past no
+page, can't come for a `file:` one; it shares the asking arm, so were it
+to come it would ask too), with its notice and `page-file-link-refused`: another host's,
+one holding a hidden or bidi character, a folder on macOS, or one the
+typed checks refuse (logged as a typed refusal is, never as opened).
+The question is a notice in the right pane
+(`ui::NoticeKind::FileLinkAsk`), naming the asking page's site and the
+file as `viewer::link_display` shows it, with Open and Dismiss
+(`file_link_answered`). A page's question lasts only while the page
+shows what asked: its next load commit forgets it (a change within the
+same document, by `pushState` or a fragment, isn't a load and keeps
+it, its origin unchanged)
+(`committed`, `page-file-link-forgotten`), and the notice goes with the
+next state; so does closing the page (`stop`). Open opens the address
+(`open_page_link`), only for the page that asked and while it still
+runs, where the click would have opened any other link (`Opens`): a
+click that opens a link behind makes a lane that waits behind the
+page's, named by the link's text, as any link opened behind does
+(`ui::Navigator::open_behind`, D218; logged `open-behind` too), and
+loads the address as typed when it is selected. A plain click opens it
+as typed in the page's place if it is still the focused page, else in a
+new selected lane, as a terminal's link opens; and always in a new
+selected lane when the link named another window (its `target`, or the
+page's `<base target>`, other than `_self`, `_top` or `_parent`). A
+link's `download` attribute is ignored: it is a link. Dismiss opens
+nothing. Logged `page-file-link-asked` (with whether it opens in a new
+lane or behind), `-dismissed`, `-opened` (with whether in its place or
+behind), and an answer to a question no longer current
+`-answer-stale`.
+
+Remembering (the Human's (b), per file by the ruling of 2026-12-09):
+while the switch is trusted, Open keeps the pair of the asking page's
+site and the file's address, as the decision normalised it
+(`file_link_files`, logged `page-file-link-kept`), and a click on a
+link to that same file from that same site opens with no question
+(`page-file-link-remembered`), where that click opens it (behind for a
+click that opens a link behind). A link to any other file, from that site
+or another, asks: Open on one file never vouches for the next, so a
+site can't turn one answer into opening whatever file it likes. A flip
+to untrusted forgets every pair (`toggle_trust`); untrusted, nothing is
+kept, so every click asks. The set lives in memory only: nothing of it
+is written to disk, and a relaunch starts with none. The site is the
+origin the page's own script reported, so a sandboxed page (`null`) is
+never remembered, and asks every time.
+
+A hovered link's `hover-link` gets back what to show
+(`ToPage::LinkTarget`, `hover_link`): `viewer::link_display` of the
+address the link would open, or, for one that won't open, the same
+after "Won't open:", with why on a second line: refused outright
+(`viewer::LinkRefused::reason`), a folder the engine shows nothing for, or
+refused by the typed checks (`TerminalLink::Typed`, the refusal's own
+reason, such as plain HTTP to a public site or a password at the
+safer form). The hover and the opening read one decision
+(`terminal_link_opens`), so a link the hover calls openable is one a
+Ctrl-click opens or asks about. A
+link the typed checks refuse is never asked about, and makes no lane:
+it is refused as the typed address would be, logged
+`terminal-link-refused` with why, with that refusal's notice (the
+password notice where the looser form would open it;
+`refuse_link_as_typed`, which a page's file: link shares) and the
+`navigation` refusal a typed address logs. A typed address shows such
+a refusal on an error page in its page's place; a link has no page of
+its own to put one in, so its reason is a notice. An answer to a
+question is judged again before anything opens (`decided_again`): a
+link refused since it asked (the switch flipped to untrusted, say,
+which a password needed) is refused then, the same way, with no lane.
+What is judged again is the address the first judging normalised,
+which is never refused outright the second time (`main.tests.md`); were
+it, it would be told as at a first judging: a terminal's link by its
+log only, a page's `file:` link with its notice too. Every link that opens, asked about or not
+(`open_link_lane`), is logged `terminal-link` and opened as New and
+then the address typed would open it: a new lane, placed and selected
+as New's is, with the pane on its Open tab (as `open_lane` does), its launcher built, and the
+address typed over that launcher (`navigate_typed`, as Home's address
+is typed). So it takes every check a typed address takes and nothing
+else: never a search (a link always has a scheme and `//`, and no
+white space), the trust switch's member for a password before the
+host, Markdown and table files to their viewers and the local-file
+rules (D88), and the engine's own failures, its error page in the new
+lane's place. The terminal keeps running, in its own lane.
+
 ```rust
 impl Browser {
     fn handle_terminal(&mut self, id: &str, message: TerminalMessage) {
@@ -3693,6 +3947,7 @@ impl Browser {
                 testlog::event!("terminal-ready", { "entry": id });
                 self.focus_ready_terminal(id);
                 self.tell_option_as_meta(Some(id));
+                self.tell_terminal_font(Some(id));
             }
             TerminalMessage::Input { .. } => testlog::event!("terminal-input", { "entry": id }),
             TerminalMessage::Ack { bytes } => testlog::event!("terminal-drawn", { "entry": id, "bytes": bytes }),
@@ -3710,6 +3965,44 @@ impl Browser {
         }
     }
 
+    fn paste_into_terminal(&mut self, id: &str, what: &str, text: String) {
+        let Some(Running::Terminal(t)) = self.running.get(id) else { return };
+        testlog::event!(what, { "entry": id, "bytes": text.len() });
+        let _ = t.view.evaluate_script(&ToPage::Paste(text).script());
+    }
+
+    fn refuse_in_terminal(&mut self, id: &str, what: &str, to: ToPage) {
+        let Some(Running::Terminal(t)) = self.running.get(id) else { return };
+        testlog::event!(what, { "entry": id });
+        let _ = t.view.evaluate_script(&to.script());
+    }
+
+    fn paste_selection(&mut self, key: &wrapper::ViewKey) {
+        self.selection_asked += 1;
+        let asked = self.selection_asked;
+        let to = wrapper::ViewSender::new(&key.page, key.gen, self.proxy.clone());
+        wrapper::read_selection(move |read| to.send(ViewEvent::TerminalSelection { read, asked }));
+    }
+
+    fn selection_read(&mut self, id: &str, read: Option<viewer::Selection>, asked: u64) {
+        if asked != self.selection_asked {
+            testlog::event!("terminal-selection-stale", { "entry": id });
+            return;
+        }
+        match read {
+            None => {}
+            Some(viewer::Selection::Text(text)) if text.is_empty() => {}
+            Some(viewer::Selection::Text(text)) if text.len() > viewer::MAX_PASTE_BYTES => {
+                self.refuse_in_terminal(id, "terminal-selection-refused", ToPage::TooLarge);
+            }
+            Some(viewer::Selection::Text(text)) => self.paste_into_terminal(id, "terminal-selection", text),
+            Some(viewer::Selection::NotText) => {
+                let notice = ToPage::Notice(viewer::SELECTION_NOT_TEXT.to_string());
+                self.refuse_in_terminal(id, "terminal-selection-refused", notice);
+            }
+        }
+    }
+
     fn focus_ready_terminal(&self, id: &str) {
         if self.focused().as_deref() != Some(id) || self.refusals.contains_key(id) || self.full_screen.is_some() {
             return;
@@ -3721,12 +4014,309 @@ impl Browser {
         }
     }
 
+    fn link_decision(&self, url: &str) -> TerminalLink {
+        let own = viewer::own_host_name();
+        terminal_link_opens(url, own.as_deref(), wrapper::LOADS_FOLDERS, self.maker.looser(ui::Member::AddressPasswords))
+    }
+
+    fn hover_link(&mut self, id: &str, url: &str, n: u32) {
+        let Some(Running::Terminal(t)) = self.running.get(id) else { return };
+        let wont = |url: &str, why: &str| format!("Won't open: {}\n{why}", viewer::link_display(url));
+        let text = match self.link_decision(url) {
+            TerminalLink::Refused(why) => wont(url, why.reason()),
+            TerminalLink::Folder(url) => wont(&url, ui::Refused::Folder.reason()),
+            TerminalLink::Typed(url, why) => wont(&url, why.reason()),
+            TerminalLink::Ask(url) | TerminalLink::Open(url) => viewer::link_display(&url),
+        };
+        let _ = t.view.evaluate_script(&ToPage::LinkTarget { n, text }.script());
+    }
+
+    fn open_terminal_link(&mut self, id: &str, url: &str) {
+        if !matches!(self.running.get(id), Some(Running::Terminal(_))) {
+            return;
+        }
+        let decision = self.link_decision(url);
+        let Some(allowed) = self.refuse_link(id, url, decision, false, false) else { return };
+        let url = match allowed {
+            Allowed::Ask(url) => {
+                let Some(Running::Terminal(t)) = self.running.get(id) else { return };
+                let (shown, text) = (viewer::link_display(&url), viewer::link_question(&url));
+                let seq = self.link_asked.ask(id, url.clone());
+                testlog::event!("terminal-link-asked", { "entry": id, "url": url, "seq": seq, "shown": shown, "question": text });
+                let _ = t.view.evaluate_script(&ToPage::AskOpen { seq, text }.script());
+                return;
+            }
+            Allowed::Open(url) => url,
+        };
+        testlog::event!("terminal-link", { "entry": id, "url": url });
+        self.open_link_lane(&url);
+    }
+
+    fn asked_link_answered(&mut self, id: &str, seq: u64, open: bool) {
+        let Some(url) = self.link_asked.answer(id, seq) else {
+            testlog::event!("terminal-link-answer-stale", { "entry": id, "seq": seq });
+            return;
+        };
+        if !open {
+            testlog::event!("terminal-link-dismissed", { "entry": id, "url": url });
+            return;
+        }
+        if !matches!(self.running.get(id), Some(Running::Terminal(_))) {
+            return;
+        }
+        let Some(url) = self.decided_again(id, &url, false) else { return };
+        testlog::event!("terminal-link", { "entry": id, "url": url });
+        self.open_link_lane(&url);
+    }
+
+    fn decided_again(&mut self, entry: &str, url: &str, page: bool) -> Option<String> {
+        let decision = self.link_decision(url);
+        match self.refuse_link(entry, url, decision, page, true)? {
+            Allowed::Ask(url) | Allowed::Open(url) => Some(url),
+        }
+    }
+
+    fn refuse_link(&mut self, entry: &str, url: &str, decision: TerminalLink, page: bool, again: bool) -> Option<Allowed> {
+        let what = if page { "page-file-link-refused" } else { "terminal-link-refused" };
+        match decision {
+            TerminalLink::Ask(url) => return Some(Allowed::Ask(url)),
+            TerminalLink::Open(url) => return Some(Allowed::Open(url)),
+            TerminalLink::Refused(why) => {
+                testlog::event!(what, { "entry": entry, "url": url, "why": format!("{why:?}"), "again": again });
+                if page {
+                    self.notify(ui::NoticeKind::Refused(ui::Refused::PageFileLink(ui::LinkWhy::Other)));
+                }
+            }
+            TerminalLink::Folder(url) => {
+                testlog::event!(what, { "entry": entry, "url": url, "why": "Folder", "again": again });
+                let _ = self.user_address(&url, true);
+                self.notify(ui::NoticeKind::Refused(ui::Refused::Folder));
+            }
+            TerminalLink::Typed(url, why) => {
+                testlog::event!(what, { "entry": entry, "url": url, "why": format!("{why:?}"), "again": again });
+                self.refuse_link_as_typed(&url, why);
+            }
+        }
+        None
+    }
+
+    fn open_link_lane(&mut self, url: &str) {
+        self.ui.rows.set_tab(ui::Tab::Open);
+        self.ui.rows.new_launcher();
+        self.apply();
+        self.navigate_typed(url, false, None);
+    }
+
+    fn refuse_link_as_typed(&mut self, url: &str, why: ui::Refused) {
+        let _ = self.user_address(url, true);
+        let password = why == ui::Refused::Policy(viewer::Reason::Credentials) && ui::password_would_open(url, wrapper::LOADS_FOLDERS);
+        self.notify(if password { ui::NoticeKind::PasswordRefused } else { ui::NoticeKind::Refused(why) });
+    }
+
+    fn web_file_link(&mut self, id: &str, link: wrapper::WebFileLink, title: String) {
+        let (url, origin) = (link.url.as_str(), link.origin.as_str());
+        if !url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+            testlog::event!("page-file-link-not-file", { "entry": id, "url": url });
+            return;
+        }
+        let behind = ui::opens_behind(ui::SYSTEM, link.button, link.mods);
+        if !behind && (link.button == ui::Button::Middle || link.mods != ui::Mods::default()) {
+            testlog::event!("page-file-link-ignored", { "entry": id, "url": url, "how": format!("{:?} {:?}", link.button, link.mods) });
+            return;
+        }
+        let opens = match (behind, link.new_lane) {
+            (true, _) => Opens::Behind(title),
+            (false, true) => Opens::NewLane,
+            (false, false) => Opens::Here,
+        };
+        let Some(Running::Page(p)) = self.running.get(id) else { return };
+        let address = p.nav.borrow().committed().and_then(|u| url::Url::parse(u).ok());
+        let without_fragment = |u: &str| u.split('#').next().unwrap_or_default().to_string();
+        let sent_by_this_page = |a: &url::Url| {
+            if origin == "null" {
+                without_fragment(a.as_str()) == without_fragment(&link.page)
+            } else {
+                a.origin().ascii_serialization() == origin
+            }
+        };
+        let Some(committed) = address.filter(sent_by_this_page).map(|a| a.origin().ascii_serialization()) else {
+            testlog::event!("page-file-link-stale", { "entry": id, "url": url, "origin": origin, "page": link.page });
+            return;
+        };
+        let remember = (origin != "null").then(|| origin.to_string());
+        let site = if origin == "null" { format!("A sandboxed page on {committed}") } else { committed };
+        let decision = self.link_decision(url);
+        let Some(allowed) = self.refuse_link(id, url, decision, true, false) else { return };
+        match allowed {
+            Allowed::Ask(url)
+                if link.button != ui::Button::Keyboard
+                    && self.maker.trusted.get()
+                    && remember.as_ref().is_some_and(|r| self.file_link_files.contains(&(r.clone(), url.clone()))) =>
+            {
+                testlog::event!("page-file-link-remembered", { "entry": id, "url": url, "site": remember });
+                self.open_page_link(id, &url, &opens);
+            }
+            Allowed::Ask(url) | Allowed::Open(url) => {
+                let shown = viewer::link_display(&url);
+                let (new_lane, behind) = (opens == Opens::NewLane, matches!(opens, Opens::Behind(_)));
+                let seq = self.link_asked.ask_page(id, url.clone(), opens, remember.clone());
+                testlog::event!(
+                    "page-file-link-asked",
+                    { "entry": id, "url": url, "seq": seq, "site": site, "remember": remember, "new_lane": new_lane, "behind": behind },
+                );
+                self.notify(ui::NoticeKind::FileLinkAsk { page: id.to_string(), seq, site, shown });
+            }
+        }
+    }
+
+    fn file_link_answered(&mut self, page: &str, seq: u64, open: bool) {
+        let Some(asked) = self.link_asked.answer_full(page, seq) else {
+            testlog::event!("page-file-link-answer-stale", { "entry": page, "seq": seq });
+            return;
+        };
+        if !open {
+            testlog::event!("page-file-link-dismissed", { "entry": page, "url": asked.url });
+            return;
+        }
+        if !matches!(self.running.get(page), Some(Running::Page(_))) {
+            testlog::event!("page-file-link-answer-stale", { "entry": page, "seq": seq });
+            return;
+        }
+        let Some(url) = self.decided_again(page, &asked.url, true) else { return };
+        if let Some(site) = asked.remember.filter(|_| self.maker.trusted.get()) {
+            if self.file_link_files.insert((site.clone(), url.clone())) {
+                testlog::event!("page-file-link-kept", { "site": site, "url": url });
+            }
+        }
+        self.open_page_link(page, &url, &asked.opens);
+    }
+
+    fn open_page_link(&mut self, page: &str, url: &str, opens: &Opens) {
+        if let Opens::Behind(title) = opens {
+            testlog::event!("page-file-link-opened", { "entry": page, "url": url, "here": false, "behind": true });
+            let Some(new) = self.ui.rows.open_behind(page, url, title) else { return };
+            testlog::event!("open-behind", { "entry": page, "url": url, "page": new, "title": title });
+            self.apply();
+            return;
+        }
+        let here = *opens == Opens::Here && self.focused().as_deref() == Some(page);
+        testlog::event!("page-file-link-opened", { "entry": page, "url": url, "here": here, "behind": false });
+        if here {
+            self.navigate_typed(url, false, None);
+        } else {
+            self.open_link_lane(url);
+        }
+    }
+
     fn handle_output(&mut self, id: &str, bytes: Vec<u8>) {
         let Some(Running::Terminal(t)) = self.running.get_mut(id) else { return };
         if let Some(to) = t.session.output(bytes) {
             let _ = t.view.evaluate_script(&to.script());
         }
     }
+}
+```
+
+`terminal_link_opens` is the decision, apart from the browser so it is
+tested on its own (`main.tests.md`): the link refused
+(`viewer::terminal_link`), a folder the engine shows nothing for, a
+question, or the address to open. A password before a local host is a
+question only when the trust switch's member would let it load; at the
+safer form it is refused as typed. A question or an opening names the
+address the typed checks normalise (`ui::user_address`'s answer); one
+they refuse is `Typed`, with why, and goes on as given, to be refused
+as typed.
+`reaches_past_a_page` reads the
+address as the URL parser does, so the scheme's letter case doesn't
+matter.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TerminalLink {
+    Refused(viewer::LinkRefused),
+    Folder(String),
+    Ask(String),
+    Open(String),
+    Typed(String, ui::Refused),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Allowed {
+    Ask(String),
+    Open(String),
+}
+
+fn terminal_link_opens(url: &str, own_host: Option<&str>, loads_folders: bool, passwords: bool) -> TerminalLink {
+    let url = match viewer::terminal_link(url, own_host) {
+        Ok(url) => url,
+        Err(why) => return TerminalLink::Refused(why),
+    };
+    match ui::user_address(&url, loads_folders, passwords) {
+        Err(ui::Refused::Folder) => TerminalLink::Folder(url),
+        Ok(normal) if reaches_past_a_page(&normal) => TerminalLink::Ask(normal),
+        Ok(normal) => TerminalLink::Open(normal),
+        Err(why) => TerminalLink::Typed(url, why),
+    }
+}
+
+#[derive(Default)]
+struct LinkAsks {
+    last: u64,
+    asked: HashMap<String, Asked>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Asked {
+    seq: u64,
+    url: String,
+    opens: Opens,
+    remember: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Opens {
+    Here,
+    NewLane,
+    Behind(String),
+}
+
+impl LinkAsks {
+    fn ask(&mut self, terminal: &str, url: String) -> u64 {
+        self.ask_page(terminal, url, Opens::NewLane, None)
+    }
+
+    fn ask_page(&mut self, asker: &str, url: String, opens: Opens, remember: Option<String>) -> u64 {
+        self.last += 1;
+        self.asked.insert(asker.to_string(), Asked { seq: self.last, url, opens, remember });
+        self.last
+    }
+
+    fn answer(&mut self, asker: &str, seq: u64) -> Option<String> {
+        self.answer_full(asker, seq).map(|a| a.url)
+    }
+
+    fn answer_full(&mut self, asker: &str, seq: u64) -> Option<Asked> {
+        if self.asked.get(asker).is_some_and(|a| a.seq == seq) {
+            self.asked.remove(asker)
+        } else {
+            None
+        }
+    }
+
+    fn forget(&mut self, asker: &str) -> bool {
+        self.asked.remove(asker).is_some()
+    }
+
+    fn current(&self) -> Vec<(String, u64)> {
+        let mut asks: Vec<(String, u64)> = self.asked.iter().map(|(id, a)| (id.clone(), a.seq)).collect();
+        asks.sort();
+        asks
+    }
+}
+
+fn reaches_past_a_page(url: &str) -> bool {
+    let Ok(url) = url::Url::parse(url) else { return true };
+    !ui::page_may_hand(url.as_str()) || url.host().is_some_and(|h| viewer::is_local_network(&h))
 }
 ```
 
@@ -4056,10 +4646,12 @@ the user's own, so it opens behind what a click would open in place
 (`ui::opens_behind_from`; the Human, 2026-12-05 06:47): a local page's
 link to a local file (an HTML page of its folder, say) makes a waiting
 lane, though no page may hand one by a drag (D147). A `data:`, `blob:`
-or `javascript:` one never does, nor a web page's `file:` one: in a row
-of its own it would be loaded as the user's, with no page to stop it,
-and WebKit keeps a page from opening those itself, but not a row the
-browser makes. Such a link is refused, logged
+or `javascript:` one never does, nor a web page's `file:` one as the
+engine reports it: in a row of its own it would be loaded as the
+user's, with no page to stop it, and WebKit keeps a page from opening
+those itself, but not a row the browser makes. (A web page's `file:`
+link the user opens behind comes instead as the anchoring script's
+report of the click, and asks first: `web_file_link`.) Such a link is refused, logged
 as a page's refused navigation is (`navigation`, with the page's
 `entry`), and said in a notice if
 its page is the active one. Otherwise the navigator gives it a new row
@@ -4477,8 +5069,12 @@ frame extents, which are empty with no window manager (seen under
 Xvfb: 0 by 0, which centred Settings on the browser's corner); `close_settings` hides it. Each is logged as
 `settings-window`, with whether it is open (and on opening, whether it
 was), and the page is sent its state (`push_settings`), so it puts back
-a half-typed Home address as it closes; the menus follow, for Close
-row's item (`show_menus`). Its own window events
+a half-typed Home address or Shell as it closes; the menus follow, for Close
+row's item (`show_menus`). As it opens (not when it is open already)
+the installed monospace families are listed again for its Font list
+(`wrapper::monospace_families`, `ui::font_families`), so a font
+installed while the browser runs is offered at the next opening; the
+list is asked for then and not at launch, which never needs it. Its own window events
 (`settings_window_event`): its close button closes it, unless its folder
 chooser is up (`ui::settings_window_close`), and its gaining
 or losing the keyboard is kept (`keys`) and logged
@@ -4508,6 +5104,7 @@ impl Browser {
         });
         if !was {
             self.settings_notice = Default::default();
+            self.terminal_fonts = ui::font_families(wrapper::monospace_families());
         }
         self.settings_window.show(at);
         self.settings_shown = true;
@@ -4581,6 +5178,18 @@ its state after (`push_settings`):
 - **Appearance**: light, dark or the system's (`change_settings`, which
   applies it).
 - **Option as Meta**: on or off.
+- **Shell**: the path typed, checked by the one rule a terminal
+  starts by (`settings_shell`: a full path with no control character,
+  `ui::shell_setting`, to a program this account can run,
+  `viewer::runnable_shell`), and taken, or refused with why,
+  the path quoted the same way in each (`This can't be the shell:
+  "/bin/fsh" isn't there.`, `"zsh" is not a full path`), the old value kept and
+  nothing saved, as a Home address is. Blank is taken: the account's
+  shell. It applies to new terminals.
+- **Font** and **Font size**: a family (checked as the file's is,
+  `ui::font_family_setting`; the page offers only the installed ones)
+  or a size (the parser refused any other); every terminal running is
+  told (`change_settings`).
 - **Choose…**: the system's folder chooser (`choose_downloads`).
 - **Check for updates now**: the block lists' updater asks about both
   lists at once, as a trigger asks about the lists that are due, but
@@ -4592,6 +5201,11 @@ its state after (`push_settings`):
   (`change_settings`, which applies it).
 - **At launch**: whether the switch starts trusted after a restart
   (`change_settings`, which saves it; the next launch applies it).
+
+A setting-missing notice's answer comes here too, as the window's own
+**Trust** or **At launch** message (`handle_settings`, "The notices"),
+so it is handled as the window's is: logged as `settings-message`, the
+window's notice cleared (`settings_notice`), and a held drag ended.
 
 A message that ended a held drag applies what the drag left shown after
 it is handled (`apply_for`), unless the change it made ended every web
@@ -4635,6 +5249,20 @@ impl Browser {
             M::Zoom { level } => self.change_settings(ui::Settings { zoom: level, ..self.ui.settings.clone() }),
             M::Appearance { appearance } => self.change_settings(ui::Settings { appearance, ..self.ui.settings.clone() }),
             M::OptionAsMeta { on } => self.change_settings(ui::Settings { option_as_meta: on, ..self.ui.settings.clone() }),
+            M::Shell { path } => match settings_shell(&path) {
+                Ok(shell) => self.change_settings(ui::Settings { shell: shell.unwrap_or_default(), ..self.ui.settings.clone() }),
+                Err(why) => {
+                    self.settings_notice = ("shell".to_string(), format!("This can't be the shell: {path:?} {why}."));
+                    false
+                }
+            },
+            M::TerminalFont { family } => match ui::font_family_setting(&family) {
+                Ok(terminal_font) => self.change_settings(ui::Settings { terminal_font, ..self.ui.settings.clone() }),
+                Err(_) => false,
+            },
+            M::TerminalFontSize { size } => {
+                self.change_settings(ui::Settings { terminal_font_size: size, ..self.ui.settings.clone() })
+            }
             M::ChooseDownloads {} => {
                 self.choose_downloads();
                 false
@@ -4644,13 +5272,17 @@ impl Browser {
                 false
             }
             M::Trust { member, link } => {
-                self.change_settings(ui::Settings { trust: self.ui.settings.trust.with(member, link), ..self.ui.settings.clone() })
+                let mut ask = self.ui.settings.ask.clone();
+                ask.retain(|&m| m != ui::Missing::Member(member));
+                self.change_settings(ui::Settings { trust: self.ui.settings.trust.with(member, link), ask, ..self.ui.settings.clone() })
             }
             M::TrustAtLaunch { value } => {
                 // Set by the user: the launch's unread value is settled, so
                 // its notice's condition ends ("The notices").
                 self.ui.launch_unread = false;
-                self.change_settings(ui::Settings { trust_at_launch: value, ..self.ui.settings.clone() })
+                let mut ask = self.ui.settings.ask.clone();
+                ask.retain(|&m| m != ui::Missing::TrustAtLaunch);
+                self.change_settings(ui::Settings { trust_at_launch: value, ask, ..self.ui.settings.clone() })
             }
         };
         // A change that ended every web page applied already (`end_web_pages`),
@@ -4677,7 +5309,7 @@ new folder (`wrapper::set_downloads_folder`), the platform a new
 appearance (`wrapper::set_appearance`, logged as `appearance`, with
 whether it is dark now: every page of ours and the windows follow it
 live, "The settings" in `ui.md`), the terminals are told a new
-Option key, and the file is written (`ui::SettingsFile::save`, logged as
+Option key, and a new font or size (`tell_terminal_font`), and the file is written (`ui::SettingsFile::save`, logged as
 `settings-saved`, or `settings-save-failed` with the pane told once, as a
 failed save of the navigator is). The bar and the menus follow, since
 Home and Actual Size depend on the settings (`push_bar`). It returns
@@ -4720,6 +5352,12 @@ impl Browser {
         }
         if self.ui.settings.option_as_meta != was.option_as_meta {
             self.tell_option_as_meta(None);
+        }
+        if (&self.ui.settings.terminal_font, self.ui.settings.terminal_font_size) != (&was.terminal_font, was.terminal_font_size) {
+            self.tell_terminal_font(None);
+        }
+        if self.ui.settings.shell != was.shell {
+            self.push_launchers();
         }
         match self.settings.save(&self.ui.settings) {
             ui::Saved::Unchanged => {}
@@ -4784,6 +5422,14 @@ terminal's when it changes (`id` none). On Linux every terminal is told
 it is off, whatever the file says: Option is the Mac's key, and xterm.js
 reads the option on the Mac only besides.
 
+`tell_terminal_font` is the same for the settings Terminal: Font and
+Font size, on both systems: each terminal's page is told the
+family and the size (`ToPage::Font`), as it is ready, and every
+running terminal's when either changes, so a font change reaches the
+terminals already open; the page fits the terminal to its new cells,
+and the shell is told its new size as for any resize. Each is logged
+(`terminal-font`).
+
 ```rust
 impl Browser {
     fn tell_option_as_meta(&self, id: Option<&str>) {
@@ -4793,6 +5439,19 @@ impl Browser {
             if let Running::Terminal(t) = running {
                 if id.is_none_or(|id| id == page) {
                     let _ = t.view.evaluate_script(&script);
+                }
+            }
+        }
+    }
+
+    fn tell_terminal_font(&self, id: Option<&str>) {
+        let (family, size) = (self.ui.settings.terminal_font.clone(), self.ui.settings.terminal_font_size);
+        let script = ToPage::Font { family: family.clone(), size }.script();
+        for (page, running) in &self.running {
+            if let Running::Terminal(t) = running {
+                if id.is_none_or(|id| id == page) {
+                    let _ = t.view.evaluate_script(&script);
+                    testlog::event!("terminal-font", { "entry": page, "family": family, "size": size });
                 }
             }
         }
@@ -4899,7 +5558,9 @@ impl Browser {
 (`ui::SettingsState`), open or closed, as the right pane is sent
 the downloads list, so it is current when it opens: the settings, the folder downloads go to now
 (`wrapper::downloads_folder`), the zoom's levels, the appearance, whether Option as Meta
-is shown (the Mac only), when the block lists last updated (the older of
+is shown (the Mac only), the Shell, the terminal's font family with the
+families listed as the window last opened (`terminal_fonts`), its size
+with the sizes (`ui::TERMINAL_FONT_SIZES`), when the block lists last updated (the older of
 the two lists' last good checks, a download or a 304, so the time both
 were known current; none until both have one) and whether a round is
 under way, the window's notice, and each member of the trust switch with
@@ -4930,6 +5591,11 @@ impl Browser {
             appearance: s.appearance,
             option_as_meta: s.option_as_meta,
             shows_option_as_meta: ui::SYSTEM == ui::System::Mac,
+            shell: s.shell.clone(),
+            terminal_font: s.terminal_font.clone(),
+            terminal_fonts: self.terminal_fonts.clone(),
+            terminal_font_size: s.terminal_font_size,
+            terminal_font_sizes: ui::TERMINAL_FONT_SIZES.collect(),
             lists_updated,
             checking: !matches!(self.lists.stage, Stage::Idle),
             notice_for: notice.0.clone(),
@@ -4952,6 +5618,8 @@ impl Browser {
             {
                 "open": open, "home": state.home, "downloads": state.downloads, "zoom": state.zoom,
                 "appearance": state.appearance, "option_as_meta": state.option_as_meta, "lists_updated": state.lists_updated,
+                "shell": state.shell, "terminal_font": state.terminal_font, "terminal_fonts": state.terminal_fonts,
+                "terminal_font_size": state.terminal_font_size,
                 "checking": state.checking, "notice": state.notice, "trust": state.trust,
                 "trust_at_launch": state.trust_at_launch, "tab": state.tab,
             },
@@ -5057,6 +5725,7 @@ impl Browser {
     }
 
     fn stop(&mut self, id: &str) {
+        self.link_asked.forget(id);
         self.downloads_unwaited(id);
         self.unsaved_view_gone(id);
         let appended = self.history.end(id);
@@ -5399,7 +6068,7 @@ sent as `ViewEvent::MarkdownBehind`, whose lane opens here once selected
 
 The last two give the page the address of the file the link resolved to,
 which the page's rule for links let through then, and note it in `judged` with the
-kind of link (`ui::LinkFrom`), whose refusal it gets (`link_refusal`:
+kind of link (`ui::LinkFrom`), whose refusal it gets (`moved_refusal`:
 `ui::Refused::MarkdownLink` from a Markdown page, `PageMarkdownLink`
 from a web page). Such a page is
 opened as `judged` (`markdown::Reach::judged`) for as long as it keeps
@@ -5447,7 +6116,7 @@ impl Browser {
         let reach = if viewer::markdown::is_new_document(url) { Some(viewer::markdown::Reach::new_document()) } else { viewer::markdown::Reach::of(url) };
         let Some(reach) = reach else { return false };
         let page = reach.page().to_string();
-        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| link_refusal(url, from));
+        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| moved_refusal(url, from));
         let (reach, moved) = match judged {
             Some(why) => (reach.judged(), why),
             None => (reach, ui::Refused::MarkdownLink(ui::LinkWhy::Moved)),
@@ -5521,7 +6190,7 @@ went to since. A Markdown page that is the last showing a file with
 unsaved edits asks about them first (`leave_asked`, "Closing with
 unsaved edits"), unless the link is to the text it shows already.
 
-`link_refusal` is the refusal a page noted in `judged` gets if its name
+`moved_refusal` is the refusal a page noted in `judged` gets if its name
 leads elsewhere when it opens, from its address and the kind of link it
 was noted with: a table file's (`PageTableLink`, from a local web page or
 a Markdown page), or a Markdown file's by the kind of link
@@ -5530,7 +6199,7 @@ a Markdown page), or a Markdown file's by the kind of link
 to another file (`ui::LinkWhy::Moved`).
 
 ```rust
-fn link_refusal(url: &str, from: ui::LinkFrom) -> ui::Refused {
+fn moved_refusal(url: &str, from: ui::LinkFrom) -> ui::Refused {
     if grid::is_table(url) {
         ui::Refused::PageTableLink(ui::LinkWhy::Moved)
     } else {
@@ -6772,7 +7441,7 @@ Markdown page"), and is opened `judged` by its reader for as long as it
 keeps that address (`grid::Reader::open`, with `markdown::Reach::judged`):
 if its name now leads elsewhere, the reader refuses it (`grid::Reply::Refused`)
 and nothing of the file it leads to is read, and the table link's
-refusal (`PageTableLink`, `link_refusal`) is sent to main as the page's (`ViewEvent::Refused`),
+refusal (`PageTableLink`, `moved_refusal`) is sent to main as the page's (`ViewEvent::Refused`),
 which shows it in a notice if the page is focused. A judged table whose
 address can't be placed (`Reach::of`) doesn't open, as a Markdown page
 doesn't. A table the user named is opened by its name. `judged` outlives
@@ -6795,7 +7464,7 @@ before the count is known, on a file of any size (`test_count_delay`).
 impl Browser {
     fn open_table(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let Some(path) = grid::table_path(url) else { return false };
-        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| link_refusal(url, from));
+        let judged = self.judged.get(id).filter(|(at, _)| at == url).map(|&(_, from)| moved_refusal(url, from));
         let reach = match judged {
             None => None,
             Some(_) => match viewer::markdown::Reach::of(url) {
@@ -7015,9 +7684,22 @@ impl Browser {
 
 A terminal gets a terminal view and a shell, in a session
 (`viewer::Terminal`), which holds its output until the page is ready. The shell (`spawn_shell`) is the
-user's own, unless a test hook names another program (`test_shell`, under
-"Test hooks"), which the integration tests use to run a known shell or a
-test program. It starts at 80 by 24, which is also xterm.js's own size
+Shell setting's program, started as a login shell with no
+arguments, as the account's is (`viewer::Program::Shell`); with the
+setting empty, the account's own (`viewer::default_shell`). The setting is checked as each
+terminal starts (`viewer::runnable_shell`), since a program there when
+it was set may have gone since: one that isn't a program the account
+can run falls back to the account's shell for this terminal, with a
+notice (`ui::NoticeKind::ShellFellBack`, naming the path, why, and the
+shell run instead), logged as `shell-fell-back`; the setting is kept,
+for a disk mounted later. A test hook naming another program
+(`test_shell`, under "Test hooks") comes before either: the integration
+tests use it to run a known shell or a test program, and no setting is
+checked then. What is started is logged (`shell-started`, its program
+and arguments, and whether it is a login shell). The program is settled
+before the terminal's view is built, since the view quotes a dropped
+file's name for it (`wrapper::build_terminal`, `viewer::shell_kind`):
+the test hook's program, the setting's, or the account's shell. It starts at 80 by 24, which is also xterm.js's own size
 before the page fits it; the page reports its size whenever that changes,
 once it has loaded too (`assets/terminal/terminal.html`). The shell's output
 and its end are sent as events with the view's key. A shell that couldn't
@@ -7028,7 +7710,22 @@ other.
 ```rust
 impl Browser {
     fn open_terminal(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender) -> bool {
-        let view = match wrapper::build_terminal(&self.container, to) {
+        let shell = self.ui.settings.shell.clone();
+        let chosen = settings_shell(&shell);
+        let fell_back = chosen.as_ref().err().cloned();
+        let test = test_shell();
+        let test_argv: Option<Vec<&str>> = test.as_deref().map(|t| t.split(' ').collect());
+        let program = match (&test_argv, &chosen) {
+            (Some(argv), _) => viewer::Program::Run(argv),
+            (None, Ok(Some(p))) => viewer::Program::Shell(p),
+            (None, _) => viewer::Program::Account,
+        };
+        let runs = match program {
+            viewer::Program::Account => viewer::default_shell(),
+            viewer::Program::Shell(p) => p.to_string(),
+            viewer::Program::Run(argv) => argv.first().map(|p| p.to_string()).unwrap_or_default(),
+        };
+        let view = match wrapper::build_terminal(&self.container, to, &runs) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "terminal view failed", e);
@@ -7037,7 +7734,11 @@ impl Browser {
         };
         chrome_nav(&view);
         self.container.mark_keyboard(&view, ui::Holder::Terminal);
-        let pty = spawn_shell(id, to);
+        let pty = spawn_shell(id, program, to);
+        if let (Some(why), None) = (fell_back, test) {
+            testlog::event!("shell-fell-back", { "entry": id, "shell": shell, "why": why });
+            self.notify(ui::NoticeKind::ShellFellBack { shell, why, fallback: viewer::default_shell() });
+        }
         self.running
             .insert(id.to_string(), Running::Terminal(TerminalView { gen, view, session: viewer::Terminal::new(pty) }));
         testlog::event!("entry-opened", { "entry": id, "kind": "terminal" });
@@ -7046,16 +7747,43 @@ impl Browser {
 }
 ```
 
-`spawn_shell` starts the shell, with the view's sender for its output and
-its end.
+`settings_shell` is the one rule for the Shell setting: nothing when
+it is blank, its program when it is a full path (`ui::shell_setting`)
+to a program this account can run (`viewer::runnable_shell`), and why
+not when it isn't, in words that follow the path in a sentence. A new
+terminal runs that program when no test shell is named
+(`open_terminal`), and otherwise the account's shell, with the reason
+in its notice; the launcher's Terminal card names the same
+(`push_launcher`); and the Settings window sets a Shell only by it,
+saying why not beside the field.
 
 ```rust
-fn spawn_shell(id: &str, to: &wrapper::ViewSender) -> Option<Pty> {
+fn settings_shell(shell: &str) -> Result<Option<String>, String> {
+    let shell = ui::shell_setting(shell).map_err(|why| format!("is {why}"))?;
+    if shell.is_empty() {
+        return Ok(None);
+    }
+    viewer::runnable_shell(Path::new(&shell)).map(|()| Some(shell))
+}
+```
+
+`spawn_shell` starts the shell, the program and arguments given or the
+account's shell, with the view's sender for its output and its end.
+
+```rust
+fn spawn_shell(id: &str, program: viewer::Program, to: &wrapper::ViewSender) -> Option<Pty> {
     let (out, exit) = (to.clone(), to.clone());
-    let program = test_shell();
-    let argv: Option<Vec<&str>> = program.as_deref().map(|p| p.split(' ').collect());
+    testlog::event!("shell-started", {
+        "entry": id,
+        "argv": match program {
+            viewer::Program::Account => vec![viewer::default_shell()],
+            viewer::Program::Shell(shell) => vec![shell.to_string()],
+            viewer::Program::Run(argv) => argv.iter().map(|a| a.to_string()).collect(),
+        },
+        "login": !matches!(program, viewer::Program::Run(_)),
+    });
     let pty = Pty::spawn(
-        argv.as_deref(),
+        program,
         80,
         24,
         move |bytes| out.send(ViewEvent::PtyOutput(bytes)),
@@ -7221,7 +7949,9 @@ for Back, Forward and Reload; given the address the view shows, against
 which a same-document address is told), from which a page WebKit swaps for a blank
 one is told (`ui.md`, "A page swapped for a blank one").
 Then it ends the page's dialogs showing (`wrapper::end_page_dialogs`),
-answered as cancelled, and only then asks the engine to navigate. A
+answered as cancelled, tells the view's platform code a navigation is
+asked (`wrapper::navigation_asked`, which Linux's check of a page's
+`file:` link reports reads), and only then asks the engine to navigate. A
 page's dialog holds its web process, so a navigation asked for while one
 shows would wait behind it, and the browser look stuck; Safari and Chrome
 close a page's dialogs when you navigate away (D159). The dialogs are the
@@ -7251,6 +7981,7 @@ impl PageView {
         nav.sign_in_typed(sign_in);
         drop(nav);
         wrapper::end_page_dialogs(&self.view);
+        wrapper::navigation_asked(&self.view);
         let _ = go(&self.view);
     }
 }
@@ -8555,7 +9286,7 @@ impl Browser {
 (`ui::FavoritesFile::save`, as the navigator's is: no timer, an unchanged
 list never rewritten, a failure on standard error, in the test log, and
 the first of a run in the pane, sent with the state that follows), and
-every launcher running is sent the list (`push_launcher`). The bar is
+every launcher running is sent the list (`push_launchers`). The bar is
 told its state, so the star follows (a launcher's removal of the shown
 page's favorite empties it), unless `ended`: a drag that has ended is
 answered by `apply_for`, which sends the bar itself. `pane` sends the
@@ -8584,6 +9315,10 @@ impl Browser {
         if pane {
             self.push_pane();
         }
+        self.push_launchers();
+    }
+
+    fn push_launchers(&self) {
         let launchers: Vec<String> =
             self.running.iter().filter(|(_, r)| matches!(r, Running::Launcher(_))).map(|(id, _)| id.clone()).collect();
         for id in launchers {
@@ -8602,16 +9337,26 @@ its page shows (`window.mako.update`, in
 `assets/launcher/launcher.html`), and logs it (`launcher-state`, with the
 page's id, the list, the shell and the folder). The shell and the folder
 are the ones a terminal made now would have: the test hooks' shell where
-one is named (`test_shell`, its program), otherwise the default shell
-(`viewer::default_shell`), and the folder it starts in
-(`viewer::start_folder`, shown as the bar shows it). It is strings only,
-so it always serializes.
+one is named (`test_shell`, its program), otherwise the Shell setting's
+program when it is set and runnable (`settings_shell`), otherwise the
+account's shell (`viewer::default_shell`); and the folder it starts in
+(`viewer::start_folder`, shown as the bar shows it). A change of the
+Shell setting sends every launcher running its state again
+(`push_launchers`, in `change_settings`), so the card follows it without
+the launcher being opened again. The card is worked out when a
+launcher's state is sent: a Shell that becomes runnable, or stops being
+so, without the setting changing shows on the next send (a launcher
+opened, the favorites changed, the setting set again), while a new
+terminal checks it as it starts. It is strings only, so it always
+serializes.
 
 ```rust
 impl Browser {
     fn push_launcher(&self, id: &str) {
         let Some(Running::Launcher(l)) = self.running.get(id) else { return };
-        let program = test_shell().and_then(|p| p.split(' ').next().map(str::to_string)).unwrap_or_else(viewer::default_shell);
+        let program = test_shell()
+            .and_then(|p| p.split(' ').next().map(str::to_string))
+            .unwrap_or_else(|| settings_shell(&self.ui.settings.shell).ok().flatten().unwrap_or_else(viewer::default_shell));
         let folder = viewer::start_folder().map(|f| ui::folder_shown(&f, dirs::home_dir().as_deref())).unwrap_or_default();
         let state = self.ui.launcher(&ui::shell_shown(&program), &folder);
         testlog::event!("launcher-state", {
@@ -8732,6 +9477,9 @@ impl Browser {
         self.maker.trusted.set(trusted);
         self.ui.rows.set_trusted(trusted);
         testlog::event!("trust-changed", { "trusted": trusted });
+        if !trusted {
+            self.file_link_files.clear();
+        }
         self.save();
         self.end_web_pages(true);
     }
@@ -10483,8 +11231,8 @@ message goes through. The targets are:
 - `focus-probe`: logs which view has the keyboard, and what each view's
   page says of its own focus (`log_focus_probe`), so the tests can check
   that only the active viewer has the keyboard and a live caret (D176).
-- `paste`, `type` and `screen`: act on the focused terminal
-  (`drive_terminal`).
+- `paste`, `type`, `screen`, `terminal-options` and `open-link`: act on
+  the focused terminal (`drive_terminal`).
 - `grid`: logs what the focused table's grid shows (`log_grid`), with the
   message as a label.
 - `blocklists-fetch`: both block lists are asked about now, whatever
@@ -10608,7 +11356,15 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             let units: Vec<u16> = serde_json::from_value(message).unwrap_or_default();
             drive_terminal(browser, target, &format!("String.fromCharCode(...{})", serde_json::json!(units)));
         }
-        "paste" | "type" | "screen" => {
+        "web-file-link" => {
+            let field = |k: &str| message.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let how = message.get("how").and_then(|v| v.as_str()).unwrap_or("p");
+            let report = format!("W\t{}\t{}\t0\t{how}\t{}", field("origin"), field("page"), field("url"));
+            if let (Some(id), Some(link)) = (browser.focused(), wrapper::web_file_link(&report)) {
+                browser.web_file_link(&id, link, String::new());
+            }
+        }
+        "paste" | "type" | "screen" | "terminal-options" | "open-link" => {
             let text = serde_json::to_string(message.as_str().unwrap_or("")).unwrap_or_default();
             drive_terminal(browser, target, &text);
         }
@@ -11110,6 +11866,22 @@ focused page isn't a terminal:
   of a pair with no other half), which a JavaScript string can.
 - `type`: keystrokes, sent through its page as the page sends typed input.
 - `screen`: logs its text, as the page reports it.
+- `web-file-link`: a web page's `file:` link report for the focused
+  page, as if its script had sent it, with the `url`, `origin` and
+  `page` given and how it was clicked (`how`, as the report writes it,
+  `p` by default), read by the report's own reader
+  (`wrapper::web_file_link`): so a test can send one whose origin isn't
+  the page's, whose address isn't `file:`, or with a modifier no key
+  gives here (⌘, which WebKitGTK never reports), which a real page
+  can't.
+- `open-link`: the address given, sent by the terminal's page as its
+  `open-link` message, as a Ctrl-click on a link would send it: so a
+  test can ask a second question while the mouse is held on the first
+  one's Open, which no real pointer can.
+- `terminal-options`: logs xterm.js's font family and size, and its
+  columns and rows (`terminal-options`), as the page's test hook reads
+  them (`assets/terminal/test-hooks.js`): the font the settings gave
+  it, as xterm.js holds it.
 
 `drive_terminal` takes the text as a JavaScript expression, made by the
 step (`run_script_step`): a string as its JSON, which is a JavaScript
@@ -11132,6 +11904,18 @@ fn drive_terminal(browser: &Browser, target: &str, text: &str) {
             let _ = t.view.evaluate_script(&format!(
                 "window.ipc.postMessage(JSON.stringify({{ type: 'input', data: {text} }}));"
             ));
+        }
+        "open-link" => {
+            let _ = t.view.evaluate_script(&format!(
+                "window.ipc.postMessage(JSON.stringify({{ type: 'open-link', url: {text} }}));"
+            ));
+        }
+        "terminal-options" => {
+            let _ = t.view.evaluate_script_with_callback("JSON.stringify(window.mako.options())", move |json| {
+                let text: String = serde_json::from_str(&json).unwrap_or_default();
+                let options: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                testlog::event!("terminal-options", { "entry": id, "options": options });
+            });
         }
         _ => {
             let _ = t.view.evaluate_script_with_callback("window.mako.screen()", move |screen| {

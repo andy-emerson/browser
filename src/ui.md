@@ -48,7 +48,7 @@ what it means:
 9. **The settings** are `settings.toml`, what the user set in the
    Settings window (`Settings`, `SettingsFile`, D180, D198), the trust
    switch's members among them (`TrustLinks`), the appearance
-   (`Appearance`), and the window's size and
+   (`Appearance`), the terminal's shell and font, and the window's size and
    keys (`settings_size`, `closes_settings`).
 10. **The favorites** are `favorites.toml`, the pages the user starred
    with the bar's star and the lanes starred whole, in named sections or
@@ -241,7 +241,7 @@ web page's link opened behind to a file that is neither Markdown nor a
 table, which macOS lets through only from the page's folder or below
 (`Refused::PageFileLink`; `wrapper/mod.md`, `judge`), and whose lane is
 checked again as it loads (main's `open_page`). A table file's page gets
-the table link's refusal from any (main's `link_refusal`). `file` is new
+the table link's refusal from any (main's `moved_refusal`). `file` is new
 in version 6's files as W6's builds write them, and version 7 keeps it
 (W5's `mode` is version 7's change). This build reads a
 value it doesn't know as a mark checked as the page opens, whatever its
@@ -2092,13 +2092,16 @@ rules (the Human, 2026-12-05 06:47; D147 stays for drags):
 `opens_behind_from` says whether `page`'s link to `url`, already allowed
 by the navigation policy, may make a waiting lane. A `file:` address may
 from a local (`file:`) page, whose click opens it in place; never from a
-web page, whose click WebKit doesn't follow to a `file:` address. A
+web page, whose click WebKit doesn't follow to a `file:` address: a web
+page's `file:` link opened behind reaches the browser instead as the
+user's own click, reported by the anchoring script, and asks first, as
+its plain click does (`main.md`, `web_file_link`). A
 `data:`, `blob:` or `javascript:` address never may: in a lane of its
 own it would load with a typed address's standing, away from the page
 that made it. Nor may a `file:` address whose path hides a slash behind
 its encoding (`%2F` or `%5C`, in any case: `hides_a_slash`): decoded, its
 folder is another than the one its spelling names, which is how such a
-link could pass as one of the page's folder (the review of 0348b23).
+link could pass as one of the page's folder.
 
 ```rust
 fn hides_a_slash(url: &str) -> bool {
@@ -2556,8 +2559,10 @@ a row of tabs at its top, `SETTINGS_TABS` tall, General and Trust, and
 under it the shown tab's panel, `SETTINGS_PADDING` above and below its
 groups, each group a `SETTINGS_HEADING` for its small label and its
 rows. General's panel holds General, a `SETTINGS_ROW` for each of Home
-address, Downloads folder, Default zoom and Appearance, and on the Mac
-only, Terminal, one for Option as Meta. Trust's holds Trust, one for its
+address, Downloads folder, Default zoom and Appearance, and Terminal,
+one for Shell, one for Font (the family's list and the size's beside
+it, on one row, so General's panel stays shorter than Trust's and the
+window keeps its size), and on the Mac only one for Option as Meta. Trust's holds Trust, one for its
 note, one for At launch and one for each member of the trust switch
 (`MEMBERS`), then Block lists, `SETTINGS_LISTS_ROW` for their check,
 whose time goes under its button. The window is `SETTINGS_WIDTH` wide
@@ -2573,7 +2578,7 @@ size. The window isn't
 resizable, as Safari's Settings isn't: its size is its content's, and a
 bigger window would only show empty ground. It has no heading inside:
 its title bar says Settings, as Safari's does. A notice (a Home address
-refused, a folder that can't take downloads) makes its row taller, and
+refused, a folder that can't take downloads, a Shell refused) makes its row taller, and
 the panel then scrolls inside.
 
 ```rust
@@ -2589,7 +2594,7 @@ pub fn settings_size(system: System) -> (u32, u32) {
     let panel = |groups: u32, rows: u32, lists: u32| {
         SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + lists * SETTINGS_LISTS_ROW + SETTINGS_PADDING
     };
-    let general = panel(1 + terminal, 4 + terminal, 0);
+    let general = panel(2, 4 + 2 + terminal, 0);
     let trust = panel(2, 2 + MEMBERS.len() as u32, 1);
     (SETTINGS_WIDTH, SETTINGS_TABS + general.max(trust))
 }
@@ -3817,6 +3822,33 @@ Today's kinds:
   a user name dressed as a site can't pass for where the password went;
   the password is never shown. One per sending, merging as other
   events' notices do. Acknowledge-only.
+- **`ShellFellBack`**: a new terminal's Shell setting isn't a program
+  the account can run (`viewer::runnable_shell`: not there, not a file,
+  not executable), so the terminal runs the account's shell instead.
+  It names the setting's path, why, and the shell run, and where the
+  setting is. Acknowledge-only: it tells of the terminal that started,
+  and each terminal started so tells again, merging as identical
+  notices do.
+- **`SettingMissing`**: an older `settings.toml` lacked At launch or a
+  member of the trust switch, which its version required (`Missing`,
+  under "The file's text"), or a damaged `ask` couldn't say which were
+  open, so Mako took the safe value. It says Mako needs the user's
+  choice for that setting, and what holds until they choose (untrusted
+  at launch, or the member's safer form), and nothing of why: words
+  true whatever raised the question (an older file, or a damaged
+  `ask`) and at every launch it is asked at, whether the file still
+  lacks the setting or already holds the safe value with the question
+  open. It asks with the setting's own two choices, its labels
+  the kind's (`label`): for At launch, **Keep untrusted at launch**
+  (`KeepSafe`: Always untrusted) or **Use "as it was at quit"**
+  (`UseDefault`: As quit); for a member, **Keep** its safer form, in the
+  Settings window's words (`Member::safer_label`: Keep "Never record"), or
+  **Follow the trust switch**. Main saves the answer. Its condition: the
+  question still unanswered (`NoticeConditions`' `missing`), so setting
+  At launch or the member in Settings takes it away too. Answering At
+  launch's settles an unread At launch too (`Ui::launch_unread`), as
+  setting it in Settings does, so a hand-edited file never leaves two
+  At launch notices. One per question.
 - **`PasswordRefused`**: an address typed with a password before its
   host was refused, the passwords-in-addresses member being at its safer
   form (the Human, 2026-12-04, b1). The error page says so in the page's
@@ -3827,6 +3859,16 @@ Today's kinds:
   to Always open, takes it away. Text with a space that holds a password
   is refused in either form, and gives no such notice: no setting opens
   it.
+- **`FileLinkAsk`**: a web page's link to a `file:` address, clicked by
+  the user, waits for an answer (the Human's ruling of 2026-12-08;
+  `main.md`, "Terminal messages"). It names the asking page's site (its
+  origin) and the file, as `viewer::link_display` shows it (a password
+  masked, bidi characters as codes), and asks **Open** (`OpenLink`) or
+  **Dismiss** (`DismissLink`); it can't be acknowledged away, nor by
+  Acknowledge all, so it is always answered or replaced. Its condition:
+  its question is still the asking page's current one
+  (`NoticeConditions`' `asks`), so a newer question from the page, its
+  page stopping, or its answer takes it away. One per question.
 
 A kind with a condition tells of a state, so one of it is open at a
 time: adding another while one is open adds nothing (`Notices::add`).
@@ -3860,6 +3902,9 @@ pub enum NoticeKind {
     ErrorPageUnshown { heading: &'static str, reason: String },
     PasswordRefused,
     SignInSent { site: String, name: String },
+    ShellFellBack { shell: String, why: String, fallback: String },
+    SettingMissing(Missing),
+    FileLinkAsk { page: String, seq: u64, site: String, shown: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3867,13 +3912,30 @@ pub enum NoticeKind {
 pub enum NoticeAction {
     TrustNow,
     Settings,
+    KeepSafe,
+    UseDefault,
+    OpenLink,
+    DismissLink,
 }
 
-impl NoticeAction {
-    pub fn label(self) -> &'static str {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    TrustAtLaunch,
+    Member(Member),
+}
+
+impl Missing {
+    pub fn key(self) -> String {
         match self {
-            NoticeAction::TrustNow => "Trust now",
-            NoticeAction::Settings => "Settings",
+            Missing::TrustAtLaunch => "trust-at-launch".to_string(),
+            Missing::Member(m) => format!("trust.{}", m.key()),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Missing> {
+        match key {
+            "trust-at-launch" => Some(Missing::TrustAtLaunch),
+            _ => MEMBERS.into_iter().find(|m| key.strip_prefix("trust.") == Some(m.key())).map(Missing::Member),
         }
     }
 }
@@ -3886,7 +3948,9 @@ and the user hasn't set it since, `Ui::launch_unread`), whether a
 page has no view: the ids of the navigator's pages, in any lane, with
 neither a view nor an error page in their place, and whether a typed
 address's password opens now (`passwords_open`: the passwords-in-addresses
-member's looser form).
+member's looser form), which older file's questions are still
+unanswered (`missing`, the settings' `ask`), and the link questions still
+waiting, by the terminal or page that asked and their numbers (`asks`).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -3895,6 +3959,8 @@ pub struct NoticeConditions {
     pub launch_unread: bool,
     pub unopened: Vec<String>,
     pub passwords_open: bool,
+    pub missing: Vec<Missing>,
+    pub asks: Vec<(String, u64)>,
 }
 
 impl NoticeKind {
@@ -3907,6 +3973,9 @@ impl NoticeKind {
             NoticeKind::ErrorPageUnshown { heading, .. } => heading,
             NoticeKind::PasswordRefused => "A password in an address was refused",
             NoticeKind::SignInSent { .. } => "Sent a sign-in typed in an address",
+            NoticeKind::ShellFellBack { .. } => "The Shell setting couldn't be run",
+            NoticeKind::SettingMissing(_) => "A setting was missing",
+            NoticeKind::FileLinkAsk { .. } => "A page links to a file on this computer",
         }
     }
 
@@ -3919,6 +3988,18 @@ impl NoticeKind {
             NoticeKind::ErrorPageUnshown { reason, .. } => reason.clone(),
             NoticeKind::PasswordRefused => "An address typed with a password before its host isn't opened. Passwords in addresses, in Settings, chooses when it is.".to_string(),
             NoticeKind::SignInSent { site, name } => format!("Sent your sign-in to {site} as {name}"),
+            NoticeKind::ShellFellBack { shell, why, fallback } => format!(
+                "{shell:?} {why}, so the new terminal runs your account's shell, {fallback}. Shell is in Settings, General."
+            ),
+            NoticeKind::SettingMissing(Missing::TrustAtLaunch) => {
+                "Mako needs your choice for At launch. Until you choose, Mako starts untrusted.".to_string()
+            }
+            NoticeKind::SettingMissing(Missing::Member(m)) => format!(
+                "Mako needs your choice for {} in Trust. Until you choose, it is \u{201c}{}\u{201d}.",
+                m.name(),
+                m.safer_label()
+            ),
+            NoticeKind::FileLinkAsk { site, shown, .. } => format!("{site} links to {shown}. Open it?"),
         }
     }
 
@@ -3926,7 +4007,26 @@ impl NoticeKind {
         match self {
             NoticeKind::TrustAtLaunch => &[NoticeAction::TrustNow, NoticeAction::Settings],
             NoticeKind::PasswordRefused => &[NoticeAction::Settings],
+            NoticeKind::SettingMissing(_) => &[NoticeAction::KeepSafe, NoticeAction::UseDefault],
+            NoticeKind::FileLinkAsk { .. } => &[NoticeAction::OpenLink, NoticeAction::DismissLink],
             _ => &[],
+        }
+    }
+
+    pub fn label(&self, action: NoticeAction) -> String {
+        let member = match self {
+            NoticeKind::SettingMissing(Missing::Member(m)) => Some(*m),
+            _ => None,
+        };
+        match (action, member) {
+            (NoticeAction::TrustNow, _) => "Trust now".to_string(),
+            (NoticeAction::Settings, _) => "Settings".to_string(),
+            (NoticeAction::OpenLink, _) => "Open".to_string(),
+            (NoticeAction::DismissLink, _) => "Dismiss".to_string(),
+            (NoticeAction::KeepSafe, Some(m)) => format!("Keep \u{201c}{}\u{201d}", m.safer_label()),
+            (NoticeAction::KeepSafe, None) => "Keep untrusted at launch".to_string(),
+            (NoticeAction::UseDefault, Some(_)) => "Follow the trust switch".to_string(),
+            (NoticeAction::UseDefault, None) => "Use \u{201c}as it was at quit\u{201d}".to_string(),
         }
     }
 
@@ -3939,17 +4039,26 @@ impl NoticeKind {
             // Each kind chooses, so a new one must: At launch and
             // Passwords in addresses are Trust's; the kinds with no
             // Settings answer never open the window, and name General.
-            NoticeKind::TrustAtLaunch | NoticeKind::PasswordRefused => SettingsTab::Trust,
+            NoticeKind::TrustAtLaunch | NoticeKind::PasswordRefused | NoticeKind::SettingMissing(_) => SettingsTab::Trust,
             NoticeKind::PageNotOpened { .. }
             | NoticeKind::Refused(_)
             | NoticeKind::ShellEnded(_)
             | NoticeKind::ErrorPageUnshown { .. }
-            | NoticeKind::SignInSent { .. } => SettingsTab::General,
+            | NoticeKind::SignInSent { .. }
+            | NoticeKind::ShellFellBack { .. }
+            | NoticeKind::FileLinkAsk { .. } => SettingsTab::General,
         }
     }
 
     pub fn has_condition(&self) -> bool {
-        matches!(self, NoticeKind::TrustAtLaunch | NoticeKind::PageNotOpened { .. } | NoticeKind::PasswordRefused)
+        matches!(
+            self,
+            NoticeKind::TrustAtLaunch
+                | NoticeKind::PageNotOpened { .. }
+                | NoticeKind::PasswordRefused
+                | NoticeKind::SettingMissing(_)
+                | NoticeKind::FileLinkAsk { .. }
+        )
     }
 
     pub fn same_state(&self, other: &NoticeKind) -> bool {
@@ -3964,6 +4073,8 @@ impl NoticeKind {
             NoticeKind::TrustAtLaunch => !now.trusted && now.launch_unread,
             NoticeKind::PageNotOpened { page, .. } => now.unopened.contains(page),
             NoticeKind::PasswordRefused => !now.passwords_open,
+            NoticeKind::SettingMissing(m) => now.missing.contains(m),
+            NoticeKind::FileLinkAsk { page, seq, .. } => now.asks.iter().any(|(p, s)| p == page && s == seq),
             _ => true,
         }
     }
@@ -3977,6 +4088,9 @@ impl NoticeKind {
             NoticeKind::ErrorPageUnshown { .. } => "error-page-unshown",
             NoticeKind::PasswordRefused => "password-refused",
             NoticeKind::SignInSent { .. } => "sign-in-sent",
+            NoticeKind::ShellFellBack { .. } => "shell-fell-back",
+            NoticeKind::SettingMissing(_) => "setting-missing",
+            NoticeKind::FileLinkAsk { .. } => "file-link-ask",
         }
     }
 }
@@ -4113,7 +4227,7 @@ leaves it `None`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NoticeButtonState {
     pub action: NoticeAction,
-    pub label: &'static str,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -4157,7 +4271,7 @@ impl Notices {
             when: n.when.clone(),
             count: n.count,
             acknowledge: n.kind.acknowledge_only(),
-            buttons: n.kind.actions().iter().map(|&action| NoticeButtonState { action, label: action.label() }).collect(),
+            buttons: n.kind.actions().iter().map(|&action| NoticeButtonState { action, label: n.kind.label(action) }).collect(),
         };
         NoticesState { items: self.sorted().into_iter().map(item).collect(), newest: self.newest_first(), acknowledgeable: self.acknowledgeable() }
     }
@@ -5344,7 +5458,8 @@ bar's state are computed with:
   last state sent to the right pane's notices, so an unchanged one isn't sent
   again; and `launch_unread`, whether At launch couldn't be read at
   launch and hasn't been set since, the trust-at-launch notice's
-  condition;
+  condition (the older settings file's open questions are the
+  settings' own, `Settings::ask`);
 - `downloads`, the downloads list (below), which main changes directly;
   the right pane's Downloads tab shows it.
 - `icons`, each page's icon (D170) as the pane is sent it, by page id: in
@@ -8442,12 +8557,35 @@ What the user sets in the Settings window (D180, D198), kept in
   characters as Mac terminals' convention has it (D166). It is the Mac's
   only: read and kept on Linux too, so one file means the same anywhere,
   but shown and applied only on the Mac.
+- **Terminal: Shell** (`shell`): the program a new terminal runs,
+  as a full path, or empty (the default) for the account's shell. It is
+  started as the account's shell is, as a login shell with no arguments,
+  and `$SHELL` names it. A path that isn't a program the account can run when
+  a terminal starts falls back to the account's shell for that terminal,
+  with a notice (`NoticeKind::ShellFellBack`; `main.md`, "A terminal").
+  A change applies to new terminals; one already running keeps its
+  shell.
+- **Terminal: Font** (`terminal-font`): a family from the installed
+  monospace fonts, or empty (the default) for the system's monospace
+  font, as the terminal's page drew it before the setting.
+- **Terminal: Font size** (`terminal-font-size`): a whole number
+  of points from `TERMINAL_FONT_SIZES`, 9 to 32, 13 by default (the size
+  the page drew before the setting). The font and its size apply to the
+  terminals already running as well as new ones (`main.md`,
+  `tell_terminal_font`).
 - **Trust** (`trust`): what the trust switch switches, each behaviour
   with its own setting (`TrustLinks`, below).
 - **At launch** (`trust-at-launch`, D227): whether the switch starts as
   it was at quit (`as-quit`, the default) or always untrusted
   (`always-untrusted`). The switch itself is kept in `navigator.toml`
   (`trusted`), not here.
+- **Still to ask** (`ask`): the settings an older file lacked that its
+  version required, not yet answered (`Missing`, under "The file's
+  text"). Not a setting the Settings window shows: a question kept
+  open, each at its safe value, until the user answers it. A value
+  edited by hand for a setting still asked is overridden by the safe
+  value at launch, and written over at the next save, until the
+  question is answered.
 
 The block lists' "Check for updates now", and when they last updated, are
 in the panel too, but are the lists' own state (`main.md`, "Block lists"),
@@ -8483,9 +8621,16 @@ pub struct Settings {
     pub zoom: f64,
     pub appearance: Appearance,
     pub option_as_meta: bool,
+    pub shell: String,
+    pub terminal_font: String,
+    pub terminal_font_size: u32,
     pub trust: TrustLinks,
     pub trust_at_launch: TrustAtLaunch,
+    pub ask: Vec<Missing>,
 }
+
+pub const TERMINAL_FONT_SIZES: std::ops::RangeInclusive<u32> = 9..=32;
+pub const DEFAULT_TERMINAL_FONT_SIZE: u32 = 13;
 
 impl Default for Settings {
     fn default() -> Settings {
@@ -8495,8 +8640,12 @@ impl Default for Settings {
             zoom: DEFAULT_ZOOM,
             appearance: Appearance::default(),
             option_as_meta: false,
+            shell: String::new(),
+            terminal_font: String::new(),
+            terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             trust: TrustLinks::default(),
             trust_at_launch: TrustAtLaunch::default(),
+            ask: Vec::new(),
         }
     }
 }
@@ -8688,6 +8837,24 @@ impl Member {
         }
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            Member::Blocking => "Blocking",
+            Member::SiteData => "Site data",
+            Member::History => "History",
+            Member::AddressPasswords => "Passwords in addresses",
+        }
+    }
+
+    pub fn safer_label(self) -> &'static str {
+        match self {
+            Member::Blocking => "Always block",
+            Member::SiteData => "Never keep",
+            Member::History => "Never record",
+            Member::AddressPasswords => "Never open",
+        }
+    }
+
     pub fn applies_live(self) -> bool {
         matches!(self, Member::History | Member::AddressPasswords)
     }
@@ -8732,27 +8899,49 @@ The file is TOML, as `navigator.toml` is, with its format's version first
 (D31's way), then every setting, each as one line a user can read and
 edit by hand: `home` and `downloads` as text (empty for the default),
 `zoom` as a number, `appearance` as `"system"`, `"light"` or `"dark"`,
-`option-as-meta` as `true` or `false`, `trust-at-launch` as
-`"as-quit"` or `"always-untrusted"`, then a table,
+`option-as-meta` as `true` or `false`, `shell` and `terminal-font` as
+text (empty for the default), `terminal-font-size` as a whole number,
+`trust-at-launch` as
+`"as-quit"` or `"always-untrusted"`, then, only while a question is
+open, `ask`, a list of the settings still to ask about, each by its
+key (`"trust-at-launch"`, `"trust.history"`), then a table,
 `[trust]`, with a line for each member, by its key (`blocking`,
 `site-data`, `history`, `address-passwords`), whose value is its setting: `"follow-trust"`,
 `"always-safer"` or `"always-looser"`. A folder is
 written as its path's text; one whose path isn't valid UTF-8 is never
 chosen (`main.md`, "The settings"), so none is lost here.
 
-The version is 3 (the Human, 2026-12-04, Q1, D230): every key above is
-in every current file, since this browser writes them all, so one
-missing is damage, not a file from before the setting. An older file
-came before a setting: version 1 before the rule, written as its
-settings were added, and version 2 before passwords in addresses
-(`address-passwords`). A key an older file lacks is its default
-(`trust-at-launch` as it was at quit, a member following the switch),
-and the file is written again at once as the current version
-(`SettingsFile::read`). A setting added later comes with the next
-version, read the same way.
+The version is 4 (by D230's rule, the Human, 2026-12-04, Q1):
+every key above is in every current file, since this browser writes
+them all, so one missing is damage, not a file from before the setting.
+An older file came before a setting: version 1 before the rule, written
+as its settings were added, version 2 before passwords in addresses
+(`address-passwords`), and version 3 before the terminal's Shell, Font
+and Font size. What each version required (`required_in`) is what this
+browser wrote in it: version 1 nothing; version 2 the seven keys it had
+(`REQUIRED_SINCE_2`) and the members blocking, site data and history;
+version 3 those and passwords in addresses. A key an older file lacks
+that its version didn't require came after it, and is its default (the
+account's shell, the system's monospace font at 13 points, and in a
+version-1 file `trust-at-launch` as it was at quit and a member
+following the switch), and the file is written again at once as the
+current version (`SettingsFile::read`), silently. A key its version
+required is missing by damage, not age (the Human's ruling on W1's
+review, 2026-12-08). `trust-at-launch` or a `[trust]` member so missing
+is a question (`Missing`): the setting takes its safe value meanwhile
+(Always untrusted, so Mako launches untrusted; a member always at its
+safer form), the notice pane asks with the setting's own choices
+(`NoticeKind::SettingMissing`), and only an answer settles it: the
+notice's button, or that setting set in the Settings window. Until then
+a relaunch asks again: the older file is left as it is, and once
+another change is saved, version 4 keeps the question open (`ask`, read
+again at each launch, its settings at their safe values whatever the
+file says). One question answered leaves the others open. Any other key so missing is damage,
+reported as `missing` as in a current file. A setting added later comes
+with the next version, read the same way.
 
 ```rust
-pub const SETTINGS_VERSION: u32 = 3;
+pub const SETTINGS_VERSION: u32 = 4;
 
 #[derive(Serialize)]
 struct SettingsText<'a> {
@@ -8763,8 +8952,15 @@ struct SettingsText<'a> {
     appearance: Appearance,
     #[serde(rename = "option-as-meta")]
     option_as_meta: bool,
+    shell: &'a str,
+    #[serde(rename = "terminal-font")]
+    terminal_font: &'a str,
+    #[serde(rename = "terminal-font-size")]
+    terminal_font_size: u32,
     #[serde(rename = "trust-at-launch")]
     trust_at_launch: TrustAtLaunch,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ask: Vec<String>,
     trust: std::collections::BTreeMap<&'static str, Link>,
 }
 
@@ -8779,10 +8975,14 @@ impl Settings {
             zoom: self.zoom,
             appearance: self.appearance,
             option_as_meta: self.option_as_meta,
+            shell: &self.shell,
+            terminal_font: &self.terminal_font,
+            terminal_font_size: self.terminal_font_size,
             trust_at_launch: self.trust_at_launch,
+            ask: self.ask.iter().enumerate().filter(|(i, m)| !self.ask[..*i].contains(m)).map(|(_, m)| m.key()).collect(),
             trust,
         };
-        toml::to_string(&text).expect("the settings are strings, a number, a flag and a table of strings")
+        toml::to_string(&text).expect("the settings are strings, numbers, a flag, a list of strings and a table of strings")
     }
 }
 ```
@@ -8796,7 +8996,7 @@ found, one line each, naming its key:
 
 - A file that isn't TOML, has no version, or has one this browser doesn't
   know (one a later browser wrote) can't be read at all: every setting is
-  its default, and nothing of it is taken. Versions 1 and 2 are read as
+  its default, and nothing of it is taken. Versions 1 to 3 are read as
   the current version is, but for what a missing key means (below), and
   are marked `older`.
 - Otherwise each key is read on its own, and a value that can't be used
@@ -8806,13 +9006,29 @@ found, one line each, naming its key:
   Choose… would refuse (`downloads_choice`: not a folder, not writable,
   or an I/O error reaching it, such as a path through a file or one the
   user may not look in), a zoom that isn't one of the levels, an
-  appearance that isn't `system`, `light` or `dark`, an At launch value
-  that isn't `as-quit` or `always-untrusted`, or a value of the
-  wrong type. A key missing is its default: unreported in an older
-  file, which may come from before the setting existed; in a current
-  file it is damage, reported as `missing`, as a value that can't be
-  used is (At launch's among them, `launch`). A key the format doesn't
-  have is reported, and changes nothing.
+  appearance that isn't `system`, `light` or `dark`, a Shell that isn't
+  a full path or holds a control character (`shell_setting`, reported
+  as `not a full path` as a downloads folder's is), a Font that isn't one line of text
+  (`font_family_setting`), a Font size that isn't a whole number from 9
+  to 32, an At launch value that isn't `as-quit` or `always-untrusted`,
+  or a value of the wrong type. A Shell that is a full path is kept
+  whether or not a program is there now, as a downloads folder not
+  found is: it is checked as each terminal starts. So is a Font that
+  isn't installed now. A key missing is its default: unreported in an older
+  file that came before the setting (above, "The file's text"); in a
+  current file it is damage, reported as `missing`, as a value that
+  can't be used is (At launch's among them, `launch`). In an older file
+  that its version required, it is asked (`missing`, a list of
+  `Missing`) if it is At launch or a member, and otherwise damage, as
+  in a current file. A key the format doesn't have is reported, and
+  changes nothing.
+- `ask`, the questions still open, is read entry by entry, each asked
+  once however often it is listed: an entry that isn't
+  `trust-at-launch` or `trust.<member>` is reported, and the valid ones
+  are asked. One that can't say which were open (not a list, an empty
+  one, or none of its entries valid) is reported too, and every trust
+  setting is asked, At launch and each member, the safer way: the
+  launch is untrusted whatever the file says.
 - `[trust]` is read line by line in the same way (`read_trust`): a
   member's setting that isn't one of the three is "follow-trust", and a
   key that isn't a member is reported, each as `trust.<key>`; a member
@@ -8854,9 +9070,31 @@ pub struct SettingsRead {
     pub launch: Option<String>,
     pub launch_unread: bool,
     pub older: bool,
+    pub missing: Vec<Missing>,
 }
 
-const SETTINGS_KEYS: [&str; 7] = ["home", "downloads", "zoom", "appearance", "option-as-meta", "trust-at-launch", "trust"];
+const REQUIRED_SINCE_2: [&str; 7] = ["home", "downloads", "zoom", "appearance", "option-as-meta", "trust-at-launch", "trust"];
+
+fn required_in(version: i64) -> (&'static [&'static str], &'static [Member]) {
+    match version {
+        2 => (&REQUIRED_SINCE_2, &[Member::Blocking, Member::SiteData, Member::History]),
+        3 => (&REQUIRED_SINCE_2, &MEMBERS),
+        _ => (&[], &[]),
+    }
+}
+
+const SETTINGS_KEYS: [&str; 10] = [
+    "home",
+    "downloads",
+    "zoom",
+    "appearance",
+    "option-as-meta",
+    "shell",
+    "terminal-font",
+    "terminal-font-size",
+    "trust-at-launch",
+    "trust",
+];
 
 impl Settings {
     pub fn from_toml(text: &str, loads_folders: bool) -> (Settings, Vec<String>) {
@@ -8868,17 +9106,25 @@ impl Settings {
     pub fn read(text: &str, loads_folders: bool) -> SettingsRead {
         let mut s = Settings::default();
         let whole =
-            |s: Settings, why: String| SettingsRead { settings: s, problems: vec![why], launch: None, launch_unread: true, older: false };
+            |s: Settings, why: String| SettingsRead {
+                settings: s,
+                problems: vec![why],
+                launch: None,
+                launch_unread: true,
+                older: false,
+                missing: Vec::new(),
+            };
         let table = match text.parse::<toml::Table>() {
             Ok(table) => table,
             Err(e) => return whole(s, format!("the file isn't TOML ({})", e.message())),
         };
-        let older = match table.get("version") {
-            Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => false,
-            Some(toml::Value::Integer(1 | 2)) => true,
+        let version = match table.get("version") {
+            Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => *v,
+            Some(toml::Value::Integer(v @ 1..=3)) => *v,
             Some(toml::Value::Integer(v)) => return whole(s, format!("format version {v} isn't one this browser knows")),
             _ => return whole(s, "the file has no format version".to_string()),
         };
+        let older = version != i64::from(SETTINGS_VERSION);
         let mut problems = Vec::new();
         let mut launch = None;
         for key in SETTINGS_KEYS.into_iter().filter(|k| !older && !table.contains_key(*k)) {
@@ -8928,6 +9174,31 @@ impl Settings {
                     s.option_as_meta = *on;
                     None
                 }
+                ("shell", toml::Value::String(p)) => match shell_setting(p) {
+                    Ok(p) => {
+                        s.shell = p;
+                        None
+                    }
+                    Err(why) => Some(why),
+                },
+                ("terminal-font", toml::Value::String(f)) => match font_family_setting(f) {
+                    Ok(f) => {
+                        s.terminal_font = f;
+                        None
+                    }
+                    Err(why) => Some(why),
+                },
+                ("terminal-font-size", v) => match terminal_font_size(v) {
+                    Some(size) => {
+                        s.terminal_font_size = size;
+                        None
+                    }
+                    None => Some(format!(
+                        "{v} isn't a size from {} to {}",
+                        TERMINAL_FONT_SIZES.start(),
+                        TERMINAL_FONT_SIZES.end()
+                    )),
+                },
                 ("appearance", v) => match v.clone().try_into::<Appearance>() {
                     Ok(a) => {
                         s.appearance = a;
@@ -8942,16 +9213,60 @@ impl Settings {
                     }
                     None
                 }
-                ("home" | "downloads", _) => Some("not text".to_string()),
+                ("home" | "downloads" | "shell" | "terminal-font", _) => Some("not text".to_string()),
                 ("option-as-meta", _) => Some("not true or false".to_string()),
+                ("ask", toml::Value::Array(_)) => None,
+                ("ask", _) => Some("not a list".to_string()),
                 _ => Some("not a setting this browser has".to_string()),
             };
             if let Some(why) = why {
                 problems.push(format!("{key} ({why})"));
             }
         }
+        let mut missing: Vec<Missing> = Vec::new();
+        let mut ask = |m: Missing| {
+            if !missing.contains(&m) {
+                missing.push(m);
+            }
+        };
+        if let Some(value) = table.get("ask") {
+            let keys = value.as_array().map(Vec::as_slice).unwrap_or_default();
+            for key in keys.iter().filter(|k| k.as_str().and_then(Missing::from_key).is_none()) {
+                problems.push(format!("ask ({key} isn't trust-at-launch or trust.<member>)"));
+            }
+            let valid: Vec<Missing> = keys.iter().filter_map(|k| k.as_str().and_then(Missing::from_key)).collect();
+            if value.is_array() && keys.is_empty() {
+                problems.push("ask (no setting to ask about)".to_string());
+            }
+            if valid.is_empty() {
+                // Damaged, it can't say which questions were open: every
+                // trust setting is asked, the safer way.
+                std::iter::once(Missing::TrustAtLaunch).chain(MEMBERS.map(Missing::Member)).for_each(&mut ask);
+            }
+            valid.into_iter().for_each(&mut ask);
+        }
+        let (keys, members) = required_in(version);
+        for key in keys.iter().filter(|k| older && !table.contains_key(**k)) {
+            match *key {
+                "trust-at-launch" => ask(Missing::TrustAtLaunch),
+                "trust" => {}
+                _ => problems.push(format!("{key} (missing)")),
+            }
+        }
+        if let Some(trust) = table.get("trust").map_or(Some(None), |t| t.as_table().map(Some)) {
+            for &m in members.iter().filter(|m| older && trust.is_none_or(|t| !t.contains_key(m.key()))) {
+                ask(Missing::Member(m));
+            }
+        }
+        for &m in &missing {
+            match m {
+                Missing::TrustAtLaunch => s.trust_at_launch = TrustAtLaunch::AlwaysUntrusted,
+                Missing::Member(m) => s.trust = s.trust.with(m, Link::Safer),
+            }
+        }
+        s.ask = missing.clone();
         let launch_unread = launch.is_some();
-        SettingsRead { settings: s, problems, launch, launch_unread, older }
+        SettingsRead { settings: s, problems, launch, launch_unread, older, missing }
     }
 }
 ```
@@ -8998,6 +9313,23 @@ fn zoom_step(level: f64) -> Option<f64> {
 }
 ```
 
+A terminal's font size read is a whole number of points from
+`TERMINAL_FONT_SIZES`: an integer, not a float, so `13.5` is no size.
+`font_size_step` is the same for the Settings window's number.
+
+```rust
+fn terminal_font_size(value: &toml::Value) -> Option<u32> {
+    match value {
+        toml::Value::Integer(i) => u32::try_from(*i).ok().and_then(font_size_step),
+        _ => None,
+    }
+}
+
+pub fn font_size_step(size: u32) -> Option<u32> {
+    TERMINAL_FONT_SIZES.contains(&size).then_some(size)
+}
+```
+
 ### Checking what the user sets
 
 `home_setting` is a Home address as the user typed it, checked as an
@@ -9013,6 +9345,72 @@ pub fn home_setting(input: &str, loads_folders: bool) -> Result<String, Refused>
         return Ok(String::new());
     }
     address_only(input, loads_folders)
+}
+```
+
+`shell_setting` is a Shell as the user typed it or the file holds it.
+A control character anywhere is refused first, so a tab alone is no
+blank: Unix allows one in a path, but Mako refuses it in a Shell, as
+in a Font. Then blank (spaces only, or nothing) is the account's
+shell, and anything else is kept whole, not trimmed, and must be a
+full path (a space, at either end too, is part of the path, never a
+break between arguments: a Shell takes no arguments). Whether the path is a program that
+can be run is asked of the system (`viewer::runnable_shell`) by main,
+as the Settings window sets it and as each terminal starts, not here:
+a shell on a disk not mounted at launch is kept.
+
+```rust
+pub fn shell_setting(input: &str) -> Result<String, String> {
+    if input.chars().any(char::is_control) {
+        return Err("a path with a control character, which Mako refuses in a Shell".to_string());
+    }
+    if input.trim().is_empty() {
+        return Ok(String::new());
+    }
+    if !Path::new(input).is_absolute() {
+        return Err("not a full path".to_string());
+    }
+    Ok(input.to_string())
+}
+```
+
+`font_family_setting` is a terminal font family's name as the file
+holds it or the Settings window sends it, trimmed: blank is the system's
+monospace font, and a name is one line of text with no control
+character, no longer than `MAX_FONT_FAMILY` bytes. Whether that family
+is installed isn't asked here: one uninstalled since is kept, as the
+user's choice, shown in the Settings window as not installed, and the
+terminal's page draws in the system's monospace font while it is
+missing (`assets/terminal/terminal.html`).
+
+```rust
+pub const MAX_FONT_FAMILY: usize = 200;
+
+pub fn font_family_setting(input: &str) -> Result<String, String> {
+    let input = input.trim();
+    if input.len() > MAX_FONT_FAMILY {
+        return Err(format!("a font family's name is at most {MAX_FONT_FAMILY} bytes"));
+    }
+    if input.chars().any(char::is_control) {
+        return Err("not a font family's name".to_string());
+    }
+    Ok(input.to_string())
+}
+```
+
+`font_families` is the list the Settings window offers: the installed
+monospace families as the platform lists them
+(`wrapper::monospace_families`: pango's on Linux, which are
+fontconfig's; AppKit's fixed-pitch fonts on the Mac), each once, in
+alphabetical order whatever the case, leaving out any name the setting
+couldn't hold.
+
+```rust
+pub fn font_families(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = names.into_iter().filter(|n| font_family_setting(n).is_ok_and(|f| !f.is_empty() && f == *n)).collect();
+    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    names.dedup();
+    names
 }
 ```
 
@@ -9101,8 +9499,10 @@ nothing is written until a setting changes. A file read with no problem
 is its settings. A file with problems (or one that can't be read) is
 handled as the navigator's damaged file is, so nothing the user had is
 lost (D31), but value by value: the settings are what could be read,
-each other at its default, and the pane's notice names what couldn't
-be. The file itself is left as it is, for the user to see or mend by
+each other at its default (but a trust setting still to choose, at its
+safer value, `ask`), and the pane's notice names what couldn't be, and
+says so: "They are at their defaults", with "; trust settings still to
+choose are at their safer values" while a question is open. The file itself is left as it is, for the user to see or mend by
 hand: nothing is written at launch (but for an older file's update,
 below, which keeps every value as written), and a relaunch reads it the
 same way. Only the first change of a setting sets it aside, kept as
@@ -9116,9 +9516,14 @@ given only when another setting had one. The file is set aside at the
 first change either way. No file at all is a first launch: nothing is
 unread.
 
-An older file (`older`: version 1 or 2) is written again at once as
+An older file (`older`: version 1, 2 or 3) is written again at once as
 the current version (the Human, 2026-12-04, Q1, D230), so the next
-launch reads a current file.
+launch reads a current file, unless it asks a question (`missing`):
+it is then left as it is, so the next launch asks again, and the
+settings it gives hold the safe values and the questions (`ask`). The
+first save, an answer or any other change, writes version 4 with the
+questions still open in `ask`, so the next launch asks them again too;
+an answer takes its own out.
 The rewrite only fills in (`migrate`): each key the file lacked is
 added at its default, and every value it held is kept as written, a bad
 one too (the Human, 2026-12-04), so a bad value is still damage at the
@@ -9141,6 +9546,7 @@ impl SettingsFile {
                     launch: None,
                     launch_unread: false,
                     older: false,
+                    missing: Vec::new(),
                 },
                 None,
             ),
@@ -9151,12 +9557,14 @@ impl SettingsFile {
                     launch: None,
                     launch_unread: true,
                     older: false,
+                    missing: Vec::new(),
                 },
                 None,
             ),
             Ok(text) => (Settings::read(&text, loads_folders), Some(text)),
         };
-        let SettingsRead { settings, problems, launch_unread, older, .. } = read;
+        let SettingsRead { settings, problems, launch_unread, older, missing, .. } = read;
+        let asking = !missing.is_empty();
         let mut file = SettingsFile {
             dir: dir.to_path_buf(),
             saved: Some(settings.to_toml()),
@@ -9164,7 +9572,7 @@ impl SettingsFile {
             failure_reported: false,
             launch_unread,
         };
-        let rewrite = text.filter(|_| older).map(|t| file.write_text(&migrate(&t)));
+        let rewrite = text.filter(|_| older && !asking).map(|t| file.write_text(&migrate(&t)));
         let failed = match &rewrite {
             Some(Err(e)) => Some(format!("{SETTINGS_FILE} couldn't be updated to this version ({e}); it is read as it was.")),
             _ => None,
@@ -9181,7 +9589,8 @@ impl SettingsFile {
             ),
             _ => format!("{SETTINGS_FILE} is left as it is until a setting is changed, and then kept beside it as {SETTINGS_FILE}.damaged-…."),
         };
-        let notice = format!("Some settings couldn't be read: {}. They are at their defaults. {kept}", problems.join("; "));
+        let safer = if settings.ask.is_empty() { "" } else { "; trust settings still to choose are at their safer values" };
+        let notice = format!("Some settings couldn't be read: {}. They are at their defaults{safer}. {kept}", problems.join("; "));
         (file, settings, Some(notice))
     }
 
@@ -9330,7 +9739,10 @@ address typed (any text: main checks it, `home_setting`), a default zoom
 chosen (one of the levels only: another is dropped as the message is
 read, `zoom_step`), an appearance chosen (one of `Appearance`'s three
 only, or the message is dropped as it is read), Option as Meta turned on
-or off, Choose… pressed for
+or off, a Shell typed (any text: main checks it, `settings_shell`), a terminal font family chosen (any text:
+main checks it, `font_family_setting`), a terminal font size chosen
+(one of `TERMINAL_FONT_SIZES` only: another is dropped as the message
+is read, `font_size_step`), Choose… pressed for
 the downloads folder (the folder comes from the system's chooser, never
 from the page), Check for updates now, and a member of the trust
 switch set (`trust`: a member and its setting, each only one of those
@@ -9352,6 +9764,9 @@ pub enum SettingsMessage {
     Zoom { level: f64 },
     Appearance { appearance: Appearance },
     OptionAsMeta { on: bool },
+    Shell { path: String },
+    TerminalFont { family: String },
+    TerminalFontSize { size: u32 },
     ChooseDownloads {},
     CheckLists {},
     Trust { member: Member, link: Link },
@@ -9361,6 +9776,7 @@ pub enum SettingsMessage {
 pub fn parse_settings(raw: &str) -> Option<SettingsMessage> {
     match parse_within(raw, MAX_MESSAGE_BYTES)? {
         SettingsMessage::Zoom { level } => zoom_step(level).map(|level| SettingsMessage::Zoom { level }),
+        SettingsMessage::TerminalFontSize { size } => font_size_step(size).map(|size| SettingsMessage::TerminalFontSize { size }),
         message => Some(message),
     }
 }
@@ -9411,10 +9827,14 @@ pub fn closes_settings(system: System, key: Chord) -> bool {
 What the Settings window's page is sent and shows: the settings (the downloads
 folder as the folder downloads go to now, the system's when none is
 chosen), the zoom's levels for its list, the appearance, whether Option as Meta is shown
-(the Mac only), when the block lists last updated (milliseconds since
+(the Mac only), the Shell, the terminal's font family and the installed
+monospace families for its list (`terminal_fonts`, `font_families`;
+empty until the window first opens, and read again at each opening,
+so a font installed since is offered), the font size and the sizes
+for its list, when the block lists last updated (milliseconds since
 the Unix epoch, which the page writes in the user's own way, or none
 before a first download) and whether a check is under way, and a notice,
-with the setting it is about (`home` or `downloads`): why what the user
+with the setting it is about (`home`, `downloads` or `shell`): why what the user
 set was refused; whether the window is open (`open`), so that it puts
 an unfinished Home address back as it closes, whatever closed it; and
 each member of the trust switch with its setting (`trust`, in `MEMBERS`'
@@ -9440,6 +9860,11 @@ pub struct SettingsState {
     pub appearance: Appearance,
     pub option_as_meta: bool,
     pub shows_option_as_meta: bool,
+    pub shell: String,
+    pub terminal_font: String,
+    pub terminal_fonts: Vec<String>,
+    pub terminal_font_size: u32,
+    pub terminal_font_sizes: Vec<u32>,
     pub lists_updated: Option<f64>,
     pub checking: bool,
     pub notice: String,
@@ -10399,7 +10824,8 @@ item of its pages, in the list's order, and the sections in that order,
 each with `at`, the index in `items` where its favorites start. A
 collapsed section is still sent with its favorites, so the launcher can
 show every one; it draws no icons (initials stand for pages). For its
-Terminal card, the shell a terminal runs (`shell`, its program's name)
+Terminal card, the shell a new terminal would run (`shell`, its
+program's name: the Shell setting's when it is set and runnable)
 and the folder it starts in (`folder`, as the bar shows a terminal's,
 `folder_shown`), both main's to find (`main.md`, `push_launcher`). It
 only shows them: what it may ask is `open-favorite` and

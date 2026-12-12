@@ -505,8 +505,9 @@ the usual case, the panel open while the focus moves, nothing is moved,
 and main's giving the panel the keyboard again after the raise finds it
 where it was; only the outline, our own view, moves. A raise that does
 move a view may take its first responder, which main gives back. The
-drop targets laid over the bar and a launcher (`Over`, under "Dialogs";
-"Taking drops on the launcher and the bar") are left where they are,
+drop targets laid over the bar, a launcher and a terminal (`Over`, under
+"Dialogs"; "Taking drops on the launcher, the bar and the terminals") are
+left where they are,
 over their own views. Unchecked on a Mac: that a move keeps the view's
 first responder and its page, and that the right pane, the find bar,
 the suggestion list and the popup stay over the outline and
@@ -903,7 +904,7 @@ pub fn build_content(
     hook_link_menu(&view);
     let pressed = Rc::new(mako::ui::PressSeen::default());
     watch_presses(&view, pressed.clone());
-    remember_file_links(&view, FileLinks { navigate: navigate.clone(), refuse: Box::new(refuse_file) });
+    remember_file_links(&view, FileLinks { navigate: navigate.clone(), refuse: Box::new(refuse_file), web: RefCell::default() });
     let behind = Behind { navigate, open: Box::new(behind), log: Box::new(on_link), pressed };
     front_delegates(&view, downloads, keeps_site_data, judge, behind, on_failed, (ended, Box::new(sent)), Box::new(as_table));
     if opener.is_none() {
@@ -1013,20 +1014,36 @@ only a viewer's file, which runs nothing, opens from outside the folder
 (the security review of 2026-12-05). Each report is logged
 (`file-link`).
 
+The same handler hears a web page's `file:` link: a `W` message,
+read by the function both systems share (`wrapper::web_file_link`,
+`mod.md`). It is heard only from a remembered content
+view's main frame showing an `http:` or `https:` page, logged
+(`file-link`, how `web`), and handed to that view's callback (`FileLinks`'
+`web`), which `guard_presses` sets: on macOS that is all it does, since
+the guard at the widget isn't built here. The callback sends
+`ViewEvent::WebFileLink`, as on Linux, and main asks before it opens.
+The page judged here is `WKWebView`'s URL, which can be a provisional
+load's before it commits; main checks the report's origin against the
+address the page has committed, so a report heard during such a load
+is credited to the right page or dropped.
+
 What isn't covered: Return on a focused link is reported only if WebKit
 makes its click from the key a trusted event (`detail` 0), and ⌘-Return
 only if that click carries ⌘; a page's own listener that prevents the
 click's default runs after the script's, so such a link is followed
 anyway; a link in a frame, one naming another window, or a `file:` link
 with a host (`file://server/…`) is left to WebKit, which drops it out
-of the folder. Unchecked: not yet built or run on macOS; the handler's
-class declares no protocol, as the navigation delegates here don't, on
-the reading that WebKit calls its selector without asking.
+of the folder. The handler's class declares no protocol, as the
+navigation delegates here don't, on the reading that WebKit calls its
+selector without asking.
 
 ```rust
+type WebLinkHeard = Box<dyn Fn(super::WebFileLink)>;
+
 struct FileLinks {
     navigate: Rc<dyn Fn(String) -> bool>,
     refuse: Box<dyn Fn(String)>,
+    web: RefCell<Option<WebLinkHeard>>,
 }
 
 thread_local! {
@@ -1062,6 +1079,19 @@ define_class!(
             };
             let body: Option<Retained<AnyObject>> = unsafe { msg_send![message, body] };
             let Some(text) = body.as_deref().and_then(|b| b.downcast_ref::<NSString>()).map(|t| t.to_string()) else { return };
+            if text.starts_with("W\t") {
+                let Some(link) = super::web_file_link(&text) else { return };
+                let sender: Option<Retained<WKWebView>> = unsafe { msg_send![message, webView] };
+                let links = sender.as_deref().and_then(file_links_of);
+                let page = sender.as_deref().map(current_url_of).unwrap_or_default();
+                let heard = main && links.is_some() && (page.starts_with("http:") || page.starts_with("https:"));
+                crate::testlog::event!("file-link", { "url": link.url, "how": "web", "heard": heard });
+                let Some(links) = links.filter(|_| heard) else { return };
+                if let Some(web) = links.web.borrow().as_ref() {
+                    web(link);
+                }
+                return;
+            }
             let Some((how, url)) = text.strip_prefix("F\t").and_then(|r| r.split_once('\t')) else { return };
             let followed = match how {
                 "here" => Some(super::Followed::Here),
@@ -1119,8 +1149,8 @@ AppKit's own hit-test of the window's content view at the press
 coordinates) finds this view or a view inside it (a dialog's panel). A
 press inside the view's bounds that lands on a view over it (the
 right pane, the popup or a divider) is that view's, not the page's; the
-drop targets over a launcher and the bar answer no hit (`Over`), so a
-press there still finds the view under them. The event goes on
+drop targets over a launcher, the bar and a terminal answer no hit
+(`Over`), so a press there still finds the view under them. The event goes on
 unchanged. The monitor holds the view weakly, so a view
 that is gone is never reported. The first press after the view is gone
 removes the monitor, which then releases its handler; until then the
@@ -1342,7 +1372,12 @@ empty title until the page loads. The design, and what to check on a
 Mac, are in the Mac list (M5, "T3 Q37").
 
 ```rust
-pub fn guard_presses(_view: &WebView, _note: impl Fn(&str, &str) + 'static) {}
+pub fn guard_presses(view: &WebView, _note: impl Fn(&str, &str) + 'static, file_link: impl Fn(super::WebFileLink) + 'static) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    if let Some(links) = file_links_of(&webview) {
+        *links.web.borrow_mut() = Some(Box::new(file_link));
+    }
+}
 ```
 
 ## Keeping the focus
@@ -1799,11 +1834,12 @@ impl Container {
 Refusing a drag by where it started needs the view's own dragging
 methods, which wry's view class decides, so on a view that takes no drop
 `guard_drags` does nothing on macOS: wry's drag handler (`wrapper/mod.md`)
-is expected to block dropped files on the terminals, but not text, and
-not on the pane; that is unchecked on a Mac. A view given `takes` (the
-launcher and the bar) is given a drop target of its own over it, which
-takes what is dropped natively (`take_natively`, under "Taking drops on
-the launcher and the bar"). Every one of the browser's own views is given
+is expected to block dropped files on the views whose handler returns
+`true`, but not text, and not on the pane; that is unchecked on a Mac. A
+view given `takes` (the launcher, the bar and the terminals) is given a
+drop target of its own over it, which takes what is dropped natively
+(`take_natively`, under "Taking drops on the launcher, the bar and the
+terminals"). Every one of the browser's own views is given
 the right-click menu's hook here, as it is built (`hook_link_menu`, under
 "Downloading from the link menu"), so the bar's menu is the browser's
 from the start.
@@ -1819,6 +1855,17 @@ pub fn guard_drags(
     if let Some(takes) = takes {
         take_natively(view, takes);
     }
+}
+```
+
+## The primary selection
+
+The Mac has no primary selection (D222): `read_selection` has nothing to
+read.
+
+```rust
+pub fn read_selection(done: impl FnOnce(Option<mako::viewer::Selection>) + 'static) {
+    done(None);
 }
 ```
 
@@ -1883,10 +1930,10 @@ fn watch_drop(
 }
 ```
 
-## Taking drops on the launcher and the bar
+## Taking drops on the launcher, the bar and the terminals
 
-A view given `takes` (the launcher, D118, D143; the bar, M5 T12) takes a
-drop from outside itself natively, never showing it to its page, as on
+A view given `takes` (the launcher, D118, D143; the bar, M5 T12; a
+terminal, D221) takes a drop from outside itself natively, never showing it to its page, as on
 Linux. wry's drag-and-drop handler gives no more than the paths of the
 files dropped, and nothing of where the drag started, so a link or text
 dropped there was never taken, and a link dropped on the address field
@@ -1947,6 +1994,16 @@ text and links from another app on the bar, and a page's `file:` link
 Q14, which named the bar: the target is given to every view with
 `takes`, so on macOS a link or text dropped on the launcher now opens
 there too, as D143 says and Linux does (to the Human, M5 T20).
+
+A terminal (D221) has the same target, so on macOS a file from
+Finder dropped on a terminal comes as its `file:` URL, and becomes its
+quoted path, and text from another app comes as text; a terminal answers
+"copy" as the drag moves, for anything it carries. At the drop, one that
+makes no text (only white space) types nothing, and one whose name or
+link can't be typed exactly for the shell, that holds a path or a link
+for a shell Mako doesn't quote for, or that is over the paste limit, is
+refused with the terminal's notice (`viewer::dropped_text`); either way
+the drag is told nothing was dropped.
 
 wry's handler, still given to the view as it is built, returns `true` to
 keep any drag the target doesn't take from WebKit and the page.
@@ -2098,11 +2155,11 @@ impl DropTarget {
             .collect();
         let from_view = !source.is_null();
         if !urls.is_empty() {
-            return Some(super::Carried { items: urls, from_view });
+            return Some(super::Carried { items: urls, text: false, from_view });
         }
         let text = pasteboard.stringForType(unsafe { NSPasteboardTypeString }).map(|t| t.to_string());
         let text = text.filter(|t| !t.is_empty())?;
-        Some(super::Carried { items: vec![text], from_view })
+        Some(super::Carried { items: vec![text], text: true, from_view })
     }
 }
 ```
@@ -3204,6 +3261,15 @@ define_class!(
 
     unsafe impl NSObjectProtocol for UrlObserver {}
 );
+```
+
+`navigation_asked` is told before each navigation the browser asks of a
+page's view (`main.md`, `user_navigates`). The Linux handler of a page's
+`file:` link reports uses it; here the handler asks WebKit for the
+frame, so it does nothing.
+
+```rust
+pub fn navigation_asked(_view: &WebView) {}
 ```
 
 `current_url` is the view's address as WebKit has it, or empty before its
@@ -7567,6 +7633,41 @@ pub fn system_appearance_changed(_window: &Window, _dark: bool, _appearance: mak
 
 pub fn appearance_is_dark(window: &Window) -> bool {
     window.theme() == tao::window::Theme::Dark
+}
+```
+
+## The installed monospace fonts
+
+`monospace_families` lists the font families `NSFontManager` has
+(`availableFontFamilies`) of which a face is fixed-pitch
+(`availableMembersOfFontFamily`, each member's first item its face's
+name, asked `fontNamed:hasTraits:` with `NSFixedPitchFontMask`), for the
+Settings window's Terminal font (`ui::font_families`, which puts
+the families in order). The font manager answers from its own lists,
+so no font is made to ask. It is the main thread's, where the Settings
+window opens. The binding is `objc2-app-kit`'s `NSFontManager` feature
+(Cargo.toml).
+
+Unchecked on a Mac: which families it lists (whether SF Mono, which the
+system keeps out of the font panel, is among them).
+
+```rust
+pub fn monospace_families() -> Vec<String> {
+    use objc2_app_kit::{NSFontManager, NSFontTraitMask};
+    use objc2_foundation::NSString;
+    let Some(mtm) = MainThreadMarker::new() else { return Vec::new() };
+    let manager = NSFontManager::sharedFontManager(mtm);
+    let fixed_pitch = |family: &NSString| {
+        manager.availableMembersOfFontFamily(family).is_some_and(|members| {
+            members.iter().any(|member| {
+                member
+                    .firstObject()
+                    .and_then(|name| name.downcast::<NSString>().ok())
+                    .is_some_and(|name| manager.fontNamed_hasTraits(&name, NSFontTraitMask::FixedPitchFontMask))
+            })
+        })
+    };
+    manager.availableFontFamilies().iter().filter(|family| fixed_pitch(family)).map(|family| family.to_string()).collect()
 }
 ```
 

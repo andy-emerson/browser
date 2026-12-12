@@ -77,7 +77,9 @@ dispatch2 = "0.3"
 # NSWorkspace's wake notification (wrapper/macos.md, "Waking from sleep"),
 # and the dialogs drawn over a page (wrapper/macos.md, "Dialogs": their
 # panel refuses drags and holds the page's gesture recognizers), and the
-# dividers' cursor (wrapper/macos.md, "The divider"); already
+# dividers' cursor (wrapper/macos.md, "The divider"), and the installed
+# fixed-pitch fonts (wrapper/macos.md, "The installed monospace fonts",
+# NSFontManager); already
 # in the tree through tao and wry. Only the features those need.
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
@@ -91,6 +93,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSDragging",
     "NSEvent",
     "NSFont",
+    "NSFontManager",
     "NSGestureRecognizer",
     "NSGraphics",
     "NSLayoutConstraint",

@@ -462,3 +462,169 @@ fn with_no_data_folder_from_the_system_nothing_is_moved() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 ```
+
+A terminal's link (D249) to a folder, where the engine shows nothing
+for one (`loads_folders` false: the Mac's `wrapper::LOADS_FOLDERS`), is
+the folder's refusal and opens no lane; where the engine shows folders
+(Linux's), it opens as any address. A file in the folder opens either
+way; a link to this machine's name is judged at its plain local
+address, and one to another host is refused before anything else. The
+decision is the same function the browser runs, given the engine's
+answer as a parameter, so this runs on Linux; what stays Mac-only is
+the engine's own answer and the notice on screen. Fails if a folder
+link opens a lane where the engine shows nothing for it, or a file
+is taken for a folder.
+
+```rust
+#[test]
+fn a_terminal_link_to_a_folder_is_refused_where_the_engine_shows_none() {
+    let dir = scratch("terminal-link-folder");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    let folder = url::Url::from_file_path(&dir).unwrap().to_string();
+    let file = url::Url::from_file_path(dir.join("a.txt")).unwrap().to_string();
+    let opens = |u: &str, loads| terminal_link_opens(u, Some("myhost"), loads, false);
+    assert_eq!(opens(&folder, false), TerminalLink::Folder(folder.clone()));
+    assert_eq!(opens(&folder, true), TerminalLink::Ask(folder.clone()));
+    assert_eq!(opens(&file, false), TerminalLink::Ask(file.clone()));
+    let named = folder.replacen("file://", "file://myhost", 1);
+    assert_eq!(opens(&named, false), TerminalLink::Folder(folder.clone()));
+    assert_eq!(opens(&folder.replacen("file://", "file://otherhost", 1), false), TerminalLink::Refused(viewer::LinkRefused::OtherComputer));
+    assert_eq!(opens("https://x.test/", false), TerminalLink::Open("https://x.test/".into()));
+    assert_eq!(opens("javascript://x", false), TerminalLink::Refused(viewer::LinkRefused::NotWebOrFile));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+A terminal's link that would reach what a page's link may not is asked
+about before it opens (the Human's ruling on D249): a `file:` address
+(`ui::page_may_hand`, D147) or one on this machine or the local network
+(`viewer::is_local_network`, D20, D223), the scheme in any letter case.
+A public web address opens straight away, and a refusal stays a
+refusal: a password before a local host, with the member at its safer
+form, isn't asked about but goes on to be refused as typed. Fails if a
+local or file link opens unasked, or a public one is asked about.
+
+```rust
+#[test]
+fn a_terminal_link_past_a_pages_reach_is_asked_about() {
+    let opens = |u: &str| terminal_link_opens(u, Some("myhost"), true, false);
+    for url in [
+        "http://localhost:8080/x",
+        "https://192.168.1.1/",
+        "http://router/",
+        "https://printer.local/",
+        "http://[::1]:3000/",
+        "https://10.0.0.2/",
+        "FILE:///tmp/a.txt",
+        "file://localhost/tmp/a.txt",
+    ] {
+        assert!(matches!(opens(url), TerminalLink::Ask(_)), "{url}: {:?}", opens(url));
+    }
+    for url in ["https://x.test/", "https://8.8.8.8/", "HTTPS://Example.COM/a"] {
+        assert!(matches!(opens(url), TerminalLink::Open(_)), "{url}: {:?}", opens(url));
+    }
+    let creds = "http://u:p@localhost:8080/";
+    let credentials = ui::Refused::Policy(viewer::Reason::Credentials);
+    assert_eq!(opens(creds), TerminalLink::Typed(creds.into(), credentials), "refused as typed, not asked about");
+    assert_eq!(terminal_link_opens(creds, None, true, true), TerminalLink::Ask(creds.into()), "the looser form asks");
+    let plain = ui::Refused::Policy(viewer::Reason::PlainHttp);
+    assert_eq!(opens("http://x.test/"), TerminalLink::Typed("http://x.test/".into(), plain), "plain HTTP: refused as typed");
+    let hidden = "https://evil%E2%80%AE.test/";
+    assert!(matches!(opens(hidden), TerminalLink::Typed(..) | TerminalLink::Refused(_)), "{:?}", opens(hidden));
+}
+```
+
+A terminal's question is answered by its number: each question a
+terminal asks replaces its own last one, and only the answer to the
+current one counts, once (the race of two quick asks: hiding the first
+sends its dismissal after the second is kept). Another terminal's
+question doesn't touch this one's. A terminal that stops forgets its
+question. The address kept, asked about and opened is the address as
+typed checks normalise it. Fails if a stale answer opens or drops the
+current question, or terminals share one.
+
+```rust
+#[test]
+fn a_terminal_question_counts_only_its_own_current_answer() {
+    let mut asks = LinkAsks::default();
+    let first = asks.ask("e1", "http://localhost/a".into());
+    let second = asks.ask("e1", "http://localhost/b".into());
+    let other = asks.ask("e3", "http://localhost/c".into());
+    assert_eq!(asks.answer("e1", first), None, "the first's late dismissal");
+    assert_eq!(asks.answer("e3", second), None, "another terminal's number");
+    assert_eq!(asks.answer("e1", second).as_deref(), Some("http://localhost/b"));
+    assert_eq!(asks.answer("e1", second), None, "once");
+    assert!(asks.forget("e3"), "a stopped terminal's question is forgotten");
+    assert!(!asks.forget("e3"), "and only once");
+    assert_eq!(asks.answer("e3", other), None, "a stopped terminal's question is gone");
+    let page = asks.ask_page("e5", "file:///tmp/a".into(), Opens::Behind("a".into()), Some("https://x.test".into()));
+    let asked = asks.answer_full("e5", page).expect("the page's current question");
+    assert!(asked.opens == Opens::Behind("a".into()) && asked.remember.as_deref() == Some("https://x.test") && asked.url == "file:///tmp/a");
+    let normal = terminal_link_opens("http://2130706433/x", None, true, false);
+    assert_eq!(normal, TerminalLink::Ask("http://127.0.0.1/x".into()), "asked about, and opened, as normalised");
+}
+```
+
+A question's address, judged again at Open (`decided_again`), is the
+address the first judging normalised (`Ask`, or `Open`), and judging
+that again gives the same answer: it is never refused outright
+(`viewer::terminal_link`), whatever the machine's name is by then, since
+a `file:` address normalised names no host. So the outright refusal in
+`decided_again` (logged, and told with the page-link notice for a web
+page's link) is reached by no question asked through these checks; a
+change to the normalising that made it reachable fails here. Fails if
+any address asked about or opened is judged otherwise the second time,
+with the machine's name the same or changed.
+
+```rust
+#[test]
+fn a_question_judged_again_is_judged_the_same() {
+    let links = [
+        "file:///tmp/a",
+        "FILE:///tmp/a%E2%80%AEb?q#f",
+        "file://localhost/tmp/b",
+        "file://myhost/tmp/c",
+        "file://MYHOST/tmp/d e",
+        "http://localhost:8080/x",
+        "http://2130706433/x",
+        "http://ｌｏｃａｌｈｏｓｔ/x",
+        "http://u:p@localhost/x",
+        "https://192.168.1.2/a?b#c",
+        "https://x.test/",
+    ];
+    let mut asked = 0;
+    for link in links {
+        for (loads_folders, passwords) in [(false, false), (true, true)] {
+            let first = terminal_link_opens(link, Some("myhost"), loads_folders, passwords);
+            let (TerminalLink::Ask(url) | TerminalLink::Open(url)) = &first else { continue };
+            asked += 1;
+            for own in [Some("myhost"), Some("renamed"), None] {
+                assert_eq!(terminal_link_opens(url, own, loads_folders, passwords), first, "{link} as {url}, the machine {own:?}");
+            }
+        }
+    }
+    assert!(asked >= 15, "control: the links are asked about or opened, {asked}");
+}
+```
+
+The Shell setting's program (`settings_shell`), which a new terminal
+runs, the launcher's Terminal card names and the Settings window sets:
+none when it is blank, the program when it is a full path this account
+can run, and why not when it isn't, the full-path check's words
+`ui::shell_setting`'s (the terminal then runs the account's shell, with
+a notice; the card names the account's shell). Fails if an unrunnable
+or relative Shell is taken, the reason isn't the check's, or a blank
+one is read as a reason.
+
+```rust
+#[test]
+fn the_shell_setting_is_run_only_when_it_can_be() {
+    assert_eq!(settings_shell(""), Ok(None));
+    assert_eq!(settings_shell("/bin/sh"), Ok(Some("/bin/sh".to_string())));
+    assert!(settings_shell("/bin/fsh-not-here").is_err());
+    assert_eq!(settings_shell("bin/sh"), Err("is not a full path".to_string()), "the one full-path check, in its words");
+    assert_eq!(settings_shell("/bin/fsh-not-here"), Err("isn't there".to_string()));
+    assert_eq!(settings_shell("  "), Ok(None), "blank: the account's shell");
+}
+```

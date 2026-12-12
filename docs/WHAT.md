@@ -9,11 +9,11 @@ A web browser for macOS and Linux, written in Rust. Windows isn't built or compi
 One window (tao) holds several web views, embedded with wry. The engine is the one the operating system supplies: WebKit on macOS, WebKitGTK on Linux, and WebView2 on Windows (D1). A probe of Chromium (CEF) as a second engine is planned in M5.5. It decides nothing by itself (D187; `HOW.md`).
 
 Each view's trust level is fixed for its life (D154). Web pages run inside their views as the engine runs them, and the browser adds only what the engine doesn't do (D20). Our scripts in a web page run only in the engine's isolated worlds, which the page can't see or reach:
-- pointer anchoring and the click guard (`assets/content/anchoring.js`), which on macOS also reports the user's click on a local page's link out of its folder;
+- pointer anchoring and the click guard (`assets/content/anchoring.js`), which also reports the user's click on a web page's `file:` link, and on macOS on a local page's link out of its folder;
 - one-line scripts that read the selection for find, ask the page to leave full screen, and on macOS read the page's icon links;
 - on Linux, a watch on the page's colour scheme.
 
-Two of these talk to the browser, each through one narrow handler: the click guard's `makoGuard` (on macOS it carries only that click report) and the colour scheme's `makoBackground` (Linux only). They are the only exceptions to D7's "no channel" (D184).
+Two of these talk to the browser, each through one narrow handler: the click guard's `makoGuard` (on macOS it carries only those click reports) and the colour scheme's `makoBackground` (Linux only). They are the only exceptions to D7's "no channel" (D184).
 
 ## The four parts
 
@@ -21,7 +21,7 @@ The code is organized in four parts by job (D62). This is the account of how the
 
 - **Main** is the event loop. Everything that happens arrives here as an event, and main passes each one to the part whose job it is:
   - from the UI: a click, a key's command, a menu item or a typed address;
-  - from a viewer: a page loading, or a shell ending;
+  - from a viewer: a page loading, a shell ending, or a link a terminal or a page asks to open;
   - a download's progress, or a block list's download or compile ending;
   - the system waking from sleep, the window resizing, or a drag of a divider;
   - a folder chosen in the system's chooser;
@@ -65,7 +65,7 @@ A typed address shows the parts working together:
 | UI views: the navigation bar; the Sidebar; the find bar; the popup (Linux's ☰ menu, Clear Browsing Data…, Keyboard Shortcuts); the error page; the suggestion list; the right pane (Notices and Downloads) | Level 1, ours | Yes, every message checked against its own closed set | The browser's own bundled pages only | Bar M1; pane M2; lanes M3; panels, popup, error page M5; suggestion list W2; the right pane W5 (the notice pane W2) |
 | Launcher view, one per lane New made, until the user chooses | Level 1, ours | Yes, messages with no fields | The browser's own bundled page only | M4 |
 | The Settings window's page, at most one, in a window of its own | Level 1, ours | Yes, every message checked | The browser's own bundled page only | Page M5; window M6 |
-| Terminal view, one per terminal page | Level 1, ours | Yes, to its own shell | The browser's own bundled page only | M2 |
+| Terminal view, one per terminal page | Level 1, ours | Yes, a closed set: its shell's input and pastes, a link to open or hovered, and the answer to a link's question | The browser's own bundled page only | M2; links and drops W1 |
 | Grid view, one per table page | Level 1, ours | Yes, a closed set: `ready`, and asks for `rows` and a `cell` of the one file its reader holds | The browser's own bundled page only (`assets/table/table.html`) | W6 |
 | Editor view, one per Markdown page showing its bar or its text (Edit, Preview's bar, a split's editor) | Level 1, ours | Yes, a closed set: `ready`, `edit`, and the bar's buttons (`show-edit`, `show-preview`, `split`, `download`) | The browser's own bundled page only (`assets/editor/editor.html`) | W5 |
 | Markdown view, one per Markdown page | Its own: a file's content, served by our own page with JavaScript off; incognito whatever the trust switch says | None | Its file and its folder's images, on our own scheme (`mako-md`); images from the web, under the content rules | W4 |
@@ -102,7 +102,7 @@ A typed address shows the parts working together:
   - **A terminal** gets every key on Linux, the reserved ones included (Ctrl+W deletes a word). Ctrl+Page Down and Ctrl+Page Up are the one way out: they change lanes from a terminal too. On the Mac, ⌘ keys are the app's and Ctrl keys the terminal's, as in Mac terminals. Next and previous lane are greyed there, so ⌃Tab reaches the terminal. Option types characters, unless Option as Meta is set.
   - **Our own views** (the bar, which holds the keyboard for the launcher; the pane; the error page; a dialog; the panels) send every command to the browser, but Escape, which is the view's own.
   - **On the Mac** the menu takes every ⌘ command key before any view, so a page can take none of them. This is a known difference from Linux.
-- **Opening behind** (D126, D166). A middle click on a link, or a click with ⌘ (Mac) or Ctrl (Linux), or Return with ⌘ or Ctrl on a focused link, opens it in a new lane after its page's lanes, in click order. The new lane isn't shown and waits unloaded until selected, named by the link's text until it loads (D218). It opens what a left click would open in the page's place (D88 as changed): a local page's `file:` link included, under its rules for links (see "Local pages' links"). A `data:`, `blob:` or `javascript:` link opened this way is refused, and so is a `file:` link whose path hides a slash in its encoding (`%2F`, `%5C`). Only the user opens a link behind (D96):
+- **Opening behind** (D126, D166). A middle click on a link, or a click with ⌘ (Mac) or Ctrl (Linux), or Return with ⌘ or Ctrl on a focused link, opens it in a new lane after its page's lanes, in click order. The new lane isn't shown and waits unloaded until selected, named by the link's text until it loads (D218). It opens what a left click would open in the page's place (D88 as changed): a local page's `file:` link included, under its rules for links (see "Local pages' links"), and a web page's `file:` link once its question is answered Open (D264; see "Web pages' `file:` links"). A `data:`, `blob:` or `javascript:` link opened this way is refused, and so is a `file:` link whose path hides a slash in its encoding (`%2F`, `%5C`). Only the user opens a link behind (D96):
   - On Linux, WebKitGTK says whether the user made the click.
   - On macOS, WebKit doesn't say, so the browser counts the presses and keys it sees in the view (D183). Only a press that could open a link behind lets one open, and at most two can be in hand. A plain press, or the page being replaced, clears them.
   - A stated limit on macOS: a page that isn't replaced keeps unspent presses until the next ordinary press or key.
@@ -125,12 +125,14 @@ A typed address shows the parts working together:
   - **Clear Browsing Data…** is a panel with three choices, all checked to start: the history, cookies and site data, and the cache. It clears what was kept while the trust settings let pages keep it (see Trust).
   - **Keyboard Shortcuts** is a panel listing Mako's keys for each viewer, and the shell's common keys, marked as the shell's. Panels are read and dismissed: neither is a lane (D188).
 - **Settings** (D180, D188, D206, D242). Settings… (the gear on the Mac) opens the Settings window, a window of its own. There is at most one. A row of tabs at its top shows one panel at a time:
-  - **General:** the General group, with the Home address (D169), the Downloads folder (GTK's or AppKit's folder chooser), the Default zoom and Appearance (light, dark or the system's, the default); and on the Mac only, the Terminal group, with Option as Meta (off by default).
+  - **General:** the General group, with the Home address (D169), the Downloads folder (GTK's or AppKit's folder chooser), the Default zoom and Appearance (light, dark or the system's, the default); and the Terminal group (D250, D251): Shell (a full path, empty for the account's shell), Font (from the installed monospace fonts, empty for the system's) and Font size (9 to 32 points, 13 by default), and on the Mac only Option as Meta (off by default).
   - **Trust:** the Trust group, with At launch (as it was at quit, the default, or always untrusted, D227) and one setting for each member of the trust switch, Passwords in addresses among them (see Trust); and the Block lists group, with Check for updates now and when the lists last updated (the lists' own state, not a setting).
   - **Which tab:** the window opens at General from the menus and the bar; a notice's Settings button opens it at the tab its setting is on (At launch and Passwords in addresses are Trust's). The window is as tall as the taller panel, so choosing a tab never changes its size. The tab is never saved.
-  - **How a value is kept:** each value is read on its own, and a bad one falls back alone. `settings.toml` is version 3 (D230):
-    - An older file (version 1 or 2) gets defaults for any missing keys and is saved at once, every value it held kept as written.
+  - **How a value is kept:** each value is read on its own, and a bad one falls back alone. `settings.toml` is version 4 (D230, D252, D267):
     - In a current file, a missing key is damage, reported like a bad value.
+    - An older file (version 1, 2 or 3) gets the default for each key its version came before, and is written again at once as version 4, every value it held kept as written.
+    - A key an older file's own version required, missing, is damage. At launch or a member of the trust switch so missing is a question instead: the setting holds its safe value (untrusted at launch, the member's safer form), and a notice asks with the setting's two choices until it is answered there or in Settings. Such a file is left as it is until a save, and version 4 keeps the open questions (`ask`) so each launch asks again.
+    - A file of a version this browser doesn't know, such as a newer Mako's, can't be read: every setting is its default, and Mako launches untrusted (`HOW.md`, G43).
     - A damaged file is left until the first change, then set aside (`settings.toml.damaged-…`) before a new one is written.
     - Every save writes a temporary file and renames it.
 
@@ -170,7 +172,7 @@ A typed address shows the parts working together:
 - **Favorites** (D204). A favorite is a page or a whole lane. One is added by the star (the shown page), by Add Lane to Favorites, by right-clicking a lane, or by dragging a page or lane onto the Favorites tab. Only `http`, `https` and `file` pages can be favorites.
 
 ### Addresses and requests
-- **Left to the engine** (D20). Pages can't open `file:` or `data:` URLs, launch other apps, open pop-ups without a click, or load plain-HTTP parts on HTTPS pages. The browser adds no code for these.
+- **Left to the engine** (D20). Pages can't open `data:` URLs, launch other apps, open pop-ups without a click, or load plain-HTTP parts on HTTPS pages. The browser adds no code for these. The engine refuses a web page's `file:` links too; the browser asks about the user's own click on one (see "Web pages' `file:` links").
 - **HTTPS** (D9). Public sites need HTTPS. Plain HTTP is allowed to the local machine and the local network.
 - **The local-network guard** (D20, D60, D133). A public page's own requests (images, scripts, fetches, frames, WebSockets) to the local machine or the local network are refused by the engine's content rules, whatever the trust switch says.
   - Going to a local page is allowed: a link, a redirect or a sign-in callback opens it as its own untrusted page.
@@ -182,7 +184,8 @@ A typed address shows the parts working together:
   - A URL carrying credentials (`user:pass@host`) is refused when a page reaches it. Typed, a password before the host follows the trust switch's Passwords in addresses member (D215; see Trust), and a user name with no password is refused. In a typed address, credentials are looked for only before the host ends, at the first `/`, `\`, `?` or `#`. So an `@` in a path, such as `youtube.com/@channel`, is part of the address.
   - A typed `file:` URL opens the file; a `.md` file opens in the Markdown viewer and a CSV, Parquet or Arrow file in the grid (below); a JSON file opens as text (D232). On macOS the page may read its own folder and everything below it, so it shows its own images, stylesheets and scripts. On Linux it reads what WebKitGTK allows a file page.
   - On macOS a folder, or a package such as an app, typed or dropped, is refused with a notice in the right pane, because WebKit shows nothing for one (D196).
-  - **Local pages' links** (D88 as changed 2026-12-05). A link the user clicks in a local page's main frame to a Markdown or table file opens wherever the file is: judged by its real path, opened in the viewer or the grid in the page's place, as the file it resolved to, and checked again when its lane opens. Any other file in the page's folder or below opens as WebKit opens it. Any other file outside the folder is refused on macOS, with the notice "Only Markdown and table files open from outside this page's folder"; on Linux WebKitGTK opens it (a known bug, `HOW.md`, B101). On macOS WebKit drops a link out of the page's folder before asking, so the anchoring script reports the user's own click on one (a trusted event, in the main frame, naming no other window, on a `file:` link with no host) through `makoGuard`, and Rust judges the address itself. A frame's or the page's own script's navigation to a Markdown or table file is refused (on macOS a script's click on a link of the folder can't be told from the user's, B99). A web page's links never open a local file.
+  - **Local pages' links** (D88 as changed 2026-12-05). A link the user clicks in a local page's main frame to a Markdown or table file opens wherever the file is: judged by its real path, opened in the viewer or the grid in the page's place, as the file it resolved to, and checked again when its lane opens. Any other file in the page's folder or below opens as WebKit opens it. Any other file outside the folder is refused on macOS, with the notice "Only Markdown and table files open from outside this page's folder"; on Linux WebKitGTK opens it (a known bug, `HOW.md`, B101). On macOS WebKit drops a link out of the page's folder before asking, so the anchoring script reports the user's own click on one (a trusted event, in the main frame, naming no other window, on a `file:` link with no host) through `makoGuard`, and Rust judges the address itself. A frame's or the page's own script's navigation to a Markdown or table file is refused (on macOS a script's click on a link of the folder can't be told from the user's, B99).
+  - **Web pages' `file:` links** (D262–D264). WebKit refuses a web page's `file:` link without asking the browser, so the anchoring script reports the user's own click on one in the top-level page (`makoGuard`, both systems), and the browser asks before it opens: a notice in the right pane only, counted by the bell, "A page links to a file on this computer", naming the page's site and the file, with Open and Dismiss. Nothing in the page shows it (`HOW.md`'s B118; how to show it is G44). A plain click, a middle click, a ⌘- or Ctrl-click and ⌘- or Ctrl-Return ask; Open opens the file as typed, in the page's place (in a new selected lane when the link names another window), or behind for the clicks that open a link behind. A Shift- or Alt-click is left to WebKit, which refuses it. A link the typed checks refuse, another host's, or one holding a hidden or bidi character is refused with its notice and never asked about. The question lasts while the page shows what asked: its next load forgets it. While the switch is trusted Open is remembered for that site and that exact file, in memory only, and a click on the same file from the same site then opens with no question (one made by a key always asks); a flip to untrusted forgets every answer, and untrusted nothing is kept. Only `file:` links ask: a page's links to the local network open as before (D20). The report carries the page's origin and address, and one that doesn't match the page the browser has committed is dropped. On Linux, where WebKitGTK doesn't say which frame sent it, the report must also name the page the view shows, never the address of a navigation not yet committed (`wrapper/linux.md`; its limit is `HOW.md`'s B116).
   - A typed `data:` or `mailto:` URL opens, as other browsers allow (D20).
   - An address typed without a scheme gets `http://` when its host is local, and `https://` otherwise (D78).
 - **Full screen** (D66, D77). A page may stay full screen only while it is shown and active.
@@ -193,7 +196,7 @@ A typed address shows the parts working together:
   - Nothing of ours is shown in full screen, so a page can draw a fake address bar (B20). Commands that change what's shown do nothing in a page's full screen.
   - The engine's notice is all there is: WebKitGTK shows "Press Esc to exit full screen" on Linux, and WebKit shows none on macOS.
 - **Permissions.** Pages' requests for the camera, the microphone, location and notifications are refused, with no prompt. This is done by WebKitGTK on Linux, and on macOS it is likely not done (B21, to rule). Prompts instead of refusals are the Chromium track's (C4, in `mako-browser`).
-- **Trusted views** show only their bundled pages, refuse every navigation away from them, and ignore links, text and files dropped from outside (D7, D45). The exceptions are the launcher and the bar, which take a drop natively, so their pages never see it (D118, D194).
+- **Trusted views** show only their bundled pages, refuse every navigation away from them, and ignore links, text and files dropped from outside (D7, D45). The exceptions are the launcher, the bar and the terminals, which take a drop natively, so their pages never see it (D118, D194, D221).
 - **Messages.** Each message from a trusted view is parsed and checked against that view's own set of allowed messages before the browser acts on it. Unknown or malformed messages are dropped.
 - **The user agent.** On macOS web pages are sent Safari's user agent, with the installed Safari's version, so sites treat the browser as Safari (M6). If that version can't be read, the view keeps WKWebView's own.
 - **Address field.** It shows the URL the engine reports for the active content view, with the registrable domain emphasized and the rest de-emphasized. When activated, it shows the whole URL as plain, editable text. It never shows anything the page supplies, and it holds only the address (D141). Typed text is an address or a Brave search by D215's rules; a password before a host is never searched. While typing, a list under the field shows the best matches from what's saved (history as recorded, favorites, open lanes), with "Search Brave for …" last when the text is a search, and the best one completed in the field. Accepting a completion opens the saved address exactly (D216). Nothing leaves the machine while typing.
@@ -216,13 +219,16 @@ A typed address shows the parts working together:
   The kinds today:
   - trust at launch couldn't be read (Trust now, Settings), which stays while the switch is untrusted and At launch unset;
   - a page couldn't be opened, which stays until that page opens or is closed;
-  - refused addresses and refused navigations with no error page to show them: text dropped on the bar that isn't an address, a folder on macOS, a page's refused navigation or link to open behind, a partly refused drop on the launcher, a Markdown page's refused link, a local page's refused link to a Markdown or table file or (macOS) to another file out of its folder, and a page made from a link whose file name now leads elsewhere. A refused link's notice says why, in one of eight sentences (`ui.md`, "The error page"): only Markdown and table files open from outside the page's folder; only Markdown files, table files and web pages open from a Markdown page; the file can't open in a new window; it isn't there or can't be read; it can't be read just now; its name leads to a file of another kind; its name now leads to another file; or it can't be opened from here;
+  - refused addresses and refused navigations with no error page to show them: text dropped on the bar that isn't an address, a folder on macOS, a page's refused navigation or link to open behind, a partly refused drop on the launcher, a Markdown page's refused link, a local page's refused link to a Markdown or table file or (macOS) to another file out of its folder, a page made from a link whose file name now leads elsewhere, and a terminal's link or a web page's `file:` link that the typed checks refuse. A refused link's notice says why, in one of eight sentences (`ui.md`, "The error page"): only Markdown and table files open from outside the page's folder; only Markdown files, table files and web pages open from a Markdown page; the file can't open in a new window; it isn't there or can't be read; it can't be read just now; its name leads to a file of another kind; its name now leads to another file; or it can't be opened from here;
   - a password typed in an address refused (Settings), which stays while Passwords in addresses is at its safer form;
   - a sign-in typed in an address sent: "Sent your sign-in to <site> as <name>";
   - a shell that ended with an error;
+  - a new terminal's Shell setting that couldn't be run, so the account's shell runs instead;
+  - a setting an older `settings.toml` lacked that its version required (At launch or a trust member), asked with the setting's two choices until answered;
+  - a web page's `file:` link, asked about with Open and Dismiss (see "Web pages' `file:` links"); it can't be acknowledged away;
   - an error page that couldn't be built.
 
-  A blocked pop-up and a started download have no notice; a Markdown download that fails is listed as failed in the Downloads tab, with no notice. A terminal shows its one notice itself, for a paste too large to take. The Sidebar keeps its own notice for damaged files and failed saves or history appends.
+  A blocked pop-up and a started download have no notice; a Markdown download that fails is listed as failed in the Downloads tab, with no notice. A terminal shows its own notices itself, at its bottom right: a paste or a selection refused, a drop refused, and a link's question (Open, Dismiss). The Sidebar keeps its own notice for damaged files and failed saves or history appends.
 
 - **The right pane** (D229, D244). One view of ours floating over the page area's right edge, as wide as the Sidebar, with two tabs in the Sidebar's tab style, **Notices** and **Downloads**, and one button, the bell.
   - **What opens it, at which tab:** the bell opens it at Notices while any notice is open, else at the tab shown last; Show Downloads (⌘⌥L, Ctrl+J, the menus) opens it at Downloads; a notice at launch opens it at Notices, without the keyboard. Opened by the user, it takes the keyboard.
@@ -340,7 +346,8 @@ A typed address shows the parts working together:
   - **On a loaded page** (D97, D144). A drop works only on an element of the page that takes it. Anywhere else nothing happens and the page stays: the navigation WebKit would make to exactly the dropped address is refused, once. On Linux WebKitGTK never gives a page a dropped file, so a page gets dropped files on macOS only (D143). A drop on a dialog is refused.
   - **On the launcher** (D118, D143, D147). A file, a link or an address dropped on it opens there, and a folder as WebKit shows it on Linux (refused on macOS, D196). With several, the first opens in the launcher's lane and each other in a new lane after it. A `file:`, `data:` or `blob:` link dragged from one of our web pages is refused, on both systems.
   - **On the bar:** see Addresses.
-  - **Any page of a lane** takes drops, active or not (D148). The pane takes none from outside (D45, D185). Drops onto the terminal are ignored (G20, M7).
+  - **Any page of a lane** takes drops, active or not (D148). The pane takes none from outside (D45, D185).
+  - **On a terminal:** see The terminal.
 
 ### Storage
 - **Site data.** Untrusted pages each have their own site-data store, in memory only (D46), except a page opened by another page, which shares its opener's (D126). Nothing an untrusted page stores reaches the disk. Trusted pages share WebKit's own saved store (D167). Our own views use a separate store that is never written to disk. The browser saves and fills no passwords until M6 (D51). The `site-data` folder left by M2 builds is deleted at launch (D65).
@@ -350,7 +357,7 @@ A typed address shows the parts working together:
 
   The files:
   - `navigator.toml`, the lanes and pages in the user's order: version 7: loose lanes and sections in the user's order, each section with its name, whether it is collapsed and its lanes of up to three; the Sidebar's tab; the window's frame; each page's zoom; the launcher a kind of its own (D44, D177, D192); the trust switch as it was at quit (`trusted`, D227); and a page made from a link to the Markdown or table file at its address marked with the kind of link (`link`, `markdown` or `page`), and on macOS a page opened behind from a local page's link to another kind of file marked `file`, so each is checked again as it opens after a restart (D231, D88); and each Markdown page's mode (`mode`: `edit`, `split-edit` or `split-preview`; none is Preview), so a split comes back as a split, each half in its mode (D237). A new document's page is never written, so it isn't restored. A mark this build doesn't know is still checked as its page opens: read as `markdown` on a Markdown or table file's address and as `file` on any other; a build before `file` was added reads `file` as `markdown`, and so opens such an HTML lane unchecked. A `mode` that isn't one of the three is no mode, a mode on a page that isn't a Markdown page is dropped, and a split half whose other half isn't beside it is itself. Versions 1–6 are converted as they are read (version 5 with no marks, version 6 with no modes), and written as version 7 at the next save. Some files are kept beside it as `navigator.toml.damaged-…`, and the browser starts empty (D31): one it can't read, one whose ids are out of range (D79), or one of a version it doesn't know.
-  - `settings.toml`, the settings (D180), version 3 (D230); versions 1 and 2 are read and written again at once as version 3.
+  - `settings.toml`, the settings (D180), version 4 (D252), with the settings still to ask about (`ask`) while any are; versions 1 to 3 are read as "Settings" says (D230, D267).
   - `history.toml`, the visits recorded (D168).
   - `favorites.toml`, the favorites: version 3, pages and lanes, loose or in sections, in the shape of `navigator.toml`'s. Versions 1 and 2 are read.
   - on Linux `web-data`, WebKit's saved store for trusted pages: cookies, site data and cache, in WebKit's own formats. On both systems `web-data/icons` holds trusted pages' icons: WebKitGTK's favicon database on Linux, and the browser's own files on macOS. Untrusted icons are kept in memory only. On macOS the trusted store's data is where WebKit keeps an app's (under `~/Library`; unchecked which folders).
@@ -373,12 +380,14 @@ A typed address shows the parts working together:
   - A known limit: a trusted page opened offline loses its kept icon.
 
 ### The terminal
-- **Terminal.** The user's default shell runs in a pseudo-terminal (portable-pty) and is drawn with xterm.js.
-  - **Pastes** (D36). A paste never runs anything the shell hasn't chosen to run.
+- **Terminal** (D250, D251). The Shell setting's program, or else the account's shell, runs as a login shell in a pseudo-terminal (portable-pty), drawn with xterm.js in the Font setting's family and size. A Shell that can't be run when a terminal starts falls back to the account's shell, with a notice. A change of Shell applies to new terminals; a change of font, to every terminal at once.
+  - **Pastes** (D36, D222). A paste never runs anything the shell hasn't chosen to run.
     - Where the shell has turned bracketed paste on, the paste is sent bracketed, so a multi-line paste waits at the prompt. Where it hasn't, the paste is sent as it is, and its lines run.
     - Hidden, look-alike and control characters (other than tab and line breaks) are removed, and look-alike spaces become normal spaces. The paste isn't refused.
     - A paste over 1 MiB is refused, with a notice in the terminal.
-  - **Drops.** Drops from outside are ignored. Accepting them, checked like pastes, is gate G20 (M7).
+    - On Linux a middle-click pastes the primary selection, read by main (the page can't read it), through the same check. Only the latest click's selection is pasted; one that isn't text is refused with the terminal's notice. The Mac has no primary selection.
+  - **Drops** (D221, D265, D266). A drop from outside is taken natively, never shown to the page, and pasted as a paste is, through the same check. A local file becomes its path and a link one word, each quoted for the shell the terminal started (bash, zsh, ksh and mksh; fish; POSIX `sh` and its kin), followed by a space; text is itself. A name or a link that can't be typed exactly for that shell is refused, and so is a file or a link for a shell Mako doesn't quote for (tcsh, say), whose text drops still go through; a refusal says why in the terminal, and the drag is told nothing was dropped. A drop of only white space types nothing. Where the drag started doesn't matter here, unlike on the bar and the launcher (D147): a path at the prompt runs nothing until the user presses Return.
+  - **Links** (D249, D260, D261). Links a program marks (OSC 8) and `http`, `https` and `file` addresses found in the text are links; nothing else a program marks is. ⌘-click (Mac) or Ctrl-click (Linux) opens one in a new selected lane, as New and then the address typed would, with every check a typed address takes; a plain click selects text. Hovering a link shows the address it would open (the whole host, a password masked, hidden and bidi characters as codes), so an OSC 8 link's text can't hide where it leads; one that won't open shows "Won't open:" and why. A link to a `file:` address, or to this machine or the local network, asks first in the terminal (Open, Dismiss), one question per terminal, nothing remembered. A `file://` link to `localhost` or this machine's name opens as the plain local address; one to another host is refused. A link the typed checks refuse makes no lane, and its refusal is a notice.
   - **Closing.** Closing a terminal behaves like closing a desktop terminal window: everything attached to it is hung up, and deliberately detached programs keep running (D53). A shell that ends by itself closes its page, and a shell that ended with an error gets a notice. An ended shell isn't replaced automatically.
   - **The keyboard.** A terminal takes the keyboard once ready only if its view still has it, and never from an open panel, popup or find bar.
 
@@ -477,10 +486,10 @@ A typed address shows the parts working together:
 | wry | Embeds the engine's views: navigation hooks, new-window hooks, download hooks, drag and drop, storage, per-view message channels |
 | tao | Window, keyboard events |
 | WKWebView (macOS 13 or later, D155) / WebKitGTK 2.40 or later (Linux, D68) / WebView2 (Windows, not built) | Engine, provided and patched by the operating system; also compiles and enforces the content rules, finds, zooms and prints |
-| objc2, objc2-foundation, objc2-web-kit, objc2-app-kit, block2 (macOS) | The WebKit and AppKit calls wry doesn't make: the front piece in front of wry's delegates (D124), content rules, downloads, dialogs, the link menu, icons, the outline and dividers, list downloads with Foundation's URL loading, and the wake notification |
+| objc2, objc2-foundation, objc2-web-kit, objc2-app-kit, block2 (macOS) | The WebKit and AppKit calls wry doesn't make: the front piece in front of wry's delegates (D124), content rules, downloads, dialogs, the link menu, icons, the outline and dividers, list downloads with Foundation's URL loading, the wake notification, and the installed monospace fonts (`NSFontManager`) |
 | muda (macOS) | The menu bar (D180, D191) |
 | dispatch2 (macOS) | Termination signals (D69) |
-| gtk, webkit2gtk (Linux) | The view container, the dialogs' widgets, and the WebKitGTK calls wry doesn't make; `gio`, through gtk, hears logind's wake (D108) |
+| gtk, webkit2gtk (Linux) | The view container, the dialogs' widgets, the primary selection, the installed monospace fonts (pango), and the WebKitGTK calls wry doesn't make; `gio`, through gtk, hears logind's wake (D108) |
 | javascriptcore-rs (Linux) | Reads the widget guard's messages (D184), already in the tree through webkit2gtk |
 | soup3 (Linux) | Downloads the block lists (libsoup, already in the tree through WebKitGTK) |
 | comrak | Parses Markdown into a tree (W4, D225); BSD-2-Clause |
@@ -489,7 +498,7 @@ A typed address shows the parts working together:
 | idna | The converter's punycode site names, already in the tree through `url` |
 | dirs | The system's Downloads folder and data folder |
 | portable-pty, filedescriptor | Run each shell in a pseudo-terminal, and wait on it |
-| xterm.js | Draws each terminal inside its view |
+| xterm.js, with its fit and web-links addons | Draws each terminal inside its view, and finds its links (D249) |
 | psl | The public suffix list, for the emphasized domain (D35) |
 | toml | `navigator.toml` (D28), `settings.toml`, `history.toml`, `favorites.toml` and the block lists' records |
 | base64 | Icons for the pills; bytes to the terminal's page |
@@ -543,7 +552,7 @@ flowchart TD
     field["Error pages and notices; drops on the bar<br/>M5; the notice pane W2"]
     dpanel["The right pane: Notices and Downloads, the bell<br/>the downloads panel M5; the right pane W5"]
     trustdata["Trusted mode's store and history; Clear Browsing Data<br/>M5"]
-    settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6; At launch and version 3 W2; tabs W5"]
+    settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6; At launch and version 3 W2; tabs W5; the terminal's shell and font, version 4 W1"]
     prompts["Permission prompts<br/>Chromium track, C4"]
     sections["Sections in the Sidebar; navigator.toml v5<br/>M6; v6's link marks W4; v7's modes W5"]
     tabs["The Sidebar's History and Favorites tabs<br/>M6"]
@@ -565,7 +574,7 @@ flowchart TD
     drops["Drops onto pages and the launcher<br/>M4"]
     anchor5["Our own scroll anchoring; the widget guard<br/>M5"]
     secrets["Secrets manager (D48)<br/>Chromium track, C4"]
-    termdrops["Drops onto the terminal; the middle-click guard; terminal links<br/>M7"]
+    termdrops["The terminal's drops, middle-click paste and links; a web page's file: links asked about<br/>W1"]
     markdown["Markdown files; what local file pages may reach<br/>the viewer W4; local file pages W3"]
     editor["The Markdown editor: modes and split, Download, the unsaved-edits question, new documents<br/>W5"]
     tables["Table viewer: the grid and Arrow's readers<br/>W6; sort and filter W7; editing, Table editing"]
@@ -667,6 +676,8 @@ flowchart TD
   saved --> secrets
   term --> termdrops
   paste --> termdrops
+  anchor --> termdrops
+  field --> termdrops
   content1 --> markdown
   markdown --> editor
   ipc --> editor
@@ -685,7 +696,7 @@ flowchart TD
 
 ## Built map
 
-M1, M2, M3, Simplify and M4 are earned on Linux, M4 is earned on macOS too (the Human, 2026-11-22), M5 is earned (the Human, 2026-11-24), M6 is earned (the Human, 2026-11-27), W2 is earned (the Human, 2026-12-04, delegated), W4 and W6 are earned (the Human, 2026-12-05, delegated), and W5 is earned (the Human, 2026-12-07). Whether M1–Simplify are earned on macOS is `HOW.md`'s to record. This map is the intended map with only the built nodes and the edges between them. The built nodes are these:
+M1, M2, M3, Simplify and M4 are earned on Linux, M4 is earned on macOS too (the Human, 2026-11-22), M5 is earned (the Human, 2026-11-24), M6 is earned (the Human, 2026-11-27), W2 is earned (the Human, 2026-12-04, delegated), W4 and W6 are earned (the Human, 2026-12-05, delegated), W5 is earned (the Human, 2026-12-07), and W1 is earned (the Human, 2026-12-11). Whether M1–Simplify are earned on macOS is `HOW.md`'s to record. This map is the intended map with only the built nodes and the edges between them. The built nodes are these:
 
 ```mermaid
 flowchart TD
@@ -727,7 +738,7 @@ flowchart TD
     field["Error pages and notices; drops on the bar<br/>M5; the notice pane W2"]
     dpanel["The right pane: Notices and Downloads, the bell<br/>the downloads panel M5; the right pane W5"]
     trustdata["Trusted mode's store and history; Clear Browsing Data<br/>M5"]
-    settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6; At launch and version 3 W2; tabs W5"]
+    settings["Settings and settings.toml<br/>page M5; window, Appearance and trust settings M6; At launch and version 3 W2; tabs W5; the terminal's shell and font, version 4 W1"]
     sections["Sections in the Sidebar; navigator.toml v5<br/>M6; v6's link marks W4; v7's modes W5"]
     tabs["The Sidebar's History and Favorites tabs<br/>M6"]
     favorites["Favorites: the star, lanes, sections, favorites.toml<br/>M6"]
@@ -746,6 +757,7 @@ flowchart TD
     clip["Clipboard, uploads, dragging out: the engine's<br/>M4"]
     drops["Drops onto pages and the launcher<br/>M4"]
     anchor5["Our own scroll anchoring; the widget guard<br/>M5"]
+    termdrops["The terminal's drops, middle-click paste and links; a web page's file: links asked about<br/>W1"]
     markdown["Markdown files<br/>the viewer W4"]
     editor["The Markdown editor: modes and split, Download, the unsaved-edits question, new documents<br/>W5"]
     tables["Table viewer: the grid and Arrow's readers<br/>W6"]
@@ -838,6 +850,10 @@ flowchart TD
   commands --> settings
   ipc --> settings
   anchor --> anchor5
+  term --> termdrops
+  paste --> termdrops
+  anchor --> termdrops
+  field --> termdrops
   content1 --> markdown
   markdown --> editor
   ipc --> editor
