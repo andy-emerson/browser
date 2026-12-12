@@ -330,7 +330,9 @@ pub fn raise(view: &WebView) {
 ```
 
 `raise_dialogs` puts every page's dialog panel (under "Dialogs") over its
-siblings in the same way. Main raises the dialogs right after the notice
+siblings in the same way, but for a panel showing the browser's question
+about a page's `file:` link (`ask_open`): the notice pane, which asks the
+same question, stays over it, so its notice can still be answered. Main raises the dialogs right after the notice
 pane in each arrangement (`raise_over`, in `main.md`): a panel made after
 the pane is over it already, but the pane's next raise would put it back
 under, and a dialog under the pane couldn't be answered. Every view's
@@ -339,8 +341,13 @@ nothing.
 
 ```rust
 pub fn raise_dialogs() {
-    let panels: Vec<gtk::Layout> =
-        DIALOGS.with(|d| d.borrow().values().filter_map(|dialogs| dialogs.panel.borrow().clone()).collect());
+    let panels: Vec<gtk::Layout> = DIALOGS.with(|d| {
+        d.borrow()
+            .values()
+            .filter(|dialogs| !dialogs.queue.borrow().front().is_some_and(Asked::is_open))
+            .filter_map(|dialogs| dialogs.panel.borrow().clone())
+            .collect()
+    });
     for panel in panels {
         if let Some(window) = panel.window() {
             window.raise();
@@ -3892,6 +3899,7 @@ enum Reply {
     Script(webkit2gtk::ScriptDialog),
     SignIn(webkit2gtk::AuthenticationRequest, SignInKey),
     Unsaved(Box<dyn FnOnce(Unsaved)>),
+    Open(Box<dyn FnOnce(bool)>),
 }
 ```
 
@@ -3978,6 +3986,7 @@ impl Reply {
                 Pressed::Other => Unsaved::Discard,
                 Pressed::Cancel => Unsaved::Cancel,
             }),
+            Reply::Open(answered) => answered(pressed == Pressed::Ok),
         }
     }
 }
@@ -4011,7 +4020,8 @@ struct FieldSpec {
 `Asked` is one dialog: its kind (for the test log), heading, words,
 fields, the titles of its buttons (an alert has OK only; only the
 question about unsaved edits has a third, `other`), and its reply until
-it is given.
+it is given. The browser's question about a page's `file:` link
+(`ask_open`) is answered Open for OK and Dismiss for Cancel.
 
 ```rust
 struct Asked {
@@ -4028,7 +4038,9 @@ struct Asked {
 
 Every reply is given exactly once. `answer` gives it and takes it out, so
 it can't be given again; a dialog dropped unanswered gives it as
-cancelled (`Drop`), which is how a dialog ended with its page or load is
+cancelled (`Drop`), except the question about a page's `file:` link,
+which answers nothing then: main keeps that question and forgets it
+itself, which is how a dialog ended with its page or load is
 answered (`end_dialogs`, below). `forget` takes the reply out without
 giving it, for a dialog WebKit has answered itself: a sign-in it cancelled
 (`withdraw`), or every dialog of a view being destroyed (WebKit closes its
@@ -4056,8 +4068,9 @@ impl Asked {
 ```rust
 impl Drop for Asked {
     fn drop(&mut self) {
-        if let Some(reply) = self.reply.take() {
-            reply.give(Pressed::Cancel, Vec::new());
+        match self.reply.take() {
+            Some(Reply::Open(_)) | None => {}
+            Some(reply) => reply.give(Pressed::Cancel, Vec::new()),
         }
     }
 }
@@ -4494,6 +4507,11 @@ signals connected, so nothing of the page's loads ends its dialog: a
 preview's render is a reload of its page. It is placed, focused and
 clicked as a content view's (`place`, `focus`, `on_click`).
 
+`ask_open` shows the browser's question about a page's `file:` link in
+a content view's box, with the notice's words: Open as OK (Return) and
+Dismiss as Cancel (Escape); its answer is given to `answered`, Open or
+not, only when one is pressed. `withdraw_open` takes it down unanswered.
+
 `ask_unsaved` shows the question in the view's box: the heading and
 words given, Download as OK (Return), Cancel (Escape), and Discard, the
 third button, at the box's other end, which no key answers (as on the
@@ -4521,6 +4539,64 @@ pub fn ask_unsaved(view: &WebView, question: &Question, answered: Box<dyn FnOnce
         reply: Some(Reply::Unsaved(answered)),
     });
     true
+}
+
+pub fn ask_open(view: &WebView, question: &Question, answered: Box<dyn FnOnce(bool)>) -> bool {
+    let Some(dialogs) = dialogs_of(&view.webview()) else { return false };
+    dialogs.push(Asked {
+        kind: "file-link",
+        heading: question.heading.clone(),
+        text: question.text.clone(),
+        fields: Vec::new(),
+        ok: mako::ui::OPEN_LINK,
+        cancel: Some(mako::ui::DISMISS_LINK),
+        other: None,
+        reply: Some(Reply::Open(answered)),
+    });
+    true
+}
+
+pub fn withdraw_open(view: &WebView) {
+    if let Some(dialogs) = dialogs_of(&view.webview()) {
+        dialogs.withdraw_opens();
+    }
+}
+```
+
+`withdraw_opens` takes the browser's own Open question off the panel,
+shown or queued, unanswered, as `end_dialogs` takes a page's dialogs:
+main has answered or forgotten it itself. Logged (`dialog-withdrawn`)
+when there was one.
+
+```rust
+impl Asked {
+    fn is_open(&self) -> bool {
+        matches!(self.reply, Some(Reply::Open(_)))
+    }
+}
+
+impl Dialogs {
+    fn withdraw_opens(self: &Rc<Self>) {
+        let focused = self.holds_focus();
+        let front_open = self.queue.borrow().front().is_some_and(Asked::is_open);
+        if front_open {
+            if let Some(shown) = self.shown.borrow_mut().take() {
+                self.take_down(&shown);
+            }
+        }
+        let withdrawn: Vec<Asked> = {
+            let mut queue = self.queue.borrow_mut();
+            let (withdrawn, kept): (Vec<Asked>, Vec<Asked>) = queue.drain(..).partition(Asked::is_open);
+            *queue = kept.into();
+            withdrawn
+        };
+        if withdrawn.is_empty() {
+            return;
+        }
+        crate::testlog::event!("dialog-withdrawn", { "kind": "file-link", "count": withdrawn.len() });
+        self.settle(focused);
+        drop(withdrawn);
+    }
 }
 ```
 

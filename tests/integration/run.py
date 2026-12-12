@@ -3810,6 +3810,140 @@ def scenario_page_file_links_cases():
           bool(seen.get("stale")) and bool(seen.get("notfile")) and not after4, after4)
 
 
+def scenario_page_file_links_prompt():
+    """Page file links asked in the page's own view (the Human, 2026-12-10
+    20:33), on Linux, one run, untrusted, on public.test link pages: the
+    question is shown where the click was, in the box the browser draws a
+    page's dialogs in, over that page's view (the nearest in-view prompt:
+    the terminal's question is its own page's, which a web page can't
+    hold), with the notice's words and Open and Dismiss; the notice in the
+    pane stays, and one answer settles both:
+
+    1. A click asks: the box (kind file-link) is drawn over the page's
+       view, headed as the notice is, with Open and Dismiss; the notice is
+       added. Return (the keyboard is in the box) is Open: the file opens,
+       and the notice goes.
+    2. Escape is Dismiss: nothing opens, and the notice goes.
+    3. Dismiss in the notices pane takes the box down (dialog-withdrawn).
+    4. The page navigating away forgets the question: the box goes with
+       the page's load, and nothing is dismissed or opened by it."""
+    from urllib.parse import quote
+    reset_server_log()
+    fpage = file_page()
+    link = lambda tag: "https://public.test:8443/link?to=" + quote(f"{fpage}?{tag}", safe="")
+    seen = {}
+
+    def click_page(wid):
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        r = a and arranged_at(a[-1], 0)
+        if not r:
+            return None
+        # From another place: a page loaded under a still pointer holds
+        # the press back (the click guard, D135) until the pointer moves.
+        xdo("mousemove", "--window", wid, str(r[0] + 150), str(r[1] + 150))
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(r[0] + 200), str(r[1] + 200), "click", "1")
+        return t
+
+    def to_page(st, url):
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": url}):
+            return False
+        c = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                   and e["detail"]["url"] == url, f"{url} loaded", after=t)
+        return bool(c and logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == url, f"{url} loaded", after=c["t"]))
+
+    def prompted(t, what):
+        a = logged(lambda e: e["event"] == "page-file-link-asked" and e["t"] >= t, f"{what} asked", after=t)
+        n = a and logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
+                         f"{what}'s notice", after=t)
+        b = n and dialog_box_event(t, "file-link")
+        return a, n, b
+
+    def gone(nid, t, what):
+        return logged(lambda e: e["event"] == "notice-gone" and e["detail"].get("id") == nid, f"{what}: the notice gone",
+                      after=t)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the link page")):
+            return
+        # 1. Asked in the page; Return is Open.
+        t = seen["t1"] = click_page(wid)
+        a, n, b = seen["a1"], seen["n1"], seen["b1"] = prompted(t, "the first click")
+        if not (a and n and b):
+            return
+        seen["prompt1"] = logged(lambda e: e["event"] == "page-file-link-prompt" and e["t"] >= t, "the prompt", after=t)
+        xdo("key", "Return")
+        seen["opened1"] = logged(lambda e: e["event"] == "page-file-link-opened" and e["t"] >= t, "opened by Return",
+                                 after=t)
+        seen["report1"] = wait_server(lambda p: p == "/report/file-page-loaded?pfp1", "the file page", after=t)
+        seen["gone1"] = gone(n["detail"]["id"], t, "Open in the page")
+        # 2. Escape is Dismiss.
+        if not to_page(st, link("pfp2")):
+            return
+        t = seen["t2"] = click_page(wid)
+        a, n, b = prompted(t, "the second click")
+        if not (a and n and b):
+            return
+        xdo("key", "Escape")
+        seen["dismissed2"] = logged(lambda e: e["event"] == "page-file-link-dismissed" and e["t"] >= t,
+                                    "dismissed by Escape", after=t)
+        seen["gone2"] = gone(n["detail"]["id"], t, "Dismiss in the page")
+        watch_on(t, 1.0)  # the subject: nothing opens
+        seen["t2_end"] = time.time()
+        # 3. Dismiss in the notices pane takes the box down.
+        t = seen["t3"] = click_page(wid)
+        a, n, b = prompted(t, "the third click")
+        if not (a and n and b):
+            return
+        tn = st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "dismiss-link"})
+        seen["withdrawn3"] = logged(lambda e: e["event"] == "dialog-withdrawn" and e["t"] >= tn, "the box taken down",
+                                    after=tn)
+        seen["dismissed3"] = logged(lambda e: e["event"] == "page-file-link-dismissed" and e["t"] >= tn,
+                                    "dismissed in the pane", after=tn)
+        # 4. The page navigates away. The box went from under the still
+        # pointer: the page learns what is under it again from a move after
+        # (the click guard, D135), so the harness lets the window settle.
+        watch_on(time.time(), 0.5)
+        t = seen["t4"] = click_page(wid)
+        a, n, b = prompted(t, "the fourth click")
+        if not (a and n and b):
+            return
+        if not to_page(st, "https://other.test:8443/link?to=" + quote(f"{fpage}?pfp4other", safe="")):
+            return
+        seen["forgotten4"] = logged(lambda e: e["event"] == "page-file-link-forgotten" and e["t"] >= t, "forgotten",
+                                    after=t)
+        seen["gone4"] = gone(n["detail"]["id"], t, "the page left")
+        watch_on(time.time(), 1.0)
+        seen["t4_end"] = time.time()
+
+    log = steps_run(link("pfp1"), drive)
+    ev = events(log) if log else []
+    b1 = (seen.get("b1") or {}).get("detail") or {}
+    view = b1.get("view") or [0, 0, 0, 0]
+    box = b1.get("box") or [0, 0, 0, 0]
+    inside = (view[2] > 0 and box[0] >= view[0] and box[1] >= view[1] and box[0] + box[2] <= view[0] + view[2]
+              and box[1] + box[3] <= view[1] + view[3])
+    check("page file links prompt: a click shows the question in the page's own view (the browser's box, over the "
+          "page), headed as the notice", bool(seen.get("prompt1")) and (seen["prompt1"]["detail"].get("asked") is True)
+          and b1.get("heading") == "A page links to a file on this computer" and inside, (b1, seen.get("prompt1")))
+    o1 = (seen.get("opened1") or {}).get("detail") or {}
+    check("page file links prompt: Return in the box is Open: the file opens, and the notice goes",
+          bool(seen.get("report1")) and o1.get("url") == f"{fpage}?pfp1" and bool(seen.get("gone1")), (o1, seen.get("gone1")))
+    early2 = [e for e in server_log() if e["path"] == "/report/file-page-loaded?pfp2" and e["t"] < seen.get("t2_end", 0)]
+    check("page file links prompt: Escape in the box is Dismiss: nothing opens, and the notice goes",
+          bool(seen.get("dismissed2")) and bool(seen.get("gone2")) and bool(seen.get("t2_end")) and not early2,
+          (seen.get("dismissed2"), seen.get("gone2"), early2))
+    check("page file links prompt: Dismiss in the notices pane takes the box down too",
+          bool(seen.get("withdrawn3")) and bool(seen.get("dismissed3")), (seen.get("withdrawn3"), seen.get("dismissed3")))
+    t4, t4e = seen.get("t4", float("inf")), seen.get("t4_end", 0)
+    answered4 = [e["event"] for e in ev if t4 <= e["t"] < t4e and e["event"] in ("page-file-link-dismissed",
+                                                                                 "page-file-link-opened")]
+    check("page file links prompt: the page leaving forgets the question, the box going with its load, and nothing "
+          "is answered by it", bool(seen.get("forgotten4")) and bool(seen.get("gone4")) and bool(seen.get("t4_end"))
+          and not answered4, (seen.get("forgotten4"), answered4))
+
 def scenario_page_file_links_behind():
     """Page file links opened behind (the Human's ruling of 2026-12-09,
     D166), on Linux, one run on public.test link pages (each to the file
@@ -44234,6 +44368,7 @@ SCENARIOS = {
     "page-file-links-cases": scenario_page_file_links_cases,
     "page-file-links-behind": scenario_page_file_links_behind,
     "page-file-links-modifiers": scenario_page_file_links_modifiers,
+    "page-file-links-prompt": scenario_page_file_links_prompt,
     "pdf": scenario_pdf,
     "address": scenario_address_field,
     "chrome-lock": scenario_chrome_lock,

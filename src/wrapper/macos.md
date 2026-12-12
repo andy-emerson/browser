@@ -5671,6 +5671,7 @@ enum Reply {
     Prompt(RcBlock<dyn Fn(*mut NSString)>),
     SignIn(RcBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>, SignInKey),
     Unsaved(Box<dyn FnOnce(Unsaved)>),
+    Open(Box<dyn FnOnce(bool)>),
 }
 ```
 
@@ -5751,6 +5752,7 @@ impl Reply {
                 Pressed::Other => Unsaved::Discard,
                 Pressed::Cancel => Unsaved::Cancel,
             }),
+            Reply::Open(answered) => answered(pressed == Pressed::Ok),
         }
     }
 }
@@ -5769,8 +5771,10 @@ struct FieldSpec {
 ```
 
 `Asked` is one dialog: its heading, its words, its fields, the titles of
-its OK button and its third, if it has one (`other`: only the question
-about unsaved edits does), and its reply until it is given. Every dialog
+its OK button, its Cancel button (Cancel, but Dismiss for the question
+about a page's `file:` link) and its third, if it has one (`other`: only
+the question about unsaved edits does), and its reply until it is
+given. Every dialog
 but an alert can be cancelled (`cancellable`). Its words are the page's message (or a sign-in's realm),
 capped as WebKit hands them over (`capped`, below), so a huge one never
 reaches AppKit's layout.
@@ -5781,6 +5785,7 @@ struct Asked {
     text: Retained<NSString>,
     fields: Vec<FieldSpec>,
     ok: &'static str,
+    cancel: &'static str,
     other: Option<&'static str>,
     reply: Option<Reply>,
 }
@@ -5789,7 +5794,7 @@ struct Asked {
 ```rust
 impl Asked {
     fn new(host: Option<Retained<NSString>>, text: &NSString, fields: Vec<FieldSpec>, reply: Reply) -> Asked {
-        Asked { heading: dialog_title(host), text: capped(text), fields, ok: "OK", other: None, reply: Some(reply) }
+        Asked { heading: dialog_title(host), text: capped(text), fields, ok: "OK", cancel: "Cancel", other: None, reply: Some(reply) }
     }
 
     fn cancellable(&self) -> bool {
@@ -5832,7 +5837,9 @@ fn capped(text: &NSString) -> Retained<NSString> {
 
 Every reply is given exactly once. `answer` gives it and takes it out, so
 it can't be given again; and a dialog dropped unanswered gives it as
-cancelled. That is how a dialog whose view goes away first (its row
+cancelled, except the question about a page's `file:` link (`ask_open`),
+which answers nothing then: main keeps that question and forgets it
+itself. That is how a dialog whose view goes away first (its row
 closed, or every web page ended by a trust flip, D154) is answered: the
 view's panel is its subview, so it goes when the view does, and with it
 every dialog it holds, shown or queued. So is every dialog whose page or
@@ -5841,8 +5848,9 @@ load goes while its view stays (`end_dialogs`, below).
 ```rust
 impl Drop for Asked {
     fn drop(&mut self) {
-        if let Some(reply) = self.reply.take() {
-            reply.give(Pressed::Cancel, Vec::new());
+        match self.reply.take() {
+            Some(Reply::Open(_)) | None => {}
+            Some(reply) => reply.give(Pressed::Cancel, Vec::new()),
         }
     }
 }
@@ -6828,6 +6836,14 @@ Cancel, to a page main has already closed. A panel needs nothing made
 with the view, so `watch_questions` does nothing here. All unchecked on
 a Mac.
 
+`ask_open` puts the browser's question about a page's `file:` link on a
+content view's panel the same way: the notice's words, Open as OK
+(Return) and Dismiss as Cancel (Esc); its answer is given to `answered`
+only when one is pressed, and the front piece's `end_dialogs_of` at the
+page's next load takes it down answering nothing. `withdraw_open` takes
+it down unanswered when main has answered or forgotten the question.
+Unchecked on a Mac.
+
 ```rust
 fn end_dialogs_of(webview: &NSView, gone: Gone) {
     if let Some(panel) = panel_of(webview) {
@@ -6868,11 +6884,68 @@ pub fn ask_unsaved(view: &WebView, question: &Question, answered: Box<dyn FnOnce
         text: NSString::from_str(&question.text),
         fields: Vec::new(),
         ok: mako::viewer::editor::DOWNLOAD,
+        cancel: mako::viewer::editor::CANCEL,
         other: Some(mako::viewer::editor::DISCARD),
         reply: Some(Reply::Unsaved(answered)),
     };
     ask(&webview, asked);
     true
+}
+
+pub fn ask_open(view: &WebView, question: &Question, answered: Box<dyn FnOnce(bool)>) -> bool {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let asked = Asked {
+        heading: NSString::from_str(&question.heading),
+        text: NSString::from_str(&question.text),
+        fields: Vec::new(),
+        ok: mako::ui::OPEN_LINK,
+        cancel: mako::ui::DISMISS_LINK,
+        other: None,
+        reply: Some(Reply::Open(answered)),
+    };
+    ask(&webview, asked);
+    true
+}
+
+pub fn withdraw_open(view: &WebView) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    if let Some(panel) = panel_of(&webview) {
+        panel.withdraw_opens();
+    }
+}
+```
+
+`withdraw_opens` takes the browser's own Open question off the panel,
+shown or queued, unanswered, as `end_dialogs` takes a page's dialogs:
+main has answered or forgotten it itself.
+
+```rust
+impl Asked {
+    fn is_open(&self) -> bool {
+        matches!(self.reply, Some(Reply::Open(_)))
+    }
+}
+
+impl DialogPanel {
+    fn withdraw_opens(&self) {
+        let _ = Retained::autorelease_ptr(self.retain());
+        let focused = holds_focus(self);
+        let front_open = self.ivars().queue.borrow().front().is_some_and(Asked::is_open);
+        if front_open {
+            if let Some(shown) = self.ivars().shown.borrow_mut().take() {
+                shown.dialog.removeFromSuperview();
+                let _ = Retained::autorelease_ptr(shown.dialog);
+            }
+        }
+        let withdrawn: Vec<Asked> = {
+            let mut queue = self.ivars().queue.borrow_mut();
+            let (withdrawn, kept): (Vec<Asked>, Vec<Asked>) = queue.drain(..).partition(Asked::is_open);
+            *queue = kept.into();
+            withdrawn
+        };
+        self.settle(focused);
+        drop(withdrawn);
+    }
 }
 ```
 
@@ -6967,7 +7040,7 @@ fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
     let target: &AnyObject = panel;
     let ok = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(asked.ok), Some(target), Some(sel!(answerOK:)), mtm) };
     let cancel = asked.cancellable().then(|| unsafe {
-        NSButton::buttonWithTitle_target_action(ns_string!("Cancel"), Some(target), Some(sel!(answerCancel:)), mtm)
+        NSButton::buttonWithTitle_target_action(&NSString::from_str(asked.cancel), Some(target), Some(sel!(answerCancel:)), mtm)
     });
     let other = asked.other.map(|title| unsafe {
         NSButton::buttonWithTitle_target_action(&NSString::from_str(title), Some(target), Some(sel!(answerOther:)), mtm)
