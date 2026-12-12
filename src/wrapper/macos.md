@@ -6074,7 +6074,7 @@ define_class!(
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             match event.keyCode() {
-                KEY_RETURN | KEY_ENTER => self.answer(Pressed::Ok),
+                KEY_RETURN | KEY_ENTER if !self.front_is_open() => self.answer(Pressed::Ok),
                 KEY_ESCAPE => self.answer(Pressed::Cancel),
                 _ => {}
             }
@@ -6096,6 +6096,9 @@ define_class!(
 
         #[unsafe(method(answerOK:))]
         fn answer_ok(&self, _sender: Option<&AnyObject>) {
+            if self.front_is_open() && !single_click_now() {
+                return;
+            }
             self.answer(Pressed::Ok);
         }
 
@@ -6924,6 +6927,18 @@ impl Asked {
     fn is_open(&self) -> bool {
         matches!(self.reply, Some(Reply::Open(_)))
     }
+}
+
+impl DialogPanel {
+    fn front_is_open(&self) -> bool {
+        self.ivars().queue.borrow().front().is_some_and(Asked::is_open)
+    }
+}
+
+fn single_click_now() -> bool {
+    let app: Retained<AnyObject> = unsafe { msg_send![objc2::class!(NSApplication), sharedApplication] };
+    let event: Option<Retained<NSEvent>> = unsafe { msg_send![&*app, currentEvent] };
+    event.is_some_and(|e| e.r#type() == objc2_app_kit::NSEventType::LeftMouseUp && e.clickCount() == 1)
 }
 
 impl DialogPanel {

@@ -4332,6 +4332,7 @@ struct Dialogs {
     focusable: Cell<bool>,
     page_host: RefCell<Option<String>>,
     keeps_site_data: bool,
+    last_press: Cell<u32>,
 }
 ```
 
@@ -4486,9 +4487,17 @@ fn new_dialogs(webview: &webkit2gtk::WebView, fixed: &gtk::Fixed, keeps_site_dat
         focusable: Cell::new(webview.can_focus()),
         page_host: RefCell::new(None),
         keeps_site_data,
+        last_press: Cell::new(0),
     });
     DIALOGS.with(|d| d.borrow_mut().insert(dialogs_key(webview), dialogs.clone()));
     style_dialogs();
+    let pressed = Rc::downgrade(&dialogs);
+    webview.connect_button_press_event(move |_, event| {
+        if let Some(me) = pressed.upgrade() {
+            me.last_press.set(event.time());
+        }
+        glib::Propagation::Proceed
+    });
     webview.connect_destroy(|webview| {
         if let Some(me) = DIALOGS.with(|d| d.borrow_mut().remove(&dialogs_key(webview))) {
             me.forget_all();
@@ -4576,6 +4585,18 @@ impl Asked {
 }
 
 impl Dialogs {
+    fn front_is_open(&self) -> bool {
+        self.queue.borrow().front().is_some_and(Asked::is_open)
+    }
+
+    fn single_press(&self, time: u32) -> bool {
+        let double = gtk::Settings::default().map_or(400, |s| s.gtk_double_click_time()).max(0) as u32;
+        let last = self.last_press.replace(time);
+        time.wrapping_sub(last) >= double
+    }
+}
+
+impl Dialogs {
     fn withdraw_opens(self: &Rc<Self>) {
         let focused = self.holds_focus();
         let front_open = self.queue.borrow().front().is_some_and(Asked::is_open);
@@ -4652,8 +4673,9 @@ fn new_panel(me: &Rc<Dialogs>) -> gtk::Layout {
         glib::Propagation::Proceed
     });
     let pressed = Rc::downgrade(me);
-    panel.connect_button_press_event(move |_, _| {
+    panel.connect_button_press_event(move |_, event| {
         if let Some(me) = pressed.upgrade() {
+            me.last_press.set(event.time());
             let clicked = me.clicked.borrow().clone();
             if let Some(clicked) = clicked {
                 clicked();
@@ -4673,7 +4695,7 @@ fn new_panel(me: &Rc<Dialogs>) -> gtk::Layout {
         let k = event.keyval();
         if k == key::Escape {
             me.answer(Pressed::Cancel);
-        } else if k == key::Return || k == key::KP_Enter || k == key::ISO_Enter {
+        } else if (k == key::Return || k == key::KP_Enter || k == key::ISO_Enter) && !me.front_is_open() {
             me.answer(Pressed::Ok);
         } else if k == key::Tab || k == key::KP_Tab || k == key::ISO_Left_Tab {
             let back = k == key::ISO_Left_Tab || event.state().contains(gdk::ModifierType::SHIFT_MASK);
@@ -4702,13 +4724,16 @@ panel, and only then is any reply given.
 
 ```rust
 impl Dialogs {
-    fn settle(self: &Rc<Self>, focus: bool) {
+    fn settle(self: &Rc<Self>, focus: bool) -> bool {
         let next = match self.queue.borrow().front() {
             None => None,
             Some(asked) if self.shown.borrow().is_none() => Some(lay_out(self, asked)),
-            Some(_) => return,
+            Some(_) => return false,
         };
-        let Some(shown) = next else { return self.close(focus) };
+        let Some(shown) = next else {
+            self.close(focus);
+            return false;
+        };
         let panel = self.panel();
         panel.put(&shown.dialog, 0, 0);
         shown.dialog.show_all();
@@ -4716,6 +4741,15 @@ impl Dialogs {
         self.centre();
         if focus {
             self.take_focus();
+        }
+        self.tell_asked();
+        true
+    }
+
+    fn tell_asked(&self) {
+        let asked = self.asked.borrow().clone();
+        if let Some(asked) = asked {
+            asked();
         }
     }
 }
@@ -4771,10 +4805,8 @@ impl Dialogs {
         });
         self.queue.borrow_mut().push_back(asked);
         let focused = self.webview.upgrade().is_some_and(|w| w.is_focus()) || self.holds_focus();
-        self.settle(focused);
-        let asked = self.asked.borrow().clone();
-        if let Some(asked) = asked {
-            asked();
+        if !self.settle(focused) {
+            self.tell_asked();
         }
     }
 }
@@ -5071,6 +5103,9 @@ impl Dialogs {
             *queue = kept.into();
             ended
         };
+        if !ended.is_empty() {
+            crate::testlog::event!("dialogs-ended", { "kinds": ended.iter().map(|a| a.kind).collect::<Vec<_>>() });
+        }
         self.settle(focused);
         drop(ended);
     }
@@ -5411,9 +5446,20 @@ fn button(me: &Rc<Dialogs>, title: &str, pressed: Pressed) -> gtk::Button {
     let button = gtk::Button::with_label(title);
     button.set_can_focus(false);
     button.set_size_request(BUTTON_MIN_WIDTH, -1);
+    let single = Rc::new(Cell::new(false));
+    let (pressing, weak) = (single.clone(), Rc::downgrade(me));
+    button.connect_button_press_event(move |_, event| {
+        if let Some(me) = weak.upgrade() {
+            pressing.set(event.event_type() == gdk::EventType::ButtonPress && me.single_press(event.time()));
+        }
+        glib::Propagation::Proceed
+    });
     let me = Rc::downgrade(me);
     button.connect_clicked(move |_| {
         if let Some(me) = me.upgrade() {
+            if pressed == Pressed::Ok && me.front_is_open() && !single.replace(false) {
+                return;
+            }
             me.answer(pressed);
         }
     });

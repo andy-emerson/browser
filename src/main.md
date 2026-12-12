@@ -3120,6 +3120,7 @@ impl Browser {
                 if self.ui.rows.shown().iter().any(|s| s == id) {
                     self.close_panels(Handover::Page);
                 }
+                self.show_outline();
             }
             ViewEvent::PageLoad { started, user, url } => self.page_load(id, started, user, &url),
             ViewEvent::UrlChanged => {
@@ -4185,7 +4186,6 @@ impl Browser {
                 let kind = ui::NoticeKind::FileLinkAsk { page: id.to_string(), seq, site, shown };
                 self.ask_in_page(id, seq, &kind);
                 self.notify(kind);
-                self.show_outline();
             }
         }
     }
