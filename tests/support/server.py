@@ -2668,12 +2668,6 @@ def make_handler(port):
                        "try { history.pushState(null, '', location.pathname + location.search + '&pushed=1');"
                        " fetch('/report/pushed', { keepalive: true }); }"
                        " catch (e) { fetch('/report/push-refused', { keepalive: true }); }")
-                    + ({"now": "document.getElementById('a').addEventListener('click', () => alert('now'));",
-                        "later": "document.getElementById('a').addEventListener('click', () => setTimeout(() => alert('later'), 500));",
-                        "load": "addEventListener('load', () => alert('load'));"}.get(q.get("alert", [""])[0], ""))
-                    # &alert=now|later|load: the page's own alert, from
-                    # its link's click handler at once, half a second
-                    # after the click, or as it loads.
                     + ("" if not q.get("img") else
                        # &img=<gate>: an image held until the harness
                        # releases <gate>, so the page commits but doesn't

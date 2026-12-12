@@ -2266,8 +2266,7 @@ closes it itself, under "Events from a page's view"), the pane
 or a divider (`AppEvent::DividerPressed`); and when the window loses the
 keyboard (as a popover closes when its app is left), when a page shown
 goes full screen (`full_screen_changed`) and when a page shown asks a
-dialog or shows the next one (`ViewEvent::Dialog`), which needs the
-user's attention. A press
+dialog (`ViewEvent::Dialog`), which needs the user's attention. A press
 in the popup itself closes nothing. Only a change is acted on: the views
 are arranged and the popup and the bar told. The popup had the keyboard
 (`arrange`), and where it goes next (`Handover`) depends on what closed
@@ -3121,7 +3120,6 @@ impl Browser {
                 if self.ui.rows.shown().iter().any(|s| s == id) {
                     self.close_panels(Handover::Page);
                 }
-                self.show_outline();
             }
             ViewEvent::PageLoad { started, user, url } => self.page_load(id, started, user, &url),
             ViewEvent::UrlChanged => {
@@ -3156,7 +3154,6 @@ impl Browser {
             ViewEvent::MarkdownRead { url, judged, read } => self.markdown_read((url, judged), read),
             ViewEvent::Rendered(how) => self.rendered(id, how),
             ViewEvent::Unsaved(answer) => self.unsaved_answered(id, answer),
-            ViewEvent::FileLinkAnswered { seq, open } => self.file_link_answered(id, seq, open),
             ViewEvent::FileBehind { link, file } => self.open_file_behind(id, &file, &wrapper::take_link_title(key, &link)),
             ViewEvent::FileChecked { url, refused } => self.file_checked(id, &url, refused),
             ViewEvent::Found(found) => self.found(id, found),
@@ -3275,9 +3272,6 @@ impl Browser {
         self.loads.insert(id.to_string());
         if self.link_asked.forget(id) {
             testlog::event!("page-file-link-forgotten", { "entry": id });
-            if let Some(Running::Page(p)) = self.running.get(id) {
-                wrapper::withdraw_open(&p.view);
-            }
         }
         let other_site = self.ui.rows.page(id).is_some_and(|p| !ui::same_site(&p.url, url));
         let appended = self.history.commit(id, url, self.maker.looser(ui::Member::History), visit_time());
@@ -3869,45 +3863,10 @@ page, can't come for a `file:` one; it shares the asking arm, so were it
 to come it would ask too), with its notice and `page-file-link-refused`: another host's,
 one holding a hidden or bidi character, a folder on macOS, or one the
 typed checks refuse (logged as a typed refusal is, never as opened).
-The question is asked where the click was, and kept as a notice (the
-Human, 2026-12-10 20:33: asked only in the notices pane, the click
-looked dead). It is a notice in the right pane
+The question is a notice in the right pane
 (`ui::NoticeKind::FileLinkAsk`), naming the asking page's site and the
-file as `viewer::link_display` shows it, with Open and Dismiss; and the
-same words in the box the browser draws a page's dialogs in, over the
-view whose link was clicked (`ask_in_page`, `wrapper::ask_open`), with
-Open and Dismiss, which has the keyboard if the page had it. Its rules
-are stricter than the terminal's question's, since the page under it
-can place its own alert, a game or a "click again" where Open will
-appear (and downloads don't ask, D94):
-
-- Return never answers Open (a held Return's repeats, or a Return meant
-  for the page's own alert, would otherwise open the file); Escape is
-  Dismiss.
-- Open is only a pointer's press that starts and ends on it, and only:
-  a second or more after the box showed (a click meant for what was
-  there before can't answer it); with the pointer come onto Open since
-  the box showed (one resting on Open's spot as it appears must leave
-  and come back); and not within the double-click time of the press
-  before it.
-- A press begun on one question's Open opens nothing once a newer
-  question has replaced it.
-
-The keyboard answers Open in the notices pane, where the same question
-is. The terminal's own question
-is drawn by its page, which a web page can't be trusted to draw, so the
-box is the nearest prompt in the page's view. One answer settles both
-(`file_link_answered`): the box's comes back as
-`ViewEvent::FileLinkAnswered` and takes the notice away; any current
-answer, and a newer question from the page, take the box down
-(`wrapper::withdraw_open`). The box goes when a load of the page's main
-frame starts, as every dialog of the page does (D159), answering
-nothing; the question itself is forgotten only at a commit (below), so a
-load that starts and never commits (a 204, a failure) leaves the notice
-to answer. On Linux the right pane stays over such a box, so the notice
-can still be clicked, and the views over the pages are put in their
-order again each time a box is shown (`ViewEvent::Dialog`,
-`show_outline`). A page's question lasts only while the page
+file as `viewer::link_display` shows it, with Open and Dismiss
+(`file_link_answered`). A page's question lasts only while the page
 shows what asked: its next load commit forgets it (a change within the
 same document, by `pushState` or a fragment, isn't a load and keeps
 it, its origin unchanged)
@@ -4205,20 +4164,9 @@ impl Browser {
                     "page-file-link-asked",
                     { "entry": id, "url": url, "seq": seq, "site": site, "remember": remember, "new_lane": new_lane, "behind": behind },
                 );
-                let kind = ui::NoticeKind::FileLinkAsk { page: id.to_string(), seq, site, shown };
-                self.ask_in_page(id, seq, &kind);
-                self.notify(kind);
+                self.notify(ui::NoticeKind::FileLinkAsk { page: id.to_string(), seq, site, shown });
             }
         }
-    }
-
-    fn ask_in_page(&self, id: &str, seq: u64, kind: &ui::NoticeKind) {
-        let Some(Running::Page(p)) = self.running.get(id) else { return };
-        let to = wrapper::ViewSender::new(id, p.gen, self.proxy.clone());
-        let question = editor::Question { heading: kind.title().to_string(), text: kind.detail() };
-        wrapper::withdraw_open(&p.view);
-        let asked = wrapper::ask_open(&p.view, &question, Box::new(move |open| to.send(ViewEvent::FileLinkAnswered { seq, open })));
-        testlog::event!("page-file-link-prompt", { "entry": id, "seq": seq, "asked": asked });
     }
 
     fn file_link_answered(&mut self, page: &str, seq: u64, open: bool) {
@@ -4226,10 +4174,6 @@ impl Browser {
             testlog::event!("page-file-link-answer-stale", { "entry": page, "seq": seq });
             return;
         };
-        if let Some(Running::Page(p)) = self.running.get(page) {
-            wrapper::withdraw_open(&p.view);
-        }
-        self.push_bar();
         if !open {
             testlog::event!("page-file-link-dismissed", { "entry": page, "url": asked.url });
             return;
@@ -8877,13 +8821,9 @@ impl Browser {
 ```
 
 `raise_over` is the one place the views over the pages are put in their
-order, bottom to top, each over the ones before it: the boxes showing
-the browser's question about a page's `file:` link
-(`wrapper::raise_dialogs(true)`), over their pages, under the pane,
-which asks the same question; the right pane; the pages' other dialogs
-(`wrapper::raise_dialogs(false)`), each its page's and to be answered
-there, so never under the pane (all raised again each time a box is
-shown, `ViewEvent::Dialog`); the find bar, beside the pane
+order, bottom to top, each over the ones before it: the right pane;
+the pages' dialogs (`wrapper::raise_dialogs`), each its page's and to be
+answered there, so never under the pane; the find bar, beside the pane
 (`ui::find_bar_beside`) and over the pane only on a page with no room
 beside it; the suggestion list, which the user is typing into, so over
 the pane too; and the popup.
@@ -8895,11 +8835,10 @@ under one that should be under it.
 ```rust
 impl Browser {
     fn raise_over(&self, a: &ui::Arrangement) {
-        wrapper::raise_dialogs(true);
         if a.notices.is_some() {
             wrapper::raise(&self.notices);
         }
-        wrapper::raise_dialogs(false);
+        wrapper::raise_dialogs();
         if a.find.is_some() {
             wrapper::raise(&self.finder);
         }

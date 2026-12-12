@@ -3868,10 +3868,7 @@ Today's kinds:
   Acknowledge all, so it is always answered or replaced. Its condition:
   its question is still the asking page's current one
   (`NoticeConditions`' `asks`), so a newer question from the page, its
-  page stopping, or its answer takes it away. One per question. The same
-  question is asked in the page's own view, and one answer settles both
-  (`main.md`, `file_link_answered`); the buttons' words (`OPEN_LINK`,
-  `DISMISS_LINK`) are the notice's and the box's.
+  page stopping, or its answer takes it away. One per question.
 
 A kind with a condition tells of a state, so one of it is open at a
 time: adding another while one is open adds nothing (`Notices::add`).
@@ -3909,9 +3906,6 @@ pub enum NoticeKind {
     SettingMissing(Missing),
     FileLinkAsk { page: String, seq: u64, site: String, shown: String },
 }
-
-pub const OPEN_LINK: &str = "Open";
-pub const DISMISS_LINK: &str = "Dismiss";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -4027,8 +4021,8 @@ impl NoticeKind {
         match (action, member) {
             (NoticeAction::TrustNow, _) => "Trust now".to_string(),
             (NoticeAction::Settings, _) => "Settings".to_string(),
-            (NoticeAction::OpenLink, _) => OPEN_LINK.to_string(),
-            (NoticeAction::DismissLink, _) => DISMISS_LINK.to_string(),
+            (NoticeAction::OpenLink, _) => "Open".to_string(),
+            (NoticeAction::DismissLink, _) => "Dismiss".to_string(),
             (NoticeAction::KeepSafe, Some(m)) => format!("Keep \u{201c}{}\u{201d}", m.safer_label()),
             (NoticeAction::KeepSafe, None) => "Keep untrusted at launch".to_string(),
             (NoticeAction::UseDefault, Some(_)) => "Follow the trust switch".to_string(),
