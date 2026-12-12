@@ -330,7 +330,9 @@ pub fn raise(view: &WebView) {
 ```
 
 `raise_dialogs` puts every page's dialog panel (under "Dialogs") over its
-siblings in the same way. Main raises the dialogs right after the notice
+siblings in the same way, but for a panel showing the browser's question
+about a page's `file:` link (`ask_open`): the notice pane, which asks the
+same question, stays over it, so its notice can still be answered. Main raises the dialogs right after the notice
 pane in each arrangement (`raise_over`, in `main.md`): a panel made after
 the pane is over it already, but the pane's next raise would put it back
 under, and a dialog under the pane couldn't be answered. Every view's
@@ -4018,7 +4020,8 @@ struct FieldSpec {
 `Asked` is one dialog: its kind (for the test log), heading, words,
 fields, the titles of its buttons (an alert has OK only; only the
 question about unsaved edits has a third, `other`), and its reply until
-it is given.
+it is given. The browser's question about a page's `file:` link
+(`ask_open`) is answered Open for OK and Dismiss for Cancel.
 
 ```rust
 struct Asked {
@@ -4035,7 +4038,9 @@ struct Asked {
 
 Every reply is given exactly once. `answer` gives it and takes it out, so
 it can't be given again; a dialog dropped unanswered gives it as
-cancelled (`Drop`), which is how a dialog ended with its page or load is
+cancelled (`Drop`), except the question about a page's `file:` link,
+which answers nothing then: main keeps that question and forgets it
+itself, which is how a dialog ended with its page or load is
 answered (`end_dialogs`, below). `forget` takes the reply out without
 giving it, for a dialog WebKit has answered itself: a sign-in it cancelled
 (`withdraw`), or every dialog of a view being destroyed (WebKit closes its
@@ -4502,6 +4507,11 @@ signals connected, so nothing of the page's loads ends its dialog: a
 preview's render is a reload of its page. It is placed, focused and
 clicked as a content view's (`place`, `focus`, `on_click`).
 
+`ask_open` shows the browser's question about a page's `file:` link in
+a content view's box, with the notice's words: Open as OK (Return) and
+Dismiss as Cancel (Escape); its answer is given to `answered`, Open or
+not, only when one is pressed. `withdraw_open` takes it down unanswered.
+
 `ask_unsaved` shows the question in the view's box: the heading and
 words given, Download as OK (Return), Cancel (Escape), and Discard, the
 third button, at the box's other end, which no key answers (as on the
@@ -4551,7 +4561,14 @@ pub fn withdraw_open(view: &WebView) {
         dialogs.withdraw_opens();
     }
 }
+```
 
+`withdraw_opens` takes the browser's own Open question off the panel,
+shown or queued, unanswered, as `end_dialogs` takes a page's dialogs:
+main has answered or forgotten it itself. Logged (`dialog-withdrawn`)
+when there was one.
+
+```rust
 impl Asked {
     fn is_open(&self) -> bool {
         matches!(self.reply, Some(Reply::Open(_)))

@@ -5771,8 +5771,10 @@ struct FieldSpec {
 ```
 
 `Asked` is one dialog: its heading, its words, its fields, the titles of
-its OK button and its third, if it has one (`other`: only the question
-about unsaved edits does), and its reply until it is given. Every dialog
+its OK button, its Cancel button (Cancel, but Dismiss for the question
+about a page's `file:` link) and its third, if it has one (`other`: only
+the question about unsaved edits does), and its reply until it is
+given. Every dialog
 but an alert can be cancelled (`cancellable`). Its words are the page's message (or a sign-in's realm),
 capped as WebKit hands them over (`capped`, below), so a huge one never
 reaches AppKit's layout.
@@ -5835,7 +5837,9 @@ fn capped(text: &NSString) -> Retained<NSString> {
 
 Every reply is given exactly once. `answer` gives it and takes it out, so
 it can't be given again; and a dialog dropped unanswered gives it as
-cancelled. That is how a dialog whose view goes away first (its row
+cancelled, except the question about a page's `file:` link (`ask_open`),
+which answers nothing then: main keeps that question and forgets it
+itself. That is how a dialog whose view goes away first (its row
 closed, or every web page ended by a trust flip, D154) is answered: the
 view's panel is its subview, so it goes when the view does, and with it
 every dialog it holds, shown or queued. So is every dialog whose page or
@@ -6832,6 +6836,14 @@ Cancel, to a page main has already closed. A panel needs nothing made
 with the view, so `watch_questions` does nothing here. All unchecked on
 a Mac.
 
+`ask_open` puts the browser's question about a page's `file:` link on a
+content view's panel the same way: the notice's words, Open as OK
+(Return) and Dismiss as Cancel (Esc); its answer is given to `answered`
+only when one is pressed, and the front piece's `end_dialogs_of` at the
+page's next load takes it down answering nothing. `withdraw_open` takes
+it down unanswered when main has answered or forgotten the question.
+Unchecked on a Mac.
+
 ```rust
 fn end_dialogs_of(webview: &NSView, gone: Gone) {
     if let Some(panel) = panel_of(webview) {
@@ -6901,7 +6913,13 @@ pub fn withdraw_open(view: &WebView) {
         panel.withdraw_opens();
     }
 }
+```
 
+`withdraw_opens` takes the browser's own Open question off the panel,
+shown or queued, unanswered, as `end_dialogs` takes a page's dialogs:
+main has answered or forgotten it itself.
+
+```rust
 impl Asked {
     fn is_open(&self) -> bool {
         matches!(self.reply, Some(Reply::Open(_)))

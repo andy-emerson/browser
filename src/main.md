@@ -3867,10 +3867,24 @@ page, can't come for a `file:` one; it shares the asking arm, so were it
 to come it would ask too), with its notice and `page-file-link-refused`: another host's,
 one holding a hidden or bidi character, a folder on macOS, or one the
 typed checks refuse (logged as a typed refusal is, never as opened).
-The question is a notice in the right pane
+The question is asked where the click was, and kept as a notice (the
+Human, 2026-12-10 20:33: asked only in the notices pane, the click
+looked dead). It is a notice in the right pane
 (`ui::NoticeKind::FileLinkAsk`), naming the asking page's site and the
-file as `viewer::link_display` shows it, with Open and Dismiss
-(`file_link_answered`). A page's question lasts only while the page
+file as `viewer::link_display` shows it, with Open and Dismiss; and the
+same words in the box the browser draws a page's dialogs in, over the
+view whose link was clicked (`ask_in_page`, `wrapper::ask_open`), with
+Open (Return) and Dismiss (Escape), which has the keyboard if the page
+had it. The terminal's own question is drawn by its page, which a web
+page can't be trusted to draw, so the box is the nearest prompt in the
+page's view. One answer settles both (`file_link_answered`): the box's
+comes back as `ViewEvent::FileLinkAnswered` and takes the notice away;
+any current answer, a newer question from the page, and the page's
+commit take the box down (`wrapper::withdraw_open`). A box that ends
+with its page's load or view answers nothing, so the question is then
+forgotten as below. On Linux the right pane stays over such a box, so
+the notice can still be clicked, and the views over the pages are put
+in their order again after each question (`show_outline`). A page's question lasts only while the page
 shows what asked: its next load commit forgets it (a change within the
 same document, by `pushState` or a fragment, isn't a load and keeps
 it, its origin unchanged)

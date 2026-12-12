@@ -59,7 +59,9 @@ platform (D49). Each platform's document takes these in this order:
   answered as cancelled, when the user navigates the page
   (`end_page_dialogs`, D159); and the browser's own question about a
   Markdown file's unsaved edits, in the same box over a Markdown page's
-  view (`watch_questions`, `ask_unsaved`; W5 task 4);
+  view (`watch_questions`, `ask_unsaved`), and whether to open a web
+  page's `file:` link, over that page's view (`ask_open`, taken down by
+  `withdraw_open`);
 - **downloading** a file with the system's own networking (the block
   lists, D103);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
@@ -127,7 +129,7 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `UrlWatch`, `current_url`, `navigation_asked`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
 `watch_icon`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`,
-`watch_questions`, `ask_unsaved`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
+`watch_questions`, `ask_unsaved`, `ask_open`, `withdraw_open`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
 and `mock_capture`, and
 `catch_termination` (with its `Termination`), `set_appearance`,
 `system_appearance_changed` and `appearance_is_dark`, `monospace_families`, `watch_wake`, `menu_bar`
@@ -517,6 +519,8 @@ What a page's view or shell reports:
   anchoring script reports the click and prevents it (`linux.md`, "The
   guard at the widget"; `macos.md`, "A local page's links out of its
   folder"), and main asks before it opens.
+- `FileLinkAnswered`: the answer to that question given in the page's
+  view (`ask_open`), by its number: Open or not.
 - `LinkLabel`: the link's address and its text, as the anchoring script
   reported them (D218), or as a Markdown page's own render kept them
   (`Serving::link_text`), so a lane opened behind can show that text
