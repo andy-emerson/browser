@@ -1201,8 +1201,9 @@ pub fn watch_menus(view: &WebView) -> Rc<Cell<bool>> {
 }
 ```
 
-`on_dialog` gives a content view's dialogs what to call each time the
-page asks one (`push`), once it is queued and the panel settled. Every
+`on_dialog` gives a content view's dialogs what to call each time a box
+is shown (`settle`), and each time one is asked behind a box showing
+(`push`), once it is queued and the panel settled. Every
 content view has its dialogs (`watch_dialogs`, which `build_content`
 runs for each, trusted or not); our own views have none, so for one of
 them `on_dialog` sets nothing, and none is ever asked.
@@ -4332,6 +4333,7 @@ struct Dialogs {
     focusable: Cell<bool>,
     page_host: RefCell<Option<String>>,
     keeps_site_data: bool,
+    last_press: Cell<u32>,
 }
 ```
 
@@ -4486,9 +4488,17 @@ fn new_dialogs(webview: &webkit2gtk::WebView, fixed: &gtk::Fixed, keeps_site_dat
         focusable: Cell::new(webview.can_focus()),
         page_host: RefCell::new(None),
         keeps_site_data,
+        last_press: Cell::new(0),
     });
     DIALOGS.with(|d| d.borrow_mut().insert(dialogs_key(webview), dialogs.clone()));
     style_dialogs();
+    let pressed = Rc::downgrade(&dialogs);
+    webview.connect_button_press_event(move |_, event| {
+        if let Some(me) = pressed.upgrade() {
+            me.last_press.set(event.time());
+        }
+        glib::Propagation::Proceed
+    });
     webview.connect_destroy(|webview| {
         if let Some(me) = DIALOGS.with(|d| d.borrow_mut().remove(&dialogs_key(webview))) {
             me.forget_all();
@@ -4508,9 +4518,10 @@ preview's render is a reload of its page. It is placed, focused and
 clicked as a content view's (`place`, `focus`, `on_click`).
 
 `ask_open` shows the browser's question about a page's `file:` link in
-a content view's box, with the notice's words: Open as OK (Return) and
-Dismiss as Cancel (Escape); its answer is given to `answered`, Open or
-not, only when one is pressed. `withdraw_open` takes it down unanswered.
+a content view's box, with the notice's words: Open as OK, which only a
+pointer's single click answers (`button`), and Dismiss as Cancel
+(Escape); its answer is given to `answered`, Open or not, only when one
+is pressed. `withdraw_open` takes it down unanswered.
 
 `ask_unsaved` shows the question in the view's box: the heading and
 words given, Download as OK (Return), Cancel (Escape), and Discard, the
@@ -4576,6 +4587,18 @@ impl Asked {
 }
 
 impl Dialogs {
+    fn front_is_open(&self) -> bool {
+        self.queue.borrow().front().is_some_and(Asked::is_open)
+    }
+
+    fn single_press(&self, time: u32) -> bool {
+        let double = gtk::Settings::default().map_or(400, |s| s.gtk_double_click_time()).max(0) as u32;
+        let last = self.last_press.replace(time);
+        time.wrapping_sub(last) >= double
+    }
+}
+
+impl Dialogs {
     fn withdraw_opens(self: &Rc<Self>) {
         let focused = self.holds_focus();
         let front_open = self.queue.borrow().front().is_some_and(Asked::is_open);
@@ -4627,7 +4650,10 @@ page's place for input while it is there:
   in a ring, so the keyboard stays in the dialog. Every other key that
   reaches the panel stops there, so GTK's own handling of the window
   (arrows and Tab moving the focus) can't take the keyboard out of the
-  dialog. The buttons can't be focused, so Return is always OK.
+  dialog. The buttons can't be focused, so Return is always OK, but for
+  the browser's question about a page's `file:` link (`ask_open`),
+  whose OK is Open: there Return does nothing, so no key that reaches
+  the box (a held key's repeats, one meant for the page) opens the file.
 
 ```rust
 fn new_panel(me: &Rc<Dialogs>) -> gtk::Layout {
@@ -4652,8 +4678,9 @@ fn new_panel(me: &Rc<Dialogs>) -> gtk::Layout {
         glib::Propagation::Proceed
     });
     let pressed = Rc::downgrade(me);
-    panel.connect_button_press_event(move |_, _| {
+    panel.connect_button_press_event(move |_, event| {
         if let Some(me) = pressed.upgrade() {
+            me.last_press.set(event.time());
             let clicked = me.clicked.borrow().clone();
             if let Some(clicked) = clicked {
                 clicked();
@@ -4673,7 +4700,7 @@ fn new_panel(me: &Rc<Dialogs>) -> gtk::Layout {
         let k = event.keyval();
         if k == key::Escape {
             me.answer(Pressed::Cancel);
-        } else if k == key::Return || k == key::KP_Enter || k == key::ISO_Enter {
+        } else if (k == key::Return || k == key::KP_Enter || k == key::ISO_Enter) && !me.front_is_open() {
             me.answer(Pressed::Ok);
         } else if k == key::Tab || k == key::KP_Tab || k == key::ISO_Left_Tab {
             let back = k == key::ISO_Left_Tab || event.state().contains(gdk::ModifierType::SHIFT_MASK);
@@ -4695,20 +4722,25 @@ A box is only ever shown for the first dialog in the queue. So one rule
 sets the panel right after any change to the queue (`settle`): with no
 dialog queued, the panel goes (`close`); with one queued and none shown,
 the first is laid out and shown, on a panel made if there is none, and
-takes the keyboard if `focus` says so; otherwise nothing changes. A dialog
+takes the keyboard if `focus` says so, and main is told a box is shown
+(`tell_asked`, `on_dialog`), so the views over the pages are put in
+their order for it; otherwise nothing changes. A dialog
 is pushed (`push`), answered (`answer`), withdrawn by WebKit (`withdraw`)
 or ended with its page or load (`end_dialogs`), and each then settles the
 panel, and only then is any reply given.
 
 ```rust
 impl Dialogs {
-    fn settle(self: &Rc<Self>, focus: bool) {
+    fn settle(self: &Rc<Self>, focus: bool) -> bool {
         let next = match self.queue.borrow().front() {
             None => None,
             Some(asked) if self.shown.borrow().is_none() => Some(lay_out(self, asked)),
-            Some(_) => return,
+            Some(_) => return false,
         };
-        let Some(shown) = next else { return self.close(focus) };
+        let Some(shown) = next else {
+            self.close(focus);
+            return false;
+        };
         let panel = self.panel();
         panel.put(&shown.dialog, 0, 0);
         shown.dialog.show_all();
@@ -4716,6 +4748,15 @@ impl Dialogs {
         self.centre();
         if focus {
             self.take_focus();
+        }
+        self.tell_asked();
+        true
+    }
+
+    fn tell_asked(&self) {
+        let asked = self.asked.borrow().clone();
+        if let Some(asked) = asked {
+            asked();
         }
     }
 }
@@ -4754,8 +4795,8 @@ impl Dialogs {
 ```
 
 `push` queues a dialog (telling the test log its kind) and settles the
-panel, which shows it if none is showing, and then says a dialog was
-asked (`on_dialog`). The keyboard goes into it only if it was in its page already: a
+panel, which shows it if none is showing (and says so, below), or else
+says a dialog was asked (`on_dialog`). The keyboard goes into it only if it was in its page already: a
 dialog from a row that isn't shown, or from another page of the row,
 doesn't take the keyboard from the page the user is in. It gets the
 keyboard when its page is focused (`focus`).
@@ -4771,10 +4812,8 @@ impl Dialogs {
         });
         self.queue.borrow_mut().push_back(asked);
         let focused = self.webview.upgrade().is_some_and(|w| w.is_focus()) || self.holds_focus();
-        self.settle(focused);
-        let asked = self.asked.borrow().clone();
-        if let Some(asked) = asked {
-            asked();
+        if !self.settle(focused) {
+            self.tell_asked();
         }
     }
 }
@@ -5071,6 +5110,9 @@ impl Dialogs {
             *queue = kept.into();
             ended
         };
+        if !ended.is_empty() {
+            crate::testlog::event!("dialogs-ended", { "kinds": ended.iter().map(|a| a.kind).collect::<Vec<_>>() });
+        }
         self.settle(focused);
         drop(ended);
     }
@@ -5404,16 +5446,33 @@ fn log_focus(me: &Rc<Dialogs>, widget: &gtk::Widget) {
 ```
 
 `button` makes one of the box's buttons, which answers as `pressed`, and
-can't take the keyboard.
+can't take the keyboard. On the browser's question about a page's
+`file:` link, Open answers only for a click whose press began on it and
+wasn't the second of a double click: a press within the double-click
+time (GTK's `gtk-double-click-time`) of the last press on the page or
+its panel (`last_press`, `single_press`) doesn't count, so the second
+click of a double click begun on the page's link, landing on Open as
+the box appears, opens nothing.
 
 ```rust
 fn button(me: &Rc<Dialogs>, title: &str, pressed: Pressed) -> gtk::Button {
     let button = gtk::Button::with_label(title);
     button.set_can_focus(false);
     button.set_size_request(BUTTON_MIN_WIDTH, -1);
+    let single = Rc::new(Cell::new(false));
+    let (pressing, weak) = (single.clone(), Rc::downgrade(me));
+    button.connect_button_press_event(move |_, event| {
+        if let Some(me) = weak.upgrade() {
+            pressing.set(event.event_type() == gdk::EventType::ButtonPress && me.single_press(event.time()));
+        }
+        glib::Propagation::Proceed
+    });
     let me = Rc::downgrade(me);
     button.connect_clicked(move |_| {
         if let Some(me) = me.upgrade() {
+            if pressed == Pressed::Ok && me.front_is_open() && !single.replace(false) {
+                return;
+            }
             me.answer(pressed);
         }
     });
