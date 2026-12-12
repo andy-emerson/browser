@@ -329,11 +329,8 @@ pub fn raise(view: &WebView) {
 }
 ```
 
-`raise_dialogs` puts page dialog panels (under "Dialogs") over their
-siblings in the same way: those showing the browser's question about a
-page's `file:` link (`ask_open`) with `open_questions`, every other one
-without. Main raises the first before the notice pane, so the pane,
-which asks the same question, stays over them, and the rest after it. Main raises the dialogs right after the notice
+`raise_dialogs` puts every page's dialog panel (under "Dialogs") over its
+siblings in the same way. Main raises the dialogs right after the notice
 pane in each arrangement (`raise_over`, in `main.md`): a panel made after
 the pane is over it already, but the pane's next raise would put it back
 under, and a dialog under the pane couldn't be answered. Every view's
@@ -1197,9 +1194,8 @@ pub fn watch_menus(view: &WebView) -> Rc<Cell<bool>> {
 }
 ```
 
-`on_dialog` gives a content view's dialogs what to call each time a box
-is shown (`settle`), and each time one is asked behind a box showing
-(`push`), once it is queued and the panel settled. Every
+`on_dialog` gives a content view's dialogs what to call each time the
+page asks one (`push`), once it is queued and the panel settled. Every
 content view has its dialogs (`watch_dialogs`, which `build_content`
 runs for each, trusted or not); our own views have none, so for one of
 them `on_dialog` sets nothing, and none is ever asked.
@@ -4015,8 +4011,7 @@ struct FieldSpec {
 `Asked` is one dialog: its kind (for the test log), heading, words,
 fields, the titles of its buttons (an alert has OK only; only the
 question about unsaved edits has a third, `other`), and its reply until
-it is given. The browser's question about a page's `file:` link
-(`ask_open`) is answered Open for OK and Dismiss for Cancel.
+it is given.
 
 ```rust
 struct Asked {
@@ -4033,9 +4028,7 @@ struct Asked {
 
 Every reply is given exactly once. `answer` gives it and takes it out, so
 it can't be given again; a dialog dropped unanswered gives it as
-cancelled (`Drop`), except the question about a page's `file:` link,
-which answers nothing then: main keeps that question and forgets it
-itself, which is how a dialog ended with its page or load is
+cancelled (`Drop`), which is how a dialog ended with its page or load is
 answered (`end_dialogs`, below). `forget` takes the reply out without
 giving it, for a dialog WebKit has answered itself: a sign-in it cancelled
 (`withdraw`), or every dialog of a view being destroyed (WebKit closes its
@@ -4501,12 +4494,6 @@ signals connected, so nothing of the page's loads ends its dialog: a
 preview's render is a reload of its page. It is placed, focused and
 clicked as a content view's (`place`, `focus`, `on_click`).
 
-`ask_open` shows the browser's question about a page's `file:` link in
-a content view's box, with the notice's words: Open as OK, which only a
-pointer's single click answers (`button`), and Dismiss as Cancel
-(Escape); its answer is given to `answered`, Open or not, only when one
-is pressed. `withdraw_open` takes it down unanswered.
-
 `ask_unsaved` shows the question in the view's box: the heading and
 words given, Download as OK (Return), Cancel (Escape), and Discard, the
 third button, at the box's other end, which no key answers (as on the
@@ -4564,10 +4551,7 @@ page's place for input while it is there:
   in a ring, so the keyboard stays in the dialog. Every other key that
   reaches the panel stops there, so GTK's own handling of the window
   (arrows and Tab moving the focus) can't take the keyboard out of the
-  dialog. The buttons can't be focused, so Return is always OK, but for
-  the browser's question about a page's `file:` link (`ask_open`),
-  whose OK is Open: there Return does nothing, so no key that reaches
-  the box (a held key's repeats, one meant for the page) opens the file.
+  dialog. The buttons can't be focused, so Return is always OK.
 
 ```rust
 fn new_panel(me: &Rc<Dialogs>) -> gtk::Layout {
@@ -4635,9 +4619,7 @@ A box is only ever shown for the first dialog in the queue. So one rule
 sets the panel right after any change to the queue (`settle`): with no
 dialog queued, the panel goes (`close`); with one queued and none shown,
 the first is laid out and shown, on a panel made if there is none, and
-takes the keyboard if `focus` says so, and main is told a box is shown
-(`tell_asked`, `on_dialog`), so the views over the pages are put in
-their order for it; otherwise nothing changes. A dialog
+takes the keyboard if `focus` says so; otherwise nothing changes. A dialog
 is pushed (`push`), answered (`answer`), withdrawn by WebKit (`withdraw`)
 or ended with its page or load (`end_dialogs`), and each then settles the
 panel, and only then is any reply given.
@@ -4696,8 +4678,8 @@ impl Dialogs {
 ```
 
 `push` queues a dialog (telling the test log its kind) and settles the
-panel, which shows it if none is showing (and says so, below), or else
-says a dialog was asked (`on_dialog`). The keyboard goes into it only if it was in its page already: a
+panel, which shows it if none is showing, and then says a dialog was
+asked (`on_dialog`). The keyboard goes into it only if it was in its page already: a
 dialog from a row that isn't shown, or from another page of the row,
 doesn't take the keyboard from the page the user is in. It gets the
 keyboard when its page is focused (`focus`).
@@ -5346,26 +5328,7 @@ fn log_focus(me: &Rc<Dialogs>, widget: &gtk::Widget) {
 ```
 
 `button` makes one of the box's buttons, which answers as `pressed`, and
-can't take the keyboard. Every press on a button, on the page or on its
-panel sets the last press's time (`last_press`). On the browser's
-question about a page's `file:` link, Open answers only for a click
-whose press began on it and:
-
-- isn't within the double-click time (GTK's `gtk-double-click-time`) of
-  the last press (`single_press`), so the second click of a double click
-  begun on the page's link, landing on Open as the box appears, opens
-  nothing;
-- began a second or more after the box showed (`OPEN_DELAY_SECS`,
-  `mark_open_shown` and `open_press_ready`, two reads of `ui::Clock`
-  compared, no wait);
-- came from a pointer that wasn't on Open's spot when the box showed
-  (the seat's pointer then, `over`), or has left Open since (its
-  `leave-notify-event`).
-
-A release off the button (the press dragged away) clears the press, so
-it can't count for a later click. A press on one box's Open is that
-button's: a newer question's box has buttons of its own, and GTK gives
-`clicked` only to the button that had the press.
+can't take the keyboard.
 
 ```rust
 fn button(me: &Rc<Dialogs>, title: &str, pressed: Pressed) -> gtk::Button {

@@ -565,7 +565,7 @@ impl Container {
 }
 ```
 
-`raise_dialogs` does nothing here, whichever panels it is asked for. A page's dialog panel is a subview of
+`raise_dialogs` does nothing here. A page's dialog panel is a subview of
 the page's own view (under "Dialogs"), so it is above or below the
 right pane as its page is, and raising it would mean raising the page
 over the pane. So on macOS a dialog of a page under the pane is still
@@ -5769,10 +5769,8 @@ struct FieldSpec {
 ```
 
 `Asked` is one dialog: its heading, its words, its fields, the titles of
-its OK button, its Cancel button (Cancel, but Dismiss for the question
-about a page's `file:` link) and its third, if it has one (`other`: only
-the question about unsaved edits does), and its reply until it is
-given. Every dialog
+its OK button and its third, if it has one (`other`: only the question
+about unsaved edits does), and its reply until it is given. Every dialog
 but an alert can be cancelled (`cancellable`). Its words are the page's message (or a sign-in's realm),
 capped as WebKit hands them over (`capped`, below), so a huge one never
 reaches AppKit's layout.
@@ -5834,9 +5832,7 @@ fn capped(text: &NSString) -> Retained<NSString> {
 
 Every reply is given exactly once. `answer` gives it and takes it out, so
 it can't be given again; and a dialog dropped unanswered gives it as
-cancelled, except the question about a page's `file:` link (`ask_open`),
-which answers nothing then: main keeps that question and forgets it
-itself. That is how a dialog whose view goes away first (its row
+cancelled. That is how a dialog whose view goes away first (its row
 closed, or every web page ended by a trust flip, D154) is answered: the
 view's panel is its subview, so it goes when the view does, and with it
 every dialog it holds, shown or queued. So is every dialog whose page or
@@ -5947,9 +5943,7 @@ the box, take the keys and swallow every other event:
   (`control:textView:doCommandBySelector:`): a new line is OK, and
   `cancelOperation:` (Esc) is Cancel; an alert or a confirm has no field,
   so the panel takes the keyboard itself (`acceptsFirstResponder`) and
-  reads Return (and the keypad's Enter) and Esc by their key codes
-  (Return answers nothing on the browser's question about a page's
-  `file:` link, `ask_open`). Tab
+  reads Return (and the keypad's Enter) and Esc by their key codes. Tab
   moves between the fields, in a ring (`nextKeyView`); a prompt's one
   field is its own next view, so Tab is expected to stay in it, inside
   the dialog (unchecked on a Mac: what AppKit's Tab does with a field
@@ -6833,29 +6827,6 @@ panel, and the question, unanswered, with it: dropped, it answers
 Cancel, to a page main has already closed. A panel needs nothing made
 with the view, so `watch_questions` does nothing here. All unchecked on
 a Mac.
-
-`ask_open` puts the browser's question about a page's `file:` link on a
-content view's panel the same way: the notice's words, Open as OK and
-Dismiss as Cancel (Esc). Return doesn't answer it (`keyDown:` passes
-Return by while it shows, `front_is_open`), and Open answers only when
-the action's event is a left mouse-up with a click count of 1
-(`single_click_now`): not a key on a button, and not a double click's
-second, so one begun on the page's link and landing on Open as the box
-appears opens nothing (unchecked: that AppKit counts a press on the
-page's view toward the click count of one on the box's button). It
-also answers only a second or more after the box showed
-(`OPEN_DELAY_SECS`, `mark_open_shown`, `open_press_ready`, two reads of
-`ui::Clock` compared, no wait; read at the action, the mouse-up, since
-the button keeps its own mouse-down), and only once the pointer has
-entered Open since the box showed (a tracking area on Open, owned by the
-panel, `track_open`, whose `mouseEntered:` marks it; unchecked: that
-AppKit sends no `mouseEntered:` for a pointer already inside as the
-area is added). Its answer is
-given to `answered` only when one is pressed, and the front piece's
-`end_dialogs_of` at the start of the page's next load takes it down
-answering nothing. `withdraw_open` takes
-it down unanswered when main has answered or forgotten the question.
-Unchecked on a Mac.
 
 ```rust
 fn end_dialogs_of(webview: &NSView, gone: Gone) {
