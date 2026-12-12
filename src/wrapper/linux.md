@@ -329,10 +329,11 @@ pub fn raise(view: &WebView) {
 }
 ```
 
-`raise_dialogs` puts every page's dialog panel (under "Dialogs") over its
-siblings in the same way, but for a panel showing the browser's question
-about a page's `file:` link (`ask_open`): the notice pane, which asks the
-same question, stays over it, so its notice can still be answered. Main raises the dialogs right after the notice
+`raise_dialogs` puts page dialog panels (under "Dialogs") over their
+siblings in the same way: those showing the browser's question about a
+page's `file:` link (`ask_open`) with `open_questions`, every other one
+without. Main raises the first before the notice pane, so the pane,
+which asks the same question, stays over them, and the rest after it. Main raises the dialogs right after the notice
 pane in each arrangement (`raise_over`, in `main.md`): a panel made after
 the pane is over it already, but the pane's next raise would put it back
 under, and a dialog under the pane couldn't be answered. Every view's
@@ -5472,13 +5473,26 @@ fn log_focus(me: &Rc<Dialogs>, widget: &gtk::Widget) {
 ```
 
 `button` makes one of the box's buttons, which answers as `pressed`, and
-can't take the keyboard. On the browser's question about a page's
-`file:` link, Open answers only for a click whose press began on it and
-wasn't the second of a double click: a press within the double-click
-time (GTK's `gtk-double-click-time`) of the last press on the page or
-its panel (`last_press`, `single_press`) doesn't count, so the second
-click of a double click begun on the page's link, landing on Open as
-the box appears, opens nothing.
+can't take the keyboard. Every press on a button, on the page or on its
+panel sets the last press's time (`last_press`). On the browser's
+question about a page's `file:` link, Open answers only for a click
+whose press began on it and:
+
+- isn't within the double-click time (GTK's `gtk-double-click-time`) of
+  the last press (`single_press`), so the second click of a double click
+  begun on the page's link, landing on Open as the box appears, opens
+  nothing;
+- began a second or more after the box showed (`OPEN_DELAY_SECS`,
+  `mark_open_shown` and `open_press_ready`, two reads of `ui::Clock`
+  compared, no wait);
+- came from a pointer that wasn't on Open's spot when the box showed
+  (the seat's pointer then, `over`), or has left Open since (its
+  `leave-notify-event`).
+
+A release off the button (the press dragged away) clears the press, so
+it can't count for a later click. A press on one box's Open is that
+button's: a newer question's box has buttons of its own, and GTK gives
+`clicked` only to the button that had the press.
 
 ```rust
 fn button(me: &Rc<Dialogs>, title: &str, pressed: Pressed) -> gtk::Button {

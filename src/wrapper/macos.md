@@ -565,7 +565,7 @@ impl Container {
 }
 ```
 
-`raise_dialogs` does nothing here. A page's dialog panel is a subview of
+`raise_dialogs` does nothing here, whichever panels it is asked for. A page's dialog panel is a subview of
 the page's own view (under "Dialogs"), so it is above or below the
 right pane as its page is, and raising it would mean raising the page
 over the pane. So on macOS a dialog of a page under the pane is still
@@ -6864,7 +6864,15 @@ the action's event is a left mouse-up with a click count of 1
 (`single_click_now`): not a key on a button, and not a double click's
 second, so one begun on the page's link and landing on Open as the box
 appears opens nothing (unchecked: that AppKit counts a press on the
-page's view toward the click count of one on the box's button). Its answer is
+page's view toward the click count of one on the box's button). It
+also answers only a second or more after the box showed
+(`OPEN_DELAY_SECS`, `mark_open_shown`, `open_press_ready`, two reads of
+`ui::Clock` compared, no wait; read at the action, the mouse-up, since
+the button keeps its own mouse-down), and only once the pointer has
+entered Open since the box showed (a tracking area on Open, owned by the
+panel, `track_open`, whose `mouseEntered:` marks it; unchecked: that
+AppKit sends no `mouseEntered:` for a pointer already inside as the
+area is added). Its answer is
 given to `answered` only when one is pressed, and the front piece's
 `end_dialogs_of` at the start of the page's next load takes it down
 answering nothing. `withdraw_open` takes
@@ -6970,6 +6978,7 @@ impl DialogPanel {
 
 const OPEN_DELAY_SECS: f64 = 1.0;
 
+// NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect.
 const OPEN_TRACKING: usize = 0x01 | 0x80 | 0x200;
 
 fn track_open(button: &NSButton, panel: &DialogPanel) {
