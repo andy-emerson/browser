@@ -339,8 +339,13 @@ nothing.
 
 ```rust
 pub fn raise_dialogs() {
-    let panels: Vec<gtk::Layout> =
-        DIALOGS.with(|d| d.borrow().values().filter_map(|dialogs| dialogs.panel.borrow().clone()).collect());
+    let panels: Vec<gtk::Layout> = DIALOGS.with(|d| {
+        d.borrow()
+            .values()
+            .filter(|dialogs| !dialogs.queue.borrow().front().is_some_and(Asked::is_open))
+            .filter_map(|dialogs| dialogs.panel.borrow().clone())
+            .collect()
+    });
     for panel in panels {
         if let Some(window) = panel.window() {
             window.raise();
@@ -3892,6 +3897,7 @@ enum Reply {
     Script(webkit2gtk::ScriptDialog),
     SignIn(webkit2gtk::AuthenticationRequest, SignInKey),
     Unsaved(Box<dyn FnOnce(Unsaved)>),
+    Open(Box<dyn FnOnce(bool)>),
 }
 ```
 
@@ -3978,6 +3984,7 @@ impl Reply {
                 Pressed::Other => Unsaved::Discard,
                 Pressed::Cancel => Unsaved::Cancel,
             }),
+            Reply::Open(answered) => answered(pressed == Pressed::Ok),
         }
     }
 }
@@ -4056,8 +4063,9 @@ impl Asked {
 ```rust
 impl Drop for Asked {
     fn drop(&mut self) {
-        if let Some(reply) = self.reply.take() {
-            reply.give(Pressed::Cancel, Vec::new());
+        match self.reply.take() {
+            Some(Reply::Open(_)) | None => {}
+            Some(reply) => reply.give(Pressed::Cancel, Vec::new()),
         }
     }
 }
@@ -4521,6 +4529,57 @@ pub fn ask_unsaved(view: &WebView, question: &Question, answered: Box<dyn FnOnce
         reply: Some(Reply::Unsaved(answered)),
     });
     true
+}
+
+pub fn ask_open(view: &WebView, question: &Question, answered: Box<dyn FnOnce(bool)>) -> bool {
+    let Some(dialogs) = dialogs_of(&view.webview()) else { return false };
+    dialogs.push(Asked {
+        kind: "file-link",
+        heading: question.heading.clone(),
+        text: question.text.clone(),
+        fields: Vec::new(),
+        ok: mako::ui::OPEN_LINK,
+        cancel: Some(mako::ui::DISMISS_LINK),
+        other: None,
+        reply: Some(Reply::Open(answered)),
+    });
+    true
+}
+
+pub fn withdraw_open(view: &WebView) {
+    if let Some(dialogs) = dialogs_of(&view.webview()) {
+        dialogs.withdraw_opens();
+    }
+}
+
+impl Asked {
+    fn is_open(&self) -> bool {
+        matches!(self.reply, Some(Reply::Open(_)))
+    }
+}
+
+impl Dialogs {
+    fn withdraw_opens(self: &Rc<Self>) {
+        let focused = self.holds_focus();
+        let front_open = self.queue.borrow().front().is_some_and(Asked::is_open);
+        if front_open {
+            if let Some(shown) = self.shown.borrow_mut().take() {
+                self.take_down(&shown);
+            }
+        }
+        let withdrawn: Vec<Asked> = {
+            let mut queue = self.queue.borrow_mut();
+            let (withdrawn, kept): (Vec<Asked>, Vec<Asked>) = queue.drain(..).partition(Asked::is_open);
+            *queue = kept.into();
+            withdrawn
+        };
+        if withdrawn.is_empty() {
+            return;
+        }
+        crate::testlog::event!("dialog-withdrawn", { "kind": "file-link", "count": withdrawn.len() });
+        self.settle(focused);
+        drop(withdrawn);
+    }
 }
 ```
 

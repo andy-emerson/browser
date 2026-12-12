@@ -3907,6 +3907,9 @@ pub enum NoticeKind {
     FileLinkAsk { page: String, seq: u64, site: String, shown: String },
 }
 
+pub const OPEN_LINK: &str = "Open";
+pub const DISMISS_LINK: &str = "Dismiss";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NoticeAction {
@@ -4021,8 +4024,8 @@ impl NoticeKind {
         match (action, member) {
             (NoticeAction::TrustNow, _) => "Trust now".to_string(),
             (NoticeAction::Settings, _) => "Settings".to_string(),
-            (NoticeAction::OpenLink, _) => "Open".to_string(),
-            (NoticeAction::DismissLink, _) => "Dismiss".to_string(),
+            (NoticeAction::OpenLink, _) => OPEN_LINK.to_string(),
+            (NoticeAction::DismissLink, _) => DISMISS_LINK.to_string(),
             (NoticeAction::KeepSafe, Some(m)) => format!("Keep \u{201c}{}\u{201d}", m.safer_label()),
             (NoticeAction::KeepSafe, None) => "Keep untrusted at launch".to_string(),
             (NoticeAction::UseDefault, Some(_)) => "Follow the trust switch".to_string(),

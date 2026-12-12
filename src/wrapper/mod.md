@@ -616,6 +616,7 @@ pub enum ViewEvent {
     OpenBehind(String),
     LinkLabel { url: String, title: String },
     WebFileLink(WebFileLink),
+    FileLinkAnswered { seq: u64, open: bool },
     Found(ui::FindAnswer),
     Selection(String),
     Icon(Option<Vec<u8>>),
