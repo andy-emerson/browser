@@ -3876,13 +3876,25 @@ looked dead). It is a notice in the right pane
 file as `viewer::link_display` shows it, with Open and Dismiss; and the
 same words in the box the browser draws a page's dialogs in, over the
 view whose link was clicked (`ask_in_page`, `wrapper::ask_open`), with
-Open and Dismiss, which has the keyboard if the page had it. It follows
-the terminal's question's rules: Return never answers Open (a held
-Return's repeats, or a Return meant for the page's own alert, would
-otherwise open the file, and downloads don't ask, D94); Escape is
-Dismiss; Open is only a pointer's press that starts and ends on it and
-isn't the second of a double click. The keyboard answers Open in the
-notices pane, where the same question is. The terminal's own question
+Open and Dismiss, which has the keyboard if the page had it. Its rules
+are stricter than the terminal's question's, since the page under it
+can place its own alert, a game or a "click again" where Open will
+appear (and downloads don't ask, D94):
+
+- Return never answers Open (a held Return's repeats, or a Return meant
+  for the page's own alert, would otherwise open the file); Escape is
+  Dismiss.
+- Open is only a pointer's press that starts and ends on it, and only:
+  a second or more after the box showed (a click meant for what was
+  there before can't answer it); with the pointer come onto Open since
+  the box showed (one resting on Open's spot as it appears must leave
+  and come back); and not within the double-click time of the press
+  before it.
+- A press begun on one question's Open opens nothing once a newer
+  question has replaced it.
+
+The keyboard answers Open in the notices pane, where the same question
+is. The terminal's own question
 is drawn by its page, which a web page can't be trusted to draw, so the
 box is the nearest prompt in the page's view. One answer settles both
 (`file_link_answered`): the box's comes back as
@@ -8865,11 +8877,12 @@ impl Browser {
 ```
 
 `raise_over` is the one place the views over the pages are put in their
-order, bottom to top, each over the ones before it: the right pane;
-the pages' dialogs (`wrapper::raise_dialogs`), each its page's and to be
-answered there, so never under the pane, but for a box showing the
-browser's question about a page's `file:` link, which the pane asks
-too, so the pane stays over it (raised again each time a box is
+order, bottom to top, each over the ones before it: the boxes showing
+the browser's question about a page's `file:` link
+(`wrapper::raise_dialogs(true)`), over their pages, under the pane,
+which asks the same question; the right pane; the pages' other dialogs
+(`wrapper::raise_dialogs(false)`), each its page's and to be answered
+there, so never under the pane (all raised again each time a box is
 shown, `ViewEvent::Dialog`); the find bar, beside the pane
 (`ui::find_bar_beside`) and over the pane only on a page with no room
 beside it; the suggestion list, which the user is typing into, so over
@@ -8882,10 +8895,11 @@ under one that should be under it.
 ```rust
 impl Browser {
     fn raise_over(&self, a: &ui::Arrangement) {
+        wrapper::raise_dialogs(true);
         if a.notices.is_some() {
             wrapper::raise(&self.notices);
         }
-        wrapper::raise_dialogs();
+        wrapper::raise_dialogs(false);
         if a.find.is_some() {
             wrapper::raise(&self.finder);
         }

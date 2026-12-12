@@ -329,10 +329,11 @@ pub fn raise(view: &WebView) {
 }
 ```
 
-`raise_dialogs` puts every page's dialog panel (under "Dialogs") over its
-siblings in the same way, but for a panel showing the browser's question
-about a page's `file:` link (`ask_open`): the notice pane, which asks the
-same question, stays over it, so its notice can still be answered. Main raises the dialogs right after the notice
+`raise_dialogs` puts page dialog panels (under "Dialogs") over their
+siblings in the same way: those showing the browser's question about a
+page's `file:` link (`ask_open`) with `open_questions`, every other one
+without. Main raises the first before the notice pane, so the pane,
+which asks the same question, stays over them, and the rest after it. Main raises the dialogs right after the notice
 pane in each arrangement (`raise_over`, in `main.md`): a panel made after
 the pane is over it already, but the pane's next raise would put it back
 under, and a dialog under the pane couldn't be answered. Every view's
@@ -340,11 +341,11 @@ panel is raised, its page shown or not: a panel off the window covers
 nothing.
 
 ```rust
-pub fn raise_dialogs() {
+pub fn raise_dialogs(open_questions: bool) {
     let panels: Vec<gtk::Layout> = DIALOGS.with(|d| {
         d.borrow()
             .values()
-            .filter(|dialogs| !dialogs.queue.borrow().front().is_some_and(Asked::is_open))
+            .filter(|dialogs| dialogs.queue.borrow().front().is_some_and(Asked::is_open) == open_questions)
             .filter_map(|dialogs| dialogs.panel.borrow().clone())
             .collect()
     });
@@ -4334,6 +4335,9 @@ struct Dialogs {
     page_host: RefCell<Option<String>>,
     keeps_site_data: bool,
     last_press: Cell<u32>,
+    open_shown: Cell<f64>,
+    open_left: Cell<bool>,
+    open_start: Cell<Option<(i32, i32)>>,
 }
 ```
 
@@ -4489,6 +4493,9 @@ fn new_dialogs(webview: &webkit2gtk::WebView, fixed: &gtk::Fixed, keeps_site_dat
         page_host: RefCell::new(None),
         keeps_site_data,
         last_press: Cell::new(0),
+        open_shown: Cell::new(0.0),
+        open_left: Cell::new(false),
+        open_start: Cell::new(None),
     });
     DIALOGS.with(|d| d.borrow_mut().insert(dialogs_key(webview), dialogs.clone()));
     style_dialogs();
@@ -4589,6 +4596,23 @@ impl Asked {
 impl Dialogs {
     fn front_is_open(&self) -> bool {
         self.queue.borrow().front().is_some_and(Asked::is_open)
+    }
+
+    fn mark_open_shown(&self) {
+        self.open_shown.set(mako::ui::Clock::unix_secs());
+        self.open_left.set(false);
+        let pointer = gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.pointer());
+        self.open_start.set(pointer.map(|p| {
+            let (_, x, y) = p.position();
+            (x, y)
+        }));
+    }
+
+    fn open_press_ready(&self, button: &gtk::Button) -> bool {
+        if mako::ui::Clock::unix_secs() - self.open_shown.get() < OPEN_DELAY_SECS {
+            return false;
+        }
+        self.open_left.get() || self.open_start.get().is_some_and(|(x, y)| !over(button, x, y))
     }
 
     fn single_press(&self, time: u32) -> bool {
@@ -4746,6 +4770,9 @@ impl Dialogs {
         shown.dialog.show_all();
         *self.shown.borrow_mut() = Some(shown);
         self.centre();
+        if self.front_is_open() {
+            self.mark_open_shown();
+        }
         if focus {
             self.take_focus();
         }
@@ -5446,13 +5473,26 @@ fn log_focus(me: &Rc<Dialogs>, widget: &gtk::Widget) {
 ```
 
 `button` makes one of the box's buttons, which answers as `pressed`, and
-can't take the keyboard. On the browser's question about a page's
-`file:` link, Open answers only for a click whose press began on it and
-wasn't the second of a double click: a press within the double-click
-time (GTK's `gtk-double-click-time`) of the last press on the page or
-its panel (`last_press`, `single_press`) doesn't count, so the second
-click of a double click begun on the page's link, landing on Open as
-the box appears, opens nothing.
+can't take the keyboard. Every press on a button, on the page or on its
+panel sets the last press's time (`last_press`). On the browser's
+question about a page's `file:` link, Open answers only for a click
+whose press began on it and:
+
+- isn't within the double-click time (GTK's `gtk-double-click-time`) of
+  the last press (`single_press`), so the second click of a double click
+  begun on the page's link, landing on Open as the box appears, opens
+  nothing;
+- began a second or more after the box showed (`OPEN_DELAY_SECS`,
+  `mark_open_shown` and `open_press_ready`, two reads of `ui::Clock`
+  compared, no wait);
+- came from a pointer that wasn't on Open's spot when the box showed
+  (the seat's pointer then, `over`), or has left Open since (its
+  `leave-notify-event`).
+
+A release off the button (the press dragged away) clears the press, so
+it can't count for a later click. A press on one box's Open is that
+button's: a newer question's box has buttons of its own, and GTK gives
+`clicked` only to the button that had the press.
 
 ```rust
 fn button(me: &Rc<Dialogs>, title: &str, pressed: Pressed) -> gtk::Button {
@@ -5461,9 +5501,26 @@ fn button(me: &Rc<Dialogs>, title: &str, pressed: Pressed) -> gtk::Button {
     button.set_size_request(BUTTON_MIN_WIDTH, -1);
     let single = Rc::new(Cell::new(false));
     let (pressing, weak) = (single.clone(), Rc::downgrade(me));
-    button.connect_button_press_event(move |_, event| {
+    button.connect_button_press_event(move |button, event| {
         if let Some(me) = weak.upgrade() {
-            pressing.set(event.event_type() == gdk::EventType::ButtonPress && me.single_press(event.time()));
+            let single = event.event_type() == gdk::EventType::ButtonPress && me.single_press(event.time());
+            pressing.set(single && (!me.front_is_open() || me.open_press_ready(button)));
+        }
+        glib::Propagation::Proceed
+    });
+    let released = single.clone();
+    button.connect_button_release_event(move |button, event| {
+        let (x, y) = event.position();
+        let a = button.allocation();
+        if x < 0.0 || y < 0.0 || x >= f64::from(a.width()) || y >= f64::from(a.height()) {
+            released.set(false);
+        }
+        glib::Propagation::Proceed
+    });
+    let weak = Rc::downgrade(me);
+    button.connect_leave_notify_event(move |_, _| {
+        if let Some(me) = weak.upgrade() {
+            me.open_left.set(true);
         }
         glib::Propagation::Proceed
     });
@@ -5477,6 +5534,20 @@ fn button(me: &Rc<Dialogs>, title: &str, pressed: Pressed) -> gtk::Button {
         }
     });
     button
+}
+```
+
+```rust
+const OPEN_DELAY_SECS: f64 = 1.0;
+
+fn over(widget: &gtk::Button, x: i32, y: i32) -> bool {
+    let Some(top) = widget.toplevel() else { return false };
+    let Some((wx, wy)) = widget.translate_coordinates(&top, 0, 0) else { return false };
+    let Some(window) = top.window() else { return false };
+    let (_, ox, oy) = window.origin();
+    let a = widget.allocation();
+    let (left, top) = (ox + wx, oy + wy);
+    x >= left && y >= top && x < left + a.width() && y < top + a.height()
 }
 ```
 
