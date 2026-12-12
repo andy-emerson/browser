@@ -4114,6 +4114,170 @@ def scenario_page_file_links_prompt():
           and bool(s7.get("t_ack")) and bool(s7.get("t_ack_end")) and s7.get("ack") == [],
           (s7.get("dismissed"), s7.get("alert"), s7.get("ack")))
 
+def scenario_page_file_links_open_guard():
+    """The page's file: link question's Open, by the pointer (the
+    coordinator's review of 1ba113b): a press counts only if it begins a
+    second or more after the box showed, the pointer came onto Open after
+    it showed (one already on Open's spot must leave and come back), and
+    it isn't within the double-click time of the press before it; and a
+    press begun on one question's Open opens nothing once a newer question
+    has replaced it. On Linux, untrusted, on a public.test link page; each
+    question is asked by the web-file-link step (the page's report), so
+    no click on the page comes before it. Each step has its control: the
+    same Open, pressed as the rule allows, opens.
+
+    1. Within a second: the pointer moves off and onto Open and clicks
+       well inside the first second: nothing; after it, a click opens.
+    2. Already on Open: the pointer rests on Open's spot as the box
+       appears; a click a second and a half later without moving opens
+       nothing; moved off and back on, a click opens.
+    3. A double click's second: a press on the dimmed page beside the box,
+       then at once one on Open: nothing; a click on Open after it opens.
+    4. Replaced while pressed: the button pressed on Open, a newer
+       question asked, the button released: nothing opens."""
+    from urllib.parse import quote
+    reset_server_log()
+    fpage = file_page()
+    page = "https://public.test:8443/link?to=" + quote(f"{fpage}?pfg", safe="")
+    seen = {}
+
+    def page_rect():
+        a = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange" and e["detail"]["shown"] == ["e1"]]
+        return a and arranged_at(a[-1], 0)
+
+    def to_page(st):
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": page}):
+            return False
+        c = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["entry"] == "e1"
+                   and e["detail"]["url"] == page, "the link page", after=t)
+        return bool(c and logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == page, "the link page", after=c["t"]))
+
+    def ask(st, tag):
+        t = st.send("web-file-link", {"url": f"{fpage}?{tag}", "origin": "https://public.test:8443", "page": page})
+        b = dialog_box_event(t, "file-link")
+        return b and b["t"]
+
+    def open_spot(after):
+        def laid_out(e):
+            p = e["detail"]
+            return (e["event"] == "dialog-parts" and "Open" in (p.get("labels") or [])
+                    and len(p.get("buttons") or []) == len(p["labels"]))
+        if not logged(lambda e: laid_out(e) and e["t"] >= after, "the box's Open laid out", after=after):
+            return None
+        # The box is laid out more than once as it is placed; the last says
+        # where it is.
+        watch_on(time.time(), 0.5)
+        e = [e for e in events(CURRENT["log"]) if laid_out(e) and e["t"] >= after][-1]
+        r = e["detail"]["buttons"][e["detail"]["labels"].index("Open")]
+        return str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2))
+
+    def beside(wid):
+        r = page_rect()
+        return (str(r[0] + 40), str(r[1] + 40)) if r else None
+
+    def opened_after(t):
+        return [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "page-file-link-opened" and e["t"] >= t]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(loaded("e1"), "the link page")):
+            return
+        off = beside(wid)
+        if not off:
+            return
+        xdo("mousemove", "--window", wid, *off)
+        # 1. Within a second.
+        shown = ask(st, "pfg1")
+        spot = shown and open_spot(shown - 1)
+        if not spot:
+            return
+        xdo("mousemove", "--window", wid, *off)
+        xdo("mousemove", "--window", wid, *spot)
+        t = time.time()
+        xdo("click", "1")
+        seen["early_at"] = t - shown
+        watch_on(time.time(), 1.5)  # the subject: nothing opens
+        seen["early"] = opened_after(t)
+        xdo("mousemove", "--window", wid, *off)
+        xdo("mousemove", "--window", wid, *spot)
+        t = time.time()
+        xdo("click", "1")
+        seen["late"] = logged(lambda e: e["event"] == "page-file-link-opened" and e["t"] >= t, "opened after a second",
+                              after=t)
+        # 2. Already on Open as the box appears.
+        if not to_page(st):
+            return
+        xdo("mousemove", "--window", wid, *spot)
+        shown = ask(st, "pfg2")
+        if not shown:
+            return
+        watch_on(time.time(), 1.5)
+        t = time.time()
+        xdo("click", "1")
+        watch_on(time.time(), 1.5)  # the subject: nothing opens
+        seen["resting"] = opened_after(t)
+        xdo("mousemove", "--window", wid, *off)
+        xdo("mousemove", "--window", wid, *spot)
+        t = time.time()
+        xdo("click", "1")
+        seen["reentered"] = logged(lambda e: e["event"] == "page-file-link-opened" and e["t"] >= t,
+                                   "opened after leaving and coming back", after=t)
+        # 3. A double click's second.
+        if not to_page(st):
+            return
+        xdo("mousemove", "--window", wid, *off)
+        shown = ask(st, "pfg3")
+        if not shown:
+            return
+        watch_on(time.time(), 1.5)
+        t = time.time()
+        xdo("click", "1")
+        xdo("mousemove", "--window", wid, *spot, "click", "1")
+        seen["double_gap"] = time.time() - t
+        watch_on(time.time(), 1.5)  # the subject: nothing opens
+        seen["double"] = opened_after(t)
+        xdo("mousemove", "--window", wid, *off)
+        xdo("mousemove", "--window", wid, *spot)
+        t = time.time()
+        xdo("click", "1")
+        seen["single"] = logged(lambda e: e["event"] == "page-file-link-opened" and e["t"] >= t, "opened by a single click",
+                                after=t)
+        # 4. Replaced while pressed.
+        if not to_page(st):
+            return
+        xdo("mousemove", "--window", wid, *off)
+        shown = ask(st, "pfg4a")
+        if not shown:
+            return
+        watch_on(time.time(), 1.5)
+        xdo("mousemove", "--window", wid, *spot)
+        t = time.time()
+        xdo("mousedown", "1")
+        seen["newer"] = ask(st, "pfg4b")
+        xdo("mouseup", "1")
+        watch_on(time.time(), 1.5)  # the subject: nothing opens
+        seen["replaced"] = opened_after(t)
+        xdo("key", "Escape")
+
+    steps_run(page, drive)
+    check("page file links open guard: a click on Open within a second of the box showing opens nothing",
+          seen.get("early") == [] and (seen.get("early_at") or 9) < 1.0, (seen.get("early"), seen.get("early_at")))
+    check("page file links open guard: control: a click on Open after the first second opens",
+          bool(seen.get("late")), seen.get("late"))
+    check("page file links open guard: with the pointer already on Open as the box appears, a click without moving "
+          "opens nothing", seen.get("resting") == [], seen.get("resting"))
+    check("page file links open guard: control: moved off Open and back on, a click opens", bool(seen.get("reentered")),
+          seen.get("reentered"))
+    check("page file links open guard: a press on Open within the double-click time of a press beside the box opens "
+          "nothing", seen.get("double") == [] and (seen.get("double_gap") or 9) < 0.4,
+          (seen.get("double"), seen.get("double_gap")))
+    check("page file links open guard: control: a single click on Open after it opens", bool(seen.get("single")),
+          seen.get("single"))
+    check("page file links open guard: a press begun on one question's Open, released after a newer question "
+          "replaced it, opens nothing", bool(seen.get("newer")) and seen.get("replaced") == [],
+          (seen.get("newer"), seen.get("replaced")))
+
 def scenario_page_file_links_behind():
     """Page file links opened behind (the Human's ruling of 2026-12-09,
     D166), on Linux, one run on public.test link pages (each to the file
@@ -44539,6 +44703,7 @@ SCENARIOS = {
     "page-file-links-behind": scenario_page_file_links_behind,
     "page-file-links-modifiers": scenario_page_file_links_modifiers,
     "page-file-links-prompt": scenario_page_file_links_prompt,
+    "page-file-links-open-guard": scenario_page_file_links_open_guard,
     "pdf": scenario_pdf,
     "address": scenario_address_field,
     "chrome-lock": scenario_chrome_lock,

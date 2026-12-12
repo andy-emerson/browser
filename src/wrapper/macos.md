@@ -572,7 +572,7 @@ over the pane. So on macOS a dialog of a page under the pane is still
 covered by it where they overlap: unchecked on a Mac, and left open.
 
 ```rust
-pub fn raise_dialogs() {}
+pub fn raise_dialogs(_open_questions: bool) {}
 ```
 
 ### The divider
@@ -5936,6 +5936,8 @@ struct PanelIvars {
     held: RefCell<Vec<Retained<NSGestureRecognizer>>>,
     tracking: RefCell<Vec<Retained<AnyObject>>>,
     shield: RefCell<Option<Over>>,
+    open_shown: Cell<f64>,
+    open_entered: Cell<bool>,
 }
 ```
 
@@ -6098,11 +6100,19 @@ define_class!(
 
         #[unsafe(method(answerOK:))]
         fn answer_ok(&self, _sender: Option<&AnyObject>) {
-            if self.front_is_open() && !single_click_now() {
+            if self.front_is_open() && !(single_click_now() && self.open_press_ready()) {
                 return;
             }
             self.answer(Pressed::Ok);
         }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            self.ivars().open_entered.set(true);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {}
 
         #[unsafe(method(answerCancel:))]
         fn answer_cancel(&self, _sender: Option<&AnyObject>) {
@@ -6208,6 +6218,8 @@ impl DialogPanel {
             held: RefCell::default(),
             tracking: RefCell::default(),
             shield: RefCell::new(None),
+            open_shown: Cell::new(0.0),
+            open_entered: Cell::new(false),
         };
         let panel = mtm.alloc::<DialogPanel>().set_ivars(ivars);
         let panel: Retained<DialogPanel> = unsafe { msg_send![super(panel), initWithFrame: webview.bounds()] };
@@ -6371,6 +6383,9 @@ impl DialogPanel {
         self.addSubview(&shown.dialog);
         *self.ivars().shown.borrow_mut() = Some(shown);
         self.centre();
+        if self.front_is_open() {
+            self.mark_open_shown();
+        }
         if focus {
             self.take_focus();
         }
@@ -6942,6 +6957,28 @@ impl DialogPanel {
     fn front_is_open(&self) -> bool {
         self.ivars().queue.borrow().front().is_some_and(Asked::is_open)
     }
+
+    fn mark_open_shown(&self) {
+        self.ivars().open_shown.set(mako::ui::Clock::unix_secs());
+        self.ivars().open_entered.set(false);
+    }
+
+    fn open_press_ready(&self) -> bool {
+        mako::ui::Clock::unix_secs() - self.ivars().open_shown.get() >= OPEN_DELAY_SECS && self.ivars().open_entered.get()
+    }
+}
+
+const OPEN_DELAY_SECS: f64 = 1.0;
+
+const OPEN_TRACKING: usize = 0x01 | 0x80 | 0x200;
+
+fn track_open(button: &NSButton, panel: &DialogPanel) {
+    let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
+    let area: Retained<AnyObject> = unsafe {
+        let alloc: objc2::rc::Allocated<AnyObject> = msg_send![objc2::class!(NSTrackingArea), alloc];
+        msg_send![alloc, initWithRect: rect, options: OPEN_TRACKING, owner: panel, userInfo: std::ptr::null::<AnyObject>()]
+    };
+    let _: () = unsafe { msg_send![button, addTrackingArea: &*area] };
 }
 
 fn single_click_now() -> bool {
@@ -7087,6 +7124,9 @@ fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
     let ok_width = button.width.max(BUTTON_MIN_WIDTH);
     let right = BOX_WIDTH - PADDING - ok_width;
     put(&dialog, &ok, right, PADDING, ok_width, button.height);
+    if asked.is_open() {
+        track_open(&ok, panel);
+    }
     if let Some(cancel) = &cancel {
         let width = cancel.fittingSize().width.max(BUTTON_MIN_WIDTH);
         put(&dialog, cancel, right - GAP - width, PADDING, width, button.height);

@@ -105,6 +105,13 @@ const CLOCK_READERS: &[(&str, &str)] = &[
     // M6 T16: a damaged favorites file set aside, named by the time.
     ("src/ui.md", "set_favorites_aside"),
     ("src/testlog.md", "write"),
+    // W1 (the Human, 2026-12-10): the Open of a page's file: link question
+    // counts only a second after its box shows (a click meant for what was
+    // there before can't answer it); a comparison of two reads, no wait.
+    ("src/wrapper/linux.md", "mark_open_shown"),
+    ("src/wrapper/linux.md", "open_press_ready"),
+    ("src/wrapper/macos.md", "mark_open_shown"),
+    ("src/wrapper/macos.md", "open_press_ready"),
 ];
 
 fn forms_in(code: &str, forms: &[&'static str]) -> Vec<&'static str> {

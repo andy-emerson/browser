@@ -8882,10 +8882,11 @@ under one that should be under it.
 ```rust
 impl Browser {
     fn raise_over(&self, a: &ui::Arrangement) {
+        wrapper::raise_dialogs(true);
         if a.notices.is_some() {
             wrapper::raise(&self.notices);
         }
-        wrapper::raise_dialogs();
+        wrapper::raise_dialogs(false);
         if a.find.is_some() {
             wrapper::raise(&self.finder);
         }
