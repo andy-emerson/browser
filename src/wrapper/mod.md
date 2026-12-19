@@ -1244,9 +1244,29 @@ It takes no drops, and has no setup script: everything it shows comes in
 the reader's replies, as data (`grid::Reply::script`).
 
 ```rust
+fn table_test_hooks() -> Option<String> {
+    #[cfg(feature = "test-hooks")]
+    return Some(
+        r#"(() => {
+  const counts = ["measures", "grown"];
+  window.makoTally = Object.freeze((what) => {
+    const box = document.getElementById("full");
+    if (box && counts.includes(what)) box.dataset[what] = String(Number(box.dataset[what] || 0) + 1);
+  });
+  document.addEventListener("DOMContentLoaded", () => {
+    const box = document.getElementById("full");
+    if (box) for (const what of counts) if (box.dataset[what] === undefined) box.dataset[what] = "0";
+  });
+})();"#
+            .to_string(),
+    );
+    #[cfg(not(feature = "test-hooks"))]
+    return None;
+}
+
 pub fn build_table(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
     let me = to.clone();
-    let view = build_trusted_view(container, TABLE_PAGE, "table", to.proxy.clone(), None, None, move |raw| {
+    let view = build_trusted_view(container, TABLE_PAGE, "table", to.proxy.clone(), table_test_hooks(), None, move |raw| {
         grid::parse_grid(raw).map(|message| me.event(ViewEvent::Grid(message)))
     })?;
     report_clicks(&view, to);

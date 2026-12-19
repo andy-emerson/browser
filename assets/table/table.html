@@ -209,7 +209,7 @@ body { display: flex; flex-direction: column; }
      measurings (place) and data-grown its finished growths, for the
      tests. They are in every build: the page is one bundled file for
      both, and a counter in an attribute costs nothing a user meets. -->
-<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div></div></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" data-measures="0" data-grown="0" hidden></div></div>
+<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div></div></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" hidden></div></div>
 <!-- The selected cell's name and value, for a screen reader (the box
      shows the value, and is hidden from it as a copy until it has the
      focus). -->
@@ -273,6 +273,9 @@ body { display: flex; flex-direction: column; }
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   let cellSeq = 0, held = null, fit = null, limit = 0, paneW = 0, paneH = 0;
 
+  const tally = (what) => {
+    if (typeof window.makoTally === "function") window.makoTally(what);
+  };
   const fmt = (n) => n.toLocaleString("en-US");
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
   const known = () => (total !== null ? total : end);
@@ -466,7 +469,7 @@ body { display: flex; flex-direction: column; }
         fit.bw = box.offsetWidth;
         fit.bh = box.offsetHeight;
         fit.scrolls = box.scrollHeight > box.clientHeight + 1;
-        box.dataset.measures = Number(box.dataset.measures) + 1;
+        tally("measures");
         grownSeq = -1;
       }
     }
@@ -1155,7 +1158,7 @@ body { display: flex; flex-direction: column; }
       return;
     }
     full.classList.remove("grow");
-    full.dataset.grown = Number(full.dataset.grown) + 1;
+    tally("grown");
   });
   // A click in the box cancels a jump to the end still waiting, as any
   // click does. (A jump waits only for a CSV's or JSON file's count, and

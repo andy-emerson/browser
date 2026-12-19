@@ -283,6 +283,31 @@ fn window_mako_screen_is_only_in_a_test_hooks_build() {
     }
 }
 
+fn table_page(bin: &[u8]) -> Option<&[u8]> {
+    let title = find(bin, b"<title>Table</title>", 0)?;
+    let start = bin[..title].windows(15).rposition(|w| w.eq_ignore_ascii_case(b"<!doctype html>"))?;
+    let end = find(bin, b"</html>", title)? + 7;
+    Some(&bin[start..end])
+}
+
+#[test]
+fn the_table_page_s_counters_are_only_in_a_test_hooks_build() {
+    const COUNTERS: &[&str] = &["data-measures=", "data-grown=", "dataset.measures", "dataset.grown"];
+    let (path, bin) = binary_bytes();
+    let page = table_page(bin).expect("control: the table page is embedded in the binary");
+    assert!(contains(page, "id=\"full\"") && contains(page, "window.mako = Object.freeze("), "control: it is the real page");
+    let in_page: Vec<&str> = COUNTERS.iter().copied().filter(|c| contains(page, c)).collect();
+    assert!(in_page.is_empty(), "the table page carries its test counters itself: {in_page:?} (in {path})");
+    let defined = contains(bin, "window.makoTally = ");
+    if cfg!(feature = "test-hooks") {
+        assert!(defined, "a test-hooks build should define window.makoTally ({path})");
+        assert!(contains(bin, "dataset.measures") && contains(bin, "dataset.grown"), "control: the probe that reads them is found ({path})");
+    } else {
+        let anywhere: Vec<&str> = COUNTERS.iter().copied().filter(|c| contains(bin, c)).collect();
+        assert!(!defined && anywhere.is_empty(), "the plain binary holds the table's test counters: {anywhere:?}, tally {defined} ({path})");
+    }
+}
+
 // D59's scope (the Human, 2026-11-17, M4 code review MN-P6, ruled B):
 // state that only the test hooks read is in a test-hooks build only. In
 // main, that is whether the pages of the bar, the pane, the suggestion
