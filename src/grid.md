@@ -505,6 +505,7 @@ pub trait Sorts: Source {
     fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop, choose: &[Chosen]) -> Result<Filtered, NotFiltered>;
     fn settle(&mut self, done: bool, stopped: bool);
     fn unread(&mut self, columns: &[usize]) -> Vec<Unread>;
+    fn columns(&self) -> usize;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -783,6 +784,10 @@ impl Sheet {
 }
 
 impl Sorts for Sheet {
+    fn columns(&self) -> usize {
+        self.table.schema().fields().len()
+    }
+
     fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld> {
         let sorted = self.arrange(keys, None, row);
         self.before = None;
@@ -1424,7 +1429,15 @@ counted after the sort.
 ```rust
 pub const PANICKED: &str = "the sort failed unexpectedly";
 
+fn no_column(source: &impl Sorts, name: &str, column: usize) -> Option<String> {
+    let n = source.columns();
+    (column >= n).then(|| inert(&NotHeld::Failed(table::Error(format!("it has {n} column{}, not {}", if n == 1 { "" } else { "s" }, column + 1))).message(name)))
+}
+
 fn sorted(source: &mut impl Sorts, sort: &mut Sort, name: &str, seq: u64, col: usize, row: usize) -> Reply {
+    if let Some(message) = no_column(source, name, col) {
+        return Reply::SortRefused { seq, message };
+    }
     let next = sort.clicked(col);
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.sort(next.keys(), row)));
     let done = done.unwrap_or_else(|_| Err(NotHeld::Failed(table::Error(PANICKED.into()))));
@@ -1445,6 +1458,9 @@ fn sorted(source: &mut impl Sorts, sort: &mut Sort, name: &str, seq: u64, col: u
 pub const FILTER_PANICKED: &str = "the filter failed unexpectedly";
 
 fn filtered(source: &mut impl Sorts, cancels: &Cancels, name: &str, seq: u64, text: &str, row: usize, choose: &[Chosen]) -> Reply {
+    if let Some(message) = choose.iter().find_map(|c| no_column(source, name, c.column)) {
+        return Reply::FilterRefused { seq, message };
+    }
     let cancel = cancels.start(seq);
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.filter(text, row, &cancel, choose)));
     cancels.end();

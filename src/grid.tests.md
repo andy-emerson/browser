@@ -137,6 +137,10 @@ impl Sorts for Fake {
     fn unread(&mut self, _columns: &[usize]) -> Vec<Unread> {
         Vec::new()
     }
+
+    fn columns(&self) -> usize {
+        self.rows.iter().filter_map(|r| r.as_ref().ok().map(Vec::len)).max().unwrap_or(3)
+    }
 }
 
 fn filtered_reply(seq: u64, rows: Option<usize>, total: Option<usize>, row: usize) -> Reply {
@@ -981,6 +985,46 @@ fn a_filter_is_answered_with_n_of_m_and_composes_with_the_sort() {
 }
 
 #[test]
+fn a_sort_or_a_choice_for_a_column_the_table_lacks_is_refused_before_anything_is_read() {
+    let folder = Folder::new("no-column");
+    let path = folder.write("t.csv", "n,name\n3,b\n1,c\n2,a\n");
+    let mut stopped = Table::open(&path).unwrap();
+    let stop = table::Stop::default();
+    stop.stop();
+    stopped.stop_with(stop);
+    let mut sheet = Sheet::new(stopped);
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let chosen = |column| vec![Chosen { column, choice: Chose::Numbers }];
+    asks.send(GridMessage::Sort { seq: 1, col: 2, row: 0 }).unwrap();
+    asks.send(GridMessage::Filter { seq: 2, text: "n > 1".into(), row: 0, choose: chosen(7) }).unwrap();
+    drop(asks);
+    answer(&mut sheet, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    assert_eq!(
+        replies.try_iter().collect::<Vec<_>>(),
+        [
+            Reply::SortRefused { seq: 1, message: "t.csv couldn't be sorted or filtered: it has 2 columns, not 3.".into() },
+            Reply::FilterRefused { seq: 2, message: "t.csv couldn't be sorted or filtered: it has 2 columns, not 8.".into() },
+        ],
+        "refused before any read: the table's stop is set, so a read would have been answered stopped"
+    );
+    assert!(sheet.choices.is_empty(), "the bogus choice isn't kept");
+    let mut sheet = Sheet::new(Table::open(&path).unwrap());
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    asks.send(GridMessage::Sort { seq: 3, col: 1, row: 0 }).unwrap();
+    asks.send(GridMessage::Filter { seq: 4, text: "n > 1".into(), row: 0, choose: chosen(0) }).unwrap();
+    drop(asks);
+    answer(&mut sheet, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    let replies: Vec<Reply> = replies.try_iter().collect();
+    assert!(
+        matches!(&replies[..], [Reply::Sorted { seq: 3, keys, .. }, Reply::Filtered { seq: 4, rows: Some(2), .. }] if keys == &[Key { column: 1, descending: false }]),
+        "control: a column the table has sorts, the refused one never joined the keys, and a choice for one is taken: {replies:?}"
+    );
+    assert_eq!(sheet.choices.get(&0), Some(&table::Choice::Numbers));
+}
+
+#[test]
 fn a_filter_refused_or_failing_is_answered_and_the_reader_goes_on() {
     let (asks, taken) = mpsc::channel();
     let (to, replies) = mpsc::channel();
@@ -1499,6 +1543,9 @@ impl Sorts for LateCancel<'_> {
     }
     fn unread(&mut self, columns: &[usize]) -> Vec<Unread> {
         self.0.unread(columns)
+    }
+    fn columns(&self) -> usize {
+        self.0.columns()
     }
 }
 
