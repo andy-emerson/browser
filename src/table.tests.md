@@ -2771,6 +2771,21 @@ fn a_column_named_like_a_word_of_sql_s_is_hinted_into_double_quotes() {
 }
 
 #[test]
+fn the_hint_finds_a_keyword_column_by_the_filter_s_own_name_rule() {
+    let schema = Schema::new(vec![Field::new("Where", DataType::Int64, true), Field::new("n", DataType::Int64, true)]);
+    let error = |text: &str| parse_filter(text, &schema).unwrap_err().0;
+    assert!(
+        error("where = 1").ends_with("(Where is also a word of SQL's: write the column's name in double quotes, \"Where\")"),
+        "a bare name ignores case, so where is Where: {}",
+        error("where = 1")
+    );
+    assert_eq!(parse_filter("\"Where\" = 1", &schema).unwrap(), Some(cmp(0, Op::Eq, "1")), "control: the hint's text parses");
+    let two = Schema::new(vec![Field::new("Where", DataType::Int64, true), Field::new("where", DataType::Int64, true)]);
+    let message = parse_filter("WHERE = 1", &two).unwrap_err().0;
+    assert!(!message.contains("double quotes, \""), "a bare name that names two columns gets no hint to one: {message}");
+}
+
+#[test]
 fn a_value_too_long_to_show_is_cut_in_its_error() {
     let dir = folder("filter-cut");
     let path = dir.join("t.csv");

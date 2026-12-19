@@ -4265,9 +4265,10 @@ fn quoted_keywords(text: &str, schema: &Schema) -> Option<(String, String)> {
     use sqlparser::keywords::Keyword;
     use sqlparser::tokenizer::{Token, Tokenizer};
     let tokens = Tokenizer::new(&GenericDialect {}, text).tokenize().ok()?;
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
     let named = |t: &Token| match t {
         Token::Word(w) if w.quote_style.is_none() && w.keyword != Keyword::NoKeyword => {
-            schema.fields().iter().any(|f| *f.name() == w.value).then(|| w.value.clone())
+            column_in(&sqlparser::ast::Ident::new(w.value.clone()), &names).ok().map(|at| names[at].to_string())
         }
         _ => None,
     };
