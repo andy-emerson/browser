@@ -11548,27 +11548,46 @@ impl Ui {
 
 ### Open as Table
 
-A JSON file opens as text, in WebKit's own view (`grid.md`, "Which
-addresses"); Open as Table shows the page in the grid instead, from the
-View menu (`Command::OpenAsTable`) or the page's right-click menu
-(`wrapper/mod.md`, `ViewEvent::OpenAsTable`). `open_as_table` marks a
-page for the grid: one that is a web page whose address is a local JSON
-file's, and not marked already, which it says it marked. The mark holds the page's address, and
-holds only while the page's address is that one (`shows_as_table`), so a
-page the user takes elsewhere shows its next JSON file as text again;
-`not_as_table` takes it off, for an address typed or dropped on the bar,
-which opens as it would anywhere, and for the grid's Open as text. A JSON
-file that is one object whose keys hold arrays of objects opens in the
-grid as a page saying so, with a button for each key (`grid.md`, "The
-replies"); the key chosen is kept with the mark (`open_key_as_table`,
-only on a page marked for the grid) and read back for its reader
-(`table_key`), and goes with the mark.
+A JSON file opens by the best guess of what the user wants, and the user
+can switch it either way (the Human, 2026-12-19; `grid.md`, "Which
+addresses"): a list of records in the grid, anything else as text in
+WebKit's own view. The page's choice is a mark (`JsonView`) holding the
+page's address, which holds only while the page's address is that one,
+so a page the user takes elsewhere has its next JSON file guessed again:
+
+- none: the page hasn't been opened through `open` at this address yet
+  (or is shown as text by a link WebKit followed in its view);
+- guessed (`Table { guess: true }`): `guess_table` marks an unmarked
+  JSON page as main builds it in the grid, and `guesses` asks the
+  reader to guess; `guessed_text` turns the guess into text when the
+  reader says the file isn't a list of records, and only while the page
+  is still the guess;
+- a table asked for (`Table { guess: false }`, with a key once one is
+  chosen): Open as Table (`open_as_table`, on a JSON page not in the
+  grid), and Open "key" as a table on the grid's not-table page
+  (`open_key_as_table`, only on a page in the grid), whose key is read
+  back for its reader (`table_key`);
+- text: Open as Text (`open_as_text`, on a JSON page in the grid, the
+  grid's not-table page's Open as text among them), or the guess.
+
+`shows_as_table` is whether the page is in the grid: guessed, or asked
+for. Each of these says whether it changed anything. `not_as_table`
+drops the mark, for an address typed or dropped on the bar, which is
+guessed as it would be anywhere. Open as Table comes from the View menu
+(`Command::OpenAsTable`, titled Open as Text while the focused page is
+in the grid, as Add to Favorites becomes Remove from Favorites) and the
+text page's right-click menu (`wrapper/mod.md`, `ViewEvent::OpenAsTable`);
+Open as Text from that View item and, on Linux, the JSON grid's
+right-click menu (`ViewEvent::OpenAsText`). One View item, not two: a
+second made Linux's ☰ View submenu taller than the smallest window
+allows (`each_level_of_the_menu_fits_unscrolled`).
 
 The mark is this run's alone: nothing of it is saved. The navigator saves
-the page as any web page, at its `file:` address, so a relaunch opens it
-as text again. Keeping it a table across a relaunch would need the saved
-file to say so, which the Human ruled out (2026-12-04 20:15, D232: no
-saved `view` field, no marker in the address).
+the page as any web page, at its `file:` address, so a relaunch guesses
+it again: a list of records is a table again, and a switch either way is
+lost. Keeping a switch across a relaunch would need the saved file to
+say so, which the Human ruled out (2026-12-04 20:15, D232: no saved
+`view` field, no marker in the address).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12544,8 +12563,9 @@ and is Remove from Favorites while the shown page is starred
 where the selected lane can be one (`lane_target`), and is Remove Lane
 from Favorites while it is. Show History and Show Favorites always
 apply. Open as Table, last in View on both, applies where the page shown
-is a web page whose address is a local JSON file's and isn't in the grid
-already (`open_as_table`, above); a table's own view has no use for it.
+is a web page whose address is a local JSON file's, and is Open as Text
+while that page is in the grid (`shows_as_table`, above); a CSV's, TSV's,
+Parquet's or Arrow's grid has no use for it.
 
 `menu_applies` says whether a command's item is in this system's menus
 (`top_items` included) and applies now: what main asks before

@@ -42551,8 +42551,8 @@ def grid_cell_shown(st, entry, after, label, row, col):
 
 def scenario_table_open():
     """W6 T3: a CSV, TSV, semicolon CSV, Parquet and Arrow file each open
-    in the grid; a JSON file opens as text (the Human, 2026-12-04;
-    table-json has the rest).
+    in the grid; newline-delimited JSON opens as text (the Human,
+    2026-12-04 and 2026-12-19; table-json has the rest).
 
     The same three rows (id, name, city) in each format, typed as a file:
     address: the first over the empty view (e1 in row e2), each next one in
@@ -42569,7 +42569,9 @@ def scenario_table_open():
     aria-colindex. The bar shows the file's
     address, and the pane the file's name. Then the same rows as
     newline-delimited JSON, typed in e1's place, open as text in a web
-    page's view, never a table's; and the CSV is typed there again. The
+    page's view: the grid's view is built only for its reader's guess,
+    whose one reply is as-text, never rows; and the CSV is typed there
+    again. The
     navigator saves e1 as a web page (kind "page") at the CSV's file:
     address; relaunched and its row selected, it opens in the grid again."""
     folder = table_folder()
@@ -42905,8 +42907,8 @@ def scenario_table_errors():
         seen["edge"] = r and grid_probe(st, "edge")
         t, failed = table_typed(st, bad, "e1", bad.name, kind="failed")
         seen[bad.name] = failed and {"reply": failed["detail"], "grid": grid_probe(st, bad.name)}
-        # A JSON file opens as text; Open as Table, from the ☰ menu's View, asks
-        # the grid for it (table-json).
+        # A JSON object opens as text (the guess); Open as Table, from the ☰
+        # menu's View, asks the grid for it (table-json).
         t = time.time()
         if not (handled(st, "bar", {"type": "navigate", "input": "file://" + str(pretty)})
                 and logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
@@ -42969,24 +42971,30 @@ def scenario_table_errors():
 
 def scenario_table_json_array():
     """W7: a JSON file whose top level is an array of objects opens as a
-    table (Open as Table), sorts and filters as any table; JSON that can't
-    be a table shows what it is and its ways forward (solve loudly).
+    table by itself, and sorts and filters as any table; an object whose
+    one key holds such an array opens it (Open as Table) and says so; JSON
+    that can't be a table shows what it is and its ways forward (solve
+    loudly).
 
     1. data.json, the demo's kind of file: a pretty-printed array of 40
        objects (id, name, team, joined, projects, remote, score; one item
-       lacks team, one has a nested `tags` list). Typed, it opens as text;
-       Open as Table from the ☰ menu shows it in the grid: the reader's
+       lacks team, one has a nested `tags` list). Typed, it opens in the
+       grid by itself, never as text first: the reader's
        `opened` with 8 columns in the order first seen, counted 40 rows,
        the first row's values drawn, the missing team empty and the nested
        list as its JSON.
     2. A click on the score header sorts it ascending: the first row drawn
        is the lowest score's. A filter `team = 'Run'` keeps its 13 rows
        ("13 of 40").
-    3. api.json, one object whose `results` holds an array of objects:
-       Open as Table shows the error page, headed "This file can't be
-       shown as a table", saying it holds one object and naming the key,
-       with two buttons, Open "results" as a table (focused) and Open as
-       text. Before the click, the page's message asking for key 5 (one
+    3. wrapped.json, one object whose only key holding an array of
+       objects is `results`: typed, it opens as text (the guess); Open as
+       Table opens `results` in the grid, its 3 rows drawn, and the
+       message line says "Showing “results”, the list inside this file".
+       api.json, the same with `errors` holding one too: Open as Table
+       shows the error page, headed "This file can't be shown as a
+       table", saying it holds one object and naming both keys, with three
+       buttons, Open "results" as a table (focused), Open "errors" as a
+       table and Open as text. Before the click, the page's message asking for key 5 (one
        never offered; the `grid-post` step) is ignored and nothing opens.
        A click on the first opens the key's array in the grid, its 3 rows
        drawn; asking that grid for key 0 (it was offered none) is ignored
@@ -43470,33 +43478,43 @@ def scenario_table_ways_in():
 
 
 def scenario_table_json():
-    """W6 T4: a JSON file opens as text, and Open as Table shows it in the
-    grid (the Human, 2026-12-04), from the ☰ menu's View section (Linux's
-    View menu) and from the page's right-click menu.
+    """W6 T4 and W7: a JSON file opens by the best guess, a list of records
+    in the grid and anything else as text (the Human, 2026-12-19), and
+    switches either way: Open as Table and Open as Text, from the ☰ menu's
+    View section (one item, titled by the page's state) and from the
+    page's right-click menu.
 
-    1. people.json (newline-delimited) typed over the empty view (e1 in
-       row e2) loads in a web page's view, as text. Opened, the ☰ menu has
-       Open as Table enabled; chosen there, e1 opens in the grid on the
-       same address, its rows read, and the menu then greys it.
+    1. people.json (newline-delimited, its third line bringing `zone` then
+       `age`) typed over the empty view (e1 in row e2): its reader, asked
+       to guess, answers as-text, and it loads in a web page's view, as
+       text. The ☰ menu has Open as Table enabled; chosen there, e1 opens
+       in the grid on the same address, its columns id, name, zone, age
+       (the order first seen), and the menu's item is then Open as Text,
+       enabled; chosen, e1 is text again.
     2. people.csv typed in a new lane (e3) opens in the grid by itself;
        the ☰ menu greys Open as Table there.
     3. people.jsonl typed in a new lane (e5) loads as text; its
        right-click menu has Open as Table, which shows it in the grid.
     4. people.json typed again in e1's place: as text again (typing takes
-       the mark off).
-    5. Relaunched with e5 chosen as table and saved as a web page at its
-       file: address, its row selected: e5 opens as text, a web page's
-       view. A JSON page shown as a table keeps nothing of it in the saved
-       navigator, pending the Human's ruling on how a relaunch should
-       keep it (the coordinator, 2026-12-04).
+       the mark off, and the guess says text).
+    5. list.json, a pretty-printed array of two objects, typed in a new
+       lane (e7): in the grid by itself, never in a web page's view first;
+       the ☰ menu's item is Open as Text; the grid's right-click menu has
+       Open as Text, which shows it as text, where the ☰ menu's item is
+       Open as Table and the right-click menu's Open as Table shows the
+       grid again.
+    6. Relaunched (e5 and e7 last shown as tables, saved as web pages at
+       their file: addresses): nothing of the choice is kept (D232); each
+       page is guessed again as its row is selected: e5 (newline-delimited)
+       as text, its reader's one as-text, and e7 (a list) in the grid.
 
     The right-click menu has no Open as Table where it doesn't apply: on
     people.csv's grid (step 2; a menu comes up, but it is the grid view's
-    own, which our hook never sees, so no context-menu event is logged),
-    and, typed in e3's place after it, on a local HTML page (page.html)
-    and on a remote page whose address ends in .json
-    (https://public.test:8443/people.json, an HTML page from the test
-    server), whose menus are logged without it."""
+    own, which our hook, there only for a JSON file's grid, never sees, so
+    no context-menu event is logged), and, typed in e3's place after it,
+    on a local HTML page (page.html) and on a remote page whose address
+    ends in .json (https://public.test:8443/people.json, an HTML page from
+    the test server), whose menus are logged without it."""
     folder = table_folder()
     rows = '{"id":1,"name":"Ann"}\n{"id":2,"name":"Bo"}\n{"id":3,"name":"Cy"}\n'
     js, jl = folder / "people.json", folder / "people.jsonl"

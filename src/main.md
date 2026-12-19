@@ -1981,7 +1981,9 @@ which it keeps if its load fails, as a browser's new tab keeps the address
 that failed (D174, "Refused addresses"). A web page with a view but
 nothing committed (one whose first load failed) loads it there too. A
 Markdown file's or a table file's address is never loaded in a web
-page's view, and a Markdown page's or a table's view loads nothing else:
+page's view, nor is a JSON file's in the view the page has (it is
+guessed, "A table"), and a Markdown page's or a table's view loads
+nothing else:
 either way the focused page is given the address (`typed`) and a new
 view, the Markdown viewer's, the grid's or a web page's ("A Markdown
 page", "A table"). Any other page is given a new view by
@@ -3712,8 +3714,8 @@ file in the grid ("A table"). The Table card (W6), beside it, opens the same pic
 showing only the files that open in the grid by themselves (CSV, TSV,
 Parquet and Arrow IPC: `grid::OPENS_BY_ITSELF`); the file picked comes the same
 way, as a drop, and opens in the grid ("A table"). JSON isn't offered
-there: it opens as text, and in the grid only by Open as Table (the
-Human, 2026-12-04). In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
+there: it opens by the reader's guess, in the grid only if it is a list
+of records (the Human, 2026-12-04 and 2026-12-19; "A table"). In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
 as a JSON list, the files the picker answers in turn (an empty one for a
 cancel), as if picked, sent through the event loop as the real picker's
 answer is, and logged as `file-chooser` with the state `hook` and the
@@ -7444,15 +7446,27 @@ impl Browser {
 A web page whose address is a CSV, TSV, Parquet or Arrow IPC file's
 (`grid::is_table`: a `file:` address ending in `.csv`, `.tsv`,
 `.parquet`, `.arrow` or `.ipc`, and the reader's other names for them) opens in the
-grid (W6, D228), and so does one whose address is a JSON file's that the
-user asked to see as a table this run (`Ui::shows_as_table`, below): one
+grid (W6, D228), and so does one whose address is a JSON file's that is
+guessed a list of records or that the user asked to see as a table this
+run (`Ui::shows_as_table`, below): one
 of our own views (`wrapper::build_table`), whose page
 (`assets/table/table.html`) is laid out as Excel's, and a reader
 (`grid::Reader`), a thread that holds the file and answers the page. It
 stays a web page in the navigator, with that address, so the file saves
 it as a typed `file:` page always was, and a relaunch opens a CSV, TSV,
-Parquet or Arrow file in the grid again, and a JSON file as text: no new
-kind of page is written (`ui.md`'s `Kind` is unchanged).
+Parquet or Arrow file in the grid again, and guesses a JSON file again:
+no new kind of page is written (`ui.md`'s `Kind` is unchanged).
+
+A JSON page with no choice made this run is guessed (the Human,
+2026-12-19): `open` marks it guessed (`Ui::guess_table`) and builds the
+grid, whose reader is asked to guess (`grid::Json::Guess`). If the file
+isn't a list of records, the reader answers `as-text` before reading
+more; `table_reply` then marks the page as text (`Ui::guessed_text`,
+only while it is still the guess) and builds its view again, a web
+page's. So the browser's thread reads nothing of the file, as for every
+table (D228), at the cost of a grid view built and dropped for each JSON
+file that opens as text. A table the user asked for is opened as asked
+(`Json::Table`), and a key chosen as that key (`Json::Key`).
 
 Every way a table file comes ends here, in `open`, as a Markdown file's
 does: typed, or dropped on the address field (`navigate_user`, which
@@ -7465,8 +7479,8 @@ the rule for its links as one to a `.md` is (`wrapper::build_content_view`'s
 (`markdown::Reach::link`; D232 as extended, the Human, 2026-12-04), each
 sent as `ViewEvent::OpenMarkdown` or `MarkdownBehind`, and opened by
 `open_markdown_here` or as a waiting lane. A JSON file comes
-the same ways and opens as text, in a web page's view, until Open as
-Table (`open_as_table`, below; the Human, 2026-12-04). The page's title is the file's name, set here, as nothing
+the same ways it is typed or dropped, and is guessed (above); a link to
+one from a page is followed in that page's view, as text. The page's title is the file's name, set here, as nothing
 else gives it one, made inert as the grid's texts are (`grid::inert`): a
 name's control and bidirectional characters show as their stand-ins in
 the pane, and an ordinary name is unchanged.
@@ -7571,15 +7585,15 @@ is each reply (`grid-reply`, what it answered and how many lines, a
 sort's keys and the selected row's new place, a filter's rows kept and
 the table's, the columns and choices said and the unread counts, a
 question's columns and mismatches, a failure's or refusal's text, a
-not-table's text and how many keys it offers, a
+not-table's text and how many keys it offers, a guess's `as-text`, a
 stopped filter's seq; not the file's text), whose
 time the tests measure a scroll by.
 
 The not-table page's two ways forward (`grid.md`, "The replies") are
-main's, not the reader's. Open as text (`open-as-text`) takes the page's
-table mark off (`Ui::not_as_table`) and builds its view again, which
-`open` now builds as a web page's, showing the file as text; it acts
-only on a page marked for the grid, and is logged as `open-as-text`.
+main's, not the reader's. Open as text (`open-as-text`) is Open as Text
+(`open_as_text`, below): it marks the page as text and builds its view
+again, which `open` now builds as a web page's; it acts only on a JSON
+page in the grid, and is logged as `open-as-text`.
 Open "key" as a table (`open-key`, by its place in `offered`) keeps that
 key with the mark (`Ui::open_key_as_table`) and builds the view again,
 whose reader `open_table` opens on the key (`Ui::table_key`); it is
@@ -7818,19 +7832,24 @@ impl Browser {
 }
 ```
 
-`open_as_table` shows a JSON page in the grid (the Human, 2026-12-04):
-Open as Table, from the View menu (`ui::Command::OpenAsTable`) for the
-focused page, or from the page's own right-click menu
-(`ViewEvent::OpenAsTable`) for that page. A JSON file otherwise opens as
-text, in a web page's view, as WebKit shows it (`grid::is_json`). The
-page keeps its id, its place and its address; `Ui::open_as_table` marks
-it, if it is a web page at a local JSON file's address not marked
-already, and its view is dropped and built again (`apply`), which `open`
-now builds as a table's. It is logged as `open-as-table`. The mark is
-this run's: a relaunch opens the page as text again, as the saved page
-says nothing of it (`ui.md`, "Open as Table"). An address typed or
-dropped on the bar takes the mark off its page (`navigate_user`), so
-the file opens as it would anywhere.
+`open_as_table` shows a JSON page shown as text in the grid (the Human,
+2026-12-04), and `open_as_text` a JSON page in the grid as text (the
+Human, 2026-12-19): the two ways of the switch, whichever way the guess
+went. Open as Table comes from the page's right-click menu
+(`ViewEvent::OpenAsTable`), Open as Text from the JSON grid's (Linux,
+`ViewEvent::OpenAsText`) or its not-table page's button, and either
+from the View menu's one item for the focused page
+(`ui::Command::OpenAsTable`, titled Open as Text while the page is in
+the grid), which runs the one that applies. The page keeps its id, its
+place and its address; `Ui::open_as_table` or `Ui::open_as_text` marks
+it, if it is a web page at a local JSON file's address not shown that
+way already, and its view is dropped and built again (`apply`). Each is
+logged (`open-as-table`, `open-as-text`), and an Open as Text that
+can't act as `open-as-text-ignored`. The mark is this run's: a relaunch
+guesses the page again, as the saved page says nothing of it (`ui.md`,
+"Open as Table"). An address typed or dropped on the bar takes the mark
+off its page (`navigate_user`), so the file is guessed as it would be
+anywhere.
 
 ```rust
 impl Browser {

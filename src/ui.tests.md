@@ -11998,12 +11998,13 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
 ```
 
 Open as Table (W6) applies only to a web page whose address is a local
-JSON file's and that isn't marked for the grid already; marking it
-(`open_as_table`) holds while the page's address is that one, takes no
-other page or kind, and is taken off by `not_as_table` or by the page
-going elsewhere. Nothing of it is in the saved navigator. This fails if
-the item applies to a CSV (which opens in the grid by itself), a web
-address or a launcher, or if the mark outlives the address.
+JSON file's; once the page is marked for the grid (`open_as_table`, only
+on a page not there already) the item is Open as Text. The mark holds
+while the page's address is that one, takes no other page or kind, and
+is taken off by `not_as_table` or by the page going elsewhere. Nothing
+of it is in the saved navigator. This fails if the item applies to a CSV
+(which opens in the grid by itself), a web address or a launcher, or if
+the mark outlives the address.
 
 ```rust
 #[test]
@@ -12042,6 +12043,15 @@ fn open_as_table_applies_to_a_local_json_page_and_marks_it_for_this_run() {
 }
 ```
 
+A JSON page is guessed first and switches either way (W7, the Human,
+2026-12-19): an unmarked JSON page is guessed in the grid, once; the
+reader's "not a list" turns only a guess into text, never a table the
+user asked for; shown as text it is never guessed again, and the item is
+Open as Table; Open as Text acts only on a page in the grid, and drops a
+chosen key. Nothing of it is saved, and a typed address (`not_as_table`)
+is guessed again. A CSV, a web address or no page is never guessed nor
+switched.
+
 ```rust
 #[test]
 fn a_json_page_is_guessed_first_and_switches_either_way_for_this_run() {
@@ -12079,7 +12089,7 @@ fn a_json_page_is_guessed_first_and_switches_either_way_for_this_run() {
 A key opened from the grid's page (Open "key" as a table) is kept with
 the mark (`open_key_as_table`), only on a page marked for the grid, and
 only while its address is the one marked; Open as Table again doesn't
-take it off, and `not_as_table` (Open as text) does, with the mark.
+take it off, and `not_as_table` (an address typed) does, with the mark.
 Nothing of it is saved.
 
 ```rust

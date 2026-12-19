@@ -1,8 +1,9 @@
 # Grid: the table viewer's page and the reader behind it
 
-A CSV, TSV, Parquet or Arrow IPC file opens as a page of its own kind, and a
-JSON file of rows (one object a line, or one array of objects) does when
-the user asks (Open as Table): a grid laid out as Excel's (W6, D228). The grid page
+A CSV, TSV, Parquet or Arrow IPC file opens as a page of its own kind, a
+JSON file that is a list of records does too, and any other JSON file of
+rows (one object a line, or one object holding a list) does when the
+user asks (Open as Table): a grid laid out as Excel's (W6, D228). The grid page
 (`assets/table/table.html`) is one of our own trusted pages, as the
 terminal's is, and the file stays in Rust: the page is sent the file's
 columns, its row count, and only the rows it shows, and asks for more as
@@ -51,13 +52,20 @@ Not every one opens there by itself (the Human, 2026-12-04). A CSV, TSV,
 Parquet or Arrow IPC file does (`is_table`), however it comes: typed,
 dropped on the launcher or the address field, picked from the launcher's
 cards, or followed from a local page's link (`main.md`, "A table"). A
-JSON file (`is_json`) opens as it would in any browser, in WebKit's own
-view, as text; the user may then ask for it in the grid, with Open as
-Table (`ui.md`, `Ui::open_as_table`). JSON is the web's own format, read
-far more often than it is a table's file, and much of it (an API's
-answer, one object) is no table at all. Asked for one, the grid shows
-such a file's page saying what it is, with its ways forward (`not-table`,
-"The replies").
+JSON file (`is_json`) opens by the best guess of what the user wants
+(the Human, 2026-12-19): in the grid if it is a list of records, and
+otherwise as it would in any browser, in WebKit's own view, as text.
+The guess is the reader's (`Json::Guess`, "The reader"), from the file's
+first characters (`table::looks_like_records`), so the browser's thread
+reads nothing of the file. JSON is the web's own format, read far more
+often than it is a table's file, and much of it (an API's answer, one
+object) is no table at all. Either way the user may switch: Open as
+Table shows a JSON page shown as text in the grid, and Open as Text a
+JSON page in the grid as text (`ui.md`, "Open as Table"). Asked for a
+table, the grid shows a file that can't be one as a page saying what it
+is, with its ways forward (`not-table`, "The replies"). A JSON file
+reached by a link inside a web page's view stays where WebKit shows it,
+as text, unguessed.
 
 Which file a grid reads is fixed here, from its page's address in the
 navigator, when its view is built (`main.md`, "A table"): the grid's page
@@ -122,7 +130,7 @@ ready, and ask for:
   if its text is `text` (Undo). Main answers both ("Saved queries");
   neither goes to the reader.
 - `open-as-text`: show the file as text instead (the not-table page's
-  button), and `open-key`: open the array the not-table page offered as
+  button; main's Open as Text, `main.md`), and `open-key`: open the array the not-table page offered as
   `index` (its place in the list sent, never the key's text). Neither
   goes to the reader: main acts on them (`main.md`, "A table");
 - `cancel`: stop the filter asked for as `seq` (Escape while it runs).
@@ -960,7 +968,10 @@ own:
   gives it (Parquet and Arrow IPC; `rows`, none for CSV, TSV and JSON until
   counted), and the reader's cut, `limit` (`table::MAX_CHARS`), which
   the page says for a screen reader of a value it cut ("more than 10,000
-  characters"); and, for main
+  characters"); `inside`, inert, the key of a JSON object whose one list
+  of records was opened as the table by itself (`table::Table::inside`),
+  which the page says once in its message line ("Showing “key”, the
+  list inside this file"), none otherwise; and, for main
   alone, never sent to the page (`#[serde(skip)]`), the columns' names
   as the file has them (`names`), which saved queries are fitted to
   ("Saved queries");
@@ -976,6 +987,9 @@ own:
 - `refused`: the file was refused before anything of it was read (a
   `judged` file whose name now leads elsewhere, "The reader"), with why:
   the page shows its error page, saying the file was refused;
+- `as-text`: a JSON file the reader was asked to guess (`Json::Guess`)
+  isn't a list of records: main shows it as text instead, and the page,
+  about to be replaced, does nothing with it;
 - `counted`, or `count-failed` with the reader's error: the rows of a CSV,
   TSV or JSON file, once counted;
 - `rows`: the lines of an ask for rows (`fetch`), from its first row and
@@ -1285,12 +1299,16 @@ fn file_name(path: &Path) -> String {
 }
 ```
 
-`serve` opens the file and says so (`opened`, or `failed`, `not-table`
-or `refused` and the thread ends), then answers the asks (`answer`). A
-JSON file is opened by its shape (`Table::open_json`) under the reader's
-stop, so a page closed while a large object is scanned stops the scan;
-with `key` (main's, for a page whose not-table key the user chose), it
-opens that key's array.
+`serve` opens the file and says so (`opened`, or `failed`, `not-table`,
+`refused` or `as-text` and the thread ends), then answers the asks
+(`answer`). What main asks of a JSON file is `Json`: `Guess` for a page
+with no choice yet, which answers `as-text` at once unless the file's
+first characters start a list of records (`table::looks_like_records`),
+reading no more of it; `Table`, for a table the user asked for; or
+`Key`, for a page whose not-table key the user chose, which opens that
+key's array. Other formats ignore it. A JSON file is opened by its
+shape (`Table::open_json`) under the reader's stop, so a page closed
+while a large object is scanned stops the scan.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]

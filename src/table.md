@@ -15,8 +15,8 @@ It reads four formats: CSV (a header line first; a comma, a semicolon when
 that header has no comma outside quotes and at least one semicolon, or a
 tab when the file is `.tsv`), Parquet, JSON (one object per line, or one
 array of objects) and the Arrow IPC file format (also called Feather 2). Which of them the browser shows here by itself
-is the grid's to say (`grid.md`, "Which addresses": JSON only when the
-user asks). Paging the grid holds no whole file in memory (see "The
+is the grid's to say (`grid.md`, "Which addresses": JSON only when it
+looks like a list of records, `looks_like_records`, or the user asks). Paging the grid holds no whole file in memory (see "The
 memory budget"); a sort or a filter reads the table whole, and only when
 it fits in the memory available (see "The whole table"). Nothing here
 panics on a file: a
@@ -52,7 +52,10 @@ The whole interface the grid page (W6's third task) builds on:
   (`Format::from_path`); `Table::open_as(path, format)` names it.
   `Table::open_json(file, key, stop)` opens JSON by its shape, or says
   why it can't be a table and what can (`Unfit`; "One array of
-  objects").
+  objects"); `table.inside()` names the key of an object whose one list
+  of objects it opened by itself ("What isn't a table").
+  `looks_like_records(file)` is the cheap guess of whether a JSON file
+  is a list of records, from its first characters ("The guess").
 - `table.format()` and `table.schema()`: the format, and the columns'
   names and Arrow types.
 - `table.separator()`: the separator a CSV was read with (`b','`, `b';'`
@@ -797,14 +800,15 @@ impl Text {
 }
 ```
 
-Arrow's JSON inference gives the fields in name order. The grid shows
-them in the file's order: as their keys first appear in the first line,
-then any the first line lacks, in Arrow's order. A key is found as itself
-in quotes followed by a colon, which inside a JSON string can't occur
-unescaped. Only the first megabyte is looked at, as bytes, so a cut
-through a character there is harmless. A key of a nested object comes
-after its parent's, so it can't move a field ahead of where its own key
-stands.
+Arrow's JSON inference gives a line's new fields in name order (it reads
+each object as a map sorted by key). The grid shows them in the order
+first seen, as an array's items' are ("One array of objects"; the
+Human, 2026-12-19): the first line's keys as written, then each key no
+earlier line had, as the lines bring them (`first_seen_order`, each
+sampled line's top-level keys read by `keys_in_order`). The sample is
+already in memory, as text; a line that isn't an object gives the keys
+read before its fault, and a field no line names (none, as Arrow's
+fields are the lines' keys) would go last.
 
 ```rust
 fn first_seen_order(schema: Schema, sample: &[u8]) -> Schema {
@@ -1452,9 +1456,10 @@ byte that isn't whitespace (after a byte order mark):
   are the array's items (`Shape::Array`), walked by `walk_array` as a
   line is by `walk`, so the index, the paging, the memory budget and the
   whole read are the same as for newline-delimited JSON.
-- `{`: newline-delimited JSON (`Text::open`, "CSV and JSON"). If it is
-  not, and the object does not end on its first line, it is one object,
-  which is no table (below).
+- `{`: one object whose one key holds an array of objects: that array,
+  the object's list of records (below). Otherwise newline-delimited JSON
+  (`Text::open`, "CSV and JSON"); if it is not, and the object does not
+  end on its first line, it is one object, which is no table (below).
 - Anything else is no table (below).
 
 The columns are every key of the sampled items (the first `SAMPLE`
@@ -1495,12 +1500,25 @@ what would make it one, for the grid to show with its way forward
 whose keys hold arrays of objects, open one of them as the table
 (`keys`, in the object's order, at most `MAX_KEYS`).
 
+The best guess comes first (the Human, 2026-12-19): an object, on one
+line or over many, with exactly one top-level key holding an array of
+objects opens that array as the table (`inside`), and `table.inside()`
+names the key, for the grid to say once what it shows. With two or more
+such keys the guess would be a pick, so the file is no table and offers
+each. An object on one line that newline-delimited JSON reads as one row
+counts as such an object only when it is the whole file (`one_line`):
+the scan of a real newline-delimited file stops where its second line
+starts. A key the user chose (`open_json` with a key) is not named
+again.
+
 - an empty file, or one of only whitespace;
 - an empty array: no rows to show;
 - an array whose first item isn't an object (an array of numbers,
   strings, arrays, booleans or nulls);
-- one object spread over lines, with the keys that hold an array whose
-  first item is an object;
+- one object spread over lines, with no key, or two or more keys, that
+  hold an array whose first item is an object (the keys are offered);
+- one object on one line, the whole file, with two or more such keys
+  (one with none is newline-delimited JSON's one row);
 - a single string, number, boolean or null;
 - not JSON: a first byte that starts no JSON value, an object the file
   ends inside, or a sampled item that isn't valid JSON, with the line;
@@ -1511,9 +1529,10 @@ whose keys hold arrays of objects, open one of them as the table
   error for the count and the reads that reach it, as a bad line of
   newline-delimited JSON is;
 - one object on one line, longer than `SAMPLE_BYTES` (4 MB), too long to
-  sample as a row: the reason, and the keys that hold an array of
-  objects, which open as any object's do (an `{"data": [...]}` written
-  on one line). With no such key, the reason alone;
+  sample as a row, with two or more keys that hold an array of objects:
+  the reason, and the keys, which open as any object's do. With exactly
+  one such key it opens (an `{"data": [...]}` written on one line); with
+  none, the reason alone;
 - newline-delimited JSON that isn't (its first object ends on its first
   line, and a later line isn't one object): the walk's error, "not
   newline-delimited JSON (line N)";
@@ -1573,7 +1592,12 @@ impl Table {
         self.inside.as_deref()
     }
 }
+```
 
+`json_text` gives the schema, the text and the key opened by the best
+guess (`Opened`).
+
+```rust
 type Opened = (SchemaRef, Text, Option<String>);
 
 fn json_text(file: File, key: Option<&str>, stop: &Stop) -> std::result::Result<Opened, Unfit> {
@@ -1631,6 +1655,15 @@ fn json_text(file: File, key: Option<&str>, stop: &Stop) -> std::result::Result<
     }
 }
 
+```
+
+`with` names the key a text was opened on by the guess, or none.
+`one_line` says whether the object at `at` is the whole file, on its
+first line, and gives its keys holding arrays of objects. `inside`
+opens the one such key's array, naming it; with more than one it is
+`Unfit` with `why` (what the file is) and the offer.
+
+```rust
 fn with((schema, text): (SchemaRef, Text), inside: Option<String>) -> Opened {
     (schema, text, inside)
 }
@@ -1651,6 +1684,25 @@ fn inside(file: File, at: Mark, keys: Vec<String>, why: &str, stop: &Stop) -> st
     Ok(with(array_text(file, open, true)?, Some(key.clone())))
 }
 
+```
+
+### The guess
+
+`looks_like_records` is the guess the browser opens a JSON file by (the
+Human, 2026-12-19): a list of records opens in the grid, anything else
+as text. It reads the file's first `GUESS_BYTES` (64 KB) once and looks
+at its first two bytes that aren't JSON's whitespace, after a byte order
+mark: `[` then `{`, the start of an array whose first item is an object.
+It reads no item whole, so a file whose items break later is still
+guessed a table and then says what is wrong ("What isn't a table").
+Leading whitespace past 64 KB is no list. Newline-delimited JSON is not
+guessed a table: telling a first line that is one object from the first
+line of an object over many needs that line read whole, up to
+`SAMPLE_BYTES`, which isn't cheap; it opens as text, and Open as Table
+reads it. An object holding the list (`{"data": [...]}`) is no list
+either: whether it has exactly one such key is known only at its end.
+
+```rust
 pub fn looks_like_records(file: &File) -> io::Result<bool> {
     let mut head = Vec::new();
     let mut f = file;
@@ -1662,7 +1714,9 @@ pub fn looks_like_records(file: &File) -> io::Result<bool> {
 }
 
 const GUESS_BYTES: u64 = 64 << 10;
+```
 
+```rust
 fn not_json(line: u64, what: &str) -> Unfit {
     Unfit::says(format!("It isn't valid JSON: {what} (line {line})."))
 }
@@ -1717,7 +1771,8 @@ one object on one line that the sample's limit stopped (`SAMPLE_BYTES`,
 the lines' error `too_long_to_sample` gives, and no other), with that
 reason and its keys, when it has any; otherwise the lines' error, so a
 short line that is bad JSON, or holds a number too large, says that and
-offers nothing.
+offers nothing. `json_text` then opens an object's one key itself
+(`inside`), so a single key's offer is never shown.
 
 ```rust
 fn one_object(file: &File, at: Mark, lines: Error, stop: &Stop) -> Unfit {

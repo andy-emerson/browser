@@ -558,7 +558,8 @@ One that can't be a table is `not-table`, not `failed`: what the file is
 (`table::Unfit`'s message, inert), and the keys that can open, shown
 inert for the page and kept raw for main (`raw`, never sent: the page
 answers with a key's place in the list). The reader opened with one of
-those keys opens its array.
+those keys opens its array. An object with one such key opens it by
+itself, its key sent inert as `inside`.
 
 ```rust
 #[test]
@@ -597,6 +598,12 @@ fn a_json_array_opens_and_json_that_isnt_a_table_says_so_with_its_keys() {
     assert!(keys.is_empty());
 }
 ```
+
+A reader asked to guess (`Json::Guess`) opens a list of records, and one
+whose later item breaks says so as any asked-for table does; any other
+JSON (newline-delimited, an object holding a list, a list of numbers)
+answers `as-text`, its first reply, and reads no rows. Asked for a table
+(`Json::Table`), newline-delimited JSON opens.
 
 ```rust
 #[test]

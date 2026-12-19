@@ -863,6 +863,12 @@ fn a_json_first_line_over_a_megabyte_opens() {
 }
 ```
 
+Every sampled line's keys give the columns' order, in the order first
+seen: the first line's as written, then each key no earlier line had,
+as the lines bring them (here `q`, then `c` before `a` as the third line
+writes them; Arrow's own order would be `a`, `c`), as an array's items'
+do. A blank line brings nothing.
+
 ```rust
 #[test]
 fn json_lines_columns_are_in_the_order_first_seen() {
@@ -991,8 +997,9 @@ The empty array, and every other JSON that can't be a table, is `Unfit`:
 what the file is, and the keys that can open where there are any. An
 object whose keys hold arrays of objects offers them in its order, each
 once; a key holding an array of numbers, an empty array or an object
-isn't offered. An object on one line too long to sample (over 4 MB)
-says so and offers its keys too, and the key opens; a short one-line
+isn't offered (an object with exactly one such key opens it instead:
+`an_object_with_one_key_holding_rows_opens_that_list`). A key of an
+object on one line over 4 MB opens when named; a short one-line
 object that fails for another reason (bad JSON, a number too large)
 keeps that error and offers nothing. Newline-delimited JSON that breaks on a later line keeps
 the walk's error. `Table::open`'s error is the same message.
@@ -1058,6 +1065,15 @@ fn json_that_cant_be_a_table_says_what_it_is_and_offers_a_way() {
 }
 ```
 
+The best guess for a wrapped list: an object with exactly one key holding
+an array of objects opens that array, and names the key (`inside`),
+whether the object is over lines (other keys there, a list of numbers
+among them, don't count), on one short line, or on one line over 4 MB.
+A one-line object with no such key is still one row, and real
+newline-delimited JSON whose lines each hold such a key is still one
+row a line. Two such keys are offered, not guessed; a key the user
+chose opens unnamed.
+
 ```rust
 #[test]
 fn an_object_with_one_key_holding_rows_opens_that_list() {
@@ -1088,6 +1104,13 @@ fn an_object_with_one_key_holding_rows_opens_that_list() {
     assert_eq!((t.inside(), names(&t)), (None, vec!["b".to_string()]));
 }
 ```
+
+The guess the browser opens a JSON file by (`looks_like_records`): `[`
+then `{` as the first characters that aren't whitespace, after a byte
+order mark, whatever follows (a bad item is the reader's to say). An
+empty file, an empty array, an array of anything but objects first,
+newline-delimited JSON, an object holding a list, a string, and a list
+only past the first 64 KB are not lists of records.
 
 ```rust
 #[test]

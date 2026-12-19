@@ -814,6 +814,14 @@ fn add_open_as_table(menu: &webkit2gtk::ContextMenu, as_table: Rc<dyn Fn()>) {
 }
 ```
 
+`watch_table_menu` puts Open as Text at the end of a JSON file's grid's
+right-click menu, after a line if WebKit's own items are there: chosen,
+it does what the grid view was given (`as_text`, which sends
+`ViewEvent::OpenAsText`, W7), and main shows the page as text. The menu
+is logged (`log_menu`) as a content view's is, so a scenario can choose
+the item by its label; a CSV's grid has no hook, and logs nothing. The
+action holds only what to do, as Open as Table's does.
+
 ```rust
 pub fn watch_table_menu(view: &WebView, as_text: impl Fn() + 'static) {
     use webkit2gtk::{ContextMenuExt, ContextMenuItem};

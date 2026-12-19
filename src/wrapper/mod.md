@@ -541,6 +541,8 @@ What a page's view or shell reports:
 - `OpenAsTable`: the user chose Open as Table from the page's right-click
   menu, which offers it over a page whose address is a local JSON file's
   (`grid::is_json`), for main to show the page in the grid (W6).
+- `OpenAsText`: the user chose Open as Text from a JSON file's grid's
+  right-click menu (Linux), for main to show the page as text (W7).
 - `OpenWeb`: a web address a Markdown page linked to, to open as a new
   lane (D225, D217); main checks it as an address.
 - `MarkdownBehind`: a Markdown file a local web page or a Markdown page
@@ -1241,7 +1243,10 @@ its parser is the grid's (`grid::parse_grid`), a closed set of asks for
 rows and cells that names no file, so a grid can ask only of the file its
 own reader holds (`main.md`, "A table"). Clicks on it are reported like a
 content view's, so a click puts the focus on its place in the row (D38).
-It takes no drops. Everything it shows comes in the reader's replies, as
+It takes no drops. A JSON file's grid (`json`) has Open as Text at the
+end of its right-click menu on Linux (`linux.md`, `watch_table_menu`),
+sending `ViewEvent::OpenAsText`; macOS's grid has no such item yet, only
+the View menu's. Everything it shows comes in the reader's replies, as
 data (`grid::Reply::script`); its setup script is a test hook alone
 (`table_test_hooks`): in a test-hooks build it gives the page a
 `window.makoTally`, which the page calls, if it is there, each time it
