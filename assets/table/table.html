@@ -689,7 +689,7 @@ body { display: flex; flex-direction: column; }
   // Refused: nothing changes (the browser says why in a notice).
   function changed(reply) {
     if (reply.seq !== sortSeq) return;
-    if (reply.type === "sorted" || reply.type === "filtered") forget();
+    if (reply.type === "sorted" || reply.type === "filtered") forgetHeld();
     changing = false;
     $("busy").textContent = "";
     if (reply.type === "sorted") {
@@ -775,7 +775,7 @@ body { display: flex; flex-direction: column; }
 
   // The rows' data changed (a sort or a filter): the value held is no
   // longer the cell's, so the box goes until the selected cell's comes.
-  function forget() {
+  function forgetHeld() {
     held = null;
     fit = null;
     hideBox();
