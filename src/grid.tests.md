@@ -193,6 +193,7 @@ fn the_table_card_s_extensions_are_the_ones_that_open_by_themselves() {
     for ext in OPENS_BY_ITSELF {
         assert!(opens_by_itself(Path::new(&format!("a.{ext}"))), "{ext}");
     }
+    assert_eq!(TABLE_CARD.split_last(), Some((&"json", OPENS_BY_ITSELF)));
     for ext in ["csv", "tsv", "parquet", "pq", "arrow", "ipc", "feather", "json", "ndjson", "jsonl"] {
         let named = Path::new(&format!("a.{ext}")).to_path_buf();
         assert_eq!(opens_by_itself(&named), OPENS_BY_ITSELF.contains(&ext), "{ext}");
@@ -616,7 +617,18 @@ fn a_guessed_json_file_opens_only_if_it_is_a_list_of_records() {
     };
     assert!(matches!(guessed("rows.json", "[\n {\"a\": 1}\n]"), Reply::Opened { .. }));
     assert!(matches!(guessed("bad.json", "[{\"a\": 1},\n 5]"), Reply::NotTable { .. }), "a list that breaks later says so");
-    for (name, body) in [("lines.json", "{\"a\": 1}\n{\"a\": 2}\n"), ("api.json", "{\"data\": [{\"a\": 1}]}"), ("n.json", "[1]")] {
+    for body in ["{\"data\": [{\"a\": 1}, {\"a\": 2}]}\n", "\u{FEFF}{\n  \"count\": 2,\n  \"data\": [\n    {\"a\": 1},\n    {\"a\": 2}\n  ]\n}\n"] {
+        let reply = guessed("wrapped.json", body);
+        let Reply::Opened { inside, .. } = reply else { panic!("{body:?}: {reply:?}") };
+        assert_eq!(inside.as_deref(), Some("data"), "{body:?}");
+    }
+    for (name, body) in [
+        ("lines.json", "{\"a\": 1}\n{\"a\": 2}\n"),
+        ("listed.json", "{\"data\": [{\"a\": 1}]}\n{\"data\": [{\"a\": 2}]}\n"),
+        ("two.json", "{\"a\": [{\"x\": 1}], \"b\": [{\"y\": 2}]}"),
+        ("plain.json", "{\n \"a\": 1\n}"),
+        ("n.json", "[1]"),
+    ] {
         let reply = guessed(name, body);
         assert_eq!(reply, Reply::AsText { name: name.to_string() }, "{name}");
         assert!(reply.script().contains(r#""type":"as-text""#));

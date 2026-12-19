@@ -275,12 +275,12 @@ patterns.
 #[test]
 fn the_table_card_s_filter_shows_its_files_in_any_case() {
     on_gtk_thread(|| {
-        let filter = only_these(mako::grid::OPENS_BY_ITSELF);
+        let filter = only_these(mako::grid::TABLE_CARD);
         let shows = |name: &str| filter.filter(&gtk::FileFilterInfo::new(None, None, Some(name), None));
-        for name in ["data.csv", "DATA.CSV", "Data.Csv", "t.PaRqUeT", "t.Pq", "t.Arrow", "t.IPC", "t.feather"] {
+        for name in ["data.csv", "DATA.CSV", "Data.Csv", "t.PaRqUeT", "t.Pq", "t.Arrow", "t.IPC", "t.feather", "data.json", "Data.JSON"] {
             assert!(shows(name), "{name} is shown");
         }
-        for name in ["data.json", "data.csv.txt", "csv", "data.md", "data.cs"] {
+        for name in ["data.jsonl", "data.ndjson", "data.csv.txt", "csv", "data.md", "data.cs"] {
             assert!(!shows(name), "{name} is not shown");
         }
     });

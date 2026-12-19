@@ -3519,7 +3519,7 @@ impl Browser {
             }
             LauncherMessage::OpenTable {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "OpenTable" });
-                self.pick_file(id, "Open Table", grid::OPENS_BY_ITSELF);
+                self.pick_file(id, "Open Table", grid::TABLE_CARD);
             }
             LauncherMessage::Terminal {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });

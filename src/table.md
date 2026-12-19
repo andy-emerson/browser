@@ -1714,6 +1714,22 @@ pub fn looks_like_records(file: &File) -> io::Result<bool> {
 }
 
 const GUESS_BYTES: u64 = 64 << 10;
+
+pub fn holds_one_list(file: &File, stop: &Stop) -> bool {
+    let mut start = Mark { offset: 0, line: 1 };
+    let mut bom = [0u8; 3];
+    let mut f = file;
+    if f.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
+    if f.read(&mut bom).is_ok_and(|n| n == 3) && bom == *b"\xEF\xBB\xBF" {
+        start.offset = 3;
+    }
+    match next_byte(file, start) {
+        Ok(Some((b'{', at))) => scan_object(file, at, None, stop).is_ok_and(|o| o.more.is_none() && o.keys.len() == 1),
+        _ => false,
+    }
+}
 ```
 
 ```rust

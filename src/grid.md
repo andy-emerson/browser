@@ -101,6 +101,8 @@ whose file picker shows only such files (`main.md`, "The drop card").
 
 ```rust
 pub const OPENS_BY_ITSELF: &[&str] = &["csv", "tsv", "parquet", "pq", "arrow", "ipc", "feather"];
+
+pub const TABLE_CARD: &[&str] = &["csv", "tsv", "parquet", "pq", "arrow", "ipc", "feather", "json"];
 ```
 
 ## The page's messages
@@ -1339,7 +1341,9 @@ fn serve(
         Some(reach) => reach.opened().ok_or_else(|| table::Error("the file couldn't be read".into())),
     };
     let opened = match (file, Format::from_path(path)) {
-        (Ok(file), Some(Format::Ndjson)) if *json == Json::Guess && !table::looks_like_records(&file).unwrap_or(false) => {
+        (Ok(file), Some(Format::Ndjson))
+            if *json == Json::Guess && !(table::looks_like_records(&file).unwrap_or(false) || table::holds_one_list(&file, &stop)) =>
+        {
             return reply(Reply::AsText { name });
         }
         (Ok(file), Some(Format::Ndjson)) => match Table::open_json(file, if let Json::Key(key) = json { Some(key) } else { None }, &stop) {

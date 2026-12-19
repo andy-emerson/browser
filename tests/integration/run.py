@@ -43022,6 +43022,8 @@ def scenario_table_json_array():
     results = [{"id": 1, "city": "Oslo"}, {"id": 2, "city": "Lima"}, {"id": 3, "city": "Rome"}]
     wrapped = folder / "wrapped.json"
     wrapped.write_text(json.dumps({"count": 3, "results": results, "meta": {"page": 1}}, indent=2))
+    one_line = folder / "oneline.json"
+    one_line.write_text(json.dumps({"data": results}) + "\n")
     api = folder / "api.json"
     api.write_text(json.dumps({"count": 3, "results": results, "errors": [{"code": 7}], "meta": {"page": 1}}, indent=2))
     numbers = folder / "numbers.json"
@@ -43083,12 +43085,17 @@ def scenario_table_json_array():
         t = g and grid_filter_typed(st, wid, g, "team = 'Run'", "filter on team")
         seen["filtered"] = t and grid_sorted(st, "e1", t, "filtered on team", kind="filtered")
         # 3. wrapped.json: its one list opens, and the page says so.
-        t = as_table(st, wid, wrapped, "wrapped.json")
-        w = t and table_reply("e1", "opened", t, "wrapped.json: opened")
+        t, w = table_typed(st, wrapped, "e1", "wrapped.json")
+        seen["wrapped pages"] = [e["detail"]["kind"] for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] == "entry-opened"]
         seen["wrapped"] = w and w["detail"]
         seen["wrapped view"] = w and grid_named(st, "wrapped first", "A1")
+        t, w = table_typed(st, one_line, "e1", "oneline.json")
+        seen["one line"] = w and w["detail"]
+        seen["one line view"] = w and grid_named(st, "one line first", "A1")
         # api.json, two keys: the solve-loudly page, then a key as the table.
+        t0 = time.time()
         t = as_table(st, wid, api, "api.json")
+        seen["api guessed"] = t and table_reply("e1", "as-text", t0, "api.json guessed as text")
         seen["api"] = t and unfit_page(st, t, "api.json")
         if seen["api"]:
             # The shot waits for a drawing after the mark: a click on the
@@ -43174,10 +43181,15 @@ def scenario_table_json_array():
     ways = [(w["mako"], w["text"]) for w in ag.get("ways") or []]
     wv = seen.get("wrapped view") or {}
     wc = grid_cells(wv)
-    check(f"{label}: an object whose one key holds a list of objects opens that list, and the message line says so",
-          (seen.get("wrapped") or {}).get("columns") == 2 and [wc.get((r, 1)) for r in range(3)] == ["Oslo", "Lima", "Rome"]
+    ov = seen.get("one line view") or {}
+    check(f"{label}: a one-line object whose one key holds a list of objects opens that list by itself, and says so",
+          (seen.get("one line") or {}).get("columns") == 2 and [grid_cells(ov).get((r, 1)) for r in range(3)] == ["Oslo", "Lima", "Rome"]
+          and ov.get("note") == "Showing “data”, the list inside this file", (seen.get("one line"), ov.get("note")))
+    check(f"{label}: an object over lines whose one key holds a list of objects opens that list by itself, and the message line says so",
+          seen.get("wrapped pages") == ["table"] and (seen.get("wrapped") or {}).get("columns") == 2 and [wc.get((r, 1)) for r in range(3)] == ["Oslo", "Lima", "Rome"]
           and wv.get("note") == "Showing “results”, the list inside this file",
           ((seen.get("wrapped") or {}).get("columns"), [wc.get((r, 1)) for r in range(3)], wv.get("note")))
+    check(f"{label}: a JSON object with two such keys opens as text by itself (the reader's guess: as-text)", bool(seen.get("api guessed")))
     check(f"{label}: a JSON object with two such keys shows the solve-loudly page: what it is, the keys that can be a table, and its ways forward",
           (a.get("reply") or {}).get("keys") == 2 and ag.get("heading") == "This file can’t be shown as a table"
           and ag.get("file") == "api.json" and (ag.get("message") or "").startswith("It holds one JSON object, not rows of data.")
@@ -43313,7 +43325,7 @@ def scenario_table_scroll():
 
 
 # The extensions the Table card's picker shows (grid.md, OPENS_BY_ITSELF).
-TABLE_CARD_ONLY = ["csv", "tsv", "parquet", "pq", "arrow", "ipc", "feather"]
+TABLE_CARD_ONLY = ["csv", "tsv", "parquet", "pq", "arrow", "ipc", "feather", "json"]
 
 
 def table_opened(entry, url, after, what):
@@ -43463,7 +43475,7 @@ def scenario_table_ways_in():
     check(f"{label}: a CSV dropped on the launcher opens in the grid", seen.get("dropped") is True and bool(seen.get("drop")))
     check(f"{label}: a Parquet file picked from the drop card opens in the grid", bool(seen.get("pick")))
     hook = (seen.get("hook") or {}).get("detail") or {}
-    check(f"{label}: the Table card asks for the picker showing table files only (CSV, Parquet, Arrow)",
+    check(f"{label}: the Table card asks for the picker showing table files only (CSV, TSV, Parquet, Arrow and JSON)",
           bool(seen.get("asked")) and hook.get("only") == TABLE_CARD_ONLY, hook)
     check(f"{label}: an Arrow file picked from the Table card opens in the grid", bool(seen.get("card")))
     check(f"{label}: the Table card names the formats it opens, TSV among them",
