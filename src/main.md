@@ -12101,6 +12101,7 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
                                       field: q('#filter') ? Math.round(q('#filter').getBoundingClientRect().left) : null } : null, \
              grid_top: q('#grid') ? q('#grid').getBoundingClientRect().top : null, \
              note_buttons: [...document.querySelectorAll('#note button')].map((b) => b.textContent), \
+             note_isolated: [...document.querySelectorAll('#note *')].filter((el) => el.tagName !== 'BUTTON' && getComputedStyle(el).unicodeBidi === 'isolate').map((el) => el.textContent), \
              note_button_rects: [...document.querySelectorAll('#note button')].map((b) => (({ x, y, width, height }) => [x, y, width, height])(b.getBoundingClientRect())), \
              suggest: q('#suggest') ? { open: !q('#suggest').hidden, expanded: q('#filter').getAttribute('aria-expanded'), \
                  activedescendant: q('#filter').getAttribute('aria-activedescendant'), role: q('#filter').getAttribute('role'), \

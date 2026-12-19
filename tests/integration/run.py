@@ -44531,6 +44531,8 @@ def scenario_table_queries():
           bool(seen.get("forget")) and seen.get("forgot file") == ["city = '5'", "city = 'Oslo'"]
           and "Removed the saved query n >= 10." in (fg.get("note") or "") and fg.get("note_buttons") == ["Undo"],
           (seen.get("forgot file"), fg.get("note"), fg.get("note_buttons")))
+    check(f"{label}: the removed query's text in that line is isolated for direction, as the suggestions' are",
+          fg.get("note_isolated") == ["n >= 10"], fg.get("note_isolated"))
     check(f"{label}: Undo puts it back where it was", bool(seen.get("restore"))
           and seen.get("restored file") == ["n >= 10", "city = '5'", "city = 'Oslo'"], seen.get("restored file"))
     check(f"{label}: Shift+Delete removes the active suggestion from the keyboard",

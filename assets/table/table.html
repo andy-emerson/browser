@@ -1087,6 +1087,11 @@ body { display: flex; flex-direction: column; }
       const text = document.createElement("span");
       text.textContent = line.text;
       div.append(text);
+      if (typeof line.quoted === "string") {
+        const quoted = document.createElement("bdi");
+        quoted.textContent = line.quoted;
+        div.append(quoted, line.after || "");
+      }
       for (const b of line.buttons) {
         const button = document.createElement("button");
         button.type = "button";
@@ -1279,7 +1284,7 @@ body { display: flex; flex-direction: column; }
   function forget(text) {
     send({ type: "forget", text });
     saved = saved.filter((q) => q.text !== text);
-    undo = { text: `Removed the saved query ${text}.`, buttons: [{ label: "Undo", act: () => {
+    undo = { text: "Removed the saved query ", quoted: text, after: ".", buttons: [{ label: "Undo", act: () => {
       send({ type: "restore", text });
       undo = null;
       say(noted);
