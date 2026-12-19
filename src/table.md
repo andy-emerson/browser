@@ -2920,10 +2920,6 @@ impl Pool {
 
 pub const SORT_HEADROOM: f64 = 2.0;
 
-pub fn reserve_sort(estimate: u64) -> std::result::Result<Reservation<'static>, NotHeld> {
-    MEMORY.reserve_within(estimate, available_memory()?, SORT_HEADROOM)
-}
-
 pub const STOPPED: &str = "the read was stopped: its page is gone";
 
 #[derive(Debug, Clone, Default)]

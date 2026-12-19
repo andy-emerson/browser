@@ -4065,7 +4065,7 @@ impl NoticeKind {
             | NoticeKind::ErrorPageUnshown { .. }
             | NoticeKind::SignInSent { .. }
             | NoticeKind::ShellFellBack { .. }
-            | NoticeKind::FileLinkAsk { .. } => SettingsTab::General,
+            | NoticeKind::FileLinkAsk { .. }
             | NoticeKind::TableNotSorted(_)
             | NoticeKind::TableNotFiltered(_) => SettingsTab::General,
         }
