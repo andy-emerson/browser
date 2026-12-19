@@ -16081,3 +16081,122 @@ fn a_file_link_question_is_a_notice_with_open_and_dismiss_while_it_is_current() 
     assert_eq!(notices.act(id, NoticeAction::DismissLink), Some(NoticeAction::DismissLink));
 }
 ```
+
+## The saved queries (W7 task 6)
+
+A query run again isn't added twice: it moves to the end, the most
+recent, keeping its name; a new one is named by its text. `remove` says
+where a query was, and `restore` puts it back there, unless its text is
+in the list again. This fails if a text is kept twice, or the order
+isn't recency.
+
+```rust
+#[test]
+fn saved_queries_are_kept_once_in_order_of_use() {
+    let mut q = Queries::default();
+    for text in ["a = 1", "b = 2", "c = 3", "a = 1"] {
+        q.used(text);
+    }
+    let texts = |q: &Queries| q.list().iter().map(|x| x.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&q), ["b = 2", "c = 3", "a = 1"]);
+    assert!(q.list().iter().all(|x| x.name == x.text));
+    let (at, removed) = q.remove("c = 3").expect("there");
+    assert_eq!((at, texts(&q)), (1, vec!["b = 2".to_string(), "a = 1".to_string()]));
+    assert!(q.remove("c = 3").is_none(), "not there twice");
+    assert!(q.restore(at, removed.clone()));
+    assert_eq!(texts(&q), ["b = 2", "c = 3", "a = 1"], "back where it was");
+    let (at, removed) = q.remove("c = 3").unwrap();
+    q.used("c = 3");
+    assert!(!q.restore(at, removed), "run again since: not put back twice");
+    assert_eq!(texts(&q), ["b = 2", "a = 1", "c = 3"]);
+    let (_, last) = q.remove("c = 3").unwrap();
+    q.remove("b = 2");
+    assert!(q.restore(9, last), "a place past the end is the end");
+    assert_eq!(texts(&q), ["a = 1", "c = 3"]);
+}
+```
+
+`queries.toml` is version 1, one `[[query]]` per query, oldest first,
+read back the same; an empty list is the version alone. Another version,
+an unknown key, a blank text or a text twice is damaged. No file is no
+queries and reading writes nothing; a change is written, an unchanged
+list isn't, and no temporary file is left. A damaged file is set aside
+as the favorites' is, kept whole, the list empty, with a notice; a
+folder in its place is set aside too.
+
+```rust
+#[test]
+fn the_queries_file_is_written_read_and_set_aside_when_damaged() {
+    let mut q = Queries::default();
+    assert_eq!(q.to_toml(), "version = 1\n");
+    q.used("city = 'Oslo'");
+    q.used("n > \"5\"");
+    let text = q.to_toml();
+    assert!(text.starts_with("version = 1\n") && text.find("Oslo").unwrap() < text.find("n > ").unwrap(), "{text}");
+    assert_eq!(Queries::from_toml(&text), Ok(q.clone()));
+    for bad in [
+        "version = 2\n",
+        "version = 1\n[[query]]\nname = \"a\"\ntext = \"a = 1\"\nstar = true\n",
+        "version = 1\n[[query]]\nname = \"a\"\ntext = \" \"\n",
+        "version = 1\n[[query]]\nname = \"a\"\ntext = \"a = 1\"\n[[query]]\nname = \"b\"\ntext = \"a = 1\"\n",
+        "version = 1\n[[query]]\ntext = \"a = 1\"\n",
+        "not toml",
+    ] {
+        assert!(Queries::from_toml(bad).is_err(), "{bad}");
+    }
+
+    let dir = favorites_folder("queries");
+    let (mut file, read, aside) = QueriesFile::read(&dir);
+    assert!(aside.is_none() && read.list().is_empty());
+    assert!(!dir.join("queries.toml").exists(), "reading writes nothing");
+    assert!(matches!(file.save(&q), Saved::Written));
+    assert!(matches!(file.save(&q), Saved::Unchanged));
+    let (_, again, aside) = QueriesFile::read(&dir);
+    assert!(aside.is_none());
+    assert_eq!(again, q);
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["queries.toml"], "no temporary file is left");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = favorites_folder("queries-damaged");
+    let damaged = "version = 7\n";
+    std::fs::write(dir.join("queries.toml"), damaged).unwrap();
+    let (mut file, read, aside) = QueriesFile::read(&dir);
+    let aside = aside.expect("set aside");
+    assert!(aside.saving && read.list().is_empty());
+    assert!(aside.notice.contains("saved queries couldn't be read") && aside.notice.contains("queries.toml.damaged-"), "{}", aside.notice);
+    assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), damaged, "kept whole");
+    assert!(matches!(file.save(&q), Saved::Written));
+    assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), damaged, "never written over");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = favorites_folder("queries-folder");
+    std::fs::create_dir(dir.join("queries.toml")).unwrap();
+    let (_, read, aside) = QueriesFile::read(&dir);
+    assert!(aside.expect("a folder in its place is set aside too").kept.is_dir() && read.list().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+A damaged `queries.toml`'s reason names a line or a query's place,
+never a query's text, so the pane's notice can't carry one.
+
+```rust
+#[test]
+fn a_damaged_queries_files_reason_quotes_no_query() {
+    for (bad, why) in [
+        ("version = 1\n[[query]]\nname = \"secret\"\ntext = \"secret\"\n[[query]]\nname = \"secret\"\ntext = \"secret\"\n", "query 2 is in the list twice"),
+        ("version = 1\n[[query]]\nname = \"secret\"\ntext = \"secret\"\nsecret = true\n", "at line 5"),
+        ("version = 1\n\n[[query]]\nname = \"secret\ntext = \"secret\"\n", "at line 4"),
+    ] {
+        let reason = Queries::from_toml(bad).unwrap_err().0;
+        assert!(reason.contains(why) && !reason.contains("secret"), "{reason}");
+    }
+    let dir = favorites_folder("queries-quiet");
+    std::fs::write(dir.join("queries.toml"), "version = 1\n[[query]]\nname = \"secret\"\ntext = \"secret\"\nsecret = 1\n").unwrap();
+    let (_, _, aside) = QueriesFile::read(&dir);
+    let notice = aside.expect("set aside").notice;
+    assert!(!notice.contains("secret"), "{notice}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```

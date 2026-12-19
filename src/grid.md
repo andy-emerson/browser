@@ -116,6 +116,10 @@ ready, and ask for:
   the choices the user just made in the message line (`choose`, none
   unless a button was pressed: a column and `numbers`, `booleans`,
   `text`, `number` or `forget`). Its length is bounded only by the message's;
+- `forget`: remove the saved query whose text is `text` (its × in the
+  suggestions), and `restore`: put back the one this page last removed,
+  if its text is `text` (Undo). Main answers both ("Saved queries");
+  neither goes to the reader.
 - `cancel`: stop the filter asked for as `seq` (Escape while it runs).
   Main passes it on only for the filter it last saw asked
   (`TableView::filtering`, `main.md`) and gives it to the reader at once
@@ -142,6 +146,8 @@ pub enum GridMessage {
         choose: Vec<Chosen>,
     },
     Cancel { seq: u64 },
+    Forget { text: String },
+    Restore { text: String },
 }
 ```
 
@@ -361,7 +367,7 @@ page shows each question in the message line under the bar with its
 choices as buttons, and a button asks for the filter again with the
 choice (`choose`). `Sheet` keeps each column's choice for the page's
 life (`choices`: in the reader, so never saved, and gone when the page
-is), applies it to every later filter on the column, and says so each
+is; a filter that is stopped keeps none it brought, "The reader"), applies it to every later filter on the column, and says so each
 time in `filtered` (`Said`), where the page shows it with a Change
 button that forgets it and asks again. A choice that rewrites the value
 (quotes put on or taken off) comes back as the text that ran
@@ -497,6 +503,7 @@ arrows do (they move the selected cell, D258), so it isn't done.
 pub trait Sorts: Source {
     fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld>;
     fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop, choose: &[Chosen]) -> Result<Filtered, NotFiltered>;
+    fn settle(&mut self, done: bool, stopped: bool);
     fn unread(&mut self, columns: &[usize]) -> Vec<Unread>;
 }
 
@@ -568,8 +575,16 @@ pub struct Sheet {
     unread: std::collections::HashMap<(usize, Option<ReadAs>), arrow_buffer::BooleanBuffer>,
     pool: &'static table::Pool,
     held: Option<Held>,
+    before: Option<Before>,
+    chosen_before: Option<table::Choices>,
     #[cfg(feature = "test-hooks")]
     fault: (usize, Option<usize>),
+}
+
+enum Before {
+    Unheld,
+    Whole(Held),
+    Parts { keys: Vec<SortKey>, kept: Option<Option<Vec<u32>>>, sorted: Option<Vec<u32>> },
 }
 
 struct Held {
@@ -593,6 +608,8 @@ impl Sheet {
             table,
             pool: &table::MEMORY,
             held: None,
+            before: None,
+            chosen_before: None,
             #[cfg(feature = "test-hooks")]
             fault: (0, None),
         }
@@ -622,7 +639,7 @@ impl Sheet {
             None => self.held.as_ref().is_some_and(|h| h.kept.is_some()),
         };
         if keys.is_empty() && !filtered {
-            self.held = None;
+            self.before = Some(self.held.take().map_or(Before::Unheld, Before::Whole));
             return Ok(at.map_or(0, |at| at as usize));
         }
         let stop = self.table.stop().clone();
@@ -632,7 +649,7 @@ impl Sheet {
                 #[cfg(feature = "test-hooks")]
                 fault(&mut self.fault);
                 held.arranged(keys, filter, &stop, self.pool).map(|arranged| {
-                    held.apply(keys, arranged);
+                    self.before = Some(held.apply(keys, arranged));
                     place(held)
                 })
             }
@@ -645,6 +662,7 @@ impl Sheet {
                     held.apply(keys, arranged);
                     let at = place(&held);
                     self.held = Some(held);
+                    self.before = Some(Before::Unheld);
                     at
                 })
             }
@@ -657,12 +675,9 @@ impl Sheet {
 }
 
 impl Held {
-    fn apply(&mut self, keys: &[SortKey], arranged: Arranged) {
-        if let Some(kept) = arranged.kept {
-            self.kept = kept;
-        }
-        self.keys = keys.to_vec();
-        self.sorted = arranged.sorted;
+    fn apply(&mut self, keys: &[SortKey], arranged: Arranged) -> Before {
+        let kept = arranged.kept.map(|kept| std::mem::replace(&mut self.kept, kept));
+        Before::Parts { keys: std::mem::replace(&mut self.keys, keys.to_vec()), kept, sorted: std::mem::replace(&mut self.sorted, arranged.sorted) }
     }
 
     fn order(&self) -> &[u32] {
@@ -769,7 +784,28 @@ impl Sheet {
 
 impl Sorts for Sheet {
     fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld> {
-        self.arrange(keys, None, row)
+        let sorted = self.arrange(keys, None, row);
+        self.before = None;
+        sorted
+    }
+
+    fn settle(&mut self, done: bool, stopped: bool) {
+        if let Some(choices) = self.chosen_before.take().filter(|_| stopped) {
+            self.choices = choices;
+        }
+        match (self.before.take(), done && !stopped) {
+            (_, true) | (None, false) => {}
+            (Some(Before::Unheld), false) => self.held = None,
+            (Some(Before::Whole(held)), false) => self.held = Some(held),
+            (Some(Before::Parts { keys, kept, sorted }), false) => {
+                if let Some(held) = &mut self.held {
+                    (held.keys, held.sorted) = (keys, sorted);
+                    if let Some(kept) = kept {
+                        held.kept = kept;
+                    }
+                }
+            }
+        }
     }
 
     fn unread(&mut self, columns: &[usize]) -> Vec<Unread> {
@@ -782,6 +818,7 @@ impl Sorts for Sheet {
     }
 
     fn filter(&mut self, text: &str, row: usize, cancel: &table::Stop, choose: &[Chosen]) -> Result<Filtered, NotFiltered> {
+        self.chosen_before = Some(self.choices.clone());
         for chosen in choose {
             match chosen.choice {
                 Chose::Numbers => self.choices.insert(chosen.column, Choice::Numbers),
@@ -906,7 +943,10 @@ own:
   gives it (Parquet and Arrow IPC; `rows`, none for CSV and JSON until
   counted), and the reader's cut, `limit` (`table::MAX_CHARS`), which
   the page says for a screen reader of a value it cut ("more than 10,000
-  characters");
+  characters"); and, for main
+  alone, never sent to the page (`#[serde(skip)]`), the columns' names
+  as the file has them (`names`), which saved queries are fitted to
+  ("Saved queries");
 - `failed`: the file couldn't be opened (a bad, truncated or wrong-format
   file, a file not there), with the reader's error: the page shows its
   error page instead of the grid;
@@ -943,7 +983,9 @@ own:
   the bar says it, and nothing else changes;
 - `filter-refused`: a `filter` ask refused, with why, as `sort-refused`
   is, and said in a notice the same way;
-- `filter-stopped`: a `filter` ask cancelled: nothing changes.
+- `filter-stopped`: a `filter` ask cancelled, before it ended or as it
+  did (above, `filtered`): nothing changes, its rows nor the choices it
+  brought (`choose`), which are kept only when it isn't stopped.
 
 `script` is each as the page's own call, `window.mako.take`, with the
 reply as JSON, which is a JavaScript expression: its strings can hold no
@@ -960,7 +1002,15 @@ pub struct Column {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Reply {
-    Opened { name: String, format: &'static str, columns: Vec<Column>, rows: Option<usize>, limit: usize },
+    Opened {
+        name: String,
+        format: &'static str,
+        columns: Vec<Column>,
+        rows: Option<usize>,
+        limit: usize,
+        #[serde(skip)]
+        names: Vec<String>,
+    },
     Failed { name: String, message: String },
     Refused { name: String, message: String },
     Counted { rows: usize },
@@ -987,6 +1037,46 @@ impl Reply {
         let json = serde_json::to_string(self).expect("a reply is strings and numbers");
         format!("window.mako && window.mako.take({json});")
     }
+}
+```
+
+## Saved queries
+
+The filters that ran are kept as saved queries (W7 task 6; main keeps
+the list, `ui::Queries`), and every table's page is sent them all, for
+the suggestions under its filter field. `suggestions` orders them for
+one table, whose columns are `columns`, the file's own names (not those
+the grid shows, made inert and cut: a name of 250 characters, or one
+holding a control character, is named whole in a query that runs):
+first those that fit it
+(`table::query_fits`), then the rest, each with why not (`reason`);
+within each, the most recent first (`queries` is oldest first, as the
+file is). `queries_script` is the list as the page's own call, as a
+reply is (`queries`).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Suggestion {
+    pub text: String,
+    pub fits: bool,
+    pub reason: Option<String>,
+}
+
+pub fn suggestions<'a>(queries: impl DoubleEndedIterator<Item = &'a str>, columns: &[&str]) -> Vec<Suggestion> {
+    let (mut fit, mut rest) = (Vec::new(), Vec::new());
+    for text in queries.rev() {
+        match table::query_fits(text, columns) {
+            Ok(()) => fit.push(Suggestion { text: text.to_string(), fits: true, reason: None }),
+            Err(why) => rest.push(Suggestion { text: text.to_string(), fits: false, reason: Some(inert(&why)) }),
+        }
+    }
+    fit.extend(rest);
+    fit
+}
+
+pub fn queries_script(list: &[Suggestion]) -> String {
+    let json = serde_json::json!({ "type": "queries", "list": list });
+    format!("window.mako && window.mako.take({json});")
 }
 ```
 
@@ -1204,13 +1294,14 @@ fn serve(
         .iter()
         .map(|f| Column { name: shown(f.name()), kind: inert(&f.data_type().to_string()), numeric: f.data_type().is_numeric() })
         .collect();
+    let names = table.schema().fields().iter().map(|f| f.name().clone()).collect();
     let format = match table.format() {
         Format::Csv => "CSV",
         Format::Parquet => "Parquet",
         Format::Ndjson => "JSON",
         Format::Ipc => "Arrow",
     };
-    reply(Reply::Opened { name: name.clone(), format, columns, rows, limit: table::MAX_CHARS });
+    reply(Reply::Opened { name: name.clone(), format, columns, rows, limit: table::MAX_CHARS, names });
     answer(&mut Sheet::new(table), &name, rows.is_some(), cancels, asks, reply);
 }
 ```
@@ -1282,7 +1373,7 @@ fn answer(
                     reply(done);
                 }
                 GridMessage::Cancel { seq } => cancels.cancel(seq),
-                GridMessage::Ready {} => {}
+                GridMessage::Ready {} | GridMessage::Forget { .. } | GridMessage::Restore { .. } => {}
             }
         }
         if let Some(GridMessage::Cell { seq, row, col }) = cell {
@@ -1309,8 +1400,22 @@ fn answer(
 `sorted` answers one `sort`: the click's next state of `Sort`, kept only
 if the source sorts by it. `filtered` answers one `filter`, under its
 own cancel (`Cancels::start`); a panic on its path is caught as a
-sort's is, and a filter that ended in an error after its cancel was set
-is answered `filter-stopped`. `Sheet::filter` puts its reader's own
+sort's is, and a filter whose cancel is set when it ends, in an error
+or done (a cancel that came after its last stop check), is answered
+`filter-stopped`. One done is then undone: `Sheet::arrange` keeps what
+the new rows and order replaced (`Before`: none held, the held table
+whole for a clear, or its keys, rows and order), and `Sorts::settle`
+puts that back, or drops it once the filter is answered `filtered`.
+The choices the filter brought (`choose`) are recorded as it starts,
+and the ones before them kept too (`chosen_before`): a stopped filter
+puts those back, so the column it answered is unanswered again; one
+that ends otherwise, a failure or a question about another column
+included, keeps its answers, so the page isn't asked the same question
+twice. So a stopped filter is never reported filtered, the reader's
+rows and choices are those it had, and main never saves it as a query.
+A cancel that comes after that last look finds the filter answered
+`filtered`, and main saves it; the clear the page sends with every
+cancel follows it. `Sheet::filter` puts its reader's own
 stop back on the table on every path out, a panic in the work included
 (caught, put back, and resumed for `filtered` to answer). A sort's
 answer carries the unread cells of its key columns (`Sorts::unread`),
@@ -1344,9 +1449,11 @@ fn filtered(source: &mut impl Sorts, cancels: &Cancels, name: &str, seq: u64, te
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.filter(text, row, &cancel, choose)));
     cancels.end();
     let done = done.unwrap_or_else(|_| Err(NotFiltered::NotHeld(NotHeld::Failed(table::Error(FILTER_PANICKED.into())))));
+    let stopped = cancel.stopped();
+    source.settle(done.is_ok(), stopped);
     match done {
+        _ if stopped => Reply::FilterStopped { seq },
         Ok(Filtered { row, rows, total, text, said, unread }) => Reply::Filtered { seq, rows, total, row, text, said, unread },
-        Err(_) if cancel.stopped() => Reply::FilterStopped { seq },
         Err(NotFiltered::Asked(asked)) => Reply::FilterAsked { seq, asked },
         Err(NotFiltered::Wrong(e)) => Reply::FilterFailed { seq, message: inert(&e.0) },
         Err(NotFiltered::NotHeld(e)) => Reply::FilterRefused { seq, message: inert(&e.message(name)) },

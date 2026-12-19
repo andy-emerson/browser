@@ -2331,10 +2331,14 @@ that doesn't parse, text after the condition, no such column (and the
 single-quotes hint), two columns, NULL, every form outside the subset
 (cut when long), ILIKE, LIKE on a column that isn't text or without a
 quoted pattern, a long ESCAPE, and nesting too deep. A value its column
-can't read is an error from the `Table`, before it is read whole. The
-longest text a page can send runs on a default 2 MiB stack, and is
-refused, without overflowing, when the whole of it is compared with a
-value. Through the text, a CSV file's columns compare as their types.
+can't read is an error from the `Table`, before it is read whole. On a
+512 KiB stack, the deepest text accepted (`MAX_FILTER_PARTS`: an OR run
+of 1,000 terms, or a `+` chain of 1,999) parses, filters, fits and
+drops, and is refused in words, without overflowing, when the whole of
+it is compared with a value; one part more, the longest text a page can
+send, and a run of 20,000 terms are refused as too long before they are
+parsed, as filters and as saved queries. Without the bound, the 20,000
+terms overflow that stack. Through the text, a CSV file's columns compare as their types.
 
 ```rust
 fn filter_schema() -> Schema {
@@ -2472,29 +2476,52 @@ fn a_value_not_of_its_column_s_type_is_an_error_before_the_table_is_read() {
 
 ```rust
 #[test]
-fn the_longest_filter_a_page_can_send_runs_on_a_default_stack() {
+fn the_deepest_filter_accepted_runs_on_a_small_stack_and_a_longer_one_is_refused() {
     let dir = folder("filter-long");
     let path = dir.join("t.csv");
     std::fs::write(&path, "n,name\n1,a\n2,b\n3,c\n").unwrap();
-    let mut text = String::from("n=3");
-    while text.len() + 7 < crate::ui::MAX_MESSAGE_BYTES {
-        text.push_str(" OR n=9");
+    // The deepest each way the cap allows: an OR run of 1,000 terms (two
+    // parts a term, "=" and OR, but the first's OR), and a chain of 1,999
+    // "+" after "=" (one level a part, the deepest per part).
+    let or = |terms: usize| format!("n=3{}", " OR n=9".repeat(terms - 1));
+    let plus = |signs: usize| format!("n = 1{}", " + 1".repeat(signs));
+    let (deepest_or, deepest_plus) = (or(MAX_FILTER_PARTS.div_ceil(2)), plus(MAX_FILTER_PARTS - 1));
+    let (longer_or, longer_plus) = (or(MAX_FILTER_PARTS.div_ceil(2) + 1), plus(MAX_FILTER_PARTS));
+    // What overflowed a 2 MiB stack on a Mac, and this one anywhere, once parsed.
+    let deep = or(20_000);
+    let mut page = String::from("n=3");
+    while page.len() + 7 < crate::ui::MAX_MESSAGE_BYTES {
+        page.push_str(" OR n=9");
     }
     let (t, whole) = held_whole(&path);
     let schema = t.schema().clone();
-    let (kept, wrapped) = std::thread::Builder::new()
-        .stack_size(2 << 20)
+    let small = std::thread::Builder::new()
+        .stack_size(512 << 10)
         .spawn(move || {
-            let filter = parse_filter(&text, &schema).unwrap().unwrap();
+            let filter = parse_filter(&deepest_or, &schema).unwrap().unwrap();
             let kept = whole.filtered(&filter).unwrap();
             drop(filter);
-            (kept, parse_filter(&format!("({text}) = 1"), &schema).map(|_| ()))
+            let fits = (query_fits(&deepest_or, &["n"]), query_fits(&deepest_plus, &["n"]));
+            let plus = parse_filter(&deepest_plus, &schema).map(|_| ()).unwrap_err().0;
+            let wrapped = parse_filter(&format!("({deepest_or}) = 1"), &schema).map(|_| ()).unwrap_err().0;
+            let refused: Vec<String> = [longer_or, longer_plus, page.clone(), deep.clone()]
+                .iter()
+                .map(|text| parse_filter(text, &schema).map(|_| ()).unwrap_err().0)
+                .collect();
+            let refused_fit = query_fits(&deep, &["n"]);
+            (kept, fits, plus, wrapped, refused, refused_fit)
         })
         .unwrap()
         .join()
-        .unwrap();
+        .expect("no overflow on a 512 KiB stack");
+    let (kept, fits, plus, wrapped, refused, refused_fit) = small;
     assert_eq!(kept, [2]);
-    assert!(wrapped.unwrap_err().0.ends_with("parentheses"), "a long condition compared with a value is refused");
+    assert_eq!(fits, (Ok(()), Ok(())));
+    assert!(plus.contains("isn't part of a filter"), "{plus}");
+    assert!(wrapped.ends_with("parentheses"), "a long condition compared with a value is refused: {wrapped}");
+    let too_long = "the filter is too long: at most 2,000 operators, keywords and parentheses";
+    assert_eq!(refused, [too_long; 4], "one part more, the longest text a page can send, and 20,000 terms are refused");
+    assert_eq!(refused_fit, Err(too_long.to_string()), "a saved query too");
 }
 ```
 

@@ -44298,6 +44298,251 @@ def scenario_table_filter():
           (a.get("filter"), grid_column(a, 0, 5), a.get("status")))
 
 
+QUERIES_CSV = "Amount,City\n5,Oslo\n50,Lima\n7,5\n"
+
+
+def grid_until(st, label, pred, tries=60):
+    """Probes the grid until `pred` holds of the probe; that probe, or None."""
+    return next((p for p in (grid_probe(st, f"{label} {k}") for k in range(tries)) if p and pred(p)), None)
+
+
+def suggested(g):
+    """The suggestions a probe shows: (text, fits, reason) of each, in order."""
+    return [(i["text"], i["fits"], i["reason"]) for i in (((g or {}).get("suggest") or {}).get("items") or [])]
+
+
+def queries_saved(data):
+    """The texts queries.toml holds, oldest first, or None without the file."""
+    f = data / "queries.toml"
+    if not f.exists():
+        return None
+    import tomllib
+    return [q["text"] for q in tomllib.loads(f.read_text()).get("query", [])]
+
+
+def scenario_table_queries():
+    """W7 T6: every filter that runs is a saved query, offered on every table.
+
+    Run 1, SORT_CSV (n, name, city): `n >= 10`, Enter, runs and is saved
+    (queries.toml holds it). `town = 1` fails and `city = 5` is asked about
+    (city holds text): neither is saved. Compare as text runs the rewritten
+    `city = '5'`, which is saved, not the text typed. `city = 'Oslo'` is
+    saved too. Then QUERIES_CSV (Amount, City) in the same page: Down in
+    the empty field opens the list, a combobox's listbox, the first item
+    active: those that fit this table first, most recent first
+    (`city = 'Oslo'`, `city = '5'`: City in any case), then `n >= 10`,
+    greyed, with "there is no column named n". Down, Enter: runs
+    `city = '5'` (1 of 3 rows), which moves to the most recent. Typed
+    `oslo`, the list holds `city = 'Oslo'` alone; a click on it runs it. The
+    field emptied, a click on `n >= 10`'s × removes it at once (the file
+    no longer holds it) and the message line says so with Undo; Undo puts
+    it back where it was. Down and Shift+Delete removes the active one
+    from the keyboard. Escape closes the list and leaves the filter;
+    Escape again clears the filter. Run 2, relaunched: the list is as the
+    file left it; Escape closes it, and Up opens it with its last option
+    active."""
+    folder = table_folder()
+    first, other = folder / "first.csv", folder / "amounts.csv"
+    first.write_text(SORT_CSV)
+    other.write_text(QUERIES_CSV)
+    data = WORK / f"table-queries-data-{time.time_ns()}"
+    seen = {}
+
+    def saves(after):
+        return [e for e in events(CURRENT["log"]) if e["event"] == "query-saved" and e["t"] >= after]
+
+    def field(wid, g):
+        r = g["filter_rect"]
+        xdo("mousemove", "--window", wid, str(int(r[0] + 4)), str(int(r[1] + r[3] / 2)))
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        start = time.time()
+        t, opened = table_typed(st, first, "e1", first.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "queries A1", "A1")):
+            return
+        g = grid_probe(st, "queries before")
+        t = grid_filter_typed(st, wid, g, "n >= 10", "queries first")
+        s = t and grid_sorted(st, "e1", t, "queries first", kind="filtered")
+        seen["first saved"] = s and logged(is_event("query-saved", entry="e1", count=1), "the first query saved", after=t)
+        seen["file 1"] = seen["first saved"] and logged(lambda e: e["event"] == "queries-saved", "queries.toml written", after=t) \
+            and queries_saved(data)
+        if not s:
+            return
+        t0 = time.time()
+        t = grid_filter_typed(st, wid, s["grid"], "town = 1", "queries failed", replace=True)
+        s = t and grid_sorted(st, "e1", t, "queries failed", kind="filter-failed")
+        g = s and grid_until(st, "queries failed shown", lambda p: bool(p.get("note")))
+        t = g and grid_filter_typed(st, wid, g, "city = 5", "queries asked", replace=True)
+        s = t and grid_sorted(st, "e1", t, "queries asked", kind="filter-asked")
+        g = s and grid_until(st, "queries asked shown", lambda p: "Compare as text" in p.get("note_buttons", []))
+        if not g:
+            return
+        seen["unsaved"] = saves(t0)
+        t = click_at(wid, g["note_button_rects"][g["note_buttons"].index("Compare as text")])
+        # It keeps no row of SORT_CSV, so the page asks for none: the reply alone.
+        s = seen["rewritten"] = table_reply("e1", "filtered", t, "queries compare as text: filtered", rows=0)
+        seen["rewritten saved"] = s and logged(is_event("query-saved", entry="e1", count=2), "the rewritten query saved", after=t)
+        g = seen["rewritten field"] = s and grid_until(st, "queries rewritten shown", lambda p: p.get("filter") == "city = '5'")
+        t = g and grid_filter_typed(st, wid, g, "city = 'Oslo'", "queries oslo", replace=True)
+        s = t and grid_sorted(st, "e1", t, "queries oslo", kind="filtered")
+        seen["file 2"] = s and logged(is_event("query-saved", entry="e1", count=3), "the third query saved", after=t) \
+            and queries_saved(data)
+        if not s:
+            return
+        # The other table, in the same page.
+        t, opened = table_typed(st, other, "e1", other.name)
+        if not (opened and table_reply("e1", "rows", t, "the other table's rows") and grid_named(st, "queries other A1", "A1")):
+            return
+        seen["sent"] = logged(is_event("queries-sent", entry="e1", fit=2, rest=1), "the other table sent its suggestions", after=t)
+        g = grid_probe(st, "queries other before")
+        click_at(wid, g["filter_rect"])
+        field(wid, g)
+        if not grid_until(st, "queries other focus", lambda p: p.get("active") == "filter", tries=150):
+            return
+        xdo("key", "Down")
+        g = seen["opened"] = grid_until(st, "queries opened", lambda p: (p.get("suggest") or {}).get("open"))
+        if not g:
+            return
+        xdo("key", "Down")
+        seen["second"] = grid_until(st, "queries second", lambda p: (p.get("suggest") or {}).get("activedescendant") == "query-1")
+        t = time.time()
+        xdo("key", "Return")
+        s = seen["keys"] = grid_sorted(st, "e1", t, "queries chosen by keys", kind="filtered")
+        seen["keys file"] = s and logged(is_event("query-saved", entry="e1"), "the chosen query used", after=t) and queries_saved(data)
+        if not s:
+            return
+        xdo("key", "ctrl+a")
+        xdo("type", "oslo")
+        g = seen["typed"] = grid_until(st, "queries typed", lambda p: p.get("filter") == "oslo" and (p.get("suggest") or {}).get("open"))
+        if not g:
+            return
+        t = click_at(wid, g["suggest"]["items"][0]["rect"])
+        field(wid, g)
+        seen["click"] = grid_sorted(st, "e1", t, "queries chosen by a click", kind="filtered")
+        g = seen["click field"] = seen["click"] and grid_until(st, "queries clicked shown", lambda p: p.get("filter") == "city = 'Oslo'")
+        if not g:
+            return
+        xdo("key", "ctrl+a")
+        xdo("key", "BackSpace")
+        g = grid_until(st, "queries all", lambda p: p.get("filter") == "" and len(suggested(p)) == 3)
+        if not g:
+            return
+        t = click_at(wid, g["suggest"]["items"][2]["forget"])
+        field(wid, g)
+        seen["forget"] = logged(is_event("query-forget", entry="e1", found=True), "the × removes", after=t)
+        seen["forgot"] = grid_until(st, "queries forgot", lambda p: "Undo" in p.get("note_buttons", []) and len(suggested(p)) == 2)
+        seen["forgot file"] = seen["forget"] and logged(lambda e: e["event"] == "queries-saved", "written without it", after=t) \
+            and queries_saved(data)
+        g = seen["forgot"]
+        if not g:
+            return
+        t = click_at(wid, g["note_button_rects"][g["note_buttons"].index("Undo")])
+        field(wid, g)
+        seen["restore"] = logged(is_event("query-restore", entry="e1", restored=True), "Undo restores", after=t)
+        seen["restored file"] = seen["restore"] and logged(lambda e: e["event"] == "queries-saved", "written with it", after=t) \
+            and queries_saved(data)
+        seen["restored"] = grid_until(st, "queries restored", lambda p: "Undo" not in p.get("note_buttons", [])
+                                      and p.get("active") == "filter")
+        if not seen["restored"]:
+            return
+        xdo("key", "Down")
+        g = grid_until(st, "queries keys open", lambda p: (p.get("suggest") or {}).get("activedescendant") == "query-0")
+        if not g:
+            return
+        t = time.time()
+        xdo("key", "shift+Delete")
+        seen["key forget"] = logged(is_event("query-forget", entry="e1", found=True), "Shift+Delete removes", after=t)
+        seen["key forgot"] = grid_until(st, "queries key forgot", lambda p: len(suggested(p)) == 2 and "Undo" in p.get("note_buttons", []))
+        xdo("key", "Escape")
+        seen["closed"] = grid_until(st, "queries closed", lambda p: (p.get("suggest") or {}).get("open") is False)
+        t = time.time()
+        xdo("key", "Escape")
+        seen["cleared"] = grid_sorted(st, "e1", t, "queries cleared", kind="filtered")
+        seen["all saves"] = saves(start)
+        seen["end"] = True
+
+    def relaunch(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            opened = logged(is_event("entry-opened", entry="e1", kind="table"), "e1 a table after a relaunch", after=t)
+            if not (opened and table_reply("e1", "rows", t, "rows after a relaunch") and grid_named(st, "queries relaunched", "A1")):
+                return
+            g = grid_probe(st, "queries relaunched field")
+            click_at(wid, g["filter_rect"])
+            field(wid, g)
+            if not grid_until(st, "queries relaunched focus", lambda p: p.get("active") == "filter", tries=150):
+                return
+            xdo("key", "Down")
+            seen["again"] = grid_until(st, "queries relaunched open", lambda p: (p.get("suggest") or {}).get("open"))
+            xdo("key", "Escape")
+            if grid_until(st, "queries relaunched closed", lambda p: (p.get("suggest") or {}).get("open") is False):
+                xdo("key", "Up")
+                seen["up"] = grid_until(st, "queries relaunched up", lambda p: (p.get("suggest") or {}).get("open"))
+
+    try:
+        steps_run(None, drive, data_dir=data)
+        steps_run(None, relaunch, data_dir=data)
+    finally:
+        for f in folder.iterdir():
+            f.unlink()
+    label = "W7 table queries"
+    check(f"{label}: control: every step was reached", seen.get("end") is True and bool(seen.get("again")), sorted(seen))
+    check(f"{label}: a filter that runs is saved in queries.toml", seen.get("file 1") == ["n >= 10"], seen.get("file 1"))
+    check(f"{label}: a filter that fails or is asked about and left unanswered isn't saved; those that ran before and after it are",
+          seen.get("unsaved") == [] and bool(seen.get("first saved")) and bool(seen.get("rewritten saved")),
+          (seen.get("unsaved"), bool(seen.get("first saved")), bool(seen.get("rewritten saved"))))
+    check(f"{label}: after Compare as text, the text that ran is saved",
+          bool(seen.get("rewritten field")) and bool(seen.get("rewritten saved"))
+          and seen.get("file 2") == ["n >= 10", "city = '5'", "city = 'Oslo'"], seen.get("file 2"))
+    o = seen.get("opened") or {}
+    sg = o.get("suggest") or {}
+    check(f"{label}: on another table, those that fit come first (City in any case), most recent first, the rest greyed with the reason",
+          suggested(o) == [("city = 'Oslo'", True, None), ("city = '5'", True, None), ("n >= 10", False, "there is no column named n")]
+          and bool(seen.get("sent")), (suggested(o), seen.get("sent")))
+    check(f"{label}: the field is a combobox whose listbox Down opens, its first option active",
+          sg.get("role") == "combobox" and sg.get("expanded") == "true" and sg.get("activedescendant") == "query-0"
+          and [i["selected"] for i in sg.get("items", [])] == ["true", "false", "false"], sg)
+    k = seen.get("keys") or {}
+    kg = k.get("grid") or {}
+    check(f"{label}: Down, Enter runs the active query, and it becomes the most recent",
+          bool(seen.get("second")) and (k.get("reply") or {}).get("rows") == 1 and (kg.get("suggest") or {}).get("open") is False
+          and kg.get("filter") == "city = '5'" and seen.get("keys file") == ["n >= 10", "city = 'Oslo'", "city = '5'"],
+          (k.get("reply"), kg.get("filter"), seen.get("keys file")))
+    check(f"{label}: typing shows the queries holding the text, in any case", suggested(seen.get("typed")) == [("city = 'Oslo'", True, None)],
+          suggested(seen.get("typed")))
+    c = (seen.get("click") or {}).get("reply") or {}
+    check(f"{label}: a click on a suggestion runs it", bool(seen.get("click field")) and c.get("rows") == 1, c)
+    fg = seen.get("forgot") or {}
+    check(f"{label}: × removes at once, and the message line offers Undo",
+          bool(seen.get("forget")) and seen.get("forgot file") == ["city = '5'", "city = 'Oslo'"]
+          and "Removed the saved query n >= 10." in (fg.get("note") or "") and fg.get("note_buttons") == ["Undo"],
+          (seen.get("forgot file"), fg.get("note"), fg.get("note_buttons")))
+    check(f"{label}: Undo puts it back where it was", bool(seen.get("restore"))
+          and seen.get("restored file") == ["n >= 10", "city = '5'", "city = 'Oslo'"], seen.get("restored file"))
+    check(f"{label}: Shift+Delete removes the active suggestion from the keyboard",
+          bool(seen.get("key forget")) and [x[0] for x in suggested(seen.get("key forgot"))] == ["city = '5'", "n >= 10"],
+          suggested(seen.get("key forgot")))
+    cl = seen.get("closed") or {}
+    x = (seen.get("cleared") or {}).get("reply") or {}
+    check(f"{label}: Escape closes the list and leaves the filter; Escape again clears it",
+          (cl.get("status") or "").startswith("1 of 3 rows") and cl.get("note") != "" and x.get("rows") == 3,
+          (cl.get("status"), x))
+    check(f"{label}: control: exactly the five runs that ran were saved",
+          [e["detail"]["count"] for e in seen.get("all saves") or []] == [1, 2, 3, 3, 3], seen.get("all saves"))
+    up = (seen.get("up") or {}).get("suggest") or {}
+    check(f"{label}: Up opens the list too, its last option active",
+          up.get("activedescendant") == "query-1" and [i["selected"] for i in up.get("items", [])] == ["false", "true"], up)
+    check(f"{label}: the list outlives a restart",
+          suggested(seen.get("again")) == [("city = '5'", True, None), ("n >= 10", False, "there is no column named n")],
+          suggested(seen.get("again")))
+
+
 def scenario_table_filter_cancel():
     """W7 T4: Escape stops a filter that is still running.
 
@@ -44307,7 +44552,8 @@ def scenario_table_filter_cancel():
     answers filter-stopped (the time from Escape is printed, a
     measurement of this run, not a check), then answers the clear; the
     field is empty, no message, and every row is shown, the file's first
-    rows first."""
+    rows first. The stopped filter isn't saved as a query (W7 T6); then
+    `id < 3`, left to run, is, the positive control."""
     folder = table_folder()
     n = 1_000_000
     csv = folder / "million.csv"
@@ -44345,6 +44591,11 @@ def scenario_table_filter_cancel():
         rows = cleared and grid_rows_after("e1", cleared["t"], "the rows after the clear")
         seen["after"] = rows and next((p for p in (grid_probe(st, f"cancel after {k}") for k in range(40))
                                        if (p or {}).get("busy") == "" and selected_text(p)), None)
+        seen["saved"] = [e for e in events(CURRENT["log"]) if e["event"] == "query-saved"]
+        # The positive control: a filter left to run is saved.
+        t = seen["after"] and grid_filter_typed(st, wid, seen["after"], "id < 3", "filter after the cancel")
+        ran = t and table_reply("e1", "filtered", t, "the filter after the cancel", rows=3, timeout=120)
+        seen["control"] = ran and logged(is_event("query-saved", entry="e1", count=1), "the filter after the cancel saved", after=t)
 
     try:
         steps_run(None, drive)
@@ -44360,6 +44611,8 @@ def scenario_table_filter_cancel():
           and g.get("filter") == "" and g.get("note") == "" and grid_cells(g).get((0, 0)) == "0"
           and g.get("status") == "1,000,000 rows · 3 columns · CSV",
           (seen.get("cleared"), g.get("filter"), g.get("note"), grid_cells(g).get((0, 0)), g.get("status")))
+    check(f"{label}: the stopped filter isn't saved as a query, and one left to run is (W7 T6)",
+          seen.get("saved") == [] and bool(seen.get("control")), (seen.get("saved"), bool(seen.get("control"))))
 
 
 def scenario_table_filter_message():
@@ -44759,7 +45012,10 @@ def scenario_table_filter_refused():
     in the bar of SORT_CSV (big.csv) and Enter is answered filter-refused,
     with the notice "A table couldn't be filtered", acknowledge-only, its
     text "big.csv is too large to sort or filter in the memory available
-    now.", and the bell counts it; the grid keeps every row, "5 rows"."""
+    now.", and the bell counts it; the grid keeps every row, "5 rows".
+    The refused filter isn't saved as a query (W7 T6: no query-saved); a
+    second launch with the memory there is runs the same filter, and it
+    is saved, the positive control."""
     folder = table_folder()
     path = folder / "big.csv"
     path.write_text(SORT_CSV)
@@ -44781,8 +45037,24 @@ def scenario_table_filter_refused():
         seen["bell"] = bell_at(t, 1, "the bell to count 1")
         seen["after"] = next((p for p in (grid_probe(st, f"filter refused after {k}") for k in range(40))
                               if (p or {}).get("busy") == ""), None)
+        seen["saved"] = [e for e in events(CURRENT["log"]) if e["event"] == "query-saved"]
+
+    def control(st):
+        # The positive control: the same filter with the memory there is runs, and is saved.
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "control: the first rows") and grid_named(st, "refused control A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "refused control before"), "n > 9", "refused control")
+        ran = t and table_reply("e1", "filtered", t, "control: the filter runs")
+        seen["control"] = ran and logged(is_event("query-saved", entry="e1", count=1), "control: the filter saved", after=t)
 
     steps_run(None, drive, extra={"MAKO_TEST_AVAILABLE_MEMORY": "1"})
+    steps_run(None, control)
+    check("W7 table filter refused: a refused filter isn't saved as a query, and the same filter that runs is (W7 T6)",
+          seen.get("saved") == [] and bool(seen.get("control")), (seen.get("saved"), bool(seen.get("control"))))
     label = "W7 table filter refused"
     text = "big.csv is too large to sort or filter in the memory available now."
     n = (seen.get("notice") or {}).get("detail") or {}
@@ -46281,6 +46553,7 @@ SCENARIOS = {
     "table-filter-like": scenario_table_filter_like,
     "table-filter-loud": scenario_table_filter_loud,
     "table-filter-keys": scenario_table_filter_keys,
+    "table-queries": scenario_table_queries,
     "table-filter-typing": scenario_table_filter_typing,
     "table-look": scenario_table_look,
     "table-look-empty": scenario_table_look_empty,

@@ -4063,7 +4063,8 @@ isn't a number against a number column isn't asked about: it is the
 column type's error, as before (`literal`). `parse_filter` reads with
 no answers and gives a question as its error.
 
-Anything else is an error, in words for the bar: what doesn't parse
+Anything else is an error, in words for the bar: text too long (below),
+what doesn't parse
 (sqlparser's own message, "the end" for the end of the text), what is
 left after the expression, a column that isn't there (and, for a
 double-quoted name compared with a column, that a value is written in
@@ -4077,16 +4078,30 @@ quotes (`quoted_keywords`, by sqlparser's own tokens), the error says
 so, naming the column. A value echoed in a type's error (`literal`) is
 cut at 60 characters too. Blank text is no filter (`None`).
 
-A run of `AND`s, or of `OR`s, is one level of the parsed expression per
-term; it is collected without recursion and built back as a balanced
-tree (`balanced`), which means the same as both are associative in SQL's
-three-valued logic. So every recursion here and in `Whole::truth` is
-at most as deep as the nesting (which sqlparser bounds with its default
-limit of 50 recursions: deeper is "nested too deeply") times the
-logarithm of the longest run, and the
-longest text a page can send parses, filters and drops on Rust's default
-2 MiB thread stack in a debug build (`table.tests.md`). Built one level
-per term, 1,600 terms overflowed it.
+How deep the text can make things is bounded before it is parsed
+(`condition`). sqlparser parses a run of binary operators (`OR`, `AND`,
+`=`, `+`, ...) without recursion, but into a left-nested tree one level
+per operator, and Rust drops such a tree, and prints it in an error,
+recursively: about 100 bytes a level in a debug build, so 6,000 levels
+overflowed a 512 KiB stack (5,000 didn't), and a 20,000-term `OR` run a
+Mac's 2 MiB test thread. Every level uses an operator, a keyword or a
+parenthesis, so the text's tokens of those kinds (numbers,
+single-quoted strings, names and commas aside) are counted, and more
+than `MAX_FILTER_PARTS`, 2,000, is refused: "the filter is too long: at
+most 2,000 operators, keywords and parentheses". An `OR` run of 1,000
+terms is two parts a term and is accepted; the longest text a page can
+send (16 KiB, about 2,340 terms) is refused. The deepest accepted text,
+either way, parses, filters, fits and drops on a 512 KiB stack in a
+debug build (`table.tests.md`), a quarter of the reader thread's (Rust's
+default 2 MiB: the bar's filter is read there) and a sixteenth of the
+main thread's (8 MiB, where saved queries are fitted).
+
+A run of `AND`s, or of `OR`s, is collected without recursion and built
+back as a balanced tree (`balanced`), which means the same as both are
+associative in SQL's three-valued logic. So every recursion here and in
+`Whole::truth` is at most as deep as the nesting (which sqlparser bounds
+with its default limit of 50 recursions: deeper is "nested too deeply")
+times the logarithm of the longest run.
 
 ```rust
 pub fn parse_filter(text: &str, schema: &Schema) -> Result<Option<Filter>> {
@@ -4113,21 +4128,10 @@ pub fn read_filter(text: &str, schema: &Schema, choices: &Choices) -> Result<Fil
 }
 
 fn parse_text(text: &str, schema: &Schema, choices: &Choices) -> Result<FilterRead> {
-    use sqlparser::dialect::GenericDialect;
-    use sqlparser::keywords::Keyword;
-    use sqlparser::parser::Parser;
-    use sqlparser::tokenizer::Token;
     if text.trim().is_empty() {
         return Ok(FilterRead { filter: None, text: text.to_string(), asked: Vec::new(), said: Vec::new() });
     }
-    let dialect = GenericDialect {};
-    let mut parser = Parser::new(&dialect).try_with_sql(text).map_err(unparsed)?;
-    let _ = parser.parse_keyword(Keyword::WHERE);
-    let expr = parser.parse_expr().map_err(unparsed)?;
-    let next = parser.peek_token().token;
-    if next != Token::EOF {
-        return error(format!("the filter's condition ends before {}", cut_text(&next.to_string())));
-    }
+    let expr = condition(text)?;
     let r = Reading { schema, choices, text, found: Default::default() };
     let filter = filter_of(&expr, &r)?;
     let found = r.found.into_inner();
@@ -4144,6 +4148,33 @@ fn parse_text(text: &str, schema: &Schema, choices: &Choices) -> Result<FilterRe
         }
     }
     Ok(FilterRead { text: rewritten(text, found.edits), filter: asked.is_empty().then_some(filter), asked, said })
+}
+
+pub const MAX_FILTER_PARTS: usize = 2_000;
+
+fn condition(text: &str) -> Result<sqlparser::ast::Expr> {
+    use sqlparser::dialect::GenericDialect;
+    use sqlparser::keywords::Keyword;
+    use sqlparser::parser::Parser;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+    let dialect = GenericDialect {};
+    let tokens = Tokenizer::new(&dialect, text).tokenize_with_location().map_err(|e| unparsed(e.into()))?;
+    let part = |t: &Token| match t {
+        Token::Whitespace(_) | Token::Comma | Token::EOF | Token::Number(..) | Token::SingleQuotedString(_) => false,
+        Token::Word(w) => w.quote_style.is_none() && w.keyword != Keyword::NoKeyword,
+        _ => true,
+    };
+    if tokens.iter().filter(|t| part(&t.token)).count() > MAX_FILTER_PARTS {
+        return error("the filter is too long: at most 2,000 operators, keywords and parentheses".to_string());
+    }
+    let mut parser = Parser::new(&dialect).with_tokens_with_locations(tokens);
+    let _ = parser.parse_keyword(Keyword::WHERE);
+    let expr = parser.parse_expr().map_err(unparsed)?;
+    let next = parser.peek_token().token;
+    if next != Token::EOF {
+        return error(format!("the filter's condition ends before {}", cut_text(&next.to_string())));
+    }
+    Ok(expr)
 }
 
 fn quoted_keywords(text: &str, schema: &Schema) -> Option<(String, String)> {
@@ -4349,18 +4380,59 @@ one place: a column name's case in `column_named`, a value of another
 kind in `value_for` (with the types after it), and LIKE's case and its
 columns in `like` and `likes_text`.
 
+### The columns a saved query names
+
+`query_fits` says whether a saved query (W7 task 6) fits a table whose
+columns are `names`: every column it names is found there by the rule a
+filter's names are read by (`column_in`: a bare name in any case, a
+quoted one exactly, and a bare name two columns answer to is no fit).
+`Err` is why not, the message a filter would give: "there is no column
+named amount". In a filter every identifier is a column (a value is
+quoted or a number), so the names are every `Identifier` in the parsed
+condition, walked with a stack of its own, as a long OR chain is deep.
+`condition` is the parse a filter's text and a saved query share: at
+most `MAX_FILTER_PARTS` parts (above, "The filter's text"), an optional
+`WHERE`, one condition, and nothing after it. Text that doesn't parse,
+or is too long, is no fit, with the filter's message, so a long query
+in a hand-edited `queries.toml` is greyed, not parsed on the main
+thread.
+
+```rust
+pub fn query_fits(text: &str, names: &[&str]) -> std::result::Result<(), String> {
+    use sqlparser::ast::Expr;
+    let expr = condition(text).map_err(|e| e.0)?;
+    let mut stack = vec![&expr];
+    while let Some(e) = stack.pop() {
+        match e {
+            Expr::Identifier(id) => {
+                column_in(id, names).map_err(|e| e.0)?;
+            }
+            Expr::Nested(e) | Expr::UnaryOp { expr: e, .. } | Expr::IsNull(e) | Expr::IsNotNull(e) => stack.push(e),
+            Expr::BinaryOp { left, right, .. } => stack.extend([right.as_ref(), left.as_ref()]),
+            Expr::Like { expr, pattern, .. } | Expr::ILike { expr, pattern, .. } => stack.extend([pattern.as_ref(), expr.as_ref()]),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+```
+
 ```rust
 fn column_named(id: &sqlparser::ast::Ident, schema: &Schema) -> Result<usize> {
-    let names = schema.fields().iter().map(|f| f.name());
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    column_in(id, &names)
+}
+
+fn column_in(id: &sqlparser::ast::Ident, names: &[&str]) -> Result<usize> {
     let found: Vec<usize> = match id.quote_style {
-        Some(_) => names.enumerate().filter(|(_, n)| **n == id.value).map(|(at, _)| at).collect(),
-        None => names.enumerate().filter(|(_, n)| n.to_lowercase() == id.value.to_lowercase()).map(|(at, _)| at).collect(),
+        Some(_) => names.iter().enumerate().filter(|(_, n)| **n == id.value).map(|(at, _)| at).collect(),
+        None => names.iter().enumerate().filter(|(_, n)| n.to_lowercase() == id.value.to_lowercase()).map(|(at, _)| at).collect(),
     };
     match found[..] {
         [at] => Ok(at),
         [] => error(format!("there is no column named {}", cut_text(&id.to_string()))),
         [..] => {
-            let names: Vec<String> = found.iter().map(|&at| format!("\"{}\"", cut_text(schema.field(at).name()))).collect();
+            let names: Vec<String> = found.iter().map(|&at| format!("\"{}\"", cut_text(names[at]))).collect();
             error(format!("{} names {}: put the one meant in double quotes", cut_text(&id.value), names.join(" and ")))
         }
     }
