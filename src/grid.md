@@ -1031,6 +1031,7 @@ pub enum Reply {
         columns: Vec<Column>,
         rows: Option<usize>,
         limit: usize,
+        inside: Option<String>,
         #[serde(skip)]
         names: Vec<String>,
     },
@@ -1347,7 +1348,8 @@ fn serve(
         Format::Ndjson => "JSON",
         Format::Ipc => "Arrow",
     };
-    reply(Reply::Opened { name: name.clone(), format, columns, rows, limit: table::MAX_CHARS, names });
+    let inside = table.inside().map(shown);
+    reply(Reply::Opened { name: name.clone(), format, columns, rows, limit: table::MAX_CHARS, inside, names });
     answer(&mut Sheet::new(table), &name, rows.is_some(), cancels, asks, reply);
 }
 ```

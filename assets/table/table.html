@@ -802,6 +802,8 @@ body { display: flex; flex-direction: column; }
     status();
     layout();
     select(0, 0);
+    if (typeof reply.inside === "string")
+      say([{ text: "Showing \u201C", quoted: reply.inside, after: "\u201D, the list inside this file", buttons: [] }]);
   }
 
   // The selected cell's answer: its value into the box (scrolled back to

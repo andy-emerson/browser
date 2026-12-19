@@ -279,6 +279,7 @@ pub struct Table {
     source: Source,
     window: Option<Window>,
     stop: Stop,
+    inside: Option<String>,
 }
 
 enum Source {
@@ -329,7 +330,7 @@ impl Table {
             if schema.fields().is_empty() {
                 return error("the file has no columns");
             }
-            Ok(Table { format, schema, source, window: None, stop: Stop::default() })
+            Ok(Table { format, schema, source, window: None, stop: Stop::default(), inside: None })
         })
     }
 
@@ -1561,15 +1562,21 @@ impl From<io::Error> for Unfit {
 
 impl Table {
     pub fn open_json(file: File, key: Option<&str>, stop: &Stop) -> std::result::Result<Table, Unfit> {
-        let (schema, text) = guarded(|| Ok(json_text(file, key, stop)))??;
+        let (schema, text, inside) = guarded(|| Ok(json_text(file, key, stop)))??;
         if schema.fields().is_empty() {
             return Err(Unfit::says("Its objects have no keys, so there are no columns to show."));
         }
-        Ok(Table { format: Format::Ndjson, schema, source: Source::Text(text), window: None, stop: Stop::default() })
+        Ok(Table { format: Format::Ndjson, schema, source: Source::Text(text), window: None, stop: Stop::default(), inside })
+    }
+
+    pub fn inside(&self) -> Option<&str> {
+        self.inside.as_deref()
     }
 }
 
-fn json_text(file: File, key: Option<&str>, stop: &Stop) -> std::result::Result<(SchemaRef, Text), Unfit> {
+type Opened = (SchemaRef, Text, Option<String>);
+
+fn json_text(file: File, key: Option<&str>, stop: &Stop) -> std::result::Result<Opened, Unfit> {
     let mut start = Mark { offset: 0, line: 1 };
     let mut bom = [0u8; 3];
     let mut f = &file;
@@ -1588,13 +1595,13 @@ fn json_text(file: File, key: Option<&str>, stop: &Stop) -> std::result::Result<
         let Some(open) = found else {
             return Err(Unfit::says(format!("Its key {} no longer holds an array of objects (has the file changed?)", quoted(key))));
         };
-        return array_text(file, open, true);
+        return Ok(with(array_text(file, open, true)?, None));
     }
     match byte {
         b'[' => {
             let open = Mark { offset: at.offset + 1, line: at.line };
             match next_byte(&file, open)? {
-                Some((b'{', _)) => array_text(file, open, false),
+                Some((b'{', _)) => Ok(with(array_text(file, open, false)?, None)),
                 Some((b']', _)) => Err(Unfit::says("It holds an empty array: there are no rows to show.")),
                 Some((b, item)) => match kind(b) {
                     Some((_, kinds)) => Err(Unfit::says(format!(
@@ -1606,8 +1613,14 @@ fn json_text(file: File, key: Option<&str>, stop: &Stop) -> std::result::Result<
             }
         }
         b'{' => match Text::open(file.try_clone()?, None) {
-            Ok(opened) => Ok(opened),
-            Err(lines) => Err(one_object(&file, at, lines, stop)),
+            Ok(opened) => match one_line(&file, at, stop)? {
+                Some(keys) if !keys.is_empty() => inside(file, at, keys, "It holds one JSON object, not rows of data.", stop),
+                _ => Ok(with(opened, None)),
+            },
+            Err(lines) => match one_object(&file, at, lines, stop) {
+                unfit if unfit.keys.len() == 1 => inside(file, at, unfit.keys, &unfit.message, stop),
+                unfit => Err(unfit),
+            },
         },
         b => Err(match kind(b) {
             Some((one, _)) => Unfit::says(format!(
@@ -1616,6 +1629,26 @@ fn json_text(file: File, key: Option<&str>, stop: &Stop) -> std::result::Result<
             None => not_json(at.line, "its first character starts no JSON value"),
         }),
     }
+}
+
+fn with((schema, text): (SchemaRef, Text), inside: Option<String>) -> Opened {
+    (schema, text, inside)
+}
+
+fn one_line(file: &File, at: Mark, stop: &Stop) -> std::result::Result<Option<Vec<String>>, Unfit> {
+    let object = scan_object(file, at, None, stop)?;
+    Ok((object.end_line == at.line && object.more.is_none()).then_some(object.keys))
+}
+
+fn inside(file: File, at: Mark, keys: Vec<String>, why: &str, stop: &Stop) -> std::result::Result<Opened, Unfit> {
+    let [key] = keys.as_slice() else {
+        let message = format!("{why} {}", offer(&keys));
+        return Err(Unfit { message, keys });
+    };
+    let Some(open) = scan_object(&file, at, Some(key), stop)?.found else {
+        return Err(Unfit::says(format!("Its key {} no longer holds an array of objects (has the file changed?)", quoted(key))));
+    };
+    Ok(with(array_text(file, open, true)?, Some(key.clone())))
 }
 
 fn not_json(line: u64, what: &str) -> Unfit {

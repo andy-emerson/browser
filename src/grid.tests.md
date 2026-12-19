@@ -573,11 +573,11 @@ fn a_json_array_opens_and_json_that_isnt_a_table_says_so_with_its_keys() {
     let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
     assert_eq!(texts(&lines), [["1", "Ben B.", ""], ["2", "", "Build"]]);
     let key = "da\u{202e}ta";
-    let path = folder.write("api.json", &format!("{{\n \"{key}\": [{{\"id\": 7}}]\n}}\n"));
+    let path = folder.write("api.json", &format!("{{\n \"{key}\": [{{\"id\": 7}}],\n \"more\": [{{\"id\": 8}}]\n}}\n"));
     let (_reader, replies) = reader(path.clone());
     let reply = replies.recv().unwrap();
     let Reply::NotTable { name, message, keys, raw } = reply.clone() else { panic!("{reply:?}") };
-    assert_eq!((name.as_str(), keys, raw), ("api.json", vec!["da⟨U+202E⟩ta".to_string()], vec![key.to_string()]));
+    assert_eq!((name.as_str(), keys, raw), ("api.json", vec!["da⟨U+202E⟩ta".to_string(), "more".to_string()], vec![key.to_string(), "more".to_string()]));
     assert!(message.starts_with("It holds one JSON object, not rows of data.") && message.contains("⟨U+202E⟩"), "{message}");
     assert!(!reply.script().contains('\u{202e}') && !reply.script().contains("raw"), "{}", reply.script());
     let (to, from) = mpsc::channel();
@@ -586,6 +586,12 @@ fn a_json_array_opens_and_json_that_isnt_a_table_says_so_with_its_keys() {
     keyed.ask(GridMessage::Rows { seq: 1, from: 0, to: 10, left: 0, right: 1 });
     let Reply::Rows { lines, .. } = from.recv().unwrap() else { panic!("not rows") };
     assert_eq!(texts(&lines), [["7"]]);
+    let inside = folder.write("inside.json", &format!("{{\n \"{key}\": [{{\"id\": 9}}]\n}}\n"));
+    let (_reader, replies) = reader(inside);
+    let reply = replies.recv().unwrap();
+    let Reply::Opened { inside, .. } = reply.clone() else { panic!("{reply:?}") };
+    assert_eq!(inside.as_deref(), Some("da⟨U+202E⟩ta"));
+    assert!(!reply.script().contains('\u{202e}') && reply.script().contains(r#""inside":"da⟨U+202E⟩ta""#), "{}", reply.script());
     let (_reader, replies) = reader(folder.write("numbers.json", "[1, 2, 3]"));
     let Reply::NotTable { keys, .. } = replies.recv().unwrap() else { panic!("not not-table") };
     assert!(keys.is_empty());

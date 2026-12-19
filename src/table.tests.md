@@ -1023,18 +1023,8 @@ fn json_that_cant_be_a_table_says_what_it_is_and_offers_a_way() {
         object.message,
         "It holds one JSON object, not rows of data. Its keys \u{201C}results\u{201D}, \u{201C}résumé\u{201D} hold arrays of objects, each of which can be a table."
     );
-    let one = unfit(&dir, "one.json", "{\n \"data\": [{\"a\": 1}]\n}", None);
-    assert_eq!(one.keys, ["data"]);
-    assert_eq!(one.message, "It holds one JSON object, not rows of data. Its key \u{201C}data\u{201D} holds an array of objects, which can be a table.");
     let long = format!("{{\"data\": [{}{{\"id\": 0}}], \"next\": null}}\n", "{\"id\": 1, \"pad\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}, ".repeat(100_000));
-    assert!(long.len() as u64 > SAMPLE_BYTES, "control: one line over {} bytes", SAMPLE_BYTES);
-    let one_line = unfit(&dir, "long.json", &long, None);
-    assert_eq!(one_line.keys, ["data"]);
-    assert_eq!(
-        one_line.message,
-        "It holds one JSON object on one line, too long to read as a row: the first row is longer than 4 MB, too long to find the columns in. \
-         Its key \u{201C}data\u{201D} holds an array of objects, which can be a table."
-    );
+    std::fs::write(dir.join("long.json"), &long).unwrap();
     for (name, body) in [("bad.json", "{\"data\": [{\"a\": 1}], \"x\": tru}\n"), ("range.json", "{\"data\": [{\"a\": 1}], \"n\": 1e400}\n")] {
         let short = unfit(&dir, name, body, None);
         let lines = Text::open(File::open(dir.join(name)).unwrap(), None).err().map(|e| e.0);
@@ -1065,6 +1055,37 @@ fn json_that_cant_be_a_table_says_what_it_is_and_offers_a_way() {
         let path = dir.join("bad.json");
         assert_eq!(Table::open(&path).err().map(|e| e.0).as_deref(), Some(message), "{body:?}");
     }
+}
+```
+
+```rust
+#[test]
+fn an_object_with_one_key_holding_rows_opens_that_list() {
+    let dir = folder("jsoninside");
+    let opens = |name: &str, body: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        let mut t = Table::open_json(File::open(&path).unwrap(), None, &Stop::default()).unwrap_or_else(|u| panic!("{name}: {u:?}"));
+        let rows = t.row_count().unwrap();
+        (t.inside().map(str::to_string), names(&t), rows)
+    };
+    let one = (Some("data".to_string()), vec!["a".to_string(), "b".to_string()], 2);
+    assert_eq!(opens("lines.json", "{\n \"count\": 2,\n \"data\": [{\"a\": 1}, {\"b\": 2, \"a\": 3}],\n \"n\": [1]\n}\n"), one);
+    assert_eq!(opens("line.json", "{\"count\": 2, \"data\": [{\"a\": 1}, {\"b\": 2, \"a\": 3}]}\n"), one);
+    let long = format!("{{\"data\": [{}{{\"id\": 0}}], \"next\": null}}\n", "{\"id\": 1}, ".repeat(500_000));
+    assert!(long.len() as u64 > SAMPLE_BYTES, "control: one line over {} bytes", SAMPLE_BYTES);
+    assert_eq!(opens("long.json", &long), (Some("data".to_string()), vec!["id".to_string()], 500_001));
+    assert_eq!(opens("row.json", "{\"a\": 1, \"b\": [1, 2]}\n"), (None, vec!["a".to_string(), "b".to_string()], 1));
+    assert_eq!(opens("rows.json", "{\"data\": [{\"a\": 1}]}\n{\"data\": [{\"a\": 2}]}\n"), (None, vec!["data".to_string()], 2));
+    let two = unfit(&dir, "two.json", "{\"x\": [{\"a\": 1}], \"y\": [{\"b\": 1}]}\n", None);
+    assert_eq!(two.keys, ["x", "y"]);
+    assert_eq!(
+        two.message,
+        "It holds one JSON object, not rows of data. Its keys \u{201C}x\u{201D}, \u{201C}y\u{201D} hold arrays of objects, each of which can be a table."
+    );
+    let path = dir.join("two.json");
+    let t = Table::open_json(File::open(&path).unwrap(), Some("y"), &Stop::default()).unwrap();
+    assert_eq!((t.inside(), names(&t)), (None, vec!["b".to_string()]));
 }
 ```
 

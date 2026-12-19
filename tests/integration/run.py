@@ -43009,9 +43009,11 @@ def scenario_table_json_array():
     data_json.write_text(json.dumps(items, indent=2))
     lowest = min(items, key=lambda it: it["score"])
     run_rows = sum(1 for it in items if it.get("team") == "Run")
+    results = [{"id": 1, "city": "Oslo"}, {"id": 2, "city": "Lima"}, {"id": 3, "city": "Rome"}]
+    wrapped = folder / "wrapped.json"
+    wrapped.write_text(json.dumps({"count": 3, "results": results, "meta": {"page": 1}}, indent=2))
     api = folder / "api.json"
-    api.write_text(json.dumps({"count": 3, "results": [{"id": 1, "city": "Oslo"}, {"id": 2, "city": "Lima"},
-                                                       {"id": 3, "city": "Rome"}], "meta": {"page": 1}}, indent=2))
+    api.write_text(json.dumps({"count": 3, "results": results, "errors": [{"code": 7}], "meta": {"page": 1}}, indent=2))
     numbers = folder / "numbers.json"
     numbers.write_text("[1, 2, 3]\n")
     csv = folder / "people.csv"
@@ -43070,7 +43072,12 @@ def scenario_table_json_array():
         g = (seen["sorted"] or {}).get("grid")
         t = g and grid_filter_typed(st, wid, g, "team = 'Run'", "filter on team")
         seen["filtered"] = t and grid_sorted(st, "e1", t, "filtered on team", kind="filtered")
-        # 3. api.json: the solve-loudly page, then its key as the table.
+        # 3. wrapped.json: its one list opens, and the page says so.
+        t = as_table(st, wid, wrapped, "wrapped.json")
+        w = t and table_reply("e1", "opened", t, "wrapped.json: opened")
+        seen["wrapped"] = w and w["detail"]
+        seen["wrapped view"] = w and grid_named(st, "wrapped first", "A1")
+        # api.json, two keys: the solve-loudly page, then a key as the table.
         t = as_table(st, wid, api, "api.json")
         seen["api"] = t and unfit_page(st, t, "api.json")
         if seen["api"]:
@@ -43154,11 +43161,17 @@ def scenario_table_json_array():
     a = seen.get("api") or {}
     ag = a.get("grid") or {}
     ways = [(w["mako"], w["text"]) for w in ag.get("ways") or []]
-    check(f"{label}: a JSON object shows the solve-loudly page: what it is, the key that can be a table, and its two ways forward",
-          (a.get("reply") or {}).get("keys") == 1 and ag.get("heading") == "This file can’t be shown as a table"
+    wv = seen.get("wrapped view") or {}
+    wc = grid_cells(wv)
+    check(f"{label}: an object whose one key holds a list of objects opens that list, and the message line says so",
+          (seen.get("wrapped") or {}).get("columns") == 2 and [wc.get((r, 1)) for r in range(3)] == ["Oslo", "Lima", "Rome"]
+          and wv.get("note") == "Showing “results”, the list inside this file",
+          ((seen.get("wrapped") or {}).get("columns"), [wc.get((r, 1)) for r in range(3)], wv.get("note")))
+    check(f"{label}: a JSON object with two such keys shows the solve-loudly page: what it is, the keys that can be a table, and its ways forward",
+          (a.get("reply") or {}).get("keys") == 2 and ag.get("heading") == "This file can’t be shown as a table"
           and ag.get("file") == "api.json" and (ag.get("message") or "").startswith("It holds one JSON object, not rows of data.")
-          and "“results”" in (ag.get("message") or "")
-          and ways == [("open-key", "Open “results” as a table"), ("open-as-text", "Open as text")]
+          and "“results”, “errors”" in (ag.get("message") or "")
+          and ways == [("open-key", "Open “results” as a table"), ("open-key", "Open “errors” as a table"), ("open-as-text", "Open as text")]
           and (ag.get("ways") or [{}])[0].get("focused") is True, (ag.get("heading"), ag.get("message"), ways))
     kv = grid_cells(seen.get("key view"))
     check(f"{label}: Open “results” as a table opens the key's array in the grid, on the same address",
