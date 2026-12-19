@@ -12084,6 +12084,8 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
                  band: el.classList.contains('band'), \
                  size: [el.scrollWidth, el.scrollHeight, el.clientWidth, el.clientHeight, el.scrollTop], \
                  hidden: el.getAttribute('aria-hidden'), role: el.getAttribute('role'), \
+                 colindex: el.getAttribute('aria-colindex'), colspan: el.getAttribute('aria-colspan'), \
+                 rowindex: el.closest('[role=row]') ? el.closest('[role=row]').getAttribute('aria-rowindex') : null, \
                  measures: el.dataset.measures === undefined ? null : Number(el.dataset.measures), \
                  grown: el.dataset.grown === undefined ? null : Number(el.dataset.grown), \
                  growing: el.classList.contains('grow'), \
@@ -12121,7 +12123,11 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
                  for (const k of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontStretch']) s.style[k] = f[k]; \
                  s.style.position = 'absolute'; s.style.whiteSpace = 'pre'; s.textContent = '0'.repeat(100); document.body.appendChild(s); \
                  const w = s.getBoundingClientRect().width / 100; s.remove(); return w; })() : null, view: pane ? [pane.clientWidth, pane.clientHeight] : null, \
-             strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, items }; })()";
+             strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, \
+             aria: pane ? { role: pane.getAttribute('role'), rowcount: pane.getAttribute('aria-rowcount'), colcount: pane.getAttribute('aria-colcount'), \
+                 rows: [...pane.children].filter((r) => !r.hidden).map((r) => ({ role: r.getAttribute('role'), index: r.getAttribute('aria-rowindex'), \
+                   cells: [...r.querySelectorAll('[role]')].filter((c) => !c.hidden).map((c) => `${c.getAttribute('role')}:${c.getAttribute('aria-colindex')}`) })) } : null, \
+             items }; })()";
 
 #[cfg(feature = "test-hooks")]
 fn grid_key(browser: &mut Browser, message: &serde_json::Value) {

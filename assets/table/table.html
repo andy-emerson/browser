@@ -103,7 +103,8 @@ body { display: flex; flex-direction: column; }
 .c { position: absolute; height: 22px; padding: 0 6px; line-height: 21px; white-space: pre; overflow: hidden;
   text-overflow: ellipsis; border-right: 1px solid var(--grid); border-bottom: 1px solid var(--grid); unicode-bidi: isolate; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
-.h { background: var(--chrome); color: var(--muted); border-color: var(--line); font-size: 12px; text-align: center; }
+.h { z-index: 1; background: var(--chrome); color: var(--muted); border-color: var(--line); font-size: 12px; text-align: center; }
+.corner { z-index: 2; }
 .h.on { background: var(--shown); color: var(--text); }
 .h.on:not(.num) { box-shadow: inset 0 -2px 0 var(--mark); }
 .h.num.on { box-shadow: inset -2px 0 0 var(--mark); }
@@ -209,7 +210,7 @@ body { display: flex; flex-direction: column; }
      measurings (place) and data-grown its finished growths, for the
      tests. They are in every build: the page is one bundled file for
      both, and a counter in an attribute costs nothing a user meets. -->
-<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="heads" data-mako="heads" role="row"><div id="strip" data-mako="strip"></div></div></div></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" hidden></div></div>
+<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="letters" data-mako="letters" role="row" aria-rowindex="1"></div><div id="heads" data-mako="heads" role="row" aria-rowindex="2"><div id="strip" data-mako="strip"></div></div></div></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" hidden></div></div>
 <!-- The selected cell's name and value, for a screen reader (the box
      shows the value, and is hidden from it as a copy until it has the
      focus). -->
@@ -318,6 +319,8 @@ body { display: flex; flex-direction: column; }
     paneH = scroller.clientHeight;
     pane.style.width = paneW + "px";
     pane.style.height = paneH + "px";
+    pane.setAttribute("aria-rowcount", String(known() !== null ? known() + 2 : -1));
+    pane.setAttribute("aria-colcount", String(columns.length + 1));
   }
 
   const span = () => ({
@@ -338,17 +341,37 @@ body { display: flex; flex-direction: column; }
   // The pane's elements are kept and used again from one drawing to the
   // next. Every element in the pane carries data-mako, so nothing else is
   // ever in it.
-  const pool = [];
-  let used = 0;
-  function put(mako, cls, x, y, w, text, row, col) {
-    let el = pool[used];
+  const letterRow = { el: $("letters"), pool: [], used: 0 };
+  const lines = [];
+  let usedLines = 0;
+  function line(r) {
+    let at = lines[usedLines];
+    if (!at) {
+      const el = document.createElement("div");
+      el.dataset.mako = "row";
+      el.setAttribute("role", "row");
+      pane.appendChild(el);
+      at = { el, pool: [], used: 0 };
+      lines.push(at);
+    }
+    usedLines += 1;
+    at.used = 0;
+    at.el.hidden = false;
+    at.el.setAttribute("aria-rowindex", String(r + 3));
+    return at;
+  }
+  function put(at, mako, role, cls, x, y, w, text, row, col) {
+    let el = at.pool[at.used];
     if (!el) {
       el = document.createElement("div");
-      pool.push(el);
-      pane.appendChild(el);
+      at.pool.push(el);
+      at.el.appendChild(el);
     }
-    used += 1;
+    at.used += 1;
     el.hidden = false;
+    el.setAttribute("role", role);
+    el.setAttribute("aria-colindex", String(col === null ? 1 : col + 2));
+    el.removeAttribute("aria-colspan");
     el.dataset.mako = mako;
     el.className = cls;
     el.style.left = x + "px";
@@ -373,38 +396,41 @@ body { display: flex; flex-direction: column; }
     const c0 = columnAt(x0);
     let c1 = c0;
     while (c1 < columns.length && lefts[c1] < x0 + width) c1 += 1;
-    used = 0;
+    usedLines = 0;
+    letterRow.used = 0;
     let at = null;
+    put(letterRow, "corner", "columnheader", "c h corner", 0, 0, numWidth, "", null, null).style.height = HEAD + "px";
+    for (let c = c0; c < c1; c += 1) {
+      const x = numWidth + lefts[c] - x0, w = lefts[c + 1] - lefts[c];
+      put(letterRow, "letter", "columnheader", "c h" + (c === sel.col ? " on" : ""), x, 0, w, letters(c), null, c)
+        .title = `${columns[c].name} (${columns[c].kind})`;
+    }
     for (let r = first; r < last; r += 1) {
       const y = HEAD + (r - first) * ROW - offset;
-      const line = rows.get(r);
-      if (line && line.error !== null) {
-        put("error-row", "c error-row" + (r === sel.row - 1 ? " edge-b" : ""), numWidth, y, Math.max(width, 0), `Error: ${line.error}`, r, null);
+      const kept = rows.get(r);
+      const here = line(r);
+      put(here, "row-number", "rowheader", "c h num" + (r === sel.row ? " on" : ""), 0, y, numWidth, String(r + 1), r, null);
+      if (kept && kept.error !== null) {
+        const error = put(here, "error-row", "gridcell", "c error-row" + (r === sel.row - 1 ? " edge-b" : ""), numWidth, y,
+          Math.max(width, 0), `Error: ${kept.error}`, r, null);
+        error.setAttribute("aria-colindex", "2");
+        error.setAttribute("aria-colspan", String(columns.length));
         continue;
       }
       for (let c = c0; c < c1; c += 1) {
-        const here = r === sel.row && c === sel.col;
-        const cls = "c" + (columns[c].numeric ? " num" : "") + (line && line.cut.has(c) ? " cut" : "")
-          + (here ? " selected" : r === sel.row || c === sel.col ? " band" : "")
+        const selected = r === sel.row && c === sel.col;
+        const cls = "c" + (columns[c].numeric ? " num" : "") + (kept && kept.cut.has(c) ? " cut" : "")
+          + (selected ? " selected" : r === sel.row || c === sel.col ? " band" : "")
           + (r === sel.row - 1 ? " edge-b" : "") + (c === sel.col - 1 ? " edge-r" : "");
-        const text = line ? line.cells.get(c) ?? "" : "";
-        const el = put("cell", cls, numWidth + lefts[c] - x0, y, lefts[c + 1] - lefts[c], text, r, c);
+        const text = kept ? kept.cells.get(c) ?? "" : "";
+        const el = put(here, "cell", "gridcell", cls, numWidth + lefts[c] - x0, y, lefts[c + 1] - lefts[c], text, r, c);
         if (held && r === held.row && c === held.col) {
-          at = { el, x: numWidth + lefts[c] - x0, y, w: lefts[c + 1] - lefts[c], ready: !!line && line.cells.has(c) };
+          at = { el, x: numWidth + lefts[c] - x0, y, w: lefts[c + 1] - lefts[c], ready: !!kept && kept.cells.has(c) };
         }
       }
     }
-    for (let r = first; r < last; r += 1) {
-      const y = HEAD + (r - first) * ROW - offset;
-      put("row-number", "c h num" + (r === sel.row ? " on" : ""), 0, y, numWidth, String(r + 1), r, null);
-    }
-    for (let c = c0; c < c1; c += 1) {
-      const x = numWidth + lefts[c] - x0, w = lefts[c + 1] - lefts[c];
-      put("letter", "c h" + (c === sel.col ? " on" : ""), x, 0, w, letters(c), null, c)
-        .title = `${columns[c].name} (${columns[c].kind})`;
-    }
-    put("corner", "c h", 0, 0, numWidth, "", null, null).style.height = HEAD + "px";
-    for (let i = used; i < pool.length; i += 1) pool[i].hidden = true;
+    for (const each of [letterRow, ...lines]) for (let i = each.used; i < each.pool.length; i += 1) each.pool[i].hidden = true;
+    for (let i = usedLines; i < lines.length; i += 1) lines[i].el.hidden = true;
     place(at);
     // The header strip shows the columns the grid shows: its scroll is
     // the grid's (headsSet, what it was set to, tells this from a scroll
@@ -600,6 +626,7 @@ body { display: flex; flex-direction: column; }
     mark.setAttribute("aria-hidden", "true");
     box.className = "c h name";
     box.setAttribute("role", "columnheader");
+    box.setAttribute("aria-colindex", String(c + 2));
     box.style.left = lefts[c] + "px";
     box.style.top = "0px";
     box.style.width = lefts[c + 1] - lefts[c] + "px";

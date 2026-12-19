@@ -42622,6 +42622,16 @@ def scenario_table_open():
               and grid_cells(g, "row-number") == {(0, None): "1", (1, None): "2", (2, None): "3"},
               (grid_cells(g, "letter"), grid_cells(g, "name"), grid_cells(g, "row-number")))
         check(f"{label}: {fmt}: the rows' values in their cells", grid_cells(g) == want, grid_cells(g))
+        aria = g.get("aria") or {}
+        rows_want = [{"role": "row", "index": "1", "cells": [f"columnheader:{k}" for k in range(1, 5)]},
+                     {"role": "row", "index": "2", "cells": [f"columnheader:{k}" for k in range(2, 5)]}] + \
+                    [{"role": "row", "index": str(r + 3), "cells": ["rowheader:1"] + [f"gridcell:{k}" for k in range(2, 5)]}
+                     for r in range(3)]
+        check(f"{label}: {fmt}: to assistive technology the pane is a grid of 5 rows (two header rows) and 4 columns (the "
+              "row numbers' and three): each row a row, the letters and names columnheaders, each number a rowheader, each "
+              "value a gridcell, each placed by its aria-rowindex and aria-colindex",
+              (aria.get("role"), aria.get("rowcount"), aria.get("colcount")) == ("grid", "5", "4") and aria.get("rows") == rows_want,
+              aria)
         check(f"{label}: {fmt}: the status gives the count", g.get("status") == f"3 rows · 3 columns · {fmt}", g.get("status"))
         check(f"{label}: {fmt}: the name box shows A1, the cell selected first, drawn selected",
               g.get("name") == "A1" and selected_text(g) == "1", (g.get("name"), selected_text(g)))
@@ -42904,6 +42914,12 @@ def scenario_table_errors():
           end.get("name") == "B1100" and 1099 in errs_end, (end.get("name"), sorted(errs_end)))
     check(f"{label}: the row too long to read is the only error row, with the reader's error",
           list(errs_end) == [1099] and "too long to show" in errs_end[1099], errs_end)
+    err = next((i for i in end.get("items", []) if i["mako"] == "error-row"), {})
+    err_row = next((r for r in (end.get("aria") or {}).get("rows", []) if r.get("index") == "1102"), {})
+    check(f"{label}: the error row is a row of its own (aria-rowindex 1102): its number a rowheader, its error one gridcell "
+          "spanning the columns",
+          (err.get("role"), err.get("colindex"), err.get("colspan"), err.get("rowindex")) == ("gridcell", "2", "2", "1102")
+          and err_row.get("cells") == ["rowheader:1", "gridcell:2"], (err, err_row))
     g = seen.get("edge") or {}
     errs = {i["row"]: i["text"] for i in g.get("items", []) if i["mako"] == "error-row"}
     cells = grid_cells(g)
