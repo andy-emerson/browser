@@ -5602,7 +5602,7 @@ pub struct Ui {
     preview: Option<PaneMessage>,
     told_end: std::cell::Cell<bool>,
     suggest: Option<Suggesting>,
-    as_table: std::collections::HashMap<String, String>,
+    as_table: std::collections::HashMap<String, (String, Option<String>)>,
 }
 
 impl Ui {
@@ -11557,7 +11557,12 @@ file's, and not marked already, which it says it marked. The mark holds the page
 holds only while the page's address is that one (`shows_as_table`), so a
 page the user takes elsewhere shows its next JSON file as text again;
 `not_as_table` takes it off, for an address typed or dropped on the bar,
-which opens as it would anywhere.
+which opens as it would anywhere, and for the grid's Open as text. A JSON
+file that is one object whose keys hold arrays of objects opens in the
+grid as a page saying so, with a button for each key (`grid.md`, "The
+replies"); the key chosen is kept with the mark (`open_key_as_table`,
+only on a page marked for the grid) and read back for its reader
+(`table_key`), and goes with the mark.
 
 The mark is this run's alone: nothing of it is saved. The navigator saves
 the page as any web page, at its `file:` address, so a relaunch opens it
@@ -11572,16 +11577,36 @@ impl Ui {
         if page.kind != Kind::Page || !crate::grid::is_json(&page.url) {
             return false;
         }
-        if self.as_table.get(id) == Some(&page.url) {
+        if self.as_table.get(id).is_some_and(|(at, _)| at == &page.url) {
             return false;
         }
         let url = page.url.clone();
-        self.as_table.insert(id.to_string(), url);
+        self.as_table.insert(id.to_string(), (url, None));
         true
     }
 
     pub fn shows_as_table(&self, page: &Page) -> bool {
-        page.kind == Kind::Page && self.as_table.get(&page.id) == Some(&page.url) && crate::grid::is_json(&page.url)
+        page.kind == Kind::Page
+            && self.as_table.get(&page.id).is_some_and(|(at, _)| at == &page.url)
+            && crate::grid::is_json(&page.url)
+    }
+
+    pub fn open_key_as_table(&mut self, id: &str, key: &str) -> bool {
+        let Some(page) = self.rows.page(id) else { return false };
+        if !self.shows_as_table(page) {
+            return false;
+        }
+        let url = page.url.clone();
+        self.as_table.insert(id.to_string(), (url, Some(key.to_string())));
+        true
+    }
+
+    pub fn table_key(&self, id: &str) -> Option<String> {
+        let page = self.rows.page(id)?;
+        if !self.shows_as_table(page) {
+            return None;
+        }
+        self.as_table.get(id).and_then(|(_, key)| key.clone())
     }
 
     pub fn not_as_table(&mut self, id: &str) {

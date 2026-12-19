@@ -245,6 +245,8 @@ fn the_grid_s_messages_parse() {
         Some(GridMessage::Cell { seq: 8, row: 999_999, col: 3 })
     );
     assert_eq!(parse_grid(r#"{"type":"sort","seq":9,"col":2,"row":40}"#), Some(GridMessage::Sort { seq: 9, col: 2, row: 40 }));
+    assert_eq!(parse_grid(r#"{"type":"open-as-text"}"#), Some(GridMessage::OpenAsText {}));
+    assert_eq!(parse_grid(r#"{"type":"open-key","index":1}"#), Some(GridMessage::OpenKey { index: 1 }));
 }
 
 #[test]
@@ -259,6 +261,9 @@ fn a_message_outside_the_closed_set_is_dropped() {
         r#"{"type":"cell","seq":1,"row":"0","col":0}"#,
         r#"["cell",1,0,0]"#,
         r#"{"type":"Ready"}"#,
+        r#"{"type":"open-key","key":"data"}"#,
+        r#"{"type":"open-key","index":0,"key":"data"}"#,
+        r#"{"type":"open-as-text","path":"/etc/passwd"}"#,
         "not json",
     ] {
         assert_eq!(parse_grid(raw), None, "{raw}");
@@ -471,7 +476,7 @@ rows; and answers a cell, whole and inert. A `.tsv` opens as `TSV` and a
 ```rust
 fn reader(path: PathBuf) -> (Reader, Receiver<Reply>) {
     let (to, from) = mpsc::channel();
-    (Reader::open(path, None, move |r| drop(to.send(r))), from)
+    (Reader::open(path, None, None, move |r| drop(to.send(r))), from)
 }
 
 #[test]
@@ -534,7 +539,6 @@ fn a_bad_file_is_a_failure_and_no_panic() {
         ("bin.csv", &b"PAR1\0\0\0binary"[..]),
         ("bad.parquet", &b"not parquet at all"[..]),
         ("bad.arrow", &b"ARROW1"[..]),
-        ("pretty.json", &b"{\n  \"a\": 1\n}\n"[..]),
     ] {
         let path = folder.0.join(name);
         std::fs::write(&path, bytes).unwrap();
@@ -546,6 +550,45 @@ fn a_bad_file_is_a_failure_and_no_panic() {
     }
     let (_reader, replies) = reader(folder.0.join("missing.csv"));
     assert!(matches!(replies.recv().unwrap(), Reply::Failed { .. }));
+}
+```
+
+A JSON file whose top level is an array of objects opens as any table.
+One that can't be a table is `not-table`, not `failed`: what the file is
+(`table::Unfit`'s message, inert), and the keys that can open, shown
+inert for the page and kept raw for main (`raw`, never sent: the page
+answers with a key's place in the list). The reader opened with one of
+those keys opens its array.
+
+```rust
+#[test]
+fn a_json_array_opens_and_json_that_isnt_a_table_says_so_with_its_keys() {
+    let folder = Folder::new("json");
+    let path = folder.write("data.json", "[\n  {\"id\": 1, \"name\": \"Ben B.\"},\n  {\"id\": 2, \"team\": \"Build\"}\n]\n");
+    let (open, replies) = reader(path);
+    let Reply::Opened { format, columns, rows, .. } = replies.recv().unwrap() else { panic!("not opened") };
+    assert_eq!((format, rows), ("JSON", None));
+    assert_eq!(columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["id", "name", "team"]);
+    open.ask(GridMessage::Rows { seq: 1, from: 0, to: 10, left: 0, right: 3 });
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["1", "Ben B.", ""], ["2", "", "Build"]]);
+    let key = "da\u{202e}ta";
+    let path = folder.write("api.json", &format!("{{\n \"{key}\": [{{\"id\": 7}}]\n}}\n"));
+    let (_reader, replies) = reader(path.clone());
+    let reply = replies.recv().unwrap();
+    let Reply::NotTable { name, message, keys, raw } = reply.clone() else { panic!("{reply:?}") };
+    assert_eq!((name.as_str(), keys, raw), ("api.json", vec!["da⟨U+202E⟩ta".to_string()], vec![key.to_string()]));
+    assert!(message.starts_with("It holds one JSON object, not rows of data.") && message.contains("⟨U+202E⟩"), "{message}");
+    assert!(!reply.script().contains('\u{202e}') && !reply.script().contains("raw"), "{}", reply.script());
+    let (to, from) = mpsc::channel();
+    let keyed = Reader::open(path, None, Some(key.to_string()), move |r| drop(to.send(r)));
+    assert!(matches!(from.recv().unwrap(), Reply::Opened { .. }));
+    keyed.ask(GridMessage::Rows { seq: 1, from: 0, to: 10, left: 0, right: 1 });
+    let Reply::Rows { lines, .. } = from.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["7"]]);
+    let (_reader, replies) = reader(folder.write("numbers.json", "[1, 2, 3]"));
+    let Reply::NotTable { keys, .. } = replies.recv().unwrap() else { panic!("not not-table") };
+    assert!(keys.is_empty());
 }
 ```
 
@@ -588,7 +631,7 @@ fn a_judged_table_is_refused_once_its_name_leads_elsewhere() {
     let judged = || Some(Reach::of(&url).unwrap().judged());
     let open = |judged: Option<Reach>| {
         let (to, from) = mpsc::channel();
-        (Reader::open(b.clone(), judged, move |r| drop(to.send(r))), from)
+        (Reader::open(b.clone(), judged, None, move |r| drop(to.send(r))), from)
     };
     let (_reader, replies) = open(judged());
     let Reply::Opened { columns, .. } = replies.recv().unwrap() else { panic!("not opened while its name is the file") };
@@ -841,7 +884,7 @@ fn a_stopped_reader_sends_nothing_not_even_that_it_opened() {
     drop(asks);
     let stop = table::Stop::default();
     stop.stop();
-    serve(&path, None, stop, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    serve(&path, None, None, stop, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     assert_eq!(replies.try_iter().collect::<Vec<_>>(), []);
 }
 
@@ -855,7 +898,7 @@ fn a_reader_stopped_during_its_batch_read_sends_nothing_after_it() {
         let (to, replies) = mpsc::channel();
         asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
         drop(asks);
-        serve(&path, None, stop.clone(), &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+        serve(&path, None, None, stop.clone(), &Cancels::default(), &taken, &move |r| drop(to.send(r)));
         (replies.try_iter().map(|r| match r {
             Reply::Opened { .. } => "opened",
             Reply::Sorted { .. } => "sorted",

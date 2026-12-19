@@ -792,8 +792,9 @@ fn a_byte_that_is_not_utf8_shows_as_a_replacement_character() {
 
 ## One JSON object per line
 
-A `.json` file whose objects are not one per line is an error naming the
-line, never rows counted one way and read another. Here an object is
+A `.json` file whose first object is on its first line, and whose later
+objects are not one a line, is an error naming the line, never rows
+counted one way and read another. Here an object is
 spread over three lines at line 1200: the rows before its block read, and
 any read or count that reaches it is that error.
 
@@ -820,7 +821,6 @@ fn json_that_is_not_one_object_per_line_is_an_error_never_wrong_rows() {
     assert_eq!(t.rows(1020, 1023).unwrap(), [["1020"], ["1021"], ["1022"]]);
     for (name, body, line) in [
         ("two", "{\"id\":0}\n{\"id\":1} {\"id\":2}\n", 2),
-        ("array", "[{\"id\":0},{\"id\":1}]\n", 1),
         ("scalar", "{\"id\":0}\n7\n", 2),
         ("open", "{\"id\":0}\n{\"id\":\n", 2),
         ("closed", "{\"id\":0}}\n", 1),
@@ -859,6 +859,248 @@ fn a_json_first_line_over_a_megabyte_opens() {
         let names: Vec<_> = t.schema().fields().iter().map(|f| f.name().clone()).collect();
         assert_eq!(names, ["z", "s"], "shift {shift}");
         assert_eq!(cell(&mut t, 0, 0).as_deref(), Some("1"));
+    }
+}
+```
+
+## One array of objects
+
+A JSON file whose top level is an array of objects opens as a table, one
+row an item, pretty-printed or not (`table.md`, "One array of objects").
+Its columns are every sampled item's keys in the order first seen (here
+`extra`, which only the third item has, comes after the first item's
+keys, and `team`, which the fourth lacks, keeps its place); a missing key
+is a null; a nested value is its compact JSON (and a column of them is
+text when Arrow's inference refuses its nesting, a list of strings and
+objects); a column of mixed types is read as written; a number too large
+for a float, or an integer too large for 64 bits, is shown as written
+and doesn't stop the file opening.
+
+```rust
+fn unfit(dir: &Folder, name: &str, body: &str, key: Option<&str>) -> Unfit {
+    let path = dir.join(name);
+    std::fs::write(&path, body).unwrap();
+    match Table::open_json(File::open(&path).unwrap(), key, &Stop::default()) {
+        Ok(_) => panic!("{name} opened"),
+        Err(unfit) => unfit,
+    }
+}
+
+fn names(t: &Table) -> Vec<String> {
+    t.schema().fields().iter().map(|f| f.name().clone()).collect()
+}
+
+#[test]
+fn an_array_of_objects_opens_one_row_an_item() {
+    let dir = folder("jsonarray");
+    let path = dir.join("data.json");
+    std::fs::write(
+        &path,
+        "\u{FEFF}\n[\n  {\"id\": 1, \"name\": \"Ben B.\", \"team\": \"Build\", \"remote\": true, \"score\": 91.1, \"mixed\": 1},\n  \
+         {\"id\": 2, \"name\": \"Ada\",\n   \"team\": \"Run\", \"remote\": false, \"score\": 7, \"mixed\": \"two\"},\n  \
+         {\"id\": 3, \"extra\": {\"a\": [1, 2.50, \"x\"]}, \"team\": \"Build\", \"mixed\": [3]},\n  \
+         {\"name\": \"Cy, \\\"q\\\" ]}[\", \"id\": 4, \"score\": null}\n]\n",
+    )
+    .unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.format(), Format::Ndjson);
+    assert_eq!(names(&t), ["id", "name", "team", "remote", "score", "mixed", "extra"]);
+    let types: Vec<_> = t.schema().fields().iter().map(|f| f.data_type().clone()).collect();
+    assert_eq!(types[..5], [DataType::Int64, DataType::Utf8, DataType::Utf8, DataType::Boolean, DataType::Float64]);
+    assert_eq!(t.row_count().unwrap(), 4);
+    assert_eq!(
+        t.rows(0, 4).unwrap(),
+        [
+            ["1", "Ben B.", "Build", "true", "91.1", "1", ""],
+            ["2", "Ada", "Run", "false", "7", "two", ""],
+            ["3", "", "Build", "", "", "[3]", r#"{"a":[1,2.50,"x"]}"#],
+            ["4", "Cy, \"q\" ]}[", "", "", "", "", ""],
+        ]
+    );
+    assert_eq!(cell(&mut t, 3, 2), None, "a missing key is a null");
+    let huge = dir.join("huge.json");
+    std::fs::write(&huge, "[{\"a\": 1e400, \"b\": 123456789012345678901234567890, \"c\": 1},\n {\"a\": 2, \"b\": 3, \"c\": -1E-400}]").unwrap();
+    let mut t = Table::open(&huge).unwrap();
+    assert_eq!(names(&t), ["a", "b", "c"]);
+    assert_eq!(t.rows(0, 9).unwrap(), [["1e400", "123456789012345678901234567890", "1"], ["2", "3", "-1E-400"]]);
+    let mixed = dir.join("mixed.json");
+    std::fs::write(&mixed, "[{\"id\": 1, \"tags\": [\"a\", {\"b\": 2}], \"o\": {\"x\": 1}}, {\"id\": 2, \"tags\": []}]").unwrap();
+    let mut t = Table::open(&mixed).unwrap();
+    let types: Vec<_> = t.schema().fields().iter().map(|f| f.data_type().clone()).collect();
+    assert_eq!(types, [DataType::Int64, DataType::Utf8, DataType::Utf8], "a list Arrow can't infer: its nested columns are text");
+    assert_eq!(t.rows(0, 9).unwrap(), [["1", r#"["a",{"b":2}]"#, r#"{"x":1}"#], ["2", "[]", ""]]);
+}
+```
+
+A large array pages as newline-delimited JSON does: through the index, a
+read far down is the right rows, the count is the items', and the table
+is read whole, sorted and filtered like any other. Both compact items, a
+line each, and pretty-printed ones are read; the rule table as an array
+gives the rule table's rows.
+
+```rust
+fn rule_array(dir: &Folder, rows: usize, pretty: bool) -> PathBuf {
+    let lines = dir.join("rule.ndjson");
+    write_rule(Format::Ndjson, &lines, rows, None);
+    let text = std::fs::read_to_string(&lines).unwrap();
+    let items: Vec<String> = text
+        .lines()
+        .map(|l| if pretty { l.replace("{\"", "{\n    \"").replace(",\"", ",\n    \"").replace('}', "\n  }") } else { l.to_string() })
+        .collect();
+    let path = dir.join(if pretty { "pretty.json" } else { "compact.json" });
+    std::fs::write(&path, format!("[\n  {}\n]\n", items.join(",\n  "))).unwrap();
+    path
+}
+
+#[test]
+fn a_large_array_pages_counts_and_sorts_as_any_table() {
+    let dir = folder("jsonarray-large");
+    let n = 30_000;
+    for pretty in [false, true] {
+        let path = rule_array(&dir, n, pretty);
+        let mut t = Table::open(&path).unwrap();
+        assert_eq!(names(&t), ["id", "name", "price", "day"]);
+        for a in [0, 1023, 1024, 17_000, n - 3] {
+            let rows = t.rows(a, a + 3).unwrap();
+            assert_eq!(rows, [rule_row(a), rule_row(a + 1), rule_row(a + 2)], "pretty {pretty}, row {a}");
+        }
+        assert_eq!(t.row_count().unwrap(), n);
+        assert!(t.rows(n, n + 1).unwrap().is_empty());
+        let whole = t.whole_within(u64::MAX).unwrap();
+        let order = whole.sorted(&[SortKey { column: 0, descending: true }], None).unwrap();
+        assert_eq!(order[..2], [(n - 1) as u32, (n - 2) as u32]);
+        assert_eq!(whole.filtered(&cmp(0, Op::Lt, "3")).unwrap(), [0, 1, 2]);
+        assert_eq!(whole.filtered(&cmp(1, Op::Eq, "name 12345")).unwrap(), [12_345]);
+    }
+}
+```
+
+The empty array, and every other JSON that can't be a table, is `Unfit`:
+what the file is, and the keys that can open where there are any. An
+object whose keys hold arrays of objects offers them in its order, each
+once; a key holding an array of numbers, an empty array or an object
+isn't offered. An object on one line too long to sample (over 4 MB)
+says so and offers its keys too, and the key opens; a short one-line
+object that fails for another reason (bad JSON, a number too large)
+keeps that error and offers nothing. Newline-delimited JSON that breaks on a later line keeps
+the walk's error. `Table::open`'s error is the same message.
+
+```rust
+#[test]
+fn json_that_cant_be_a_table_says_what_it_is_and_offers_a_way() {
+    let dir = folder("jsonunfit");
+    let says = |name: &str, body: &str| unfit(&dir, name, body, None).message;
+    assert_eq!(says("empty.json", ""), "It is empty: there is no JSON value in it.");
+    assert_eq!(says("blank.json", " \n\t\n"), "It is empty: there is no JSON value in it.");
+    assert_eq!(says("none.json", "[ ]\n"), "It holds an empty array: there are no rows to show.");
+    for (body, kinds) in [("[1, 2]", "numbers"), ("[\"a\"]", "strings"), ("[[1], [2]]", "arrays"), ("[true]", "booleans (true or false)"), ("[null]", "nulls")] {
+        assert_eq!(says("values.json", body), format!("It holds an array of {kinds}, not of objects: a table needs an array with one object for each row."));
+    }
+    for (body, one) in [("\"text\"", "a string"), ("-4.5", "a number"), ("false", "a boolean (true or false)"), ("null", "null")] {
+        assert_eq!(says("scalar.json", body), format!("It holds just {one}, not rows of data: a table needs an array of objects, or one object on each line."));
+    }
+    let object = unfit(
+        &dir,
+        "api.json",
+        "{\n  \"count\": 2,\n  \"numbers\": [1, 2],\n  \"none\": [],\n  \"meta\": {\"rows\": [{\"x\": 1}]},\n  \
+         \"results\": [ {\"id\": 1}, {\"id\": 2} ],\n  \"r\\u00e9sum\\u00e9\": [\n {\"a\": 1}],\n  \"results\": [{\"id\": 3}]\n}\n",
+        None,
+    );
+    assert_eq!(object.keys, ["results", "résumé"]);
+    assert_eq!(
+        object.message,
+        "It holds one JSON object, not rows of data. Its keys \u{201C}results\u{201D}, \u{201C}résumé\u{201D} hold arrays of objects, each of which can be a table."
+    );
+    let one = unfit(&dir, "one.json", "{\n \"data\": [{\"a\": 1}]\n}", None);
+    assert_eq!(one.keys, ["data"]);
+    assert_eq!(one.message, "It holds one JSON object, not rows of data. Its key \u{201C}data\u{201D} holds an array of objects, which can be a table.");
+    let long = format!("{{\"data\": [{}{{\"id\": 0}}], \"next\": null}}\n", "{\"id\": 1, \"pad\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}, ".repeat(100_000));
+    assert!(long.len() as u64 > SAMPLE_BYTES, "control: one line over {} bytes", SAMPLE_BYTES);
+    let one_line = unfit(&dir, "long.json", &long, None);
+    assert_eq!(one_line.keys, ["data"]);
+    assert_eq!(
+        one_line.message,
+        "It holds one JSON object on one line, too long to read as a row: the first row is longer than 4 MB, too long to find the columns in. \
+         Its key \u{201C}data\u{201D} holds an array of objects, which can be a table."
+    );
+    for (name, body) in [("bad.json", "{\"data\": [{\"a\": 1}], \"x\": tru}\n"), ("range.json", "{\"data\": [{\"a\": 1}], \"n\": 1e400}\n")] {
+        let short = unfit(&dir, name, body, None);
+        let lines = Text::open(File::open(dir.join(name)).unwrap(), false).err().map(|e| e.0);
+        assert!(short.keys.is_empty(), "{name}: {short:?}");
+        assert_eq!(Some(short.message), lines, "{name}: a short line keeps the lines' own error");
+    }
+    let path = dir.join("long.json");
+    let mut t = Table::open_json(File::open(&path).unwrap(), Some("data"), &Stop::default()).unwrap();
+    assert_eq!(t.row_count().unwrap(), 100_001);
+    let plain = unfit(&dir, "plain.json", "{\n \"a\": 1,\n \"b\": [1]\n}", None);
+    assert!(plain.keys.is_empty());
+    assert_eq!(plain.message, "It holds one JSON object, not rows of data: a table needs an array of objects, or one object on each line.");
+    for (body, message) in [
+        ("x", "It isn't valid JSON: its first character starts no JSON value (line 1)."),
+        ("[\n{\"a\": 1},\n", "It can't be read as a table: the file ends inside its array (line 3)."),
+        ("[{\"a\": 1}\n {\"a\": 2}]", "It can't be read as a table: a comma or the array's end was expected (line 2)."),
+        ("[{\"a\": 1},\n 5]", "It can't be read as a table: an item of the array is a number, not an object (line 2)."),
+        ("[{\"a\": 1}, ]", "It can't be read as a table: a comma ends the array (line 1)."),
+        ("[{\"a\": 1}]\n[{\"a\": 2}]", "It can't be read as a table: more follows the array (line 2)."),
+        ("[{\"a\": \"x\ny\"}]", "It can't be read as a table: a line break inside a string is not JSON (line 1)."),
+        ("[{\"a\": 1},\n {\"a\": tru}]", "It isn't valid JSON: expected ident (line 2)."),
+        ("[?]", "It isn't valid JSON: its array's first item starts no JSON value (line 1)."),
+        ("{\n \"a\": [1,\n", "It isn't valid JSON: it ends inside its object (line 3)."),
+        ("{\n \"a\": 1\n}\n{\n \"a\": 2\n}\n", "It isn't valid JSON: more follows the object that ends on line 3 (line 4)."),
+        ("{\"a\": 1}\n{\"a\":\n 2}\n", "not newline-delimited JSON (line 2)"),
+    ] {
+        assert_eq!(says("bad.json", body), message, "{body:?}");
+        let path = dir.join("bad.json");
+        assert_eq!(Table::open(&path).err().map(|e| e.0).as_deref(), Some(message), "{body:?}");
+    }
+}
+```
+
+A closing bracket of the other kind than the one it closes is an error
+at its line, in an array's first item, in a later one, and in an object
+whose key's array is closed by a `]` where its `}` belongs (no key is
+offered from it).
+
+```rust
+#[test]
+fn a_closing_bracket_that_doesnt_match_is_an_error_at_its_line() {
+    let dir = folder("jsonbrackets");
+    for (body, message) in [
+        ("[{\"a\": 1]]", "It can't be read as a table: a closing bracket doesn't match its opening one (line 1)."),
+        ("[{\"a\": 1},\n {\"b\": [1}}]", "It can't be read as a table: a closing bracket doesn't match its opening one (line 2)."),
+        ("{\n \"d\": [{\"x\": 1}]\n]\n", "It isn't valid JSON: a closing bracket doesn't match its opening one (line 3)."),
+    ] {
+        assert_eq!(unfit(&dir, "b.json", body, None).message, message, "{body:?}");
+    }
+}
+```
+
+A key offered opens: its array is the table, its walk ends at the
+array's `]`, and whatever follows in the object is no part of it. A key
+that no longer holds an array of objects says so.
+
+```rust
+#[test]
+fn a_key_holding_an_array_of_objects_opens_as_the_table() {
+    let dir = folder("jsonkey");
+    let path = dir.join("api.json");
+    let items: Vec<String> = (0..3000).map(|i| format!("    {{\"id\": {i}, \"tag\": \"t{}\"}}", i % 7)).collect();
+    let body = format!(
+        "{{\n  \"page\": 1,\n  \"data\": [\n{}\n  ],\n  \"more\": [{{\"id\": \"not this\"}}],\n  \"meta\": {{\"n\": 3000}}\n}}\n",
+        items.join(",\n")
+    );
+    std::fs::write(&path, body).unwrap();
+    let mut t = Table::open_json(File::open(&path).unwrap(), Some("data"), &Stop::default()).unwrap();
+    assert_eq!(names(&t), ["id", "tag"]);
+    assert_eq!(t.row_count().unwrap(), 3000);
+    assert_eq!(t.rows(2998, 3005).unwrap(), [["2998", "t2"], ["2999", "t3"]]);
+    let mut t = Table::open_json(File::open(&path).unwrap(), Some("more"), &Stop::default()).unwrap();
+    assert_eq!(t.rows(0, 9).unwrap(), [["not this"]]);
+    for key in ["page", "meta", "gone"] {
+        assert_eq!(
+            unfit(&dir, "api2.json", &std::fs::read_to_string(&path).unwrap(), Some(key)).message,
+            format!("Its key \u{201C}{key}\u{201D} no longer holds an array of objects (has the file changed?)")
+        );
     }
 }
 ```
@@ -1188,7 +1430,9 @@ then long; bytes that aren't UTF-8; and JSON whose nested strings hold
 raw control characters, which are written back escaped. The counts of
 both are checked. `how_loose_the_text_estimate_is` measures how far over
 the bound is, against what is in use and against the file's size, for
-the cases `table.md` ("What the bound costs") lists.
+the cases `table.md` ("What the bound costs") lists, among them the rule
+table as one JSON array, an item a line and pretty-printed with spaces
+and with tabs (a tab counted as the one byte its escape adds).
 
 ```rust
 fn held_bytes(batches: &[RecordBatch]) -> Result<u64> {
@@ -1613,9 +1857,22 @@ fn how_loose_the_text_estimate_is() {
     let digits = csv_of(10, "1,2,3,4,5,6,7,8,9,0", "1,2,3,4,5,6,7,8,9,0", 20_000);
     let ragged = csv_of(10, &vec!["x".repeat(8); 10].join(","), "1", 20_000)
         + &(0..20_000).map(|_| format!("{}\n", vec!["x".repeat(8); 10].join(","))).collect::<String>();
-    let cases: [(&str, &str, Vec<u8>, f64, f64); 4] = [
+    let array = |indent: &str| -> Vec<u8> {
+        let text = String::from_utf8(rule.clone()).unwrap();
+        let items: Vec<String> = text
+            .lines()
+            .map(|l| l.replace("{\"", &format!("{{\n{indent}{indent}\"")).replace(",\"", &format!(",\n{indent}{indent}\"")).replace('}', &format!("\n{indent}}}")))
+            .collect();
+        format!("[\n{indent}{}\n]\n", items.join(&format!(",\n{indent}"))).into_bytes()
+    };
+    let compact = format!("[{}]", String::from_utf8(rule.clone()).unwrap().trim_end().replace('\n', ",\n")).into_bytes();
+    let (spaces, tabs) = (array("  "), array("\t"));
+    let cases: [(&str, &str, Vec<u8>, f64, f64); 7] = [
         ("JSON, many keys", "k.ndjson", key_heavy.into_bytes(), 4.5, 5.2),
         ("JSON, the rule table", "r.ndjson", rule, 1.6, 2.0),
+        ("JSON array, the rule table, an item a line", "a.json", compact, 1.6, 2.0),
+        ("JSON array, the rule table, indented 2 spaces", "s.json", spaces, 2.1, 2.6),
+        ("JSON array, the rule table, indented with tabs", "t.json", tabs, 2.1, 2.6),
         ("CSV of digits", "d.csv", digits.into_bytes(), 1.0, 1.4),
         ("CSV, ragged", "g.csv", ragged.into_bytes(), 1.0, 1.2),
     ];
@@ -2188,7 +2445,8 @@ fn json_held_as_text_compares_as_its_types_too() {
 Not a pass or fail check, and not run by default: the process's peak
 resident memory, above where it started, over the estimate, for a whole
 read, a sort by a text column, a filter on it and a sort of the filter's
-rows. `peak_fixtures` writes the files into `MAKO_PEAK_DIR`;
+rows. `peak_fixtures` writes the files into `MAKO_PEAK_DIR` (the rule
+table as each format, and as one pretty-printed JSON array);
 `peak_measure` measures the one `MAKO_PEAK_FILE` names, each in a
 process of its own, as task 1's probe did. Run them in a release build:
 
@@ -2216,6 +2474,9 @@ fn peak_fixtures() {
     for (format, ext) in [(Format::Csv(b','), "csv"), (Format::Ndjson, "ndjson"), (Format::Parquet, "parquet"), (Format::Ipc, "arrow")] {
         write_rule(format, &dir.join(format!("rule.{ext}")), n, None);
     }
+    let lines = std::fs::read_to_string(dir.join("rule.ndjson")).unwrap();
+    let pretty: Vec<String> = lines.lines().map(|l| l.replace("{\"", "{\n    \"").replace(",\"", ",\n    \"").replace('}', "\n  }")).collect();
+    std::fs::write(dir.join("rule-array.json"), format!("[\n  {}\n]\n", pretty.join(",\n  "))).unwrap();
     for (name, rows, group) in [("dictionary-1-group", n, n), ("dictionary-2-groups", 2 * n, n)] {
         let props = WriterProperties::builder().set_max_row_group_row_count(Some(group)).build();
         let file = File::create(dir.join(format!("{name}.parquet"))).unwrap();

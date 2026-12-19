@@ -736,8 +736,11 @@ the page is passed to the reader only for that filter
 an earlier one. It also holds the table's column names as the file has
 them once the reader has opened it (`columns`, from `opened`'s `names`,
 which the page isn't sent; `None` until then), which the saved queries
-are fitted to, and the saved query its page last removed, with where it
-was (`removed`), for that page's Undo ("The saved queries", below).
+are fitted to; the saved query its page last removed, with where it
+was (`removed`), for that page's Undo ("The saved queries", below); and
+the keys a not-table reply offered, as the file has them (`offered`), so
+the page's Open "key" as a table names one by its place and can open no
+key the reader didn't offer.
 
 ```rust
 struct TableView {
@@ -748,6 +751,7 @@ struct TableView {
     filtering: u64,
     columns: Option<Vec<String>>,
     removed: Option<(usize, ui::Query)>,
+    offered: Vec<String>,
 }
 
 fn cancels_filter(filtering: u64, seq: u64) -> bool {
@@ -7516,7 +7520,8 @@ impl Browser {
             self.ui.rows.set_title(id, &grid::inert(&name.to_string_lossy()));
         }
         let replies = to.clone();
-        let reader = grid::Reader::open(path, reach, move |reply| {
+        let key = self.ui.table_key(id);
+        let reader = grid::Reader::open(path, reach, key, move |reply| {
             #[cfg(feature = "test-hooks")]
             test_count_delay(&reply);
             if let (grid::Reply::Refused { .. }, Some(why)) = (&reply, judged) {
@@ -7524,7 +7529,7 @@ impl Browser {
             }
             replies.send(ViewEvent::TableReply(reply));
         });
-        self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()), filtering: 0, columns: None, removed: None }));
+        self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()), filtering: 0, columns: None, removed: None, offered: Vec::new() }));
         testlog::event!("entry-opened", { "entry": id, "kind": "table", "url": url, "judged": judged.is_some() });
         true
     }
@@ -7555,8 +7560,27 @@ is each reply (`grid-reply`, what it answered and how many lines, a
 sort's keys and the selected row's new place, a filter's rows kept and
 the table's, the columns and choices said and the unread counts, a
 question's columns and mismatches, a failure's or refusal's text, a
+not-table's text and how many keys it offers, a
 stopped filter's seq; not the file's text), whose
 time the tests measure a scroll by.
+
+The not-table page's two ways forward (`grid.md`, "The replies") are
+main's, not the reader's. Open as text (`open-as-text`) takes the page's
+table mark off (`Ui::not_as_table`) and builds its view again, which
+`open` now builds as a web page's, showing the file as text; it acts
+only on a page marked for the grid, and is logged as `open-as-text`.
+Open "key" as a table (`open-key`, by its place in `offered`) keeps that
+key with the mark (`Ui::open_key_as_table`) and builds the view again,
+whose reader `open_table` opens on the key (`Ui::table_key`); it is
+logged as `open-key-as-table`, with the place, not the key. Either one
+that can't act (a place the reader never offered, as from a table
+already opened on its key, which was offered nothing; Open as text on a
+page not marked for the grid) changes nothing and is logged as
+`open-key-ignored` or `open-as-text-ignored`.
+
+In a test-hooks build, `grid-post` posts a message to Rust as the focused
+grid's page does (`window.ipc.postMessage`), so a scenario can send what
+the page's buttons never would.
 
 A sort or a filter the reader refuses (`grid::Reply::SortRefused`,
 `FilterRefused`: too large for the memory available now, Mako can't tell
@@ -7623,6 +7647,26 @@ impl Browser {
                     self.queries_changed();
                 }
             }
+            grid::GridMessage::OpenAsText {} => {
+                if !self.ui.rows.page(id).is_some_and(|page| self.ui.shows_as_table(page)) {
+                    testlog::event!("open-as-text-ignored", { "entry": id });
+                    return;
+                }
+                self.ui.not_as_table(id);
+                testlog::event!("open-as-text", { "entry": id });
+                self.stop(id);
+                self.apply();
+            }
+            grid::GridMessage::OpenKey { index } => {
+                let opened = t.offered.get(index).cloned().is_some_and(|key| self.ui.open_key_as_table(id, &key));
+                if !opened {
+                    testlog::event!("open-key-ignored", { "entry": id, "index": index });
+                    return;
+                }
+                testlog::event!("open-key-as-table", { "entry": id, "index": index });
+                self.stop(id);
+                self.apply();
+            }
         }
     }
 
@@ -7634,6 +7678,10 @@ impl Browser {
                 t.columns = Some(names.clone());
             }
             grid::Reply::Failed { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "failed", "message": message }),
+            grid::Reply::NotTable { message, keys, raw, .. } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "not-table", "message": message, "keys": keys.len() });
+                t.offered = raw.clone();
+            }
             grid::Reply::Refused { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "refused", "message": message }),
             grid::Reply::Counted { rows } => testlog::event!("grid-reply", { "entry": id, "type": "counted", "rows": rows }),
             grid::Reply::CountFailed { message } => {
@@ -11534,6 +11582,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "focus-probe" => log_focus_probe(browser, message.as_str().unwrap_or("").to_string()),
         "grid" => log_grid(browser, message.as_str().unwrap_or("").to_string()),
         "grid-key" => grid_key(browser, &message),
+        "grid-post" => grid_post(browser, &message),
         "grid-hold" | "grid-release" => {
             let entry = message.as_str().unwrap_or("").to_string();
             let Some(Running::Table(t)) = browser.running.get(&entry) else {
@@ -12125,6 +12174,8 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
              busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \
+             ways: [...document.querySelectorAll('#failed-ways button')].map((b) => ({ text: b.textContent, mako: b.dataset.mako, \
+                 focused: document.activeElement === b, rect: (({ x, y, width, height }) => [x, y, width, height])(b.getBoundingClientRect()) })), \
              said: t('#said'), reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, boxMeasures: q('#full') ? Number(q('#full').dataset.measures) : null, saidChanges: (() => { const s = q('#said'); if (!s) return null; \
                  if (!s.makoCount) { s.makoCount = { n: 0 }; new MutationObserver((m) => { s.makoCount.n += m.length; }) \
                  .observe(s, { childList: true, characterData: true, subtree: true }); } return s.makoCount.n; })(), chosen: String(getSelection()).length, \
@@ -12163,6 +12214,18 @@ fn grid_key(browser: &mut Browser, message: &serde_json::Value) {
 }
 
 #[cfg(feature = "test-hooks")]
+fn grid_post(browser: &mut Browser, message: &serde_json::Value) {
+    let Some(Running::Table(t)) = browser.focused().and_then(|id| browser.running.get(&id)) else {
+        testlog::event!("grid-post", { "sent": false });
+        return;
+    };
+    let body = serde_json::to_string(&message.get("message").cloned().unwrap_or_default()).unwrap_or_default();
+    let script = format!("window.ipc.postMessage(JSON.stringify({body}));");
+    let _ = t.view.evaluate_script(&script);
+    testlog::event!("grid-post", { "sent": true });
+}
+
+#[cfg(feature = "test-hooks")]
 fn log_grid(browser: &mut Browser, label: String) {
     let (w, h) = size(&browser.window);
     let a = browser.ui.layout(w, h);
@@ -12185,7 +12248,7 @@ fn log_grid(browser: &mut Browser, label: String) {
             for (key, value) in map.iter_mut() {
                 match (key.as_str(), value) {
                     ("filter_rect", rect) => rects.push(rect),
-                    ("items", serde_json::Value::Array(items)) => rects.extend(items.iter_mut().filter_map(|i| i.get_mut("rect"))),
+                    ("items" | "ways", serde_json::Value::Array(items)) => rects.extend(items.iter_mut().filter_map(|i| i.get_mut("rect"))),
                     ("note_button_rects", serde_json::Value::Array(list)) => rects.extend(list.iter_mut()),
                     ("suggest", serde_json::Value::Object(suggest)) => {
                         if let Some(serde_json::Value::Array(items)) = suggest.get_mut("items") {

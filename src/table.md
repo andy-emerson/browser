@@ -13,8 +13,8 @@ the grid asks of it:
 
 It reads four formats: CSV (a header line first; a comma, a semicolon when
 that header has no comma outside quotes and at least one semicolon, or a
-tab when the file is `.tsv`), Parquet, newline-delimited JSON (one object
-per line) and the Arrow IPC file format (also called Feather 2). Which of them the browser shows here by itself
+tab when the file is `.tsv`), Parquet, JSON (one object per line, or one
+array of objects) and the Arrow IPC file format (also called Feather 2). Which of them the browser shows here by itself
 is the grid's to say (`grid.md`, "Which addresses": JSON only when the
 user asks). Paging the grid holds no whole file in memory (see "The
 memory budget"); a sort or a filter reads the table whole, and only when
@@ -50,6 +50,9 @@ The whole interface the grid page (W6's third task) builds on:
 
 - `Table::open(path)` picks the format from the file's extension
   (`Format::from_path`); `Table::open_as(path, format)` names it.
+  `Table::open_json(file, key, stop)` opens JSON by its shape, or says
+  why it can't be a table and what can (`Unfit`; "One array of
+  objects").
 - `table.format()` and `table.schema()`: the format, and the columns'
   names and Arrow types.
 - `table.separator()`: the separator a CSV was read with (`b','`, `b';'`
@@ -126,10 +129,12 @@ pub enum Format {
 ```
 
 The extensions, compared without case. `.csv` is `Format::Csv(b',')` and
-`.tsv` is `Format::Csv(b'\t')`. `.json` is read as newline-delimited
-JSON, the form a data file in JSON usually takes; a file holding one JSON
-array, or one object spread over several lines, is an error ("not
-newline-delimited JSON", with the line).
+`.tsv` is `Format::Csv(b'\t')`. `.json`, `.ndjson` and `.jsonl`
+are all JSON (`Format::Ndjson`, named for the shape it was first read
+in), read by the shape the file has, whatever its extension: one object
+a line, or one array of objects ("One array of objects"). JSON of any
+other shape (one object over several lines, an array of numbers, a
+single value) is no table, and says what it is instead (`Unfit`).
 
 ```rust
 impl Format {
@@ -310,8 +315,7 @@ impl Table {
                     (schema, Source::Text(text), Format::Csv(separator))
                 }
                 Format::Ndjson => {
-                    let (schema, text) = Text::open(file, None)?;
-                    (schema, Source::Text(text), Format::Ndjson)
+                    return Table::open_json(file, None, &Stop::default()).map_err(|unfit| Error(unfit.message));
                 }
                 Format::Parquet => {
                     let (schema, parquet) = ParquetFile::open(file)?;
@@ -651,10 +655,22 @@ between a CSV file's fields (a comma, a semicolon or a tab); a JSON file
 keeps a comma and does not use it. `text_schema` is the
 file's columns with every one text, which is what the readers decode.
 
+A file's records are its lines for CSV and newline-delimited JSON, or the
+items of one JSON array (`Shape::Array`, "One array of objects" below):
+the file's whole value, or the value of one key of its top-level object
+(`keyed`).
+
 ```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    Csv,
+    Lines,
+    Array { keyed: bool },
+}
+
 struct Text {
     file: File,
-    csv: bool,
+    shape: Shape,
     separator: u8,
     text_schema: SchemaRef,
     checkpoints: Vec<Mark>,
@@ -670,7 +686,9 @@ as many whole rows as end within the first `SAMPLE_BYTES`. Arrow's CSV
 inference finds integers, floats, booleans, dates (`2024-01-31`) and
 timestamps, and anything else is text; its JSON inference takes the JSON
 types, so a date there is a string. A column with no value in the sample
-(a CSV with only its header, a JSON key always null) is text.
+(a CSV with only its header, a JSON key always null) is text. (This is
+newline-delimited JSON's sample; an array's columns and types are found
+as "One array of objects" says.)
 
 The types are what `schema()` reports, for the grid to align and, later,
 sort by; they are a guess from the sample, so the rows are read as text,
@@ -724,7 +742,7 @@ impl Text {
             other => other.unwrap_or(b','),
         };
         let (mut header, mut sample_end, mut rows) = (None, origin.offset, 0);
-        let walked = walk(&file, origin, origin.offset + SAMPLE_BYTES, csv, separator, |record| {
+        let walked = walk(&file, origin, origin.offset + SAMPLE_BYTES, if csv { Shape::Csv } else { Shape::Lines }, separator, |record| {
             sample_end = record.end.offset;
             if csv && header.is_none() {
                 header = Some(record.end);
@@ -735,7 +753,7 @@ impl Text {
         })?;
         if walked == Walked::Limit && (if csv { header.is_none() } else { rows == 0 }) {
             let what = if csv { "header" } else { "first row" };
-            return error(format!("the {what} is longer than {} MB, too long to find the columns in", SAMPLE_BYTES >> 20));
+            return error(too_long_to_sample(what));
         }
         file.seek(SeekFrom::Start(origin.offset))?;
         let mut sample = Vec::new();
@@ -750,6 +768,10 @@ impl Text {
             file.seek(SeekFrom::Start(origin.offset))?;
             in_file_order(schema, &file)?
         };
+        Ok(Text::made(file, if csv { Shape::Csv } else { Shape::Lines }, &schema, header.unwrap_or(origin)))
+    }
+
+    fn made(file: File, shape: Shape, schema: &Schema, start: Mark) -> (SchemaRef, Text) {
         let as_text = |f: &FieldRef| Field::new(f.name(), DataType::Utf8, true);
         let schema = Schema::new(
             schema
@@ -759,10 +781,9 @@ impl Text {
                 .collect::<Vec<_>>(),
         );
         let text_schema = Schema::new(schema.fields().iter().map(as_text).collect::<Vec<_>>());
-        let start = header.unwrap_or(origin);
         let text = Text {
             file,
-            csv,
+            shape,
             separator,
             text_schema: Arc::new(text_schema),
             checkpoints: vec![start],
@@ -771,7 +792,7 @@ impl Text {
             done: false,
             stop: Stop::default(),
         };
-        Ok((Arc::new(schema), text))
+        (Arc::new(schema), text)
     }
 }
 ```
@@ -824,7 +845,7 @@ impl Text {
         let (mut rows, mut frontier, mut found) = (self.rows, self.frontier, Vec::new());
         let known = self.checkpoints.len();
         let stop = &self.stop;
-        let walked = walk(&self.file, self.frontier, u64::MAX, self.csv, self.separator, |record| {
+        let walked = walk(&self.file, self.frontier, u64::MAX, self.shape, self.separator, |record| {
             rows += 1;
             frontier = record.end;
             if rows % STRIDE == 0 {
@@ -889,7 +910,7 @@ impl Text {
     }
 
     fn per_byte(&self) -> u64 {
-        if self.csv {
+        if self.shape == Shape::Csv {
             2
         } else {
             3
@@ -900,7 +921,7 @@ impl Text {
         let per_byte = self.per_byte();
         let mut fit = Fit { rows: 0, end: from.offset, next: from, widest: 0, fields: 0, at_end: false };
         let mut fields = 0;
-        let walked = walk(&self.file, from, from.offset + BUDGET as u64 / per_byte, self.csv, self.separator, |record| {
+        let walked = walk(&self.file, from, from.offset + BUDGET as u64 / per_byte, self.shape, self.separator, |record| {
             fields += record.fields;
             if per_byte * (record.end.offset - from.offset) + 16 * fields > BUDGET as u64 {
                 return false;
@@ -918,7 +939,7 @@ impl Text {
 
     fn nth(&self, from: Mark, n: usize) -> Result<Option<Record>> {
         let (mut seen, mut found) = (0, None);
-        walk(&self.file, from, u64::MAX, self.csv, self.separator, |record| {
+        walk(&self.file, from, u64::MAX, self.shape, self.separator, |record| {
             seen += 1;
             if seen == n {
                 found = Some(record);
@@ -988,7 +1009,7 @@ impl Text {
 
     fn parse(&self, bytes: impl BufRead, from: Mark, fit: &Fit) -> Result<Vec<RecordBatch>> {
         let columns = self.text_schema.fields().len();
-        let batches = if self.csv {
+        let batches = if self.shape == Shape::Csv {
             let extra = (columns..fit.widest as usize).map(|k| Field::new(format!("extra {k}"), DataType::Utf8, true));
             let wide: Vec<Field> = self.text_schema.fields().iter().map(|f| f.as_ref().clone()).chain(extra).collect();
             arrow_csv::ReaderBuilder::new(Arc::new(Schema::new(wide)))
@@ -999,11 +1020,13 @@ impl Text {
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(|e| self.relined(from, e))?
         } else {
-            arrow_json::ReaderBuilder::new(self.text_schema.clone())
+            let reader = arrow_json::ReaderBuilder::new(self.text_schema.clone())
                 .with_decoder_factory(Arc::new(AsText))
-                .with_batch_size(fit.rows)
-                .build(bytes)?
-                .collect::<std::result::Result<Vec<_>, _>>()?
+                .with_batch_size(fit.rows);
+            match self.shape {
+                Shape::Array { .. } => reader.with_flatten(true).build((&b"["[..]).chain(bytes).chain(&b"]"[..]))?.collect::<std::result::Result<Vec<_>, _>>()?,
+                _ => reader.build(bytes)?.collect::<std::result::Result<Vec<_>, _>>()?,
+            }
         };
         if batches.iter().map(RecordBatch::num_rows).sum::<usize>() != fit.rows {
             return error("the rows read don't match the file's index (has the file changed?)");
@@ -1141,6 +1164,8 @@ find, or the index would point into the middle of one:
   counted several, and every row after it would be the wrong one. A
   record's fields are its commas and colons, a measure of its size.
   Lines are counted at `\n`.
+- **A JSON array's items** are walked by `walk_array` ("Walking an
+  array", under "One array of objects").
 
 The loop takes the bytes that change nothing (inside a CSV field or a
 JSON string, or inside a JSON object and not a bracket) on a short path
@@ -1185,11 +1210,11 @@ enum Walked {
     Limit,
 }
 
-fn walk(file: &File, from: Mark, limit: u64, csv: bool, separator: u8, each: impl FnMut(Record) -> bool) -> Result<Walked> {
-    if csv {
-        walk_as::<true>(file, from, limit, separator, each)
-    } else {
-        walk_as::<false>(file, from, limit, separator, each)
+fn walk(file: &File, from: Mark, limit: u64, shape: Shape, separator: u8, each: impl FnMut(Record) -> bool) -> Result<Walked> {
+    match shape {
+        Shape::Csv => walk_as::<true>(file, from, limit, separator, each),
+        Shape::Lines => walk_as::<false>(file, from, limit, separator, each),
+        Shape::Array { keyed } => walk_array(file, from, limit, keyed, each),
     }
 }
 
@@ -1415,6 +1440,711 @@ impl Json {
     fn complete(&self) -> bool {
         self.depth == 0
     }
+}
+```
+
+## One array of objects
+
+The JSON most often meant as a table is not one object a line but one
+array of objects, often pretty-printed over many lines:
+
+```json
+[
+  {"id": 1, "name": "Ben B.", "team": "Build", "score": 91.1},
+  {"id": 2, "name": "Ada K.", "team": "Run", "remote": true}
+]
+```
+
+`Table::open_json` opens a JSON file by its shape, read from its first
+byte that isn't whitespace (after a byte order mark):
+
+- `[` whose first item is an object: one row for each item. The records
+  are the array's items (`Shape::Array`), walked by `walk_array` as a
+  line is by `walk`, so the index, the paging, the memory budget and the
+  whole read are the same as for newline-delimited JSON.
+- `{`: newline-delimited JSON (`Text::open`, "CSV and JSON"). If it is
+  not, and the object does not end on its first line, it is one object,
+  which is no table (below).
+- Anything else is no table (below).
+
+The columns are every key of the sampled items (the first `SAMPLE`
+items, or those that end within `SAMPLE_BYTES`), in the order first
+seen: the first item's keys in its order, then each key no earlier item
+had, in the order the items bring them. The types are Arrow's
+inference from the same items, as newline-delimited JSON's are, and are
+only the grid's guess for aligning, sorting and filtering: the
+cells are read as text (`AsText`), so a nested object or list is its
+compact JSON, and a number is as the file wrote it. A number too large
+for a float (`1e400`) or nesting deeper than `serde_json` follows (128)
+can't be given to Arrow's inference: that item is left out of the
+inference (its keys are still columns; a column with no other value is
+text), and its cells still show as written. A sampled item that isn't
+valid JSON is no table (below); one past the sample is the reader's
+error for its rows, as a bad line of newline-delimited JSON is.
+
+The reader is given the bytes of the items a read takes, which start
+after the array's `[` or after an item's `}`, so they begin with the
+whitespace and comma between items; Arrow's reader is given them inside
+`[` and `]` and told to make each item of a top-level array a row
+(`with_flatten`), which skips the commas. No second copy of the file is
+made: the bytes go to the reader as they are read, as for one object a
+line.
+
+The memory budget and the whole read's estimate count an item's bytes
+as they count a line's ("The memory budget"; "The whole table"): the
+whitespace of a pretty-printed file is in the bytes counted and not in
+what the reader holds, so both stay upper bounds and are only looser
+("What the bound costs" measures how much).
+
+### What isn't a table
+
+A JSON file that can't be a table is not refused bare (the Human's
+principle, solve loudly, 2026-12-09): `Unfit` says what the file is and
+what would make it one, for the grid to show with its way forward
+(`grid.md`, "The replies"): open it as text, always, and, for an object
+whose keys hold arrays of objects, open one of them as the table
+(`keys`, in the object's order, at most `MAX_KEYS`).
+
+- an empty file, or one of only whitespace;
+- an empty array: no rows to show;
+- an array whose first item isn't an object (an array of numbers,
+  strings, arrays, booleans or nulls);
+- one object spread over lines, with the keys that hold an array whose
+  first item is an object;
+- a single string, number, boolean or null;
+- not JSON: a first byte that starts no JSON value, an object the file
+  ends inside, or a sampled item that isn't valid JSON, with the line;
+- an array whose walk over the sample fails (`walk_array`): a later item
+  that isn't an object, a missing comma or one before the `]`, anything
+  after the array, a line break inside a string, an end of file inside
+  the array, with the line. Past the sample such a fault is the walk's
+  error for the count and the reads that reach it, as a bad line of
+  newline-delimited JSON is;
+- one object on one line, longer than `SAMPLE_BYTES` (4 MB), too long to
+  sample as a row: the reason, and the keys that hold an array of
+  objects, which open as any object's do (an `{"data": [...]}` written
+  on one line). With no such key, the reason alone;
+- newline-delimited JSON that isn't (its first object ends on its first
+  line, and a later line isn't one object): the walk's error, "not
+  newline-delimited JSON (line N)";
+- objects with no keys at all: no columns to show.
+
+An object is read through by `scan_object`, without holding it: its
+top-level keys are followed, and a key whose value is `[` followed by `{`
+is one that can open. The scan goes to the object's end, and past it to
+the end of the file, so that "one object" is said only of a file that is
+one; it checks the table's `Stop` each megabyte, as the estimate's byte
+scan does, so a page closed while a large file is scanned stops it.
+
+`Table::open_json` with a key opens that key's array: the object is
+scanned to the key, and the array read from there, its walk ending at
+its `]` (`keyed`). What follows that `]` in the object is not checked
+when a key opens: the scan that offered the key read the object
+through, and a file changed since is read as it is now, its fault, if
+any, found only by a later open as a whole.
+
+```rust
+pub const MAX_KEYS: usize = 20;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unfit {
+    pub message: String,
+    pub keys: Vec<String>,
+}
+
+impl Unfit {
+    fn says(message: impl Into<String>) -> Unfit {
+        Unfit { message: message.into(), keys: Vec::new() }
+    }
+}
+
+impl From<Error> for Unfit {
+    fn from(e: Error) -> Unfit {
+        Unfit::says(e.0)
+    }
+}
+
+impl From<io::Error> for Unfit {
+    fn from(e: io::Error) -> Unfit {
+        Unfit::says(e.to_string())
+    }
+}
+
+impl Table {
+    pub fn open_json(file: File, key: Option<&str>, stop: &Stop) -> std::result::Result<Table, Unfit> {
+        let (schema, text) = guarded(|| Ok(json_text(file, key, stop)))??;
+        if schema.fields().is_empty() {
+            return Err(Unfit::says("Its objects have no keys, so there are no columns to show."));
+        }
+        Ok(Table { format: Format::Ndjson, schema, source: Source::Text(text), window: None, stop: Stop::default() })
+    }
+}
+
+fn json_text(file: File, key: Option<&str>, stop: &Stop) -> std::result::Result<(SchemaRef, Text), Unfit> {
+    let mut start = Mark { offset: 0, line: 1 };
+    let mut bom = [0u8; 3];
+    let mut f = &file;
+    f.seek(SeekFrom::Start(0))?;
+    if f.read(&mut bom)? == 3 && bom == *b"\xEF\xBB\xBF" {
+        start.offset = 3;
+    }
+    let Some((byte, at)) = next_byte(&file, start)? else {
+        return Err(Unfit::says("It is empty: there is no JSON value in it."));
+    };
+    if let Some(key) = key {
+        let found = match byte {
+            b'{' => scan_object(&file, at, Some(key), stop)?.found,
+            _ => None,
+        };
+        let Some(open) = found else {
+            return Err(Unfit::says(format!("Its key {} no longer holds an array of objects (has the file changed?)", quoted(key))));
+        };
+        return array_text(file, open, true);
+    }
+    match byte {
+        b'[' => {
+            let open = Mark { offset: at.offset + 1, line: at.line };
+            match next_byte(&file, open)? {
+                Some((b'{', _)) => array_text(file, open, false),
+                Some((b']', _)) => Err(Unfit::says("It holds an empty array: there are no rows to show.")),
+                Some((b, item)) => match kind(b) {
+                    Some((_, kinds)) => Err(Unfit::says(format!(
+                        "It holds an array of {kinds}, not of objects: a table needs an array with one object for each row."
+                    ))),
+                    None => Err(not_json(item.line, "its array's first item starts no JSON value")),
+                },
+                None => Err(not_json(at.line, "it ends inside its array")),
+            }
+        }
+        b'{' => match Text::open(file.try_clone()?, false) {
+            Ok(opened) => Ok(opened),
+            Err(lines) => Err(one_object(&file, at, lines, stop)),
+        },
+        b => Err(match kind(b) {
+            Some((one, _)) => Unfit::says(format!(
+                "It holds just {one}, not rows of data: a table needs an array of objects, or one object on each line."
+            )),
+            None => not_json(at.line, "its first character starts no JSON value"),
+        }),
+    }
+}
+
+fn not_json(line: u64, what: &str) -> Unfit {
+    Unfit::says(format!("It isn't valid JSON: {what} (line {line})."))
+}
+
+fn quoted(key: &str) -> String {
+    format!("\u{201C}{key}\u{201D}")
+}
+
+fn kind(byte: u8) -> Option<(&'static str, &'static str)> {
+    Some(match byte {
+        b'"' => ("a string", "strings"),
+        b'-' | b'0'..=b'9' => ("a number", "numbers"),
+        b't' | b'f' => ("a boolean (true or false)", "booleans (true or false)"),
+        b'n' => ("null", "nulls"),
+        b'[' => ("an array", "arrays"),
+        _ => return None,
+    })
+}
+```
+
+`next_byte` finds the first byte at or after a mark that isn't JSON's
+whitespace (space, tab, `\r`, `\n`), and its mark.
+
+```rust
+fn next_byte(file: &File, from: Mark) -> io::Result<Option<(u8, Mark)>> {
+    let mut f = file;
+    f.seek(SeekFrom::Start(from.offset))?;
+    let mut reader = BufReader::with_capacity(1 << 16, f);
+    let (mut at, mut line) = (from.offset, from.line);
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(None);
+        }
+        for (i, &b) in buf.iter().enumerate() {
+            match b {
+                b'\n' => line += 1,
+                b' ' | b'\t' | b'\r' => {}
+                _ => return Ok(Some((b, Mark { offset: at + i as u64, line }))),
+            }
+        }
+        let n = buf.len();
+        reader.consume(n);
+        at += n as u64;
+    }
+}
+```
+
+`one_object` says what a file starting with `{` is when it isn't
+newline-delimited JSON: one object over lines, with its keys (`offer`);
+one object on one line that the sample's limit stopped (`SAMPLE_BYTES`,
+the lines' error `too_long_to_sample` gives, and no other), with that
+reason and its keys, when it has any; otherwise the lines' error, so a
+short line that is bad JSON, or holds a number too large, says that and
+offers nothing.
+
+```rust
+fn one_object(file: &File, at: Mark, lines: Error, stop: &Stop) -> Unfit {
+    let object = match scan_object(file, at, None, stop) {
+        Ok(object) => object,
+        Err(unfit) => return unfit,
+    };
+    if object.end_line == at.line && (object.more.is_some() || object.keys.is_empty() || lines.0 != too_long_to_sample("first row")) {
+        return Unfit::says(lines.0);
+    }
+    if object.end_line == at.line {
+        let message = format!("It holds one JSON object on one line, too long to read as a row: {}. {}", lines.0, offer(&object.keys));
+        return Unfit { message, keys: object.keys };
+    }
+    if let Some(line) = object.more {
+        return not_json(line, &format!("more follows the object that ends on line {}", object.end_line));
+    }
+    let message = match object.keys.as_slice() {
+        [] => "It holds one JSON object, not rows of data: a table needs an array of objects, or one object on each line.".to_string(),
+        keys => format!("It holds one JSON object, not rows of data. {}", offer(keys)),
+    };
+    Unfit { message, keys: object.keys }
+}
+
+fn too_long_to_sample(what: &str) -> String {
+    format!("the {what} is longer than {} MB, too long to find the columns in", SAMPLE_BYTES >> 20)
+}
+
+fn offer(keys: &[String]) -> String {
+    match keys {
+        [key] => format!("Its key {} holds an array of objects, which can be a table.", quoted(key)),
+        keys => format!(
+            "Its keys {} hold arrays of objects, each of which can be a table.",
+            keys.iter().map(|k| quoted(k)).collect::<Vec<_>>().join(", ")
+        ),
+    }
+}
+
+#[derive(Default)]
+struct Nest {
+    bits: Vec<u64>,
+    depth: u64,
+}
+
+impl Nest {
+    fn open(&mut self, object: bool) {
+        let (word, bit) = ((self.depth / 64) as usize, self.depth % 64);
+        if word == self.bits.len() {
+            self.bits.push(0);
+        }
+        if object {
+            self.bits[word] |= 1 << bit;
+        } else {
+            self.bits[word] &= !(1 << bit);
+        }
+        self.depth += 1;
+    }
+
+    fn close(&mut self, object: bool) -> bool {
+        let Some(depth) = self.depth.checked_sub(1) else { return false };
+        let (word, bit) = ((depth / 64) as usize, depth % 64);
+        if ((self.bits[word] >> bit) & 1 == 1) != object {
+            return false;
+        }
+        self.depth = depth;
+        true
+    }
+}
+
+const MISMATCH: &str = "a closing bracket doesn't match its opening one";
+```
+
+`scan_object` reads the object starting at `at` (its `{`) through. It
+follows strings (a raw line break in one is not JSON) and brackets; at
+depth 1, a string after `{` or `,` is a key, and a value that is `[`
+followed by `{` makes the key one that can open. With `want`, it stops
+at that key's array and gives the mark just after its `[` (`found`).
+Otherwise it gives the keys found, the line the object ends on, and the
+line of anything but whitespace after it (`more`). A key longer than
+`MAX_KEY_BYTES` isn't offered. Each bracket opened is kept by its kind
+(`Nest`, one bit a level, so deep nesting costs an eighth of a byte a
+level), and a closing bracket of the other kind is "a closing bracket
+doesn't match its opening one", at its line: a `]` closing an object
+ends neither the object nor an item, and offers no key.
+
+```rust
+const MAX_KEY_BYTES: usize = 1024;
+
+struct Object {
+    keys: Vec<String>,
+    found: Option<Mark>,
+    end_line: u64,
+    more: Option<u64>,
+}
+
+fn scan_object(file: &File, at: Mark, want: Option<&str>, stop: &Stop) -> std::result::Result<Object, Unfit> {
+    let mut f = file;
+    f.seek(SeekFrom::Start(at.offset))?;
+    let mut reader = BufReader::with_capacity(1 << 20, f);
+    let mut object = Object { keys: Vec::new(), found: None, end_line: 0, more: None };
+    let (mut pos, mut line, mut nest) = (at.offset, at.line, Nest::default());
+    let (mut string, mut escape, mut in_key, mut expect_key) = (false, false, false, false);
+    let (mut raw, mut key): (Vec<u8>, Option<String>) = (Vec::new(), None);
+    let mut opened: Option<Mark> = None;
+    let plain = |b: &u8| !matches!(b, b'"' | b'\\' | b'\n' | b',' | b':' | b'{' | b'}' | b'[' | b']');
+    loop {
+        stop.check()?;
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            if nest.depth > 0 {
+                return Err(not_json(line, "it ends inside its object"));
+            }
+            return Ok(object);
+        }
+        let n = buf.len();
+        let mut i = 0;
+        while i < n {
+            let byte = buf[i];
+            i += 1;
+            if string {
+                let from = i - 1;
+                if escape {
+                    escape = false;
+                } else {
+                    match byte {
+                        b'\\' => escape = true,
+                        b'"' => string = false,
+                        b'\n' => return Err(not_json(line, "a line break inside a string")),
+                        _ => {}
+                    }
+                }
+                if string && !escape {
+                    i += buf[i..].iter().take_while(|b| plain(b)).count();
+                }
+                if in_key {
+                    if string && raw.len() <= MAX_KEY_BYTES {
+                        raw.extend_from_slice(&buf[from..i]);
+                    } else {
+                        in_key = false;
+                        let mut quoted = vec![b'"'];
+                        quoted.extend_from_slice(&raw);
+                        quoted.push(b'"');
+                        key = (raw.len() <= MAX_KEY_BYTES).then(|| serde_json::from_slice(&quoted).ok()).flatten();
+                    }
+                }
+                continue;
+            }
+            if let Some(open) = opened {
+                if matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
+                    line += u64::from(byte == b'\n');
+                    continue;
+                }
+                opened = None;
+                if byte == b'{' {
+                    if let Some(k) = key.take() {
+                        if want == Some(k.as_str()) {
+                            object.found = Some(open);
+                            return Ok(object);
+                        }
+                        if !object.keys.contains(&k) && object.keys.len() < MAX_KEYS {
+                            object.keys.push(k);
+                        }
+                    }
+                }
+            }
+            let depth = nest.depth;
+            if depth == 0 && object.end_line > 0 {
+                match byte {
+                    b'\n' => line += 1,
+                    b' ' | b'\t' | b'\r' => {}
+                    _ => {
+                        object.more = Some(line);
+                        return Ok(object);
+                    }
+                }
+                continue;
+            }
+            match byte {
+                b'"' => {
+                    string = true;
+                    if depth == 1 && expect_key {
+                        (in_key, key) = (true, None);
+                        raw.clear();
+                    }
+                }
+                b':' if depth == 1 => expect_key = false,
+                b',' if depth == 1 => (expect_key, key) = (true, None),
+                b'{' | b'[' => {
+                    nest.open(byte == b'{');
+                    if nest.depth == 1 {
+                        expect_key = true;
+                    } else if nest.depth == 2 && byte == b'[' && !expect_key {
+                        opened = Some(Mark { offset: pos + i as u64, line });
+                    }
+                }
+                b'}' | b']' => {
+                    if !nest.close(byte == b'}') {
+                        return Err(not_json(line, MISMATCH));
+                    }
+                    if nest.depth == 0 {
+                        object.end_line = line;
+                    }
+                }
+                b'\n' => line += 1,
+                _ => i += buf[i..].iter().take_while(|b| plain(b)).count(),
+            }
+        }
+        reader.consume(n);
+        pos += n as u64;
+    }
+}
+```
+
+`array_text` opens an array whose items start at `open` (just after its
+`[`): the sample's items are walked, then each is parsed once for its
+keys in order (`keys_in_order`) and once as a value for Arrow's
+inference, one at a time, so the sample is held as bytes only. Bytes
+that aren't UTF-8 are replaced in each item's text, as a read replaces
+them.
+
+```rust
+fn array_text(file: File, open: Mark, keyed: bool) -> std::result::Result<(SchemaRef, Text), Unfit> {
+    let shape = Shape::Array { keyed };
+    let mut items: Vec<(u64, u64)> = Vec::new();
+    let walked = walk(&file, open, open.offset + SAMPLE_BYTES, shape, |record| {
+        items.push((record.end.offset, record.line));
+        items.len() < SAMPLE
+    })
+    .map_err(|e| Unfit::says(format!("It can't be read as a table: {e}.")))?;
+    let Some(&(sample_end, _)) = items.last() else {
+        if walked == Walked::Limit {
+            return Err(Unfit::says(format!("Its first row is longer than {} MB, too long to find the columns in.", SAMPLE_BYTES >> 20)));
+        }
+        return Err(Unfit::says("It holds an empty array: there are no rows to show."));
+    };
+    let mut sample = Vec::new();
+    let mut f = &file;
+    f.seek(SeekFrom::Start(open.offset))?;
+    f.take(sample_end - open.offset).read_to_end(&mut sample)?;
+    let mut spans = Vec::with_capacity(items.len());
+    let mut from = 0usize;
+    for &(end, line) in &items {
+        let end = (end - open.offset) as usize;
+        let skip = sample[from..end].iter().take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',')).count();
+        spans.push((from + skip, end, line));
+        from = end;
+    }
+    let mut order = Vec::<String>::new();
+    let mut seen = std::collections::HashSet::new();
+    for &(a, b, _) in &spans {
+        for key in keys_in_order(&String::from_utf8_lossy(&sample[a..b])) {
+            if seen.insert(key.clone()) {
+                order.push(key);
+            }
+        }
+    }
+    let inferred = match infer_items(&sample, &spans, false)? {
+        Ok(schema) => schema,
+        Err(_) => infer_items(&sample, &spans, true)?.map_err(Error::from)?,
+    };
+    let fields: Vec<Field> = order
+        .iter()
+        .map(|name| match inferred.field_with_name(name) {
+            Ok(field) => field.clone(),
+            Err(_) => Field::new(name, DataType::Utf8, true),
+        })
+        .collect();
+    Ok(Text::made(file, shape, &Schema::new(fields), open))
+}
+```
+
+`infer_items` runs Arrow's inference over the sample's items, parsed one
+at a time. Arrow's inference refuses some nesting that is valid JSON (a
+list holding both strings and objects); the cells of such a column are
+shown as their JSON text anyway, so when the items as they are can't be
+inferred, they are inferred again with each nested value (a top-level
+key's object or list) taken as text, and those columns are text. An item
+that isn't valid JSON is `Unfit`, with its line (the outer `Result`).
+The two faults that aren't (a number too large, nesting past
+`serde_json`'s limit) are told by their messages: `serde_json` classes
+them as syntax errors, as it does invalid JSON (`Error::classify`), so
+the class can't tell them apart; the 1e400 test catches a rewording.
+
+```rust
+type Inferred = std::result::Result<Schema, ArrowError>;
+
+fn infer_items(sample: &[u8], spans: &[(usize, usize, u64)], flat: bool) -> std::result::Result<Inferred, Unfit> {
+    let mut bad = None;
+    let values = spans.iter().filter_map(|&(a, b, line)| {
+        let text = String::from_utf8_lossy(&sample[a..b]);
+        match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(serde_json::Value::Object(map)) if flat => Some(Ok(serde_json::Value::Object(
+                map.into_iter()
+                    .map(|(k, v)| match v {
+                        serde_json::Value::Object(_) | serde_json::Value::Array(_) => (k, serde_json::Value::String(v.to_string())),
+                        v => (k, v),
+                    })
+                    .collect(),
+            ))),
+            Ok(value) => Some(Ok(value)),
+            Err(e) if e.to_string().starts_with("number out of range") || e.to_string().starts_with("recursion limit exceeded") => None,
+            Err(e) => {
+                let what = e.to_string();
+                let what = what.rfind(" at line ").map_or(what.as_str(), |at| &what[..at]).to_string();
+                bad.get_or_insert_with(|| not_json(line + e.line() as u64 - 1, &what));
+                None
+            }
+        }
+    });
+    let inferred = arrow_json::reader::infer_json_schema_from_iterator(values);
+    match bad {
+        Some(bad) => Err(bad),
+        None => Ok(inferred),
+    }
+}
+```
+
+`keys_in_order` reads one object's top-level keys in the order written,
+skipping their values unparsed (`IgnoredAny`, which reads a number
+without converting it, so `1e400` is no error here). An item that isn't
+an object, or isn't valid JSON, gives the keys read before the fault.
+
+```rust
+fn keys_in_order(text: &str) -> Vec<String> {
+    struct Keys<'a>(&'a mut Vec<String>);
+    impl<'de> serde::de::Visitor<'de> for Keys<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
+            while let Some(key) = map.next_key::<String>()? {
+                map.next_value::<serde::de::IgnoredAny>()?;
+                self.0.push(key);
+            }
+            Ok(())
+        }
+    }
+    let mut keys = Vec::new();
+    let mut de = serde_json::Deserializer::from_str(text);
+    let _ = serde::Deserializer::deserialize_map(&mut de, Keys(&mut keys));
+    keys
+}
+```
+
+### Walking an array
+
+`walk_array` is `walk` for the items of an array, from a mark just after
+its `[` or just after an item's closing `}` (which of the two, it reads
+from the byte before the mark, as `walk` reads a `\r`). A record is one
+item, from its `{` to its `}`, the line it starts on, and its fields (its
+commas and colons). Between items only whitespace and one comma may
+stand; anything else is an error naming its line: an item that isn't an
+object, a missing comma, a raw line break in a string, a closing
+bracket of the other kind than the one it closes (`Nest`). The walk ends
+(`End`) at the array's `]`, and for an array that is the whole file
+(not `keyed`), only after checking that nothing but whitespace follows
+it; a file that ends first is an error. As in `walk`, strings and the
+bytes inside an item that change nothing are skipped on a short path,
+since they are most of a file.
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Between {
+    Open,
+    After,
+    Comma,
+    Closed,
+}
+
+fn walk_array(file: &File, from: Mark, limit: u64, keyed: bool, mut each: impl FnMut(Record) -> bool) -> Result<Walked> {
+    let mut f = file;
+    let mut before = [0u8];
+    f.seek(SeekFrom::Start(from.offset.saturating_sub(1)))?;
+    f.read_exact(&mut before)?;
+    let mut between = if before[0] == b'}' { Between::After } else { Between::Open };
+    let mut reader = BufReader::with_capacity(1 << 16, f.take(limit.saturating_sub(from.offset).saturating_add(1)));
+    let (mut pos, mut line, mut first, mut fields) = (from.offset, from.line, from.line, 0u64);
+    let (mut nest, mut string, mut escape) = (Nest::default(), false, false);
+    let plain = |b: &u8| !matches!(b, b'"' | b',' | b':' | b'{' | b'}' | b'[' | b']' | b'\\' | b'\n');
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            if between == Between::Closed {
+                return Ok(Walked::End);
+            }
+            return array_error(line, "the file ends inside its array");
+        }
+        let n = buf.len();
+        let within = usize::try_from(limit.saturating_sub(pos)).map_or(n, |room| n.min(room));
+        let mut i = 0;
+        while i < within {
+            let byte = buf[i];
+            i += 1;
+            if string {
+                if escape {
+                    escape = false;
+                } else {
+                    match byte {
+                        b'\\' => escape = true,
+                        b'"' => string = false,
+                        b'\n' => return array_error(line, "a line break inside a string is not JSON"),
+                        _ => {}
+                    }
+                }
+                if string && !escape {
+                    i += buf[i..within].iter().take_while(|b| plain(b)).count();
+                }
+                continue;
+            }
+            if nest.depth > 0 {
+                match byte {
+                    b'"' => string = true,
+                    b',' | b':' => fields += 1,
+                    b'{' | b'[' => nest.open(byte == b'{'),
+                    b'}' | b']' => {
+                        if !nest.close(byte == b'}') {
+                            return array_error(line, MISMATCH);
+                        }
+                        if nest.depth == 0 {
+                            between = Between::After;
+                            let record = Record { end: Mark { offset: pos + i as u64, line }, line: first, fields: fields + 1 };
+                            if !each(record) {
+                                return Ok(Walked::Stopped);
+                            }
+                        }
+                    }
+                    b'\n' => line += 1,
+                    _ => i += buf[i..within].iter().take_while(|b| plain(b)).count(),
+                }
+                continue;
+            }
+            match (between, byte) {
+                (_, b' ' | b'\t' | b'\r') => {}
+                (_, b'\n') => line += 1,
+                (Between::Closed, _) => return array_error(line, "more follows the array"),
+                (Between::Open | Between::Comma, b'{') => {
+                    nest.open(true);
+                    (first, fields) = (line, 0);
+                }
+                (Between::Open | Between::After, b']') if keyed => return Ok(Walked::End),
+                (Between::Open | Between::After, b']') => between = Between::Closed,
+                (Between::After, b',') => between = Between::Comma,
+                (Between::After, _) => return array_error(line, "a comma or the array's end was expected"),
+                (Between::Comma, b']') => return array_error(line, "a comma ends the array"),
+                (Between::Open | Between::Comma, b) => match kind(b) {
+                    Some((one, _)) => return array_error(line, &format!("an item of the array is {one}, not an object")),
+                    None => return array_error(line, "an item of the array starts no JSON value"),
+                },
+            }
+        }
+        if within < n {
+            return Ok(Walked::Limit);
+        }
+        reader.consume(n);
+        pos += n as u64;
+    }
+}
+
+fn array_error<T>(line: u64, what: &str) -> Result<T> {
+    error(format!("{what} (line {line})"))
 }
 ```
 
@@ -1856,13 +2586,20 @@ column, a filter on it and a sort of the rows it kept:
 | Arrow IPC, the rule table | 1.08 | 1.69 | 2.00 |
 | CSV, the rule table | 1.30 | 1.67 | 1.75 |
 | JSON, the rule table | 0.73 | 0.97 | 1.02 |
+| JSON, the rule table as one array, pretty-printed (97 MB) | 0.71 | 0.89 | 0.92 |
 
 The worst is 2.57, under 4.5, and the same in every run so far (2.54 to
 2.57). JSON's is the one that moves between runs: 1.02 in six runs in a
-row here, 1.17 in an earlier run of this code's predecessor, and 0.91,
+row here, 1.17 in an earlier run of this code's predecessor, 0.91,
 1.13 and 1.18 (read, sort, filter and sort) in a reviewer's run on
-another machine; the allocator's timing of returning memory may be what
-moves it. These are seven files on one machine
+another machine, and 0.92, 1.15 and 1.19 in two runs beside the array's
+(the array: 0.71, 0.89 and 0.92 in all three of its runs); the
+allocator's timing of returning memory may be what moves it. The array
+holds the same table as the lines (51 MB in use for both) at the same
+peak (about 80 MB for a read of either): its items reach Arrow's reader
+as the lines do, with no second copy, and its larger estimate (113 MB to
+87 MB, its indentation counted) makes its ratio the lower. These are
+eight files on one machine
 (Linux), not a proof: a table whose sort keys are many text columns, or
 a file shaped unlike these, can go higher, and nothing here has run on
 a Mac.
@@ -1878,6 +2615,9 @@ estimate tests in `table.tests.md`; 20,000-row files):
 |---|---|---|
 | JSON, 30 keys and one-digit values | 4.83 | 1.21 |
 | JSON, the rule table | 1.79 | 1.25 |
+| JSON, the rule table as one array, an item a line | 1.81 | 1.25 |
+| the same, pretty-printed, indented 2 spaces | 2.35 | 1.18 |
+| the same, indented with tabs | 2.35 | 1.32 |
 | CSV of one-digit numbers, 10 columns | 1.23 | 3.06 |
 | CSV, half its rows one field of 10 | 1.08 | 1.88 |
 | CSV, rows of commas only after full ones | 1.20 | |
@@ -1968,14 +2708,20 @@ doesn't say enough to bound it:
   `decode`), and a JSON value nested in an object or list is written back
   by `serde_json` (`AsText`), which escapes a raw control character (one
   below U+0020; JSON's own rules forbid them unescaped, but Arrow's reader
-  takes them) as up to 6 bytes (`\u0001`). It escapes nothing else the
+  takes them) as up to 6 bytes (`\u0001`), a tab or carriage return as
+  2 (`\t`, `\r`). It escapes nothing else the
   file doesn't already hold escaped: quotes and backslashes in a string
   are escaped in the file too, and other characters are written as they
   are. So the bound is the rows (the walk's exact count, `Text::count`)
   times the columns times 4.125, plus 5 bytes a column for each piece,
-  plus the file's bytes after the header, plus 2 bytes for each byte that
-  isn't UTF-8 and, for JSON, 5 for each control byte other than a line's
-  end (`scan`, one pass over the file counting both). A value a record
+  plus the file's bytes after the header (after an array's `[`, the rest
+  of the file, so a key's array counts what follows it too), plus 2
+  bytes for each byte that isn't UTF-8 and, for JSON, 1 for each tab or
+  carriage return and 5 for each other control byte but a line's end
+  (`scan`, one pass over the file counting them). An array's whitespace
+  between and inside its items (a pretty-printed file's indentation) is
+  in the bytes counted and not in what is held, so the bound is looser
+  there, never under. A value a record
   lacks (a short CSV row padded with nulls, a JSON object without some
   keys) costs its offset and bit with no byte in the file, which is why
   the rows and columns are counted rather than the bytes scaled. The
@@ -2127,19 +2873,21 @@ rows its file's footer or headers count.
 struct Scanned {
     not_utf8: u64,
     control: u64,
+    short: u64,
 }
 
 fn scan(file: &File, from: u64, stop: &Stop) -> Result<Scanned> {
     let mut f = file;
     f.seek(SeekFrom::Start(from))?;
     let mut reader = BufReader::with_capacity(1 << 20, f);
-    let mut found = Scanned { not_utf8: 0, control: 0 };
+    let mut found = Scanned { not_utf8: 0, control: 0, short: 0 };
     let mut carry = Vec::new();
     loop {
         stop.check()?;
         let buf = reader.fill_buf()?;
         let end = buf.is_empty();
         found.control += buf.iter().filter(|&&b| b < 0x20 && b != b'\n').count() as u64;
+        found.short += buf.iter().filter(|&&b| b == b'\t' || b == b'\r').count() as u64;
         let mut bytes = std::mem::take(&mut carry);
         bytes.extend_from_slice(buf);
         let n = buf.len();
@@ -2175,7 +2923,7 @@ impl Text {
         let rows = self.count()? as u64;
         let bytes = self.file.metadata()?.len().saturating_sub(from.offset);
         let scanned = scan(&self.file, from.offset, &self.stop)?;
-        let escapes = if self.csv { 0 } else { 5 * scanned.control };
+        let escapes = if self.shape == Shape::Csv { 0 } else { 5 * (scanned.control - scanned.short) + scanned.short };
         let grown = (2 * scanned.not_utf8).saturating_add(escapes);
         let fields = bytes.saturating_add(rows);
         let cost = self.per_byte().saturating_mul(bytes.saturating_add(grown)).saturating_add(16 * fields);
