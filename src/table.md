@@ -768,10 +768,10 @@ impl Text {
             file.seek(SeekFrom::Start(origin.offset))?;
             in_file_order(schema, &file)?
         };
-        Ok(Text::made(file, if csv { Shape::Csv } else { Shape::Lines }, &schema, header.unwrap_or(origin)))
+        Ok(Text::made(file, if csv { Shape::Csv } else { Shape::Lines }, separator, &schema, header.unwrap_or(origin)))
     }
 
-    fn made(file: File, shape: Shape, schema: &Schema, start: Mark) -> (SchemaRef, Text) {
+    fn made(file: File, shape: Shape, separator: u8, schema: &Schema, start: Mark) -> (SchemaRef, Text) {
         let as_text = |f: &FieldRef| Field::new(f.name(), DataType::Utf8, true);
         let schema = Schema::new(
             schema
@@ -1616,7 +1616,7 @@ fn json_text(file: File, key: Option<&str>, stop: &Stop) -> std::result::Result<
                 None => Err(not_json(at.line, "it ends inside its array")),
             }
         }
-        b'{' => match Text::open(file.try_clone()?, false) {
+        b'{' => match Text::open(file.try_clone()?, None) {
             Ok(opened) => Ok(opened),
             Err(lines) => Err(one_object(&file, at, lines, stop)),
         },
@@ -1908,7 +1908,7 @@ them.
 fn array_text(file: File, open: Mark, keyed: bool) -> std::result::Result<(SchemaRef, Text), Unfit> {
     let shape = Shape::Array { keyed };
     let mut items: Vec<(u64, u64)> = Vec::new();
-    let walked = walk(&file, open, open.offset + SAMPLE_BYTES, shape, |record| {
+    let walked = walk(&file, open, open.offset + SAMPLE_BYTES, shape, b',', |record| {
         items.push((record.end.offset, record.line));
         items.len() < SAMPLE
     })
@@ -1951,7 +1951,7 @@ fn array_text(file: File, open: Mark, keyed: bool) -> std::result::Result<(Schem
             Err(_) => Field::new(name, DataType::Utf8, true),
         })
         .collect();
-    Ok(Text::made(file, shape, &Schema::new(fields), open))
+    Ok(Text::made(file, shape, b',', &Schema::new(fields), open))
 }
 ```
 

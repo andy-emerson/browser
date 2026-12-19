@@ -1025,7 +1025,7 @@ fn json_that_cant_be_a_table_says_what_it_is_and_offers_a_way() {
     );
     for (name, body) in [("bad.json", "{\"data\": [{\"a\": 1}], \"x\": tru}\n"), ("range.json", "{\"data\": [{\"a\": 1}], \"n\": 1e400}\n")] {
         let short = unfit(&dir, name, body, None);
-        let lines = Text::open(File::open(dir.join(name)).unwrap(), false).err().map(|e| e.0);
+        let lines = Text::open(File::open(dir.join(name)).unwrap(), None).err().map(|e| e.0);
         assert!(short.keys.is_empty(), "{name}: {short:?}");
         assert_eq!(Some(short.message), lines, "{name}: a short line keeps the lines' own error");
     }
