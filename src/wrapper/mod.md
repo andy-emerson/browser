@@ -1233,15 +1233,22 @@ fn terminal_test_hooks() -> &'static str {
 }
 ```
 
-A table's grid (W6, `grid.md`) shows a CSV, Parquet, JSON or Arrow file
-held by its reader in Rust. Like a terminal there can be several, so its
+A table's grid (W6, `grid.md`) shows a CSV, TSV, Parquet, JSON or Arrow
+file held by its reader in Rust. Like a terminal there can be several, so its
 messages carry its view key, through `to`, and become `ViewEvent::Grid`;
 its parser is the grid's (`grid::parse_grid`), a closed set of asks for
 rows and cells that names no file, so a grid can ask only of the file its
 own reader holds (`main.md`, "A table"). Clicks on it are reported like a
 content view's, so a click puts the focus on its place in the row (D38).
-It takes no drops, and has no setup script: everything it shows comes in
-the reader's replies, as data (`grid::Reply::script`).
+It takes no drops. Everything it shows comes in the reader's replies, as
+data (`grid::Reply::script`); its setup script is a test hook alone
+(`table_test_hooks`): in a test-hooks build it gives the page a
+`window.makoTally`, which the page calls, if it is there, each time it
+measures the grown cell (its box, `#full`) and each time a growth
+finishes, and which keeps those counts on the box as `data-measures` and
+`data-grown` (from 0, set as the page's document is read) for the grid
+probe (`main.md`, `GRID`) to read. A plain build gives the view no setup
+script, so the page carries neither attribute (`tests/test_hooks.rs`).
 
 ```rust
 fn table_test_hooks() -> Option<String> {

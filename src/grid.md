@@ -159,7 +159,9 @@ page asks for what is on screen and a margin around it, about 140 rows
 and 50 columns on a 4K screen; the limits bound one reply's size whatever
 a page asks (with `GRID_CHARS`, below). A row or column past the table's
 end isn't refused here, where the table isn't known: the reader answers
-it with nothing (`fetch`).
+it with nothing (`fetch`). A sort's `col`, or a choice's `column`, past
+the table's columns is refused by the reader before anything is read
+(`sorted`, `filtered`, below).
 
 ```rust
 pub const MAX_ASK_ROWS: usize = 200;
@@ -399,7 +401,8 @@ rows on screen, all the table's or the filter's kept rows (`Count`):
 "… sorted last".
 Treating such a column as text instead isn't offered.
 
-`Sorts` is a source that can be put in an order and filtered: `sort`
+`Sorts` is a source that can be put in an order and filtered, and says
+how many columns it has (`columns`): `sort`
 takes the keys (none for the file's own order) and the row selected, by
 its place in the order the page has, and gives that row's place in the
 new order, so the selection stays on the same row's data; or why the
@@ -942,7 +945,9 @@ impl Sort {
 What the reader sends the page, each answering an ask or a step of its
 own:
 
-- `opened`: the file opened, with its name, its format, its columns (each
+- `opened`: the file opened, with its name, its format for the status
+  line (`CSV`, `TSV`, `CSV (semicolon)` for a CSV read with semicolons,
+  `Parquet`, `JSON` or `Arrow`), its columns (each
   its name as shown, its Arrow type, and whether that type is a number's,
   which the page aligns right), its row count when the file's footer
   gives it (Parquet and Arrow IPC; `rows`, none for CSV, TSV and JSON until
@@ -1405,7 +1410,11 @@ fn answer(
 ```
 
 `sorted` answers one `sort`: the click's next state of `Sort`, kept only
-if the source sorts by it. `filtered` answers one `filter`, under its
+if the source sorts by it. A `col` the table doesn't have is answered
+`sort-refused` at once ("… it has 2 columns, not 8"), before the source
+reads anything, and never joins the keys; a `filter` carrying a choice
+for such a column is answered `filter-refused` the same way, and its
+choices are kept for none (`no_column`). `filtered` answers one `filter`, under its
 own cancel (`Cancels::start`); a panic on its path is caught as a
 sort's is, and a filter whose cancel is set when it ends, in an error
 or done (a cancel that came after its last stop check), is answered

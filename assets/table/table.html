@@ -95,7 +95,11 @@ body { display: flex; flex-direction: column; }
    outlined in a dark grey (light in the dark scheme), and its column's
    letter and row's number on the Sidebar's selected grey, edged in the
    outline's grey on the side toward the cell, and the rest of its row
-   and column banded (.band). */
+   and column banded (.band). The headers (.h) are drawn over the cells
+   that scroll under them, and the corner over the row numbers that do,
+   by z-index: the letters' row comes first in the grid, as an ARIA
+   grid's header row does, and in the page's order it would be drawn
+   under the rows after it. */
 #grid { position: relative; flex: 1; min-height: 0; }
 #scroller { position: absolute; inset: 0; overflow: auto; }
 #content { position: relative; }
@@ -204,12 +208,9 @@ body { display: flex; flex-direction: column; }
      scroll or the text selected in it. A region, named for its cell
      (showCell), so a screen reader says the name when it takes the focus.
      It sits in #grid, beside the scroller, not in the pane: the pane is
-     the grid (role="grid"), whose children are its rows, and a region
-     there would break that tree; the pane is at #grid's top left, so the
-     box is placed in the same coordinates. data-measures counts its
-     measurings (place) and data-grown its finished growths, for the
-     tests. They are in every build: the page is one bundled file for
-     both, and a counter in an attribute costs nothing a user meets. -->
+     the grid (role="grid"), whose children are its rows (render), and a
+     region there would break that tree; the pane is at #grid's top left,
+     so the box is placed in the same coordinates. -->
 <div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="letters" data-mako="letters" role="row" aria-rowindex="1"></div><div id="heads" data-mako="heads" role="row" aria-rowindex="2"><div id="strip" data-mako="strip"></div></div></div></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" hidden></div></div>
 <!-- The selected cell's name and value, for a screen reader (the box
      shows the value, and is hidden from it as a copy until it has the
@@ -274,6 +275,11 @@ body { display: flex; flex-direction: column; }
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   let cellSeq = 0, held = null, fit = null, limit = 0, paneW = 0, paneH = 0;
 
+  // The tests count the box's measurings and finished growths (place,
+  // and its transitionend): a test-hooks build's setup script gives the
+  // page window.makoTally, which keeps them as data-measures and
+  // data-grown on the box (src/wrapper/mod.md, table_test_hooks). A
+  // plain build has none, and this does nothing.
   const tally = (what) => {
     if (typeof window.makoTally === "function") window.makoTally(what);
   };
@@ -338,9 +344,21 @@ body { display: flex; flex-direction: column; }
     scroller.scrollTop = set;
   };
 
-  // The pane's elements are kept and used again from one drawing to the
-  // next. Every element in the pane carries data-mako, so nothing else is
-  // ever in it.
+  // The pane is an ARIA grid, and its children are its rows: the letters'
+  // (#letters, aria-rowindex 1: the corner and each letter a
+  // columnheader), the names' (#heads, 2: each name a columnheader, made
+  // once in head), and a row element for each row drawn (line; its
+  // aria-rowindex the row's, counted from 1 after the two), holding its
+  // number as a rowheader and its cells as gridcells, or an error row's
+  // one gridcell spanning the columns. Each cell's aria-colindex is its
+  // place, the row numbers' column first, and the grid's aria-rowcount
+  // and aria-colcount (layout) count the headers' rows and column too
+  // (-1 rows until the end is known), so a screen reader places the few
+  // rows and columns drawn in the whole table. A row element takes no
+  // space: its cells are placed in the pane. The elements are kept and
+  // used again from one drawing to the next (each row's in its own
+  // pool). Every element in the pane carries data-mako, so nothing else
+  // is ever in it.
   const letterRow = { el: $("letters"), pool: [], used: 0 };
   const lines = [];
   let usedLines = 0;
@@ -450,7 +468,7 @@ body { display: flex; flex-direction: column; }
   // the cell, never wider than the data area), wrapped there, and as tall
   // as the wrapped value up to the area's height, scrolling past it;
   // measured once for each answer, cell width, drawn text (rows
-  // arriving change it) and pane size (fit, counted in data-measures).
+  // arriving change it) and pane size (fit, counted for the tests: tally).
   // Its place, inside the area (never over the headers or the row
   // numbers): when the wrapped value fits (fit.scrolls false), its top on
   // the cell's, moved up only as far as it must be, and sideways centred
@@ -948,6 +966,10 @@ body { display: flex; flex-direction: column; }
   // (Down and Up move through it, Enter runs the active one, Shift+Delete
   // removes it), and Enter applies the filter; Escape, anywhere on the
   // page, closes the list when it is open, and otherwise clears the filter.
+  // The message line, when it has the focus (a Tab stop while its text
+  // overflows, say), has the arrows, Page Up and Page Down, Home and End:
+  // they scroll it, by a line, a page, or to its top or end, and move
+  // nothing in the grid.
   document.addEventListener("keydown", (e) => {
     if (!columns.length || e.altKey) return;
     const composing = e.isComposing || e.keyCode === 229;
@@ -1114,7 +1136,9 @@ body { display: flex; flex-direction: column; }
   // the line is a polite live region, so a question is announced and its
   // choices reached from the keyboard. Its left edge is the field's (no
   // fixed indent), and it is a Tab stop of its own only while its text
-  // overflows its three lines, so it can be scrolled from the keyboard.
+  // overflows its three lines, so it can be scrolled from the keyboard. A
+  // line may quote a text of the user's (quoted, then after): it is set
+  // in a <bdi>, isolated for direction as the suggestions' texts are.
   function say(message) {
     const note = $("note");
     const focused = document.activeElement;
@@ -1185,7 +1209,7 @@ body { display: flex; flex-direction: column; }
   });
   $("full").addEventListener("dblclick", openBox);
   // A grow or shrink ended (one event per property; the first is taken):
-  // a shrink hides the box; a grow is counted (data-grown) and drops .grow,
+  // a shrink hides the box; a grow is counted (tally) and drops .grow,
   // so the box follows the grid's scroll at once from then on. An end
   // that comes while the box isn't yet at the rect last set for it is an
   // earlier move's (a shrink a new answer cut short), and is passed over:
@@ -1241,7 +1265,7 @@ body { display: flex; flex-direction: column; }
   // Rust is told (forget) and the message line says so with an Undo
   // (undo, a line kept after the filter's own lines until Undo, another
   // removal, or Escape empties the line), which asks Rust to put it back
-  // (restore).
+  // (restore). The line quotes the query, isolated for direction.
   const suggest = $("suggest");
   let saved = [], shown = [], active = -1, undo = null, noted = [];
   function suggestions() {

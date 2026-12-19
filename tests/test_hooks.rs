@@ -283,6 +283,19 @@ fn window_mako_screen_is_only_in_a_test_hooks_build() {
     }
 }
 
+// The table page's counters for the tests, `data-measures` and
+// `data-grown` on its grown cell (`#full`), are a test hook too (the
+// Human's ruling of 2026-12-19 on the W7 review's M3): a test-hooks
+// build's setup script defines `window.makoTally`, which keeps them
+// (`table_test_hooks`, `src/wrapper/mod.md`). The table page embedded in
+// the binary (found from its title to its `</html>`) must set neither in
+// any build: no attribute written in its markup, no `dataset` write of
+// either in its script (its comments may name them). A plain binary
+// must hold no definition of the tally and none of those four anywhere;
+// a test-hooks one must hold the definition, and the probe that reads
+// the counters (the control that the search finds what is there).
+// Control: the page found is the real one.
+
 fn table_page(bin: &[u8]) -> Option<&[u8]> {
     let title = find(bin, b"<title>Table</title>", 0)?;
     let start = bin[..title].windows(15).rposition(|w| w.eq_ignore_ascii_case(b"<!doctype html>"))?;

@@ -683,8 +683,9 @@ The sample's bytes that are not UTF-8 are each replaced with `�`, as a
 read replaces them (see `decode`), so such a byte near the start of a file
 doesn't stop it opening.
 
-A CSV file that starts with a NUL in its first 8 KB is binary (a Parquet
-or Arrow file, an image), refused before inference reads it as text. A
+A CSV or TSV file with a NUL in its first 8 KB is binary (a Parquet or
+Arrow file, an image), refused before inference reads it as text ("not
+a CSV file", or "not a TSV file" for a `.tsv`: it holds binary data). A
 byte order mark is skipped. In a CSV the header is the first record; the
 rows begin after it. A row shorter than the header is padded with nulls
 and a longer one loses its extra fields, in inference and in reading.
@@ -2030,7 +2031,10 @@ for the memory available (`available_memory`) just before it reserves,
 after the count and the estimate's byte scan, which can take seconds, so
 a read that ended meanwhile is counted as what it holds; `whole_in`
 takes the pool and how to ask, and `whole_within` a fixed figure, with a
-pool of its own, for the tests. A read stops, as an error (`STOPPED`),
+pool of its own, for the tests. The whole table's own later
+reservations (a mended dictionary's copy, below) go to `MEMORY` unless
+it is given another pool (`Whole::reserving_in`, which the grid's sheet
+does with its own). A read stops, as an error (`STOPPED`),
 once the table's `Stop` is set (`stop_with`; the grid sets it when its
 page goes): the CSV and JSON walk checks it every 1,024 records, the
 byte scan every megabyte, and a whole read before each batch. `Stop::or`
@@ -3454,8 +3458,10 @@ of its values needs it, and a dictionary only once however many
 batches share it (`Whole::mended`, a map keyed by the dictionary's
 address, holding the dictionary so the address isn't reused; the
 sort's ranks then still see one dictionary). A mended dictionary's copy
-is reserved in the process's memory pool for as long as the table is
-held, and a refusal there is the comparison's error. Then `x = 0` keeps -0.0, ties between -0.0 and
+is reserved, before it is made, in the whole table's pool (the sheet's;
+`MEMORY` by default) for as long as the table is held: `canonical_after`
+asks for it, at the values' size, only once it has found a value to
+mend; a refusal there is the comparison's error, and nothing is copied. Then `x = 0` keeps -0.0, ties between -0.0 and
 0.0 keep the file's order, and NaN is as PostgreSQL has it: equal to
 NaN and above every other number, so `x >= 0` keeps it, `x = 'NaN'`
 finds every NaN, and an ascending sort puts them after every number.
@@ -4179,8 +4185,11 @@ function, `IN`, `BETWEEN`, arithmetic), named with the part that isn't
 part of a filter, cut at 60 characters, and the subset in a few words.
 A column whose name is also a word of SQL's (`where`, `user`) can't be
 written bare: when an error's text would parse with such names in double
-quotes (`quoted_keywords`, by sqlparser's own tokens), the error says
-so, naming the column. A value echoed in a type's error (`literal`) is
+quotes (`quoted_keywords`, by sqlparser's own tokens, each bare word
+matched to a column by the filter's own rule, `column_in`: case ignored,
+and no column when it names two), the error says so, naming the column
+as the file has it (`where` typed for a column `Where` is hinted
+`"Where"`). A value echoed in a type's error (`literal`) is
 cut at 60 characters too. Blank text is no filter (`None`).
 
 How deep the text can make things is bounded before it is parsed

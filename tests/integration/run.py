@@ -42388,7 +42388,7 @@ def scenario_quit_command():
 
 # ---------------------------------------------------------------- W6: the table grid
 #
-# A CSV, Parquet, JSON or Arrow file typed as a file: address opens in the
+# A CSV, TSV, Parquet, JSON or Arrow file typed as a file: address opens in the
 # grid (W6 T3; src/grid.md, main.md "A table"). The grid's page is ours,
 # and the scenarios read what it shows with a live step of Rust's own:
 #
@@ -42404,12 +42404,16 @@ def scenario_quit_command():
 #   has seen since the first probe), `chosen` (the length of the text
 #   selected), `view`
 #   (the pane's width and height), `strays` (elements in the drawing area
-#   that aren't the page's own), and `items`, each element drawn in view:
+#   that aren't the page's own), `aria` (the grid's tree for assistive
+#   technology: its role, row and column counts, and each row's index and
+#   its cells' roles and column indices), and `items`, each element drawn in view:
 #   {mako ("cell", "error-row", "row-number", "letter", "name", "corner",
 #   "full": the box showing the selected cell's whole value, and the
 #   headers' parts), row, col, text, cut, selected, band (in the selected
-#   cell's row or column), hidden (aria-hidden), role, measures (the
-#   box's measurings), grown and growing (its finished growths, and
+#   cell's row or column), hidden (aria-hidden), role, colindex, colspan
+#   and rowindex (its aria-colindex and aria-colspan, and its row's
+#   aria-rowindex), measures (the
+#   box's measurings, test-hooks' data-measures), grown and growing (its finished growths, and
 #   whether one runs), size (scroll and client
 #   width and height, and scrollTop), look (its computed background,
 #   colour and box shadow), rect (window coordinates)}; and ch (the
@@ -42544,8 +42548,9 @@ def grid_cell_shown(st, entry, after, label, row, col):
 
 
 def scenario_table_open():
-    """W6 T3: a CSV, Parquet and Arrow file each open in the grid; a JSON
-    file opens as text (the Human, 2026-12-04; table-json has the rest).
+    """W6 T3: a CSV, TSV, semicolon CSV, Parquet and Arrow file each open
+    in the grid; a JSON file opens as text (the Human, 2026-12-04;
+    table-json has the rest).
 
     The same three rows (id, name, city) in each format, typed as a file:
     address: the first over the empty view (e1 in row e2), each next one in
@@ -42553,7 +42558,13 @@ def scenario_table_open():
     count, CSV counted after the first rows); the grid shows the
     column letters A to C over the file's names, the row numbers 1 to 3
     down the left, and the rows' values, numbers aligned right; the count
-    in the status ("3 rows · 3 columns · CSV"). The bar shows the file's
+    in the status ("3 rows · 3 columns · CSV"; "TSV" for the tab-separated
+    file, "CSV (semicolon)" for the semicolon one); to assistive
+    technology the pane is a grid of five rows (the letters' and the
+    names', header rows, and the three) and four columns (the row numbers'
+    and three), each row a row, the headers columnheaders, each number a
+    rowheader and each value a gridcell, placed by aria-rowindex and
+    aria-colindex. The bar shows the file's
     address, and the pane the file's name. Then the same rows as
     newline-delimited JSON, typed in e1's place, open as text in a web
     page's view, never a table's; and the CSV is typed there again. The
@@ -42834,7 +42845,8 @@ def scenario_table_errors():
     byte that isn't UTF-8, and the last row, 1,099, is longer than the
     32 MB one CSV read may hold. Ctrl+End goes to the last cell (B1100),
     whose row is an error row ("too long to show"), and it is the only
-    error row there. Page Up three times brings the block's edge into view:
+    error row there: a row of its own to assistive technology, its number
+    a rowheader and its error one gridcell spanning both columns. Page Up three times brings the block's edge into view:
     every row there is cells with their values, row 1,024's word with
     U+FFFD where the byte was. Then a file that isn't Parquet, typed in its
     place, and a pretty-printed JSON file, typed there (it opens as text)
@@ -43074,7 +43086,8 @@ def scenario_table_ways_in():
     2. Picked from the drop card: a click on New's launcher's drop card
        (e3), answered by the picker's hook with people.parquet, opens it
        in the grid there.
-    3. Picked from the Table card: a click on New's next launcher's Table
+    3. Picked from the Table card ("Table", "CSV, TSV, Parquet or
+       Arrow"): a click on New's next launcher's Table
        card (e5), the picker asked for table files only (the hook logs
        the extensions it would show), answered with people.arrow, opens it
        in the grid there.
@@ -44359,7 +44372,8 @@ def scenario_table_queries():
     `city = '5'` (1 of 3 rows), which moves to the most recent. Typed
     `oslo`, the list holds `city = 'Oslo'` alone; a click on it runs it. The
     field emptied, a click on `n >= 10`'s × removes it at once (the file
-    no longer holds it) and the message line says so with Undo; Undo puts
+    no longer holds it) and the message line says so with Undo, the
+    query's text in it isolated for direction (a <bdi>); Undo puts
     it back where it was. Down and Shift+Delete removes the active one
     from the keyboard. Escape closes the list and leaves the filter;
     Escape again clears the filter. Run 2, relaunched: the list is as the
@@ -44652,8 +44666,9 @@ def scenario_table_filter_message():
     is at most three lines high and scrolls past that (its CSS: a maximum
     height of three lines and its padding, overflow auto); the grid has
     moved down by the message's height. Not seen here: a message taller
-    than three lines, scrolled and made a Tab stop: at 600 wide no message
-    the filter gives needs more than three lines. Then a
+    than three lines, scrolled and made a Tab stop: at 600 wide no failure
+    message needs more than three lines (table-note-keys sees four
+    questions do, and its keys). Then a
     short message (`town = 1`): one line, not a Tab stop. Escape: no
     message, and the grid back where it was."""
     folder = table_folder()
@@ -44712,6 +44727,15 @@ def scenario_table_filter_message():
 
 
 def scenario_table_note_keys():
+    """W7 fix round (M1): keys on the message line, when it is a Tab stop,
+    scroll it and leave the selected cell alone.
+
+    A CSV of four text columns, in a window 600 wide. `a = 1 AND b = 1 AND
+    c = 1 AND d = 1`, Enter: four questions, more than the line's three
+    lines, so it scrolls and is a Tab stop. Tab from the field puts the
+    focus on it. Down scrolls it a line, and A1 stays selected; End scrolls
+    it to its end, Home back to its top, and A1 stays; Left and Right do
+    nothing to the selection."""
     folder = table_folder()
     path = folder / "note-keys.csv"
     path.write_text("a,b,c,d\nw,x,y,z\nww,xx,yy,zz\nwww,xxx,yyy,zzz\n")

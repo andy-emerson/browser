@@ -465,7 +465,8 @@ fn a_reply_is_the_page_s_call_with_json() {
 
 The reader's thread, given a real file: it says the file opened, with
 its columns; answers the first ask for rows; and only then counts a CSV's
-rows; and answers a cell, whole and inert.
+rows; and answers a cell, whole and inert. A `.tsv` opens as `TSV` and a
+`.csv` read with semicolons as `CSV (semicolon)`, for the status line.
 
 ```rust
 fn reader(path: PathBuf) -> (Reader, Receiver<Reply>) {
@@ -935,7 +936,11 @@ wrong filter (no such column, a value its column can't read) is
 answered as failed and changes nothing. No count the reader sends is a
 filter's. Then, through `answer` and `Fake`: a failure's message is
 inert and the reader goes on; a refusal for memory names the file; a
-panic is answered as refused, every ask of it. A `Sheet` checks a
+panic is answered as refused, every ask of it. A sort by a column the
+table doesn't have, or a filter carrying a choice for one, is refused
+before anything is read (the table's stop set shows it: a read would be
+answered stopped), and the choice isn't kept; a column it has still
+sorts, and a choice for one is kept. A `Sheet` checks a
 filter's text before reading the table whole, and clearing a filter
 none was set on reads nothing and counts nothing (no counts in its
 answer).
@@ -1165,7 +1170,11 @@ fn a_cancelled_filter_is_answered_as_stopped_and_changes_nothing() {
 }
 ```
 
-In a test-hooks build, a filter cancelled from another thread while a
+In a test-hooks build, a sort by an Arrow file's dictionary of floats
+holding -0.0 mends the dictionary, and the copy's reservation is in the
+sheet's own pool (`use_pool`), not the process's, for as long as the
+table is held: unsorted, the table and the reservation go. And a filter
+cancelled from another thread while a
 stop hook holds it inside its work (after its reservation) is answered
 `filter-stopped`; its reservation, in the sheet's own pool, is
 released, and the rows the earlier filter kept, sorted, are as they

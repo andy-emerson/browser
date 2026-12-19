@@ -3702,10 +3702,10 @@ view, an answer that comes after that launcher was replaced (the user
 typed an address while the picker was up) is dropped by `is_current`,
 as a late drop would be. A cancel does nothing. Files come in by upload
 (D226): the file opens where a dropped file does, a Markdown file in the
-Markdown viewer ("A Markdown page"), and a CSV, Parquet or Arrow file in
-the grid ("A table"). The Table card (W6), beside it, opens the same picker titled Open Table,
-showing only the files that open in the grid by themselves (CSV, Parquet
-and Arrow IPC: `grid::OPENS_BY_ITSELF`); the file picked comes the same
+Markdown viewer ("A Markdown page"), and a CSV, TSV, Parquet or Arrow
+file in the grid ("A table"). The Table card (W6), beside it, opens the same picker titled Open Table,
+showing only the files that open in the grid by themselves (CSV, TSV,
+Parquet and Arrow IPC: `grid::OPENS_BY_ITSELF`); the file picked comes the same
 way, as a drop, and opens in the grid ("A table"). JSON isn't offered
 there: it opens as text, and in the grid only by Open as Table (the
 Human, 2026-12-04). In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
@@ -7430,16 +7430,16 @@ impl Browser {
 
 ### A table
 
-A web page whose address is a CSV, Parquet or Arrow IPC file's
-(`grid::is_table`: a `file:` address ending in `.csv`, `.parquet`,
-`.arrow` or `.ipc`, and the reader's other names for them) opens in the
+A web page whose address is a CSV, TSV, Parquet or Arrow IPC file's
+(`grid::is_table`: a `file:` address ending in `.csv`, `.tsv`,
+`.parquet`, `.arrow` or `.ipc`, and the reader's other names for them) opens in the
 grid (W6, D228), and so does one whose address is a JSON file's that the
 user asked to see as a table this run (`Ui::shows_as_table`, below): one
 of our own views (`wrapper::build_table`), whose page
 (`assets/table/table.html`) is laid out as Excel's, and a reader
 (`grid::Reader`), a thread that holds the file and answers the page. It
 stays a web page in the navigator, with that address, so the file saves
-it as a typed `file:` page always was, and a relaunch opens a CSV,
+it as a typed `file:` page always was, and a relaunch opens a CSV, TSV,
 Parquet or Arrow file in the grid again, and a JSON file as text: no new
 kind of page is written (`ui.md`'s `Kind` is unchanged).
 
@@ -12017,8 +12017,10 @@ the filter field's text (`filter`) and rectangle (`filter_rect`, in the
 window's coordinates, for the tests to click), the bar's message
 (`note`) and whether it is shown whole (`note_whole`: nothing of it cut
 or scrolled out of its box), its box (`note_box`: its height, its
-maximum height, its line height, its overflow, its Tab index, where its
-text starts, and where the field starts), its buttons' labels
+maximum height, its line height, its overflow, its Tab index, how far
+it is scrolled, where its text starts, and where the field starts), the
+texts in it isolated for direction (`note_isolated`: each element in it
+but a button whose computed `unicode-bidi` is `isolate`), its buttons' labels
 (`note_buttons`) and rectangles (`note_button_rects`), the saved
 queries' list (`suggest`: whether it is open, the field's `role`,
 `aria-expanded` and `aria-activedescendant`, and each option's id,
@@ -12037,8 +12039,11 @@ headers, `heads` and `strip`; and `full`, the box showing the selected
 cell's whole value), with its row and column, its text, whether it is
 marked cut, selected or banded (`band`: in the selected cell's row or
 column), its `aria-sort` (a header's), `aria-label` (a header's button)
-and `aria-hidden` (`hidden`), its `role`, how often the page has
-measured it (`measures`: the box's `data-measures`), how many growths it
+and `aria-hidden` (`hidden`), its `role`, its `aria-colindex` and
+`aria-colspan` (`colindex`, `colspan`) and the `aria-rowindex` of the row
+it is in (`rowindex`), how often the page has
+measured it (`measures`: the box's `data-measures`, which a test-hooks
+build's setup script keeps, `wrapper/mod.md`, `table_test_hooks`), how many growths it
 has finished (`grown`: `data-grown`) and whether one is running
 (`growing`), whether it has the focus, its sizes
 (`size`: `[scrollWidth, scrollHeight, clientWidth, clientHeight,
@@ -12059,6 +12064,10 @@ the page and removed at once), so a test can hold the box's width to the
 page's measure of characters;
 the pane's size (`view`: `[width, height]`), so a test can tell the box
 stays in it;
+the grid's tree for assistive technology (`aria`: the pane's `role`,
+`aria-rowcount` and `aria-colcount`, and each of its rows shown, with
+its role, its `aria-rowindex` and its cells' roles and `aria-colindex`es
+in order, `role:index`);
 and, for where the keyboard is in the page, the focused element
 (`active`: its `data-mako`, else its id or tag) and whether the document
 has the focus (`document`), so a focus on a header the strip doesn't show

@@ -2738,7 +2738,9 @@ fn a_typed_filter_on_a_csv_file_compares_numbers_and_dates_as_such() {
 ```
 
 A column named like a word of SQL's gets the hint to double-quote it
-when quoting makes the text parse, and none where it wouldn't help; a
+when quoting makes the text parse, and none where it wouldn't help; the
+bare word is matched to the column as the filter matches names (`where`
+is hinted to a column `Where`), and one naming two columns gets none; a
 value too long to show is cut in its type's error; -0.0 equals 0 and
 NaN sorts above every number, as in PostgreSQL; a filter stops at its
 stop, and a cancel stops the work, not the reader (`Stop::or`). In a
