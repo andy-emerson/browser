@@ -814,6 +814,24 @@ fn add_open_as_table(menu: &webkit2gtk::ContextMenu, as_table: Rc<dyn Fn()>) {
 }
 ```
 
+```rust
+pub fn watch_table_menu(view: &WebView, as_text: impl Fn() + 'static) {
+    use webkit2gtk::{ContextMenuExt, ContextMenuItem};
+    let as_text: Rc<dyn Fn()> = Rc::new(as_text);
+    view.webview().connect_context_menu(move |_, menu, _event, _hit| {
+        let as_text = as_text.clone();
+        let action = gio::SimpleAction::new("mako-open-as-text", None);
+        action.connect_activate(move |_, _| as_text());
+        if menu.n_items() > 0 {
+            menu.append(&ContextMenuItem::new_separator());
+        }
+        menu.append(&ContextMenuItem::from_gaction(&action, "Open as Text", None));
+        log_menu(menu);
+        false
+    });
+}
+```
+
 `log_menu` tells the test log the menu's items as it will show them, once
 the Download items are replaced: each item's label (WebKit's, with its
 mnemonic; `null` if it can't be read) and whether it can be chosen, in

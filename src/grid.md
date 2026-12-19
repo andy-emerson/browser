@@ -1044,6 +1044,7 @@ pub enum Reply {
         raw: Vec<String>,
     },
     Refused { name: String, message: String },
+    AsText { name: String },
     Counted { rows: usize },
     CountFailed { message: String },
     Rows { seq: u64, from: usize, left: usize, lines: Vec<Line> },
@@ -1207,14 +1208,14 @@ impl Cancels {
 }
 
 impl Reader {
-    pub fn open(path: PathBuf, judged: Option<Reach>, key: Option<String>, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
+    pub fn open(path: PathBuf, judged: Option<Reach>, json: Json, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
         #[cfg(not(feature = "test-hooks"))]
-        return Reader::start(path, judged, key, table::Stop::default(), reply);
+        return Reader::start(path, judged, json, table::Stop::default(), reply);
         #[cfg(feature = "test-hooks")]
         {
             let gate = std::sync::Arc::new(hold::Gate::default());
             let held = gate.clone();
-            let mut reader = Reader::start(path, judged, key, table::Stop::hooked(move |_| held.at_check()), reply);
+            let mut reader = Reader::start(path, judged, json, table::Stop::hooked(move |_| held.at_check()), reply);
             reader.hold = gate;
             reader
         }
@@ -1222,7 +1223,7 @@ impl Reader {
 
     #[cfg(feature = "test-hooks")]
     pub fn open_stopped(path: PathBuf, stop: table::Stop, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
-        Reader::start(path, None, None, stop, reply)
+        Reader::start(path, None, Json::Table, stop, reply)
     }
 
     #[cfg(feature = "test-hooks")]
@@ -1235,14 +1236,14 @@ impl Reader {
         self.hold.release();
     }
 
-    fn start(path: PathBuf, judged: Option<Reach>, key: Option<String>, stop: table::Stop, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
+    fn start(path: PathBuf, judged: Option<Reach>, json: Json, stop: table::Stop, reply: impl Fn(Reply) + Clone + Send + 'static) -> Reader {
         let (asks, taken) = mpsc::channel();
         let (name, answer) = (shown(&file_name(&path)), reply.clone());
         let (stopped, cancels) = (stop.clone(), std::sync::Arc::new(Cancels::default()));
         let cancelled = cancels.clone();
         let started = std::thread::Builder::new()
             .name("mako-table".into())
-            .spawn(move || serve(&path, judged.as_ref(), key.as_deref(), stopped, &cancelled, &taken, &answer));
+            .spawn(move || serve(&path, judged.as_ref(), &json, stopped, &cancelled, &taken, &answer));
         if let Err(e) = started {
             reply(Reply::Failed { name, message: format!("the file's reader couldn't start: {e}") });
         }
@@ -1292,10 +1293,17 @@ with `key` (main's, for a page whose not-table key the user chose), it
 opens that key's array.
 
 ```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Json {
+    Guess,
+    Table,
+    Key(String),
+}
+
 fn serve(
     path: &Path,
     judged: Option<&Reach>,
-    key: Option<&str>,
+    json: &Json,
     stop: table::Stop,
     cancels: &Cancels,
     asks: &mpsc::Receiver<GridMessage>,
@@ -1313,7 +1321,10 @@ fn serve(
         Some(reach) => reach.opened().ok_or_else(|| table::Error("the file couldn't be read".into())),
     };
     let opened = match (file, Format::from_path(path)) {
-        (Ok(file), Some(Format::Ndjson)) => match Table::open_json(file, key, &stop) {
+        (Ok(file), Some(Format::Ndjson)) if *json == Json::Guess && !table::looks_like_records(&file).unwrap_or(false) => {
+            return reply(Reply::AsText { name });
+        }
+        (Ok(file), Some(Format::Ndjson)) => match Table::open_json(file, if let Json::Key(key) = json { Some(key) } else { None }, &stop) {
             Ok(table) => Ok(table),
             Err(unfit) => {
                 let keys = unfit.keys.iter().map(|k| shown(k)).collect();

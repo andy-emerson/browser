@@ -1651,6 +1651,18 @@ fn inside(file: File, at: Mark, keys: Vec<String>, why: &str, stop: &Stop) -> st
     Ok(with(array_text(file, open, true)?, Some(key.clone())))
 }
 
+pub fn looks_like_records(file: &File) -> io::Result<bool> {
+    let mut head = Vec::new();
+    let mut f = file;
+    f.seek(SeekFrom::Start(0))?;
+    f.take(GUESS_BYTES).read_to_end(&mut head)?;
+    let body = head.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&head);
+    let mut bytes = body.iter().filter(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
+    Ok(bytes.next() == Some(&b'[') && bytes.next() == Some(&b'{'))
+}
+
+const GUESS_BYTES: u64 = 64 << 10;
+
 fn not_json(line: u64, what: &str) -> Unfit {
     Unfit::says(format!("It isn't valid JSON: {what} (line {line})."))
 }

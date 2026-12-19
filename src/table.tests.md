@@ -1089,6 +1089,25 @@ fn an_object_with_one_key_holding_rows_opens_that_list() {
 }
 ```
 
+```rust
+#[test]
+fn a_list_of_records_is_told_from_its_first_characters() {
+    let dir = folder("jsonguess");
+    let guess = |body: &str| {
+        let path = dir.join("g.json");
+        std::fs::write(&path, body).unwrap();
+        looks_like_records(&File::open(&path).unwrap()).unwrap()
+    };
+    for body in ["[{\"a\": 1}]", "\u{FEFF}\n  [\n\t{", "[ {\"a\": tru", "[{"] {
+        assert!(guess(body), "{body:?}");
+    }
+    let far = format!("{}[{{\"a\": 1}}]", " ".repeat(64 << 10));
+    for body in ["", "  ", "[]", "[1, {\"a\": 1}]", "[[{\"a\": 1}]]", "{\"a\": 1}\n{\"a\": 2}\n", "{\"data\": [{\"a\": 1}]}", "\"[{\"", "x[{", far.as_str()] {
+        assert!(!guess(body), "{:?}", &body[..body.len().min(20)]);
+    }
+}
+```
+
 A closing bracket of the other kind than the one it closes is an error
 at its line, in an array's first item, in a later one, and in an object
 whose key's array is closed by a `]` where its `}` belongs (no key is

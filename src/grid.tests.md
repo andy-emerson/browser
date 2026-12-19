@@ -476,7 +476,7 @@ rows; and answers a cell, whole and inert. A `.tsv` opens as `TSV` and a
 ```rust
 fn reader(path: PathBuf) -> (Reader, Receiver<Reply>) {
     let (to, from) = mpsc::channel();
-    (Reader::open(path, None, None, move |r| drop(to.send(r))), from)
+    (Reader::open(path, None, Json::Table, move |r| drop(to.send(r))), from)
 }
 
 #[test]
@@ -581,7 +581,7 @@ fn a_json_array_opens_and_json_that_isnt_a_table_says_so_with_its_keys() {
     assert!(message.starts_with("It holds one JSON object, not rows of data.") && message.contains("⟨U+202E⟩"), "{message}");
     assert!(!reply.script().contains('\u{202e}') && !reply.script().contains("raw"), "{}", reply.script());
     let (to, from) = mpsc::channel();
-    let keyed = Reader::open(path, None, Some(key.to_string()), move |r| drop(to.send(r)));
+    let keyed = Reader::open(path, None, Json::Key(key.to_string()), move |r| drop(to.send(r)));
     assert!(matches!(from.recv().unwrap(), Reply::Opened { .. }));
     keyed.ask(GridMessage::Rows { seq: 1, from: 0, to: 10, left: 0, right: 1 });
     let Reply::Rows { lines, .. } = from.recv().unwrap() else { panic!("not rows") };
@@ -595,6 +595,28 @@ fn a_json_array_opens_and_json_that_isnt_a_table_says_so_with_its_keys() {
     let (_reader, replies) = reader(folder.write("numbers.json", "[1, 2, 3]"));
     let Reply::NotTable { keys, .. } = replies.recv().unwrap() else { panic!("not not-table") };
     assert!(keys.is_empty());
+}
+```
+
+```rust
+#[test]
+fn a_guessed_json_file_opens_only_if_it_is_a_list_of_records() {
+    let folder = Folder::new("guess");
+    let guessed = |name: &str, body: &str| {
+        let (to, from) = mpsc::channel();
+        let _reader = Reader::open(folder.write(name, body), None, Json::Guess, move |r| drop(to.send(r)));
+        from.recv().unwrap()
+    };
+    assert!(matches!(guessed("rows.json", "[\n {\"a\": 1}\n]"), Reply::Opened { .. }));
+    assert!(matches!(guessed("bad.json", "[{\"a\": 1},\n 5]"), Reply::NotTable { .. }), "a list that breaks later says so");
+    for (name, body) in [("lines.json", "{\"a\": 1}\n{\"a\": 2}\n"), ("api.json", "{\"data\": [{\"a\": 1}]}"), ("n.json", "[1]")] {
+        let reply = guessed(name, body);
+        assert_eq!(reply, Reply::AsText { name: name.to_string() }, "{name}");
+        assert!(reply.script().contains(r#""type":"as-text""#));
+    }
+    let (to, from) = mpsc::channel();
+    let _reader = Reader::open(folder.write("lines.json", "{\"a\": 1}\n"), None, Json::Table, move |r| drop(to.send(r)));
+    assert!(matches!(from.recv().unwrap(), Reply::Opened { .. }), "asked for, newline-delimited JSON opens");
 }
 ```
 
@@ -637,7 +659,7 @@ fn a_judged_table_is_refused_once_its_name_leads_elsewhere() {
     let judged = || Some(Reach::of(&url).unwrap().judged());
     let open = |judged: Option<Reach>| {
         let (to, from) = mpsc::channel();
-        (Reader::open(b.clone(), judged, None, move |r| drop(to.send(r))), from)
+        (Reader::open(b.clone(), judged, Json::Table, move |r| drop(to.send(r))), from)
     };
     let (_reader, replies) = open(judged());
     let Reply::Opened { columns, .. } = replies.recv().unwrap() else { panic!("not opened while its name is the file") };
@@ -890,7 +912,7 @@ fn a_stopped_reader_sends_nothing_not_even_that_it_opened() {
     drop(asks);
     let stop = table::Stop::default();
     stop.stop();
-    serve(&path, None, None, stop, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    serve(&path, None, &Json::Table, stop, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     assert_eq!(replies.try_iter().collect::<Vec<_>>(), []);
 }
 
@@ -904,7 +926,7 @@ fn a_reader_stopped_during_its_batch_read_sends_nothing_after_it() {
         let (to, replies) = mpsc::channel();
         asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
         drop(asks);
-        serve(&path, None, None, stop.clone(), &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+        serve(&path, None, &Json::Table, stop.clone(), &Cancels::default(), &taken, &move |r| drop(to.send(r)));
         (replies.try_iter().map(|r| match r {
             Reply::Opened { .. } => "opened",
             Reply::Sorted { .. } => "sorted",

@@ -5602,7 +5602,7 @@ pub struct Ui {
     preview: Option<PaneMessage>,
     told_end: std::cell::Cell<bool>,
     suggest: Option<Suggesting>,
-    as_table: std::collections::HashMap<String, (String, Option<String>)>,
+    as_table: std::collections::HashMap<String, (String, JsonView)>,
 }
 
 impl Ui {
@@ -11571,42 +11571,81 @@ file to say so, which the Human ruled out (2026-12-04 20:15, D232: no
 saved `view` field, no marker in the address).
 
 ```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsonView {
+    Table { key: Option<String>, guess: bool },
+    Text,
+}
+
 impl Ui {
+    fn json_view(&self, page: &Page) -> Option<&JsonView> {
+        if page.kind != Kind::Page || !crate::grid::is_json(&page.url) {
+            return None;
+        }
+        self.as_table.get(&page.id).filter(|(at, _)| at == &page.url).map(|(_, view)| view)
+    }
+
+    fn mark(&mut self, id: &str, view: JsonView) {
+        if let Some(url) = self.rows.page(id).map(|p| p.url.clone()) {
+            self.as_table.insert(id.to_string(), (url, view));
+        }
+    }
+
+    pub fn guess_table(&mut self, id: &str) -> bool {
+        let Some(page) = self.rows.page(id) else { return false };
+        if page.kind != Kind::Page || !crate::grid::is_json(&page.url) || self.json_view(page).is_some() {
+            return false;
+        }
+        self.mark(id, JsonView::Table { key: None, guess: true });
+        true
+    }
+
+    pub fn guesses(&self, id: &str) -> bool {
+        self.rows.page(id).and_then(|p| self.json_view(p)).is_some_and(|v| matches!(v, JsonView::Table { guess: true, .. }))
+    }
+
+    pub fn guessed_text(&mut self, id: &str) -> bool {
+        if !self.guesses(id) {
+            return false;
+        }
+        self.mark(id, JsonView::Text);
+        true
+    }
+
     pub fn open_as_table(&mut self, id: &str) -> bool {
         let Some(page) = self.rows.page(id) else { return false };
-        if page.kind != Kind::Page || !crate::grid::is_json(&page.url) {
+        if page.kind != Kind::Page || !crate::grid::is_json(&page.url) || self.shows_as_table(page) {
             return false;
         }
-        if self.as_table.get(id).is_some_and(|(at, _)| at == &page.url) {
+        self.mark(id, JsonView::Table { key: None, guess: false });
+        true
+    }
+
+    pub fn open_as_text(&mut self, id: &str) -> bool {
+        if !self.rows.page(id).is_some_and(|page| self.shows_as_table(page)) {
             return false;
         }
-        let url = page.url.clone();
-        self.as_table.insert(id.to_string(), (url, None));
+        self.mark(id, JsonView::Text);
         true
     }
 
     pub fn shows_as_table(&self, page: &Page) -> bool {
-        page.kind == Kind::Page
-            && self.as_table.get(&page.id).is_some_and(|(at, _)| at == &page.url)
-            && crate::grid::is_json(&page.url)
+        matches!(self.json_view(page), Some(JsonView::Table { .. }))
     }
 
     pub fn open_key_as_table(&mut self, id: &str, key: &str) -> bool {
-        let Some(page) = self.rows.page(id) else { return false };
-        if !self.shows_as_table(page) {
+        if !self.rows.page(id).is_some_and(|page| self.shows_as_table(page)) {
             return false;
         }
-        let url = page.url.clone();
-        self.as_table.insert(id.to_string(), (url, Some(key.to_string())));
+        self.mark(id, JsonView::Table { key: Some(key.to_string()), guess: false });
         true
     }
 
     pub fn table_key(&self, id: &str) -> Option<String> {
-        let page = self.rows.page(id)?;
-        if !self.shows_as_table(page) {
-            return None;
+        match self.rows.page(id).and_then(|p| self.json_view(p)) {
+            Some(JsonView::Table { key, .. }) => key.clone(),
+            _ => None,
         }
-        self.as_table.get(id).and_then(|(_, key)| key.clone())
     }
 
     pub fn not_as_table(&mut self, id: &str) {
@@ -12575,9 +12614,7 @@ impl Ui {
                     Command::ToggleLaneFavorite => self.lane_target().is_some(),
                     Command::TogglePreview => bar.is_some_and(|b| matches!(b.markdown_mode, Some(Mode::Edit | Mode::Preview))),
                     Command::DownloadMarkdown => bar.is_some_and(|b| b.markdown_mode.is_some()),
-                    Command::OpenAsTable => {
-                        web && focused.is_some_and(|p| p.kind == Kind::Page && crate::grid::is_json(&p.url) && !self.shows_as_table(p))
-                    }
+                    Command::OpenAsTable => web && focused.is_some_and(|p| p.kind == Kind::Page && crate::grid::is_json(&p.url)),
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
                         view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
@@ -12605,6 +12642,7 @@ impl Ui {
             Command::ToggleFavorite if self.last_bar.as_ref().is_some_and(|b| b.starred) => "Remove from Favorites",
             Command::ToggleLaneFavorite if self.lane_starred() => "Remove Lane from Favorites",
             Command::TogglePreview if self.last_bar.as_ref().is_some_and(|b| b.markdown_mode != Some(Mode::Edit)) => "Show Editor",
+            Command::OpenAsTable if self.rows.focused_page().is_some_and(|p| self.shows_as_table(p)) => "Open as Text",
             _ => title(command),
         }
     }

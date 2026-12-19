@@ -2068,7 +2068,7 @@ impl Browser {
         let committed = |id: &String| matches!(self.running.get(id), Some(Running::Page(p)) if p.nav.borrow().committed().is_some());
         let over_empty = self.focused().is_none();
         let markdown = viewer::markdown::is_markdown(&url);
-        let table = grid::is_table(&url);
+        let table = grid::is_table(&url) || grid::is_json(&url);
         let page = match self.focused().filter(committed).filter(|_| !markdown && !table) {
             Some(page) => page,
             None => self.ui.rows.typed(&url),
@@ -3182,6 +3182,7 @@ impl Browser {
             }
             ViewEvent::OpenMarkdown { file, asked } => self.open_markdown_here(id, &file, asked),
             ViewEvent::OpenAsTable => self.open_as_table(id),
+            ViewEvent::OpenAsText => self.open_as_text(id),
             ViewEvent::OpenWeb(url) => self.open_web_lane(&url),
             ViewEvent::MarkdownBehind { link, file } => {
                 self.open_markdown_behind(id, &file, &wrapper::take_link_title(key, &link));
@@ -4538,7 +4539,11 @@ impl Browser {
             }
             C::OpenAsTable => {
                 if let Some(id) = self.focused() {
-                    self.open_as_table(&id);
+                    if self.ui.rows.page(&id).is_some_and(|p| self.ui.shows_as_table(p)) {
+                        self.open_as_text(&id);
+                    } else {
+                        self.open_as_table(&id);
+                    }
                 }
             }
             C::Quit => {
@@ -5821,7 +5826,9 @@ impl Browser {
                 Kind::Page if viewer::markdown::is_markdown(&page.url) || self.new_documents.contains(&page.url) => {
                     self.open_markdown(id, gen, &to, &page.url)
                 }
-                Kind::Page if grid::is_table(&page.url) || self.ui.shows_as_table(&page) => self.open_table(id, gen, &to, &page.url),
+                Kind::Page if grid::is_table(&page.url) || self.ui.shows_as_table(&page) || self.ui.guess_table(id) => {
+                    self.open_table(id, gen, &to, &page.url)
+                }
                 Kind::Page => self.open_page(id, gen, &to, &page.url),
                 Kind::Terminal => self.open_terminal(id, gen, &to),
             },
@@ -7508,7 +7515,7 @@ impl Browser {
                 None => return false,
             },
         };
-        let view = match wrapper::build_table(&self.container, to) {
+        let view = match wrapper::build_table(&self.container, to, grid::is_json(url)) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "table view failed", e);
@@ -7520,8 +7527,12 @@ impl Browser {
             self.ui.rows.set_title(id, &grid::inert(&name.to_string_lossy()));
         }
         let replies = to.clone();
-        let key = self.ui.table_key(id);
-        let reader = grid::Reader::open(path, reach, key, move |reply| {
+        let json = match self.ui.table_key(id) {
+            Some(key) => grid::Json::Key(key),
+            None if self.ui.guesses(id) => grid::Json::Guess,
+            None => grid::Json::Table,
+        };
+        let reader = grid::Reader::open(path, reach, json, move |reply| {
             #[cfg(feature = "test-hooks")]
             test_count_delay(&reply);
             if let (grid::Reply::Refused { .. }, Some(why)) = (&reply, judged) {
@@ -7647,16 +7658,7 @@ impl Browser {
                     self.queries_changed();
                 }
             }
-            grid::GridMessage::OpenAsText {} => {
-                if !self.ui.rows.page(id).is_some_and(|page| self.ui.shows_as_table(page)) {
-                    testlog::event!("open-as-text-ignored", { "entry": id });
-                    return;
-                }
-                self.ui.not_as_table(id);
-                testlog::event!("open-as-text", { "entry": id });
-                self.stop(id);
-                self.apply();
-            }
+            grid::GridMessage::OpenAsText {} => self.open_as_text(id),
             grid::GridMessage::OpenKey { index } => {
                 let opened = t.offered.get(index).cloned().is_some_and(|key| self.ui.open_key_as_table(id, &key));
                 if !opened {
@@ -7683,6 +7685,14 @@ impl Browser {
                 t.offered = raw.clone();
             }
             grid::Reply::Refused { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "refused", "message": message }),
+            grid::Reply::AsText { .. } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "as-text" });
+                if self.ui.guessed_text(id) {
+                    self.stop(id);
+                    self.apply();
+                }
+                return;
+            }
             grid::Reply::Counted { rows } => testlog::event!("grid-reply", { "entry": id, "type": "counted", "rows": rows }),
             grid::Reply::CountFailed { message } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "count-failed", "message": message });
@@ -7829,6 +7839,16 @@ impl Browser {
             return;
         }
         testlog::event!("open-as-table", { "entry": id });
+        self.stop(id);
+        self.apply();
+    }
+
+    fn open_as_text(&mut self, id: &str) {
+        if !self.ui.open_as_text(id) {
+            testlog::event!("open-as-text-ignored", { "entry": id });
+            return;
+        }
+        testlog::event!("open-as-text", { "entry": id });
         self.stop(id);
         self.apply();
     }

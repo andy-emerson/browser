@@ -621,6 +621,7 @@ pub enum ViewEvent {
     Icon(Option<Vec<u8>>),
     OpenMarkdown { file: String, asked: Option<u64> },
     OpenAsTable,
+    OpenAsText,
     OpenWeb(String),
     MarkdownBehind { link: String, file: String },
     Editor(Option<viewer::editor::EditorMessage>),
@@ -1271,12 +1272,19 @@ fn table_test_hooks() -> Option<String> {
     return None;
 }
 
-pub fn build_table(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
+pub fn build_table(container: &Container, to: &ViewSender, json: bool) -> wry::Result<WebView> {
     let me = to.clone();
     let view = build_trusted_view(container, TABLE_PAGE, "table", to.proxy.clone(), table_test_hooks(), None, move |raw| {
         grid::parse_grid(raw).map(|message| me.event(ViewEvent::Grid(message)))
     })?;
     report_clicks(&view, to);
+    #[cfg(target_os = "linux")]
+    if json {
+        let text = to.clone();
+        watch_table_menu(&view, move || text.send(ViewEvent::OpenAsText));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = json;
     Ok(view)
 }
 ```

@@ -12020,7 +12020,8 @@ fn open_as_table_applies_to_a_local_json_page_and_marks_it_for_this_run() {
     let saved = ui.rows.to_toml();
     assert!(ui.open_as_table(&id));
     assert!(ui.shows_as_table(ui.rows.page(&id).unwrap()));
-    assert!(!enabled(&ui), "not once it is in the grid");
+    let item = ui.menu_items(System::Linux).into_iter().find(|i| i.command == Command::OpenAsTable).unwrap();
+    assert!(item.enabled && item.title == "Open as Text", "in the grid, the item is Open as Text: {item:?}");
     assert!(!ui.open_as_table(&id), "marked once");
     assert_eq!(ui.rows.to_toml(), saved, "nothing of the mark is saved");
     assert!(ui.rows.set_url(&id, "file:///tmp/other.json"));
@@ -12038,6 +12039,40 @@ fn open_as_table_applies_to_a_local_json_page_and_marks_it_for_this_run() {
     ui.bar(BarPage::default(), false, false);
     assert!(!enabled(&ui) && !ui.open_as_table(&launcher), "a launcher");
     assert!(!ui.open_as_table("nobody"));
+}
+```
+
+```rust
+#[test]
+fn a_json_page_is_guessed_first_and_switches_either_way_for_this_run() {
+    let item = |ui: &Ui| ui.menu_items(System::Mac).into_iter().find(|i| i.command == Command::OpenAsTable).unwrap();
+    let mut ui = sample_ui();
+    let json = "file:///tmp/rows.json";
+    let id = ui.rows.typed(json);
+    ui.bar(BarPage { url: json.into(), ..BarPage::default() }, false, false);
+    let saved = ui.rows.to_toml();
+    assert!(ui.guess_table(&id), "an unmarked JSON page is guessed in the grid");
+    assert!(ui.guesses(&id) && ui.shows_as_table(ui.rows.page(&id).unwrap()));
+    assert!(!ui.guess_table(&id), "guessed once");
+    assert_eq!((item(&ui).enabled, item(&ui).title), (true, "Open as Text"));
+    assert!(ui.guessed_text(&id), "the reader said it isn't a list of records");
+    assert!(!ui.guesses(&id) && !ui.shows_as_table(ui.rows.page(&id).unwrap()));
+    assert!(!ui.guessed_text(&id) && !ui.guess_table(&id), "a page shown as text isn't guessed again");
+    assert_eq!((item(&ui).enabled, item(&ui).title), (true, "Open as Table"));
+    assert!(ui.open_as_table(&id) && !ui.guesses(&id), "asked for, not guessed");
+    assert!(!ui.guessed_text(&id), "a table the user asked for stays one");
+    assert!(ui.open_as_text(&id), "Open as Text from the grid");
+    assert!(!ui.open_as_text(&id), "shown as text already");
+    assert!(ui.open_as_table(&id) && ui.open_key_as_table(&id, "data") && ui.open_as_text(&id));
+    assert_eq!(ui.table_key(&id), None, "Open as Text drops the key");
+    assert_eq!(ui.rows.to_toml(), saved, "nothing of the choice is saved");
+    ui.not_as_table(&id);
+    assert!(ui.guess_table(&id), "a typed address is guessed again");
+    for url in ["file:///tmp/data.csv", "https://example.com/data.json"] {
+        assert!(ui.rows.set_url(&id, url));
+        assert!(!ui.guess_table(&id) && !ui.open_as_text(&id), "{url}");
+    }
+    assert!(!ui.guess_table("nobody") && !ui.open_as_text("nobody"));
 }
 ```
 

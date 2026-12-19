@@ -42653,8 +42653,10 @@ def scenario_table_open():
     ev = events(log)
     in_grid = [e for e in ev if e["event"] == "entry-opened" and e["detail"].get("kind") == "table"
                and e["detail"].get("url") == nd_url]
-    check(f"{label}: a JSON file typed opens as text in a web page's view, never in the grid",
-          bool(seen.get("json")) and bool(seen.get("json loaded")) and in_grid == [], in_grid)
+    t0, t1 = seen.get("t json") or 0, seen.get("t csv again") or 0
+    guessed = [e["detail"]["type"] for e in ev if e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and t0 <= e["t"] < t1]
+    check(f"{label}: a newline-delimited JSON file typed opens as text in a web page's view: the grid's reader only guesses it, answering as-text, never its rows",
+          bool(seen.get("json")) and bool(seen.get("json loaded")) and len(in_grid) == 1 and guessed == ["as-text"], (in_grid, guessed))
     pages = nav_pages(read_nav(data))
     last = csv
     check(f"{label}: the table is saved as a web page at its file: address",
@@ -43047,9 +43049,9 @@ def scenario_table_json_array():
         wid = window_id()
         if not (wid and bar_ready()):
             return
-        # 1. data.json in the grid.
-        t = as_table(st, wid, data_json, "data.json")
-        opened = t and table_reply("e1", "opened", t, "data.json: opened")
+        # 1. data.json in the grid, by itself.
+        t, opened = table_typed(st, data_json, "e1", "data.json")
+        seen["data pages"] = [e["detail"]["kind"] for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] == "entry-opened"]
         seen["opened"] = opened and opened["detail"]
         seen["counted"] = opened and table_reply("e1", "counted", t, "data.json: counted", rows=40)
         seen["first"] = seen["counted"] and grid_named(st, "data.json first", "A1")
@@ -43132,8 +43134,9 @@ def scenario_table_json_array():
     label = "W7 table json array"
     check(f"{label}: control: every step was reached", seen.get("end") is True, sorted(seen))
     o = seen.get("opened") or {}
-    check(f"{label}: Open as Table opens a JSON array of objects in the grid, its 8 columns, counted 40 rows",
-          o.get("columns") == 8 and bool(seen.get("counted")), (o, bool(seen.get("counted"))))
+    check(f"{label}: a JSON array of objects typed opens in the grid by itself, its 8 columns, counted 40 rows",
+          o.get("columns") == 8 and bool(seen.get("counted")) and seen.get("data pages") == ["table"],
+          (o, bool(seen.get("counted")), seen.get("data pages")))
     g = seen.get("first") or {}
     heads = [x for _, x in sorted((c, x) for (_, c), x in grid_cells(g, "name").items())]
     check(f"{label}: the columns are the keys in the order first seen",
@@ -43501,6 +43504,8 @@ def scenario_table_json():
     jl.write_text(rows)
     csv = folder / "people.csv"
     csv.write_text("id,name\n1,Ann\n")
+    listed = folder / "list.json"
+    listed.write_text('[\n  {"id": 1, "name": "Ann"},\n  {"id": 2, "name": "Bo"}\n]\n')
     (folder / "page.html").write_text("<!doctype html><title>plain page</title><p style=\"height:100vh\">plain</p>")
     url = lambda p: "file://" + str(p)
     remote = "https://public.test:8443/people.json"
@@ -43533,7 +43538,10 @@ def scenario_table_json():
 
     def menu_item(wid, what):
         _, items = open_menu_at(st_ref["st"], wid, "View", what)
-        return (items or {}).get("item-open-as-table")
+        item = (items or {}).get("item-open-as-table")
+        menus = [e for e in events(CURRENT["log"]) if e["event"] == "menus"][-1:]
+        title = next((i["title"] for e in menus for i in e["detail"]["items"] if i["command"] == "open-as-table"), None)
+        return item and {**item, "title": title}
 
     def close_menu(what):
         """Escape from View back to the top level, and again to close the
@@ -43557,6 +43565,7 @@ def scenario_table_json():
         if not handled(st, "bar", {"type": "navigate", "input": url(js)}):
             return
         seen["text"] = as_text("e1", js, t, "people.json")
+        seen["guessed text"] = table_reply("e1", "as-text", t, "people.json guessed as text")
         if not seen["text"]:
             return
         item = menu_item(wid, "on people.json")
@@ -43568,7 +43577,12 @@ def scenario_table_json():
         seen["menu grid"] = table_opened("e1", url(js), t, "people.json in the grid from the menu")
         seen["menu grid view"] = grid_probe(st, "json from the menu")
         seen["item after"] = menu_item(wid, "on people.json as a table")
-        close_menu("on people.json as a table")
+        r = (seen["item after"] or {}).get("rect")
+        if not r:
+            return
+        t = click_at(wid, r)
+        seen["menu text chose"] = logged(is_event("open-as-text", entry="e1"), "Open as Text from the menu", after=t)
+        seen["menu text"] = as_text("e1", js, t, "people.json as text from the menu")
         # 2. A CSV: in the grid by itself, the item greyed.
         t = time.time()
         if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New's launcher")):
@@ -43615,6 +43629,37 @@ def scenario_table_json():
         if not handled(st, "bar", {"type": "navigate", "input": url(js)}):
             return
         seen["again"] = as_text("e1", js, t, "people.json typed again")
+        # 5. A list of records typed in a new lane (e7): in the grid by
+        # itself; its right-click menu's Open as Text, then the text page's
+        # Open as Table.
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e7", t, "New's third launcher")):
+            return
+        t, opened = table_typed(st, listed, "e7", "list.json")
+        seen["list"] = opened and opened["detail"]
+        seen["list pages"] = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] == "entry-opened" and e["detail"]["entry"] == "e7"]
+        seen["list item"] = menu_item(wid, "on list.json in the grid")
+        close_menu("on list.json in the grid")
+        before = visible_ids()
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "3")
+        if not wait_until(lambda: visible_ids() - before, "the grid's right-click menu on screen", x=True, alive=CURRENT.get("proc")):
+            return
+        seen["list right"] = labels(logged(lambda e: e["event"] == "context-menu", "the grid's right-click menu", after=t))
+        if not choose_menu_item("Open as Text", t):
+            return
+        seen["list text chose"] = logged(is_event("open-as-text", entry="e7"), "Open as Text from the grid's right-click menu", after=t)
+        seen["list text"] = as_text("e7", listed, t, "list.json as text")
+        seen["list text item"] = menu_item(wid, "on list.json as text")
+        close_menu("on list.json as text")
+        before = visible_ids()
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "3")
+        if not wait_until(lambda: visible_ids() - before, "the text page's right-click menu on screen", x=True, alive=CURRENT.get("proc")):
+            return
+        if not choose_menu_item("Open as Table", t):
+            return
+        seen["list table"] = table_opened("e7", url(listed), t, "list.json in the grid again")
         seen["end"] = True
 
     log = steps_run(None, drive, data_dir=data)
@@ -43622,6 +43667,8 @@ def scenario_table_json():
     label = "W6 table json"
     check(f"{label}: control: every step was reached", seen.get("end") is True, sorted(seen))
     check(f"{label}: a JSON file typed opens as text in a web page's view", bool(seen.get("text")))
+    check(f"{label}: newline-delimited JSON is guessed as no list of records: the reader says as-text, and the page shows text",
+          bool(seen.get("guessed text")) and bool(seen.get("text")))
     check(f"{label}: the ☰ menu's View section has Open as Table, enabled on a local JSON page shown as text",
           bool(seen.get("item")) and not (seen.get("item") or {}).get("disabled"), seen.get("item"))
     g = seen.get("menu grid view") or {}
@@ -43631,9 +43678,25 @@ def scenario_table_json():
     heads = [t for _, t in sorted((c, t) for (_, c), t in grid_cells(g, "name-text").items())]
     check(f"{label}: newline-delimited JSON's columns are in the order first seen (a later line's new keys as it writes them)",
           heads == ["id", "name", "zone", "age"], heads)
-    check(f"{label}: the menu greys Open as Table on the page once it is a table, and on a CSV's grid",
-          (seen.get("item after") or {}).get("disabled") is True and (seen.get("csv item") or {}).get("disabled") is True
-          and bool(seen.get("csv")), (seen.get("item after"), seen.get("csv item")))
+    after = seen.get("item after") or {}
+    check(f"{label}: once the JSON page is a table the menu's item is Open as Text, enabled; it greys Open as Table on a CSV's grid",
+          after.get("disabled") is False and after.get("title") == "Open as Text"
+          and (seen.get("csv item") or {}).get("disabled") is True and bool(seen.get("csv")), (after, seen.get("csv item")))
+    check(f"{label}: Open as Text from the menu shows the JSON page as text again",
+          bool(seen.get("menu text chose")) and bool(seen.get("menu text")))
+    lo = seen.get("list") or {}
+    check(f"{label}: a list of records typed opens in the grid by itself, never as text first",
+          lo.get("columns") == 2 and [e["detail"]["kind"] for e in seen.get("list pages") or []] == ["table"],
+          (lo, [e["detail"].get("kind") for e in seen.get("list pages") or []]))
+    li = seen.get("list item") or {}
+    check(f"{label}: on it the ☰ menu offers Open as Text",
+          li.get("disabled") is False and li.get("title") == "Open as Text", li)
+    check(f"{label}: the JSON grid's right-click menu has Open as Text, which shows the file as text",
+          "Open as Text" in (seen.get("list right") or []) and bool(seen.get("list text chose")) and bool(seen.get("list text")),
+          seen.get("list right"))
+    lt = seen.get("list text item") or {}
+    check(f"{label}: shown as text, the ☰ menu offers Open as Table, and the text page's right-click Open as Table shows the grid again",
+          lt.get("disabled") is False and lt.get("title") == "Open as Table" and bool(seen.get("list table")), (lt, bool(seen.get("list table"))))
     csv_up, csv_menu = seen.get("csv right") or (False, None)
     check(f"{label}: a CSV's grid has a right-click menu with no Open as Table (none of ours: no context-menu logged)",
           csv_up and csv_menu is None, labels(csv_menu))
@@ -43657,12 +43720,15 @@ def scenario_table_json():
         t = time.time()
         if handled(st, "pane", {"type": "select", "row": "e6"}):
             again["text"] = as_text("e5", jl, t, "e5 after a relaunch")
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e8"}):
+            again["list"] = table_opened("e7", url(listed), t, "e7 after a relaunch")
         again["end"] = True
 
     log2 = steps_run(None, relaunch, data_dir=data)
-    tables = [e for e in events(log2) if e["event"] == "entry-opened" and e["detail"].get("kind") == "table"]
-    check(f"{label}: relaunched, a JSON page shown as a table opens as text (pending the Human's ruling)",
-          bool(again.get("text")) and tables == [], tables)
+    texts = [e["detail"]["entry"] for e in events(log2) if e["event"] == "grid-reply" and e["detail"]["type"] == "as-text"]
+    check(f"{label}: relaunched, nothing of the choice is kept: each JSON page is guessed again, newline-delimited as text, a list of records in the grid",
+          again.get("end") is True and bool(again.get("text")) and texts == ["e5"] and bool(again.get("list")), (texts, sorted(again)))
 
 
 def scenario_table_from_page():
