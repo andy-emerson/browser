@@ -1131,6 +1131,12 @@ fn a_list_of_records_is_told_from_its_first_characters() {
 }
 ```
 
+The guess's scan for an object (`holds_one_list`): exactly one top-level
+key holding an array of objects, on one line or over many, after a byte
+order mark and whitespace, other keys (a list of numbers) aside. Two
+such keys, none, newline-delimited JSON, an object the file ends
+inside, an array, and an empty file are not.
+
 ```rust
 #[test]
 fn an_object_holding_one_list_is_told_by_its_scan() {

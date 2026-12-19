@@ -53,11 +53,15 @@ Parquet or Arrow IPC file does (`is_table`), however it comes: typed,
 dropped on the launcher or the address field, picked from the launcher's
 cards, or followed from a local page's link (`main.md`, "A table"). A
 JSON file (`is_json`) opens by the best guess of what the user wants
-(the Human, 2026-12-19): in the grid if it is a list of records, and
-otherwise as it would in any browser, in WebKit's own view, as text.
-The guess is the reader's (`Json::Guess`, "The reader"), from the file's
-first characters (`table::looks_like_records`), so the browser's thread
-reads nothing of the file. JSON is the web's own format, read far more
+(the Human, 2026-12-19): in the grid if it is a list of records, or an
+object whose one key holds one (that list, said in the page's message
+line), and otherwise as it would in any browser, in WebKit's own view,
+as text. The guess is the reader's (`Json::Guess`, "The reader"), from
+the file's first characters (`table::looks_like_records`) or, for an
+object, a streamed scan of it (`table::holds_one_list`), so the
+browser's thread reads nothing of the file. A typed JSON address whose
+file is missing or can't be read shows the grid's page saying the file
+can't be opened (`failed`), not WebKit's text view. JSON is the web's own format, read far more
 often than it is a table's file, and much of it (an API's answer, one
 object) is no table at all. Either way the user may switch: Open as
 Table shows a JSON page shown as text in the grid, and Open as Text a
@@ -65,7 +69,8 @@ JSON page in the grid as text (`ui.md`, "Open as Table"). Asked for a
 table, the grid shows a file that can't be one as a page saying what it
 is, with its ways forward (`not-table`, "The replies"). A JSON file
 reached by a link inside a web page's view stays where WebKit shows it,
-as text, unguessed.
+as text, unguessed until the page's view is built again (a relaunch, or
+its lane reopened), which guesses it.
 
 Which file a grid reads is fixed here, from its page's address in the
 navigator, when its view is built (`main.md`, "A table"): the grid's page
@@ -96,8 +101,12 @@ pub fn opens_by_itself(path: &Path) -> bool {
 }
 ```
 
-`OPENS_BY_ITSELF` names those extensions, for the launcher's Table card,
-whose file picker shows only such files (`main.md`, "The drop card").
+`OPENS_BY_ITSELF` names those extensions, which the content views'
+anchoring script also knows as viewer files (`grid.tests.md`).
+`TABLE_CARD` is what the launcher's Table card's file picker shows
+(`main.md`, "The drop card"): those, and `.json`, as a list of records
+opens in the grid by itself (its newline-delimited forms open as text,
+so the picker leaves them out).
 
 ```rust
 pub const OPENS_BY_ITSELF: &[&str] = &["csv", "tsv", "parquet", "pq", "arrow", "ipc", "feather"];
@@ -990,8 +999,9 @@ own:
   `judged` file whose name now leads elsewhere, "The reader"), with why:
   the page shows its error page, saying the file was refused;
 - `as-text`: a JSON file the reader was asked to guess (`Json::Guess`)
-  isn't a list of records: main shows it as text instead, and the page,
-  about to be replaced, does nothing with it;
+  isn't a list of records, nor an object holding one: main shows it as
+  text instead, and returns before sending the reply on, so the page,
+  about to be replaced, never gets it;
 - `counted`, or `count-failed` with the reader's error: the rows of a CSV,
   TSV or JSON file, once counted;
 - `rows`: the lines of an ask for rows (`fetch`), from its first row and
@@ -1305,8 +1315,10 @@ fn file_name(path: &Path) -> String {
 `refused` or `as-text` and the thread ends), then answers the asks
 (`answer`). What main asks of a JSON file is `Json`: `Guess` for a page
 with no choice yet, which answers `as-text` at once unless the file's
-first characters start a list of records (`table::looks_like_records`),
-reading no more of it; `Table`, for a table the user asked for; or
+first characters start a list of records (`table::looks_like_records`)
+or it is one object whose one key holds such a list
+(`table::holds_one_list`, which streams the object to its end; the
+object is then scanned again as it opens); `Table`, for a table the user asked for; or
 `Key`, for a page whose not-table key the user chose, which opens that
 key's array. Other formats ignore it. A JSON file is opened by its
 shape (`Table::open_json`) under the reader's stop, so a page closed

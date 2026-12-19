@@ -42986,11 +42986,13 @@ def scenario_table_json_array():
     2. A click on the score header sorts it ascending: the first row drawn
        is the lowest score's. A filter `team = 'Run'` keeps its 13 rows
        ("13 of 40").
-    3. wrapped.json, one object whose only key holding an array of
-       objects is `results`: typed, it opens as text (the guess); Open as
-       Table opens `results` in the grid, its 3 rows drawn, and the
-       message line says "Showing “results”, the list inside this file".
-       api.json, the same with `errors` holding one too: Open as Table
+    3. wrapped.json, one object over lines whose only key holding an
+       array of objects is `results`: typed, it opens `results` in the
+       grid by itself (the guess), never as text first, its 3 rows drawn,
+       and the message line says "Showing “results”, the list inside this
+       file"; oneline.json, {"data": [...]} on one line, the same.
+       api.json, the same with `errors` holding one too: typed, it is
+       guessed as text (as-text); Open as Table
        shows the error page, headed "This file can't be shown as a
        table", saying it holds one object and naming both keys, with three
        buttons, Open "results" as a table (focused), Open "errors" as a
@@ -43346,9 +43348,9 @@ def scenario_table_ways_in():
        in the grid there.
     3. Picked from the Table card ("Table", "CSV, TSV, Parquet or
        Arrow"): a click on New's next launcher's Table
-       card (e5), the picker asked for table files only (the hook logs
-       the extensions it would show), answered with people.arrow, opens it
-       in the grid there.
+       card (e5), the picker asked for table and JSON files only (the
+       hook logs the extensions it would show: .json among them),
+       answered with people.arrow, opens it in the grid there.
     4. Dropped on the address field: people.csv, from the drag source,
        onto e5's bar field, opens in the grid in e5's place.
     5. Followed from a local page: page.html, typed into a new lane (e7),

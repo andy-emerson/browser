@@ -264,9 +264,9 @@ fn keys_are_handed_back_only_on_x11() {
 
 ## The Table card's picker shows its files in any case
 
-The picker's filter for the Table card's extensions
-(`grid::OPENS_BY_ITSELF`) lets a table file through whatever the case
-of its extension, and nothing else: GTK's own match, on a file's
+The picker's filter for the Table card's extensions (`grid::TABLE_CARD`,
+`.json` among them) lets a table or JSON file through whatever the case
+of its extension, and nothing else (not `.jsonl` or `.ndjson`): GTK's own match, on a file's
 display name, as the chooser asks it. This fails if a mixed-case name
 (`Data.Csv`) is missed, as it was with only the lower- and upper-case
 patterns.

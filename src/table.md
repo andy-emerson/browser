@@ -1689,8 +1689,9 @@ fn inside(file: File, at: Mark, keys: Vec<String>, why: &str, stop: &Stop) -> st
 ### The guess
 
 `looks_like_records` is the guess the browser opens a JSON file by (the
-Human, 2026-12-19): a list of records opens in the grid, anything else
-as text. It reads the file's first `GUESS_BYTES` (64 KB) once and looks
+Human, 2026-12-19): a list of records opens in the grid, and so does an
+object holding one (`holds_one_list`, below); anything else as text. It
+reads the file's first `GUESS_BYTES` (64 KB) once and looks
 at its first two bytes that aren't JSON's whitespace, after a byte order
 mark: `[` then `{`, the start of an array whose first item is an object.
 It reads no item whole, so a file whose items break later is still
@@ -1699,8 +1700,18 @@ Leading whitespace past 64 KB is no list. Newline-delimited JSON is not
 guessed a table: telling a first line that is one object from the first
 line of an object over many needs that line read whole, up to
 `SAMPLE_BYTES`, which isn't cheap; it opens as text, and Open as Table
-reads it. An object holding the list (`{"data": [...]}`) is no list
-either: whether it has exactly one such key is known only at its end.
+reads it.
+
+`holds_one_list` is the guess's second half, for a file starting with
+`{` (after a byte order mark and whitespace): the object is read through
+by `scan_object`, streamed and holding no more than its keys, the
+table's `Stop` checked each megabyte; exactly one top-level key holding
+an array of objects, and nothing after the object, is a list of records
+wrapped in an object (`{"data": [...]}`), which opens as that list
+("What isn't a table"). Two or more such keys, none, a fault, or more
+after the object (newline-delimited JSON's second line, where the scan
+stops) are not: the file opens as text, and Open as Table offers the
+keys there are.
 
 ```rust
 pub fn looks_like_records(file: &File) -> io::Result<bool> {
@@ -1714,7 +1725,9 @@ pub fn looks_like_records(file: &File) -> io::Result<bool> {
 }
 
 const GUESS_BYTES: u64 = 64 << 10;
+```
 
+```rust
 pub fn holds_one_list(file: &File, stop: &Stop) -> bool {
     let mut start = Mark { offset: 0, line: 1 };
     let mut bom = [0u8; 3];

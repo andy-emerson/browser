@@ -1903,8 +1903,9 @@ fn a_local_page_opens_markdown_from_anywhere_by_a_followed_link_only() {
 
 A local page's link to a table file is judged by the same rule, with the
 grid's kind of file (`opens_from_as`, W6): a CSV of its folder, below it
-or outside it opens, as the file it resolved to; a JSON file (which
-opens as text, not by itself in the grid), a `.md`, and a frame's or
+or outside it opens, as the file it resolved to; a JSON file (whose
+view a link doesn't choose: it is followed as text in the page's view,
+and guessed only when a view is built for it), a `.md`, and a frame's or
 script's ask are refused.
 
 ```rust

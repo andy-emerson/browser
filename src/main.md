@@ -3711,11 +3711,13 @@ as a late drop would be. A cancel does nothing. Files come in by upload
 (D226): the file opens where a dropped file does, a Markdown file in the
 Markdown viewer ("A Markdown page"), and a CSV, TSV, Parquet or Arrow
 file in the grid ("A table"). The Table card (W6), beside it, opens the same picker titled Open Table,
-showing only the files that open in the grid by themselves (CSV, TSV,
-Parquet and Arrow IPC: `grid::OPENS_BY_ITSELF`); the file picked comes the same
-way, as a drop, and opens in the grid ("A table"). JSON isn't offered
-there: it opens by the reader's guess, in the grid only if it is a list
-of records (the Human, 2026-12-04 and 2026-12-19; "A table"). In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
+showing only the files that open in the grid (CSV, TSV, Parquet and
+Arrow IPC, and `.json`: `grid::TABLE_CARD`); the file picked comes the
+same way, as a drop, and opens in the grid ("A table"), a JSON file by
+the reader's guess: in the grid if it is a list of records or an object
+holding one, as text otherwise (the Human, 2026-12-19). The card's
+words name CSV, TSV, Parquet and Arrow only, as JSON opens in the grid
+only when it holds a list. In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
 as a JSON list, the files the picker answers in turn (an empty one for a
 cancel), as if picked, sent through the event loop as the real picker's
 answer is, and logged as `file-chooser` with the state `hook` and the
@@ -7460,8 +7462,9 @@ no new kind of page is written (`ui.md`'s `Kind` is unchanged).
 A JSON page with no choice made this run is guessed (the Human,
 2026-12-19): `open` marks it guessed (`Ui::guess_table`) and builds the
 grid, whose reader is asked to guess (`grid::Json::Guess`). If the file
-isn't a list of records, the reader answers `as-text` before reading
-more; `table_reply` then marks the page as text (`Ui::guessed_text`,
+isn't a list of records, nor one object whose one key holds a list (which
+opens as that list and says so), the reader answers `as-text`, having
+read only the first characters or the object's scan; `table_reply` then marks the page as text (`Ui::guessed_text`,
 only while it is still the guess) and builds its view again, a web
 page's. So the browser's thread reads nothing of the file, as for every
 table (D228), at the cost of a grid view built and dropped for each JSON
@@ -7480,7 +7483,11 @@ the rule for its links as one to a `.md` is (`wrapper::build_content_view`'s
 sent as `ViewEvent::OpenMarkdown` or `MarkdownBehind`, and opened by
 `open_markdown_here` or as a waiting lane. A JSON file comes
 the same ways it is typed or dropped, and is guessed (above); a link to
-one from a page is followed in that page's view, as text. The page's title is the file's name, set here, as nothing
+one from a page is followed in that page's view, as text, and guessed
+only once the page's view is built again (a relaunch, or its lane
+reopened). A typed JSON address whose file is missing or can't be read
+shows the grid's page saying it can't be opened (`grid::Reply::Failed`),
+where WebKit would show its own error. The page's title is the file's name, set here, as nothing
 else gives it one, made inert as the grid's texts are (`grid::inert`): a
 name's control and bidirectional characters show as their stand-ins in
 the pane, and an ordinary name is unchanged.

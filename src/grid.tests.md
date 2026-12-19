@@ -601,9 +601,12 @@ fn a_json_array_opens_and_json_that_isnt_a_table_says_so_with_its_keys() {
 ```
 
 A reader asked to guess (`Json::Guess`) opens a list of records, and one
-whose later item breaks says so as any asked-for table does; any other
-JSON (newline-delimited, an object holding a list, a list of numbers)
-answers `as-text`, its first reply, and reads no rows. Asked for a table
+whose later item breaks says so as any asked-for table does; an object
+whose one key holds a list of objects, on one line or over many, opens
+that list, named as `inside`; any other JSON (newline-delimited, even
+when each line holds such a key; an object with two such keys; a plain
+object; a list of numbers) answers `as-text`, its first reply, and reads
+no rows. Asked for a table
 (`Json::Table`), newline-delimited JSON opens.
 
 ```rust

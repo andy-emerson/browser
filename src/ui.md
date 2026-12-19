@@ -11550,7 +11550,8 @@ impl Ui {
 
 A JSON file opens by the best guess of what the user wants, and the user
 can switch it either way (the Human, 2026-12-19; `grid.md`, "Which
-addresses"): a list of records in the grid, anything else as text in
+addresses"): a list of records, or an object whose one key holds one,
+in the grid, anything else as text in
 WebKit's own view. The page's choice is a mark (`JsonView`) holding the
 page's address, which holds only while the page's address is that one,
 so a page the user takes elsewhere has its next JSON file guessed again:
