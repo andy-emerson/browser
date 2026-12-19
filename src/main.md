@@ -12097,7 +12097,7 @@ const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
              note: t('#note'), note_whole: q('#note') ? q('#note').scrollWidth <= q('#note').clientWidth && q('#note').scrollHeight <= q('#note').clientHeight : null, \
              note_box: q('#note') ? { height: q('#note').getBoundingClientRect().height, max: parseFloat(getComputedStyle(q('#note')).maxHeight), \
                                       line: parseFloat(getComputedStyle(q('#note')).lineHeight), overflow: getComputedStyle(q('#note')).overflowY, \
-                                      tab: q('#note').getAttribute('tabindex'), left: q('#note').textContent ? Math.round(q('#note').getBoundingClientRect().left + parseFloat(getComputedStyle(q('#note')).paddingLeft)) : null, \
+                                      tab: q('#note').getAttribute('tabindex'), scroll: q('#note').scrollTop, left: q('#note').textContent ? Math.round(q('#note').getBoundingClientRect().left + parseFloat(getComputedStyle(q('#note')).paddingLeft)) : null, \
                                       field: q('#filter') ? Math.round(q('#filter').getBoundingClientRect().left) : null } : null, \
              grid_top: q('#grid') ? q('#grid').getBoundingClientRect().top : null, \
              note_buttons: [...document.querySelectorAll('#note button')].map((b) => b.textContent), \

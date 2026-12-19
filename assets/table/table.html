@@ -953,6 +953,18 @@ body { display: flex; flex-direction: column; }
       else clearFilter();
       return;
     }
+    const note = $("note");
+    if (e.target === note) {
+      const line = parseFloat(getComputedStyle(note).lineHeight) || ROW;
+      const page = Math.max(line, note.clientHeight - line);
+      const by = { ArrowUp: -line, ArrowDown: line, PageUp: -page, PageDown: page }[e.key];
+      if (by !== undefined) note.scrollTop += by;
+      else if (e.key === "Home") note.scrollTop = 0;
+      else if (e.key === "End") note.scrollTop = note.scrollHeight;
+      else return;
+      e.preventDefault();
+      return;
+    }
     if (e.target === filter) {
       if (composing) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {

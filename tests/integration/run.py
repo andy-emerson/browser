@@ -44695,6 +44695,58 @@ def scenario_table_filter_message():
           a.get("note") == "" and a.get("grid_top") == b.get("grid_top"), (a.get("note"), a.get("grid_top"), b.get("grid_top")))
 
 
+def scenario_table_note_keys():
+    folder = table_folder()
+    path = folder / "note-keys.csv"
+    path.write_text("a,b,c,d\nw,x,y,z\nww,xx,yy,zz\nwww,xxx,yyy,zzz\n")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        xdo("windowsize", wid, "600", "700")
+        if not logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 600, "the views laid out at 600 wide", after=t):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "note keys A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "note keys before"), "a = 1 AND b = 1 AND c = 1 AND d = 1", "note keys asked")
+        if not (t and table_reply("e1", "filter-asked", t, "four columns asked about")):
+            return
+        seen["asked"] = grid_until(st, "note keys asked shown", lambda p: len(p.get("note_buttons") or []) == 8)
+        if not seen["asked"]:
+            return
+        xdo("key", "Tab")
+        seen["focused"] = grid_until(st, "note keys focused", lambda p: p.get("active") == "note")
+        if not seen["focused"]:
+            return
+        xdo("key", "Down")
+        seen["down"] = grid_until(st, "note keys down", lambda p: (p.get("note_box") or {}).get("scroll", 0) > 0 or p.get("name") != "A1")
+        xdo("key", "End")
+        seen["end"] = grid_until(st, "note keys end", lambda p: (p.get("note_box") or {}).get("scroll", 0)
+                                 > ((seen["down"] or {}).get("note_box") or {}).get("scroll", 0) or p.get("name") != "A1")
+        xdo("key", "Right")
+        xdo("key", "Home")
+        seen["home"] = grid_until(st, "note keys home", lambda p: (p.get("note_box") or {}).get("scroll") == 0 or p.get("name") != "A1")
+
+    steps_run(None, drive)
+    label = "W7 table note keys"
+    a, f, d, e, h = (seen.get(k) or {} for k in ("asked", "focused", "down", "end", "home"))
+    check(f"{label}: control: every step was reached", bool(a and f and d and e and h), sorted(seen))
+    check(f"{label}: control: four questions overflow the line's three lines, and it is a Tab stop",
+          (a.get("note_box") or {}).get("tab") == "0" and a.get("note_whole") is False, (a.get("note_box"), a.get("note_whole")))
+    check(f"{label}: Tab from the field puts the focus on the line", f.get("active") == "note", f.get("active"))
+    scroll = lambda p: (p.get("note_box") or {}).get("scroll")
+    check(f"{label}: Down scrolls the line, and the selected cell stays A1",
+          (scroll(d) or 0) > 0 and d.get("name") == "A1" and d.get("active") == "note", (scroll(d), d.get("name"), d.get("active")))
+    check(f"{label}: End scrolls it to its end, A1 still selected",
+          (scroll(e) or 0) > (scroll(d) or 0) and e.get("name") == "A1", (scroll(e), scroll(d), e.get("name")))
+    check(f"{label}: Right leaves the selection, and Home scrolls the line back to its top",
+          scroll(h) == 0 and h.get("name") == "A1" and h.get("active") == "note", (scroll(h), h.get("name"), h.get("active")))
+
+
 def scenario_table_filter_like():
     """W7 T4 (the Human's rulings of 2026-12-09 on LIKE and column names).
 
@@ -46560,6 +46612,7 @@ SCENARIOS = {
     "table-filter-refused": scenario_table_filter_refused,
     "table-filter-cancel": scenario_table_filter_cancel,
     "table-filter-message": scenario_table_filter_message,
+    "table-note-keys": scenario_table_note_keys,
     "table-filter-like": scenario_table_filter_like,
     "table-filter-loud": scenario_table_filter_loud,
     "table-filter-keys": scenario_table_filter_keys,
