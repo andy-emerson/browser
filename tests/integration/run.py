@@ -42562,7 +42562,11 @@ def scenario_table_open():
     folder = table_folder()
     csv = folder / "people.csv"
     csv.write_text("id,name,city\n1,Ann,Oslo\n2,Bo,Lima\n3,Cy,Rome\n")
-    files = [("CSV", csv), ("Parquet", table_convert(csv, folder / "people.parquet")),
+    tsv = folder / "people.tsv"
+    tsv.write_text("id\tname\tcity\n1\tAnn\tOslo\n2\tBo\tLima\n3\tCy\tRome\n")
+    semi = folder / "people-semicolon.csv"
+    semi.write_text("id;name;city\n1;Ann;Oslo\n2;Bo;Lima\n3;Cy;Rome\n")
+    files = [("CSV", csv), ("TSV", tsv), ("CSV (semicolon)", semi), ("Parquet", table_convert(csv, folder / "people.parquet")),
              ("Arrow", table_convert(csv, folder / "people.arrow"))]
     nd = folder / "people.ndjson"
     nd.write_text('{"id":1,"name":"Ann","city":"Oslo"}\n{"id":2,"name":"Bo","city":"Lima"}\n{"id":3,"name":"Cy","city":"Rome"}\n')
@@ -43127,6 +43131,8 @@ def scenario_table_ways_in():
             t = time.time()
             if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's second launcher")):
                 return
+            seen["card name"] = next((i.get("name") for i in launcher_shows(st, TABLE_CARD, "table card name") or []
+                                      if i.get("mako") == TABLE_CARD and i.get("view") == "launcher"), None)
             t = click_drop_card(st, wid, "table card", card=TABLE_CARD)
             seen["asked"] = t and logged(is_event("launcher-message", entry="e5", message="OpenTable"),
                                          "the Table card's message", after=t)
@@ -43185,6 +43191,8 @@ def scenario_table_ways_in():
     check(f"{label}: the Table card asks for the picker showing table files only (CSV, Parquet, Arrow)",
           bool(seen.get("asked")) and hook.get("only") == TABLE_CARD_ONLY, hook)
     check(f"{label}: an Arrow file picked from the Table card opens in the grid", bool(seen.get("card")))
+    check(f"{label}: the Table card names the formats it opens, TSV among them",
+          seen.get("card name") == "Table CSV, TSV, Parquet or Arrow", seen.get("card name"))
     check(f"{label}: a CSV dropped on the address field opens in the grid", seen.get("field dropped") is True and bool(seen.get("field")))
     in_web = [e for e in ev if e["event"] == "page-load" and e["detail"]["url"] == url(csv)]
     check(f"{label}: a local page's link to a CSV opens it in the grid, in the page's place, never in the web view",

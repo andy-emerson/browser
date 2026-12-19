@@ -498,6 +498,18 @@ fn the_reader_opens_answers_and_counts_after_the_first_rows() {
 }
 
 #[test]
+fn a_tab_or_semicolon_file_is_named_for_its_separator() {
+    let folder = Folder::new("separators");
+    for (name, text, format) in
+        [("t.tsv", "n\tm\n1\t2\n", "TSV"), ("t.csv", "n;m\n1;2\n", "CSV (semicolon)"), ("c.csv", "n,m\n1,2\n", "CSV")]
+    {
+        let (_reader, replies) = reader(folder.write(name, text));
+        let Reply::Opened { format: got, columns, .. } = replies.recv().unwrap() else { panic!("{name}: not opened") };
+        assert_eq!((got, columns.len()), (format, 2), "{name}");
+    }
+}
+
+#[test]
 fn a_parquet_file_s_count_comes_with_its_columns() {
     use arrow_array::{ArrayRef, Int64Array, RecordBatch};
     let folder = Folder::new("parquet");

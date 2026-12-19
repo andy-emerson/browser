@@ -1301,6 +1301,8 @@ fn serve(
         .collect();
     let names = table.schema().fields().iter().map(|f| f.name().clone()).collect();
     let format = match table.format() {
+        Format::Csv(b'\t') => "TSV",
+        Format::Csv(b';') => "CSV (semicolon)",
         Format::Csv(_) => "CSV",
         Format::Parquet => "Parquet",
         Format::Ndjson => "JSON",

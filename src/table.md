@@ -293,7 +293,7 @@ impl Table {
     pub fn open(path: &Path) -> Result<Table> {
         match Format::from_path(path) {
             Some(format) => Table::open_as(path, format),
-            None => error(format!("{}: not a CSV, Parquet, JSON or Arrow file", path.display())),
+            None => error(format!("{}: not a CSV, TSV, Parquet, JSON or Arrow file", path.display())),
         }
     }
 
@@ -715,7 +715,7 @@ impl Text {
         let mut head = Vec::new();
         (&mut file).take(8192).read_to_end(&mut head)?;
         if csv && head.contains(&0) {
-            return error("not a CSV file: it holds binary data");
+            return error(if separator == Some(b'\t') { "not a TSV file: it holds binary data" } else { "not a CSV file: it holds binary data" });
         }
         let origin = Mark { offset: if head.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }, line: 1 };
         let separator = match separator {
