@@ -3184,6 +3184,7 @@ impl Browser {
             }
             ViewEvent::OpenMarkdown { file, asked } => self.open_markdown_here(id, &file, asked),
             ViewEvent::OpenAsTable => self.open_as_table(id),
+            #[cfg(target_os = "linux")]
             ViewEvent::OpenAsText => self.open_as_text(id),
             ViewEvent::OpenWeb(url) => self.open_web_lane(&url),
             ViewEvent::MarkdownBehind { link, file } => {

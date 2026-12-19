@@ -623,6 +623,7 @@ pub enum ViewEvent {
     Icon(Option<Vec<u8>>),
     OpenMarkdown { file: String, asked: Option<u64> },
     OpenAsTable,
+    #[cfg(target_os = "linux")]
     OpenAsText,
     OpenWeb(String),
     MarkdownBehind { link: String, file: String },
