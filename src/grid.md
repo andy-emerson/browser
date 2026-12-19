@@ -1,6 +1,6 @@
 # Grid: the table viewer's page and the reader behind it
 
-A CSV, Parquet or Arrow IPC file opens as a page of its own kind, and a
+A CSV, TSV, Parquet or Arrow IPC file opens as a page of its own kind, and a
 newline-delimited JSON file does when the user asks (Open as Table): a
 grid laid out as Excel's (W6, D228). The grid page
 (`assets/table/table.html`) is one of our own trusted pages, as the
@@ -41,13 +41,13 @@ use std::sync::mpsc;
 ## Which addresses
 
 A `file:` address whose file's extension the reader knows
-(`table::Format::from_path`, without case: `.csv`; `.parquet` or `.pq`;
+(`table::Format::from_path`, without case: `.csv` or `.tsv`; `.parquet` or `.pq`;
 `.json`, `.ndjson` or `.jsonl`; `.arrow`, `.ipc` or `.feather`) can be
 shown in the grid (`table_path`). Its path is the address's as the `url`
 crate reads it (`%20` a space); a query or a fragment is no part of it,
 and an address naming a host other than the local one has none.
 
-Not every one opens there by itself (the Human, 2026-12-04). A CSV,
+Not every one opens there by itself (the Human, 2026-12-04). A CSV, TSV,
 Parquet or Arrow IPC file does (`is_table`), however it comes: typed,
 dropped on the launcher or the address field, picked from the launcher's
 cards, or followed from a local page's link (`main.md`, "A table"). A
@@ -91,7 +91,7 @@ pub fn opens_by_itself(path: &Path) -> bool {
 whose file picker shows only such files (`main.md`, "The drop card").
 
 ```rust
-pub const OPENS_BY_ITSELF: &[&str] = &["csv", "parquet", "pq", "arrow", "ipc", "feather"];
+pub const OPENS_BY_ITSELF: &[&str] = &["csv", "tsv", "parquet", "pq", "arrow", "ipc", "feather"];
 ```
 
 ## The page's messages
@@ -940,7 +940,7 @@ own:
 - `opened`: the file opened, with its name, its format, its columns (each
   its name as shown, its Arrow type, and whether that type is a number's,
   which the page aligns right), its row count when the file's footer
-  gives it (Parquet and Arrow IPC; `rows`, none for CSV and JSON until
+  gives it (Parquet and Arrow IPC; `rows`, none for CSV, TSV and JSON until
   counted), and the reader's cut, `limit` (`table::MAX_CHARS`), which
   the page says for a screen reader of a value it cut ("more than 10,000
   characters"); and, for main
@@ -953,8 +953,8 @@ own:
 - `refused`: the file was refused before anything of it was read (a
   `judged` file whose name now leads elsewhere, "The reader"), with why:
   the page shows its error page, saying the file was refused;
-- `counted`, or `count-failed` with the reader's error: the rows of a CSV
-  or JSON file, once counted;
+- `counted`, or `count-failed` with the reader's error: the rows of a CSV,
+  TSV or JSON file, once counted;
 - `rows`: the lines of an ask for rows (`fetch`), from its first row and
   column;
 - `cell`: one value, inert and whole as the reader gives it, `None` for a
@@ -1285,7 +1285,7 @@ fn serve(
     };
     table.stop_with(stop.clone());
     let rows = match table.format() {
-        Format::Csv | Format::Ndjson => None,
+        Format::Csv(_) | Format::Ndjson => None,
         Format::Parquet | Format::Ipc => table.row_count().ok(),
     };
     let columns = table
@@ -1296,7 +1296,7 @@ fn serve(
         .collect();
     let names = table.schema().fields().iter().map(|f| f.name().clone()).collect();
     let format = match table.format() {
-        Format::Csv => "CSV",
+        Format::Csv(_) => "CSV",
         Format::Parquet => "Parquet",
         Format::Ndjson => "JSON",
         Format::Ipc => "Arrow",
@@ -1325,7 +1325,7 @@ never comes through the queue in the browser (`Reader::ask` routes it
 to `Cancels`); the queue's arm for it, which does the same, keeps the
 match whole and serves tests that send one straight to the queue.
 
-A CSV or JSON file's rows are counted once the page has been sent the
+A CSV, TSV or JSON file's rows are counted once the page has been sent the
 first rows it asked for, and only while no ask is waiting: the first
 screen comes before the count, which walks the whole file, and the page
 shows the count as "counting…" until then. The count is one call that

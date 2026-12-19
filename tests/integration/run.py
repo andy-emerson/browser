@@ -43035,7 +43035,7 @@ def scenario_table_scroll():
 
 
 # The extensions the Table card's picker shows (grid.md, OPENS_BY_ITSELF).
-TABLE_CARD_ONLY = ["csv", "parquet", "pq", "arrow", "ipc", "feather"]
+TABLE_CARD_ONLY = ["csv", "tsv", "parquet", "pq", "arrow", "ipc", "feather"]
 
 
 def table_opened(entry, url, after, what):

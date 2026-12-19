@@ -11,9 +11,10 @@ the grid asks of it:
 - rows `a` to `b`, every cell as display text;
 - one cell's value.
 
-It reads four formats: CSV (comma-separated, a header line first),
-Parquet, newline-delimited JSON (one object per line) and the Arrow IPC
-file format (also called Feather 2). Which of them the browser shows here by itself
+It reads four formats: CSV (a header line first; a comma, a semicolon when
+that header has no comma outside quotes and at least one semicolon, or a
+tab when the file is `.tsv`), Parquet, newline-delimited JSON (one object
+per line) and the Arrow IPC file format (also called Feather 2). Which of them the browser shows here by itself
 is the grid's to say (`grid.md`, "Which addresses": JSON only when the
 user asks). Paging the grid holds no whole file in memory (see "The
 memory budget"); a sort or a filter reads the table whole, and only when
@@ -51,6 +52,8 @@ The whole interface the grid page (W6's third task) builds on:
   (`Format::from_path`); `Table::open_as(path, format)` names it.
 - `table.format()` and `table.schema()`: the format, and the columns'
   names and Arrow types.
+- `table.separator()`: the separator a CSV was read with (`b','`, `b';'`
+  or `b'\t'` for a `.tsv`), or `None` for JSON, Parquet and Arrow.
 - `table.row_count()`: the number of rows. For Parquet and Arrow IPC this
   is in the file's footer; for CSV and JSON it is counted once, on the
   first call (see "The index").
@@ -107,17 +110,23 @@ page must do them:
 
 ### Formats and errors
 
+`Format::Csv` carries the separator byte the file is read with. `.tsv` is
+a tab. `.csv` is a comma until opening, which may choose a semicolon from
+the header (see "CSV and JSON"). JSON, Parquet and Arrow have none, and
+`Table::separator` is `None` for them.
+
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
-    Csv,
+    Csv(u8),
     Parquet,
     Ndjson,
     Ipc,
 }
 ```
 
-The extensions, compared without case. `.json` is read as newline-delimited
+The extensions, compared without case. `.csv` is `Format::Csv(b',')` and
+`.tsv` is `Format::Csv(b'\t')`. `.json` is read as newline-delimited
 JSON, the form a data file in JSON usually takes; a file holding one JSON
 array, or one object spread over several lines, is an error ("not
 newline-delimited JSON", with the line).
@@ -127,7 +136,8 @@ impl Format {
     pub fn from_path(path: &Path) -> Option<Format> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match ext.as_str() {
-            "csv" => Format::Csv,
+            "csv" => Format::Csv(b','),
+            "tsv" => Format::Csv(b'\t'),
             "parquet" | "pq" => Format::Parquet,
             "ndjson" | "jsonl" | "json" => Format::Ndjson,
             "arrow" | "ipc" | "feather" => Format::Ipc,
@@ -293,18 +303,23 @@ impl Table {
 
     pub fn open_file(file: File, format: Format) -> Result<Table> {
         guarded(|| {
-            let (schema, source) = match format {
-                Format::Csv | Format::Ndjson => {
-                    let (schema, text) = Text::open(file, format == Format::Csv)?;
-                    (schema, Source::Text(text))
+            let (schema, source, format) = match format {
+                Format::Csv(separator) => {
+                    let (schema, text) = Text::open(file, Some(separator))?;
+                    let separator = text.separator;
+                    (schema, Source::Text(text), Format::Csv(separator))
+                }
+                Format::Ndjson => {
+                    let (schema, text) = Text::open(file, None)?;
+                    (schema, Source::Text(text), Format::Ndjson)
                 }
                 Format::Parquet => {
                     let (schema, parquet) = ParquetFile::open(file)?;
-                    (schema, Source::Parquet(parquet))
+                    (schema, Source::Parquet(parquet), Format::Parquet)
                 }
                 Format::Ipc => {
                     let (schema, ipc) = IpcFile::open(file)?;
-                    (schema, Source::Ipc(Box::new(ipc)))
+                    (schema, Source::Ipc(Box::new(ipc)), Format::Ipc)
                 }
             };
             if schema.fields().is_empty() {
@@ -316,6 +331,13 @@ impl Table {
 
     pub fn format(&self) -> Format {
         self.format
+    }
+
+    pub fn separator(&self) -> Option<u8> {
+        match self.format {
+            Format::Csv(separator) => Some(separator),
+            Format::Parquet | Format::Ndjson | Format::Ipc => None,
+        }
     }
 
     pub fn schema(&self) -> &Schema {
@@ -624,13 +646,16 @@ Parquet's footer as the reader holds it.
 `Text` is a CSV or JSON file and its index: `checkpoints[k]` is the `Mark`
 (byte offset and line number) where row `k * STRIDE` begins, `rows` the
 rows counted so far, `frontier` the mark just past the last row counted,
-and `done` whether the walk has reached the end. `text_schema` is the
+and `done` whether the walk has reached the end. `separator` is the byte
+between a CSV file's fields (a comma, a semicolon or a tab); a JSON file
+keeps a comma and does not use it. `text_schema` is the
 file's columns with every one text, which is what the readers decode.
 
 ```rust
 struct Text {
     file: File,
     csv: bool,
+    separator: u8,
     text_schema: SchemaRef,
     checkpoints: Vec<Mark>,
     rows: usize,
@@ -664,21 +689,41 @@ byte order mark is skipped. In a CSV the header is the first record; the
 rows begin after it. A row shorter than the header is padded with nulls
 and a longer one loses its extra fields, in inference and in reading.
 
+The separator is chosen once, here, and then used everywhere a record is
+split. A `.tsv` keeps its tab. A `.csv` opened with a comma asks
+`header_separator`: the header record (the first record, blank lines
+skipped) is scanned with `csv_byte`, and a comma or a semicolon outside
+quotes each end a field, so a quote after either one can open. No comma
+there and at least one semicolon chooses a semicolon; anything else stays
+a comma. The scan stops at that record's end, so a later row cannot
+change it. `delimited_format` gives the byte to Arrow (`with_delimiter`)
+for the sample inferred here and for each batch read later, and the walk
+takes the same byte.
+
 ```rust
 const SAMPLE: usize = 1000;
 
 const SAMPLE_BYTES: u64 = 4 << 20;
 
+fn delimited_format(separator: u8, header: bool) -> arrow_csv::reader::Format {
+    arrow_csv::reader::Format::default().with_delimiter(separator).with_header(header).with_truncated_rows(true)
+}
+
 impl Text {
-    fn open(mut file: File, csv: bool) -> Result<(SchemaRef, Text)> {
+    fn open(mut file: File, separator: Option<u8>) -> Result<(SchemaRef, Text)> {
+        let csv = separator.is_some();
         let mut head = Vec::new();
         (&mut file).take(8192).read_to_end(&mut head)?;
         if csv && head.contains(&0) {
             return error("not a CSV file: it holds binary data");
         }
         let origin = Mark { offset: if head.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }, line: 1 };
+        let separator = match separator {
+            Some(b',') => header_separator(&file, origin)?,
+            other => other.unwrap_or(b','),
+        };
         let (mut header, mut sample_end, mut rows) = (None, origin.offset, 0);
-        let walked = walk(&file, origin, origin.offset + SAMPLE_BYTES, csv, |record| {
+        let walked = walk(&file, origin, origin.offset + SAMPLE_BYTES, csv, separator, |record| {
             sample_end = record.end.offset;
             if csv && header.is_none() {
                 header = Some(record.end);
@@ -697,7 +742,7 @@ impl Text {
         let sample = String::from_utf8_lossy(&sample);
         let sample = sample.as_bytes();
         let schema = if csv {
-            let format = arrow_csv::reader::Format::default().with_header(true).with_truncated_rows(true);
+            let format = delimited_format(separator, true);
             format.infer_schema(sample, None)?.0
         } else {
             let schema = arrow_json::reader::infer_json_schema(sample, None)?.0;
@@ -717,6 +762,7 @@ impl Text {
         let text = Text {
             file,
             csv,
+            separator,
             text_schema: Arc::new(text_schema),
             checkpoints: vec![start],
             rows: 0,
@@ -777,7 +823,7 @@ impl Text {
         let (mut rows, mut frontier, mut found) = (self.rows, self.frontier, Vec::new());
         let known = self.checkpoints.len();
         let stop = &self.stop;
-        let walked = walk(&self.file, self.frontier, u64::MAX, self.csv, |record| {
+        let walked = walk(&self.file, self.frontier, u64::MAX, self.csv, self.separator, |record| {
             rows += 1;
             frontier = record.end;
             if rows % STRIDE == 0 {
@@ -853,7 +899,7 @@ impl Text {
         let per_byte = self.per_byte();
         let mut fit = Fit { rows: 0, end: from.offset, next: from, widest: 0, fields: 0, at_end: false };
         let mut fields = 0;
-        let walked = walk(&self.file, from, from.offset + BUDGET as u64 / per_byte, self.csv, |record| {
+        let walked = walk(&self.file, from, from.offset + BUDGET as u64 / per_byte, self.csv, self.separator, |record| {
             fields += record.fields;
             if per_byte * (record.end.offset - from.offset) + 16 * fields > BUDGET as u64 {
                 return false;
@@ -871,7 +917,7 @@ impl Text {
 
     fn nth(&self, from: Mark, n: usize) -> Result<Option<Record>> {
         let (mut seen, mut found) = (0, None);
-        walk(&self.file, from, u64::MAX, self.csv, |record| {
+        walk(&self.file, from, u64::MAX, self.csv, self.separator, |record| {
             seen += 1;
             if seen == n {
                 found = Some(record);
@@ -945,7 +991,7 @@ impl Text {
             let extra = (columns..fit.widest as usize).map(|k| Field::new(format!("extra {k}"), DataType::Utf8, true));
             let wide: Vec<Field> = self.text_schema.fields().iter().map(|f| f.as_ref().clone()).chain(extra).collect();
             arrow_csv::ReaderBuilder::new(Arc::new(Schema::new(wide)))
-                .with_format(arrow_csv::reader::Format::default().with_header(false).with_truncated_rows(true))
+                .with_format(delimited_format(self.separator, false))
                 .with_projection((0..columns).collect())
                 .with_batch_size(fit.rows)
                 .build_buffered(bytes)?
@@ -1080,8 +1126,9 @@ find, or the index would point into the middle of one:
   `\n` or `\r` outside quotes (so `\r\n` ends one and starts an empty one);
   a line with nothing on it is not a record; a quote opens a quoted field
   only at the start of a field, where `""` is a quote and a newline is part
-  of the field; a quote anywhere else is a plain character; a comma
-  outside quotes ends a field; and the last record needs no line ending.
+  of the field; a quote anywhere else is a plain character; the separator
+  outside quotes ends a field (`Kind::Comma` is that separator, a comma, a
+  semicolon or a tab); and the last record needs no line ending.
   Lines are counted at `\r`, `\n` and `\r\n`.
 - **JSON**, one value per line: a record ends at `\n`, and a line of only
   spaces, tabs and `\r` is not one. Every other line must hold exactly one
@@ -1096,16 +1143,26 @@ find, or the index would point into the middle of one:
 
 The loop takes the bytes that change nothing (inside a CSV field or a
 JSON string, or inside a JSON object and not a bracket) on a short path
-first, skipping a run of bytes that are no punctuation at all in one
+first, skipping a run of bytes that are no punctuation at all, and in a
+plain CSV field not the separator either, in one
 step, since they are most of a file and the
 walk is what counting the rows costs. For the same reason the loop is
 compiled once for each format (`walk_as`), so it doesn't ask which one at
-every byte.
+every byte. The separator is an argument of that one loop.
 
 Lines are numbered from 1 at the start of the file, and a mark carries the
 line number of the byte it points at, so a walk from a checkpoint numbers
 lines as a walk from the start would. A `\r\n` split by a checkpoint is
 one line end because a walk looks at the byte before where it starts.
+
+`header_separator` reads from the mark, at most `SAMPLE_BYTES`, and stops
+at the first record's end. It asks `csv_byte` twice, once for a comma and
+once for a semicolon, and either one outside quotes ends the field, so
+the quote state is the one a reader of either separator would be in. A
+semicolon counts only then, and a comma likewise. The record's end is a
+newline outside those quotes, which also skips a blank line before the
+header; bytes after that end are not looked at. No comma and at least one
+semicolon chooses a semicolon. A tab is never chosen here.
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1127,15 +1184,15 @@ enum Walked {
     Limit,
 }
 
-fn walk(file: &File, from: Mark, limit: u64, csv: bool, each: impl FnMut(Record) -> bool) -> Result<Walked> {
+fn walk(file: &File, from: Mark, limit: u64, csv: bool, separator: u8, each: impl FnMut(Record) -> bool) -> Result<Walked> {
     if csv {
-        walk_as::<true>(file, from, limit, each)
+        walk_as::<true>(file, from, limit, separator, each)
     } else {
-        walk_as::<false>(file, from, limit, each)
+        walk_as::<false>(file, from, limit, separator, each)
     }
 }
 
-fn walk_as<const CSV: bool>(file: &File, from: Mark, limit: u64, mut each: impl FnMut(Record) -> bool) -> Result<Walked> {
+fn walk_as<const CSV: bool>(file: &File, from: Mark, limit: u64, separator: u8, mut each: impl FnMut(Record) -> bool) -> Result<Walked> {
     let csv = CSV;
     let mut f = file;
     let mut before = [0u8];
@@ -1182,8 +1239,8 @@ fn walk_as<const CSV: bool>(file: &File, from: Mark, limit: u64, mut each: impl 
                         prev = buf[i - 1];
                         continue;
                     }
-                    Quoting::Plain if !matches!(byte, b',' | b'\n' | b'\r') => {
-                        i += buf[i..within].iter().take_while(|b| plain(b)).count();
+                    Quoting::Plain if byte != separator && !matches!(byte, b'\n' | b'\r') => {
+                        i += buf[i..within].iter().take_while(|b| plain(b) && **b != separator).count();
                         prev = buf[i - 1];
                         continue;
                     }
@@ -1219,7 +1276,7 @@ fn walk_as<const CSV: bool>(file: &File, from: Mark, limit: u64, mut each: impl 
                 }
             }
             let ends = if csv {
-                let (next, kind) = csv_byte(field, byte);
+                let (next, kind) = csv_byte(field, byte, separator);
                 field = next;
                 fields += u64::from(kind == Kind::Comma);
                 kind == Kind::End
@@ -1277,15 +1334,45 @@ enum Kind {
     Other,
 }
 
-fn csv_byte(field: Quoting, byte: u8) -> (Quoting, Kind) {
+fn csv_byte(field: Quoting, byte: u8, separator: u8) -> (Quoting, Kind) {
     match (field, byte) {
         (Quoting::Quoted, b'"') => (Quoting::QuoteInQuoted, Kind::Other),
         (Quoting::Quoted, _) => (Quoting::Quoted, Kind::Other),
         (_, b'\n' | b'\r') => (Quoting::Start, Kind::End),
-        (_, b',') => (Quoting::Start, Kind::Comma),
+        _ if byte == separator => (Quoting::Start, Kind::Comma),
         (Quoting::Start | Quoting::QuoteInQuoted, b'"') => (Quoting::Quoted, Kind::Other),
         _ => (Quoting::Plain, Kind::Other),
     }
+}
+
+fn header_separator(file: &File, origin: Mark) -> Result<u8> {
+    let mut f = file;
+    f.seek(SeekFrom::Start(origin.offset))?;
+    let mut reader = BufReader::new(f.take(SAMPLE_BYTES));
+    let (mut field, mut content, mut comma, mut semi) = (Quoting::Start, false, false, false);
+    let mut buf = [0u8; 8192];
+    'scan: loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        for &byte in &buf[..n] {
+            let (next, kind) = csv_byte(field, byte, b',');
+            let semicolon = csv_byte(field, byte, b';').1 == Kind::Comma;
+            if kind == Kind::End {
+                if content {
+                    break 'scan;
+                }
+                field = Quoting::Start;
+                continue;
+            }
+            comma |= kind == Kind::Comma;
+            semi |= semicolon;
+            field = if kind == Kind::Comma || semicolon { Quoting::Start } else { next };
+            content = true;
+        }
+    }
+    Ok(if !comma && semi { b';' } else { b',' })
 }
 ```
 

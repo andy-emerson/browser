@@ -160,7 +160,7 @@ fn texts(lines: &[Line]) -> Vec<Vec<String>> {
 ```rust
 #[test]
 fn a_local_table_file_address_opens_in_the_grid() {
-    for name in ["a.csv", "a.parquet", "a.pq", "a.json", "a.ndjson", "a.jsonl", "a.arrow", "a.ipc", "a.feather", "A.CSV"] {
+    for name in ["a.csv", "a.tsv", "a.TSV", "a.parquet", "a.pq", "a.json", "a.ndjson", "a.jsonl", "a.arrow", "a.ipc", "a.feather", "A.CSV"] {
         let address = format!("file:///tmp/{name}");
         assert_eq!(table_path(&address), Some(PathBuf::from(format!("/tmp/{name}"))), "{address}");
     }
@@ -170,7 +170,7 @@ fn a_local_table_file_address_opens_in_the_grid() {
 
 #[test]
 fn csv_parquet_and_arrow_open_by_themselves_and_json_only_when_asked() {
-    for name in ["a.csv", "a.parquet", "a.pq", "a.arrow", "a.ipc", "a.feather", "A.CSV", "a.PARQUET"] {
+    for name in ["a.csv", "a.tsv", "a.TSV", "a.parquet", "a.pq", "a.arrow", "a.ipc", "a.feather", "A.CSV", "a.PARQUET"] {
         let address = format!("file:///tmp/{name}");
         assert!(is_table(&address) && !is_json(&address), "{address}");
     }
@@ -189,10 +189,22 @@ fn the_table_card_s_extensions_are_the_ones_that_open_by_themselves() {
     for ext in OPENS_BY_ITSELF {
         assert!(opens_by_itself(Path::new(&format!("a.{ext}"))), "{ext}");
     }
-    for ext in ["csv", "parquet", "pq", "arrow", "ipc", "feather", "json", "ndjson", "jsonl"] {
+    for ext in ["csv", "tsv", "parquet", "pq", "arrow", "ipc", "feather", "json", "ndjson", "jsonl"] {
         let named = Path::new(&format!("a.{ext}")).to_path_buf();
         assert_eq!(opens_by_itself(&named), OPENS_BY_ITSELF.contains(&ext), "{ext}");
     }
+}
+
+#[test]
+fn the_anchoring_script_names_the_same_viewer_files() {
+    let script = include_str!("../assets/content/anchoring.js");
+    let mark = "const viewerFile = /\\.(";
+    let at = script.find(mark).expect("viewerFile");
+    let rest = &script[at + mark.len()..];
+    let end = rest.find(")$/i").expect("the end of viewerFile");
+    let got: Vec<&str> = rest[..end].split('|').collect();
+    let want: Vec<&str> = std::iter::once("md").chain(OPENS_BY_ITSELF.iter().copied()).collect();
+    assert_eq!(got, want);
 }
 
 #[test]

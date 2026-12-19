@@ -385,7 +385,7 @@
   // The viewers' files by name, as the browser names them
   // (viewer::markdown::is_md, grid::OPENS_BY_ITSELF); the browser judges
   // each again by its own rule.
-  const viewerFile = /\.(md|csv|parquet|pq|arrow|ipc|feather)$/i;
+  const viewerFile = /\.(md|csv|tsv|parquet|pq|arrow|ipc|feather)$/i;
   const fileLink = (e) => {
     const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.makoGuard;
     if (!handler || !navigator.platform.startsWith('Mac') || location.protocol !== 'file:' || e.defaultPrevented) return;

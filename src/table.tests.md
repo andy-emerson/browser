@@ -63,7 +63,7 @@ fn write(format: Format, path: &Path, batches: &[RecordBatch], group: Option<usi
     let file = File::create(path).unwrap();
     let schema = batches[0].schema();
     match format {
-        Format::Csv => {
+        Format::Csv(_) => {
             let mut w = arrow_csv::Writer::new(file);
             batches.iter().for_each(|b| w.write(b).unwrap());
         }
@@ -87,7 +87,7 @@ fn write(format: Format, path: &Path, batches: &[RecordBatch], group: Option<usi
 }
 
 const ALL: [(Format, &str); 4] =
-    [(Format::Csv, "csv"), (Format::Parquet, "parquet"), (Format::Ndjson, "ndjson"), (Format::Ipc, "arrow")];
+    [(Format::Csv(b','), "csv"), (Format::Parquet, "parquet"), (Format::Ndjson, "ndjson"), (Format::Ipc, "arrow")];
 ```
 
 ## Each format
@@ -105,6 +105,10 @@ fn each_format_reads_its_columns_and_rows() {
         write(format, &path, &[small_batch()], None);
         let mut t = Table::open(&path).unwrap_or_else(|e| panic!("{ext}: {e}"));
         assert_eq!(t.format(), format);
+        assert_eq!(t.separator(), match format {
+            Format::Csv(separator) => Some(separator),
+            _ => None,
+        }, "{ext}");
         let names: Vec<_> = t.schema().fields().iter().map(|f| f.name().as_str()).collect();
         assert_eq!(names, ["id", "name", "price", "day"], "{ext}");
         let types: Vec<_> = t.schema().fields().iter().map(|f| f.data_type().clone()).collect();
@@ -280,9 +284,9 @@ fn bad_files_are_errors() {
         assert!(fails(&wrong), "{ext}: another format");
 
         let cut = dir.join(format!("cut.{ext}"));
-        let keep = if matches!(format, Format::Csv | Format::Ndjson) { bytes.len() - 12 } else { bytes.len() / 2 };
+        let keep = if matches!(format, Format::Csv(_) | Format::Ndjson) { bytes.len() - 12 } else { bytes.len() / 2 };
         std::fs::write(&cut, &bytes[..keep]).unwrap();
-        if format == Format::Csv {
+        if matches!(format, Format::Csv(_)) {
             let last = Table::open(&cut).unwrap().rows(2, 3).unwrap().remove(0);
             assert_eq!((last[0].as_str(), last[3].as_str()), ("3", ""), "csv: cut short is a short row");
         } else {
@@ -355,7 +359,7 @@ fn write_rule(format: Format, path: &Path, rows: usize, group: Option<usize>) {
 fn the_last_rows_of_a_large_file_are_the_right_rows() {
     let dir = folder("large");
     let n = 100_000;
-    for (format, ext) in [(Format::Csv, "csv"), (Format::Parquet, "parquet"), (Format::Ipc, "arrow")] {
+    for (format, ext) in [(Format::Csv(b','), "csv"), (Format::Parquet, "parquet"), (Format::Ipc, "arrow")] {
         let path = dir.join(format!("large.{ext}"));
         write_rule(format, &path, n, Some(30_000));
         let mut t = Table::open(&path).unwrap();
@@ -387,7 +391,7 @@ fn the_csv_index_is_built_once() {
     let dir = folder("once");
     let n = 100_000;
     let path = dir.join("once.csv");
-    write_rule(Format::Csv, &path, n, None);
+    write_rule(Format::Csv(b','), &path, n, None);
     let mut t = Table::open(&path).unwrap();
     t.rows(5000, 5010).unwrap();
     let Source::Text(text) = &t.source else { panic!("a CSV table is text") };
@@ -524,6 +528,196 @@ fn csv_errors_name_the_line_from_the_start_of_the_file() {
     let from = text.checkpoints[2];
     let e = ArrowError::CsvError("incorrect number of fields for line 1027, expected 2 got 3".into());
     assert_eq!(text.relined(from, e).0, "Csv error: incorrect number of fields for line 6150, expected 2 got 3");
+}
+```
+
+## TSV and a semicolon-separated CSV
+
+A `.tsv` (any case) is the CSV reader with a tab as its separator. A quoted
+field keeps a tab and a newline, and a comma in a cell stays in the cell.
+A `.csv` whose header record has no comma outside quotes and at least one
+semicolon is read with a semicolon; a comma in that header, or a semicolon
+only inside quotes, keeps the comma. Rows below the header are not asked.
+Reading a few thousand rows from a checkpoint, or the whole table, gives
+the same cells as reading those rows from the top. A quoted field right
+after a semicolon, holding a comma and a newline, is one cell on that
+far read and in the whole table, the same as from the top.
+
+```rust
+#[test]
+fn a_tsv_reads_a_quoted_field_holding_a_tab_and_a_newline() {
+    let dir = folder("tsv-quoted");
+    let body = "name\tnote\nada\t\"has\ta tab\nand a line\"\nbea\tplain\n";
+    for name in ["quoted.tsv", "quoted.TSV"] {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        let mut t = Table::open(&path).unwrap();
+        assert_eq!(t.format(), Format::Csv(b'\t'), "{name}");
+        assert_eq!(t.separator(), Some(b'\t'), "{name}");
+        assert_eq!(t.row_count().unwrap(), 2, "{name}");
+        assert_eq!(t.rows(0, 2).unwrap(), [["ada", "has\ta tab\nand a line"], ["bea", "plain"]], "{name}");
+        assert_eq!(cell(&mut t, 0, 1).as_deref(), Some("has\ta tab\nand a line"), "{name}");
+    }
+}
+
+#[test]
+fn a_semicolon_csv_reads_its_columns() {
+    let dir = folder("semi");
+    let path = dir.join("semi.csv");
+    std::fs::write(&path, "name;city;n\nann;paris;1\n\"bo;b\";lyon;2\n").unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.separator(), Some(b';'));
+    assert_eq!(t.format(), Format::Csv(b';'));
+    let names: Vec<_> = t.schema().fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["name", "city", "n"]);
+    assert_eq!(t.rows(0, 2).unwrap(), [["ann", "paris", "1"], ["bo;b", "lyon", "2"]]);
+    assert_eq!(cell(&mut t, 1, 0).as_deref(), Some("bo;b"));
+}
+
+#[test]
+fn a_csv_header_with_a_comma_and_a_semicolon_keeps_the_comma() {
+    let dir = folder("semi-comma");
+    let path = dir.join("both.csv");
+    std::fs::write(&path, "name,city;note\nann,paris;x\n").unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.separator(), Some(b','));
+    let names: Vec<_> = t.schema().fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["name", "city;note"]);
+    assert_eq!(t.rows(0, 1).unwrap(), [["ann", "paris;x"]]);
+}
+
+#[test]
+fn a_csv_header_with_a_semicolon_only_inside_quotes_keeps_the_comma() {
+    let dir = folder("semi-quoted");
+    for (name, body, columns, row) in [
+        ("beside.csv", "name,\"city;note\"\nann,\"paris;x\"\n", vec!["name", "city;note"], vec!["ann", "paris;x"]),
+        ("only.csv", "\"city;note\"\n\"paris;x\"\n", vec!["city;note"], vec!["paris;x"]),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        let mut t = Table::open(&path).unwrap();
+        assert_eq!(t.separator(), Some(b','), "{name}");
+        let names: Vec<_> = t.schema().fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, columns, "{name}");
+        assert_eq!(t.rows(0, 1).unwrap(), [row], "{name}");
+    }
+}
+
+#[test]
+fn a_quoted_comma_and_a_semicolon_in_the_header_uses_the_semicolon() {
+    let dir = folder("semi-inside");
+    let path = dir.join("inside.csv");
+    std::fs::write(&path, "a;\"b,c\"\n1;2\n").unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.separator(), Some(b';'));
+    let names: Vec<_> = t.schema().fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["a", "b,c"]);
+    assert_eq!(t.rows(0, 1).unwrap(), [["1", "2"]]);
+}
+
+#[test]
+fn the_separator_is_decided_by_the_header_alone() {
+    let dir = folder("semi-below");
+    let path = dir.join("below.csv");
+    std::fs::write(&path, "name;city\nann,bob;paris\n").unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.separator(), Some(b';'));
+    let names: Vec<_> = t.schema().fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["name", "city"]);
+    assert_eq!(t.rows(0, 1).unwrap(), [["ann,bob", "paris"]]);
+}
+
+#[test]
+fn a_tsv_keeps_a_comma_inside_a_cell() {
+    let dir = folder("tsv-comma");
+    let path = dir.join("comma.tsv");
+    std::fs::write(&path, "name\tnote\nann\thello, world\n").unwrap();
+    let mut t = Table::open(&path).unwrap();
+    assert_eq!(t.separator(), Some(b'\t'));
+    assert_eq!(t.rows(0, 1).unwrap(), [["ann", "hello, world"]]);
+    assert_eq!(cell(&mut t, 0, 1).as_deref(), Some("hello, world"));
+}
+
+#[test]
+fn a_tsv_read_far_down_or_whole_matches_reading_from_the_top() {
+    let dir = folder("tsv-far");
+    let path = dir.join("many.tsv");
+    let n = 3000;
+    let mut text = String::from("id\tnote\n");
+    for i in 0..n {
+        if i == 1500 {
+            text.push_str("1500\t\"has\ta tab, and\na line\"\n");
+        } else if i == 2500 {
+            text.push_str("2500\tkept\tdropped\n");
+        } else {
+            text.push_str(&format!("{i}\trow {i}, ok\n"));
+        }
+    }
+    std::fs::write(&path, text).unwrap();
+    let row = |i: usize| -> Vec<String> {
+        if i == 1500 {
+            vec!["1500".into(), "has\ta tab, and\na line".into()]
+        } else if i == 2500 {
+            vec!["2500".into(), "kept".into()]
+        } else {
+            vec![i.to_string(), format!("row {i}, ok")]
+        }
+    };
+    let mut top = Table::open(&path).unwrap();
+    let from_top = top.rows(0, 2503).unwrap();
+    assert_eq!(from_top[0], row(0));
+    assert_eq!(from_top[1500], row(1500));
+    assert_eq!(&from_top[2500..2503], &[row(2500), row(2501), row(2502)]);
+    assert_eq!(cell(&mut top, 1500, 1).as_deref(), Some("has\ta tab, and\na line"));
+    assert_eq!(top.row_count().unwrap(), n);
+    let mut far = Table::open(&path).unwrap();
+    assert_eq!(far.separator(), Some(b'\t'));
+    assert_eq!(far.rows(2500, 2503).unwrap(), &from_top[2500..2503]);
+    assert_eq!(far.rows(1500, 1501).unwrap(), [from_top[1500].clone()]);
+    let whole = far.whole_within(u64::MAX).unwrap();
+    assert_eq!(whole.row_count(), n);
+    assert_eq!(whole.rows(&[0, 1500, 2500, 2999]).unwrap(), [row(0), row(1500), row(2500), row(2999)]);
+}
+
+#[test]
+fn a_semicolon_csv_read_far_down_or_whole_matches_reading_from_the_top() {
+    let dir = folder("semi-far");
+    let path = dir.join("many.csv");
+    let n = 3000;
+    let mut text = String::from("id;note\n");
+    for i in 0..n {
+        if i == 1500 || i == 2500 {
+            text.push_str(&format!("{i};\""));
+            text.push_str(",\nstill, the field");
+            text.push_str("\"\n");
+        } else {
+            text.push_str(&format!("{i};row {i}, ok\n"));
+        }
+    }
+    std::fs::write(&path, text).unwrap();
+    let row = |i: usize| -> Vec<String> {
+        if i == 1500 || i == 2500 {
+            vec![i.to_string(), ",\nstill, the field".into()]
+        } else {
+            vec![i.to_string(), format!("row {i}, ok")]
+        }
+    };
+    let mut top = Table::open(&path).unwrap();
+    assert_eq!(top.separator(), Some(b';'));
+    let from_top = top.rows(0, 2503).unwrap();
+    assert_eq!(from_top[0], row(0));
+    assert_eq!(from_top[1500], row(1500));
+    assert_eq!(&from_top[2500..2503], &[row(2500), row(2501), row(2502)]);
+    assert_eq!(cell(&mut top, 1500, 1).as_deref(), Some(",\nstill, the field"));
+    assert_eq!(top.row_count().unwrap(), n);
+    let mut far = Table::open(&path).unwrap();
+    assert_eq!(far.separator(), Some(b';'));
+    assert_eq!(far.rows(2500, 2503).unwrap(), &from_top[2500..2503]);
+    assert_eq!(far.rows(1500, 1501).unwrap(), [from_top[1500].clone()]);
+    assert_eq!(cell(&mut far, 2500, 1).as_deref(), Some(",\nstill, the field"));
+    let whole = far.whole_within(u64::MAX).unwrap();
+    assert_eq!(whole.row_count(), n);
+    assert_eq!(whole.rows(&[0, 1500, 2500, 2999]).unwrap(), [row(0), row(1500), row(2500), row(2999)]);
 }
 ```
 
@@ -1138,7 +1332,7 @@ fn a_table_is_read_whole_only_when_it_fits() {
     assert!(pool.reserve_within(0, 0, HEADROOM).is_ok());
     let dir = folder("fits");
     let path = dir.join("small.csv");
-    write(Format::Csv, &path, &[small_batch()], None);
+    write(Format::Csv(b','), &path, &[small_batch()], None);
     let mut t = Table::open(&path).unwrap();
     let estimate = t.estimate().unwrap().unwrap();
     assert!(estimate > 0);
@@ -2019,7 +2213,7 @@ fn peak_fixtures() {
     let dir = PathBuf::from(std::env::var("MAKO_PEAK_DIR").expect("MAKO_PEAK_DIR"));
     std::fs::create_dir_all(&dir).unwrap();
     let n = 1_000_000;
-    for (format, ext) in [(Format::Csv, "csv"), (Format::Ndjson, "ndjson"), (Format::Parquet, "parquet"), (Format::Ipc, "arrow")] {
+    for (format, ext) in [(Format::Csv(b','), "csv"), (Format::Ndjson, "ndjson"), (Format::Parquet, "parquet"), (Format::Ipc, "arrow")] {
         write_rule(format, &dir.join(format!("rule.{ext}")), n, None);
     }
     for (name, rows, group) in [("dictionary-1-group", n, n), ("dictionary-2-groups", 2 * n, n)] {
@@ -2094,7 +2288,7 @@ fn timing() {
     use std::time::Instant;
     let dir = folder("timing");
     let n = 1_000_000;
-    for (format, ext) in [(Format::Csv, "csv"), (Format::Parquet, "parquet"), (Format::Ipc, "arrow"), (Format::Ndjson, "ndjson")] {
+    for (format, ext) in [(Format::Csv(b','), "csv"), (Format::Parquet, "parquet"), (Format::Ipc, "arrow"), (Format::Ndjson, "ndjson")] {
         let path = dir.join(format!("timing.{ext}"));
         write_rule(format, &path, n, None);
         let size = std::fs::metadata(&path).unwrap().len();
