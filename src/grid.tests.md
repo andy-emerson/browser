@@ -1162,6 +1162,28 @@ were.
 ```rust
 #[cfg(feature = "test-hooks")]
 #[test]
+fn a_mended_dictionary_is_reserved_in_the_sheet_s_pool_while_its_table_is_held() {
+    use arrow_array::{ArrayRef, DictionaryArray, Float64Array, Int32Array, RecordBatch};
+    static POOL: table::Pool = table::Pool::new();
+    let folder = Folder::new("mended-pool");
+    let path = folder.0.join("t.arrow");
+    let values = std::sync::Arc::new(Float64Array::from(vec![1.0, -0.0, 0.5]));
+    let x: ArrayRef = std::sync::Arc::new(DictionaryArray::new(Int32Array::from(vec![0, 1, 2, 1]), values));
+    let batch = RecordBatch::try_from_iter([("x", x)]).unwrap();
+    let mut w = arrow_ipc::writer::FileWriter::try_new(std::fs::File::create(&path).unwrap(), &batch.schema()).unwrap();
+    w.write(&batch).unwrap();
+    w.finish().unwrap();
+    let mut sheet = Sheet::new(Table::open(&path).unwrap());
+    sheet.use_pool(&POOL);
+    assert_eq!(sheet.sort(&[SortKey { column: 0, descending: false }], 0), Ok(3), "1.0 last, after both -0.0 and 0.5");
+    let reserved = POOL.reserved();
+    assert!(reserved > 0, "the dictionary's mended copy is reserved in the sheet's pool, for as long as the table is held");
+    assert_eq!(sheet.sort(&[], 0), Ok(1), "unsorted: the first sorted row, a -0.0, is the file's second");
+    assert_eq!(POOL.reserved(), 0, "dropped with the table");
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
 fn a_filter_cancelled_while_it_runs_stops_and_leaves_the_table_and_the_memory_as_they_were() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};

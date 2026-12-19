@@ -3192,6 +3192,7 @@ pub struct Whole {
     batches: Vec<RecordBatch>,
     starts: Vec<usize>,
     mended: std::sync::Mutex<std::collections::HashMap<usize, Mended>>,
+    pool: &'static Pool,
     #[cfg(feature = "test-hooks")]
     parses: std::sync::atomic::AtomicUsize,
 }
@@ -3245,9 +3246,15 @@ impl Whole {
             batches,
             starts,
             mended: Default::default(),
+            pool: &MEMORY,
             #[cfg(feature = "test-hooks")]
             parses: Default::default(),
         })
+    }
+
+    pub fn reserving_in(mut self, pool: &'static Pool) -> Whole {
+        self.pool = pool;
+        self
     }
 
     pub fn schema(&self) -> &Schema {
@@ -3745,15 +3752,15 @@ impl Whole {
         let own = match mended.get(&key) {
             Some(m) => m.own.clone(),
             None => {
-                let own = canonical(values.clone());
-                let reserved = match Arc::ptr_eq(&own, values) {
-                    true => None,
-                    false => Some(
-                        MEMORY
-                            .reserve_within(own.get_array_memory_size() as u64, available_memory()?, 1.0)
-                            .map_err(|_| Error("too little memory is available now to compare this column".into()))?,
-                    ),
-                };
+                let mut reserved = None;
+                let own = canonical_after::<Error>(values.clone(), &mut |bytes| {
+                    let held = self
+                        .pool
+                        .reserve_within(bytes as u64, available_memory()?, 1.0)
+                        .map_err(|_| Error("too little memory is available now to compare this column".into()))?;
+                    reserved = Some(held);
+                    Ok(())
+                })?;
                 mended.insert(key, Mended { _given: values.clone(), own: own.clone(), _reserved: reserved });
                 own
             }
@@ -3766,42 +3773,57 @@ impl Whole {
 }
 
 fn canonical(values: ArrayRef) -> ArrayRef {
+    match canonical_after::<std::convert::Infallible>(values, &mut |_| Ok(())) {
+        Ok(values) => values,
+    }
+}
+
+fn canonical_after<E>(values: ArrayRef, before: &mut dyn FnMut(usize) -> std::result::Result<(), E>) -> std::result::Result<ArrayRef, E> {
     use arrow_array::types::{Float16Type, Float32Type, Float64Type};
     use arrow_array::ArrowPrimitiveType;
     type Half = <Float16Type as ArrowPrimitiveType>::Native;
-    fn mended<T: ArrowPrimitiveType>(values: &ArrayRef, odd: impl Fn(T::Native) -> bool, mend: impl Fn(T::Native) -> T::Native) -> ArrayRef {
+    fn mended<T: ArrowPrimitiveType, E>(
+        values: &ArrayRef,
+        before: &mut dyn FnMut(usize) -> std::result::Result<(), E>,
+        odd: impl Fn(T::Native) -> bool,
+        mend: impl Fn(T::Native) -> T::Native,
+    ) -> std::result::Result<ArrayRef, E> {
         let array = values.as_primitive::<T>();
         if !array.values().iter().any(|&x| odd(x)) {
-            return values.clone();
+            return Ok(values.clone());
         }
-        Arc::new(array.unary::<_, T>(mend))
+        before(values.get_array_memory_size())?;
+        Ok(Arc::new(array.unary::<_, T>(mend)))
     }
-    match values.data_type() {
-        DataType::Float16 => mended::<Float16Type>(
+    Ok(match values.data_type() {
+        DataType::Float16 => mended::<Float16Type, E>(
             &values,
+            before,
             |x| (x.is_nan() && x.to_bits() != Half::NAN.to_bits()) || (x == Half::ZERO && x.is_sign_negative()),
             |x| if x.is_nan() { Half::NAN } else if x == Half::ZERO { Half::ZERO } else { x },
-        ),
-        DataType::Float32 => mended::<Float32Type>(
+        )?,
+        DataType::Float32 => mended::<Float32Type, E>(
             &values,
+            before,
             |x| (x.is_nan() && x.to_bits() != f32::NAN.to_bits()) || (x == 0.0 && x.is_sign_negative()),
             |x| if x.is_nan() { f32::NAN } else if x == 0.0 { 0.0 } else { x },
-        ),
-        DataType::Float64 => mended::<Float64Type>(
+        )?,
+        DataType::Float64 => mended::<Float64Type, E>(
             &values,
+            before,
             |x| (x.is_nan() && x.to_bits() != f64::NAN.to_bits()) || (x == 0.0 && x.is_sign_negative()),
             |x| if x.is_nan() { f64::NAN } else if x == 0.0 { 0.0 } else { x },
-        ),
+        )?,
         DataType::Dictionary(_, inner) if matches!(inner.as_ref(), DataType::Float16 | DataType::Float32 | DataType::Float64) => {
-            let Some(dictionary) = values.as_any_dictionary_opt() else { return values };
-            let mended = canonical(dictionary.values().clone());
+            let Some(dictionary) = values.as_any_dictionary_opt() else { return Ok(values) };
+            let mended = canonical_after(dictionary.values().clone(), before)?;
             if Arc::ptr_eq(&mended, dictionary.values()) {
-                return values;
+                return Ok(values);
             }
             dictionary.with_values(mended)
         }
         _ => values,
-    }
+    })
 }
 
 impl Table {

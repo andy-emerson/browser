@@ -655,7 +655,7 @@ impl Sheet {
                 })
             }
             None => {
-                let whole = self.table.whole_in(self.pool, &table::available_memory)?;
+                let whole = self.table.whole_in(self.pool, &table::available_memory)?.reserving_in(self.pool);
                 let mut held = Held { whole, keys: Vec::new(), kept: None, sorted: None };
                 #[cfg(feature = "test-hooks")]
                 fault(&mut self.fault);
