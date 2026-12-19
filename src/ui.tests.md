@@ -7037,6 +7037,8 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::ShellFellBack { shell: "/x".into(), why: "isn't there".into(), fallback: "/bin/sh".into() },
         NoticeKind::SettingMissing(Missing::TrustAtLaunch),
         NoticeKind::FileLinkAsk { page: "e1".into(), seq: 1, site: "s".into(), shown: "f".into() },
+        NoticeKind::TableNotSorted("t".into()),
+        NoticeKind::TableNotFiltered("t".into()),
     ];
     let which = |k: &NoticeKind| match k {
         NoticeKind::TrustAtLaunch => 0,
@@ -7049,8 +7051,10 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::ShellFellBack { .. } => 7,
         NoticeKind::SettingMissing(_) => 8,
         NoticeKind::FileLinkAsk { .. } => 9,
+        NoticeKind::TableNotSorted(_) => 10,
+        NoticeKind::TableNotFiltered(_) => 11,
     };
-    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..10).collect::<Vec<_>>(), "one of each kind");
+    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..12).collect::<Vec<_>>(), "one of each kind");
     let mut checked = 0;
     for kind in every.iter().filter(|k| k.actions().contains(&NoticeAction::Settings)) {
         let want = match kind {

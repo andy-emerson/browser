@@ -44,6 +44,11 @@ impl Drop for Folder {
 and reads at most `per_read` rows at once; a read whose rows include one
 in error fails whole, with that row's error, as the reader fails a block.
 `cut` names the cells its `cell` says were cut. It records every read.
+It sorts by putting its rows in order by their text, stably, from the
+file's order (`ids`, each row's place in the file), or refuses with
+`refuse` when that is set. It filters by keeping every row, except that
+the text `wrong` is wrong (its message holds a right-to-left override,
+to see that the reply's is inert), and refuses as it sorts.
 
 ```rust
 struct Fake {
@@ -52,12 +57,16 @@ struct Fake {
     cut: Vec<(usize, usize)>,
     reads: Vec<(usize, usize)>,
     counted: bool,
+    ids: Vec<usize>,
+    refuse: Option<NotHeld>,
+    panic: bool,
 }
 
 impl Fake {
     fn new(rows: usize, per_read: usize) -> Fake {
+        let ids = (0..rows).collect();
         let rows = (0..rows).map(|r| Ok(vec![format!("a{r}"), format!("b{r}"), format!("c{r}")])).collect();
-        Fake { rows, per_read, cut: Vec::new(), reads: Vec::new(), counted: false }
+        Fake { rows, per_read, cut: Vec::new(), reads: Vec::new(), counted: false, ids, refuse: None, panic: false }
     }
 }
 
@@ -86,6 +95,56 @@ impl Source for Fake {
             Some(Err(e)) => Err(table::Error(e.clone())),
             None => Err(table::Error("no row".into())),
         }
+    }
+}
+
+impl Sorts for Fake {
+    fn sort(&mut self, keys: &[SortKey], row: usize) -> Result<usize, NotHeld> {
+        assert!(!self.panic, "a sort that fails unexpectedly");
+        if let Some(refused) = &self.refuse {
+            return Err(refused.clone());
+        }
+        let at = self.ids.get(row).copied();
+        let text = |r: &Result<Vec<String>, String>, col: usize| r.as_ref().ok().and_then(|c| c.get(col).cloned());
+        let mut paired: Vec<_> = self.ids.drain(..).zip(self.rows.drain(..)).collect();
+        paired.sort_by_key(|(id, _)| *id);
+        paired.sort_by(|(_, x), (_, y)| {
+            keys.iter()
+                .map(|k| {
+                    let order = text(x, k.column).cmp(&text(y, k.column));
+                    if k.descending { order.reverse() } else { order }
+                })
+                .find(|o| o.is_ne())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        (self.ids, self.rows) = paired.into_iter().unzip();
+        Ok(at.and_then(|at| self.ids.iter().position(|&id| id == at)).unwrap_or(0))
+    }
+
+    fn filter(&mut self, text: &str, row: usize, _cancel: &table::Stop, _choose: &[Chosen]) -> Result<Filtered, NotFiltered> {
+        assert!(!self.panic, "a filter that fails unexpectedly");
+        if let Some(refused) = &self.refuse {
+            return Err(NotFiltered::NotHeld(refused.clone()));
+        }
+        if text == "wrong" {
+            return Err(NotFiltered::Wrong(table::Error("\u{202e}wrong".into())));
+        }
+        Ok(Filtered { row, rows: Some(self.rows.len()), total: Some(self.rows.len()), text: text.into(), said: vec![], unread: vec![] })
+    }
+
+    fn unread(&mut self, _columns: &[usize]) -> Vec<Unread> {
+        Vec::new()
+    }
+}
+
+fn filtered_reply(seq: u64, rows: Option<usize>, total: Option<usize>, row: usize) -> Reply {
+    Reply::Filtered { seq, rows, total, row, text: String::new(), said: vec![], unread: vec![] }
+}
+
+fn plain(reply: Reply) -> Reply {
+    match reply {
+        Reply::Filtered { seq, rows, total, row, .. } => filtered_reply(seq, rows, total, row),
+        other => other,
     }
 }
 
@@ -167,6 +226,7 @@ fn the_grid_s_messages_parse() {
         parse_grid(r#"{"type":"cell","seq":8,"row":999999,"col":3}"#),
         Some(GridMessage::Cell { seq: 8, row: 999_999, col: 3 })
     );
+    assert_eq!(parse_grid(r#"{"type":"sort","seq":9,"col":2,"row":40}"#), Some(GridMessage::Sort { seq: 9, col: 2, row: 40 }));
 }
 
 #[test]
@@ -342,7 +402,7 @@ fn a_real_file_is_fetched_past_one_read() {
     for i in 0..30_000 {
         text.push_str(&format!("{i},{}\n", i * i));
     }
-    let mut t = Table::open(&folder.write("big.csv", &text)).unwrap();
+    let mut t = Sheet::new(Table::open(&folder.write("big.csv", &text)).unwrap());
     let lines = fetch(&mut t, 5, 25_000, 0, 2);
     assert_eq!(lines.len(), 24_995);
     assert_eq!(lines[0].cells, ["5", "25"]);
@@ -353,7 +413,7 @@ fn a_real_file_is_fetched_past_one_read() {
 fn a_real_cut_cell_is_said_to_be_cut() {
     let folder = Folder::new("cut");
     let long = "y".repeat(table::MAX_CHARS + 10);
-    let mut t = Table::open(&folder.write("long.csv", &format!("a,b\n{long},x…\n"))).unwrap();
+    let mut t = Sheet::new(Table::open(&folder.write("long.csv", &format!("a,b\n{long},x…\n"))).unwrap());
     let lines = fetch(&mut t, 0, 1, 0, 2);
     assert_eq!(lines[0].cut, [0]);
     assert_eq!(lines[0].cells[0], format!("{}…", "y".repeat(GRID_CHARS)));
@@ -529,7 +589,7 @@ fn waiting_asks_are_answered_as_the_last_of_each_and_the_count_comes_after_the_f
     asks.send(GridMessage::Cell { seq: 4, row: 5, col: 2 }).unwrap();
     let worker = std::thread::spawn(move || {
         let mut fake = Fake::new(10, 100);
-        answer(&mut fake, false, &taken, &move |r| drop(to.send(r)));
+        answer(&mut fake, "t.csv", false, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
         fake
     });
     assert_eq!(replies.recv().unwrap(), Reply::Cell { seq: 4, row: 5, col: 2, text: Some("c5".into()), cut: false, error: None });
@@ -551,9 +611,763 @@ fn no_count_before_the_first_rows_are_asked_for() {
     asks.send(GridMessage::Cell { seq: 1, row: 0, col: 0 }).unwrap();
     drop(asks);
     let mut fake = Fake::new(3, 100);
-    answer(&mut fake, false, &taken, &move |r| drop(to.send(r)));
+    answer(&mut fake, "t.csv", false, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
     assert!(!fake.counted);
     assert!(matches!(replies.try_recv(), Ok(Reply::Cell { seq: 1, .. })));
     assert!(replies.try_recv().is_err());
+}
+```
+
+## Sorting
+
+A header's click cycles its column ascending, descending, unsorted;
+every sorted column is a key, in the order its header was first clicked;
+a header keeps its place as it cycles, and a column sorted again after
+it was unsorted goes last.
+
+```rust
+fn keys(sort: &Sort) -> Vec<(usize, bool)> {
+    sort.keys().iter().map(|k| (k.column, k.descending)).collect()
+}
+
+#[test]
+fn a_header_cycles_ascending_descending_unsorted() {
+    let none = Sort::default();
+    let up = none.clicked(2);
+    assert_eq!(keys(&up), [(2, false)]);
+    let down = up.clicked(2);
+    assert_eq!(keys(&down), [(2, true)]);
+    assert_eq!(down.clicked(2), none);
+}
+
+#[test]
+fn sorted_headers_apply_in_the_order_they_were_first_clicked() {
+    let two = Sort::default().clicked(1).clicked(0);
+    assert_eq!(keys(&two), [(1, false), (0, false)]);
+    let first_down = two.clicked(1);
+    assert_eq!(keys(&first_down), [(1, true), (0, false)], "a header keeps its place as it cycles");
+    let first_gone = first_down.clicked(1);
+    assert_eq!(keys(&first_gone), [(0, false)]);
+    assert_eq!(keys(&first_gone.clicked(1)), [(0, false), (1, false)], "sorted again, it goes last");
+    assert_eq!(keys(&Sort::default().clicked(0).clicked(1).clicked(2)), [(0, false), (1, false), (2, false)]);
+}
+```
+
+`answer` sorts as each click comes: the reply says the keys and where
+the selected row's data went, and the rows answered after it are in the
+sorted order. A refusal (too large, or can't tell) leaves the order and
+the keys as they were, and says why, naming the file: the click after it
+is that column's first.
+
+```rust
+#[test]
+fn a_sort_is_answered_with_its_keys_and_the_selected_row_s_place() {
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut fake = Fake::new(5, 100);
+        answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    });
+    asks.send(GridMessage::Sort { seq: 1, col: 0, row: 1 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 1, keys: vec![Key { column: 0, descending: false }], row: 1, unread: vec![] });
+    asks.send(GridMessage::Sort { seq: 2, col: 0, row: 1 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 2, keys: vec![Key { column: 0, descending: true }], row: 3, unread: vec![] });
+    asks.send(GridMessage::Rows { seq: 3, from: 0, to: 5, left: 0, right: 1 }).unwrap();
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["a4"], ["a3"], ["a2"], ["a1"], ["a0"]]);
+    asks.send(GridMessage::Sort { seq: 4, col: 0, row: 3 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 4, keys: vec![], row: 1, unread: vec![] }, "unsorted: the file's order");
+    drop(asks);
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_refused_sort_leaves_the_order_and_the_keys_as_they_were() {
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let mut fake = Fake::new(3, 100);
+    fake.refuse = Some(NotHeld::TooLarge { estimate: 10, available: 1 });
+    asks.send(GridMessage::Sort { seq: 1, col: 1, row: 0 }).unwrap();
+    asks.send(GridMessage::Rows { seq: 2, from: 0, to: 3, left: 1, right: 2 }).unwrap();
+    drop(asks);
+    answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    assert_eq!(
+        replies.recv().unwrap(),
+        Reply::SortRefused { seq: 1, message: "t.csv is too large to sort or filter in the memory available now.".into() }
+    );
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["b0"], ["b1"], ["b2"]]);
+
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    fake.refuse = Some(NotHeld::Unknown);
+    asks.send(GridMessage::Sort { seq: 3, col: 1, row: 0 }).unwrap();
+    let worker = std::thread::spawn(move || {
+        answer(&mut fake, "t.parquet", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+        fake
+    });
+    assert_eq!(
+        replies.recv().unwrap(),
+        Reply::SortRefused { seq: 3, message: "t.parquet can't be sorted or filtered: Mako can't tell how much memory it would need.".into() }
+    );
+    drop(asks);
+    let mut fake = worker.join().unwrap();
+    fake.refuse = None;
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    asks.send(GridMessage::Sort { seq: 4, col: 1, row: 0 }).unwrap();
+    drop(asks);
+    answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    assert_eq!(
+        replies.recv().unwrap(),
+        Reply::Sorted { seq: 4, keys: vec![Key { column: 1, descending: false }], row: 0, unread: vec![] },
+        "the refused clicks changed nothing: this is the column's first"
+    );
+}
+```
+
+The reader, given a real CSV file, reads it whole on its first sort and
+pages it in the sorted order: a number column sorts as numbers (9
+before 10, 100 after both), empty cells last in either direction, ties
+in the file's order; a second header sorts the first's ties; the
+selected row's data stays selected; and with every header unsorted, the
+rows are the file's again.
+
+```rust
+#[test]
+fn the_reader_sorts_a_csv_file_and_pages_it_in_that_order() {
+    let folder = Folder::new("sort");
+    let path = folder.write("t.csv", "n,name\n10,b\n9,a\n,c\n100,a\n9,c\n");
+    let (reader, replies) = reader(path);
+    assert!(matches!(replies.recv().unwrap(), Reply::Opened { .. }));
+    let rows = |seq| {
+        reader.ask(GridMessage::Rows { seq, from: 0, to: 10, left: 0, right: 2 });
+        loop {
+            match replies.recv().unwrap() {
+                Reply::Rows { lines, .. } => return texts(&lines),
+                Reply::Counted { .. } => continue,
+                other => panic!("not rows: {other:?}"),
+            }
+        }
+    };
+    assert_eq!(rows(1), [["10", "b"], ["9", "a"], ["", "c"], ["100", "a"], ["9", "c"]]);
+    let sort = |seq, col, row| {
+        reader.ask(GridMessage::Sort { seq, col, row });
+        loop {
+            match replies.recv().unwrap() {
+                Reply::Sorted { keys, row, .. } => return (keys.iter().map(|k| (k.column, k.descending)).collect::<Vec<_>>(), row),
+                Reply::Counted { .. } => continue,
+                other => panic!("not sorted: {other:?}"),
+            }
+        }
+    };
+    assert_eq!(sort(2, 0, 0), (vec![(0, false)], 2), "the selected row, 10, is third");
+    assert_eq!(rows(3), [["9", "a"], ["9", "c"], ["10", "b"], ["100", "a"], ["", "c"]]);
+    assert_eq!(sort(4, 1, 2), (vec![(0, false), (1, false)], 2));
+    assert_eq!(sort(5, 1, 2), (vec![(0, false), (1, true)], 2));
+    assert_eq!(rows(6), [["9", "c"], ["9", "a"], ["10", "b"], ["100", "a"], ["", "c"]]);
+    reader.ask(GridMessage::Cell { seq: 7, row: 4, col: 1 });
+    assert!(matches!(replies.recv().unwrap(), Reply::Cell { seq: 7, text: Some(t), .. } if t == "c"));
+    assert_eq!(sort(8, 0, 0), (vec![(0, true), (1, true)], 2), "9,c stays selected");
+    assert_eq!(rows(9), [["100", "a"], ["10", "b"], ["9", "c"], ["9", "a"], ["", "c"]], "descending: empty cells still last");
+    assert_eq!(sort(10, 0, 2), (vec![(1, true)], 1), "the first header unsorted: the second alone");
+    assert_eq!(sort(11, 1, 1), (vec![], 4), "unsorted: 9,c is the file's last row");
+    assert_eq!(rows(12), [["10", "b"], ["9", "a"], ["", "c"], ["100", "a"], ["9", "c"]]);
+}
+```
+
+A reader stopped before it starts (its page gone at once) sends
+nothing, not even that the file opened. In a test-hooks build, one
+stopped half way through its whole read's batches (after the estimate's
+checks and the one before reserving) sends that the file opened and
+nothing after it, and makes no check past the one that stopped it. A
+sort that panics is answered as refused, every ask of it, and the reader
+goes on to the next. In a test-hooks build, a sort that panics after the
+table is held (`Sheet::panic_in_sort`: a fault at the nth sort that gets
+as far as holding its table; a sort refused or failed before that isn't
+counted) leaves
+the rows in the order the earlier sort gave and the keys as they were,
+so the next click adds its column to them; this fails if the table is
+taken out of the sheet before sorting. The test-hooks tests run only
+with `cargo test --features test-hooks`.
+
+```rust
+fn big_csv(folder: &Folder, rows: usize) -> PathBuf {
+    let mut text = String::from("n,name\n");
+    for i in 0..rows {
+        text.push_str(&format!("{},name{i}\n", rows - i));
+    }
+    folder.write("big.csv", &text)
+}
+
+#[test]
+fn a_stopped_reader_sends_nothing_not_even_that_it_opened() {
+    let folder = Folder::new("stopped");
+    let path = big_csv(&folder, 1_000);
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
+    drop(asks);
+    let stop = table::Stop::default();
+    stop.stop();
+    serve(&path, None, stop, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    assert_eq!(replies.try_iter().collect::<Vec<_>>(), []);
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_reader_stopped_during_its_batch_read_sends_nothing_after_it() {
+    let folder = Folder::new("stopped-mid");
+    let path = big_csv(&folder, 200_000);
+    let run = |stop: table::Stop| {
+        let (asks, taken) = mpsc::channel();
+        let (to, replies) = mpsc::channel();
+        asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
+        drop(asks);
+        serve(&path, None, stop.clone(), &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+        (replies.try_iter().map(|r| match r {
+            Reply::Opened { .. } => "opened",
+            Reply::Sorted { .. } => "sorted",
+            Reply::SortRefused { .. } => "refused",
+            _ => "other",
+        }).collect::<Vec<_>>(), stop.checks())
+    };
+    let (all, checks) = run(table::Stop::after(usize::MAX));
+    assert_eq!(all, ["opened", "sorted"], "control: unstopped, it sorts");
+    let estimating = table::Stop::after(usize::MAX);
+    let mut t = Table::open(&path).unwrap();
+    t.stop_with(estimating.clone());
+    t.estimate().unwrap();
+    let before_batches = estimating.checks() + 1;
+    let batches = 200_000usize.div_ceil(8 * table::STRIDE);
+    assert_eq!(checks, before_batches + batches + 4 + batches, "control: the estimate's, one before reserving, one a batch, a sort's four, and one a batch counting the key's unread cells");
+    let at = before_batches + batches / 2;
+    let (stopped, made) = run(table::Stop::after(at));
+    assert_eq!(stopped, ["opened"], "stopped at check {at} of {checks}, in the batches: nothing after it is sent");
+    assert_eq!(made, at, "nothing is read past the check that stopped it");
+}
+
+#[test]
+fn a_sort_that_panics_is_answered_as_refused() {
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let mut fake = Fake::new(3, 100);
+    fake.panic = true;
+    asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
+    asks.send(GridMessage::Sort { seq: 2, col: 0, row: 0 }).unwrap();
+    drop(asks);
+    answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    let message = format!("t.csv couldn't be sorted or filtered: {PANICKED}.");
+    assert_eq!(
+        replies.try_iter().collect::<Vec<_>>(),
+        [Reply::SortRefused { seq: 1, message: message.clone() }, Reply::SortRefused { seq: 2, message }],
+        "every ask is answered, and the reader goes on"
+    );
+}
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_sort_that_panics_after_the_table_is_held_leaves_the_order_and_the_keys_as_they_were() {
+    let folder = Folder::new("panic-held");
+    let path = folder.write("t.csv", "n,name\n3,b\n1,c\n2,a\n");
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut sheet = Sheet::new(Table::open(&path).unwrap());
+        sheet.panic_in_sort(2);
+        answer(&mut sheet, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    });
+    let key = |column| Key { column, descending: false };
+    asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 1, keys: vec![key(0)], row: 2, unread: vec![] });
+    asks.send(GridMessage::Sort { seq: 2, col: 1, row: 0 }).unwrap();
+    assert_eq!(
+        replies.recv().unwrap(),
+        Reply::SortRefused { seq: 2, message: format!("t.csv couldn't be sorted or filtered: {PANICKED}.") }
+    );
+    asks.send(GridMessage::Rows { seq: 3, from: 0, to: 3, left: 0, right: 2 }).unwrap();
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["1", "c"], ["2", "a"], ["3", "b"]], "still in the first sort's order, as the page's marks say");
+    asks.send(GridMessage::Sort { seq: 4, col: 1, row: 0 }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::Sorted { seq: 4, keys: vec![key(0), key(1)], row: 0, unread: vec![] }, "the keys too are as they were");
+    drop(asks);
+    worker.join().unwrap();
+}
+```
+
+The reader, given a real CSV file, filters it from the bar's text and
+answers with N of M and the selected row's place: numbers compared as
+numbers, the file's order kept; a sort then orders only the rows kept, a
+new filter keeps the sort, and clearing the filter keeps it too. A
+wrong filter (no such column, a value its column can't read) is
+answered as failed and changes nothing. No count the reader sends is a
+filter's. Then, through `answer` and `Fake`: a failure's message is
+inert and the reader goes on; a refusal for memory names the file; a
+panic is answered as refused, every ask of it. A `Sheet` checks a
+filter's text before reading the table whole, and clearing a filter
+none was set on reads nothing and counts nothing (no counts in its
+answer).
+
+```rust
+#[test]
+fn a_filter_is_answered_with_n_of_m_and_composes_with_the_sort() {
+    let folder = Folder::new("filter");
+    let path = folder.write("t.csv", "n,name\n10,b\n9,a\n,c\n100,a\n9,c\n");
+    let (reader, replies) = reader(path);
+    assert!(matches!(replies.recv().unwrap(), Reply::Opened { .. }));
+    let next = || loop {
+        match replies.recv().unwrap() {
+            Reply::Counted { rows } => assert_eq!(rows, 5, "a count is the file's, never a filter's"),
+            other => return other,
+        }
+    };
+    let rows = |seq| {
+        reader.ask(GridMessage::Rows { seq, from: 0, to: 10, left: 0, right: 2 });
+        let Reply::Rows { lines, .. } = next() else { panic!("not rows") };
+        texts(&lines)
+    };
+    let filter = |seq, text: &str, row| {
+        reader.ask(GridMessage::Filter { seq, text: text.into(), row, choose: vec![] });
+        plain(next())
+    };
+    let sort = |seq, col, row| {
+        reader.ask(GridMessage::Sort { seq, col, row });
+        let Reply::Sorted { row, .. } = next() else { panic!("not sorted") };
+        row
+    };
+    assert_eq!(rows(1).len(), 5);
+    assert_eq!(filter(2, "n >= 9", 3), filtered_reply(2, Some(4), Some(5), 2), "100's row, fourth, is third of four");
+    assert_eq!(rows(3), [["10", "b"], ["9", "a"], ["100", "a"], ["9", "c"]], "as numbers, in the file's order");
+    assert_eq!(sort(4, 0, 2), 3, "sorted within the filter: 100 last");
+    assert_eq!(rows(5), [["9", "a"], ["9", "c"], ["10", "b"], ["100", "a"]]);
+    assert_eq!(filter(6, "name = 'a'", 3), filtered_reply(6, Some(2), Some(5), 1), "a new filter keeps the sort");
+    assert_eq!(rows(7), [["9", "a"], ["100", "a"]]);
+    assert_eq!(
+        filter(8, "nope = 1", 0),
+        Reply::FilterFailed { seq: 8, message: "there is no column named nope".into() },
+        "an error changes nothing"
+    );
+    assert_eq!(
+        filter(9, "n < 'ten'", 0),
+        Reply::FilterFailed { seq: 9, message: "ten can't be compared with n, a column of Int64".into() }
+    );
+    assert_eq!(rows(10), [["9", "a"], ["100", "a"]]);
+    assert_eq!(filter(11, "", 1), filtered_reply(11, Some(5), Some(5), 3), "cleared: still sorted, 100 fourth");
+    assert_eq!(rows(12), [["9", "a"], ["9", "c"], ["10", "b"], ["100", "a"], ["", "c"]]);
+    assert_eq!(filter(13, "n < 0", 0), filtered_reply(13, Some(0), Some(5), 0));
+    assert_eq!(rows(14), Vec::<Vec<String>>::new());
+    assert_eq!(sort(15, 0, 0), 0, "descending, still filtered");
+    assert_eq!(sort(16, 0, 0), 0, "unsorted, still filtered");
+    assert_eq!(filter(17, "n IS NULL OR n > 50", 0), filtered_reply(17, Some(2), Some(5), 0));
+    assert_eq!(rows(18), [["", "c"], ["100", "a"]], "the file's order");
+    assert_eq!(filter(19, "  ", 1), filtered_reply(19, Some(5), Some(5), 3), "unfiltered and unsorted: 100 is the file's fourth");
+    assert_eq!(rows(20), [["10", "b"], ["9", "a"], ["", "c"], ["100", "a"], ["9", "c"]]);
+}
+
+#[test]
+fn a_filter_refused_or_failing_is_answered_and_the_reader_goes_on() {
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let mut fake = Fake::new(3, 100);
+    asks.send(GridMessage::Filter { seq: 1, text: "wrong".into(), row: 0, choose: vec![] }).unwrap();
+    asks.send(GridMessage::Filter { seq: 2, text: "right".into(), row: 2, choose: vec![] }).unwrap();
+    drop(asks);
+    answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    assert_eq!(
+        replies.try_iter().map(plain).collect::<Vec<_>>(),
+        [
+            Reply::FilterFailed { seq: 1, message: "⟨U+202E⟩wrong".into() },
+            filtered_reply(2, Some(3), Some(3), 2),
+        ],
+        "a failure's message is inert"
+    );
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    fake.refuse = Some(NotHeld::TooLarge { estimate: 10, available: 1 });
+    asks.send(GridMessage::Filter { seq: 3, text: "n = 1".into(), row: 0, choose: vec![] }).unwrap();
+    drop(asks);
+    answer(&mut fake, "big.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    assert_eq!(
+        replies.try_iter().collect::<Vec<_>>(),
+        [Reply::FilterRefused { seq: 3, message: "big.csv is too large to sort or filter in the memory available now.".into() }]
+    );
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    fake.refuse = None;
+    fake.panic = true;
+    asks.send(GridMessage::Filter { seq: 4, text: "n = 1".into(), row: 0, choose: vec![] }).unwrap();
+    asks.send(GridMessage::Filter { seq: 5, text: "n = 1".into(), row: 0, choose: vec![] }).unwrap();
+    drop(asks);
+    answer(&mut fake, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    let message = format!("t.csv couldn't be sorted or filtered: {FILTER_PANICKED}.");
+    assert_eq!(
+        replies.try_iter().collect::<Vec<_>>(),
+        [Reply::FilterRefused { seq: 4, message: message.clone() }, Reply::FilterRefused { seq: 5, message }]
+    );
+}
+
+#[test]
+fn a_sheet_s_filter_is_checked_before_the_table_is_read() {
+    let folder = Folder::new("filter-refused");
+    let path = folder.write("t.csv", "n,name\n10,b\n9,a\n");
+    let mut sheet = Sheet::new(Table::open(&path).unwrap());
+    assert_eq!(
+        sheet.filter("n = 1 AND", 0, &table::Stop::default(), &[]),
+        Err(NotFiltered::Wrong(table::Error("Expected: an expression, found: the end".into()))),
+        "a filter that doesn't parse is an error before the table is read"
+    );
+    let counts = |f: Result<Filtered, NotFiltered>| f.map(|f| (f.row, f.rows, f.total));
+    assert_eq!(counts(sheet.filter("", 1, &table::Stop::default(), &[])), Ok((1, None, None)), "no filter to clear: no count is made");
+    assert_eq!(counts(sheet.filter("n > 9", 0, &table::Stop::default(), &[])), Ok((0, Some(1), Some(2))));
+    assert_eq!(sheet.rows(0, 5).unwrap(), [["10", "b"]]);
+}
+```
+
+In a test-hooks build, a filter that panics after the table is held
+leaves the rows the earlier filter kept, in the sort's order, and the
+next filter works from them.
+
+```rust
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_filter_that_panics_after_the_table_is_held_leaves_the_rows_and_the_sort_as_they_were() {
+    let folder = Folder::new("panic-filter");
+    let path = folder.write("t.csv", "n,name\n3,b\n1,c\n2,a\n");
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut sheet = Sheet::new(Table::open(&path).unwrap());
+        sheet.panic_in_sort(3);
+        answer(&mut sheet, "t.csv", true, &Cancels::default(), &taken, &move |r| drop(to.send(r)));
+    });
+    asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
+    assert!(matches!(replies.recv().unwrap(), Reply::Sorted { seq: 1, .. }));
+    asks.send(GridMessage::Filter { seq: 2, text: "n > 1".into(), row: 0, choose: vec![] }).unwrap();
+    assert_eq!(plain(replies.recv().unwrap()), filtered_reply(2, Some(2), Some(3), 0));
+    asks.send(GridMessage::Filter { seq: 3, text: "n > 2".into(), row: 0, choose: vec![] }).unwrap();
+    assert_eq!(
+        replies.recv().unwrap(),
+        Reply::FilterRefused { seq: 3, message: format!("t.csv couldn't be sorted or filtered: {FILTER_PANICKED}.") }
+    );
+    asks.send(GridMessage::Rows { seq: 4, from: 0, to: 3, left: 0, right: 2 }).unwrap();
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["2", "a"], ["3", "b"]], "still the earlier filter, sorted");
+    asks.send(GridMessage::Filter { seq: 5, text: "".into(), row: 0, choose: vec![] }).unwrap();
+    assert_eq!(plain(replies.recv().unwrap()), filtered_reply(5, Some(3), Some(3), 1), "cleared: 2 is second, sorted");
+    drop(asks);
+    worker.join().unwrap();
+}
+```
+
+A filter cancelled before it starts (its cancel taken first) is
+answered `filter-stopped`, the sorted rows the earlier filter kept stay
+as they were, and the next filter runs.
+
+```rust
+#[test]
+fn a_cancelled_filter_is_answered_as_stopped_and_changes_nothing() {
+    let folder = Folder::new("filter-cancel");
+    let path = folder.write("t.csv", "n,name\n3,b\n1,c\n2,a\n");
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let cancels = std::sync::Arc::new(Cancels::default());
+    let shared = cancels.clone();
+    let worker = std::thread::spawn(move || {
+        let mut sheet = Sheet::new(Table::open(&path).unwrap());
+        answer(&mut sheet, "t.csv", true, &shared, &taken, &move |r| drop(to.send(r)));
+    });
+    asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
+    assert!(matches!(replies.recv().unwrap(), Reply::Sorted { seq: 1, .. }));
+    asks.send(GridMessage::Filter { seq: 2, text: "n > 1".into(), row: 0, choose: vec![] }).unwrap();
+    assert_eq!(plain(replies.recv().unwrap()), filtered_reply(2, Some(2), Some(3), 0));
+    cancels.cancel(3);
+    asks.send(GridMessage::Filter { seq: 3, text: "n > 2".into(), row: 0, choose: vec![] }).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::FilterStopped { seq: 3 }, "cancelled before it started");
+    asks.send(GridMessage::Rows { seq: 4, from: 0, to: 3, left: 0, right: 2 }).unwrap();
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["2", "a"], ["3", "b"]], "the earlier filter, sorted, as it was");
+    asks.send(GridMessage::Filter { seq: 5, text: "n > 2".into(), row: 0, choose: vec![] }).unwrap();
+    assert_eq!(plain(replies.recv().unwrap()), filtered_reply(5, Some(1), Some(3), 0), "a later filter runs");
+    drop(asks);
+    worker.join().unwrap();
+}
+```
+
+In a test-hooks build, a filter cancelled from another thread while a
+stop hook holds it inside its work (after its reservation) is answered
+`filter-stopped`; its reservation, in the sheet's own pool, is
+released, and the rows the earlier filter kept, sorted, are as they
+were.
+
+```rust
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_filter_cancelled_while_it_runs_stops_and_leaves_the_table_and_the_memory_as_they_were() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    static POOL: table::Pool = table::Pool::new();
+    let folder = Folder::new("filter-cancel-mid");
+    let path = folder.write("t.csv", "n,name\n3,b\n1,c\n2,a\n");
+    let (paused, held) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    let (armed, wait) = (Arc::new(AtomicBool::new(false)), Mutex::new(wait));
+    let arm = armed.clone();
+    let stop = table::Stop::hooked(move |_| {
+        if arm.swap(false, Ordering::SeqCst) {
+            let _ = paused.send(POOL.reserved());
+            let _ = wait.lock().unwrap().recv();
+        }
+    });
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let cancels = Arc::new(Cancels::default());
+    let shared = cancels.clone();
+    let worker = std::thread::spawn(move || {
+        let mut table = Table::open(&path).unwrap();
+        table.stop_with(stop);
+        let mut sheet = Sheet::new(table);
+        sheet.use_pool(&POOL);
+        answer(&mut sheet, "t.csv", true, &shared, &taken, &move |r| drop(to.send(r)));
+    });
+    asks.send(GridMessage::Sort { seq: 1, col: 0, row: 0 }).unwrap();
+    assert!(matches!(replies.recv().unwrap(), Reply::Sorted { seq: 1, .. }));
+    asks.send(GridMessage::Filter { seq: 2, text: "n > 1".into(), row: 0, choose: vec![] }).unwrap();
+    assert_eq!(plain(replies.recv().unwrap()), filtered_reply(2, Some(2), Some(3), 0));
+    assert_eq!(POOL.reserved(), 0, "control: nothing reserved between asks");
+    armed.store(true, Ordering::SeqCst);
+    asks.send(GridMessage::Filter { seq: 3, text: "n > 2".into(), row: 0, choose: vec![] }).unwrap();
+    let reserved = held.recv().unwrap();
+    assert!(reserved > 0, "paused inside the filter, its reservation made");
+    cancels.cancel(3);
+    go.send(()).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::FilterStopped { seq: 3 }, "stopped while it ran");
+    assert_eq!(POOL.reserved(), 0, "its reservation released");
+    asks.send(GridMessage::Rows { seq: 4, from: 0, to: 3, left: 0, right: 2 }).unwrap();
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["2", "a"], ["3", "b"]], "the earlier filter, sorted, as it was");
+    drop(asks);
+    worker.join().unwrap();
+}
+```
+
+Through the reader, on a CSV file: a number against a text column is
+asked about and nothing runs; compared as numbers it runs, saying the
+row left out; the answer is kept for a later filter on the column; a
+`forget` asks again; compared as text, the text that ran comes back
+quoted. Two number columns with quoted values are asked about, one
+question each; used as numbers, the text comes back unquoted, and
+price's cell that isn't a number is counted, left out by one filter and
+kept (in a row kept anyway) by one with `IS NULL`, and for a sort by
+price; under `price > 0`, which left it out, a sort says nothing of it.
+`true` against the text column is asked about and, compared as true or
+false, finds nothing (no zip is either) and counts every cell. The text
+that ran comes back raw, a tab a tab.
+
+```rust
+#[test]
+fn a_value_that_doesnt_fit_is_asked_about_and_the_answer_is_kept_for_its_column() {
+    let folder = Folder::new("filter-loud");
+    let mut text = String::from("zip,age,price\n");
+    for i in 0..1_010 {
+        text.push_str(&format!("{},{},{i}\n", if i == 3 { "N/A".to_string() } else { (79_990 + i).to_string() }, i % 50));
+    }
+    text.push_str("90001,7,N/A\n");
+    let path = folder.write("t.csv", &text);
+    let (reader, replies) = reader(path);
+    let Reply::Opened { columns, .. } = replies.recv().unwrap() else { panic!("not opened") };
+    assert_eq!((columns[0].kind.as_str(), columns[2].kind.as_str()), ("Utf8", "Int64"), "control: zip is text, price numbers");
+    let next = || loop {
+        match replies.recv().unwrap() {
+            Reply::Counted { .. } => continue,
+            other => return other,
+        }
+    };
+    let filter = |seq, text: &str, choose: Vec<Chosen>| {
+        reader.ask(GridMessage::Filter { seq, text: text.into(), row: 0, choose });
+        next()
+    };
+    let chosen = |column, choice| vec![Chosen { column, choice }];
+    let asked_zip = Reply::FilterAsked {
+        seq: 1,
+        asked: vec![Asked { column: 0, name: "zip".into(), mismatch: "text-number", value: "80000".into() }],
+    };
+    assert_eq!(filter(1, "zip > 80000", vec![]), asked_zip, "asked, nothing run");
+    let Reply::Filtered { rows, text, said, .. } = filter(2, "zip > 80000", chosen(0, Chose::Numbers)) else { panic!("not filtered") };
+    assert_eq!((rows, text.as_str()), (Some(1_000), "zip > 80000"), "79,990..80,000 and N/A left out of 1,011");
+    assert_eq!(said, [Said { column: 0, name: "zip".into(), choice: "numbers", value: "80000".into(), unread: Some(1), kept: Some(0) }]);
+    let Reply::Filtered { rows, said, .. } = filter(3, "zip >= 90001", vec![]) else { panic!("not filtered") };
+    assert_eq!((rows, said[0].choice), (Some(1), "numbers"), "the column's answer is kept: not asked again");
+    assert!(matches!(filter(4, "zip > 80000", chosen(0, Chose::Forget)), Reply::FilterAsked { seq: 4, .. }), "Change forgets it");
+    let Reply::Filtered { text, said, .. } = filter(5, "zip > 80000", chosen(0, Chose::Text)) else { panic!("not filtered") };
+    assert_eq!((text.as_str(), said[0].choice), ("zip > '80000'", "text"), "the bar's text is rewritten to what ran");
+    let Reply::FilterAsked { asked, .. } = filter(6, "age = '5' AND price > '3'", vec![]) else { panic!("not asked") };
+    assert_eq!(asked.iter().map(|a| (a.column, a.mismatch)).collect::<Vec<_>>(), [(1, "number-text"), (2, "number-text")]);
+    let Reply::Filtered { text, said, unread, .. } = filter(7, "age = '5' AND price > '3'", vec![Chosen { column: 1, choice: Chose::Number }, Chosen { column: 2, choice: Chose::Number }]) else {
+        panic!("not filtered")
+    };
+    assert_eq!((text.as_str(), said.len()), ("age = 5 AND price > 3", 2));
+    assert_eq!(unread, [Unread { column: 2, name: "price".into(), kind: "numbers", count: 1, kept: 0 }], "price's N/A: left out");
+    let Reply::Filtered { unread, .. } = filter(8, "price IS NULL OR price > 1005", vec![]) else { panic!("not filtered") };
+    assert_eq!(unread, [Unread { column: 2, name: "price".into(), kind: "numbers", count: 1, kept: 1 }], "kept by IS NULL: read as empty");
+    reader.ask(GridMessage::Sort { seq: 9, col: 2, row: 0 });
+    let Reply::Sorted { unread, .. } = next() else { panic!("not sorted") };
+    assert_eq!(unread, [Unread { column: 2, name: "price".into(), kind: "numbers", count: 1, kept: 0 }], "the kept N/A, sorted last");
+    let Reply::Filtered { .. } = filter(91, "price > 0", vec![]) else { panic!("not filtered") };
+    reader.ask(GridMessage::Sort { seq: 92, col: 2, row: 0 });
+    let Reply::Sorted { unread, .. } = next() else { panic!("not sorted") };
+    assert_eq!(unread, [], "under a filter that left the N/A out, a sort says nothing of it");
+    let Reply::FilterAsked { asked, .. } = filter(10, "zip = true", chosen(0, Chose::Forget)) else { panic!("not asked") };
+    assert_eq!(asked[0].mismatch, "text-boolean", "true against a text column is asked about too");
+    let Reply::Filtered { rows, said, .. } = filter(11, "zip = true", chosen(0, Chose::Booleans)) else { panic!("not filtered") };
+    assert_eq!((rows, said[0].choice, said[0].unread), (Some(0), "booleans", Some(1_011)), "no zip is true or false");
+    let Reply::Filtered { text, .. } = filter(12, "zip\t= '1'", vec![]) else { panic!("not filtered") };
+    assert_eq!(text, "zip\t= '1'", "the text that ran comes back raw, a tab a tab");
+}
+```
+
+A cancel asked of the `Reader` reaches its cancels before `ask`
+returns, not through the reader's queue, and the filter it names is
+answered stopped. In a test-hooks build, a filter cancelled through the
+reader while a stop hook holds it in its work stops, and leaves the
+rows the earlier filter kept.
+
+```rust
+#[test]
+fn a_cancel_asked_of_the_reader_goes_to_its_cancels_at_once() {
+    let folder = Folder::new("cancel-ask");
+    let path = folder.write("t.csv", "n\n1\n");
+    let (reader, replies) = reader(path);
+    assert!(matches!(replies.recv().unwrap(), Reply::Opened { .. }));
+    reader.ask(GridMessage::Cancel { seq: 7 });
+    assert_eq!(reader.cancels.up_to.load(std::sync::atomic::Ordering::SeqCst), 7, "set before ask returns, not by the reader's queue");
+    reader.ask(GridMessage::Filter { seq: 7, text: "n > 0".into(), row: 0, choose: vec![] });
+    let stopped = loop {
+        match replies.recv().unwrap() {
+            Reply::Counted { .. } | Reply::Rows { .. } => continue,
+            other => break other,
+        }
+    };
+    assert_eq!(stopped, Reply::FilterStopped { seq: 7 });
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_filter_cancelled_through_the_reader_while_it_runs_stops() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let folder = Folder::new("cancel-reader-mid");
+    let path = folder.write("t.csv", "n,name\n3,b\n1,c\n2,a\n");
+    let (paused, held) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    let (armed, wait) = (Arc::new(AtomicBool::new(false)), Mutex::new(wait));
+    let arm = armed.clone();
+    let stop = table::Stop::hooked(move |_| {
+        if arm.swap(false, Ordering::SeqCst) {
+            let _ = paused.send(());
+            let _ = wait.lock().unwrap().recv();
+        }
+    });
+    let (to, replies) = mpsc::channel();
+    let reader = Reader::open_stopped(path, stop, move |r| drop(to.send(r)));
+    let next = || loop {
+        match replies.recv().unwrap() {
+            Reply::Counted { .. } | Reply::Opened { .. } => continue,
+            other => return other,
+        }
+    };
+    reader.ask(GridMessage::Filter { seq: 1, text: "n > 1".into(), row: 0, choose: vec![] });
+    assert!(matches!(next(), Reply::Filtered { seq: 1, rows: Some(2), .. }));
+    armed.store(true, Ordering::SeqCst);
+    reader.ask(GridMessage::Filter { seq: 2, text: "n > 2".into(), row: 0, choose: vec![] });
+    held.recv().unwrap();
+    reader.ask(GridMessage::Cancel { seq: 2 });
+    go.send(()).unwrap();
+    assert_eq!(next(), Reply::FilterStopped { seq: 2 }, "stopped while it ran, through the reader");
+    reader.ask(GridMessage::Rows { seq: 3, from: 0, to: 3, left: 0, right: 2 });
+    let Reply::Rows { lines, .. } = next() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["3", "b"], ["2", "a"]], "the earlier filter's rows, as they were");
+}
+```
+
+In a test-hooks build: a filter cancelled while it makes its masks on
+a table held is answered stopped, and every row is as the sort left
+it; a reader's pause holds that reader alone, another runs on, and a
+cancel lets it go.
+
+```rust
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_filter_cancelled_while_it_counts_is_answered_stopped_and_changes_nothing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let folder = Folder::new("cancel-counting");
+    let path = folder.write("t.csv", "zip,n\n1,3\nN/A,1\n3,2\n");
+    let (paused, held) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    let (armed, wait) = (Arc::new(AtomicBool::new(false)), Mutex::new(wait));
+    let arm = armed.clone();
+    let stop = table::Stop::hooked(move |_| {
+        if arm.swap(false, Ordering::SeqCst) {
+            let _ = paused.send(());
+            let _ = wait.lock().unwrap().recv();
+        }
+    });
+    let (asks, taken) = mpsc::channel();
+    let (to, replies) = mpsc::channel();
+    let cancels = Arc::new(Cancels::default());
+    let shared = cancels.clone();
+    let worker = std::thread::spawn(move || {
+        let mut table = Table::open(&path).unwrap();
+        table.stop_with(stop);
+        answer(&mut Sheet::new(table), "t.csv", true, &shared, &taken, &move |r| drop(to.send(r)));
+    });
+    asks.send(GridMessage::Sort { seq: 1, col: 1, row: 0 }).unwrap();
+    assert!(matches!(replies.recv().unwrap(), Reply::Sorted { seq: 1, .. }), "control: the table held, sorted by n");
+    armed.store(true, Ordering::SeqCst);
+    asks.send(GridMessage::Filter { seq: 2, text: "zip > 1".into(), row: 0, choose: vec![Chosen { column: 0, choice: Chose::Numbers }] })
+        .unwrap();
+    held.recv().unwrap();
+    cancels.cancel(2);
+    go.send(()).unwrap();
+    assert_eq!(replies.recv().unwrap(), Reply::FilterStopped { seq: 2 }, "stopped while counting zip's cells, before any rows changed");
+    asks.send(GridMessage::Rows { seq: 3, from: 0, to: 5, left: 0, right: 2 }).unwrap();
+    let Reply::Rows { lines, .. } = replies.recv().unwrap() else { panic!("not rows") };
+    assert_eq!(texts(&lines), [["N/A", "1"], ["3", "2"], ["1", "3"]], "the sort's rows, all of them, as they were");
+    drop(asks);
+    worker.join().unwrap();
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_reader_s_hold_holds_it_alone_and_a_cancel_lets_it_go() {
+    let folder = Folder::new("hold-cancel");
+    let path = folder.write("t.csv", "n\n1\n2\n");
+    let (reader, replies) = reader(path);
+    let next = || loop {
+        match replies.recv().unwrap() {
+            Reply::Counted { .. } | Reply::Opened { .. } | Reply::Rows { .. } => continue,
+            other => return other,
+        }
+    };
+    let (said, held) = mpsc::channel();
+    reader.hold(move || {
+        let _ = said.send(());
+    });
+    reader.ask(GridMessage::Filter { seq: 1, text: "n > 1".into(), row: 0, choose: vec![] });
+    held.recv().unwrap();
+    let other = Folder::new("hold-other");
+    let (other_reader, other_replies) = super::tests::reader(other.write("o.csv", "n\n5\n"));
+    other_reader.ask(GridMessage::Filter { seq: 1, text: "n > 1".into(), row: 0, choose: vec![] });
+    let answered = loop {
+        match other_replies.recv().unwrap() {
+            Reply::Counted { .. } | Reply::Opened { .. } => continue,
+            other => break other,
+        }
+    };
+    assert!(matches!(answered, Reply::Filtered { seq: 1, .. }), "another reader isn't held");
+    reader.cancel(1);
+    assert_eq!(next(), Reply::FilterStopped { seq: 1 }, "the cancel let the held reader go, and stopped its filter");
 }
 ```

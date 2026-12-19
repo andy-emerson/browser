@@ -42397,11 +42397,24 @@ def scenario_quit_command():
 #   (main.md's GRID): `name`, `value` and `note` (the query bar: the
 #   selected cell's name, its value, and the note beside it), `status`
 #   (the count), `failed`, `heading`, `file` and `message` (the error
-#   page), `strays` (elements in the drawing area that aren't the page's
-#   own), and `items`, each element drawn in view: {mako ("cell",
-#   "error-row", "row-number", "letter", "name", "corner"), row, col,
-#   text, cut, selected, rect (window coordinates)}. `grid` is null when
-#   the focused page isn't such a table.
+#   page), `said` (the status region a screen reader reads for the
+#   selected cell), `reduced` (whether the page asks for reduced
+#   motion), `boxMeasures` (the box's measurings, shown or
+#   not), `saidChanges` (the changes to it a mutation observer
+#   has seen since the first probe), `chosen` (the length of the text
+#   selected), `view`
+#   (the pane's width and height), `strays` (elements in the drawing area
+#   that aren't the page's own), and `items`, each element drawn in view:
+#   {mako ("cell", "error-row", "row-number", "letter", "name", "corner",
+#   "full": the box showing the selected cell's whole value, and the
+#   headers' parts), row, col, text, cut, selected, band (in the selected
+#   cell's row or column), hidden (aria-hidden), role, measures (the
+#   box's measurings), grown and growing (its finished growths, and
+#   whether one runs), size (scroll and client
+#   width and height, and scrollTop), look (its computed background,
+#   colour and box shadow), rect (window coordinates)}; and ch (the
+#   width of a '0' in the box's font, for the measure). `grid`
+#   is null when the focused page isn't such a table.
 #
 # The browser logs `grid-ready`, each `grid-ask` the page sends, and each
 # `grid-reply` the reader sends back ({type: opened, failed, counted,
@@ -42494,11 +42507,40 @@ def table_shot(name, since):
     screenshot(name)
 
 
+def selected_text(grid):
+    """The selected cell's text as drawn, or None when none is drawn."""
+    return next((i["text"] for i in (grid or {}).get("items", []) if i["mako"] == "cell" and i.get("selected")), None)
+
+
+def grid_named(st, label, name, drawn=True, tries=40):
+    """Probes until the name box says `name` (the page has taken the key or
+    click) and, with `drawn`, the selected cell is drawn; that probe, or
+    None (a failed check) if it never does."""
+    g = None
+    for k in range(tries):
+        g = grid_probe(st, f"{label} {k}")
+        if g and g.get("name") == name and (not drawn or selected_text(g) is not None):
+            return g
+    check(f"tables: control: {label}: {name} selected and drawn", False, g and (g.get("name"), selected_text(g)))
+    return None
+
+
+def grid_filled(st, label, tries=40):
+    """Probes until every cell drawn holds text (the wheel may still be
+    scrolling, and the rows it brings into view still on their way, when
+    the first answer comes); that probe, or the last one."""
+    g = None
+    for k in range(tries):
+        g = grid_probe(st, f"{label} {k}")
+        cells = grid_cells(g)
+        if cells and all(cells.values()):
+            break
+    return g
+
+
 def grid_cell_shown(st, entry, after, label, row, col):
-    """Waits for the reader's answer for cell (row, col), then probes."""
-    if not table_reply(entry, "cell", after, f"the value of ({row}, {col}) ({label})", row=row, col=col):
-        return None
-    return grid_probe(st, label)
+    """Probes until cell (row, col) is the selected one and drawn."""
+    return grid_named(st, label, f"{letters_of(col)}{row + 1}")
 
 
 def scenario_table_open():
@@ -42539,7 +42581,6 @@ def scenario_table_open():
                 return
             rows = table_reply("e1", "rows", t, f"{path.name}'s first rows")
             counted = table_reply("e1", "counted", t, f"{path.name} counted", rows=3) if opened["detail"]["rows"] is None else None
-            table_reply("e1", "cell", t, f"{path.name}: A1's value", row=0, col=0)
             seen[fmt] = {"opened": opened["detail"], "rows": rows and rows["detail"], "counted": counted and counted["detail"],
                          "grid": grid_probe(st, f"open {fmt}"),
                          "bar": logged(lambda e: e["event"] == "address" and e["detail"]["url"] == "file://" + str(path),
@@ -42578,8 +42619,8 @@ def scenario_table_open():
               (grid_cells(g, "letter"), grid_cells(g, "name"), grid_cells(g, "row-number")))
         check(f"{label}: {fmt}: the rows' values in their cells", grid_cells(g) == want, grid_cells(g))
         check(f"{label}: {fmt}: the status gives the count", g.get("status") == f"3 rows · 3 columns · {fmt}", g.get("status"))
-        check(f"{label}: {fmt}: the query bar shows A1, the cell selected first, and its value",
-              g.get("name") == "A1" and g.get("value") == "1", (g.get("name"), g.get("value")))
+        check(f"{label}: {fmt}: the name box shows A1, the cell selected first, drawn selected",
+              g.get("name") == "A1" and selected_text(g) == "1", (g.get("name"), selected_text(g)))
         check(f"{label}: {fmt}: the bar shows the file's address, and the pane its name",
               bool(s.get("bar")) and bool(s.get("pane")))
     ev = events(log)
@@ -42606,8 +42647,8 @@ def scenario_table_open():
 
 
 def scenario_table_select():
-    """W6 T3: a cell is selected by a click and by the keys, and the query
-    bar shows its value.
+    """W6 T3: a cell is selected by a click and by the keys, and the name
+    box names it.
 
     A CSV of 300 rows and 6 columns (row r, column c holds "r<r>c<c>").
     A click on the cell of row 3 (shown "4"), column B selects it: it is
@@ -42645,14 +42686,14 @@ def scenario_table_select():
             seen[key] = grid_cell_shown(st, "e1", t, key, row, col)
         t = time.time()
         xdo("key", "Next")
-        e = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "row" in e["detail"]
-                   and e["detail"]["row"] > 10, "the cell a screen lower asked for", after=t)
-        if e:
-            seen["page row"] = e["detail"]["row"]
-            seen["Next"] = grid_cell_shown(st, "e1", t, "Next", e["detail"]["row"], cols - 1)
+        g = next((g for g in (grid_probe(st, f"Next {k}") for k in range(40))
+                  if g and g.get("name", "")[1:].isdigit() and int(g["name"][1:]) > 11 and selected_text(g) is not None), None)
+        if g:
+            row = seen["page row"] = int(g["name"][1:]) - 1
+            seen["Next"] = g
             t = time.time()
             xdo("key", "Up")
-            seen["Up"] = grid_cell_shown(st, "e1", t, "Up", e["detail"]["row"] - 1, cols - 1)
+            seen["Up"] = grid_cell_shown(st, "e1", t, "Up", row - 1, cols - 1)
         t, mark = time.time(), table_mark()
         xdo("key", "ctrl+Home")
         seen["ctrl+Home"] = grid_cell_shown(st, "e1", t, "ctrl+Home", 0, 0)
@@ -42665,23 +42706,25 @@ def scenario_table_select():
         t0, opened = table_typed(st, path, "e1", path.name)
         if not (opened and table_reply("e1", "rows", t0, "the first rows")):
             return
-        if grid_click(wid, grid_probe(st, "cancel first"), 0, 0) is None:
+        # B1, not A1 (selected already): its name shows the click has reached
+        # the page, as a click arriving after Ctrl+End would cancel the jump.
+        if grid_click(wid, grid_probe(st, "cancel first"), 0, 1) is None:
             return
-        t = time.time()
+        if not grid_named(st, "cancel B1", "B1"):
+            return
         xdo("key", "ctrl+End")
-        if not logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("row", 0) > 0,
-                      "Ctrl+End's cell asked for", after=t):
+        g = next((g for g in (grid_probe(st, f"cancel after ctrl+End {k}") for k in range(40))
+                  if g and g.get("name") not in ("B1", None)), None)
+        if not g:
+            check("tables: control: Ctrl+End moved the selection before the count", False)
             return
-        g = grid_probe(st, "cancel after ctrl+End")
         shown = sorted(r for r, c in grid_cells(g) if c == 1)
         if not shown:
             check("tables: control: cells drawn after Ctrl+End", False, g and g.get("name"))
             return
         seen["cancel row"] = row = shown[0]
         t = grid_click(wid, g, row, 1)
-        seen["cancel click"] = t and logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1"
-                                            and e["detail"].get("row") == row and e["detail"].get("col") == 1,
-                                            "the clicked cell asked for", after=t)
+        seen["cancel click"] = t and grid_named(st, "the clicked cell", f"B{row + 1}") and {"t": time.time()}
         seen["cancel counted"] = table_reply("e1", "counted", t0, "counted, held back", rows=300, timeout=WAIT + 4)
         seen["cancel"] = seen["cancel counted"] and grid_probe(st, "cancel counted")
 
@@ -42690,22 +42733,22 @@ def scenario_table_select():
     label = "W6 table select"
     g = seen.get("click") or {}
     item = grid_item(g, "cell", 3, 1) or {}
-    check(f"{label}: a click selects the cell, drawn selected, and the query bar names it and shows its value",
-          item.get("selected") is True and g.get("name") == "B4" and g.get("value") == "r3c1"
-          and sum(1 for i in g.get("items", []) if i.get("selected")) == 1, (item, g.get("name"), g.get("value")))
+    check(f"{label}: a click selects the cell, drawn selected, and the name box names it",
+          item.get("selected") is True and g.get("name") == "B4" and selected_text(g) == "r3c1"
+          and sum(1 for i in g.get("items", []) if i.get("selected")) == 1, (item, g.get("name"), selected_text(g)))
     for key, name, value in [("Down", "B5", "r4c1"), ("Right", "C5", "r4c2"), ("Home", "A5", "r4c0"), ("End", "F5", "r4c5"),
                              ("ctrl+Home", "A1", "r0c0")]:
         s = seen.get(key) or {}
-        check(f"{label}: {key} selects {name} and the query bar shows {value}",
-              s.get("name") == name and s.get("value") == value
+        check(f"{label}: {key} selects {name}, {value}, and the name box names it",
+              s.get("name") == name and selected_text(s) == value
               and (grid_item(s, "cell", int(name[1:]) - 1, ord(name[0]) - 65) or {}).get("selected") is True,
-              (s.get("name"), s.get("value")))
+              (s.get("name"), selected_text(s)))
     row = seen.get("page row")
     s, u = seen.get("Next") or {}, seen.get("Up") or {}
     check(f"{label}: Page Down moves a screen down, the row in view, and Up one back",
-          isinstance(row, int) and row > 20 and s.get("name") == f"F{row + 1}" and s.get("value") == f"r{row}c5"
+          isinstance(row, int) and row > 20 and s.get("name") == f"F{row + 1}" and selected_text(s) == f"r{row}c5"
           and grid_item(s, "cell", row, 5) is not None
-          and u.get("name") == f"F{row}" and u.get("value") == f"r{row - 1}c5", (row, s.get("name"), u.get("name")))
+          and u.get("name") == f"F{row}" and selected_text(u) == f"r{row - 1}c5", (row, s.get("name"), u.get("name")))
     row, clicked, counted = seen.get("cancel row"), seen.get("cancel click"), seen.get("cancel counted")
     check(f"{label}: control: Ctrl+End and the click came before the held-back count",
           bool(clicked) and bool(counted) and counted["t"] > clicked["t"], (clicked and clicked["t"], counted and counted["t"]))
@@ -42724,9 +42767,7 @@ def scenario_table_inert():
     characters, longer than the reader's 10,000. The grid shows the markup
     as its text, with no element made of it (`strays` 0), the override as
     ⟨U+202E⟩ and the controls as their symbols (␇ ␛ ␊), each cell one
-    line; the long value is drawn cut. Selected, the override's cell shows
-    the same in the query bar, and the long one its text with a note that
-    it was cut. A file whose name holds an override and a bell is named in
+    line; the long value is drawn cut. A file whose name holds an override and a bell is named in
     the pane with their stand-ins (odd⟨U+202E⟩name␇.csv)."""
     folder = table_folder()
     path = folder / "odd.csv"
@@ -42745,10 +42786,6 @@ def scenario_table_inert():
         if not (opened and table_reply("e1", "rows", t, "the rows") and table_reply("e1", "counted", t, "counted", rows=4)):
             return
         g = seen["grid"] = grid_probe(st, "shown")
-        t = grid_click(wid, g, 1, 1)
-        seen["bidi"] = t and grid_cell_shown(st, "e1", t, "bidi", 1, 1)
-        t = grid_click(wid, g, 3, 1)
-        seen["long"] = t and grid_cell_shown(st, "e1", t, "long", 3, 1)
         t, opened = table_typed(st, named, "e1", "the oddly named file",
                                 address="file://" + urllib.parse.quote(str(named)))
         seen["title"] = opened and logged(lambda e: e["event"] == "pane" and ("e1", "odd⟨U+202E⟩name␇.csv") in [
@@ -42769,13 +42806,6 @@ def scenario_table_inert():
     check(f"{label}: a value longer than the reader's 10,000 characters is drawn cut",
           item.get("cut") is True and item.get("text") == "x" * 200 + "…"
           and not any(i.get("cut") for i in g.get("items", []) if i is not item), item.get("cut"))
-    b = seen.get("bidi") or {}
-    check(f"{label}: the override's cell, selected, shows the same in the query bar",
-          b.get("name") == "B2" and b.get("value") == "abc⟨U+202E⟩def" and b.get("note") == "", (b.get("value"), b.get("note")))
-    lg = seen.get("long") or {}
-    check(f"{label}: the cut value, selected, shows the reader's 10,000 characters with a note that it was cut",
-          lg.get("value") == "x" * 10000 + "…" and "cut" in (lg.get("note") or "") and "10,000" in (lg.get("note") or ""),
-          ((lg.get("value") or "")[-5:], len(lg.get("value") or ""), lg.get("note")))
     check(f"{label}: a file's name in the pane shows its override and bell as their stand-ins",
           bool(seen.get("title")))
 
@@ -42820,25 +42850,27 @@ def scenario_table_errors():
         if not (opened and table_reply("e1", "rows", t, "the rows") and table_reply("e1", "counted", t, "counted", rows=1100)):
             return
         g = grid_probe(st, "first")
-        if grid_click(wid, g, 0, 0) is None:
+        # B1, not A1 (selected already): its name shows the click has reached
+        # the page before Ctrl+End is pressed.
+        if grid_click(wid, g, 0, 1) is None or not grid_named(st, "errors B1", "B1"):
             return
         t = time.time()
         xdo("key", "ctrl+End")
         last = logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "rows"
                       and e["detail"]["from"] + e["detail"]["lines"] == 1100, "the last rows answered", after=t)
-        seen["end"] = last and grid_cell_shown(st, "e1", t, "end", 1099, 1)
+        seen["end"] = last and grid_named(st, "end", "B1100", drawn=False)
+        if not seen["end"]:
+            return
         for _ in range(2):
-            t = time.time()
+            before = grid_probe(st, "a screen up, before")
             xdo("key", "Prior")
-            if not logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "cell",
-                          "the cell a screen up answered", after=t):
+            if not next((g for g in (grid_probe(st, f"a screen up {k}") for k in range(40))
+                         if g and g.get("name") != (before or {}).get("name")), None):
                 return
         t = time.time()
         xdo("key", "Prior")
         r = grid_rows_after("e1", t, "the rows around the block's edge")
-        seen["edge"] = r and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1"
-                                    and e["detail"]["type"] == "cell", "the third cell up answered", after=t) \
-            and grid_probe(st, "edge")
+        seen["edge"] = r and grid_probe(st, "edge")
         t, failed = table_typed(st, bad, "e1", bad.name, kind="failed")
         seen[bad.name] = failed and {"reply": failed["detail"], "grid": grid_probe(st, bad.name)}
         # A JSON file opens as text; Open as Table, from the ☰ menu's View, asks
@@ -42865,8 +42897,7 @@ def scenario_table_errors():
     end = seen.get("end") or {}
     errs_end = {i["row"]: i["text"] for i in end.get("items", []) if i["mako"] == "error-row"}
     check(f"{label}: Ctrl+End goes to the last cell, its row shown as an error row",
-          end.get("name") == "B1100" and (end.get("note") or "").startswith("Error: "),
-          (end.get("name"), end.get("note")))
+          end.get("name") == "B1100" and 1099 in errs_end, (end.get("name"), sorted(errs_end)))
     check(f"{label}: the row too long to read is the only error row, with the reader's error",
           list(errs_end) == [1099] and "too long to show" in errs_end[1099], errs_end)
     g = seen.get("edge") or {}
@@ -42900,7 +42931,7 @@ def scenario_table_scroll():
     A CSV of 1,000,000 rows (row r: r, "name<r>", r*7 mod 1000) and the
     same as Parquet. For each: Ctrl+End selects the last cell (C1000000); the grid
     asks for the rows at the end, and the reader answers; the last row's
-    values are drawn, numbered 1000000, and the query bar names it. The
+    values are drawn, numbered 1000000, and the name box names it. The
     CSV's count is held back 5 s (MAKO_TEST_COUNT_DELAY_MS), so its first
     probe and its Ctrl+End both come before it: the probe sees
     "counting…", and the key goes to the end once the count comes. The
@@ -42926,10 +42957,12 @@ def scenario_table_scroll():
             return
         s = seen[fmt] = {"probe": grid_probe(st, f"{fmt} first"), "t probe": time.time()}
         g = s["probe"]
-        if grid_click(wid, g, 0, 0) is None:
+        # B1, not A1 (selected already): its name shows that the click has
+        # reached the page, as a click that came after Ctrl+End would cancel
+        # its jump to the end.
+        if grid_click(wid, g, 0, 1) is None:
             return
-        # The CSV's reader is held in its count, so A1's value waits for it.
-        if fmt == "Parquet" and not table_reply("e1", "cell", t, f"{fmt}: A1's value", row=0, col=0):
+        if not grid_named(st, f"{fmt}: B1", "B1"):
             return
         t, mark = time.time(), table_mark()
         s["t key"] = t
@@ -42942,8 +42975,7 @@ def scenario_table_scroll():
         print(f"     {fmt}: Ctrl+End to the last row's rows answered: {s['latency']:.2f} s")
         s["counted"] = next((e for e in events(CURRENT["log"]) if e["event"] == "grid-reply" and e["detail"]["entry"] == "e1"
                              and e["detail"]["type"] == "counted" and e["t"] >= first["t"]), None)
-        cell = table_reply("e1", "cell", t, f"{fmt}: the last row's value", row=n - 1)
-        s["end"] = cell and grid_probe(st, f"{fmt} end")
+        s["end"] = grid_named(st, f"{fmt} end", "C1000000")
         if fmt == "Parquet":
             table_shot("table-scroll-end", mark)
         # The wheel: 30 steps up, past the rows already here.
@@ -42955,7 +42987,7 @@ def scenario_table_scroll():
             t = time.time()
             xdo("click", "--repeat", "30", "4")
             if grid_rows_after("e1", t, f"{fmt}: the wheel"):
-                s["wheel"] = grid_probe(st, f"{fmt} wheel")
+                s["wheel"] = grid_filled(st, f"{fmt} wheel")
 
     def drive(st):
         wid = window_id()
@@ -42978,11 +43010,11 @@ def scenario_table_scroll():
         g = s.get("end") or {}
         cells = grid_cells(g)
         last = n - 1
-        check(f"{label}: {fmt}: Ctrl+End shows the last row's values, numbered 1,000,000, named in the query bar",
+        check(f"{label}: {fmt}: Ctrl+End shows the last row's values, numbered 1,000,000, named in the name box",
               cells.get((last, 0)) == str(last) and cells.get((last, 1)) == f"name{last}"
               and cells.get((last, 2)) == str(last * 7 % 1000)
               and grid_cells(g, "row-number").get((last, None)) == "1000000" and g.get("name") == "C1000000"
-              and g.get("value") == str(last * 7 % 1000) and g.get("status") == f"1,000,000 rows · 3 columns · {fmt}",
+              and selected_text(g) == str(last * 7 % 1000) and g.get("status") == f"1,000,000 rows · 3 columns · {fmt}",
               ({k: v for k, v in cells.items() if k[0] == last}, g.get("name"), g.get("status")))
         lat = s.get("latency")
         check(f"{label}: {fmt}: the end's rows are answered within {bound} s of the key",
@@ -43658,6 +43690,1836 @@ def scenario_local_links_anywhere():
              and str(e["detail"].get("url", "")).startswith(("file:", "mako-md:"))]
     check(f"{label}: a web page's clicked link to a local HTML or .md file opens nothing local",
           bool(seen.get("web x")) and bool(seen.get("web n")) and local == [], local)
+
+
+def grid_header_click(wid, grid, col, what):
+    """A real click on column `col`'s header (its name) in `grid` (a
+    probe); the time before, or None if it isn't drawn."""
+    item = grid_item(grid, "name", None, col)
+    if not item:
+        check(f"tables: control: {what}: header {col} is drawn to click", False, sorted(grid_cells(grid, "name")))
+        return None
+    t = time.time()
+    r = item["rect"]
+    xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    return t
+
+
+def grid_sorted(st, entry, after, what, kind="sorted"):
+    """Waits for the reader's answer to a sort or filter (`kind`: sorted,
+    sort-refused, filtered, filter-failed or filter-refused) after
+    `after`; for sorted and filtered, also for the rows the page then asks
+    for, and probes the grid once the selected cell is drawn. Returns
+    {"reply": its detail, and for sorted and filtered "grid": the probe,
+    "t": when the rows were answered}, or None."""
+    reply = table_reply(entry, kind, after, f"{what}: {kind}")
+    if not reply or kind not in ("sorted", "filtered"):
+        return reply and {"reply": reply["detail"]}
+    rows = grid_rows_after(entry, reply["t"], what)
+    if not rows:
+        return None
+    g = next((g for g in (grid_probe(st, f"{what} {k}") for k in range(40))
+              if g and g.get("busy") == "" and (reply["detail"].get("rows") == 0 or selected_text(g) is not None)), None)
+    return g and {"reply": reply["detail"], "grid": g, "t": rows["t"]}
+
+
+def grid_column(grid, col, count):
+    """Column `col`'s cells in rows 0 to count - 1, as drawn (None where not)."""
+    cells = grid_cells(grid)
+    return [cells.get((r, col)) for r in range(count)]
+
+
+def grid_labels(grid):
+    """Each drawn header button's accessible name: {col: aria-label}."""
+    return {i["col"]: i.get("label") for i in (grid or {}).get("items", []) if i["mako"] == "sort-button"}
+
+
+def letters_of(c):
+    """Column c's letters, as the page names it (A, B, ... Z, AA)."""
+    s, n = "", c + 1
+    while n > 0:
+        s = chr(65 + (n - 1) % 26) + s
+        n = (n - 1) // 26
+    return s
+
+
+def grid_marks(grid):
+    """Each drawn header's mark and aria-sort: {col: (mark, aria-sort)}."""
+    marks = grid_cells(grid, "sort-mark")
+    return {c: (marks.get((None, c), ""), (grid_item(grid, "name", None, c) or {}).get("sort")) for _, c in grid_cells(grid, "name")}
+
+
+# Five rows: n has an empty cell, two 9s, and 10 and 100 (which sort
+# before 9 as text); name and city have ties for a second key to order.
+SORT_CSV = "n,name,city\n10,bo,Oslo\n9,ann,Lima\n,cy,Rome\n100,ann,Oslo\n9,dee,Lima\n"
+
+
+def scenario_table_sort():
+    """W7 T3 (D258, D257): every header sorts, a click cycling its column.
+
+    SORT_CSV, typed over the empty view, A1 (n = 10) selected. Real clicks
+    on n's header: ascending (9, 9, 10, 100, then the empty cell: numbers,
+    not text), its mark ▲ and aria-sort ascending; descending (100, 10, 9,
+    9, the empty cell still last), ▼; unsorted, the file's order and no
+    mark. Each time the selection stays on 10's row (A3, A2, A1). Then city
+    and name, in that order: a two-column sort, city's ties ordered by
+    name, the marks ▲1 on city and ▲2 on name, aria-sort on city alone,
+    and the buttons named "city, sorted ascending, 1st" and "name, sorted
+    ascending, 2nd" (n's, sorted alone, "n, sorted ascending", then
+    "descending"). Relaunched, the table opens unsorted, no header marked
+    (a sort isn't kept)."""
+    folder = table_folder()
+    path = folder / "sort.csv"
+    path.write_text(SORT_CSV)
+    data = WORK / f"table-sort-data-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=5)
+                and grid_named(st, "sort A1", "A1")):
+            return
+        g = seen["before"] = grid_probe(st, "sort before")
+        for step, col in [("asc", 0), ("desc", 0), ("off", 0), ("city", 2), ("city name", 1)]:
+            t = grid_header_click(wid, g, col, step)
+            if t is None:
+                return
+            s = seen[step] = grid_sorted(st, "e1", t, f"sort {step}")
+            if not s:
+                return
+            g = s["grid"]
+        seen["end"] = True
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            opened = logged(is_event("entry-opened", entry="e1", kind="table"), "e1 a table after a relaunch", after=t)
+            if opened and table_reply("e1", "rows", t, "its rows after a relaunch"):
+                seen["again"] = grid_probe(st, "sort relaunched")
+
+    steps_run(None, drive, data_dir=data)
+    steps_run(None, relaunch, data_dir=data)
+    label = "W7 table sort"
+    check(f"{label}: control: every header was clicked", seen.get("end") is True, sorted(seen))
+    file_n = ["10", "9", "", "100", "9"]
+    none = {0: ("", None), 1: ("", None), 2: ("", None)}
+    b = seen.get("before") or {}
+    check(f"{label}: control: before a sort, the file's order and no header marked",
+          grid_column(b, 0, 5) == file_n and grid_marks(b) == none, (grid_column(b, 0, 5), grid_marks(b)))
+    for step, keys, n, marks, name, value in [
+        ("asc", [{"column": 0, "descending": False}], ["9", "9", "10", "100", ""],
+         {**none, 0: ("▲", "ascending")}, "A3", "10"),
+        ("desc", [{"column": 0, "descending": True}], ["100", "10", "9", "9", ""],
+         {**none, 0: ("▼", "descending")}, "A2", "10"),
+        ("off", [], file_n, none, "A1", "10"),
+    ]:
+        s = seen.get(step) or {}
+        g = s.get("grid") or {}
+        check(f"{label}: header n, click {['asc', 'desc', 'off'].index(step) + 1}: "
+              f"{ {'asc': 'ascending, as numbers, the empty cell last', 'desc': 'descending, the empty cell still last', 'off': 'unsorted, the file order'}[step] }; "
+              f"its mark {marks[0][0] or 'none'}; the selected row's value stays selected",
+              (s.get("reply") or {}).get("keys") == keys and grid_column(g, 0, 5) == n and grid_marks(g) == marks
+              and g.get("name") == name and selected_text(g) == value,
+              ((s.get("reply") or {}).get("keys"), grid_column(g, 0, 5), grid_marks(g), g.get("name"), selected_text(g)))
+    s = seen.get("city name") or {}
+    g = s.get("grid") or {}
+    rows = [[grid_cells(g).get((r, c)) for c in range(3)] for r in range(5)]
+    check(f"{label}: two headers sorted together: city, then name within it, numbered 1 and 2 in that order",
+          (s.get("reply") or {}).get("keys") == [{"column": 2, "descending": False}, {"column": 1, "descending": False}]
+          and rows == [["9", "ann", "Lima"], ["9", "dee", "Lima"], ["100", "ann", "Oslo"], ["10", "bo", "Oslo"], ["", "cy", "Rome"]]
+          and grid_marks(g) == {0: ("", None), 1: ("▲2", None), 2: ("▲1", "ascending")},
+          ((s.get("reply") or {}).get("keys"), rows, grid_marks(g)))
+    check(f"{label}: aria-sort is on the first sorted header alone; each button's name says its sort and its place",
+          grid_labels(g) == {0: "n", 1: "name, sorted ascending, 2nd", 2: "city, sorted ascending, 1st"}
+          and grid_labels((seen.get("asc") or {}).get("grid")).get(0) == "n, sorted ascending"
+          and grid_labels((seen.get("desc") or {}).get("grid")).get(0) == "n, sorted descending",
+          (grid_labels(g), grid_labels((seen.get("asc") or {}).get("grid"))))
+    a = seen.get("again") or {}
+    check(f"{label}: a sort isn't kept over a restart: relaunched, the file's order and no header marked",
+          grid_column(a, 0, 5) == file_n and grid_marks(a) == none, (grid_column(a, 0, 5), grid_marks(a)))
+
+
+def scenario_table_sort_keys():
+    """W7 T3: the headers by the keyboard.
+
+    SORT_CSV, opened from the bar, which hands the grid's view the
+    keyboard: Tab reaches the filter field, Tab again the first header's
+    button and Tab again the second's; Enter on it sorts its
+    column ascending, Space descending, Enter again unsorts it, each as a
+    click does (the reader's keys, the mark), the focus staying on it.
+    Then a file of 40 columns: Tab 36 times (the filter field first)
+    brings the focus to header 34, out of view at first, and the grid scrolls to it: once the rows
+    for the columns scrolled to are asked for and answered, its letter,
+    header and cell are drawn. If they never are, the check says where
+    the focus and the keyboard are (a focus on header 34 with the grid
+    left at columns 15-29 was how the strip's lost scroll showed).
+
+    No click gives the view the keyboard: WebKit can hand a press to the
+    page after keys typed after it (a press into the query bar reached
+    the page about 0.6 and 1.1 s after GTK had it, in two logged runs,
+    after Enter), and a press there takes the focus off the header, as
+    any click on the page's ground does.
+
+    The far check waits for the focus on header 34 before it waits for
+    the rows that show it (a probe could land before the last Tab). Then
+    the wide file again: a real click on the first header only partly in
+    view (the page's right edge from the arrangement) sorts that column,
+    so whatever scrolling the press's focus causes doesn't lose the click
+    (whether WebKitGTK focuses a button on a press isn't checked here)."""
+    folder = table_folder()
+    path = folder / "keys.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "A1 first", "A1")):
+            return
+        if not logged(is_event("focus", page="e1"), "the grid's view given the keyboard", after=t):
+            return
+        xdo("key", "Tab")
+        seen["tab 0"] = next((g for g in (grid_probe(st, f"keys tab 0 {k}") for k in range(40))
+                              if (g or {}).get("active") == "filter"), None)
+        if not seen["tab 0"]:
+            return
+        for n in (1, 2):
+            xdo("key", "Tab")
+            seen[f"tab {n}"] = focused = next(
+                (g for g in (grid_probe(st, f"keys tab {n} {k}") for k in range(20))
+                 if any(i.get("focused") and i["col"] == n - 1 for i in (g or {}).get("items", []))), None)
+            if not focused:
+                return
+        for step, key in [("enter", "Return"), ("space", "space"), ("enter again", "Return")]:
+            t = time.time()
+            xdo("key", key)
+            s = seen[step] = grid_sorted(st, "e1", t, f"keys {step}")
+            if not s:
+                return
+
+    wide = folder / "wide.csv"
+    cols = 40
+    wide.write_text(",".join(f"column{c}" for c in range(cols)) + "\n" + ",".join(str(c) for c in range(cols)) + "\n")
+
+    def far(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, wide, "e1", wide.name)
+        if not (opened and table_reply("e1", "rows", t, "the wide file's rows") and grid_named(st, "A1 first", "A1")):
+            return
+        seen["far before"] = grid_probe(st, "far before")
+        if not logged(is_event("focus", page="e1"), "the wide grid's view given the keyboard", after=t):
+            return
+        target = cols - 6
+        t = time.time()
+        for _ in range(cols - 4):
+            xdo("key", "Tab")
+        on = next((g for g in (grid_probe(st, f"far focus {k}") for k in range(30))
+                   if (g or {}).get("active") == "sort-button"
+                   and any(i.get("focused") and i["col"] == target for i in (g or {}).get("items", []))), None)
+        ask = on and logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("right", 0) > target,
+                            "the far columns' cells asked for", after=t)
+        if not ask:
+            st.send("focus-probe", "far lost")
+            seen["far lost"] = grid_probe(st, "far lost")
+            seen["far keyboard"] = logged(lambda e: e["event"] == "focus-probe" and e["detail"]["label"] == "far lost", "where the keyboard is")
+        answered = ask and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "rows"
+                                  and e["detail"]["seq"] >= ask["detail"]["seq"], "the far columns' cells answered", after=ask["t"])
+        if answered:
+            seen["far"] = grid_probe(st, "far drawn")
+
+    def partial(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, wide, "e1", wide.name)
+        if not (opened and table_reply("e1", "rows", t, "the wide file's rows") and grid_named(st, "A1 first", "A1")):
+            return
+        g = seen["partial before"] = grid_probe(st, "partial before")
+        heads = [i for i in (g or {}).get("items", []) if i["mako"] == "name"]
+        page = arranged_pages([e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1])[0]
+        right = page[0] + page[2]
+        cut = next((i for i in sorted(heads, key=lambda i: i["col"]) if i["rect"][0] + i["rect"][2] > right + 1), None)
+        if not cut:
+            check("tables: control: a header is drawn only partly in view", False, (right, [(i["col"], i["rect"]) for i in heads]))
+            return
+        seen["partial col"] = cut["col"]
+        r = cut["rect"]
+        x = (r[0] + min(r[0] + r[2], right)) / 2
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(int(x)), str(int(r[1] + r[3] / 2)), "click", "1")
+        seen["partial"] = table_reply("e1", "sorted", t, "the partly shown header's sort")
+
+    steps_run(None, drive)
+    steps_run(None, far)
+    steps_run(None, partial)
+    label = "W7 table sort keys"
+    focus = lambda g: [(i["mako"], i["col"]) for i in (g or {}).get("items", []) if i.get("focused")]
+    check(f"{label}: Tab reaches the filter field, Tab again the first header's button, and Tab again the next",
+          (seen.get("tab 0") or {}).get("active") == "filter"
+          and focus(seen.get("tab 1")) == [("sort-button", 0)] and focus(seen.get("tab 2")) == [("sort-button", 1)],
+          ((seen.get("tab 0") or {}).get("active"), focus(seen.get("tab 1")), focus(seen.get("tab 2"))))
+    b, f = seen.get("far before") or {}, seen.get("far") or {}
+    target = cols - 6
+    check(f"{label}: Tab to a header out of view scrolls the grid to it: its column's letter, header and cells are drawn",
+          target not in {c for _, c in grid_cells(b, "letter")} and focus(f) == [("sort-button", target)]
+          and grid_cells(f, "letter").get((None, target)) == letters_of(target)
+          and grid_cells(f, "name").get((None, target)) == f"column{target}" and grid_cells(f).get((0, target)) == str(target),
+          (sorted(c for _, c in grid_cells(b, "letter")), focus(f), sorted(c for _, c in grid_cells(f, "letter")),
+           focus(seen.get("far lost")), sorted(c for _, c in grid_cells(seen.get("far lost"), "letter")),
+           (seen.get("far lost") or {}).get("active"), (seen.get("far lost") or {}).get("document"),
+           (seen.get("far keyboard") or {}).get("detail", {}).get("keyboard")))
+    c = seen.get("partial col")
+    check(f"{label}: a click on a header only partly in view sorts its column",
+          isinstance(c, int) and ((seen.get("partial") or {}).get("detail") or {}).get("keys") == [{"column": c, "descending": False}],
+          (c, (seen.get("partial") or {}).get("detail")))
+    for step, keys, mark in [("enter", [{"column": 1, "descending": False}], ("▲", "ascending")),
+                             ("space", [{"column": 1, "descending": True}], ("▼", "descending")),
+                             ("enter again", [], ("", None))]:
+        s = seen.get(step) or {}
+        g = s.get("grid") or {}
+        check(f"{label}: {step.split()[0].capitalize()} on the focused header cycles it as a click does ({mark[1] or 'unsorted'})",
+              (s.get("reply") or {}).get("keys") == keys and grid_marks(g).get(1) == mark and focus(g) == [("sort-button", 1)],
+              ((s.get("reply") or {}).get("keys"), grid_marks(g).get(1), focus(g)))
+
+
+def scenario_table_sort_refused():
+    """W7 T3 (D256): a sort refused for memory is a notice, and the grid
+    stays unsorted.
+
+    With MAKO_TEST_AVAILABLE_MEMORY=1 (one byte available), a click on a
+    header of SORT_CSV (big.csv) is answered sort-refused, with the
+    notice "A table couldn't be sorted", acknowledge-only, its text "big.csv
+    is too large to sort or filter in the memory available now.", and the
+    bell counts it; the grid keeps the file's order and no header is
+    marked."""
+    folder = table_folder()
+    path = folder / "big.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "A1 first", "A1")):
+            return
+        t = grid_header_click(wid, grid_probe(st, "refused before"), 0, "refused")
+        if t is None:
+            return
+        seen["refused"] = grid_sorted(st, "e1", t, "refused", kind="sort-refused")
+        seen["notice"] = logged(is_event("notice-added", kind="table-not-sorted"), "the refusal's notice", after=t)
+        seen["bell"] = bell_at(t, 1, "the bell to count 1")
+        seen["after"] = grid_probe(st, "refused after")
+
+    steps_run(None, drive, extra={"MAKO_TEST_AVAILABLE_MEMORY": "1"})
+    label = "W7 table sort refused"
+    text = "big.csv is too large to sort or filter in the memory available now."
+    n = (seen.get("notice") or {}).get("detail") or {}
+    check(f"{label}: with too little memory the reader refuses the sort, and says so in an acknowledge-only notice",
+          ((seen.get("refused") or {}).get("reply") or {}).get("message") == text
+          and n.get("detail") == text and n.get("title") == "A table couldn't be sorted" and n.get("acknowledge") is True
+          and bool(seen.get("bell")), (seen.get("refused"), n))
+    g = seen.get("after") or {}
+    check(f"{label}: the grid stays unsorted: the file's order, no header marked",
+          grid_column(g, 0, 5) == ["10", "9", "", "100", "9"] and grid_marks(g) == {0: ("", None), 1: ("", None), 2: ("", None)},
+          (grid_column(g, 0, 5), grid_marks(g)))
+
+
+def scenario_table_sort_scroll():
+    """W7 T3: a sorted table of a million rows pages in its sorted order.
+
+    table-scroll's CSV of 1,000,000 rows (id, name, score) and the same as
+    Parquet, each sorted by id with two real clicks (ascending, then
+    descending), A1 (id 0) selected. Each click's time to its rows and
+    cell answered is printed (a measurement of this run, not a check; the
+    first includes the whole read). Descending, the selection follows id
+    0 to the last row, numbered 1,000,000; Ctrl+Home shows the file's last
+    row first; and 30 wheel steps down draw the rows below in the sorted
+    order (row r holds id 999,999 - r).
+
+    Then the CSV again, B3 selected by a click: a click on name's header,
+    and Down as soon as the sort is asked for. While it runs the bar says
+    Sorting…; once answered it says nothing, and the selection is B4,
+    where Down put it, not where name2's row went."""
+    folder = table_folder()
+    n = 1_000_000
+    csv = folder / "million.csv"
+    with open(csv, "w") as f:
+        f.write("id,name,score\n")
+        f.writelines(f"{r},name{r},{r * 7 % 1000}\n" for r in range(n))
+    pq = table_convert(csv, folder / "million.parquet")
+    seen = {}
+
+    def run_one(st, wid, fmt, path):
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, f"{fmt}: the first rows")
+                and grid_named(st, f"{fmt}: A1", "A1")):
+            return
+        g = grid_probe(st, f"{fmt} sort scroll before")
+        s = seen[fmt] = {}
+        for step in ("asc", "desc"):
+            t = grid_header_click(wid, g, 0, f"{fmt} {step}")
+            got = t and grid_sorted(st, "e1", t, f"{fmt} {step}")
+            if not got:
+                return
+            s[step], g = got["reply"], got["grid"]
+            s[f"t {step}"] = got["t"] - t
+        s["end"] = g
+        t = time.time()
+        xdo("key", "ctrl+Home")
+        top = grid_rows_after("e1", t, f"{fmt}: Ctrl+Home")
+        s["top"] = g = top and grid_named(st, f"{fmt} sorted top", "A1")
+        item = grid_item(g, "cell", 0, 1)
+        if item:
+            r = item["rect"]
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + 100)))
+            t = time.time()
+            xdo("click", "--repeat", "30", "5")
+            if grid_rows_after("e1", t, f"{fmt}: the wheel"):
+                s["wheel"] = grid_filled(st, f"{fmt} sorted wheel")
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        for fmt, path in (("CSV", csv), ("Parquet", pq)):
+            if path is not None:
+                run_one(st, wid, fmt, path)
+        moved(st, wid)
+        seen["done"] = True
+
+    def moved(st, wid):
+        t, opened = table_typed(st, csv, "e1", "million.csv again")
+        if not (opened and table_reply("e1", "rows", t, "its first rows") and grid_named(st, "A1 first", "A1")):
+            return
+        g = grid_probe(st, "moved before")
+        t = grid_click(wid, g, 2, 1)
+        if t is None or not grid_named(st, "B3 clicked", "B3"):
+            return
+        t = grid_header_click(wid, g, 1, "moved")
+        if t is None or not logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("sort") == 1,
+                                   "the sort by name asked for", after=t):
+            return
+        xdo("key", "Down")
+        m = seen["moved"] = {"busy": grid_probe(st, "moved busy")}
+        reply = table_reply("e1", "sorted", t, "the sort by name")
+        rows = reply and grid_rows_after("e1", reply["t"], "the rows after it")
+        m["reply"] = reply and reply["detail"]
+        m["after"] = rows and grid_named(st, "moved after", "B4")
+
+    try:
+        steps_run(None, drive)
+    finally:
+        for f in folder.iterdir():
+            f.unlink()
+    label = "W7 table sort scroll"
+    check(f"{label}: control: both files were sorted and scrolled", seen.get("done") is True and "CSV" in seen and "Parquet" in seen,
+          sorted(seen))
+    last = n - 1
+    m = seen.get("moved") or {}
+    a = m.get("after") or {}
+    check(f"{label}: while a first sort runs the bar says Sorting…, and a selection moved meanwhile stays where it was moved",
+          (m.get("busy") or {}).get("busy") == "Sorting…" and a.get("busy") == ""
+          and isinstance((m.get("reply") or {}).get("row"), int) and m["reply"]["row"] != 3 and a.get("name") == "B4",
+          ((m.get("busy") or {}).get("busy"), m.get("reply"), a.get("busy"), a.get("name")))
+    for fmt in ("CSV", "Parquet"):
+        s = seen.get(fmt) or {}
+        for step in ("asc", "desc"):
+            if f"t {step}" in s:
+                print(f"     {fmt}: the {step} click to its rows and cell answered: {s[f't {step}']:.2f} s")
+        g = s.get("end") or {}
+        cells = grid_cells(g)
+        check(f"{label}: {fmt}: sorted by id descending, the selected row (A1, id 0) follows its data to the end, numbered 1,000,000",
+              (s.get("desc") or {}).get("keys") == [{"column": 0, "descending": True}] and (s.get("desc") or {}).get("row") == last
+              and cells.get((last, 0)) == "0" and cells.get((last, 1)) == "name0"
+              and grid_cells(g, "row-number").get((last, None)) == "1000000" and g.get("name") == "A1000000" and selected_text(g) == "0",
+              (s.get("desc"), {k: v for k, v in cells.items() if k[0] == last}, g.get("name"), selected_text(g)))
+        top = grid_cells(s.get("top") or {})
+        check(f"{label}: {fmt}: Ctrl+Home pages to the sorted top: the file's last row first",
+              top.get((0, 0)) == str(last) and top.get((0, 1)) == f"name{last}" and top.get((1, 0)) == str(last - 1)
+              and selected_text(s.get("top")) == str(last),
+              {k: v for k, v in top.items() if k[0] < 2})
+        w = s.get("wheel") or {}
+        rows_w = sorted({r for r, _ in grid_cells(w)})
+        check(f"{label}: {fmt}: 30 wheel steps down from the top draw the rows below it in the sorted order",
+              bool(rows_w) and rows_w[-1] > 40 and all(grid_cells(w).get((r, 0)) == str(last - r) for r in rows_w),
+              rows_w[:2] + rows_w[-2:])
+
+
+def grid_filter_typed(st, wid, g, text, what, replace=False):
+    """Clicks the filter field (from probe `g`), waits for its focus (a
+    first click in a view just opened can reach its page a second or more
+    after GTK has it), types `text` (after Ctrl+A, with `replace`), waits
+    until the field holds it, and presses Enter. Returns the time before
+    Enter, or None."""
+    r = (g or {}).get("filter_rect")
+    if not r:
+        check(f"tables: control: {what}: the filter field is drawn", False, g and sorted(g))
+        return None
+    # A field that has the focus already (the page gives it back after a
+    # choice) isn't clicked: a click WebKit hands the page late would land
+    # after Ctrl+A and undo its selection.
+    if (grid_probe(st, f"{what} has focus") or {}).get("active") != "filter":
+        click_at(wid, r)
+    # click_at leaves the pointer at (600, 780), outside a window made
+    # narrower, where the keys would follow it: back over the field.
+    xdo("mousemove", "--window", wid, str(int(r[0] + 4)), str(int(r[1] + r[3] / 2)))
+    if not next((p for p in (grid_probe(st, f"{what} focus {k}") for k in range(150)) if (p or {}).get("active") == "filter"), None):
+        check(f"tables: control: {what}: the filter field has the focus", False)
+        return None
+    if replace:
+        xdo("key", "ctrl+a")
+    xdo("type", text)
+    typed = [None]
+    if not next((p for p in (grid_probe(st, f"{what} typed {k}") for k in range(150)) if typed.__setitem__(0, (p or {}).get("filter"))
+                 or typed[0] == text), None):
+        check(f"tables: control: {what}: the filter field holds what was typed", False, (text, typed[0]))
+        return None
+    t = time.time()
+    xdo("key", "Return")
+    return t
+
+
+def scenario_table_filter():
+    """W7 T4 (D254, D255, D257): the query bar is the filter field.
+
+    SORT_CSV (n, name, city). A click in the field and
+    `n >= 10 OR name = 'dee'`, Enter: the reader keeps 3 of the 5 rows
+    (numbers compared as numbers: 10 and 100, and dee's 9), the grid shows
+    them in the file's order numbered 1 to 3, and the status says
+    "3 of 5 rows". A click on n's header sorts within the filter (9, 10,
+    100), still 3 of 5. Then `town = 'Oslo'`, Enter: the reader answers
+    filter-failed, the bar says "there is no column named town", and the
+    grid and status are unchanged. Then `n IN (1, 2) AND name = 'a'`: its
+    longer message is shown whole (wrapped under the bar, nothing cut or
+    scrolled out of sight). Escape: the field and the message are
+    cleared, the filter with them: all 5 rows, still sorted by n
+    (9, 9, 10, 100, the empty cell last), "5 rows". Relaunched, the field
+    is empty and every row is shown (a filter isn't kept)."""
+    folder = table_folder()
+    path = folder / "filter.csv"
+    path.write_text(SORT_CSV)
+    data = WORK / f"table-filter-data-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=5)
+                and grid_named(st, "filter A1", "A1")):
+            return
+        g = grid_probe(st, "filter before")
+        t = grid_filter_typed(st, wid, g, "n >= 10 OR name = 'dee'", "filter")
+        s = seen["filter"] = t and grid_sorted(st, "e1", t, "filter", kind="filtered")
+        if not s:
+            return
+        t = grid_header_click(wid, s["grid"], 0, "filter sort")
+        s = seen["sort"] = t and grid_sorted(st, "e1", t, "filter sort")
+        if not s:
+            return
+        t = grid_filter_typed(st, wid, s["grid"], "town = 'Oslo'", "filter error", replace=True)
+        s = seen["error"] = t and grid_sorted(st, "e1", t, "filter error", kind="filter-failed")
+        if not s:
+            return
+        seen["error grid"] = next((p for p in (grid_probe(st, f"filter error shown {k}") for k in range(40))
+                                   if (p or {}).get("note")), None)
+        t = grid_filter_typed(st, wid, seen["error grid"], "n IN (1, 2) AND name = 'a'", "filter long error", replace=True)
+        s = seen["long error"] = t and grid_sorted(st, "e1", t, "filter long error", kind="filter-failed")
+        if not s:
+            return
+        seen["long error grid"] = next((p for p in (grid_probe(st, f"filter long error shown {k}") for k in range(40))
+                                        if (p or {}).get("note") == s["reply"].get("message")), None)
+        t = time.time()
+        xdo("key", "Escape")
+        seen["escape"] = grid_sorted(st, "e1", t, "filter escape", kind="filtered")
+        seen["end"] = True
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            opened = logged(is_event("entry-opened", entry="e1", kind="table"), "e1 a table after a relaunch", after=t)
+            if opened and table_reply("e1", "counted", t, "counted after a relaunch", rows=5):
+                seen["again"] = grid_named(st, "filter relaunched", "A1")
+
+    steps_run(None, drive, data_dir=data)
+    steps_run(None, relaunch, data_dir=data)
+    label = "W7 table filter"
+    check(f"{label}: control: the filter, the sort, the error and Escape were each answered", seen.get("end") is True, sorted(seen))
+    rows = lambda g, n: [[grid_cells(g).get((r, c)) for c in range(3)] for r in range(n)]
+    f = seen.get("filter") or {}
+    g = f.get("grid") or {}
+    kept = [["10", "bo", "Oslo"], ["100", "ann", "Oslo"], ["9", "dee", "Lima"]]
+    check(f"{label}: a filter typed in the bar keeps the rows it matches, numbers as numbers, in the file's order, numbered 1 to 3",
+          (f.get("reply") or {}).get("rows") == 3 and (f.get("reply") or {}).get("total") == 5 and rows(g, 4)[:3] == kept
+          and grid_cells(g).get((3, 0)) is None and grid_cells(g, "row-number") == {(0, None): "1", (1, None): "2", (2, None): "3"},
+          (f.get("reply"), rows(g, 4), grid_cells(g, "row-number")))
+    check(f"{label}: the status says N of M rows", g.get("status") == "3 of 5 rows · 3 columns · CSV", g.get("status"))
+    s = seen.get("sort") or {}
+    sg = s.get("grid") or {}
+    check(f"{label}: a header sorts within the filter",
+          (s.get("reply") or {}).get("keys") == [{"column": 0, "descending": False}]
+          and rows(sg, 3) == [["9", "dee", "Lima"], ["10", "bo", "Oslo"], ["100", "ann", "Oslo"]]
+          and sg.get("status") == "3 of 5 rows · 3 columns · CSV", (rows(sg, 3), sg.get("status")))
+    e = seen.get("error") or {}
+    eg = seen.get("error grid") or {}
+    check(f"{label}: a filter naming no column is answered in the bar, and nothing else changes",
+          (e.get("reply") or {}).get("message") == "there is no column named town" and eg.get("note") == "there is no column named town"
+          and eg.get("filter") == "town = 'Oslo'" and rows(eg, 3) == rows(sg, 3) and eg.get("status") == sg.get("status"),
+          (e.get("reply"), eg.get("note"), eg.get("filter"), rows(eg, 3), eg.get("status")))
+    le = seen.get("long error") or {}
+    lg = seen.get("long error grid") or {}
+    check(f"{label}: a long message is shown whole, wrapped under the bar, not cut",
+          bool((le.get("reply") or {}).get("message")) and lg.get("note") == le["reply"]["message"]
+          and len(lg["note"]) > 80 and lg.get("note_whole") is True,
+          ((le.get("reply") or {}).get("message"), lg.get("note_whole")))
+    x = seen.get("escape") or {}
+    xg = x.get("grid") or {}
+    check(f"{label}: Escape clears the field, its message and the filter; the sort stays",
+          (x.get("reply") or {}).get("rows") == 5 and xg.get("filter") == "" and xg.get("note") == ""
+          and grid_column(xg, 0, 5) == ["9", "9", "10", "100", ""] and xg.get("status") == "5 rows · 3 columns · CSV",
+          (x.get("reply"), xg.get("filter"), xg.get("note"), grid_column(xg, 0, 5), xg.get("status")))
+    a = seen.get("again") or {}
+    check(f"{label}: a filter isn't kept over a restart: relaunched, the field is empty and every row shown",
+          a.get("filter") == "" and grid_column(a, 0, 5) == ["10", "9", "", "100", "9"] and a.get("status") == "5 rows · 3 columns · CSV",
+          (a.get("filter"), grid_column(a, 0, 5), a.get("status")))
+
+
+def scenario_table_filter_cancel():
+    """W7 T4: Escape stops a filter that is still running.
+
+    table-scroll's CSV of 1,000,000 rows (id, name, score). `id > 5`,
+    Enter, and Escape at once, while the reader is still reading the file
+    whole for it: the page asks the browser to cancel it, the reader
+    answers filter-stopped (the time from Escape is printed, a
+    measurement of this run, not a check), then answers the clear; the
+    field is empty, no message, and every row is shown, the file's first
+    rows first."""
+    folder = table_folder()
+    n = 1_000_000
+    csv = folder / "million.csv"
+    with open(csv, "w") as f:
+        f.write("id,name,score\n")
+        f.writelines(f"{r},name{r},{r * 7 % 1000}\n" for r in range(n))
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, csv, "e1", csv.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows")
+                and table_reply("e1", "counted", t, "counted", rows=n, timeout=120) and grid_named(st, "cancel A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "cancel before"), "id > 5", "filter cancel")
+        if t is None:
+            return
+        ask = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "filter" in e["detail"],
+                     "the filter asked for", after=t)
+        if not ask:
+            return
+        escape = time.time()
+        xdo("key", "Escape")
+        seq = ask["detail"]["seq"]
+        seen["cancel"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"].get("cancel") is True
+                                and e["detail"]["seq"] == seq, "the cancel asked for", after=escape)
+        seen["stopped"] = table_reply("e1", "filter-stopped", escape, "the filter stopped", seq=seq, timeout=60)
+        if seen["stopped"]:
+            seen["t"] = seen["stopped"]["t"] - escape
+            print(f"     Escape to filter-stopped: {seen['t']:.2f} s")
+        cleared = table_reply("e1", "filtered", escape, "the clear answered", timeout=60)
+        seen["cleared"] = cleared and cleared["detail"]
+        rows = cleared and grid_rows_after("e1", cleared["t"], "the rows after the clear")
+        seen["after"] = rows and next((p for p in (grid_probe(st, f"cancel after {k}") for k in range(40))
+                                       if (p or {}).get("busy") == "" and selected_text(p)), None)
+
+    try:
+        steps_run(None, drive)
+    finally:
+        for f in folder.iterdir():
+            f.unlink()
+    label = "W7 table filter cancel"
+    check(f"{label}: Escape while a filter runs asks the reader to stop it, and it answers filter-stopped",
+          bool(seen.get("cancel")) and bool(seen.get("stopped")), (bool(seen.get("cancel")), bool(seen.get("stopped"))))
+    g = seen.get("after") or {}
+    check(f"{label}: then the field is empty, no message, and every row is shown in the file's order",
+          (seen.get("cleared") or {}).get("seq", 0) > ((seen.get("stopped") or {}).get("detail") or {}).get("seq", 0)
+          and g.get("filter") == "" and g.get("note") == "" and grid_cells(g).get((0, 0)) == "0"
+          and g.get("status") == "1,000,000 rows · 3 columns · CSV",
+          (seen.get("cleared"), g.get("filter"), g.get("note"), grid_cells(g).get((0, 0)), g.get("status")))
+
+
+def scenario_table_filter_message():
+    """W7 T4: the filter's message is a line of its own under the bar.
+
+    SORT_CSV, in a window 600 wide (the narrowest it can be). Before any
+    message the grid's top is where it is with none.
+    `n IN (1, 2, ... 29)`, Enter: the longest kind of message (a cut
+    fragment and the subset's words) shows under the bar, starting under
+    the filter field, wrapped onto more than one line and whole; its box
+    is at most three lines high and scrolls past that (its CSS: a maximum
+    height of three lines and its padding, overflow auto); the grid has
+    moved down by the message's height. Not seen here: a message taller
+    than three lines, scrolled and made a Tab stop: at 600 wide no message
+    the filter gives needs more than three lines. Then a
+    short message (`town = 1`): one line, not a Tab stop. Escape: no
+    message, and the grid back where it was."""
+    folder = table_folder()
+    path = folder / "message.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        xdo("windowsize", wid, "600", "700")
+        if not logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 600, "the views laid out at 600 wide", after=t):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "message A1", "A1")):
+            return
+        g = seen["before"] = grid_probe(st, "message before")
+        long = "n IN (" + ", ".join(str(k) for k in range(1, 30)) + ")"
+        t = grid_filter_typed(st, wid, g, long, "message long")
+        reply = t and table_reply("e1", "filter-failed", t, "the long filter failed")
+        seen["long reply"] = reply and reply["detail"]
+        seen["long"] = reply and next((p for p in (grid_probe(st, f"message long shown {k}") for k in range(40))
+                                       if (p or {}).get("note") == reply["detail"]["message"]), None)
+        if not seen["long"]:
+            return
+        t = grid_filter_typed(st, wid, seen["long"], "town = 1", "message short", replace=True)
+        reply = t and table_reply("e1", "filter-failed", t, "the short filter failed")
+        seen["short"] = reply and next((p for p in (grid_probe(st, f"message short shown {k}") for k in range(40))
+                                        if (p or {}).get("note") == reply["detail"]["message"]), None)
+        xdo("key", "Escape")
+        seen["after"] = next((p for p in (grid_probe(st, f"message after {k}") for k in range(40))
+                              if (p or {}).get("note") == "" and (p or {}).get("filter") == ""), None)
+
+    steps_run(None, drive)
+    label = "W7 table filter message"
+    b, lg, sh, a = (seen.get(k) or {} for k in ("before", "long", "short", "after"))
+    box = lg.get("note_box") or {}
+    check(f"{label}: control: every step was reached", bool(b and lg and sh and a), sorted(seen))
+    check(f"{label}: a long message wraps, whole, in a box at most three lines high that scrolls past them",
+          box.get("line") and abs(box.get("max", 0) - 3 * box["line"] - 7) < 1.5 and box.get("height", 0) > 1.5 * box["line"]
+          and box.get("height", 99) <= box.get("max", 0) + 0.5 and box.get("overflow") == "auto" and lg.get("note_whole") is True
+          and box.get("tab") is None, (box, lg.get("note_whole")))
+    check(f"{label}: the message starts under the filter field", box.get("left") is not None and box.get("left") == box.get("field"),
+          (box.get("left"), box.get("field")))
+    check(f"{label}: the grid moves down by the message's height while it shows",
+          isinstance(b.get("grid_top"), (int, float)) and abs(lg.get("grid_top", 0) - b["grid_top"] - box.get("height", 0) - 1) < 2,
+          (b.get("grid_top"), lg.get("grid_top"), box.get("height")))
+    sbox = sh.get("note_box") or {}
+    check(f"{label}: a short message is one line, whole, and no Tab stop",
+          sh.get("note_whole") is True and sbox.get("tab") is None and sbox.get("line") and sbox.get("height", 99) < 2 * sbox["line"] + 8,
+          (sbox, sh.get("note_whole")))
+    check(f"{label}: Escape takes the message away, and the grid goes back up",
+          a.get("note") == "" and a.get("grid_top") == b.get("grid_top"), (a.get("note"), a.get("grid_top"), b.get("grid_top")))
+
+
+def scenario_table_filter_like():
+    """W7 T4 (the Human's rulings of 2026-12-09 on LIKE and column names).
+
+    SORT_CSV. `name LIKE '%n%' AND city NOT LIKE 'O%'`: 1 of 5 rows, ann
+    in Lima (case exactly: no capital matches). `n LIKE '9%'`: answered in
+    the bar, "n is a number column; LIKE only works on text". `NAME =
+    'bo'`: a bare name matches its column in any case: 1 of 5, bo."""
+    folder = table_folder()
+    path = folder / "like.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=5)
+                and grid_named(st, "like A1", "A1")):
+            return
+        g = grid_probe(st, "like before")
+        for step, text, kind, replace in [("like", "name LIKE '%n%' AND city NOT LIKE 'O%'", "filtered", False),
+                                          ("number", "n LIKE '9%'", "filter-failed", True),
+                                          ("case", "NAME = 'bo'", "filtered", True)]:
+            t = grid_filter_typed(st, wid, g, text, f"like {step}", replace=replace)
+            got = seen[step] = t and grid_sorted(st, "e1", t, f"like {step}", kind=kind)
+            if not got:
+                return
+            g = got.get("grid") or grid_probe(st, f"like {step} after")
+            if kind == "filter-failed":
+                got["grid"] = next((p for p in (grid_probe(st, f"like {step} shown {k}") for k in range(40)) if (p or {}).get("note")), None)
+                g = got["grid"] or g
+
+    steps_run(None, drive)
+    label = "W7 table filter like"
+    rows = lambda g, n: [[grid_cells(g).get((r, c)) for c in range(3)] for r in range(n)]
+    lk = seen.get("like") or {}
+    check(f"{label}: LIKE and NOT LIKE match text with % and case exactly",
+          (lk.get("reply") or {}).get("rows") == 1 and rows(lk.get("grid"), 1) == [["9", "ann", "Lima"]]
+          and (lk.get("grid") or {}).get("status") == "1 of 5 rows · 3 columns · CSV",
+          (lk.get("reply"), rows(lk.get("grid"), 1), (lk.get("grid") or {}).get("status")))
+    nb = seen.get("number") or {}
+    message = "n is a number column; LIKE only works on text"
+    check(f"{label}: LIKE on a number column is answered in the bar, naming its type",
+          (nb.get("reply") or {}).get("message") == message and (nb.get("grid") or {}).get("note") == message,
+          (nb.get("reply"), (nb.get("grid") or {}).get("note")))
+    cs = seen.get("case") or {}
+    check(f"{label}: a bare column name matches its column in any case",
+          (cs.get("reply") or {}).get("rows") == 1 and rows(cs.get("grid"), 1) == [["10", "bo", "Oslo"]],
+          (cs.get("reply"), rows(cs.get("grid"), 1)))
+
+
+def scenario_table_filter_loud():
+    """W7 T4 (the Human's "solve loudly", 2026-12-09): a value that doesn't
+    fit its column is asked about, not guessed.
+
+    A CSV whose zip column is text (an N/A among its first rows) and
+    whose price column is numbers (an N/A after its first 1,000 rows).
+    `zip > 80000`, Enter: nothing runs; the line under the bar says "zip
+    holds text, so 80000 would be compared as text (dictionary order)."
+    with [Compare as numbers] [Compare as text]. Tab from the field
+    reaches the first button, Enter on it: compared as numbers, the line
+    saying so with the row left out and [Change]. `zip >= 90001`: not
+    asked again, the answer kept for zip. Tab, Enter on Change: asked
+    again; Tab twice, Enter on Compare as text: the bar's text becomes
+    `zip >= '90001'`, what ran, and the focus goes back to the field; Tab,
+    Enter on Change: the field holds `zip >= 90001` again, as typed, and
+    the question is back. `price > 0`: "1 cell in price isn't a number:
+    left out." in the same line."""
+    folder = table_folder()
+    path = folder / "loud.csv"
+    lines = ["zip,price"] + [f"{'N/A' if i == 3 else 79990 + i},{i}" for i in range(1010)] + ["90001,N/A"]
+    path.write_text("\n".join(lines) + "\n")
+    seen = {}
+
+    def note_with(st, what, test):
+        return next((p for p in (grid_probe(st, f"{what} {k}") for k in range(60)) if test(p or {})), None)
+
+    def key_until(st, key, what, test):
+        xdo("key", key)
+        return note_with(st, what, test)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "loud A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "loud before"), "zip > 80000", "loud asked")
+        if not (t and table_reply("e1", "filter-asked", t, "zip asked about")):
+            return
+        seen["asked"] = note_with(st, "loud asked shown", lambda p: p.get("note_buttons"))
+        seen["tab"] = key_until(st, "Tab", "loud tab", lambda p: p.get("active") == "choice")
+        if not seen["tab"]:
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["numbers"] = grid_sorted(st, "e1", t, "loud numbers", kind="filtered")
+        seen["numbers note"] = note_with(st, "loud numbers note", lambda p: "compared as numbers" in (p.get("note") or ""))
+        t = grid_filter_typed(st, wid, seen["numbers note"], "zip >= 90001", "loud kept", replace=True)
+        seen["kept"] = t and grid_sorted(st, "e1", t, "loud kept", kind="filtered")
+        if not seen["kept"]:
+            return
+        if not key_until(st, "Tab", "loud change tab", lambda p: p.get("active") == "choice"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["again"] = table_reply("e1", "filter-asked", t, "asked again after Change")
+        shown = seen["again"] and note_with(st, "loud again shown", lambda p: len(p.get("note_buttons") or []) == 2)
+        if not shown:
+            return
+        # The button that had the focus is gone: back to the field, then
+        # Tab twice to the second choice.
+        click_at(wid, shown["filter_rect"])
+        xdo("mousemove", "--window", wid, str(int(shown["filter_rect"][0] + 4)), str(int(shown["filter_rect"][1] + 8)))
+        if not note_with(st, "loud field again", lambda p: p.get("active") == "filter"):
+            return
+        xdo("key", "Tab")
+        if not key_until(st, "Tab", "loud text tab", lambda p: p.get("active") == "choice"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["text"] = grid_sorted(st, "e1", t, "loud text", kind="filtered")
+        if not note_with(st, "loud text note", lambda p: "compared as text" in (p.get("note") or "")):
+            return
+        focus = note_with(st, "loud text field", lambda p: p.get("active") == "filter")
+        if not focus:
+            return
+        if not key_until(st, "Tab", "loud text change tab", lambda p: p.get("active") == "choice"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        if table_reply("e1", "filter-asked", t, "asked again after Change of the rewrite"):
+            seen["change back"] = note_with(st, "loud change back", lambda p: len(p.get("note_buttons") or []) == 2)
+        t = grid_filter_typed(st, wid, (seen.get("text") or {}).get("grid"), "price > 0", "loud price", replace=True)
+        seen["price"] = t and grid_sorted(st, "e1", t, "loud price", kind="filtered")
+        seen["price note"] = seen["price"] and note_with(st, "loud price note", lambda p: "price" in (p.get("note") or ""))
+
+    steps_run(None, drive)
+    label = "W7 table filter loud"
+    a = seen.get("asked") or {}
+    check(f"{label}: a number against a text column is asked about, with two choices, and nothing runs",
+          a.get("note") == "zip holds text, so 80000 would be compared as text (dictionary order). Compare as numbers Compare as text"
+          and a.get("note_buttons") == ["Compare as numbers", "Compare as text"] and a.get("status") == "1,011 rows · 2 columns · CSV",
+          (a.get("note"), a.get("note_buttons"), a.get("status")))
+    check(f"{label}: Tab from the field reaches the first choice", (seen.get("tab") or {}).get("active") == "choice")
+    n = seen.get("numbers") or {}
+    nn = seen.get("numbers note") or {}
+    check(f"{label}: compared as numbers: the rows that are, the one that isn't left out and said so, with Change",
+          (n.get("reply") or {}).get("rows") == 1000 and nn.get("note") == "zip compared as numbers (1 cell isn't a number: left out). Change"
+          and nn.get("filter") == "zip > 80000", ((n.get("reply") or {}).get("rows"), nn.get("note"), nn.get("filter")))
+    k = seen.get("kept") or {}
+    check(f"{label}: the answer is kept for the column: a later filter on it isn't asked about, and says so",
+          (k.get("reply") or {}).get("rows") == 1 and "zip compared as numbers" in ((k.get("grid") or {}).get("note") or ""),
+          ((k.get("reply") or {}).get("rows"), (k.get("grid") or {}).get("note")))
+    check(f"{label}: Change asks again", bool(seen.get("again")))
+    tx = seen.get("text") or {}
+    tg = tx.get("grid") or {}
+    check(f"{label}: compared as text: the bar's text becomes what ran",
+          tg.get("filter") == "zip >= '90001'" and "compared as text" in (tg.get("note") or ""), (tg.get("filter"), tg.get("note")))
+    pn = seen.get("price note") or {}
+    check(f"{label}: a cell that isn't its column's type is said, with its count",
+          "1 cell in price isn't a number: left out." in (pn.get("note") or ""), pn.get("note"))
+    ch = seen.get("change back") or {}
+    check(f"{label}: Change after a rewrite puts back the text the user typed, and asks again",
+          ch.get("filter") == "zip >= 90001" and (ch.get("note_buttons") or []) == ["Compare as numbers", "Compare as text"]
+          and "Rows still filtered with zip compared as text; answer above to change." in (ch.get("note") or ""),
+          (ch.get("filter"), ch.get("note_buttons"), ch.get("note")))
+
+
+def scenario_table_filter_keys():
+    """W7 T4: Enter while an input method is composing doesn't filter.
+
+    SORT_CSV; `n > 9` typed in the field, no Enter. A keydown of Enter
+    with isComposing (the grid-key hook dispatches it on the field), then
+    one with keyCode 229 (WebKit's for the Enter that commits a
+    composition): no filter is asked for. Then a real Enter: it is, as
+    the first filter asked (seq 1), so neither keydown asked for one (had
+    one, the real Enter's would be later, or none, its text already
+    asked)."""
+    folder = table_folder()
+    path = folder / "keys.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def key(st, label, **detail):
+        t = st.send("grid-key", {"label": label, "key": "Enter", **detail})
+        return logged(lambda e: e["event"] == "grid-key" and e["detail"]["label"] == label, f"the {label} keydown dispatched", after=t)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "keys A1", "A1")):
+            return
+        g = grid_probe(st, "keys before")
+        r = g and g.get("filter_rect")
+        if not r:
+            return
+        click_at(wid, r)
+        xdo("mousemove", "--window", wid, str(int(r[0] + 4)), str(int(r[1] + r[3] / 2)))
+        if not next((p for p in (grid_probe(st, f"keys focus {k}") for k in range(150)) if (p or {}).get("active") == "filter"), None):
+            return
+        xdo("type", "n > 9")
+        if not next((p for p in (grid_probe(st, f"keys typed {k}") for k in range(150)) if (p or {}).get("filter") == "n > 9"), None):
+            return
+        t0 = time.time()
+        seen["composing"] = key(st, "composing", composing=True)
+        seen["229"] = key(st, "keyCode 229", keyCode=229)
+        t = time.time()
+        xdo("key", "Return")
+        seen["real"] = logged(lambda e: e["event"] == "grid-ask" and "filter" in e["detail"], "the real Enter's filter asked for", after=t)
+        seen["asks"] = [e["detail"]["seq"] for e in events(CURRENT["log"]) if e["event"] == "grid-ask" and "filter" in e["detail"] and e["t"] >= t0]
+
+    steps_run(None, drive)
+    label = "W7 table filter keys"
+    parse = lambda e: json.loads(((e or {}).get("detail") or {}).get("result") or "null") or {}
+    c, k = parse(seen.get("composing")), parse(seen.get("229"))
+    check(f"{label}: control: the keydowns were dispatched as composing, and with keyCode 229",
+          c.get("composing") is True and k.get("keyCode") == 229, (c, k))
+    check(f"{label}: Enter while composing (either way) asks for no filter: the real Enter's is the first, seq 1",
+          bool(seen.get("real")) and seen.get("asks") == [1], seen.get("asks"))
+
+
+def scenario_table_filter_typing():
+    """W7 T4: a filter that comes back doesn't overwrite what the user has
+    typed meanwhile.
+
+    The grid-hold step holds the next filter in its reader (at its next
+    stop check) until grid-release. A CSV with a text zip column, Compare
+    as text chosen for it first (so a filter on zip comes back rewritten,
+    `zip > 5` as `zip > '5'`). Then:
+    - `n > 9`, held, Enter; while held, ` AND n < 50` typed after it;
+      released: the filter runs, and the field still holds
+      `n > 9 AND n < 50`.
+    - `zip > 5`, held, Enter; while held, `zip > 7` typed in its place and
+      Enter (a newer filter waits), then `zip > 5` typed back; released:
+      both run, and the field holds `zip > 5`, not the first's rewrite
+      `zip > '5'`, which a page with no check for the waiting filter
+      would have put there."""
+    folder = table_folder()
+    path = folder / "typing.csv"
+    path.write_text("zip,n\n" + "".join(f"{'N/A' if i == 2 else 10 + i},{i}\n" for i in range(60)))
+    seen = {}
+
+    def field(st, what, text):
+        return next((p for p in (grid_probe(st, f"{what} {k}") for k in range(150)) if (p or {}).get("filter") == text), None)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "typing A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "typing before"), "zip > 1", "typing ask")
+        if not (t and table_reply("e1", "filter-asked", t, "zip asked about")):
+            return
+        if not next((p for p in (grid_probe(st, f"typing asked {k}") for k in range(60)) if (p or {}).get("note_buttons")), None):
+            return
+        xdo("key", "Tab")
+        xdo("key", "Tab")
+        if not next((p for p in (grid_probe(st, f"typing text tab {k}") for k in range(60)) if (p or {}).get("active") == "choice"), None):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        if not (table_reply("e1", "filtered", t, "compared as text") and field(st, "typing rewritten", "zip > '1'")):
+            return
+        # One: more typed while the filter is held.
+        t = time.time()
+        st.send("grid-hold", "e1")
+        if not logged(is_event("grid-hold", entry="e1", table=True), "the hold armed", after=t):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "typing one"), "n > 9", "typing one", replace=True)
+        if not (t and logged(is_event("grid-held", entry="e1"), "the filter held", after=t)):
+            return
+        xdo("key", "End")
+        xdo("type", " AND n < 50")
+        if not field(st, "typing one more", "n > 9 AND n < 50"):
+            return
+        r = time.time()
+        st.send("grid-release", "e1")
+        one = table_reply("e1", "filtered", r, "the held filter answered")
+        seen["one"] = one and next((p for p in (grid_probe(st, f"typing one after {k}") for k in range(40)) if (p or {}).get("busy") == ""), None)
+        # Two: a newer filter waiting, and the sent text typed back.
+        t = time.time()
+        st.send("grid-hold", "e1")
+        if not logged(is_event("grid-hold", entry="e1", table=True), "the hold armed again", after=t):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "typing two"), "zip > 5", "typing two", replace=True)
+        if not (t and logged(is_event("grid-held", entry="e1"), "the second filter held", after=t)):
+            return
+        xdo("key", "ctrl+a")
+        xdo("type", "zip > 7")
+        if not field(st, "typing two newer", "zip > 7"):
+            return
+        xdo("key", "Return")
+        xdo("key", "ctrl+a")
+        xdo("type", "zip > 5")
+        if not field(st, "typing two back", "zip > 5"):
+            return
+        r = time.time()
+        st.send("grid-release", "e1")
+        first = table_reply("e1", "filtered", r, "the held filter answered")
+        second = first and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "filtered"
+                                  and e["detail"]["seq"] > first["detail"]["seq"], "the waiting filter answered", after=first["t"])
+        seen["two"] = second and next((p for p in (grid_probe(st, f"typing two after {k}") for k in range(40)) if (p or {}).get("busy") == ""), None)
+
+    steps_run(None, drive)
+    label = "W7 table filter typing"
+    o, w = seen.get("one") or {}, seen.get("two") or {}
+    check(f"{label}: what the user typed while a filter ran stays in the field when it comes back",
+          o.get("filter") == "n > 9 AND n < 50", o.get("filter"))
+    check(f"{label}: with a newer filter waiting, the first's rewrite doesn't replace the field, even holding the text it sent",
+          w.get("filter") == "zip > 5", w.get("filter"))
+
+
+def scenario_table_filter_refused():
+    """W7 T4 (D256): a filter refused for memory is a notice, and the grid
+    stays as it was.
+
+    With MAKO_TEST_AVAILABLE_MEMORY=1 (one byte available), `n > 9` typed
+    in the bar of SORT_CSV (big.csv) and Enter is answered filter-refused,
+    with the notice "A table couldn't be filtered", acknowledge-only, its
+    text "big.csv is too large to sort or filter in the memory available
+    now.", and the bell counts it; the grid keeps every row, "5 rows"."""
+    folder = table_folder()
+    path = folder / "big.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=5)
+                and grid_named(st, "refused A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "filter refused before"), "n > 9", "filter refused")
+        if t is None:
+            return
+        seen["refused"] = grid_sorted(st, "e1", t, "filter refused", kind="filter-refused")
+        seen["notice"] = logged(is_event("notice-added", kind="table-not-filtered"), "the refusal's notice", after=t)
+        seen["bell"] = bell_at(t, 1, "the bell to count 1")
+        seen["after"] = next((p for p in (grid_probe(st, f"filter refused after {k}") for k in range(40))
+                              if (p or {}).get("busy") == ""), None)
+
+    steps_run(None, drive, extra={"MAKO_TEST_AVAILABLE_MEMORY": "1"})
+    label = "W7 table filter refused"
+    text = "big.csv is too large to sort or filter in the memory available now."
+    n = (seen.get("notice") or {}).get("detail") or {}
+    check(f"{label}: with too little memory the reader refuses the filter, and says so in an acknowledge-only notice",
+          ((seen.get("refused") or {}).get("reply") or {}).get("message") == text
+          and n.get("detail") == text and n.get("title") == "A table couldn't be filtered" and n.get("acknowledge") is True
+          and bool(seen.get("bell")), (seen.get("refused"), n))
+    g = seen.get("after") or {}
+    check(f"{label}: the grid stays as it was: every row, in the file's order",
+          grid_column(g, 0, 5) == ["10", "9", "", "100", "9"] and g.get("status") == "5 rows · 3 columns · CSV",
+          (grid_column(g, 0, 5), g.get("status")))
+
+
+def table_greys(dark=False):
+    """The table page's --chrome and --field greys, light (its first
+    definitions) or dark (its second), as window_pixels gives them."""
+    css = (ROOT / "assets" / "table" / "table.html").read_text()
+    out = {}
+    for name in ("chrome", "field"):
+        found = re.findall(r"--" + name + r":\s*#([0-9a-fA-F]{6})", css)
+        h = found[1 if dark else 0] if len(found) > 1 else None
+        out[name] = h and "rgb({},{},{})".format(*(int(h[i:i + 2], 16) for i in (0, 2, 4)))
+    return out
+
+
+def band_pixels(wid, grid, row, col, dark=False):
+    """Waits for the screen to show (row, col)'s band: a point near the
+    top left of a cell in its row and one in its column in the --chrome
+    grey, and of a cell in neither in the --field grey. Returns what the
+    three points showed last (None if the cells aren't drawn)."""
+    rects = {(i["row"], i["col"]): i["rect"] for i in (grid or {}).get("items", []) if i["mako"] == "cell"}
+    # The second row and column drawn: the first may be partly under the
+    # headers or the row numbers.
+    rows = sorted({r for r, _ in rects if r != row})
+    cols = sorted({c for _, c in rects if c != col})
+    other_row = rows[1] if len(rows) > 1 else None
+    other_col = cols[1] if len(cols) > 1 else None
+    want = [(row, other_col), (other_row, col), (other_row, other_col)]
+    if not all(k in rects for k in want):
+        return None
+    points = [(int(rects[k][0]) + 3, int(rects[k][1]) + 3) for k in want]
+    greys = table_greys(dark)
+    good = [greys["chrome"], greys["chrome"], greys["field"]]
+    return shows(lambda: window_pixels(wid, points), lambda v: v == good, f"the band drawn at ({row}, {col})")
+
+
+def grid_bands(grid, row, col):
+    """Whether every drawn cell is marked as (row, col)'s selection asks:
+    selected alone at (row, col), banded in its row and column elsewhere,
+    and neither outside them; and some of the band is drawn each way."""
+    cells = [i for i in (grid or {}).get("items", []) if i["mako"] == "cell"]
+    right = all(i.get("selected") == (i["row"] == row and i["col"] == col)
+                and i.get("band") == ((i["row"] == row) != (i["col"] == col)) for i in cells)
+    across = any(i.get("band") and i["row"] == row for i in cells)
+    down = any(i.get("band") and i["col"] == col for i in cells)
+    return right and across and down
+
+
+def grid_area(grid):
+    """The grid's data area in window coordinates, (left, top, right,
+    bottom): right of the row numbers, under the headers, within the pane
+    (the corner is at the pane's top left, as wide as the row numbers and
+    as tall as the headers)."""
+    corner = grid_item(grid, "corner", None, None)
+    view = (grid or {}).get("view")
+    if not (corner and view):
+        return None
+    cx, cy, cw, ch = corner["rect"]
+    return cx + cw, cy + ch, cx + view[0], cy + view[1]
+
+
+def look_settled(st, g, label):
+    """Probes until the grown cell has finished growing (or isn't shown)."""
+    for k in range(60):
+        full = grid_item(g, "full", None, None)
+        if not full or not full.get("growing"):
+            return g
+        g = grid_probe(st, f"{label} settle {k}")
+    check(f"tables: control: {label}: the cell finished growing", False)
+    return g
+
+
+def grid_full_inside(grid, full):
+    """Whether the full value's box lies in the grid's data area: right of
+    the row numbers, under the headers, within the pane (the corner is at
+    the pane's top left, as wide as the row numbers and as tall as the
+    headers)."""
+    corner = grid_item(grid, "corner", None, None)
+    view = (grid or {}).get("view")
+    if not (corner and view and full):
+        return False
+    cx, cy, cw, ch = corner["rect"]
+    x, y, w, h = full["rect"]
+    return x >= cx + cw - 0.5 and y >= cy + ch - 0.5 and x + w <= cx + view[0] + 0.5 and y + h <= cy + view[1] + 0.5
+
+
+LOOK_MEDIUM = "a medium value longer than its column: " + "one two three four five " * 3
+LOOK_LONG = "a long value " + " ".join(f"word{i}" for i in range(1100))
+LOOK_CUT = "c" * 10050
+LOOK_WORDS = " ".join(("genie", "table", "value", "wraps", "grows", "column", "quick", "brown", "fox", "browser")[i % 10]
+                      for i in range(600))
+LOOK_SHORTISH = "a value a little longer than its cell"
+LOOK_PARA = " ".join(LOOK_WORDS.split()[:80])
+LOOK_MEASURE = 70
+
+
+def look_centred(full, area):
+    """Whether the grown cell's centre is the data area's, within 2 px each way."""
+    return bool(full) and bool(area) and abs(full["rect"][0] + full["rect"][2] / 2 - (area[0] + area[2]) / 2) < 2 \
+        and abs(full["rect"][1] + full["rect"][3] / 2 - (area[1] + area[3]) / 2) < 2
+
+
+def look_measured(full, cell, ch, area=None):
+    """Whether the grown cell is at least as wide as its cell and at most
+    LOOK_MEASURE characters of its font (ch: a '0''s width in it); with
+    the area, for a value longer than one measure's line, also at least
+    0.9 of the measure where the area is wider than it."""
+    if not (full and cell and ch and cell["rect"][2] - 0.5 <= full["rect"][2] <= LOOK_MEASURE * ch + 0.5):
+        return False
+    return area is None or area[2] - area[0] <= LOOK_MEASURE * ch or full["rect"][2] >= 0.9 * LOOK_MEASURE * ch
+
+
+def look_row_marked(grid, row, col):
+    """The selected cell's row number and column letter, their computed
+    background, text colour and box shadow, and whether the two match in
+    background and colour with each mark an inset 2 px line (the row's on
+    its right, the column's at its bottom)."""
+    num, letter = grid_item(grid, "row-number", row, None) or {}, grid_item(grid, "letter", None, col) or {}
+    a, b = num.get("look") or {}, letter.get("look") or {}
+    same = bool(a) and bool(b) and a.get("background") == b.get("background") and a.get("color") == b.get("color")
+    marks = "inset" in (a.get("shadow") or "") and "-2px 0px" in (a.get("shadow") or "") \
+        and "inset" in (b.get("shadow") or "") and "0px -2px" in (b.get("shadow") or "")
+    return same and marks, (a, b)
+
+
+def luminance(hexa):
+    """WCAG's relative luminance of a #rrggbb grey."""
+    def ch(v):
+        v /= 255
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (int(hexa[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+
+
+def contrast(a, b):
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def table_var(name, dark=False):
+    """The table page's --name, light (its first definition) or dark (its second)."""
+    found = re.findall(r"--" + name + r":\s*(#[0-9a-fA-F]{6})", (ROOT / "assets" / "table" / "table.html").read_text())
+    return found[1 if dark else 0] if len(found) > 1 else None
+
+
+def look_cell(st, after, label, row, col):
+    """Waits for the reader's answer for cell (row, col) after `after`, then probes."""
+    if not table_reply("e1", "cell", after, f"the value of ({row}, {col}) ({label})", row=row, col=col):
+        return None
+    return grid_probe(st, label)
+
+
+def look_keys(st, keys, row, col, label):
+    t = time.time()
+    for k in keys:
+        xdo("key", k)
+    return look_cell(st, t, label, row, col)
+
+
+def look_focus(st, label, want):
+    """Probes until the page's focused element is `want` (by its data-mako or id)."""
+    g = next((g for g in (grid_probe(st, f"{label} {k}") for k in range(40)) if (g or {}).get("active") == want), None)
+    if not g:
+        check(f"tables: control: {label}: the focus on {want}", False)
+    return g
+
+
+def scenario_table_look():
+    """W7 T5: the selected cell's row and column are highlighted, and its
+    whole value is shown, read aloud, and reachable by keys and mouse.
+
+    look.csv: 300 rows and 6 columns (id 1 to 300, name, note and three
+    more); row 2's name is LOOK_MEDIUM, row 5's note LOOK_LONG, row 8's
+    name LOOK_CUT (past the reader's 10,000 characters, so marked cut),
+    row 10's note empty, row 12's note LOOK_WORDS and row 14's name
+    LOOK_SHORTISH. Filtered by `id > 0` first (all 300 rows, "300 of
+    300"), so the box's keys are seen not to touch the filter.
+
+    A click on B4: every drawn cell in row 4 and column B but B4 is
+    banded, no other is, B4 alone selected; no box (its value fits); the
+    status region says "B4, n3"; the screen shows the band in --chrome and
+    a cell outside it in --field, and the lines in --line: the band's own
+    (B2's bottom), its left edge (A2's right) and its top edge (D3's
+    bottom: the row above B4, outside the band); a line elsewhere (C2's
+    bottom) in --grid; B9's cut mark, in the band, is drawn in
+    --muted, which is at least 3:1 against both greys, light and dark (read
+    from the page's own values); the row number 4 has the column letter
+    B's computed background and text colour, each with its inset mark on
+    its inner edge (as in the dark run's C5). Down and Right (C5): the
+    band follows. A click on C13 (LOOK_WORDS, 600 words): the cell grows
+    (the box) to the measure's width (LOOK_MEASURE characters of its font,
+    the probe's ch: at most that, at least 0.9 of it, never narrower than
+    the cell) and the area's height, centred in the visible area (within
+    2 px each way: it still doesn't fit), scrolling downward only. Down,
+    Down, Left (B15, LOOK_SHORTISH, longer than its cell and shorter than
+    the measure): one line, as wide as the value. A click on B26
+    (LOOK_PARA, 80 words, wrapped to some six lines near the area's
+    bottom, where it would fit centred on its cell but not hanging from
+    its top): it grows down from its row and moves up just as far as it
+    must, its bottom on the area's. A click on B3: the cell grows to show
+    the medium value whole, its top on its row, wider about its own
+    centre and moved right just as far as it must to stay right of the
+    row numbers, not scrolling, wrapped at the measure and so taller than
+    a row. Down three times and
+    Right (C6): the cell is the measure wide (at most, and at least 0.9
+    of it) and the visible data area's height, centred in it, the long
+    value wrapped and scrolling inside it, its growth animated to its end
+    (data-grown), a region named "C6, whole value", hidden from assistive
+    technology; a wheel step down and back over the row numbers moves the
+    grid and the box, which isn't measured again; the region says the
+    name, the first 200 characters and the length, not the whole value.
+    Enter puts the focus in the box (no longer aria-hidden), Page Down
+    scrolls it, Ctrl+A selects its text, and Escape gives the focus back
+    to the grid without touching the filter: Right then asks for D6, and
+    no filter ask is sent. A drag inside the box selects its text and no
+    other cell (the focus stays with the grid: Right then asks for D6); a
+    wheel step over the row numbers scrolls the grid under it, and its
+    text, scroll and selection are kept.
+    Back at C6 (Left), wheel steps over the
+    box scroll it to its end and then the grid. C11: the region says
+    "C11, empty". C6 again, two clicks on id's header sort descending:
+    the selection follows its row to 294, banded and boxed there. Ctrl+Up:
+    C1, rows asked for as the grid scrolls, banded, no box; Up there (the
+    same cell, answered again) leaves the status region untouched.
+
+    edge.csv: 300 rows and 30 columns, the last cell's value LOOK_LONG.
+    Ctrl+Down selects A300, a short value whose row isn't here yet: its
+    value is answered before its row, and the box is never measured for
+    it (boxMeasures stays 0: no flash of the box), and the band shows
+    there. Ctrl+End selects AD300 at the grid's bottom right: the cell
+    grows left and up, toward the centre, staying in the data area, and
+    the row's band shows beside it: a band cell left of it is drawn in
+    --chrome (read from the screen). error.csv: its
+    last row longer than one CSV read may hold; Ctrl+End selects it, and
+    the region says "B4, Error: …".
+
+    Relaunched with GTK_THEME=Adwaita:dark, C5 clicked: the band in the
+    dark --chrome and a cell outside it in the dark --field; then C6, grown,
+    for the screenshot. Relaunched with GTK's animations off
+    (gtk-enable-animations=false in a settings.ini under its own
+    XDG_CONFIG_HOME), which the page sees as reduced motion: C6 clicked,
+    the first probe after its value sees it grown to the area's height and
+    the measure's width (at most, and at least 0.9 of it), centred in
+    the area, with no transition run or running. Down three times and Left (B9, LOOK_CUT,
+    one word of 10,000 c's): it wraps at the measure, nothing overflowing
+    sideways. Back at C6, the window is set 600 px wide, its narrowest: the
+    data area is then 550 px, under the 560 px measure, and the grown cell
+    is the area's width. Screenshots,
+    for the reader's eyes (no check reads them): table-look-band,
+    table-look-scrolling (C13), table-look-fitting (B26), table-look-long,
+    table-look-edge and table-look-long-dark."""
+    folder = table_folder()
+    path = folder / "look.csv"
+    lines = ["id,name,note,d,e,f"]
+    for r in range(300):
+        name = {2: LOOK_MEDIUM, 8: LOOK_CUT, 14: LOOK_SHORTISH, 25: LOOK_PARA}.get(r, f"n{r}")
+        note = {5: LOOK_LONG, 10: "", 12: LOOK_WORDS}.get(r, f"short{r}")
+        lines.append(f"{r + 1},{name},{note},d{r},e{r},f{r}")
+    path.write_text("\n".join(lines) + "\n")
+    edge = folder / "edge.csv"
+    edge.write_text(",".join(f"c{c}" for c in range(30)) + "\n" + "".join(
+        ",".join(LOOK_LONG if (r, c) == (299, 29) else f"r{r}c{c}" for c in range(30)) + "\n" for r in range(300)))
+    error = folder / "error.csv"
+    with open(error, "wb") as f:
+        f.write(b"n,word\n0,a\n1,b\n2,c\n3," + b"x" * (33 << 20) + b"\n")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=300)
+                and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+            return
+        g = grid_probe(st, "look before")
+        t = grid_filter_typed(st, wid, g, "id > 0", "look filter")
+        s = t and grid_sorted(st, "e1", t, "look filter", kind="filtered")
+        if not s:
+            return
+        g = s["grid"]
+        mark = table_mark()
+        t = grid_click(wid, g, 3, 1)
+        if t is None:
+            return
+        g = seen["click"] = look_cell(st, t, "look click", 3, 1)
+        seen["click pixels"] = band_pixels(wid, g, 3, 1)
+        cells = {(i["row"], i["col"]): i["rect"] for i in (g or {}).get("items", []) if i["mako"] == "cell"}
+        if all(k in cells for k in ((1, 1), (1, 0), (2, 3), (1, 2))):
+            b, l, a, o = cells[(1, 1)], cells[(1, 0)], cells[(2, 3)], cells[(1, 2)]
+            seen["lines"] = window_pixels(wid, [(int(b[0] + b[2]) - 4, int(b[1] + b[3]) - 1),
+                                                (int(l[0] + l[2]) - 1, int(l[1]) + 10),
+                                                (int(a[0] + a[2]) - 4, int(a[1] + a[3]) - 1),
+                                                (int(o[0] + o[2]) - 4, int(o[1] + o[3]) - 1)])
+        cut = grid_item(g, "cell", 8, 1)
+        if cut:
+            r = cut["rect"]
+            seen["cut pixel"] = window_pixels(wid, [(int(r[0] + r[2]) - 3, int(r[1]) + 1)])
+            seen["cut item"] = cut
+        table_shot("table-look-band", mark)
+        seen["keys"] = look_keys(st, ["Down", "Right"], 4, 2, "look keys")
+        mark = table_mark()
+        t = grid_click(wid, seen["keys"], 12, 2)
+        if t is None:
+            return
+        seen["words"] = look_settled(st, look_cell(st, t, "look words", 12, 2), "look words")
+        table_shot("table-look-scrolling", mark)
+        seen["shortish"] = look_settled(st, look_keys(st, ["Down", "Down", "Left"], 14, 1, "look shortish"), "look shortish")
+        t = grid_click(wid, seen["shortish"], 25, 1)
+        if t is None:
+            return
+        mark = table_mark()
+        seen["para"] = look_settled(st, look_cell(st, t, "look para", 25, 1), "look para")
+        table_shot("table-look-fitting", mark)
+        t = grid_click(wid, seen["para"], 2, 1)
+        if t is None:
+            return
+        seen["medium"] = look_settled(st, look_cell(st, t, "look medium", 2, 1), "look medium")
+        mark = table_mark()
+        g = seen["long"] = look_settled(st, look_keys(st, ["Down", "Down", "Down", "Right"], 5, 2, "look long"), "look long")
+        table_shot("table-look-long", mark)
+        a = grid_item(g, "row-number", 5, None)
+        if a:
+            r = a["rect"]
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "5")
+            seen["scrolled"] = next((p for p in (grid_probe(st, f"look scrolled {k}") for k in range(40))
+                                     if min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=0) > 0), None)
+            xdo("click", "4")
+            seen["scrolled back"] = next((p for p in (grid_probe(st, f"look scrolled back {k}") for k in range(40))
+                                          if min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=1) == 0), None)
+        xdo("key", "Return")
+        g = seen["open"] = look_focus(st, "look open", "full")
+        if not g:
+            return
+        xdo("key", "Next")
+        seen["paged"] = next((g for g in (grid_probe(st, f"look paged {k}") for k in range(40))
+                              if ((grid_item(g, "full", None, None) or {}).get("size") or [0] * 5)[4] > 0), None)
+        xdo("key", "ctrl+a")
+        seen["chosen"] = next((g for g in (grid_probe(st, f"look chosen {k}") for k in range(40))
+                               if (g or {}).get("chosen", 0) > 0), None)
+        t = time.time()
+        xdo("key", "Escape")
+        seen["closed"] = look_focus(st, "look closed", "BODY")
+        xdo("key", "Right")
+        seen["after escape"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "row" in e["detail"]
+                                      and "col" in e["detail"],
+                                      "the next cell asked for after Escape in the box", after=t)
+        seen["asks after escape"] = [e["detail"] for e in events(CURRENT.get("log")) if e["event"] == "grid-ask" and e["t"] >= t]
+        g = look_settled(st, look_keys(st, ["Left"], 5, 2, "look back"), "look back")
+        full = grid_item(g, "full", None, None)
+        if not full:
+            check("tables: control: the box drawn to drag in", False)
+            return
+        t = time.time()
+        r = full["rect"]
+        xdo("mousemove", "--window", wid, str(int(r[0] + 12)), str(int(r[1] + 8)), "mousedown", "1")
+        xdo("mousemove", "--window", wid, str(int(r[0] + 300)), str(int(r[1] + 70)))
+        xdo("mouseup", "1")
+        seen["box drag"] = next((p for p in (grid_probe(st, f"look box drag {k}") for k in range(40))
+                                 if (p or {}).get("chosen", 0) > 0), None)
+        a = grid_item(seen["box drag"], "row-number", 5, None)
+        if a:
+            r = a["rect"]
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "5")
+            seen["drag scrolled"] = next((p for p in (grid_probe(st, f"look drag scrolled {k}") for k in range(40))
+                                          if min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=0) > 0), None)
+            xdo("click", "4")
+            next((p for p in (grid_probe(st, f"look drag back {k}") for k in range(40))
+                  if min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=1) == 0), None)
+        xdo("key", "Right")
+        seen["after drag"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "col" in e["detail"],
+                                    "the next cell asked for after a drag in the box", after=t)
+        g = look_settled(st, look_keys(st, ["Left"], 5, 2, "look wheel"), "look wheel")
+        full = grid_item(g, "full", None, None)
+        if not full:
+            return
+        r = full["rect"]
+        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)))
+        steps = []
+        for k in range(80):
+            xdo("click", "5")
+            p = grid_probe(st, f"look wheel {k}")
+            box = grid_item(p, "full", None, None)
+            steps.append((box and box["size"][4], min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=None)))
+            if steps[-1][1]:
+                break
+        seen["wheel"] = steps
+        g = look_keys(st, ["ctrl+Up"], 0, 2, "look wheel back")
+        seen["empty"] = look_keys(st, ["Down"] * 10, 10, 2, "look empty")
+        g = look_keys(st, ["Up"] * 5, 5, 2, "look back again")
+        for step in ("asc", "desc"):
+            t = grid_header_click(wid, g, 0, f"look sort {step}")
+            if t is None:
+                return
+            s = seen[step] = grid_sorted(st, "e1", t, f"look sort {step}")
+            if not s:
+                return
+            g = s["grid"]
+        seen["desc cell"] = look_settled(st, look_cell(st, t, "look sorted", 294, 2), "look sorted")
+        seen["top"] = look_keys(st, ["ctrl+Up"], 0, 2, "look top")
+        seen["top again"] = look_keys(st, ["Up"], 0, 2, "look top again")
+        t, opened = table_typed(st, edge, "e1", edge.name)
+        if not (opened and table_reply("e1", "rows", t, "edge rows") and table_reply("e1", "counted", t, "edge counted", rows=300)):
+            return
+        seen["edge before"] = grid_named(st, "look edge before", "A1")
+        t = time.time()
+        xdo("key", "ctrl+Down")
+        rows = grid_rows_after("e1", t, "look jump")
+        seen["jump"] = rows and look_cell(st, t, "look jump", 299, 0)
+        seen["edge pixels"] = band_pixels(wid, seen["jump"], 299, 0)
+        mark = table_mark()
+        seen["edge"] = look_settled(st, look_keys(st, ["ctrl+End"], 299, 29, "look edge"), "look edge")
+        full, area = grid_item(seen["edge"], "full", None, None), grid_area(seen["edge"])
+        left = full and area and [i for i in seen["edge"].get("items", []) if i["mako"] == "cell" and i["row"] == 299 and i.get("band")
+                         and i["rect"][0] >= area[0] and i["rect"][0] + i["rect"][2] <= full["rect"][0]]
+        if left:
+            r = left[-1]["rect"]
+            seen["edge row band"] = shows(lambda: window_pixels(wid, [(int(r[0]) + 3, int(r[1]) + 3)]),
+                                          lambda v: v == [table_greys()["chrome"]], "the row's band beside the grown cell")
+        table_shot("table-look-edge", mark)
+        t, opened = table_typed(st, error, "e1", error.name)
+        if not (opened and table_reply("e1", "rows", t, "error rows")):
+            return
+        seen["error"] = look_keys(st, ["ctrl+End"], 3, 1, "look error")
+
+    def dark(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows (dark)")
+                and table_reply("e1", "cell", t, "A1's value (dark)", row=0, col=0)):
+            return
+        t = grid_click(wid, grid_probe(st, "look dark"), 4, 2)
+        g = t is not None and look_cell(st, t, "look dark C5", 4, 2)
+        if g:
+            seen["dark click"] = g
+            seen["dark pixels"] = band_pixels(wid, g, 4, 2, dark=True)
+            mark = table_mark()
+            t = grid_click(wid, g, 5, 2)
+            if t is not None and look_settled(st, look_cell(st, t, "look dark long", 5, 2), "look dark long"):
+                table_shot("table-look-long-dark", mark)
+
+    def still(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows (reduced motion)")
+                and table_reply("e1", "cell", t, "A1's value (reduced motion)", row=0, col=0)):
+            return
+        t = grid_click(wid, grid_probe(st, "look still"), 5, 2)
+        seen["still"] = t is not None and look_cell(st, t, "look still long", 5, 2)
+        if not seen["still"]:
+            return
+        seen["word"] = look_keys(st, ["Down", "Down", "Down", "Left"], 8, 1, "look still word")
+        seen["word up"] = look_keys(st, ["Up", "Up", "Up", "Right"], 5, 2, "look still back")
+        xdo("windowsize", wid, "600", "800")
+        seen["narrow"] = next((p for p in (grid_probe(st, f"look narrow {k}") for k in range(60))
+                               if (p or {}).get("view") and p["view"][0] <= 600 and grid_item(p, "full", None, None)), None)
+
+    steps_run(None, drive)
+    steps_run(None, dark, extra={"GTK_THEME": "Adwaita:dark"})
+    quiet = WORK / f"look-still-{time.time_ns()}"
+    (quiet / "gtk-3.0").mkdir(parents=True)
+    (quiet / "gtk-3.0" / "settings.ini").write_text("[Settings]\ngtk-enable-animations=false\n")
+    steps_run(None, still, extra={"XDG_CONFIG_HOME": str(quiet)})
+    label = "W7 table look"
+    g = seen.get("click") or {}
+    check(f"{label}: a click on B4 bands its row and column, B4 alone selected; its short value fits, so no box; "
+          "the status region names it and says its value",
+          grid_bands(g, 3, 1) and grid_item(g, "full", None, None) is None and g.get("said") == "B4, n3",
+          (g.get("name"), g.get("said"), [(i["row"], i["col"]) for i in g.get("items", []) if i.get("band")][:12]))
+    for key, dark in (("click pixels", False), ("dark pixels", True)):
+        greys = table_greys(dark)
+        check(f"{label}: {key}: the band is drawn in the {'dark' if dark else 'light'} --chrome grey, a cell outside it in "
+              "the --field grey (read from the screen)",
+              seen.get(key) == [greys["chrome"], greys["chrome"], greys["field"]], (seen.get(key), greys))
+    muted = table_var("muted")
+    want = muted and "rgb({},{},{})".format(*(int(muted[i:i + 2], 16) for i in (1, 3, 5)))
+    check(f"{label}: a cut cell in the band keeps its corner mark, drawn in --muted",
+          (seen.get("cut item") or {}).get("cut") is True and (seen.get("cut item") or {}).get("band") is True
+          and seen.get("cut pixel") == [want], (seen.get("cut pixel"), want))
+    ratios = {(d, ground): round(contrast(table_var("muted", d), table_var(ground, d)), 2)
+              for d in (False, True) for ground in ("field", "chrome")}
+    check(f"{label}: the cut mark's grey is at least 3:1 against the cells' and the band's grounds, light and dark",
+          all(v >= 3 for v in ratios.values()), ratios)
+    g = seen.get("keys") or {}
+    check(f"{label}: Down and Right move the band with the selection (C5)",
+          g.get("name") == "C5" and grid_bands(g, 4, 2) and g.get("said") == "C5, short4", (g.get("name"), g.get("said")))
+    g = seen.get("medium") or {}
+    full, cell = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 2, 1) or {}
+    area = grid_area(g)
+    ok = bool(full) and bool(cell) and bool(area)
+    covers = toward = False
+    w = 0
+    if ok:
+        ax, ay = (area[0] + area[2]) / 2, (area[1] + area[3]) / 2
+        fx, fy = full["rect"][0] + full["rect"][2] / 2, full["rect"][1] + full["rect"][3] / 2
+        cx, cy = cell["rect"][0] + cell["rect"][2] / 2, cell["rect"][1] + cell["rect"][3] / 2
+        x, y, w, h = full["rect"]
+        covers = x <= cell["rect"][0] + 0.5 and y <= cell["rect"][1] + 0.5 and x + w >= cell["rect"][0] + cell["rect"][2] - 0.5 \
+            and y + h >= cell["rect"][1] + cell["rect"][3] - 0.5
+        clampf = lambda v, lo, hi: max(lo, min(v, hi))
+        # Grown about the cell's own centre, then moved toward the area's
+        # centre only as far as it must to lie in the area.
+        toward = abs(x - clampf(cx - w / 2, area[0], area[2] - w)) < 1 and abs(y - clampf(cell["rect"][1], area[1], area[3] - h)) < 1 \
+            and abs(fx - ax) < abs(cx - ax) - 1
+    check(f"{label}: a value longer than its cell that fits: the cell grows over its own place, its top on its row, "
+          "wider about its own centre and moved toward the grid's centre just as far as it must to stay in view (B3 is "
+          "near the left edge), the whole value shown, not scrolling",
+          ok and full.get("text") == LOOK_MEDIUM and covers and toward and w > cell["rect"][2]
+          and full["size"][0] <= full["size"][2] and full["size"][1] <= full["size"][3] and grid_full_inside(g, full),
+          (full.get("rect"), full.get("size"), cell.get("rect"), area))
+    check(f"{label}: a value longer than the measure ({LOOK_MEASURE} characters of the cell's font) but short of filling "
+          "the view: the cell is at most the measure wide, its value wrapped there, more than one row tall, the whole "
+          "value shown",
+          ok and look_measured(full, cell, g.get("ch")) and full["rect"][3] >= 2 * 21 and full["size"][1] <= full["size"][3],
+          (full.get("rect"), full.get("size"), g.get("ch")))
+    g = seen.get("words") or {}
+    full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 12, 2) or {}, grid_area(g)
+    ok = bool(full) and bool(cell) and bool(area)
+    check(f"{label}: a 600-word value: the cell is the measure wide (0.9 of it at least, and no narrower than itself) "
+          "and the visible area's height, scrolling inside downward, not sideways, centred in the area",
+          ok and full.get("text") == LOOK_WORDS and look_measured(full, cell, g.get("ch"), area)
+          and abs(full["rect"][1] - area[1]) < 1 and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1
+          and full["size"][1] > full["size"][3] and full["size"][0] <= full["size"][2] and grid_full_inside(g, full)
+          and look_centred(full, area),
+          (full.get("rect"), full.get("size"), cell.get("rect"), area, g.get("ch")))
+    g = seen.get("para") or {}
+    full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 25, 1) or {}, grid_area(g)
+    ok = bool(full) and bool(cell) and bool(area)
+    check(f"{label}: control: B26's wrapped value would fit centred on its cell but not hanging from its top",
+          ok and cell["rect"][1] + full["rect"][3] > area[3] + 1
+          and cell["rect"][1] + cell["rect"][3] / 2 + full["rect"][3] / 2 < area[3] - 1,
+          (full.get("rect"), cell.get("rect"), area))
+    check(f"{label}: a wrapped value that fits, near the bottom (B26): the cell grows down from its row, moved up only as "
+          "far as it must: its bottom on the area's, its width the measure's at most, sideways about its own centre",
+          ok and full.get("text") == LOOK_PARA and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1
+          and full["size"][1] <= full["size"][3] and look_measured(full, cell, g.get("ch"))
+          and abs(full["rect"][0] - max(area[0], min(cell["rect"][0] + cell["rect"][2] / 2 - full["rect"][2] / 2,
+                                                       area[2] - full["rect"][2]))) < 1,
+          (full.get("rect"), full.get("size"), cell.get("rect"), area))
+    g = seen.get("shortish") or {}
+    full, cell = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 14, 1) or {}
+    check(f"{label}: a value longer than its cell but within the measure stays one line, as wide as the value",
+          bool(full) and bool(cell) and full.get("text") == LOOK_SHORTISH and full["rect"][2] > cell["rect"][2]
+          and full["rect"][3] <= 23 and full["size"][0] <= full["size"][2] and full["size"][1] <= full["size"][3]
+          and full["rect"][2] < LOOK_MEASURE * (g.get("ch") or 0) - 20,
+          (full.get("rect"), full.get("size"), cell.get("rect"), g.get("ch")))
+    for key, row, col in (("click", 3, 1), ("dark click", 4, 2)):
+        ok, looks = look_row_marked(seen.get(key) or {}, row, col)
+        check(f"{label}: {key}: the selected row's number is drawn as its column's letter: the same background and text "
+              "colour (computed), each marked on its inner edge", ok, looks)
+    g = seen.get("long") or {}
+    full = grid_item(g, "full", None, None) or {}
+    area = grid_area(g)
+    fills = bool(full) and bool(area) and look_measured(full, grid_item(g, "cell", 5, 2), g.get("ch"), area) \
+        and abs(full["rect"][1] - area[1]) < 1 and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1 and grid_full_inside(g, full) \
+        and look_centred(full, area)
+    check(f"{label}: a value too long for the grid's visible area: the cell is the measure wide (0.9 of it at least) and "
+          "the area's height, centred in the area, and the value wraps and scrolls within it; hidden from assistive "
+          "technology until it has the focus",
+          g.get("name") == "C6" and grid_bands(g, 5, 2) and full.get("text") == LOOK_LONG and fills
+          and full["size"][1] > full["size"][3] and full.get("hidden") == "true",
+          (g.get("name"), full.get("rect"), area, full.get("size"), full.get("hidden")))
+    check(f"{label}: the growth is animated: it ran its transition to its end (data-grown counted it)",
+          g.get("reduced") is False and (full.get("grown") or 0) >= 1, (g.get("reduced"), full.get("grown")))
+    st_ = seen.get("still") or {}
+    sf, sa = grid_item(st_, "full", None, None) or {}, grid_area(st_)
+    check(f"{label}: with reduced motion (GTK animations off), the cell is grown at once: its first probe after the value "
+          "sees it the area's height and the measure's width at most, centred in the area, no transition run or running",
+          st_.get("reduced") is True and bool(sa) and bool(sf) and not sf.get("growing") and sf.get("grown") == 0
+          and look_measured(sf, grid_item(st_, "cell", 5, 2), st_.get("ch"), sa)
+          and abs(sf["rect"][1] - sa[1]) < 1 and abs(sf["rect"][1] + sf["rect"][3] - sa[3]) < 1 and look_centred(sf, sa),
+          (st_.get("reduced"), sf.get("rect"), sa, sf.get("growing"), sf.get("grown")))
+    g = seen.get("word") or {}
+    full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 8, 1) or {}, grid_area(g)
+    check(f"{label}: a value of one long word (B9, LOOK_CUT) wraps at the measure, nothing overflowing sideways",
+          bool(full) and bool(area) and full.get("text", "").startswith("c" * 100)
+          and look_measured(full, cell, g.get("ch"), area) and full["size"][0] <= full["size"][2]
+          and full["size"][1] > full["size"][3] and grid_full_inside(g, full),
+          (full.get("rect"), full.get("size"), g.get("ch")))
+    g = seen.get("narrow") or {}
+    full, area = grid_item(g, "full", None, None) or {}, grid_area(g)
+    check(f"{label}: in a window whose data area is narrower than the measure, the grown cell (C6) is as wide as the area",
+          bool(full) and bool(area) and bool(g.get("ch")) and area[2] - area[0] < LOOK_MEASURE * g["ch"]
+          and abs(full["rect"][0] - area[0]) < 1 and abs(full["rect"][0] + full["rect"][2] - area[2]) < 1
+          and full["size"][0] <= full["size"][2],
+          (full.get("rect"), area, g.get("view"), g.get("ch")))
+    g = seen.get("long") or {}
+    said = g.get("said") or ""
+    check(f"{label}: the status region says the name, the first 200 characters and the length, not the whole value",
+          said == f"C6, {LOOK_LONG[:200]}…, {len(LOOK_LONG):,} characters", said[:60] + " … " + said[-40:])
+    o = seen.get("open") or {}
+    p = seen.get("paged") or {}
+    check(f"{label}: Enter puts the focus in the box, no longer hidden from assistive technology, and Page Down scrolls it",
+          (grid_item(o, "full", None, None) or {}).get("hidden") is None and bool(p), (grid_item(o, "full", None, None) or {}).get("hidden"))
+    c = seen.get("chosen") or {}
+    check(f"{label}: Ctrl+A in the box selects its text", c.get("chosen") == len(LOOK_LONG), c.get("chosen"))
+    a = (seen.get("after escape") or {}).get("detail") or {}
+    asks = seen.get("asks after escape") or []
+    check(f"{label}: Escape in the box gives the focus back to the grid and leaves the filter: Right then asks for D6, no filter ask",
+          bool(seen.get("closed")) and (a.get("row"), a.get("col")) == (5, 3) and not any("filter" in x for x in asks)
+          and (seen.get("closed") or {}).get("status", "").startswith("300 of 300 rows"),
+          (a, asks[:4], (seen.get("closed") or {}).get("status")))
+    b = seen.get("box drag") or {}
+    check(f"{label}: a drag inside the box selects its text, as in the cell, and selects no other cell: Right then asks for D6",
+          b.get("name") == "C6" and b.get("chosen", 0) > 0 and b.get("active") != "full"
+          and ((seen.get("after drag") or {}).get("detail") or {}).get("col") == 3
+          and ((seen.get("after drag") or {}).get("detail") or {}).get("row") == 5,
+          (b.get("name"), b.get("chosen"), b.get("active"), (seen.get("after drag") or {}).get("detail")))
+    d, ds = seen.get("box drag") or {}, seen.get("drag scrolled") or {}
+    df, dsf = grid_item(d, "full", None, None) or {}, grid_item(ds, "full", None, None) or {}
+    check(f"{label}: scrolling the grid under the grown cell keeps its text, its scroll and the text selected in it",
+          bool(ds) and d.get("chosen", 0) > 0 and ds.get("chosen") == d.get("chosen") and dsf.get("text") == df.get("text")
+          and (dsf.get("size") or [0] * 5)[4] == (df.get("size") or [1] * 5)[4],
+          (d.get("chosen"), ds.get("chosen"), (df.get("size") or [None] * 5)[4], (dsf.get("size") or [None] * 5)[4]))
+    w = seen.get("wheel") or []
+    scrolled = [x for x, _ in w if x]
+    check(f"{label}: the wheel over the box scrolls the box to its end, then the grid",
+          bool(w) and bool(scrolled) and bool(w[-1][1]) and w[-1][0] in (None, max(scrolled)), w[-6:])
+    e = seen.get("empty") or {}
+    check(f"{label}: an empty cell is said empty", e.get("said") == "C11, empty", e.get("said"))
+    s = seen.get("desc") or {}
+    g = seen.get("desc cell") or {}
+    row = (s.get("reply") or {}).get("row")
+    full = grid_item(g, "full", None, None) or {}
+    check(f"{label}: sorted descending by id, the selection follows its row to 294, banded there, its value boxed whole",
+          row == 294 and g.get("name") == "C295" and grid_bands(g, 294, 2) and full.get("text") == LOOK_LONG
+          and grid_full_inside(g, full), (row, g.get("name"), full.get("rect")))
+    lw, gw = table_var("line"), table_var("grid")
+    as_rgb = lambda h: h and "rgb({},{},{})".format(*(int(h[i:i + 2], 16) for i in (1, 3, 5)))
+    check(f"{label}: the band's lines are --line: its own (B2's bottom), its left edge (A2's right), its top edge (D3's "
+          "bottom, the row above B4, outside the band); a line elsewhere (C2's bottom) is --grid",
+          seen.get("lines") == [as_rgb(lw), as_rgb(lw), as_rgb(lw), as_rgb(gw)], (seen.get("lines"), lw, gw))
+    g, s1, s2 = seen.get("long") or {}, seen.get("scrolled") or {}, seen.get("scrolled back") or {}
+    m = [(grid_item(x, "full", None, None) or {}).get("measures") for x in (g, s1, s2)]
+    check(f"{label}: the box is measured once for its value, cell width and pane: scrolling the grid moves it, measuring nothing",
+          bool(s1) and bool(s2) and m[0] is not None and m[0] == m[1] == m[2], m)
+    full = grid_item(g, "full", None, None) or {}
+    check(f"{label}: the box is a region named for its cell", full.get("role") == "region" and full.get("label") == "C6, whole value",
+          (full.get("role"), full.get("label")))
+    a, b = seen.get("keys") or {}, seen.get("click") or {}
+    t1, t2 = seen.get("top") or {}, seen.get("top again") or {}
+    check(f"{label}: the status region is set only when its text changes: Up on C1 (the same cell, answered again) leaves it, "
+          "while a move changes it",
+          t2.get("said") == t1.get("said") == "C1, short299" and t1.get("saidChanges") is not None
+          and t2.get("saidChanges") == t1.get("saidChanges") and (a.get("saidChanges") or 0) > (b.get("saidChanges") or 0),
+          (t1.get("saidChanges"), t2.get("saidChanges"), b.get("saidChanges"), a.get("saidChanges")))
+    t2, j = seen.get("edge before") or {}, seen.get("jump") or {}
+    check(f"{label}: Ctrl+Down to A300 (a short value, its value answered before its row): the box is never measured "
+          "for it (no flash of the short value): it waits for the row",
+          j.get("name") == "A300" and t2.get("boxMeasures") == 0 and j.get("boxMeasures") == 0
+          and grid_item(j, "full", None, None) is None, (j.get("name"), t2.get("boxMeasures"), j.get("boxMeasures")))
+    g = seen.get("top") or {}
+    check(f"{label}: Ctrl+Up scrolls to C1: the rows that come are banded, and its short value has no box",
+          g.get("name") == "C1" and g.get("said") == "C1, short299" and grid_bands(g, 0, 2)
+          and grid_item(g, "full", None, None) is None, (g.get("name"), g.get("said")))
+    g = seen.get("edge") or {}
+    full, cell = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 299, 29) or {}
+    check(f"{label}: at the grid's bottom right the cell grows left and up, toward the centre, staying in the data area",
+          full.get("text") == LOOK_LONG and bool(cell) and full["rect"][0] < cell["rect"][0] - 1
+          and full["rect"][1] < cell["rect"][1] - 1 and grid_full_inside(g, full), (full.get("rect"), cell.get("rect"), g.get("view")))
+    check(f"{label}: beside the grown cell at the bottom right, the selected row's band still shows (a band cell left of "
+          "it is drawn in --chrome, read from the screen)", seen.get("edge row band") == [table_greys()["chrome"]],
+          (seen.get("edge row band"), full.get("rect"), g.get("ch")))
+    greys = table_greys()
+    check(f"{label}: edge pixels: the band at A300 drawn in --chrome, a cell outside it in --field",
+          seen.get("edge pixels") == [greys["chrome"], greys["chrome"], greys["field"]], seen.get("edge pixels"))
+    g = seen.get("error") or {}
+    check(f"{label}: a cell the reader can't read is said as its error", (g.get("said") or "").startswith("B4, Error: "),
+          (g.get("said") or "")[:80])
+
+
+def scenario_table_look_empty():
+    """W7 T5: when a filter leaves no row, nothing is said for a cell.
+
+    A CSV of 1,000 rows (id, name), its count held back 15 s in the
+    reader (MAKO_TEST_COUNT_DELAY_MS), so the reader is busy while the
+    user clicks B6 (its value asked for) and enters `id < 0`: the reader
+    then takes the asks together, answers the filter (no rows) first, and
+    B6's value after it (an error: its row is gone). The page drops that
+    late answer: the name box says only the column ("B") and the status
+    region says nothing."""
+    folder = table_folder()
+    csv = folder / "thousand.csv"
+    csv.write_text("id,name\n" + "".join(f"{r},name{r}\n" for r in range(1000)))
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, csv, "e1", csv.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows")):
+            return
+        g = grid_named(st, "empty before", "A1")
+        t = g and grid_click(wid, g, 5, 1)
+        if t is None:
+            return
+        seen["cell ask"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1"
+                                  and e["detail"].get("row") == 5 and e["detail"].get("col") == 1, "B6's value asked for", after=t)
+        t = grid_filter_typed(st, wid, g, "id < 0", "empty filter")
+        if t is None:
+            return
+        seen["filter ask"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "filter" in e["detail"],
+                                    "the filter asked for", after=t)
+        seen["counted"] = table_reply("e1", "counted", 0, "the held-back count", timeout=60)
+        empty = table_reply("e1", "filtered", t, "the empty filter answered", rows=0, timeout=60)
+        if not empty:
+            return
+        seen["late"] = table_reply("e1", "cell", empty["t"], "B6's value answered after the empty filter", row=5, col=1)
+        seen["after"] = next((p for p in (grid_probe(st, f"empty after {k}") for k in range(40)) if (p or {}).get("busy") == ""), None)
+
+    steps_run(None, drive, extra={"MAKO_TEST_COUNT_DELAY_MS": "15000"})
+    label = "W7 table look empty"
+    c, f, n = seen.get("cell ask"), seen.get("filter ask"), seen.get("counted")
+    check(f"{label}: control: B6's value and the filter were both asked for while the reader was busy (before the count came)",
+          bool(c) and bool(f) and bool(n) and n["t"] > f["t"] > c["t"], [x and x["t"] for x in (c, f, n)])
+    late = seen.get("late")
+    check(f"{label}: control: B6's value was answered after the empty filter (the late answer this drops)",
+          bool(late), late and late["detail"])
+    g = seen.get("after") or {}
+    check(f"{label}: with no row, the name box says only the column and the status region nothing",
+          g.get("name") == "B" and g.get("said") == "" and (g.get("status") or "").startswith("0 of"),
+          (g.get("name"), g.get("said"), g.get("status")))
 
 
 def scenario_markdown_table_links():
@@ -44408,6 +46270,20 @@ SCENARIOS = {
     "table-ways-in": scenario_table_ways_in,
     "table-json": scenario_table_json,
     "table-from-page": scenario_table_from_page,
+    "table-sort": scenario_table_sort,
+    "table-sort-keys": scenario_table_sort_keys,
+    "table-sort-refused": scenario_table_sort_refused,
+    "table-sort-scroll": scenario_table_sort_scroll,
+    "table-filter": scenario_table_filter,
+    "table-filter-refused": scenario_table_filter_refused,
+    "table-filter-cancel": scenario_table_filter_cancel,
+    "table-filter-message": scenario_table_filter_message,
+    "table-filter-like": scenario_table_filter_like,
+    "table-filter-loud": scenario_table_filter_loud,
+    "table-filter-keys": scenario_table_filter_keys,
+    "table-filter-typing": scenario_table_filter_typing,
+    "table-look": scenario_table_look,
+    "table-look-empty": scenario_table_look_empty,
     "markdown-table-links": scenario_markdown_table_links,
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,

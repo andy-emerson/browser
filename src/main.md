@@ -727,7 +727,11 @@ impl MarkdownView {
 A table's running view (W6; "A table") holds its generation, the grid's
 web view, the reader that holds the file (`grid::Reader`), and the
 reader's replies held until the grid's page is ready (`pending`, `None`
-once it is), as a terminal's session holds its shell's output.
+once it is), as a terminal's session holds its shell's output, and the
+seq of the filter its page last asked for (`filtering`): a cancel from
+the page is passed to the reader only for that filter
+(`cancels_filter`), so a page can't cancel one it never asked for, nor
+an earlier one.
 
 ```rust
 struct TableView {
@@ -735,6 +739,11 @@ struct TableView {
     view: WebView,
     reader: grid::Reader,
     pending: Option<Vec<grid::Reply>>,
+    filtering: u64,
+}
+
+fn cancels_filter(filtering: u64, seq: u64) -> bool {
+    filtering != 0 && seq == filtering
 }
 ```
 
@@ -7492,7 +7501,7 @@ impl Browser {
             }
             replies.send(ViewEvent::TableReply(reply));
         });
-        self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()) }));
+        self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()), filtering: 0 }));
         testlog::event!("entry-opened", { "entry": id, "kind": "table", "url": url, "judged": judged.is_some() });
         true
     }
@@ -7514,9 +7523,29 @@ The grid's messages: once its page says it is ready, it is sent what the
 reader has replied so far, and from then on each reply as it comes
 (`table_reply`); its background is read, for the outline, as a
 launcher's is. Its asks go to its reader. Each is logged for the tests
-(`grid-ready`, `grid-ask`), and so is each reply (`grid-reply`, what it
-answered and how many lines, not the file's text), whose time the tests
-measure a scroll by.
+(`grid-ready`, `grid-ask`, a header's sort with its column as `sort`, a
+filter with the length of its text as `filter`, not the text, and how
+many choices it carries, and a cancel as `cancel` with the filter last
+asked), and so
+is each reply (`grid-reply`, what it answered and how many lines, a
+sort's keys and the selected row's new place, a filter's rows kept and
+the table's, the columns and choices said and the unread counts, a
+question's columns and mismatches, a failure's or refusal's text, a
+stopped filter's seq; not the file's text), whose
+time the tests measure a scroll by.
+
+A sort or a filter the reader refuses (`grid::Reply::SortRefused`,
+`FilterRefused`: too large for the memory available now, Mako can't tell
+how much memory it would need, or the read failed) is said in a notice
+(`ui::NoticeKind::TableNotSorted`, `TableNotFiltered`, its text the
+reader's), whether or not the table is still focused when the answer
+comes: a first sort or filter of a large CSV file reads it whole, which
+can take seconds. A filter whose text is wrong
+(`grid::Reply::FilterFailed`) is no notice: the page's bar says it. The grid itself stays as it was. A refusal from a
+table's earlier view (the page closed or reloaded since) never gets
+here: its reader sends nothing once stopped (`grid.md`, "The reader"),
+and an event from a view that is no longer the page's is dropped as
+stale before it is handled.
 
 ```rust
 impl Browser {
@@ -7537,6 +7566,21 @@ impl Browser {
             grid::GridMessage::Cell { seq, row, col } => {
                 testlog::event!("grid-ask", { "entry": id, "seq": seq, "row": row, "col": col });
                 t.reader.ask(message);
+            }
+            grid::GridMessage::Sort { seq, col, row } => {
+                testlog::event!("grid-ask", { "entry": id, "seq": seq, "sort": col, "row": row });
+                t.reader.ask(message);
+            }
+            grid::GridMessage::Filter { seq, ref text, row, ref choose } => {
+                testlog::event!("grid-ask", { "entry": id, "seq": seq, "filter": text.chars().count(), "row": row, "choose": choose.len() });
+                t.filtering = seq;
+                t.reader.ask(message);
+            }
+            grid::GridMessage::Cancel { seq } => {
+                testlog::event!("grid-ask", { "entry": id, "seq": seq, "cancel": true, "asked": t.filtering });
+                if cancels_filter(t.filtering, seq) {
+                    t.reader.cancel(seq);
+                }
             }
         }
     }
@@ -7560,12 +7604,43 @@ impl Browser {
             grid::Reply::Cell { seq, row, col, cut, .. } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "cell", "seq": seq, "row": row, "col": col, "cut": cut });
             }
+            grid::Reply::Sorted { seq, keys, row, unread } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "sorted", "seq": seq, "keys": keys, "row": row,
+                    "unread": unread.iter().map(|u| (u.column, u.count)).collect::<Vec<_>>() });
+            }
+            grid::Reply::SortRefused { seq, message } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "sort-refused", "seq": seq, "message": message });
+            }
+            grid::Reply::Filtered { seq, rows, total, row, said, unread, .. } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "filtered", "seq": seq, "rows": rows, "total": total, "row": row,
+                    "said": said.iter().map(|s| (s.column, s.choice, s.unread, s.kept)).collect::<Vec<_>>(),
+                    "unread": unread.iter().map(|u| (u.column, u.count, u.kept)).collect::<Vec<_>>() });
+            }
+            grid::Reply::FilterAsked { seq, asked } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "filter-asked", "seq": seq,
+                    "asked": asked.iter().map(|a| (a.column, a.mismatch)).collect::<Vec<_>>() });
+            }
+            grid::Reply::FilterFailed { seq, message } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "filter-failed", "seq": seq, "message": message });
+            }
+            grid::Reply::FilterRefused { seq, message } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "filter-refused", "seq": seq, "message": message });
+            }
+            grid::Reply::FilterStopped { seq } => testlog::event!("grid-reply", { "entry": id, "type": "filter-stopped", "seq": seq }),
         }
+        let refused = match &reply {
+            grid::Reply::SortRefused { message, .. } => Some(ui::NoticeKind::TableNotSorted(message.clone())),
+            grid::Reply::FilterRefused { message, .. } => Some(ui::NoticeKind::TableNotFiltered(message.clone())),
+            _ => None,
+        };
         match &mut t.pending {
             Some(pending) => pending.push(reply),
             None => {
                 let _ = t.view.evaluate_script(&reply.script());
             }
+        }
+        if let Some(kind) = refused {
+            self.notify(kind);
         }
     }
 }
@@ -11344,6 +11419,21 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "ui-rects" => log_ui_rects(browser, message.as_str().unwrap_or("").to_string()),
         "focus-probe" => log_focus_probe(browser, message.as_str().unwrap_or("").to_string()),
         "grid" => log_grid(browser, message.as_str().unwrap_or("").to_string()),
+        "grid-key" => grid_key(browser, &message),
+        "grid-hold" | "grid-release" => {
+            let entry = message.as_str().unwrap_or("").to_string();
+            let Some(Running::Table(t)) = browser.running.get(&entry) else {
+                testlog::event!(target, { "entry": entry, "table": false });
+                return;
+            };
+            if target == "grid-hold" {
+                let held = entry.clone();
+                t.reader.hold(move || testlog::event!("grid-held", { "entry": held }));
+            } else {
+                t.reader.release();
+            }
+            testlog::event!(target, { "entry": entry, "table": true });
+        }
         "hold-pane" => {
             let hold = message.as_bool().unwrap_or(false);
             browser.pane_held.set(hold);
@@ -11793,17 +11883,69 @@ fn log_focus_probe(browser: &Browser, label: String) {
 }
 ```
 
+`grid-hold`, with a table's entry, arms that table's reader's pause
+(`grid::Reader::hold`, `grid.md`, "The reader"): its next stop check
+waits, and logs `grid-held` with the entry as it starts to, until
+`grid-release` with the same entry, a cancel or the page's closing
+lets it go. Each logs itself with the entry and whether it named a
+table.
+
+`grid-key` dispatches a keydown on the focused table's filter field,
+with the `key`, `keyCode` and `isComposing` (`composing`) given, as an
+input method's would come, and logs `grid-key` with what the event
+held once dispatched (`result`), so a scenario can see Enter ignored
+while composing. A person's keys come through `xdotool`; no input
+method runs in the test display.
+
 `grid` logs what the focused table's grid shows (W6), read by a script of
-the browser's own (`GRID`), not the grid page's: the query bar's cell
-name, value and note; the count's status; whether the grid shows its
+the browser's own (`GRID`), not the grid page's: the bar's cell name,
+the filter field's text (`filter`) and rectangle (`filter_rect`, in the
+window's coordinates, for the tests to click), the bar's message
+(`note`) and whether it is shown whole (`note_whole`: nothing of it cut
+or scrolled out of its box), its box (`note_box`: its height, its
+maximum height, its line height, its overflow, its Tab index, where its
+text starts, and where the field starts), its buttons' labels
+(`note_buttons`), the grid's top (`grid_top`), and whether it says a
+sort or filter is running (`busy`); the
+count's status; whether the grid shows its
 error page, and that page's heading, file and message; how many elements
 in the grid's drawing area are none of the page's own (`strays`: each the
 page draws carries `data-mako`, so markup in a cell's text, if it were
 ever read as markup, would show here); and each element the page draws
-that is on screen, by its `data-mako` (`cell`, `error-row`,
-`row-number`, `letter`, `name`), with its row and column, its text, whether it is
-marked cut or selected, and its rectangle as `[x, y, width, height]` in
-the window's coordinates (the view's place added), for the tests to click.
+that is on screen (in the pane, and the box `#full` beside it), by its `data-mako` (`cell`, `error-row`,
+`row-number`, `letter`; a column's header, `name`, and in it its
+`sort-button`, `name-text` and `sort-mark`; the strip that holds the
+headers, `heads` and `strip`; and `full`, the box showing the selected
+cell's whole value), with its row and column, its text, whether it is
+marked cut, selected or banded (`band`: in the selected cell's row or
+column), its `aria-sort` (a header's), `aria-label` (a header's button)
+and `aria-hidden` (`hidden`), its `role`, how often the page has
+measured it (`measures`: the box's `data-measures`), how many growths it
+has finished (`grown`: `data-grown`) and whether one is running
+(`growing`), whether it has the focus, its sizes
+(`size`: `[scrollWidth, scrollHeight, clientWidth, clientHeight,
+scrollTop]`, so a test sees the box scroll), its computed background,
+text colour and box shadow (`look`: `background`, `color`, `shadow`), so
+a test can compare a row number's highlight with a column letter's, and
+its rectangle as `[x, y, width, height]` in
+the window's coordinates (the view's place added), for the tests to click;
+whether the page asks for reduced motion (`reduced`); the status
+region's text, which a screen reader reads for the selected
+cell (`said`), how often the page has measured the box, shown or not
+(`boxMeasures`), and how many changes to it a mutation observer has seen
+since the first probe of the page installed it (`saidChanges`), so a
+test can tell it isn't set again with the same text; the length of the text selected in the page (`chosen`);
+the width of a `0` in the box's font (`ch`, measured in a span added to
+the page and removed at once), so a test can hold the box's width to the
+page's measure of characters;
+the pane's size (`view`: `[width, height]`), so a test can tell the box
+stays in it;
+and, for where the keyboard is in the page, the focused element
+(`active`: its `data-mako`, else its id or tag) and whether the document
+has the focus (`document`), so a focus on a header the strip doesn't show
+is still seen.
+Every column's header is in the page, in a strip that clips them, so a
+header counts as on screen only where the strip shows it.
 It logs `grid` with the label, or with `grid` null when the focused page
 isn't a table whose page is ready.
 
@@ -11811,19 +11953,70 @@ isn't a table whose page is ready.
 #[cfg(feature = "test-hooks")]
 const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
     const t = (s) => (q(s) ? q(s).textContent : null); const pane = q('#pane'); \
-    const box = pane ? pane.getBoundingClientRect() : null; \
-    const items = [...document.querySelectorAll('#pane [data-mako]')].filter((el) => { \
+    const box = pane ? pane.getBoundingClientRect() : null; const heads = q('#heads'); \
+    const inside = (r, b) => r.width > 0 && r.height > 0 && r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom; \
+    const items = [...document.querySelectorAll('#pane [data-mako], #full')].filter((el) => { \
         const r = el.getBoundingClientRect(); \
-        return r.width > 0 && r.height > 0 && r.right > box.left && r.left < box.right && r.bottom > box.top && r.top < box.bottom; }) \
+        return inside(r, box) && (el === heads || !heads.contains(el) || inside(r, heads.getBoundingClientRect())); }) \
       .map((el) => { const r = el.getBoundingClientRect(); \
         return { mako: el.dataset.mako, row: el.dataset.row === undefined ? null : Number(el.dataset.row), \
                  col: el.dataset.col === undefined ? null : Number(el.dataset.col), text: el.textContent, \
                  cut: el.classList.contains('cut'), selected: el.classList.contains('selected'), \
+                 band: el.classList.contains('band'), \
+                 size: [el.scrollWidth, el.scrollHeight, el.clientWidth, el.clientHeight, el.scrollTop], \
+                 hidden: el.getAttribute('aria-hidden'), role: el.getAttribute('role'), \
+                 measures: el.dataset.measures === undefined ? null : Number(el.dataset.measures), \
+                 grown: el.dataset.grown === undefined ? null : Number(el.dataset.grown), \
+                 growing: el.classList.contains('grow'), \
+                 sort: el.getAttribute('aria-sort'), label: el.getAttribute('aria-label'), \
+                 focused: document.activeElement === el, \
+                 look: (({ backgroundColor, color, boxShadow }) => ({ background: backgroundColor, color, shadow: boxShadow }))(getComputedStyle(el)), \
                  rect: [r.x, r.y, r.width, r.height] }; }); \
-    return { name: t('#name'), value: t('#value'), note: t('#note'), status: t('#status'), \
+    return { active: document.activeElement ? (document.activeElement.dataset.mako || document.activeElement.id || document.activeElement.tagName) : null, \
+             document: document.hasFocus(), name: t('#name'), filter: q('#filter') ? q('#filter').value : null, \
+             filter_rect: q('#filter') ? (({ x, y, width, height }) => [x, y, width, height])(q('#filter').getBoundingClientRect()) : null, \
+             note: t('#note'), note_whole: q('#note') ? q('#note').scrollWidth <= q('#note').clientWidth && q('#note').scrollHeight <= q('#note').clientHeight : null, \
+             note_box: q('#note') ? { height: q('#note').getBoundingClientRect().height, max: parseFloat(getComputedStyle(q('#note')).maxHeight), \
+                                      line: parseFloat(getComputedStyle(q('#note')).lineHeight), overflow: getComputedStyle(q('#note')).overflowY, \
+                                      tab: q('#note').getAttribute('tabindex'), left: q('#note').textContent ? Math.round(q('#note').getBoundingClientRect().left + parseFloat(getComputedStyle(q('#note')).paddingLeft)) : null, \
+                                      field: q('#filter') ? Math.round(q('#filter').getBoundingClientRect().left) : null } : null, \
+             grid_top: q('#grid') ? q('#grid').getBoundingClientRect().top : null, \
+             note_buttons: [...document.querySelectorAll('#note button')].map((b) => b.textContent), \
+             busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \
+             said: t('#said'), reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, boxMeasures: q('#full') ? Number(q('#full').dataset.measures) : null, saidChanges: (() => { const s = q('#said'); if (!s) return null; \
+                 if (!s.makoCount) { s.makoCount = { n: 0 }; new MutationObserver((m) => { s.makoCount.n += m.length; }) \
+                 .observe(s, { childList: true, characterData: true, subtree: true }); } return s.makoCount.n; })(), chosen: String(getSelection()).length, \
+             ch: q('#full') ? (() => { const s = document.createElement('span'); const f = getComputedStyle(q('#full')); \
+                 for (const k of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontStretch']) s.style[k] = f[k]; \
+                 s.style.position = 'absolute'; s.style.whiteSpace = 'pre'; s.textContent = '0'.repeat(100); document.body.appendChild(s); \
+                 const w = s.getBoundingClientRect().width / 100; s.remove(); return w; })() : null, view: pane ? [pane.clientWidth, pane.clientHeight] : null, \
              strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, items }; })()";
+
+#[cfg(feature = "test-hooks")]
+fn grid_key(browser: &mut Browser, message: &serde_json::Value) {
+    let label = message.get("label").and_then(|l| l.as_str()).unwrap_or("").to_string();
+    let init = serde_json::json!({
+        "key": message.get("key").and_then(|k| k.as_str()).unwrap_or(""),
+        "keyCode": message.get("keyCode").and_then(|k| k.as_u64()).unwrap_or(0),
+        "isComposing": message.get("composing").and_then(|c| c.as_bool()).unwrap_or(false),
+        "bubbles": true,
+        "cancelable": true,
+    });
+    let Some(Running::Table(t)) = browser.focused().and_then(|id| browser.running.get(&id)) else {
+        testlog::event!("grid-key", { "label": label, "sent": false });
+        return;
+    };
+    let script = format!(
+        "(() => {{ const f = document.getElementById('filter'); if (!f) return null; \
+         const e = new KeyboardEvent('keydown', {init}); const sent = f.dispatchEvent(e); \
+         return {{ sent, keyCode: e.keyCode, composing: e.isComposing }}; }})()"
+    );
+    let _ = t.view.evaluate_script_with_callback(&script, move |done| {
+        testlog::event!("grid-key", { "label": label, "sent": true, "result": done });
+    });
+}
 
 #[cfg(feature = "test-hooks")]
 fn log_grid(browser: &mut Browser, label: String) {
@@ -11843,12 +12036,20 @@ fn log_grid(browser: &mut Browser, label: String) {
     };
     let _ = view.evaluate_script_with_callback(GRID, move |json| {
         let mut grid: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-        if let Some(items) = grid.get_mut("items").and_then(|i| i.as_array_mut()) {
-            for item in items {
-                if let Some([x, y, ..]) = item.get_mut("rect").and_then(|r| r.as_array_mut()).map(Vec::as_mut_slice) {
-                    *x = serde_json::json!(x.as_f64().unwrap_or(0.0) + place.x as f64);
-                    *y = serde_json::json!(y.as_f64().unwrap_or(0.0) + place.y as f64);
+        let mut rects: Vec<&mut serde_json::Value> = Vec::new();
+        if let Some(map) = grid.as_object_mut() {
+            for (key, value) in map.iter_mut() {
+                match (key.as_str(), value) {
+                    ("filter_rect", rect) => rects.push(rect),
+                    ("items", serde_json::Value::Array(items)) => rects.extend(items.iter_mut().filter_map(|i| i.get_mut("rect"))),
+                    _ => {}
                 }
+            }
+        }
+        for rect in rects {
+            if let Some([x, y, ..]) = rect.as_array_mut().map(Vec::as_mut_slice) {
+                *x = serde_json::json!(x.as_f64().unwrap_or(0.0) + place.x as f64);
+                *y = serde_json::json!(y.as_f64().unwrap_or(0.0) + place.y as f64);
             }
         }
         testlog::event!("grid", { "label": label, "entry": id, "grid": grid });

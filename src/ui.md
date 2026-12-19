@@ -3869,6 +3869,17 @@ Today's kinds:
   its question is still the asking page's current one
   (`NoticeConditions`' `asks`), so a newer question from the page, its
   page stopping, or its answer takes it away. One per question.
+- **`TableNotSorted`**: a table's sort was refused (W7, D256): the table
+  is too large to sort in the memory available now, Mako can't tell how
+  much memory it would need, or its whole read failed. Its text is the
+  reader's (`table::NotHeld::message`), naming the file: "big.csv is too
+  large to sort or filter in the memory available now.", or for a failed
+  read "big.csv couldn't be sorted or filtered: " and the error. The grid stays
+  as it was, unsorted or in the order it had. Acknowledge-only.
+- **`TableNotFiltered`**: a table's filter was refused (W7, D256), for
+  the same reasons and with the same texts as `TableNotSorted`. The grid
+  stays as it was: its rows, its order, and the bar's text. A filter
+  whose text is wrong isn't a notice; the grid's bar says it.
 
 A kind with a condition tells of a state, so one of it is open at a
 time: adding another while one is open adds nothing (`Notices::add`).
@@ -3905,6 +3916,8 @@ pub enum NoticeKind {
     ShellFellBack { shell: String, why: String, fallback: String },
     SettingMissing(Missing),
     FileLinkAsk { page: String, seq: u64, site: String, shown: String },
+    TableNotSorted(String),
+    TableNotFiltered(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3976,6 +3989,8 @@ impl NoticeKind {
             NoticeKind::ShellFellBack { .. } => "The Shell setting couldn't be run",
             NoticeKind::SettingMissing(_) => "A setting was missing",
             NoticeKind::FileLinkAsk { .. } => "A page links to a file on this computer",
+            NoticeKind::TableNotSorted(_) => "A table couldn't be sorted",
+            NoticeKind::TableNotFiltered(_) => "A table couldn't be filtered",
         }
     }
 
@@ -4000,6 +4015,7 @@ impl NoticeKind {
                 m.safer_label()
             ),
             NoticeKind::FileLinkAsk { site, shown, .. } => format!("{site} links to {shown}. Open it?"),
+            NoticeKind::TableNotSorted(text) | NoticeKind::TableNotFiltered(text) => text.clone(),
         }
     }
 
@@ -4047,6 +4063,8 @@ impl NoticeKind {
             | NoticeKind::SignInSent { .. }
             | NoticeKind::ShellFellBack { .. }
             | NoticeKind::FileLinkAsk { .. } => SettingsTab::General,
+            | NoticeKind::TableNotSorted(_)
+            | NoticeKind::TableNotFiltered(_) => SettingsTab::General,
         }
     }
 
@@ -4091,6 +4109,8 @@ impl NoticeKind {
             NoticeKind::ShellFellBack { .. } => "shell-fell-back",
             NoticeKind::SettingMissing(_) => "setting-missing",
             NoticeKind::FileLinkAsk { .. } => "file-link-ask",
+            NoticeKind::TableNotSorted(_) => "table-not-sorted",
+            NoticeKind::TableNotFiltered(_) => "table-not-filtered",
         }
     }
 }

@@ -54,6 +54,31 @@ arrow-csv = "60"
 arrow-json = "60"
 arrow-ipc = { version = "60", features = ["lz4", "zstd"] }
 parquet = { version = "60", default-features = false, features = ["arrow", "snap", "brotli", "flate2-zlib-rs", "lz4", "zstd"] }
+# The whole table's sort and filter (src/table.md, "The whole table"; W7):
+# Arrow's comparison and sort kernels, its join of a column's batches, and
+# its bitmaps for a filter's true and false rows. Already in the tree
+# through arrow-array, arrow-cast, arrow-ipc and parquet.
+arrow-buffer = "60"
+arrow-ord = "60"
+arrow-select = "60"
+# The filter's text (src/table.md, "The filter's text"; D253): SQL read
+# by sqlparser's generic dialect, with its default features (std, and
+# recursive-protection, which grows the stack of its own recursive
+# parse). LIKE runs on arrow-string's kernels, the version of the Arrow
+# crates above.
+arrow-string = "60"
+sqlparser = "0.64"
+# The estimate's own read of a Parquet dictionary page (src/table.md,
+# "Reading page headers"), decompressed with at most the size its header
+# gives: Parquet's own decoders read GZIP, Brotli and LZ4 frames to the
+# end before checking; Brotli's large-window streams (not in RFC 7932,
+# which Parquet names) are refused. The versions and features Parquet
+# already has.
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+brotli-decompressor = { version = "6.2", default-features = false, features = ["std"] }
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame"] }
+snap = "1"
+zstd = { version = "0.14", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
@@ -110,6 +135,9 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 muda = { version = "0.21.2", default-features = false }
 
 [dev-dependencies]
+# Test-only: Brotli streams to decode (src/table.tests.md). Already in
+# the tree through parquet.
+brotli = { version = "9", default-features = false, features = ["std"] }
 regex = "1"
 # Test-only: fast substring search of the built binary (tests/test_hooks.rs).
 # Already in the tree through regex.

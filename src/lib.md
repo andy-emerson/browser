@@ -44,7 +44,9 @@ so each declaration names its generated file.
   shown made inert, paging, and the reader thread each grid has.
 - `table`: the table viewer's reading layer (`table.md`): a CSV, Parquet,
   newline-delimited JSON or Arrow IPC file opened for its column names and
-  types, a range of rows as display text, and one cell's value.
+  types, a range of rows as display text, and one cell's value; and the
+  whole table, read when it fits in the memory available, sorted and
+  filtered as lists of row numbers.
 
 ```rust
 #[path = "../tangled/grid.rs"]
