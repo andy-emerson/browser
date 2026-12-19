@@ -43484,7 +43484,7 @@ def scenario_table_json():
     folder = table_folder()
     rows = '{"id":1,"name":"Ann"}\n{"id":2,"name":"Bo"}\n{"id":3,"name":"Cy"}\n'
     js, jl = folder / "people.json", folder / "people.jsonl"
-    js.write_text(rows)
+    js.write_text('{"id":1,"name":"Ann"}\n{"id":2,"name":"Bo"}\n{"id":3,"zone":"S","age":4,"name":"Cy"}\n')
     jl.write_text(rows)
     csv = folder / "people.csv"
     csv.write_text("id,name\n1,Ann\n")
@@ -43615,6 +43615,9 @@ def scenario_table_json():
     check(f"{label}: Open as Table from the menu shows the JSON page in the grid, on the same address",
           bool(seen.get("menu chose")) and bool(seen.get("menu grid")) and grid_cells(g).get((0, 1)) == "Ann",
           grid_cells(g))
+    heads = [t for _, t in sorted((c, t) for (_, c), t in grid_cells(g, "name-text").items())]
+    check(f"{label}: newline-delimited JSON's columns are in the order first seen (a later line's new keys as it writes them)",
+          heads == ["id", "name", "zone", "age"], heads)
     check(f"{label}: the menu greys Open as Table on the page once it is a table, and on a CSV's grid",
           (seen.get("item after") or {}).get("disabled") is True and (seen.get("csv item") or {}).get("disabled") is True
           and bool(seen.get("csv")), (seen.get("item after"), seen.get("csv item")))

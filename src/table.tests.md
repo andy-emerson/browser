@@ -863,6 +863,18 @@ fn a_json_first_line_over_a_megabyte_opens() {
 }
 ```
 
+```rust
+#[test]
+fn json_lines_columns_are_in_the_order_first_seen() {
+    let dir = folder("ndjsonorder");
+    let path = dir.join("order.json");
+    std::fs::write(&path, "{\"z\":1,\"m\":2}\n{\"q\":3,\"z\":4}\n\n{\"c\":{\"b\":5},\"a\":6}\n").unwrap();
+    let t = Table::open(&path).unwrap();
+    let names: Vec<_> = t.schema().fields().iter().map(|f| f.name().clone()).collect();
+    assert_eq!(names, ["z", "m", "q", "c", "a"]);
+}
+```
+
 ## One array of objects
 
 A JSON file whose top level is an array of objects opens as a table, one

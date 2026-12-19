@@ -765,8 +765,7 @@ impl Text {
             format.infer_schema(sample, None)?.0
         } else {
             let schema = arrow_json::reader::infer_json_schema(sample, None)?.0;
-            file.seek(SeekFrom::Start(origin.offset))?;
-            in_file_order(schema, &file)?
+            first_seen_order(schema, sample)
         };
         Ok(Text::made(file, if csv { Shape::Csv } else { Shape::Lines }, separator, &schema, header.unwrap_or(origin)))
     }
@@ -807,27 +806,17 @@ after its parent's, so it can't move a field ahead of where its own key
 stands.
 
 ```rust
-fn in_file_order(schema: Schema, file: &File) -> Result<Schema> {
-    let mut lines = BufReader::new(file.take(1 << 20));
-    let mut bytes = Vec::new();
-    while bytes.iter().all(u8::is_ascii_whitespace) {
-        bytes.clear();
-        if lines.read_until(b'\n', &mut bytes)? == 0 {
-            break;
+fn first_seen_order(schema: Schema, sample: &[u8]) -> Schema {
+    let mut order = std::collections::HashMap::<String, usize>::new();
+    for line in sample.split(|&b| b == b'\n') {
+        for key in keys_in_order(&String::from_utf8_lossy(line)) {
+            let next = order.len();
+            order.entry(key).or_insert(next);
         }
     }
-    let first = String::from_utf8_lossy(&bytes);
-    let at = |name: &str| {
-        let quoted = serde_json::to_string(name).unwrap_or_default();
-        first
-            .match_indices(quoted.as_str())
-            .map(|(i, _)| i)
-            .find(|&i| first[i + quoted.len()..].trim_start().starts_with(':'))
-            .unwrap_or(usize::MAX)
-    };
     let mut fields: Vec<_> = schema.fields().iter().cloned().collect();
-    fields.sort_by_key(|f| at(f.name()));
-    Ok(Schema::new(fields))
+    fields.sort_by_key(|f| order.get(f.name()).copied().unwrap_or(usize::MAX));
+    Schema::new(fields)
 }
 ```
 
