@@ -2646,6 +2646,24 @@ impl SavedStore {
 it has been made this run, without making it (a run that was never
 trusted needn't start one to delete files).
 
+```rust
+const OLD_ICONS_FOLDER: &str = "icons";
+
+impl SavedStore {
+    pub fn forget_old_icons(&self) -> Result<(), String> {
+        let old = self.dir.join(OLD_ICONS_FOLDER);
+        let removed = match std::fs::symlink_metadata(&old) {
+            Err(_) => return Ok(()),
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&old),
+            Ok(_) => std::fs::remove_file(&old),
+        };
+        removed.map_err(|e| e.to_string())?;
+        testlog::event!("old-icons-deleted", {});
+        Ok(())
+    }
+}
+```
+
 
 A drop on a web page works only on an element that takes it (D97, D144):
 a navigation of the view to exactly the address dropped is refused, once,

@@ -38326,11 +38326,28 @@ def scenario_history_clear():
     is back on Clear History. The question gives the keyboard to Cancel.
     Clear, then Clear, empties the list, removes history.toml, greys the
     button and leaves the keyboard on the filter; a second press asks
-    nothing. The bar's last button stays ☰ (the gear is hidden)."""
+    nothing. The bar's last button stays ☰ (the gear is hidden).
+
+    The icons earlier versions saved (web-data/icons: WebKitGTK's
+    WebpageIcons.db on Linux, PNGs on macOS) are deleted at launch, and an
+    icons folder made again while running is deleted by Clear; a sibling
+    file and folder in web-data are left as they were."""
     label = "history clear"
     u = lambda n: TABS_BASE + n  # noqa: E731
     data = WORK / f"history-clear-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", u("open"), "page"), None)])
+    web = data / "web-data"
+    old_icons = web / "icons"
+
+    def plant_icons():
+        old_icons.mkdir(parents=True, exist_ok=True)
+        (old_icons / "WebpageIcons.db").write_bytes(b"SQLite format 3\x00")
+        (old_icons / "https%3A%2F%2Fexample.com.png").write_bytes(b"\x89PNG\r\n")
+    plant_icons()
+    (web / "keep.txt").write_text("keep")
+    (web / "icons.bak").mkdir()
+    (web / "icons.bak" / "WebpageIcons.db").write_text("keep")
+    keep = {k: v for k, v in tree(web).items() if not (k == "icons" or k.startswith("icons/"))}
     now = int(time.time())
     stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
     (data / "history.toml").write_text(
@@ -38343,6 +38360,9 @@ def scenario_history_clear():
         wid = window_id()
         if not (wid and bar_ready()):
             return
+        s["launch_gone"] = not os.path.lexists(old_icons)
+        plant_icons()
+        s["replanted"] = (old_icons / "WebpageIcons.db").is_file()
         click_field(wid)
         s["t0"] = t = time.time()
         xdo("key", "ctrl+h")
@@ -38415,6 +38435,7 @@ def scenario_history_clear():
                     lambda r: ((r or {}).get("clear-history-yes") or {}).get("visible") is True, "Clear is there")
         s["t_do"] = t = pane_click(wid, raw, "clear-history-yes")
         s["cleared"] = t and logged(is_event("cleared", what="history", ok=True), "the history cleared", after=t)
+        s["clear_gone"] = s["cleared"] and not os.path.lexists(old_icons)
         s["empty"] = s["cleared"] and tab_sent("history", t, "the History list empty",
                                                lambda d: (d.get("history") or {}).get("total") == 0 and not history_shown(d))
         s["grey"] = s["empty"] and shows(lambda: pane_raw(st, f"clear grey {time.time_ns()}"),
@@ -38460,6 +38481,15 @@ def scenario_history_clear():
           [e["detail"].get("message") for e in ev if e["event"] == "pane-message"])
     check(f"{label}: history.toml is gone, the filter has the keyboard, and a second press asks nothing",
           hist == "" and bool(s.get("grey")) and bool(s.get("again_ask")) and len(cleared_n) == 1 and again == [], (hist, again))
+    check(f"{label}: the old saved icons folder is deleted at launch", s.get("launch_gone") is True,
+          sorted(p.name for p in web.iterdir()) if web.exists() else None)
+    check(f"{label}: control: the icons folder was planted again while running", s.get("replanted") is True)
+    check(f"{label}: Clear deletes the old saved icons folder planted while running", s.get("clear_gone") is True,
+          sorted(p.name for p in web.iterdir()) if web.exists() else None)
+    after = tree(web)
+    check(f"{label}: deleting the old icons touches nothing else in web-data",
+          {k: after.get(k) for k in keep} == keep and len(keep) == 3,
+          [k for k in keep if after.get(k) != keep[k]])
     bar = s.get("bar") or {}
     menu, icon = bar.get("button#menu") or {}, bar.get("svg#menu-icon") or {}
     check(f"{label}: Linux's last button stays ☰, named Menu, with no gear in the bar, hidden or not",

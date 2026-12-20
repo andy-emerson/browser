@@ -999,6 +999,9 @@ impl Browser {
             stores: Rc::default(),
             governing: Rc::default(),
         };
+        if let Err(e) = maker.saved.forget_old_icons() {
+            eprintln!("the old saved icons couldn't be deleted: {e}");
+        }
         let mut browser = Browser {
             window,
             container,
@@ -9871,7 +9874,11 @@ impl Browser {
             eprintln!("the history couldn't be cleared: {e}");
             self.ui.set_pane_notice(format!("Your history couldn't be cleared ({e})."));
         }
-        testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() });
+        let icons = self.maker.saved.forget_old_icons();
+        if let Err(e) = &icons {
+            eprintln!("the old saved icons couldn't be deleted: {e}");
+        }
+        testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() && icons.is_ok() });
         self.push_pane();
     }
 
