@@ -250,10 +250,12 @@ body { display: flex; flex-direction: column; }
   // most one ask may hold (grid::MAX_ASK_ROWS, grid::MAX_ASK_COLUMNS).
   const MARGIN_ROWS = 20, MARGIN_COLS = 2, MAX_ROWS = 200, MAX_COLS = 100;
   const KEEP = 4000;
-  // A grown cell's widest, in ch of its font: past a readable line's length the eye loses its place.
+  // A grown cell's widest in a wide view, in ch of its font: past a readable line's length the eye loses its place.
   // A ch is a "0"'s width and the 70 include the cell's padding: about 68 zeros of text, or 76 to 80
   // characters of proportional text, whose letters are mostly narrower.
   const MEASURE = 70;
+  // A grown cell's widest, as a share of the data area's width: keeps its row's band visible on both sides in a narrow view.
+  const AREA_SHARE = 0.6;
 
   let columns = [], lefts = [0], numWidth = 48, format = "";
   // total: the row count once known; end: where a read found the end
@@ -514,7 +516,7 @@ body { display: flex; flex-direction: column; }
         box.style.width = "max-content";
         box.style.height = "auto";
         box.style.minWidth = Math.min(at.w, areaW) + "px";
-        box.style.maxWidth = `min(${areaW}px, max(${at.w}px, ${MEASURE}ch))`;
+        box.style.maxWidth = `min(${areaW}px, max(${at.w}px, min(${MEASURE}ch, ${AREA_SHARE * areaW}px)))`;
         box.style.minHeight = ROW + "px";
         box.style.maxHeight = areaH + "px";
         box.style.textAlign = columns[held.col].numeric ? "right" : "";
