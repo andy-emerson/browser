@@ -11261,7 +11261,7 @@ fn each_command_has_its_key_on_each_system() {
         (ShowFavorites, k(c('b'), "ctrl")),
         (ToggleLaneFavorite, k(c('d'), "ctrl+shift")),
         (TogglePreview, k(c('p'), "ctrl+shift")),
-        (DownloadMarkdown, k(c('s'), "ctrl")),
+        (SaveAs, k(c('s'), "ctrl")),
         (Quit, k(c('q'), "ctrl")),
     ];
     let mac = [
@@ -11292,7 +11292,7 @@ fn each_command_has_its_key_on_each_system() {
         (ShowFavorites, k(c('b'), "cmd+alt")),
         (ToggleLaneFavorite, k(c('d'), "cmd+shift")),
         (TogglePreview, k(c('p'), "cmd+shift")),
-        (DownloadMarkdown, k(c('s'), "cmd")),
+        (SaveAs, k(c('s'), "cmd")),
         (Quit, k(c('q'), "cmd")),
     ];
     assert_eq!(mac.len(), Command::ALL.len() - 3, "the menus' own two items have no key (T9), nor has Open as Table (W6)");
@@ -11702,7 +11702,7 @@ fn the_menus_are_d180s_on_each_system() {
     assert_eq!(
         flat(System::Mac),
         [
-            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, DownloadMarkdown, Print]),
+            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, SaveAs, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious, UseSelectionForFind]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview, OpenAsTable]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
@@ -11713,7 +11713,7 @@ fn the_menus_are_d180s_on_each_system() {
     assert_eq!(
         flat(System::Linux),
         [
-            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, DownloadMarkdown, Print]),
+            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, SaveAs, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview, OpenAsTable]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
@@ -11921,7 +11921,7 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
     use Command::*;
     let web = [
         Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize, ToggleFavorite,
-        ToggleLaneFavorite, TogglePreview, DownloadMarkdown, OpenAsTable,
+        ToggleLaneFavorite, TogglePreview, SaveAs, OpenAsTable,
     ];
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
@@ -12338,7 +12338,7 @@ fn the_popup_is_sent_the_items_for_the_kind_greyed_by_the_moment() {
     assert!(sub(&page, "History").contains(&"back") && g.contains(&"back"), "Back is there, greyed: nothing before ({g:?})");
     assert!(sub(&page, "View").contains(&"reload") && sub(&page, "View").contains(&"zoom-in") && sub(&page, "View").contains(&"actual-size"));
     assert!(g.contains(&"actual-size") && g.contains(&"stop"), "at the default zoom, not loading: greyed ({g:?})");
-    assert!(!sub(&page, "View").contains(&"toggle-preview") && !sub(&page, "File").contains(&"download-markdown"));
+    assert!(!sub(&page, "View").contains(&"toggle-preview") && !sub(&page, "File").contains(&"save-as"));
     ui.bar(
         BarPage { url: "file:///home/a/notes.md".into(), markdown: true, markdown_mode: Some(Mode::Preview), ..BarPage::default() },
         false,
@@ -12347,7 +12347,7 @@ fn the_popup_is_sent_the_items_for_the_kind_greyed_by_the_moment() {
     let (_, md, _) = menu(&ui, System::Linux);
     let md = names(&md);
     assert!(sub(&md, "View").contains(&"toggle-preview"), "a Markdown page: the Edit/Preview toggle ({md:?})");
-    assert!(sub(&md, "File").contains(&"download-markdown"), "a Markdown page: Download Markdown ({md:?})");
+    assert!(sub(&md, "File").contains(&"save-as"), "a Markdown page: Save As… ({md:?})");
     let (_, md_subs, _) = menu(&ui, System::Linux);
     let g = greyed(&md_subs);
     assert_eq!(sub(&md, "Edit"), ["find", "find-next", "find-previous"], "Edit is shown on a Markdown page ({md:?})");

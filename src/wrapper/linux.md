@@ -2093,6 +2093,64 @@ fn any_case(text: &str) -> String {
 }
 ```
 
+## The save panel
+
+A Markdown page's Save As… (`main.md`, "Save As") opens GTK's own file
+chooser for saving (`GtkFileChooserDialog`, `FileChooserAction::Save`),
+over the browser's window and modal to it, as a GNOME app's Save As asks:
+in `folder` (the downloads folder from Settings), with `name` (the file's
+own name) in its name field, any file shown, and its own question before
+it replaces a file already there (`do-overwrite-confirmation`). As the
+file picker above, it is shown, not run. Its answer comes through its
+`response` signal: the file's path for Save, none for Cancel, Escape or
+the window closed; it is destroyed then, and the answer handed on
+(`done`). One at a time (`SAVING`): a second Save As while one is up does
+nothing, logs that it was skipped, and says so (`false`). The test log has
+`save-panel` as it shows (`open`, with the folder and the name) and as it
+is answered (`closed`, with the file's path, or none).
+
+```rust
+thread_local! {
+    static SAVING: Cell<bool> = const { Cell::new(false) };
+}
+
+impl Container {
+    pub fn choose_save(&self, title: &str, folder: Option<&Path>, name: &str, done: impl Fn(Option<PathBuf>) + 'static) -> bool {
+        if SAVING.with(Cell::get) {
+            crate::testlog::event!("save-panel", { "state": "skipped" });
+            return false;
+        }
+        let parent = self.fixed.toplevel().and_then(|t| t.downcast::<gtk::Window>().ok());
+        let dialog = gtk::FileChooserDialog::with_buttons(
+            Some(title),
+            parent.as_ref(),
+            gtk::FileChooserAction::Save,
+            &[("_Cancel", gtk::ResponseType::Cancel), ("_Save", gtk::ResponseType::Accept)],
+        );
+        dialog.set_modal(true);
+        dialog.set_do_overwrite_confirmation(true);
+        dialog.set_create_folders(true);
+        if let Some(folder) = folder {
+            dialog.set_current_folder(folder);
+        }
+        dialog.set_current_name(name);
+        dialog.connect_response(move |d, response| {
+            let file = if response == gtk::ResponseType::Accept { d.filename() } else { None };
+            let path = file.as_ref().map(|p| p.display().to_string());
+            crate::testlog::event!("save-panel", { "state": "closed", "path": path });
+            SAVING.with(|c| c.set(false));
+            // SAFETY: the dialog is ours, made above, and nothing reads it after.
+            unsafe { d.destroy() };
+            done(file);
+        });
+        SAVING.with(|c| c.set(true));
+        dialog.show();
+        crate::testlog::event!("save-panel", { "state": "open", "folder": folder.map(|f| f.display().to_string()), "name": name });
+        true
+    }
+}
+```
+
 ## The keys
 
 The browser's keys (D166) are read here, from GTK's key presses: each
@@ -3675,7 +3733,7 @@ the engine's: a Markdown page's text downloaded (W5, `wrapper/mod.md`,
 
 ```rust
 impl Downloads {
-    pub fn number(&self) -> u64 {
+    fn number(&self) -> u64 {
         let id = self.next.get();
         self.next.set(id + 1);
         id
@@ -3933,7 +3991,7 @@ impl Reply {
                 authenticate(&request, credential.as_ref());
             }
             Reply::Unsaved(answered) => answered(match pressed {
-                Pressed::Ok => Unsaved::Download,
+                Pressed::Ok => Unsaved::SaveAs,
                 Pressed::Other => Unsaved::Discard,
                 Pressed::Cancel => Unsaved::Cancel,
             }),
@@ -4474,7 +4532,7 @@ pub fn ask_unsaved(view: &WebView, question: &Question, answered: Box<dyn FnOnce
         heading: question.heading.clone(),
         text: question.text.clone(),
         fields: Vec::new(),
-        ok: mako::viewer::editor::DOWNLOAD,
+        ok: mako::viewer::editor::SAVE_AS,
         cancel: Some(mako::viewer::editor::CANCEL),
         other: Some(mako::viewer::editor::DISCARD),
         reply: Some(Reply::Unsaved(answered)),

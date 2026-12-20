@@ -1809,6 +1809,63 @@ impl Container {
 }
 ```
 
+## The save panel
+
+A Markdown page's Save As… (`main.md`, "Save As") opens AppKit's own save
+panel (`NSSavePanel`), run as a sheet on the browser's window
+(`beginSheetModalForWindow:completionHandler:`), as a Mac document app's
+Save As does: in `folder` (the downloads folder from Settings,
+`setDirectoryURL:`), with `name` (the file's own name,
+`setNameFieldStringValue:`), titled (`setTitle:`) but with no message,
+as TextEdit's sheet has none, New Folder offered, and no file types set,
+so the name is kept as typed. The panel asks itself before it replaces a
+file already there. Its answer comes to the completion handler: the
+file's path for `NSModalResponseOK` (1), if its URL is a file's, none
+otherwise; it is handed on (`done`). One sheet at a time on the window
+(`attachedSheet`): a second Save As while one is up does nothing, logged
+as skipped, and says so (`false`). Public API only (D160). The test log
+has `save-panel` as it shows (`open`) and as it is answered (`closed`).
+
+Unchecked on a Mac: all of it, written from Apple's documentation.
+
+```rust
+impl Container {
+    pub fn choose_save(&self, title: &str, folder: Option<&Path>, name: &str, done: impl Fn(Option<PathBuf>) + 'static) -> bool {
+        let window = self.window.ns_window() as *mut AnyObject;
+        let sheet: *mut AnyObject = unsafe { msg_send![window, attachedSheet] };
+        if !sheet.is_null() {
+            crate::testlog::event!("save-panel", { "state": "skipped" });
+            return false;
+        }
+        unsafe {
+            let panel: Retained<AnyObject> = msg_send![objc2::class!(NSSavePanel), savePanel];
+            let _: () = msg_send![&*panel, setCanCreateDirectories: true];
+            let _: () = msg_send![&*panel, setTitle: &*NSString::from_str(title)];
+            let _: () = msg_send![&*panel, setNameFieldStringValue: &*NSString::from_str(name)];
+            if let Some(folder) = folder {
+                let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&folder.to_string_lossy()), true);
+                let _: () = msg_send![&*panel, setDirectoryURL: &*url];
+            }
+            let answered = panel.clone();
+            let handler = RcBlock::new(move |response: isize| {
+                let file = if response == 1 {
+                    let url: *mut NSURL = msg_send![&*answered, URL];
+                    url.as_ref().filter(|u| u.isFileURL()).and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string()))
+                } else {
+                    None
+                };
+                let path = file.as_ref().map(|p| p.display().to_string());
+                crate::testlog::event!("save-panel", { "state": "closed", "path": path });
+                done(file);
+            });
+            let _: () = msg_send![&*panel, beginSheetModalForWindow: window, completionHandler: &*handler];
+        }
+        crate::testlog::event!("save-panel", { "state": "open", "folder": folder.map(|f| f.display().to_string()), "name": name });
+        true
+    }
+}
+```
+
 ## The keys
 
 The browser's keys are its menu items' key equivalents here (under "The
@@ -3685,7 +3742,7 @@ the engine's, as on Linux (W5's Markdown downloads, `wrapper/mod.md`,
 
 ```rust
 impl Downloads {
-    pub fn number(&self) -> u64 {
+    fn number(&self) -> u64 {
         let id = self.next.get();
         self.next.set(id + 1);
         id
@@ -5430,7 +5487,7 @@ impl Reply {
                 _ => done.call((SIGN_IN_CANCELLED, std::ptr::null_mut())),
             },
             Reply::Unsaved(answered) => answered(match pressed {
-                Pressed::Ok => Unsaved::Download,
+                Pressed::Ok => Unsaved::SaveAs,
                 Pressed::Other => Unsaved::Discard,
                 Pressed::Cancel => Unsaved::Cancel,
             }),
@@ -6550,7 +6607,7 @@ pub fn ask_unsaved(view: &WebView, question: &Question, answered: Box<dyn FnOnce
         heading: NSString::from_str(&question.heading),
         text: NSString::from_str(&question.text),
         fields: Vec::new(),
-        ok: mako::viewer::editor::DOWNLOAD,
+        ok: mako::viewer::editor::SAVE_AS,
         other: Some(mako::viewer::editor::DISCARD),
         reply: Some(Reply::Unsaved(answered)),
     };

@@ -385,6 +385,9 @@ item (the Mac: `macos.md`, "The menu bar");
 `FolderChosen`, the system's folder chooser answered (`ViewWindow::choose_folder`,
 for the settings' Downloads folder, D180): the folder chosen, a place
 with no local path, or a cancel (`ui::FolderChoice`);
+`SaveChosen`, the system's save panel answered (`Container::choose_save`,
+for a Markdown page's Save As…, number `n`): the file chosen, or none for
+a cancel;
 `Quit`, sent when the operating system asks the browser to end (a
 termination signal; see "The program" in `main.md`); `Wake`, sent when
 the system has woken from sleep (`watch_wake`; see "Lifecycle triggers" in
@@ -418,6 +421,7 @@ pub enum AppEvent {
     Born,
     Command(ui::Command),
     FolderChosen(ui::FolderChoice),
+    SaveChosen { n: u64, path: Option<PathBuf> },
     Quit,
     Wake,
     Lists(ListsEvent),
@@ -560,11 +564,10 @@ What a page's view or shell reports:
   the editor (`read_for_editing`), with the file's address and whether
   the page was made from a link (its text is kept apart, `main.md`); or
   the sentence for why there are none (too large, unreadable).
-- `Saved`: a Markdown page's text was written as a download
-  (`save_download`), download number `n`: where, and how many bytes, or
-  why it couldn't be.
+- `Saved`: a Markdown page's Save As… ended (`save_as`), save number
+  `n`: the file written, or why nothing was (`Unwritten`).
 - `Unsaved`: the user answered the question about the page's file's
-  unsaved edits (`ask_unsaved`): Download, Discard or Cancel.
+  unsaved edits (`ask_unsaved`): Save As…, Discard or Cancel.
 - `Rendered`: a Markdown page's view had its page answered, or can't
   have it: served (`served`), served as refused (`moved`), refused
   (`refused`), answered busy (`busy`), or its web process ended
@@ -629,7 +632,7 @@ pub enum ViewEvent {
     Editor(Option<viewer::editor::EditorMessage>),
     MarkdownRead { url: String, judged: bool, read: Result<Vec<u8>, String> },
     Rendered(&'static str),
-    Saved { n: u64, saved: Result<(PathBuf, u64), String> },
+    Saved { n: u64, saved: Result<PathBuf, Unwritten> },
     Unsaved(viewer::editor::Unsaved),
     FileBehind { link: String, file: String },
     FileChecked { url: String, refused: Option<ui::Refused> },
@@ -2177,93 +2180,114 @@ pub fn read_for_editing(reader: &MarkdownReader, reach: viewer::markdown::Reach,
 }
 ```
 
-`save_download` writes a Markdown page's text as a download (W5, task 3,
-D226: saving is downloading), in `folder` (the downloads folder,
-`downloads_folder`, made if it is missing), under `name`, the page's
-file's own name, numbered as a download's is when that name is taken
-there (`numbered`: `notes.md`, then `notes (1).md`). The text is the one
-being edited (`DownloadText::Edited`, its bytes), or else the file's,
-read here for this download alone (`DownloadText::File`): read as the
-editor reads it, by the viewer's own steps (`Reach::read`; a page made
-from a link whose name now leads elsewhere is not read), and written with
-its line endings put back (`editor::Buffer::from_file`, then `bytes`,
-E9), so a file downloaded unedited is its bytes again. Nothing of that
-read is kept: the page's later renders and Reloads read the file as
-before. It runs on the page's reader, as every file of the page is read
-there, so a stalled disk holds that page alone. It sends the path and the
-bytes written, or why it failed, as `Saved`, whatever happened: with no
-downloads folder (no home folder), with a read or a write that failed, and
-with a job that panicked (`unpanicked`). The job runs even if the view
-is gone by then (a closed reader still runs the jobs already sent it),
-and main takes `Saved` whatever became of the view (`main.md`, "The
-event loop"), so a download listed as started always ends. Mako writes
-nothing else of the page: the original is never opened for writing.
+`save_as` writes a Markdown page's text where the user chose in the
+system's save panel (Save As…, the Human's ruling of 2026-12-19, which
+replaced D226's "saving is downloading"): `path`, the file the panel
+answered. The text is the one being edited (`SaveText::Edited`, its
+bytes), or else the file's, read here for this save alone
+(`SaveText::File`): read as the editor reads it, by the viewer's own
+steps (`Reach::read`; a page made from a link whose name now leads
+elsewhere is not read), and written with its line endings put back
+(`editor::Buffer::from_file`, then `bytes`, E9), so a file saved unedited
+is its bytes again. Nothing of that read is kept. It runs on the page's
+reader, as every file of the page is read there, so a stalled disk holds
+that page alone. It sends the path, or why nothing was written, as
+`Saved`, whatever happened: the file the page opened chosen
+(`Unwritten::TheOpenFile`), a read or a write that failed, and a job that
+panicked (`unpanicked`). The job runs even if the view is gone by then
+(a closed reader still runs the jobs already sent it), and main takes
+`Saved` whatever became of the view (`main.md`, "The event loop").
 
 ```rust
-pub enum DownloadText {
+pub enum SaveText {
     Edited(Vec<u8>),
     File,
 }
 
-pub fn save_download(
-    reader: &MarkdownReader, folder: Option<PathBuf>, name: OsString, text: DownloadText, reach: viewer::markdown::Reach, to: &ViewSender,
-    n: u64,
-) {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unwritten {
+    TheOpenFile,
+    Failed(String),
+}
+
+pub fn save_as(reader: &MarkdownReader, path: PathBuf, text: SaveText, reach: viewer::markdown::Reach, to: &ViewSender, n: u64) {
     let to = to.clone();
     reader.0.run(Box::new(move |read| {
-        let saved = if read { unpanicked(|| download(folder.as_deref(), &name, text, &reach)) } else { Err("busy".to_string()) };
-        testlog::event!("markdown-download", {
-            "entry": to.key.page, "n": n, "saved": saved.as_ref().map(|(p, _, _)| p).ok(), "way": saved.as_ref().map(|(_, _, way)| way).ok(),
-            "error": saved.as_ref().err(),
+        let saved = if read { unpanicked(|| save_to(&path, text, &reach)) } else { Err(Unwritten::Failed("busy".to_string())) };
+        testlog::event!("markdown-save", {
+            "entry": to.key.page, "n": n, "path": path, "bytes": saved.as_ref().ok(), "error": saved.as_ref().err().map(|e| format!("{e:?}")),
         });
-        to.send(ViewEvent::Saved { n, saved: saved.map(|(path, bytes, _)| (path, bytes)) });
+        to.send(ViewEvent::Saved { n, saved: saved.map(|_| path) });
     }));
 }
 
-fn unpanicked<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("The download stopped.".to_string()))
+fn unpanicked<T>(work: impl FnOnce() -> Result<T, Unwritten>) -> Result<T, Unwritten> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err(Unwritten::Failed("The save stopped.".to_string())))
 }
 ```
 
-`download` is one download's work. The copy is given the original's
-permission bits, as far as the user's file mode mask allows (a new
-file's `mode`, which the mask then narrows), so a private note (0600)
-stays private in the downloads folder; where there is no original to
-look at (`original`: a new document has none, and a link-made page whose
-name leads elsewhere is not looked at) or it is gone, the copy is made
-as any new file is (0666, narrowed by the mask).
+`save_to` is one save's work. It refuses the file the page opened
+(`opened`: a new document has none): the panel's choice is that file if
+it is after both are made canonical (a symbolic link to it, a path
+through one), or if it is the same file on the same device (a hard link
+to it), `same_file`. Saving over the original is Save, which Mako
+doesn't have; Save As writes a copy. The copy is given the permission
+bits of the file it replaces, if any, as a text editor's save keeps them,
+or else the original's (`original`: none for a new document, and a
+link-made page whose name leads elsewhere is not looked at), so a private
+note (0600) stays private; otherwise it is made as any new file is (0666,
+narrowed by the mask).
 
 ```rust
-fn download(folder: Option<&Path>, name: &OsStr, text: DownloadText, reach: &viewer::markdown::Reach) -> Result<(PathBuf, u64, Move), String> {
+fn save_to(path: &Path, text: SaveText, reach: &viewer::markdown::Reach) -> Result<u64, Unwritten> {
     use std::os::unix::fs::PermissionsExt as _;
     #[cfg(feature = "test-hooks")]
-    download_gate_for_test();
+    save_gate_for_test();
     #[cfg(feature = "test-hooks")]
-    let failure = download_failure_for_test();
+    let failure = save_failure_for_test();
     #[cfg(feature = "test-hooks")]
     if failure.as_deref() == Some("panic") {
-        panic!("MAKO_TEST_DOWNLOAD_FAIL");
+        panic!("MAKO_TEST_SAVE_FAIL");
     }
-    let folder = folder.ok_or_else(|| "There is no downloads folder.".to_string())?;
+    if opened(reach).is_some_and(|file| same_file(path, file)) {
+        return Err(Unwritten::TheOpenFile);
+    }
     let bytes = match text {
-        DownloadText::Edited(bytes) => bytes,
-        DownloadText::File => file_text(reach)?,
+        SaveText::Edited(bytes) => bytes,
+        SaveText::File => file_text(reach).map_err(Unwritten::Failed)?,
     };
-    let original = original(reach).and_then(|file| std::fs::metadata(file).ok());
-    let mode = original.map_or(0o666, |m| m.permissions().mode() & 0o777);
-    write_new(folder, name, mode, |file| {
+    let kept = std::fs::metadata(path).ok().or_else(|| original(reach).and_then(|file| std::fs::metadata(file).ok()));
+    let mode = kept.map_or(0o666, |m| m.permissions().mode() & 0o777);
+    write_replacing(path, mode, |file| {
         use std::io::Write as _;
         #[cfg(feature = "test-hooks")]
         if failure.as_deref() == Some("write") {
             file.write_all(&bytes[..bytes.len() / 2])?;
-            return Err(std::io::Error::other("MAKO_TEST_DOWNLOAD_FAIL"));
+            return Err(std::io::Error::other("MAKO_TEST_SAVE_FAIL"));
         }
         file.write_all(&bytes)
     })
+    .map_err(Unwritten::Failed)
+}
+
+fn opened(reach: &viewer::markdown::Reach) -> Option<&Path> {
+    (!reach.is_new()).then(|| reach.file())
 }
 
 fn original(reach: &viewer::markdown::Reach) -> Option<&Path> {
     (!reach.is_new() && !reach.moved()).then(|| reach.file())
+}
+
+fn same_file(chosen: &Path, opened: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let canonical = |p: &Path| std::fs::canonicalize(p).ok();
+    if canonical(chosen).is_some_and(|c| Some(c) == canonical(opened)) {
+        return true;
+    }
+    match (std::fs::metadata(chosen), std::fs::metadata(opened)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
 }
 
 fn file_text(reach: &viewer::markdown::Reach) -> Result<Vec<u8>, String> {
@@ -2271,63 +2295,36 @@ fn file_text(reach: &viewer::markdown::Reach) -> Result<Vec<u8>, String> {
     match if reach.moved() { Read::Unreadable } else { reach.read() } {
         Read::Bytes(bytes) => viewer::editor::Buffer::from_file(&bytes)
             .map(|(buffer, endings)| buffer.bytes(endings))
-            .ok_or_else(|| "This file is too large to download: it is over 4 MB.".to_string()),
-        Read::TooLarge => Err("This file is too large to download: it is over 4 MB.".to_string()),
+            .ok_or_else(|| "This file is too large to save: it is over 4 MB.".to_string()),
+        Read::TooLarge => Err("This file is too large to save: it is over 4 MB.".to_string()),
         Read::Unreadable => Err("This file couldn't be read.".to_string()),
     }
 }
 ```
 
-`write_new` makes the download all or nothing: a write that fails (a
-full disk, a quota, a failed sync) leaves no file behind, never a
-truncated one under a plain name. The bytes are written (`write`) to a
-hidden file of its own in the same folder (`part_file`, made new, with
-the copy's `mode`) and synced, and only then given their name, numbered,
-by a move that doesn't write over a file already there (`move_new`,
-with its limits below): a name taken between its numbering and the move
-is numbered again, so nothing already in the folder is written over, the
-page's own file among them when the downloads folder is its folder. On
-any error the hidden file is deleted (`Part`, on its drop, a panic's
-too). After a move it is still deleted if it is still there (a move by
-link whose removal of the old name failed): that removal is tried once
-more on the way out, and if it fails again the hidden file stays, as
-`Part` can't say so. A browser ended in the middle of the write leaves
-the hidden file, never a plain one. It returns the copy's path, its
-bytes, and the way it was moved (`Move`), which `save_download` logs as
-`way`. `write_new_by` is the same with the move given, for the tests.
+`write_replacing` makes the save all or nothing: a write that fails (a
+full disk, a quota, a failed sync) leaves the file chosen as it was, or
+absent, never half written. The bytes are written (`write`) to a hidden
+file of its own in the chosen file's folder (`part_file`, made new, with
+the copy's `mode`) and synced, and only then renamed over the chosen
+name, which replaces whatever is there: the panel has already asked
+whether to replace it. On any error the hidden file is deleted (`Part`,
+on its drop, a panic's too). A browser ended in the middle of the write
+leaves the hidden file, never a part of the text under the chosen name.
+It returns the bytes written.
 
 ```rust
-fn write_new(
-    folder: &Path, name: &OsStr, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
-) -> Result<(PathBuf, u64, Move), String> {
-    write_new_by(folder, name, mode, write, move_new)
-}
-
-fn write_new_by(
-    folder: &Path, name: &OsStr, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
-    move_to: impl Fn(&Path, &Path) -> std::io::Result<Move>,
-) -> Result<(PathBuf, u64, Move), String> {
+fn write_replacing(path: &Path, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> Result<u64, String> {
     let text = |e: std::io::Error| e.to_string();
-    std::fs::create_dir_all(folder).map_err(text)?;
+    let folder = path.parent().filter(|f| !f.as_os_str().is_empty()).ok_or_else(|| "The file chosen has no folder.".to_string())?;
     let (mut file, mut part) = part_file(folder, mode).map_err(text)?;
     write(&mut file).and_then(|()| file.sync_all()).map_err(text)?;
     let bytes = file.metadata().map_err(text)?.len();
     drop(file);
     let from = part.0.clone().unwrap_or_default();
-    for _ in 0..1000 {
-        let path = numbered(folder, name);
-        match move_to(&from, &path) {
-            Ok(way) => {
-                if std::fs::symlink_metadata(&from).is_err() {
-                    part.0 = None;
-                }
-                return Ok((path, bytes, way));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Err("no free name".to_string())
+    std::fs::rename(&from, path).map_err(text)?;
+    part.0 = None;
+    Ok(bytes)
 }
 
 struct Part(Option<PathBuf>);
@@ -2345,7 +2342,7 @@ fn part_file(folder: &Path, mode: u32) -> std::io::Result<(std::fs::File, Part)>
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     loop {
         let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = folder.join(format!(".mako-download-{}-{k}", std::process::id()));
+        let path = folder.join(format!(".mako-save-{}-{k}", std::process::id()));
         match std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&path) {
             Ok(file) => return Ok((file, Part(Some(path)))),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -2355,132 +2352,31 @@ fn part_file(folder: &Path, mode: u32) -> std::io::Result<(std::fs::File, Part)>
 }
 ```
 
-`move_new` gives a file a new name in its folder, and fails as
-`AlreadyExists` if that name is taken. It tries three ways in turn
-(`Move`), each where the one before can't be done on the folder's file
-system, and says which it took:
-
-1. `Rename`: one call to the system, `renameat2` with `RENAME_NOREPLACE`
-   on Linux and `renamex_np` with `RENAME_EXCL` on macOS (unchecked on a
-   Mac). An older file system answers that it doesn't know the flag
-   (`EINVAL`, `ENOSYS`, `ENOTSUP`, `EOPNOTSUPP`).
-2. `Link`: the file linked under the new name, which fails as
-   `AlreadyExists` where the name is taken, and its old name removed
-   (`link_new`, which doesn't report a removal that fails; `write_new`
-   tries it once more). A file system with no hard links (vboxsf, some
-   9p, FAT and exFAT, some SMB shares on macOS) answers `EPERM`,
-   `ENOTSUP`, `EOPNOTSUPP` or `ENOSYS`.
-3. `Reserve`: the name taken first by an empty file of its own, made new
-   (`AlreadyExists` where the name is taken), then the file renamed over
-   that placeholder (`reserve_new`). The rename replaces whatever is
-   under the name by then: the placeholder, unless another program wrote
-   that name in the moment between. If the rename fails, the name is
-   removed, the placeholder or, in that same moment, the other program's
-   file. A browser ended between the two leaves the empty placeholder
-   under the real name. Only this way has these gaps; the first two
-   have none.
-
-In a test-hooks build `MAKO_TEST_DOWNLOAD_MOVE` set to `link` or
-`reserve` starts at that way, as on a file system without the ones
-before it (`markdown-download-fail`'s scenario).
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Move {
-    Rename,
-    Link,
-    Reserve,
-}
-
-fn move_new(from: &Path, to: &Path) -> std::io::Result<Move> {
-    move_from(from, to, first_move())
-}
-
-fn first_move() -> Move {
-    #[cfg(feature = "test-hooks")]
-    match std::env::var("MAKO_TEST_DOWNLOAD_MOVE").as_deref() {
-        Ok("link") => return Move::Link,
-        Ok("reserve") => return Move::Reserve,
-        _ => {}
-    }
-    Move::Rename
-}
-
-fn move_from(from: &Path, to: &Path, first: Move) -> std::io::Result<Move> {
-    let answers = |e: &std::io::Error, codes: &[i32]| e.raw_os_error().is_some_and(|code| codes.contains(&code));
-    if first <= Move::Rename {
-        match rename_no_replace(from, to) {
-            Err(e) if answers(&e, &[libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]) => {}
-            done => return done.map(|()| Move::Rename),
-        }
-    }
-    if first <= Move::Link {
-        match link_new(from, to) {
-            Err(e) if answers(&e, &[libc::EPERM, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]) => {}
-            done => return done.map(|()| Move::Link),
-        }
-    }
-    reserve_new(from, to).map(|()| Move::Reserve)
-}
-
-fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput));
-        let (f, t) = (c(from)?, c(to)?);
-        // SAFETY: both are NUL-terminated paths that live through the call.
-        #[cfg(target_os = "linux")]
-        let r = unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
-        // SAFETY: as above.
-        #[cfg(target_os = "macos")]
-        let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
-        if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
-}
-
-fn link_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::hard_link(from, to)?;
-    let _ = std::fs::remove_file(from);
-    Ok(())
-}
-
-fn reserve_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
-    std::fs::rename(from, to).inspect_err(|_| {
-        let _ = std::fs::remove_file(to);
-    })
-}
-```
-
-`MAKO_TEST_DOWNLOAD_FAIL`, in a test-hooks build, makes every Markdown
-download fail on its reader: set to `write`, its write stops halfway
-with an error, as a full disk would; set to `panic`, the job panics
-(`markdown-download-fail`'s scenario).
+`MAKO_TEST_SAVE_FAIL`, in a test-hooks build, makes every Markdown save
+fail on its reader: set to `write`, its write stops halfway with an
+error, as a full disk would; set to `panic`, the job panics
+(`markdown-save-as-fail`'s scenario).
 
 ```rust
 #[cfg(feature = "test-hooks")]
-fn download_failure_for_test() -> Option<String> {
-    std::env::var("MAKO_TEST_DOWNLOAD_FAIL").ok()
+fn save_failure_for_test() -> Option<String> {
+    std::env::var("MAKO_TEST_SAVE_FAIL").ok()
 }
 ```
 
-`MAKO_TEST_DOWNLOAD_GATE`, in a test-hooks build, names a named pipe
-that every Markdown download's job opens and reads to its end before it
-writes, logged as `markdown-download-gate`: the write waits there,
-holding its page's reader, until the test opens the pipe for writing and
-closes it (`markdown-unsaved-leave-write`'s scenario: a view that goes
-while its Download is being written). It waits on the pipe, not a timer.
+`MAKO_TEST_SAVE_GATE`, in a test-hooks build, names a named pipe that
+every Markdown save's job opens and reads to its end before it writes,
+logged as `markdown-save-gate`: the write waits there, holding its
+page's reader, until the test opens the pipe for writing and closes it
+(`markdown-unsaved-leave-write`'s scenario: a view that goes while its
+Save As is being written). It waits on the pipe, not a timer.
 
 ```rust
 #[cfg(feature = "test-hooks")]
-fn download_gate_for_test() {
+fn save_gate_for_test() {
     use std::io::Read as _;
-    if let Some(gate) = std::env::var_os("MAKO_TEST_DOWNLOAD_GATE") {
-        testlog::event!("markdown-download-gate", {});
+    if let Some(gate) = std::env::var_os("MAKO_TEST_SAVE_GATE") {
+        testlog::event!("markdown-save-gate", {});
         if let Ok(mut fifo) = std::fs::File::open(gate) {
             let _ = fifo.read_to_end(&mut Vec::new());
         }

@@ -207,15 +207,14 @@ const HOOKS: &[&str] = &[
     // W4 T3: scripts put into a Markdown page, to see that none runs
     // (wrapper/mod.md, `with_test_script`).
     "MAKO_TEST_MARKDOWN_SCRIPT",
-    // W5 task 3's review: a Markdown download's write or job failing
-    // (wrapper/mod.md, `download_failure_for_test`).
-    "MAKO_TEST_DOWNLOAD_FAIL",
-    // The review of 9096025: a Markdown download's move started at its
-    // link or its placeholder (wrapper/mod.md, `first_move`).
-    "MAKO_TEST_DOWNLOAD_MOVE",
-    // The review of 4a29f2e: a Markdown download's write held until the
-    // test lets it go (wrapper/mod.md, `download_gate_for_test`).
-    "MAKO_TEST_DOWNLOAD_GATE",
+    // Save As…: a Markdown save's write or job failing (wrapper/mod.md,
+    // `save_failure_for_test`).
+    "MAKO_TEST_SAVE_FAIL",
+    // The review of 4a29f2e: a Markdown save's write held until the test
+    // lets it go (wrapper/mod.md, `save_gate_for_test`).
+    "MAKO_TEST_SAVE_GATE",
+    // Save As…: the save panel's answers (main.md, `test_save_choice`).
+    "MAKO_TEST_SAVE_CHOICE",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {
