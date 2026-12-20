@@ -2653,7 +2653,8 @@ impl SavedStore {
     pub fn forget_old_icons(&self) -> Result<(), String> {
         let old = self.dir.join(OLD_ICONS_FOLDER);
         let removed = match std::fs::symlink_metadata(&old) {
-            Err(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
             Ok(m) if m.is_dir() => std::fs::remove_dir_all(&old),
             Ok(_) => std::fs::remove_file(&old),
         };
