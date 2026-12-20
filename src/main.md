@@ -346,10 +346,9 @@ once the loop has ended, when there is no one left to tell.
   half, `ui::Modes`), kept over a restart in the navigator's file too, and
   `docs`, each edited file's text, by its address and whether its
   pages were made from a link ("The Markdown editor"), and
-  `downloads_due`, the Markdown pages whose download waits for their
-  file's text to be read ("Downloading"), `closing`, the questions
-  asked about unsaved edits and what follows each ("Closing with unsaved
-  edits"), and `new_documents`, the addresses of the new documents New
+  `closing`, the questions asked about unsaved edits, the Save As panel
+  up and the saves being written, and what follows each ("Save As",
+  "Closing with unsaved edits"), and `new_documents`, the addresses of the new documents New
   Markdown has made this run, the only ones that open as a document ("A
   new document"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
@@ -387,11 +386,7 @@ once the loop has ended, when there is no one left to tell.
   "Block lists");
 - `downloads`, which follows every content view's downloads and cancels
   one (`wrapper::Downloads`); the list the bar shows of them is the UI's
-  (`ui.downloads`);
-- `icons`, what the platform needs to find pages' icons
-  (`wrapper::Icons`, D170: on macOS the trusted icons' folder in the data
-  folder; nothing on Linux, where each view's context keeps its own), for
-  each web page's icon watch (`icon_watch`, under "A web page"); and
+  (`ui.downloads`); and
 - in a test-hooks build only, what only the test hooks read (D59):
   whether the bar's, the pane's, the suggestion
   list's, the Settings window's, the popup's and the right pane's pages
@@ -621,7 +616,7 @@ A web page's running view holds:
 - `_watch`, which reports the view's address, history and loading changes
   for as long as it is kept, `_full_screen`, which reports the page going full
   screen and leaving it (D20), `_close`, which reports the page closing
-  its window (D113), and `_icon`, which reports the page's icon (D170);
+  its window (D113);
 - `_store`, the rule store that governs the view, which the page keeps
   for as long as it lives ("Block lists");
 - `finder`, the engine's find in the page (`wrapper::Finder`, D139),
@@ -805,7 +800,9 @@ folder they name is given to the download hooks
 store trusted pages keep their site data in (`wrapper::SavedStore`) is
 named here, in the data folder, and made only when a page that keeps its
 site data or a clear first needs it, so a run that never keeps any
-writes nothing of it. The
+writes nothing of it. At every launch, the page icons earlier versions
+kept in its folder are deleted (`wrapper::SavedStore::forget_old_icons`;
+Mako keeps none, D170), a failure said on standard error. The
 trust switch starts as the settings say (D227): untrusted when At launch
 is Always untrusted, and otherwise as the navigator's file kept it
 (`trusted`, left out while off, so a file from before it and a first
@@ -1351,7 +1348,7 @@ browser ends:
 - Closing the window writes the navigator, including any change a page made
   that no save has written yet, and ends the browser; but first, a file
   with unsaved edits is asked about, and the browser ends only once each
-  is downloaded or discarded (`close_window`, "Closing with unsaved
+  is saved (Save As…) or discarded (`close_window`, "Closing with unsaved
   edits"), in a later event, which ends it then (`closing.ending`).
 - `Quit` saves the navigator and ends the browser with status 0, as
   closing the window does, but asks nothing: a termination signal is the
@@ -1400,7 +1397,8 @@ browser ends:
   list (`download_changed`), a new page's view built to `adopt`
   (under "New pages"), a command from a key or a menu item to `command`
   (under "The browser's commands"), the folder chooser's answer to
-  `folder_chosen` (under "The settings"), a placeholder card's saying it
+  `folder_chosen` (under "The settings"), the save panel's to
+  `save_chosen` (under "Save As"), a placeholder card's saying it
   is ready to `card_ready` (under "Arranging the views"), and the block
   lists' progress to `handle_lists`.
 - An event from an error page's view (D141) is handled for the place it
@@ -1415,11 +1413,11 @@ browser ends:
   (`ui::NoticeKind::SignInSent`; the Human, 2026-12-04 22:36) whether or
   not its view is still running, since the name and password were sent
   either way, even if the page closed or loaded again right after. And a
-  Markdown download's end (`ViewEvent::Saved`, by its number) goes to
-  `markdown_saved` ("Downloading"), since the file was written or not
-  either way: it ends in the downloads list, and tells the file's text
-  it is saved, after its page is closed, typed over, sent Home, replaced
-  by a link, or ended by a flip of the switch.
+  Markdown page's Save As end (`ViewEvent::Saved`, by its number) goes
+  to `markdown_saved` ("Save As"), since the file was written or not
+  either way: it tells the file's text it is saved, after its page is
+  closed, typed over, sent Home, replaced by a link, or ended by a flip
+  of the switch.
 
 ```rust
 impl Browser {
@@ -1998,7 +1996,7 @@ page.
 An address that passed its checks, over a page whose change would drop
 the last text holding unsaved edits, waits for the question about them
 (`leave_asked`, "Closing with unsaved edits"): nothing is changed until
-the answer, and Download or Discard takes the same step again, from the
+the answer, and Save As… or Discard takes the same step again, from the
 same text, as typed (`field`: from the bar's field, given back to it on
 Cancel, with `selection`, the field's caret or selection at Return when
 the bar sent one), or dropped. While the page is held by such a question nothing
@@ -2280,8 +2278,8 @@ state, whose bell draws the downloads' progress
 Human, 2026-12-05): the bell's progress shows it. A download is not a
 page's: it goes on, stays listed, and ends in the list after the page
 that started it is closed or navigated, or its view is ended by a flip
-of the switch; a Markdown download's end (`ViewEvent::Saved`) is taken
-whatever became of the view that sent it ("The event loop").
+of the switch. A Markdown page's Save As is not a download, and is not
+listed ("Save As").
 
 ```rust
 impl Browser {
@@ -3119,10 +3117,7 @@ field, and the notice says why. A load that failed before it committed, of a kin
 engine shows a page for, shows our error page in the page's place, saying
 what happened (`load_failed`, D174; "Refused addresses"). An error page's message never comes from a page's own
 view (`error_view_event` takes those), so here it changes nothing, and
-nor does a sign-in sent, which `handle_event` takes first. A
-page's icon (D170) is logged (`page-icon`, its size in bytes, 0 for none)
-and kept for the pane (`ui::Ui::set_icon`), which is sent its state if
-that changed it. A change of full screen goes
+nor does a sign-in sent, which `handle_event` takes first. A change of full screen goes
 to `full_screen_changed`. A page that closed its window goes to
 `page_closed`. A link the user opened behind goes to `open_behind` (under
 "The browser's commands"). A terminal's link the user opened goes to
@@ -3564,9 +3559,9 @@ page", "The Markdown editor"): its text is read as a file's is, on its
 reader, and a new document's read is the empty text
 (`markdown::Reach::new_document`), so it has a text of its own, by its
 address, that its pages share (E4), a split's two halves included;
-Preview, Split, ⇧⌘P / Ctrl+Shift+P and Download act on it as on a file's
-page, and a Download is written as `Untitled.md`, numbered when the name
-is taken ("Downloading"). Its address is never saved, recorded or
+Preview, Split, ⇧⌘P / Ctrl+Shift+P and Save As… act on it as on a
+file's page, and Save As… offers the name `Untitled.md` ("Save As").
+Its address is never saved, recorded or
 starred, and the bar shows none (`markdown.md`, "A new document"): it
 lasts the run, and closing its page drops its text (`prune_docs`).
 
@@ -5702,10 +5697,7 @@ pane"). So every user action is saved at once. Dropping a
 page's view destroys it, and with it an untrusted page's store, which is
 the view's own (D46, D167: a closed row's cookies go with it), unless a
 page it opened, which shares it, still lives; a visit of the page still
-waiting for its title is written (`ui::History::end`), and its icon is
-taken off the pane's state (`ui::Ui::set_icon`, D170): an untrusted
-page's icon goes as its cookies do, and a trusted page's is shown again
-once its new view reports it. Dropping a
+waiting for its title is written (`ui::History::end`). Dropping a
 terminal's ends its shell. A page that
 was full screen when its view is dropped leaves full screen with it, and
 the main window is taken out of full screen on every platform; on Linux
@@ -6029,17 +6021,6 @@ The close watch sends `Closed` with the view's key when the page closes its
 window (`wrapper::on_close`). It is made after the view is hardened, which
 takes off wry's own answer to a close.
 
-The icon watch (`wrapper::watch_icon`, D170) sends `Icon` with the view's
-key whenever the page's icon changes, as the bytes of a PNG or none. The
-watch is given whether the page keeps its site data (`Maker::keeps`,
-the same as its view was made with: a flip, or a change of the setting
-that changes it, ends every web page), and the browser's `icons`.
-The engine fetches the icon as one of the page's images, with the page's
-block lists and its store; the icon of a page that keeps nothing is kept
-only in memory, in the pane's state (`ui::Ui::set_icon`), until the
-page's view ends (`stop`).
-
-
 ```rust
 fn close_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::CloseWatch {
     let to = to.clone();
@@ -6331,7 +6312,7 @@ kept while the page lives:
   more after it for changes made during it, no timer). Split is greyed
   where the lane holds three pages already (D177). Closing either half,
   or moving it away, leaves the other as itself (`ui::Navigator::unsplit`,
-  in `apply_as`). Download acts in every mode ("Downloading", below).
+  in `apply_as`). Save As… acts in every mode ("Save As", below).
 
 **One text per file** (E4). The text being edited is `docs`', by the
 file's address, and apart for pages made from a link (`judged`): such a
@@ -6359,7 +6340,7 @@ These lose them without asking:
 
 Back and Forward act only on a web page's view (`user_load`), so on a
 Markdown page they change nothing, and lose nothing. Nothing of the text
-is ever written but by a download.
+is ever written but by Save As…, and never over the file the page opened.
 
 **Reload** (E8) renders the page's preview again from the text being
 edited, if any, without reading the file (`reload_markdown`, above),
@@ -6672,7 +6653,7 @@ greyed button would do (the page greys them, but Rust decides); and on
 none of them while the page is held by the question about its unsaved
 edits (`unsaved_busy`), which is drawn over one of its two views: in
 Preview its bar, above the box, could otherwise change its mode under
-the question, or download again.
+the question, or open a second save.
 
 - **Edit** from Preview, and **Preview** from Edit: the page's mode
   changes (`set_mode`). `toggle_preview` is the same, from the key and
@@ -6688,8 +6669,8 @@ the question, or download again.
   where it led). From a split's
   editor it unsplits: the preview beside it is closed, as its × would
   close it, and the editor is left in Edit (`unsplit`).
-- **Download**, from any mode: the file's text goes out as a download
-  (`download_markdown`, "Downloading", below).
+- **Save As…**, from any mode: the page's text is written where the
+  system's save panel chooses (`save_as`, "Save As", below).
 
 `split_partner` is a split's other half (`apply_as` keeps the pairs
 whole, so it is the page beside). A page the user names (an address
@@ -6782,52 +6763,53 @@ impl Browser {
 }
 ```
 
-### Downloading
+### Save As
 
-A Markdown page's Download (its bar's button, ⌘S or Ctrl+S, the menus'
-Download Markdown; W5 task 3, D226) writes the file's text as a
-download: Mako never writes the file itself, and saving is downloading.
-All three act on every Markdown page, in every mode, the same way: where
-the file's text couldn't be read, each reads it again, as Edit and Reload
-do (`retry_doc`; the user asked), and downloads.
+A Markdown page's Save As… (its bar's button, ⌘S or Ctrl+S, the menus'
+Save As…; W5 task 3, D226 as the Human changed it on 2026-12-19) writes
+the page's text to a file the user chooses in the system's save panel
+(`wrapper::Container::choose_save`), never over the file the page
+opened: Mako has no Save. All three act on every Markdown page, in every
+mode, the same way. `save_as` first reads again a file whose text
+couldn't be read, as Edit and Reload do (`retry_doc`; the user asked),
+then opens the panel in the downloads folder (`wrapper::downloads_folder`,
+the one Settings names or the system's) with the file's own name in it (a
+new document's `Untitled.md`), and numbers the save from the run's count
+(`closing.saves`). One panel at a time (`closing.choosing`): a Save As
+while one is up does nothing (logged `save-as-skipped`), and neither does
+one whose panel isn't shown; each says so (`false`). In a test-hooks
+build, `MAKO_TEST_SAVE_CHOICE` answers in the panel's place
+(`test_save_choice`: a JSON list of answers, one taken per Save As; `*`
+is the panel's own folder and name, an empty one Cancel; with none left
+the panel is shown).
 
-The text is the one being edited, if the file is (`docs`, ready), and
-otherwise the file's, read on the page's reader for that download alone
-(`wrapper::DownloadText::File`): a download never makes a text for the
-file, so a page in Preview goes on rendering the file as it is now, and a
-later Download reads it again. A download asked while the file's text is
-being read for the editor waits for it (`downloads_due`) and starts when
-it comes (`markdown_read`), from the text, or as a failed download if the
-read failed (the editor's bar says why). If the page reading the text,
-or the page that asked, stops first (`stop`), the read's answer would be
-dropped with its view, so the download starts then, from the file
-(`downloads_unwaited`, logged `markdown-download-unwaited`). So a
-download is listed when it starts: at once, or, waiting for a read, when
-the read comes or one of those pages stops; a read that stalls keeps it
-waiting, unlisted, for as long. Once started it always ends.
-`start_download` lists a download whose page is no longer running as
-failed (`gone`): no path reaches that today (each waiting page's own
-`stop` starts its download while its view still runs), so it is a safety
-net, not a tested guarantee. The bytes are the text with the
-file's line endings put back (E9, `editor::Buffer::bytes`), written on
-the page's reader under the file's own name (a new document's
-`Untitled.md`, `markdown::Reach::new_document`) in the downloads folder,
-numbered if that name is taken there, all or nothing
-(`wrapper::save_download`). The download is listed with the engine's,
-numbered from the same count (`wrapper::Downloads::number`): started
-when it starts, as above, then saved where it went, all its bytes, and finished; or
-failed, if the file couldn't be read, there is no downloads folder (no
-home folder), or the copy couldn't be written (`markdown_saved`).
+The panel's answer (`AppEvent::SaveChosen`, `save_chosen`) is taken only
+for the save it numbered, and only while the page's view is the one that
+asked (its generation). Cancel, or a view gone, writes nothing. Otherwise
+the text is the one being edited, if the file is (`docs`, ready), and
+else the file's, read on the page's reader for that save alone
+(`wrapper::SaveText::File`): a save never makes a text for the file, so a
+page in Preview goes on rendering the file as it is now. The bytes are
+the text with the file's line endings put back (E9,
+`editor::Buffer::bytes`), written on the page's reader where the panel
+chose, all or nothing (`wrapper::save_as`), which refuses the file the
+page opened, whatever path names it (`wrapper::Unwritten::TheOpenFile`).
 
-A download of the text being edited notes the text's revision and the
-text's key as it starts (`closing.writing`, by its number), and once it
-has been written whole tells that text it is saved up to there
-(`editor::Buffer::downloaded`), so its edits are no longer unsaved
-("Closing with unsaved edits"); a failed one changes nothing. A download
-the question about unsaved edits asked for (Download) is followed there
-too, by the page, the step and the view's generation it was asked
-over (`Follows`), not by the view. `download_markdown` says the
-download's number if it started now.
+Its end (`ViewEvent::Saved`, `markdown_saved`) is said in the page's bar
+(`saved_notice`, until the next Save As): nothing for a file written,
+`SAVE_REFUSED` for the file the page opened, and "The file couldn't be
+saved: …" with the reason for a failure. A save is not a download: the
+right pane's Downloads doesn't list it.
+
+A save of the text being edited notes the text's revision and key
+(`closing.writing`, by its number), and once it has been written whole
+tells that text it is saved up to there (`editor::Buffer::saved_up_to`),
+so its edits are no longer unsaved ("Closing with unsaved edits"); a
+failed or refused one changes nothing. A Save As the question about
+unsaved edits asked for is followed there too, through the panel
+(`Choosing`) and the write (`Writing`), by the page, the step and the
+view's generation it was asked over (`Follows`), not by the view.
+`save_as` says whether the panel was opened (or answered by the hook).
 
 ```rust
 const SAVE_REFUSED: &str = "Save As can't replace the file you opened; choose another name or folder.";
@@ -6929,15 +6911,15 @@ fn test_save_choice() -> Option<Option<String>> {
 ### Closing with unsaved edits
 
 A file's text being edited has **unsaved edits** while an edit has been
-applied to it since it was read or since the last download of it that
-succeeded (`editor::Buffer::unsaved`, the one rule; "Downloading" tells
-the text of each download that succeeds). Before such edits would be
+applied to it since it was read or since the last Save As of it that
+succeeded (`editor::Buffer::unsaved`, the one rule; "Save As" tells
+the text of each save that succeeds). Before such edits would be
 lost, the browser asks, as TextEdit asks before closing a document
-(W5 task 4): **Download**, **Discard** or **Cancel**
+(W5 task 4): **Save As…**, **Discard** or **Cancel**
 (`editor::Question`), in the box a page's dialog is drawn in, over the
 page's view that stands for it (`MarkdownView::main`: the editor in
 Edit, the preview in Preview; `wrapper::ask_unsaved`). Return is
-Download and Escape Cancel; Discard is the pointer's. Before it asks,
+Save As… and Escape Cancel; Discard is the pointer's. Before it asks,
 the page's lane is selected with the page focused, so the box is seen
 and has the keyboard.
 
@@ -6997,16 +6979,17 @@ What asks, and what follows each answer:
 
 Then:
 
-- **Download** downloads the text, as the bar's Download does
-  ("Downloading"), and waits for it: once it has been written whole, the
+- **Save As…** opens the save panel, as the bar's Save As… does
+  ("Save As"), and waits: once the text has been written whole, the
   step that asked is taken again (`unsaved_then`; a page left is shown
   again first, so the step acts on it whatever was selected meanwhile),
-  which asks again only
-  if an edit came while the download ran, so the edits it didn't write
-  aren't lost unasked. If it fails, the step is not taken: the page
-  stays, the failure is in the right pane's Downloads as any download's,
-  a quit stops, and a leave ends as Cancel ends it, so an address typed
-  in the bar's field is given back to the field.
+  which asks again only if an edit came while the save ran, so the edits
+  it didn't write aren't lost unasked. If nothing is written (the
+  panel's Cancel, the file the page opened chosen, a write that failed,
+  or a panel that couldn't be shown), the step is not taken: the page
+  stays, its bar says why (for all but Cancel), a quit stops, and a
+  leave ends as Cancel ends it, so an address typed in the bar's field
+  is given back to the field.
 - **Discard** drops the file's text (`discard`): every page editing the
   file reads it again from disk (`ensure_doc`), and the step is taken
   again, which now asks nothing. A new document has no file: its text
@@ -7024,8 +7007,8 @@ Then:
   its end. An address dropped on the bar, or Home, leaves the field
   shut. Nothing else is changed.
 
-While its question is up, or its Download is being written, the page is
-held (`unsaved_busy`): a second close or Reload of it, its bar's buttons
+While its question is up, or its Save As is open or being written, the
+page is held (`unsaved_busy`): a second close or Reload of it, its bar's buttons
 and the toggle do nothing, and so does a navigation of it (an address
 typed, dropped or chosen, Home, a link followed), and no error page is
 put over it (`show_error_page`), as a document with a sheet takes
@@ -7035,7 +7018,7 @@ for an address typed over a split half, the other half whose link mark
 it clears), so nothing done there can race the kept step. A request on a
 held page is dropped, not queued: an address typed over it is not given
 back to the field, and the drop is logged (`unsaved-held`, with the page
-and the page whose question or Download holds it).
+and the page whose question or Save As holds it).
 A second reason to ask about a page already asked takes the first's
 place, with no second question. A quit asks about one file at a time, so
 it takes a page's question only when it reaches that page's file, and
@@ -7048,25 +7031,27 @@ done. The page's view may go while it is held
 the hold goes with the view (`unsaved_view_gone`, from `stop`). A
 question up goes with it as Cancel: a quit stops, and a leave's step is
 dropped without opening the field again or showing a page, so nothing
-navigates while a flip is ending the views. A Download being
-written goes on, and when it ends (`wrote`) its step is taken, or
-stopped if the write failed, as above, only if the view that asked still
-runs, or if the step is the quit's, which is the window's: the quit then
-asks again about whatever is still unsaved, or stops. A close, a Reload
-or a leave whose view went is neither taken nor stopped, whether the
-write failed or not (logged `unsaved-gone`): the leave's kept step is
+navigates while a flip is ending the views. A Save As under way goes
+on: a panel still up is answered as ever, but writes nothing once its
+view is gone (`save_chosen`), and a write goes on to its end (`wrote`).
+Either way its step is taken, or stopped if nothing was written, as
+above (`followed`), only if the view that asked still runs, or if the
+step is the quit's, which is the window's: the quit then asks again
+about whatever is still unsaved, or stops. A close, a Reload or a leave
+whose view went is neither taken nor stopped, whether anything was
+written or not (logged `unsaved-gone`): the leave's kept step is
 dropped if it is still the one that view's question kept (`Leaving`'s
 `gen`), and left alone if the page has been asked about again since,
 over its new view, so the old write never acts on the new question.
 
 The test log names each step: `unsaved-asked` (the page, why: `close`,
 `reload`, `quit` or `leave`, and the file), `unsaved-answer` (the page and its
-answer), `unsaved-wrote` (a download of the text written or not, and
+answer), `unsaved-wrote` (a save of the text written or not, and
 whether it saved the text's edits), `unsaved-then` (the step taken
 again), `unsaved-gone` (a step not taken, its view gone: whether its
 write succeeded, and whether a leave's kept step was dropped),
 `unsaved-held` (a request on a held page dropped, and the page whose
-question or Download holds it),
+question or Save As holds it),
 `markdown-discarded`, and `window-close` (the window closed with nothing
 left to ask).
 
@@ -7331,8 +7316,10 @@ impl Browser {
 ```
 
 `unsaved_answered` is the answer (`ViewEvent::Unsaved`); `wrote`, a
-download of the text written or not ("Downloading"); `unsaved_then`, the
-step taken again; `discard`, the file's text dropped.
+save of the text written or not ("Save As"); `followed`, the step a
+Save As… answer waited on, taken or stopped once the panel or the write
+has ended; `unsaved_view_gone`, a held page's view gone; `unsaved_then`,
+the step taken again; `discard`, the file's text dropped.
 
 ```rust
 impl Browser {
@@ -7910,9 +7897,9 @@ and no section, a dashed outline says how one is added. An empty section
 is still a section, and the outline stays hidden while one is drawn. Every card's face is a small picture of what it opens: Terminal's is
 a terminal, in the terminal's own colours, font and cursor; New
 Markdown's a page holding a heading's and three lines' grey bars; a favorite's is
-a page under a strip standing for the bar, with its site's initial (a
-site's icon is kept only while its page is open, D170, so an initial is
-what every favorite can show). Why this layout: the launcher is where
+a page under a strip standing for the bar, with its site's initial
+(Mako fetches no site icons, D170, so an initial is what every favorite
+can show). Why this layout: the launcher is where
 anything starts, so the things to start come first and look like what they
 start, and a card's place doesn't depend on which kinds exist or how many
 favorites there are. The cards fill as many columns as the lane has room
@@ -8344,7 +8331,7 @@ The error page goes in front of the page it was asked for, the focused
 page (or the launcher it was dropped on), which is left as it was,
 running, under it; with nothing selected, it fills the empty view (D54),
 and no row is made. So the row shows the error page, and its pill in the
-pane names the error page's host and kind, with no icon, as Chrome's tab
+pane names the error page's host and kind, as Chrome's tab
 does (`ui.md`, "The pill over an error page"); Back leaves it
 (`leave_refusal`) and shows the page under it again, as it was, the way
 Back from an error page returns to the page before; and since the
@@ -9874,14 +9861,16 @@ Each clears what was kept on disk: by default only trusted pages keep
 anything, but the Trust settings can keep an untrusted page's site data
 or visits too, and those are in the same saved store and history, so
 they are cleared alike (the popup's panel says so). `clear_history` removes the
-history's file (`ui::History::clear`), and the trusted pages' kept icons
-with it (`wrapper::SavedStore::forget_icons`, D170): they too say which
-sites were visited, and Chrome drops favicons with the history (the
-coordinator's ruling, 2026-11-23); the icons the pane shows now stay, in
-memory. It logs `cleared` as working only if both did, and the pane is
-sent its state, whose History tab is then empty. A history file that
-can't be removed is also said there, in the pane's notice (as
-`History::remove` says a visit that stays), and on standard error. `clear_web_data` asks the engine to
+history's file (`ui::History::clear`), and with it the page icons
+earlier versions kept, if any are left
+(`wrapper::SavedStore::forget_old_icons`; Mako keeps none, D170): they
+too say which sites were visited, as Chrome drops favicons with the
+history (the coordinator's ruling, 2026-11-23). It logs `cleared` as
+working only if both did, and the pane is sent its state, whose History
+tab is then empty. A history file that can't be removed is also said
+there, in the pane's notice (as `History::remove` says a visit that
+stays), and on standard error; icons that can't be deleted, on standard
+error alone. `clear_web_data` asks the engine to
 clear the saved store's cookies and site data, or its cache
 (`wrapper::SavedStore::clear`),
 and the engine answers when it is done. Each logs `cleared` with whether

@@ -5058,23 +5058,27 @@ as the file has it (`where` typed for a column `Where` is hinted
 `"Where"`). A value echoed in a type's error (`literal`) is
 cut at 60 characters too. Blank text is no filter (`None`).
 
-How deep the text can make things is bounded before it is parsed
-(`condition`). sqlparser parses a run of binary operators (`OR`, `AND`,
-`=`, `+`, ...) without recursion, but into a left-nested tree one level
-per operator, and Rust drops such a tree, and prints it in an error,
-recursively: about 100 bytes a level in a debug build, so 6,000 levels
-overflowed a 512 KiB stack (5,000 didn't), and a 20,000-term `OR` run a
-Mac's 2 MiB test thread. Every level uses an operator, a keyword or a
-parenthesis, so the text's tokens of those kinds (numbers,
-single-quoted strings, names and commas aside) are counted, and more
-than `MAX_FILTER_PARTS`, 2,000, is refused: "the filter is too long: at
-most 2,000 operators, keywords and parentheses". An `OR` run of 1,000
-terms is two parts a term and is accepted; the longest text a page can
-send (16 KiB, about 2,340 terms) is refused. The deepest accepted text,
-either way, parses, filters, fits and drops on a 512 KiB stack in a
-debug build (`table.tests.md`), a quarter of the reader thread's (Rust's
-default 2 MiB: the bar's filter is read there) and a sixteenth of the
-main thread's (8 MiB, where saved queries are fitted).
+How long the text can be is bounded before it is tokenized
+(`condition`): at most `ui::MAX_MESSAGE_BYTES`, the 16 KiB every
+message from Mako's pages is read within (D274). Longer text is refused:
+"the filter is too long: at most 16 KiB". A filter typed in the bar can
+never be longer; a saved query can only if `queries.toml` was edited by
+hand.
+
+The 16 KiB is also what bounds how deep the text can make things.
+sqlparser parses a run of binary operators (`OR`, `AND`, `=`, `+`, ...)
+without recursion, but into a left-nested tree one level per operator,
+and Rust drops such a tree recursively. The deepest tree 16 KiB buys is
+a `+` chain (`n+n+...`, a level every two bytes, 8,191 levels), which is
+parsed, refused as no filter, and dropped. It and the longest `OR` run
+parse, filter, are refused in words and drop on each path's own stack
+in a debug build (`table.tests.md`): the reader thread's 2 MiB (Rust's
+default: the bar's filter is read there) and the main thread's 8 MiB
+(where saved queries are fitted). One bisection put each path's need at
+about 790 KiB. Printing such a tree in an error (`Display`) recurses
+too, about 10.5 KiB a level in a debug build; sqlparser's
+`recursive-protection` feature grows the stack as it goes (`Cargo.toml`),
+and without it the 8,191-level chain overflowed even a 64 MiB thread.
 
 A run of `AND`s, or of `OR`s, is collected without recursion and built
 back as a balanced tree (`balanced`), which means the same as both are
@@ -5366,11 +5370,10 @@ named amount". In a filter every identifier is a column (a value is
 quoted or a number), so the names are every `Identifier` in the parsed
 condition, walked with a stack of its own, as a long OR chain is deep.
 `condition` is the parse a filter's text and a saved query share: at
-most `MAX_FILTER_PARTS` parts (above, "The filter's text"), an optional
-`WHERE`, one condition, and nothing after it. Text that doesn't parse,
-or is too long, is no fit, with the filter's message, so a long query
-in a hand-edited `queries.toml` is greyed, not parsed on the main
-thread.
+most 16 KiB (above, "The filter's text"), an optional `WHERE`, one
+condition, and nothing after it. Text that doesn't parse, or is too
+long, is no fit, with the filter's message, so a long query in a
+hand-edited `queries.toml` is greyed, not parsed on the main thread.
 
 ```rust
 pub fn query_fits(text: &str, names: &[&str]) -> std::result::Result<(), String> {

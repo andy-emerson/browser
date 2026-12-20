@@ -514,46 +514,6 @@ fn no_pattern_uses_alternation_or_counted_repeats() {
 }
 ```
 
-### A page's icon
-
-Where a page's icon is asked for on macOS (D170): WebKit there asks for
-no icon by itself, so the browser reads the page's `<link>` elements, each
-as its `rel` and its `href` as the page resolved it, and chooses. These
-tests were written before the code (M5 part 2 T8). `links` makes the
-list from pairs.
-
-
-A link whose `rel` holds the word `icon` names the icon, whatever the
-case and whatever other words are with it (`shortcut icon`, the old form);
-the first such link wins, and links of other kinds are passed over,
-`apple-touch-icon` among them (a word of its own, not `icon`). This fails
-if a link that isn't an icon is taken, a later icon wins, or the old
-form or another case is missed.
-
-
-With no icon link, the icon is `/favicon.ico` at the page's own origin:
-its scheme, host and port, none of its path or query. This fails if the
-port is lost or the page's path is kept.
-
-
-A link's address is taken only if it is a web address (`http` or
-`https`), and is resolved against the page if the page didn't resolve it;
-one that isn't (a `data:` or `javascript:` address, an unreadable one, an
-empty one) is passed over, for the next icon link or `/favicon.ico`. A
-page that isn't a web page (a local file, `about:blank`, our own `app:`
-pages, a `data:` page) has no icon. This fails if a link of another
-scheme is taken, a relative one isn't resolved, or a page that isn't on
-the web is given an icon.
-
-
-On macOS a trusted page's icon is kept on disk by its address (D170), in
-a file whose name `icon_file` gives: the same for the same address, in
-every run, another for another address, and a plain file name whatever
-the address holds. This fails if the name changes from run to run (a
-kept icon would never be found again), two addresses share one, or the
-name could leave the folder.
-
-
 ### How a page sees the browser
 
 On macOS the browser says what Safari says, with Safari's version, and a

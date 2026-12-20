@@ -5851,15 +5851,15 @@ fn the_pill_over_an_error_page_names_its_host_and_kind() {
 ```
 
 While main keeps a page's error pill (`set_error`), the pane is sent the
-pill's title and detail for that page, whatever its kind, and no icon,
-and every other page as it was; taking it off (the error page gone, by
-Back, a Reload that loads or a new address) sends the page's own title,
-host and icon again, unchanged by the error page. Each answer says
+pill's title and detail for that page, whatever its kind, and every
+other page as it was; taking it off (the error page gone, by Back, a
+Reload that loads or a new address) sends the page's own title and host
+again, unchanged by the error page. Each answer says
 whether the pane's state changed. The empty view's error page (the
 empty id) and a page the rows don't have get no pill, and a page that
 closes takes its pill with it. This fails if the page under an error
-page shows its own title, host or icon while it shows (one site's title
-or icon beside another's address), or if its own don't come back.
+page shows its own title or host while it shows (one site's title
+beside another's address), or if its own don't come back.
 
 ```rust
 #[test]
@@ -7921,19 +7921,13 @@ fn the_pane_marks_the_active_page_alone() {
 }
 ```
 
-### The pane's icons
+### No page icons
 
-A page's icon (D170, M5 part 2 T8) reaches the pane as a `data:` address
-of a PNG, which the pane's own policy allows as an image and nothing
-else (`wrapper/mod.md`, "The bundled pages"). A page whose view has
-reported no icon is sent none (`icon` empty), and the pane draws its
-placeholder. These tests were written before the code (T8). `PNG` is the
-eight bytes every PNG file begins with, then a byte of what would follow.
+No pill carries a page icon (D170, reopened: the Human chose none,
+2026-12-19): the pane's state, and each list item's page, has no `icon`
+field at all. This fails if one is sent again.
 
 ```rust
-// No pill carries a page icon (D170 reopened, the Human, 2026-12-19): the
-// pane's state, and each list item's page, has no `icon` field at all,
-// whatever icon a page may have. This fails if one is sent again.
 #[test]
 fn no_pill_is_sent_a_page_icon() {
     let ui = Ui::new(three(), String::new());
@@ -7945,25 +7939,6 @@ fn no_pill_is_sent_a_page_icon() {
     assert_eq!(item, serde_json::json!({ "title": "E1", "detail": "e1.example" }));
 }
 ```
-
-`icon_url` writes PNG bytes as a `data:` address, base64-encoded, with
-the PNG's own type. This fails if the type or the encoding is another.
-
-
-An icon set for a page is sent with that page alone; a page with none is
-sent an empty one; setting the same icon again changes nothing, and
-setting none (the page's view gone, or its page showing none) takes it
-off. Each answer says whether the pane's state changed, so main sends the
-pane its state only then. This fails if an icon reaches another page,
-stays after it is taken off, or a change goes unreported.
-
-
-Only a PNG is kept: the wrapper encodes every icon it reports as one, so
-anything else is a mistake, and the pane is sent no icon for it rather
-than an address of the wrong type. A page that isn't in the rows is
-given none. This fails if bytes that aren't a PNG are sent, or an icon is
-kept for a page the rows don't have.
-
 
 ## The user's navigation
 
@@ -12261,7 +12236,7 @@ is hidden, as are History's Back, Forward and the favorites' items,
 while Reopen Closed Lane and Close Lane are there, greyed; on a web page
 Edit is shown, Back is there but greyed (nothing before), and View holds
 Reload and the zoom but not the Edit/Preview toggle; on a Markdown page
-View holds the toggle and File Download Markdown, which a web page's
+View holds the toggle and File Save As…, which a web page's
 don't, and Edit's find, the zoom and Print are there, greyed (not built
 for its view yet). For Clear Browsing Data…, which
 of the three are checked to start with: all three, as Chrome's dialog
@@ -15513,12 +15488,10 @@ list is the items that match the filter, by day, each day headed, at
 most `HISTORY_PAGE` items and `more` while there are more; Show more
 adds a page; a new filter starts again at one page and says how many
 items the whole history has. A history item's pill is its title (or its
-address), its host and time; a page open at the same address lends its
-icon from memory, and a page not open has none. The favorites' list
+address), its host and time. The favorites' list
 is in the user's order, each with its addresses and a pill per page,
 and filtered on all of a lane's pages. This fails if a long history is
-sent whole, a list goes to the wrong tab, or an icon is shown that no
-open page holds.
+sent whole, or a list goes to the wrong tab.
 
 ```rust
 #[test]
@@ -15725,8 +15698,7 @@ The list is worked out once and kept: with ten thousand visits, a
 thousand states sent for the same visits (the same generation), the
 same filter and page and the same day take the list kept, so a visit
 added without moving the generation on doesn't show, which it would if
-the list were worked out again; an icon, which isn't the visits', shows
-at once. A new generation, a new filter, Show more and the next day each
+the list were worked out again. A new generation, a new filter, Show more and the next day each
 work it out again. This fails if a state sent for a title or a
 selection reads the whole history again, or if the list kept goes stale
 when what it is made from changes.

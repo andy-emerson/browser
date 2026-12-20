@@ -147,8 +147,9 @@ body { display: flex; flex-direction: column; }
 .band { background-color: var(--chrome); }
 /* The selected cell, grown to show its whole value when it can't show
    it all (the Human's "genie", 2026-12-09): it grows from its own place,
-   wider up to a readable measure (MEASURE) and then taller, its lines
-   wrapped, until the whole value shows. Where it goes (the Human's
+   wider up to the smaller of a readable measure (MEASURE) and a share of
+   the data area (AREA_SHARE, D276), and then taller, its lines wrapped,
+   until the whole value shows. Where it goes (the Human's
    ruling of 2026-12-10, 07:58): a value that fits keeps its top on its
    row and grows downward, moved up only as far as it must be to stay in
    the grid's visible area, and sideways grows about its own centre,
@@ -474,8 +475,9 @@ body { display: flex; flex-direction: column; }
   // in the pane, null when it isn't drawn), if the cell doesn't show that
   // value all: its text was cut for the grid (grid::shown, at
   // GRID_CHARS), or is wider than the cell. Its size is the value's own:
-  // as wide as the value up to MEASURE characters (never narrower than
-  // the cell, never wider than the data area), wrapped there, and as tall
+  // as wide as the value up to the smaller of MEASURE ch and AREA_SHARE
+  // of the data area's width (D276; never narrower than the cell, never
+  // wider than the area), wrapped there, and as tall
   // as the wrapped value up to the area's height, scrolling past it;
   // measured once for each answer, cell width, drawn text (rows
   // arriving change it) and pane size (fit, counted for the tests: tally).
