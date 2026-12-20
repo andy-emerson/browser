@@ -28,7 +28,7 @@ These work on Linux and macOS, except where noted:
   - **Long values** you select grow out of their cell to show the whole value, scrolling if they're very long, and the selected cell's row and column are shaded so you can follow them.
   - **Big tables:** a sort or filter reads the whole table into memory only if it fits in the memory free at that moment; if not, Mako says so and leaves the table as it was. Sorts and filters aren't kept when you close the browser.
 - **Ads and trackers blocked.** EasyList and EasyPrivacy are downloaded the first time you start the browser, and kept up to date when they expire, checked at launch and when the computer wakes. Blocking starts once they're ready.
-- **One switch to trust the web.** The shield button: filled, secure; clear, trusted. (The shield's tooltip and Settings still say "untrusted" for secure.) It starts the way you left it, or always secure if you choose that in Settings. Flipping it reloads the pages on screen; the others reload when you next show them. By default:
+- **One switch to trust the web.** The shield button: filled, secure; clear, trusted. (The shield's tooltip, Settings and the launch notices still say "untrusted" for secure.) It starts the way you left it, or always secure if you choose that in Settings. Flipping it reloads the pages on screen; the others reload when you next show them. By default:
   - **Secure:** ads and trackers are blocked, every page keeps its own cookies and storage in memory only, and nothing a page stores, no sign-in you type, and no history outlives the page.
   - **Trusted:** nothing is blocked, sites keep you signed in across restarts, and visits are kept in your history.
 
