@@ -459,7 +459,6 @@ struct Browser {
     queries: ui::Queries,
     lists: Lists,
     downloads: wrapper::Downloads,
-    icons: wrapper::Icons,
     #[cfg(feature = "test-hooks")]
     bar_ready: bool,
     #[cfg(feature = "test-hooks")]
@@ -638,7 +637,6 @@ struct PageView {
     _watch: wrapper::UrlWatch,
     _full_screen: wrapper::FullScreenWatch,
     _close: wrapper::CloseWatch,
-    _icon: wrapper::IconWatch,
     _store: Rc<Store>,
     finder: wrapper::Finder,
 }
@@ -960,7 +958,6 @@ impl Browser {
             let _ = report.send_event(AppEvent::Download { id, event });
         });
         let container = Rc::new(container);
-        let icons = wrapper::Icons::new(&data, &container);
         let mut ui = ui::Ui::new(rows, notice);
         ui.start_with(settings);
         ui.favorites = favorites;
@@ -1058,7 +1055,6 @@ impl Browser {
             queries_file,
             queries,
             downloads,
-            icons,
             #[cfg(feature = "test-hooks")]
             bar_ready: false,
             #[cfg(feature = "test-hooks")]
@@ -3198,12 +3194,6 @@ impl Browser {
             ViewEvent::FileChecked { url, refused } => self.file_checked(id, &url, refused),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
-            ViewEvent::Icon(png) => {
-                testlog::event!("page-icon", { "entry": id, "bytes": png.as_ref().map_or(0, Vec::len) });
-                if self.ui.set_icon(id, png.as_deref()) {
-                    self.push_pane();
-                }
-            }
         }
     }
 }
@@ -5781,7 +5771,6 @@ impl Browser {
         self.full_screen_asked.remove(id);
         self.loads.remove(id);
         self.blank_titles.remove(id);
-        self.ui.set_icon(id, None);
         let was = self.running.remove(id);
         let typed_on_launcher = matches!(was, Some(Running::Launcher(_)))
             && self.ui.rows.page(id).is_some_and(|p| p.kind == Kind::Page);
@@ -5933,7 +5922,6 @@ impl Browser {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),
             _close: close_watch(&view, to),
-            _icon: self.icon_watch(&view, to),
             _store: store,
             finder: finder(&view, to),
             gen,
@@ -6049,14 +6037,6 @@ block lists and its store; the icon of a page that keeps nothing is kept
 only in memory, in the pane's state (`ui::Ui::set_icon`), until the
 page's view ends (`stop`).
 
-```rust
-impl Browser {
-    fn icon_watch(&self, view: &WebView, to: &wrapper::ViewSender) -> wrapper::IconWatch {
-        let to = to.clone();
-        wrapper::watch_icon(view, self.maker.keeps(), &self.icons, move |png| to.send(ViewEvent::Icon(png)))
-    }
-}
-```
 
 ```rust
 fn close_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::CloseWatch {
@@ -8149,7 +8129,6 @@ impl Browser {
                 _watch: url_watch(&b.view, &b.to),
                 _full_screen: self.full_screen_watch(&b.view, &b.page, &b.to),
                 _close: close_watch(&b.view, &b.to),
-                _icon: self.icon_watch(&b.view, &b.to),
                 _store: b.store,
                 finder: finder(&b.view, &b.to),
                 gen: b.gen,
@@ -9892,11 +9871,7 @@ impl Browser {
             eprintln!("the history couldn't be cleared: {e}");
             self.ui.set_pane_notice(format!("Your history couldn't be cleared ({e})."));
         }
-        let icons = self.maker.saved.forget_icons();
-        if let Err(e) = &icons {
-            eprintln!("the kept icons couldn't be cleared: {e}");
-        }
-        testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() && icons.is_ok() });
+        testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() });
         self.push_pane();
     }
 

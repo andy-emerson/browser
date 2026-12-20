@@ -490,20 +490,6 @@ The choice is the browser's own, and kept simple: `apple-touch-icon` and
 the `sizes` attribute are not read, so a site's first icon link wins
 whatever its size (WebKit on Linux has its own rules, which may differ).
 
-```rust
-pub fn icon_address(page: &str, links: &[(String, String)]) -> Option<String> {
-    let page = Url::parse(page).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
-    let web = |u: &Url| matches!(u.scheme(), "http" | "https");
-    let chosen = links
-        .iter()
-        .filter(|(rel, _)| rel.split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case("icon")))
-        .filter(|(_, href)| !href.is_empty())
-        .filter_map(|(_, href)| page.join(href).ok())
-        .find(web);
-    chosen.or_else(|| page.join("/favicon.ico").ok()).map(String::from)
-}
-```
-
 On macOS a trusted page's icon is kept on disk, by its address (D170;
 `wrapper/macos.md`). `icon_file` is the name of the file it is kept in:
 the address's 64-bit FNV-1a hash, in hex, then `.png`. It is the same in
@@ -511,13 +497,6 @@ every run and on every system, as a kept file must be found again; it is
 a plain file name whatever the address holds, so it can't leave its
 folder; and two addresses share one only by a collision of the hash, when
 one icon shows for the other's page until it is fetched again.
-
-```rust
-pub fn icon_file(icon: &str) -> String {
-    let hash = icon.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-    format!("{hash:016x}.png")
-}
-```
 
 ### How a page sees the browser
 

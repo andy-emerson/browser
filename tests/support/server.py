@@ -2395,7 +2395,7 @@ def download_gate(name):
 def icon_png(rgb, marker):
     """A 16 x 16 PNG of the one colour `rgb` (three bytes), with the text
     `marker` in a tEXt chunk, so a file that keeps the icon's bytes can be
-    found by it (the favicons scenario, M5 part 2 T8)."""
+    found by it (the no-page-icons scenario: none should be fetched or kept)."""
     png = solid_png(16, rgb)
     text = b"Comment\x00" + marker.encode()
     import struct
@@ -2518,12 +2518,12 @@ def make_handler(port):
                 else:
                     self._send(200, "image/png", PIXEL, {"Cache-Control": "max-age=86400"})
                 return
-            # M5 part 2 T8 (D170), the favicons scenario: /icon-page?icon=<address>
+            # The no-page-icons scenario (D170 reopened): /icon-page?icon=<address>
             # is a page whose <link rel="icon"> names that address;
             # /icon/<name>.png?c=<rrggbb> is a 16 x 16 PNG of that colour,
             # marked "mkicon-<name>" (icon_png); /favicon.ico is a blue one,
             # marked "mkicon-fallback", on other.test only, and nowhere else
-            # (404), so a page on other.test with no icon link shows it.
+            # (404), so a request for an icon would show in the log.
             if path == "/icon-page":
                 from html import escape
                 from urllib.parse import parse_qs, urlsplit

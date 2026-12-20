@@ -292,18 +292,12 @@ given images too.
 
 ```rust
 #[test]
-fn the_pane_alone_may_show_images_and_only_from_data_addresses() {
+fn no_bundled_page_may_show_images() {
     let csp = |path: &str| bundled(path).map(|(_, _, csp)| csp.to_string()).unwrap_or_default();
-    let images = |csp: &str| -> Option<Vec<String>> {
-        csp.split(';').map(str::trim).find_map(|d| d.strip_prefix("img-src ").map(|s| s.split_whitespace().map(str::to_string).collect()))
-    };
-    let pane = csp(PANE_PAGE);
-    assert!(pane.starts_with("default-src 'none';"), "{pane}");
-    assert_eq!(images(&pane), Some(vec!["data:".to_string()]), "{pane}");
-    for page in [BAR_PAGE, LAUNCHER_PAGE, TERMINAL_PAGE, ERROR_PAGE, EDITOR_PAGE, "/terminal/xterm.js"] {
-        let other = csp(page);
-        assert!(other.starts_with("default-src 'none';"), "{page}: {other}");
-        assert_eq!(images(&other), None, "{page}: {other}");
+    for page in [PANE_PAGE, BAR_PAGE, LAUNCHER_PAGE, TERMINAL_PAGE, ERROR_PAGE, EDITOR_PAGE, CARD_PAGE, "/terminal/xterm.js"] {
+        let policy = csp(page);
+        assert!(policy.starts_with("default-src 'none';"), "{page}: {policy}");
+        assert!(!policy.split(';').any(|d| d.trim().starts_with("img-src")), "{page}: {policy}");
     }
 }
 ```
