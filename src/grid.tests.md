@@ -1602,6 +1602,14 @@ fn saved_queries_that_fit_a_table_come_first() {
     assert_eq!(crate::table::query_fits(&long, &["A"]), Ok(()));
     let longer = vec!["a = 1"; 20_000].join(" OR ");
     assert!(crate::table::query_fits(&longer, &["A"]).is_err_and(|e| e.contains("too long")), "refused before it is parsed");
+    let limit = crate::ui::MAX_MESSAGE_BYTES;
+    let too_long = format!("the filter is too long: at most {} KiB", limit / 1024);
+    let edited = format!("a = '{}'", "x".repeat(limit));
+    let mut queries = crate::ui::Queries::default();
+    queries.used(&edited);
+    let read = crate::ui::Queries::from_toml(&queries.to_toml()).expect("a long query in the file is kept, not damage");
+    let offered = suggestions(read.list().iter().map(|q| q.text.as_str()), &["a"]);
+    assert_eq!((offered[0].fits, offered[0].reason.as_deref()), (false, Some(too_long.as_str())), "a hand-edited query past the limit doesn't fit");
     assert!(crate::table::query_fits("a = (", &["a"]).is_err());
     assert!(queries_script(&list).starts_with("window.mako && window.mako.take({\"list\":[{"));
     assert_eq!(parse_grid(r#"{"type":"forget","text":"a = 1"}"#), Some(GridMessage::Forget { text: "a = 1".into() }));

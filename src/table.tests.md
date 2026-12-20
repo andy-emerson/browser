@@ -3030,52 +3030,72 @@ fn a_value_not_of_its_column_s_type_is_an_error_before_the_table_is_read() {
 
 ```rust
 #[test]
-fn the_deepest_filter_accepted_runs_on_a_small_stack_and_a_longer_one_is_refused() {
+fn the_deepest_filter_that_fits_runs_on_its_path_s_own_stack_and_a_longer_one_is_refused() {
+    deepest_filters_on(2 << 20, 8 << 20);
+}
+
+// The bar's filter is read on the reader thread (`reader`: Rust's
+// default 2 MiB), and saved queries are fitted on the main thread
+// (`main`: 8 MiB).
+fn deepest_filters_on(reader: usize, main: usize) {
+    use crate::ui::MAX_MESSAGE_BYTES;
     let dir = folder("filter-long");
     let path = dir.join("t.csv");
     std::fs::write(&path, "n,name\n1,a\n2,b\n3,c\n").unwrap();
-    // The deepest each way the cap allows: an OR run of 1,000 terms (two
-    // parts a term, "=" and OR, but the first's OR), and a chain of 1,999
-    // "+" after "=" (one level a part, the deepest per part).
-    let or = |terms: usize| format!("n=3{}", " OR n=9".repeat(terms - 1));
-    let plus = |signs: usize| format!("n = 1{}", " + 1".repeat(signs));
-    let (deepest_or, deepest_plus) = (or(MAX_FILTER_PARTS.div_ceil(2)), plus(MAX_FILTER_PARTS - 1));
-    let (longer_or, longer_plus) = (or(MAX_FILTER_PARTS.div_ceil(2) + 1), plus(MAX_FILTER_PARTS));
-    // What overflowed a 2 MiB stack on a Mac, and this one anywhere, once parsed.
-    let deep = or(20_000);
-    let mut page = String::from("n=3");
-    while page.len() + 7 < crate::ui::MAX_MESSAGE_BYTES {
-        page.push_str(" OR n=9");
-    }
+    // `head` and as many `step`s after it as fit in the limit, `room` left.
+    let fill = |head: &str, step: &str, room: usize| {
+        let mut text = head.to_string();
+        while text.len() + step.len() + room <= MAX_MESSAGE_BYTES {
+            text.push_str(step);
+        }
+        text
+    };
+    // The deepest tree a byte can buy: sqlparser nests a run of binary
+    // operators one level an operator, and "+n" is the shortest step
+    // (no binary operator is shorter than one character, nor its
+    // operand). The deepest that filters: an OR run of comparisons.
+    let deepest = fill("n", "+n", 0);
+    let deepest_or = fill("n=3", " OR n=9", 0);
+    let wrapped = format!("({})=1", fill("n=3", " OR n=9", 4));
+    assert!([&deepest, &deepest_or, &wrapped].iter().all(|t| t.len() > MAX_MESSAGE_BYTES - 7 && t.len() <= MAX_MESSAGE_BYTES));
+    let too_long = format!("the filter is too long: at most {} KiB", MAX_MESSAGE_BYTES / 1024);
+    // One step more; 20,000 terms; and a text that wouldn't tokenize,
+    // refused as too long, so before it is tokenized.
+    let longer = [format!("{deepest}+n"), format!("n=3{}", " OR n=9".repeat(20_000)), format!("{deepest} '")];
+    assert!(longer.iter().all(|t| t.len() > MAX_MESSAGE_BYTES));
     let (t, whole) = held_whole(&path);
     let schema = t.schema().clone();
-    let small = std::thread::Builder::new()
-        .stack_size(512 << 10)
+    let (texts, refused) = ((deepest.clone(), deepest_or.clone()), longer.clone());
+    let on_reader = std::thread::Builder::new()
+        .stack_size(reader)
         .spawn(move || {
             let filter = parse_filter(&deepest_or, &schema).unwrap().unwrap();
             let kept = whole.filtered(&filter).unwrap();
             drop(filter);
-            let fits = (query_fits(&deepest_or, &["n"]), query_fits(&deepest_plus, &["n"]));
-            let plus = parse_filter(&deepest_plus, &schema).map(|_| ()).unwrap_err().0;
-            let wrapped = parse_filter(&format!("({deepest_or}) = 1"), &schema).map(|_| ()).unwrap_err().0;
-            let refused: Vec<String> = [longer_or, longer_plus, page.clone(), deep.clone()]
-                .iter()
-                .map(|text| parse_filter(text, &schema).map(|_| ()).unwrap_err().0)
-                .collect();
-            let refused_fit = query_fits(&deep, &["n"]);
-            (kept, fits, plus, wrapped, refused, refused_fit)
+            let plus = parse_filter(&deepest, &schema).map(|_| ()).unwrap_err().0;
+            let wrapped = parse_filter(&wrapped, &schema).map(|_| ()).unwrap_err().0;
+            let refused: Vec<String> = refused.iter().map(|text| parse_filter(text, &schema).map(|_| ()).unwrap_err().0).collect();
+            (kept, plus, wrapped, refused)
         })
         .unwrap()
         .join()
-        .expect("no overflow on a 512 KiB stack");
-    let (kept, fits, plus, wrapped, refused, refused_fit) = small;
+        .expect("no overflow on the reader thread's stack");
+    let on_main = std::thread::Builder::new()
+        .stack_size(main)
+        .spawn(move || {
+            let fits = (query_fits(&texts.0, &["n"]), query_fits(&texts.1, &["N"]));
+            (fits, longer.iter().map(|text| query_fits(text, &["n"])).collect::<Vec<_>>())
+        })
+        .unwrap()
+        .join()
+        .expect("no overflow on the main thread's stack");
+    let (kept, plus, wrapped, refused) = on_reader;
     assert_eq!(kept, [2]);
-    assert_eq!(fits, (Ok(()), Ok(())));
     assert!(plus.contains("isn't part of a filter"), "{plus}");
     assert!(wrapped.ends_with("parentheses"), "a long condition compared with a value is refused: {wrapped}");
-    let too_long = "the filter is too long: at most 2,000 operators, keywords and parentheses";
-    assert_eq!(refused, [too_long; 4], "one part more, the longest text a page can send, and 20,000 terms are refused");
-    assert_eq!(refused_fit, Err(too_long.to_string()), "a saved query too");
+    assert_eq!(refused, [too_long.clone(), too_long.clone(), too_long.clone()]);
+    assert_eq!(on_main.0, (Ok(()), Ok(())));
+    assert_eq!(on_main.1, [Err(too_long.clone()), Err(too_long.clone()), Err(too_long)], "a saved query too");
 }
 ```
 
