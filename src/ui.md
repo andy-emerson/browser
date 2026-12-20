@@ -11733,7 +11733,7 @@ pub enum Command {
     ShowFavorites,
     ToggleLaneFavorite,
     TogglePreview,
-    DownloadMarkdown,
+    SaveAs,
     OpenAsTable,
     Quit,
 }
@@ -11746,7 +11746,7 @@ impl Command {
         Command::ReopenClosedRow,
         Command::OpenAddress,
         Command::CloseRow,
-        Command::DownloadMarkdown,
+        Command::SaveAs,
         Command::Print,
         Command::Find,
         Command::FindNext,
@@ -11805,7 +11805,7 @@ impl Command {
             Command::ShowFavorites => "show-favorites",
             Command::ToggleLaneFavorite => "toggle-lane-favorite",
             Command::TogglePreview => "toggle-preview",
-            Command::DownloadMarkdown => "download-markdown",
+            Command::SaveAs => "save-as",
             Command::OpenAsTable => "open-as-table",
             Command::Quit => "quit",
         }
@@ -11984,7 +11984,7 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::ShowFavorites => (Key::Char('b'), accel(false)),
         Command::ToggleLaneFavorite => (Key::Char('d'), accel(true)),
         Command::TogglePreview => (Key::Char('p'), accel(true)),
-        Command::DownloadMarkdown => (Key::Char('s'), accel(false)),
+        Command::SaveAs => (Key::Char('s'), accel(false)),
         Command::Quit => (Key::Char('q'), accel(false)),
     };
     Some(Chord { key, mods })
@@ -12344,7 +12344,7 @@ const MAC_MENUS: Menus = &[
             None,
             Some(Command::CloseRow),
             None,
-            Some(Command::DownloadMarkdown),
+            Some(Command::SaveAs),
             Some(Command::Print),
         ],
     ),
@@ -12397,7 +12397,7 @@ pub const BUTTON_MENU: Menus = &[
             None,
             Some(Command::CloseRow),
             None,
-            Some(Command::DownloadMarkdown),
+            Some(Command::SaveAs),
             Some(Command::Print),
         ],
     ),
@@ -12498,7 +12498,7 @@ impl Command {
                 | C::ToggleFavorite
                 | C::ToggleLaneFavorite
                 | C::TogglePreview
-                | C::DownloadMarkdown
+                | C::SaveAs
                 | C::OpenAsTable
         );
         match viewer {
@@ -12510,7 +12510,7 @@ impl Command {
 
     pub fn on_markdown(self) -> Option<bool> {
         match self {
-            Command::TogglePreview | Command::DownloadMarkdown => Some(true),
+            Command::TogglePreview | Command::SaveAs => Some(true),
             Command::OpenAsTable => Some(false),
             _ => None,
         }
@@ -12634,7 +12634,7 @@ impl Ui {
                     Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
                     Command::ToggleLaneFavorite => self.lane_target().is_some(),
                     Command::TogglePreview => bar.is_some_and(|b| matches!(b.markdown_mode, Some(Mode::Edit | Mode::Preview))),
-                    Command::DownloadMarkdown => bar.is_some_and(|b| b.markdown_mode.is_some()),
+                    Command::SaveAs => bar.is_some_and(|b| b.markdown_mode.is_some()),
                     Command::OpenAsTable => web && focused.is_some_and(|p| p.kind == Kind::Page && crate::grid::is_json(&p.url)),
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
                         view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
@@ -12706,7 +12706,7 @@ fn title(command: Command) -> &'static str {
         Command::ShowFavorites => "Show Favorites",
         Command::ToggleLaneFavorite => "Add Lane to Favorites",
         Command::TogglePreview => "Show Preview",
-        Command::DownloadMarkdown => "Download Markdown",
+        Command::SaveAs => "Save As…",
         Command::OpenAsTable => "Open as Table",
         Command::Quit => "Quit",
     }

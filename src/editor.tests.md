@@ -25,7 +25,7 @@ fn the_editors_messages_are_a_closed_set() {
     assert_eq!(parse_editor(r#"{"type":"show-edit"}"#), Some(EditorMessage::ShowEdit {}));
     assert_eq!(parse_editor(r#"{"type":"show-preview"}"#), Some(EditorMessage::ShowPreview {}));
     assert_eq!(parse_editor(r#"{"type":"split"}"#), Some(EditorMessage::Split {}));
-    assert_eq!(parse_editor(r#"{"type":"download"}"#), Some(EditorMessage::Download {}));
+    assert_eq!(parse_editor(r#"{"type":"save-as"}"#), Some(EditorMessage::SaveAs {}));
     for dropped in [
         "",
         "not json",
@@ -212,14 +212,14 @@ edits and successful downloads, or a refused edit counts.
 
 ```rust
 #[test]
-fn edits_are_unsaved_until_a_download_of_them_succeeds() {
+fn edits_are_unsaved_until_a_save_of_them_succeeds() {
     let (mut b, _) = Buffer::from_file(b"# A\r\n").unwrap();
     assert!(!b.unsaved(), "a text just read");
     assert_eq!(b.edit(9, 0, "x", 5), Err(Dropped::Outside));
     assert!(!b.unsaved(), "a refused edit");
     b.edit(4, 0, "x", 5).unwrap();
     assert!(b.unsaved(), "an applied edit");
-    b.downloaded(b.revision());
+    b.saved_up_to(b.revision());
     assert!(!b.unsaved(), "downloaded as it is");
     b.edit(5, 0, "y", 6).unwrap();
     b.edit(5, 1, "", 5).unwrap();
@@ -237,17 +237,17 @@ takes a newer one's back.
 
 ```rust
 #[test]
-fn a_download_saves_the_revision_it_wrote_and_no_later_one() {
+fn a_save_saves_the_revision_it_wrote_and_no_later_one() {
     let mut b = Buffer::new(String::new()).unwrap();
     b.edit(0, 0, "a", 1).unwrap();
     let first = b.revision();
     b.edit(1, 0, "b", 2).unwrap();
-    b.downloaded(first);
+    b.saved_up_to(first);
     assert!(b.unsaved(), "the edit made while the download ran");
     let second = b.revision();
-    b.downloaded(second);
+    b.saved_up_to(second);
     assert!(!b.unsaved());
-    b.downloaded(first);
+    b.saved_up_to(first);
     assert!(!b.unsaved(), "an older download ending later takes nothing back");
     b.edit(2, 0, "c", 3).unwrap();
     assert!(b.unsaved());
@@ -262,7 +262,7 @@ Fails if a download is matched by its revision alone.
 
 ```rust
 #[test]
-fn a_download_of_a_replaced_text_saves_nothing_of_the_new_one() {
+fn a_save_of_a_replaced_text_saves_nothing_of_the_new_one() {
     let mut old = Buffer::new(String::new()).unwrap();
     for (i, c) in ["a", "b", "c", "d"].into_iter().enumerate() {
         old.edit(i as u32, 0, c, i as u32 + 1).unwrap();
@@ -273,9 +273,9 @@ fn a_download_of_a_replaced_text_saves_nothing_of_the_new_one() {
     for (i, c) in ["x", "y", "z"].into_iter().enumerate() {
         new.edit(i as u32, 0, c, i as u32 + 1).unwrap();
     }
-    new.downloaded(pending);
+    new.saved_up_to(pending);
     assert!(new.unsaved(), "the old text's download, ending late, saves nothing of the new one");
-    new.downloaded(new.revision());
+    new.saved_up_to(new.revision());
     assert!(!new.unsaved(), "control: its own download saves it");
 }
 ```
@@ -287,8 +287,9 @@ words change without this test.
 #[test]
 fn the_question_names_the_file() {
     let q = Question::of("notes.md");
-    assert_eq!(q.heading, "Do you want to download the changes made to \u{201c}notes.md\u{201d}?");
-    assert_eq!(q.text, "Your changes will be lost if you don't download them.");
+    assert_eq!(q.heading, "Do you want to save the changes made to \u{201c}notes.md\u{201d}?");
+    assert_eq!(q.text, "Your changes will be lost if you don't save them.");
+    assert_eq!((SAVE_AS, DISCARD, CANCEL), ("Save As\u{2026}", "Discard", "Cancel"));
 }
 ```
 
@@ -389,7 +390,7 @@ fn every_whole_text_starts_an_epoch() {
         (EditorMessage::ShowEdit {}, Ask::Edit),
         (EditorMessage::ShowPreview {}, Ask::Preview),
         (EditorMessage::Split {}, Ask::Split),
-        (EditorMessage::Download {}, Ask::Download),
+        (EditorMessage::SaveAs {}, Ask::SaveAs),
     ] {
         assert_eq!(rust.answer(&mut buffer, Some(message)), Answer::Asked(ask));
     }
@@ -523,7 +524,7 @@ offered in a full lane, or Download is greyed anywhere.
 fn the_bars_buttons_follow_the_mode() {
     let b = |mode, room, notice| {
         let bar = Bar::of(mode, room, notice);
-        (bar.mode, bar.toggle, bar.split, bar.download)
+        (bar.mode, bar.toggle, bar.split, bar.save_as)
     };
     assert_eq!(b(Mode::Edit, true, ""), ("edit", true, true, true));
     assert_eq!(b(Mode::Preview, true, ""), ("preview", true, true, true));
@@ -585,7 +586,7 @@ file, or adds carriage returns to an LF one.
 
 ```rust
 #[test]
-fn a_download_writes_the_files_own_line_endings() {
+fn a_save_writes_the_files_own_line_endings() {
     let crlf = b"# A\r\n\r\nOne.\r\n";
     let (mut b, endings) = Buffer::from_file(crlf).unwrap();
     assert_eq!(b.bytes(endings), crlf.to_vec());

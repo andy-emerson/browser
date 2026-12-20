@@ -78,7 +78,7 @@ pub enum EditorMessage {
     ShowEdit {},
     ShowPreview {},
     Split {},
-    Download {},
+    SaveAs {},
 }
 ```
 
@@ -292,7 +292,7 @@ impl Buffer {
         Revision { identity: self.identity, revision: self.revision }
     }
 
-    pub fn downloaded(&mut self, written: Revision) {
+    pub fn saved_up_to(&mut self, written: Revision) {
         if written.identity == self.identity {
             self.saved = self.saved.max(written.revision);
         }
@@ -323,7 +323,7 @@ with unsaved edits").
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsaved {
-    Download,
+    SaveAs,
     Discard,
     Cancel,
 }
@@ -336,13 +336,13 @@ pub struct Question {
 impl Question {
     pub fn of(name: &str) -> Question {
         Question {
-            heading: format!("Do you want to download the changes made to \u{201c}{name}\u{201d}?"),
-            text: "Your changes will be lost if you don't download them.".to_string(),
+            heading: format!("Do you want to save the changes made to \u{201c}{name}\u{201d}?"),
+            text: "Your changes will be lost if you don't save them.".to_string(),
         }
     }
 }
 
-pub const DOWNLOAD: &str = "Download";
+pub const SAVE_AS: &str = "Save As…";
 pub const DISCARD: &str = "Discard";
 pub const CANCEL: &str = "Cancel";
 ```
@@ -428,7 +428,7 @@ pub enum Ask {
     Edit,
     Preview,
     Split,
-    Download,
+    SaveAs,
 }
 
 impl PageText {
@@ -454,7 +454,7 @@ impl EditorMessage {
             EditorMessage::ShowEdit {} => Some(Ask::Edit),
             EditorMessage::ShowPreview {} => Some(Ask::Preview),
             EditorMessage::Split {} => Some(Ask::Split),
-            EditorMessage::Download {} => Some(Ask::Download),
+            EditorMessage::SaveAs {} => Some(Ask::SaveAs),
             EditorMessage::Ready {} | EditorMessage::Edit { .. } => None,
         }
     }
@@ -481,7 +481,7 @@ pub struct Bar {
     pub mode: &'static str,
     pub toggle: bool,
     pub split: bool,
-    pub download: bool,
+    pub save_as: bool,
     pub notice: String,
 }
 
@@ -492,7 +492,7 @@ impl Bar {
             Mode::Preview | Mode::SplitPreview => ("preview", true, room),
             Mode::SplitEdit => ("split", false, true),
         };
-        Bar { mode: name, toggle, split, download: true, notice: notice.to_string() }
+        Bar { mode: name, toggle, split, save_as: true, notice: notice.to_string() }
     }
 }
 

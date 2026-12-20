@@ -442,7 +442,6 @@ struct Browser {
     judged: ui::Marks,
     modes: ui::Modes,
     docs: HashMap<DocKey, Doc>,
-    downloads_due: Vec<(String, DocKey)>,
     closing: Closing,
     new_documents: std::collections::HashSet<String>,
     full_screen: Option<String>,
@@ -690,6 +689,7 @@ struct MarkdownView {
     mode: ui::Mode,
     preview: Option<Preview>,
     editor: Option<EditorView>,
+    saved_notice: Option<String>,
 }
 
 struct Preview {
@@ -1042,7 +1042,6 @@ impl Browser {
             judged,
             modes,
             docs: HashMap::new(),
-            downloads_due: Vec::new(),
             closing: Closing::default(),
             new_documents: std::collections::HashSet::new(),
             full_screen: None,
@@ -1489,10 +1488,11 @@ impl Browser {
             Event::UserEvent(AppEvent::Born) => self.adopt(),
             Event::UserEvent(AppEvent::Command(command)) => self.command(command),
             Event::UserEvent(AppEvent::FolderChosen(choice)) => self.folder_chosen(choice),
+            Event::UserEvent(AppEvent::SaveChosen { n, path }) => self.save_chosen(n, path),
             Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
-            Event::UserEvent(AppEvent::View { key, event: ViewEvent::Saved { n, saved } }) => self.markdown_saved(&key.page, n, saved),
+            Event::UserEvent(AppEvent::View { key, event: ViewEvent::Saved { n, saved } }) => self.markdown_saved(&key, n, saved),
             Event::UserEvent(AppEvent::View { key, event }) if self.is_error_view(&key) => {
                 self.error_view_event(&key.page, event);
             }
@@ -4537,9 +4537,9 @@ impl Browser {
             C::ShowFavorites => self.show_tab(ui::Tab::Favorites),
             C::ToggleLaneFavorite => self.toggle_lane_favorite(),
             C::TogglePreview => self.toggle_preview(),
-            C::DownloadMarkdown => {
+            C::SaveAs => {
                 if let Some(id) = self.focused().filter(|id| !self.unsaved_busy(id)) {
-                    self.download_markdown(&id);
+                    self.save_as(&id, None);
                 }
             }
             C::OpenAsTable => {
@@ -5772,7 +5772,6 @@ impl Browser {
 
     fn stop(&mut self, id: &str) {
         self.link_asked.forget(id);
-        self.downloads_unwaited(id);
         self.unsaved_view_gone(id);
         let appended = self.history.end(id);
         self.appended(id, appended);
@@ -6179,6 +6178,7 @@ impl Browser {
             mode: ui::Mode::Preview,
             preview: None,
             editor: None,
+            saved_notice: None,
         };
         if !self.sync_markdown_view(id, view, true) {
             return false;
@@ -6489,7 +6489,8 @@ impl Browser {
         if m.editor.is_none() && m.preview.is_none() {
             return false;
         }
-        let bar = editor::Bar::of(mode, self.ui.rows.lane_has_room(id), self.doc_notice(&m.doc_key()));
+        let notice = m.saved_notice.as_deref().unwrap_or_else(|| self.doc_notice(&m.doc_key()));
+        let bar = editor::Bar::of(mode, self.ui.rows.lane_has_room(id), notice);
         if let Some(e) = m.editor.as_mut().filter(|e| e.ready && e.bar.as_ref() != Some(&bar)) {
             let _ = e.view.evaluate_script(&editor::ToEditor::Bar(bar.clone()).script());
             e.bar = Some(bar);
@@ -6577,11 +6578,6 @@ impl Browser {
         let crlf = matches!(doc, Doc::Ready { endings: editor::LineEndings::Crlf, .. });
         testlog::event!("markdown-doc", { "url": url, "judged": key.1, "ready": matches!(doc, Doc::Ready { .. }), "crlf": crlf });
         self.docs.insert(key.clone(), doc);
-        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.downloads_due).into_iter().partition(|(_, k)| *k == key);
-        self.downloads_due = waiting;
-        for (page, _) in due {
-            self.start_download(&page);
-        }
         if let Some(Doc::Ready { buffer, .. }) = self.docs.get(&key) {
             for r in self.running.values_mut() {
                 let Running::Markdown(m) = r else { continue };
@@ -6738,8 +6734,8 @@ impl Browser {
                     self.close_page(&preview);
                 }
             }
-            (Ask::Download, _) => {
-                self.download_markdown(id);
+            (Ask::SaveAs, _) => {
+                self.save_as(id, None);
             }
             (Ask::Split, Mode::Edit | Mode::Preview) => {
                 if let Some(new) = self.ui.rows.split_beside(id) {
@@ -6851,80 +6847,99 @@ over (`Follows`), not by the view. `download_markdown` says the
 download's number if it started now.
 
 ```rust
+const SAVE_REFUSED: &str = "Save As can't replace the file you opened; choose another name or folder.";
+
+struct Choosing {
+    n: u64,
+    page: String,
+    gen: u64,
+    follows: Option<Follows>,
+}
+
 impl Browser {
-    fn download_markdown(&mut self, id: &str) -> Option<u64> {
-        let Some(Running::Markdown(m)) = self.running.get(id) else { return None };
-        let (key, url) = (m.doc_key(), m.url.clone());
+    fn save_as(&mut self, id: &str, follows: Option<Follows>) -> bool {
+        if let Some(up) = &self.closing.choosing {
+            testlog::event!("save-as-skipped", { "entry": id, "up": up.page });
+            return false;
+        }
+        let Some(Running::Markdown(m)) = self.running.get_mut(id) else { return false };
+        m.saved_notice = None;
+        let (url, gen) = (m.url.clone(), m.gen);
+        let name = m.reach.file().file_name().map_or_else(|| "Untitled.md".to_string(), |n| n.to_string_lossy().into_owned());
         self.retry_doc(&url);
         self.sync_all_markdown();
-        let from = match self.docs.get(&key) {
-            Some(Doc::Ready { .. }) => "text",
-            Some(Doc::Reading { page, gen }) if self.running.get(page).is_some_and(|r| r.gen() == *gen) => "waiting",
-            _ => "file",
-        };
-        testlog::event!("markdown-download-asked", { "entry": id, "from": from });
-        match from {
-            "waiting" => {
-                self.downloads_due.push((id.to_string(), key));
-                None
-            }
-            _ => self.start_download(id),
+        self.closing.saves += 1;
+        let n = self.closing.saves;
+        self.closing.choosing = Some(Choosing { n, page: id.to_string(), gen, follows });
+        let folder = wrapper::downloads_folder();
+        testlog::event!("save-as-asked", { "entry": id, "n": n, "folder": folder, "name": name });
+        let proxy = self.proxy.clone();
+        let send = move |path| drop(proxy.send_event(AppEvent::SaveChosen { n, path }));
+        #[cfg(feature = "test-hooks")]
+        if let Some(answer) = test_save_choice() {
+            let path = answer.map(|p| if p == "*" { folder.clone().unwrap_or_default().join(&name) } else { PathBuf::from(p) });
+            testlog::event!("save-panel", { "state": "hook", "path": path });
+            send(path);
+            return true;
         }
+        if !self.container.choose_save("Save As", folder.as_deref(), &name, send) {
+            self.closing.choosing = None;
+            return false;
+        }
+        true
     }
 
-    fn start_download(&mut self, id: &str) -> Option<u64> {
-        let n = self.downloads.number();
-        let Some(Running::Markdown(m)) = self.running.get(id) else {
-            self.download_changed(n, ui::DownloadEvent::Started);
-            self.markdown_saved(id, n, Err("gone".to_string()));
-            return Some(n);
+    fn save_chosen(&mut self, n: u64, path: Option<PathBuf>) {
+        let Some(Choosing { page: id, gen, follows, .. }) = self.closing.choosing.take_if(|c| c.n == n) else { return };
+        let running = match self.running.get(&id) {
+            Some(Running::Markdown(m)) if m.gen == gen => Some(m),
+            _ => None,
+        };
+        testlog::event!("save-as-chosen", { "entry": id, "n": n, "path": path, "running": running.is_some() });
+        let (Some(path), Some(m)) = (path, running) else {
+            return self.followed(follows, false);
         };
         let key = m.doc_key();
-        let text = match self.docs.get(&key) {
-            Some(Doc::Ready { buffer, endings }) => {
-                self.closing.writing.insert(n, Writing { key, revision: buffer.revision(), follows: None });
-                wrapper::DownloadText::Edited(buffer.bytes(*endings))
-            }
-            Some(Doc::Failed(_)) => {
-                self.download_changed(n, ui::DownloadEvent::Started);
-                self.markdown_saved(id, n, Err("unread".to_string()));
-                return Some(n);
-            }
-            Some(Doc::Reading { .. }) | None => wrapper::DownloadText::File,
+        let (text, revision) = match self.docs.get(&key) {
+            Some(Doc::Ready { buffer, endings }) => (wrapper::SaveText::Edited(buffer.bytes(*endings)), Some(buffer.revision())),
+            _ => (wrapper::SaveText::File, None),
         };
-        let name = m.reach.file().file_name().map_or_else(|| std::ffi::OsString::from("download.md"), std::ffi::OsStr::to_os_string);
-        wrapper::save_download(&m.reader, wrapper::downloads_folder(), name, text, m.reach.clone(), &m.to, n);
-        self.download_changed(n, ui::DownloadEvent::Started);
-        Some(n)
+        wrapper::save_as(&m.reader, path, text, m.reach.clone(), &m.to, n);
+        self.closing.writing.insert(n, Writing { key, revision, follows });
     }
 
-    fn downloads_unwaited(&mut self, id: &str) {
-        let Some(Running::Markdown(m)) = self.running.get(id) else { return };
-        let key = m.doc_key();
-        let reading = matches!(self.docs.get(&key), Some(Doc::Reading { page, gen }) if page == id && *gen == m.gen);
-        let (due, waiting): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.downloads_due).into_iter().partition(|(page, k)| page == id || (reading && *k == key));
-        self.downloads_due = waiting;
-        for (page, _) in due {
-            testlog::event!("markdown-download-unwaited", { "entry": page, "stopped": id });
-            self.start_download(&page);
+    fn markdown_saved(&mut self, key: &wrapper::ViewKey, n: u64, saved: Result<PathBuf, wrapper::Unwritten>) {
+        let refused = matches!(saved, Err(wrapper::Unwritten::TheOpenFile));
+        testlog::event!("markdown-saved", { "entry": key.page, "n": n, "ok": saved.is_ok(), "refused": refused });
+        if let Some(Running::Markdown(m)) = self.running.get_mut(&key.page).filter(|r| r.gen() == key.gen) {
+            m.saved_notice = match &saved {
+                Ok(_) => None,
+                Err(wrapper::Unwritten::TheOpenFile) => Some(SAVE_REFUSED.to_string()),
+                Err(wrapper::Unwritten::Failed(why)) => Some(format!("The file couldn't be saved: {why}")),
+            };
+            self.sync_markdown(&key.page);
         }
-    }
-
-    fn markdown_saved(&mut self, id: &str, n: u64, saved: Result<(PathBuf, u64), String>) {
-        testlog::event!("markdown-saved", { "entry": id, "n": n, "ok": saved.is_ok() });
         if let Some(writing) = self.closing.writing.remove(&n) {
             self.wrote(writing, saved.is_ok());
         }
-        match saved {
-            Ok((path, bytes)) => {
-                self.download_changed(n, ui::DownloadEvent::Saving(path));
-                self.download_changed(n, ui::DownloadEvent::Progress { received: bytes, total: Some(bytes) });
-                self.download_changed(n, ui::DownloadEvent::State(ui::DownloadState::Finished));
-            }
-            Err(_) => self.download_changed(n, ui::DownloadEvent::State(ui::DownloadState::Failed)),
-        }
     }
+}
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn test_save_choice() -> Option<Option<String>> {
+    use std::collections::VecDeque;
+    static LEFT: std::sync::Mutex<Option<VecDeque<String>>> = std::sync::Mutex::new(None);
+    let mut left = LEFT.lock().ok()?;
+    let queue = left.get_or_insert_with(|| {
+        std::env::var("MAKO_TEST_SAVE_CHOICE")
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .unwrap_or_default()
+            .into()
+    });
+    queue.pop_front().map(|p| (!p.is_empty()).then_some(p))
 }
 ```
 
@@ -7101,7 +7116,7 @@ enum Leave {
 
 struct Writing {
     key: DocKey,
-    revision: editor::Revision,
+    revision: Option<editor::Revision>,
     follows: Option<Follows>,
 }
 
@@ -7123,6 +7138,8 @@ struct Closing {
     held: HashMap<String, (Then, u64)>,
     leaving: HashMap<String, Leaving>,
     writing: HashMap<u64, Writing>,
+    choosing: Option<Choosing>,
+    saves: u64,
     quitting: bool,
     ending: bool,
 }
@@ -7345,26 +7362,30 @@ impl Browser {
                 self.discard(id);
                 self.unsaved_then(id, then);
             }
-            editor::Unsaved::Download => match self.download_markdown(id).and_then(|n| self.closing.writing.get_mut(&n)) {
-                Some(writing) => {
-                    writing.follows = Some(Follows { page: id.to_string(), then, gen });
-                    self.closing.held.insert(id.to_string(), (then, gen));
+            editor::Unsaved::SaveAs => {
+                self.closing.held.insert(id.to_string(), (then, gen));
+                if !self.save_as(id, Some(Follows { page: id.to_string(), then, gen })) {
+                    self.closing.held.remove(id);
+                    self.unsaved_stopped(id, then);
                 }
-                None => self.unsaved_stopped(id, then),
-            },
+            }
         }
     }
 
     fn wrote(&mut self, writing: Writing, ok: bool) {
-        let saved = match self.docs.get_mut(&writing.key) {
-            Some(Doc::Ready { buffer, .. }) if ok => {
-                buffer.downloaded(writing.revision);
+        let saved = match (self.docs.get_mut(&writing.key), writing.revision) {
+            (Some(Doc::Ready { buffer, .. }), Some(revision)) if ok => {
+                buffer.saved_up_to(revision);
                 !buffer.unsaved()
             }
             _ => false,
         };
         testlog::event!("unsaved-wrote", { "ok": ok, "saved": saved, "follows": writing.follows.as_ref().map(|f| &f.page) });
-        let Some(Follows { page: id, mut then, gen }) = writing.follows else { return };
+        self.followed(writing.follows, ok);
+    }
+
+    fn followed(&mut self, follows: Option<Follows>, ok: bool) {
+        let Some(Follows { page: id, mut then, gen }) = follows else { return };
         if let Some(&(held, _)) = self.closing.held.get(&id).filter(|(_, g)| *g == gen) {
             then = held;
             self.closing.held.remove(&id);
@@ -7389,7 +7410,9 @@ impl Browser {
             return;
         }
         self.closing.held.remove(id);
-        let follows = self.closing.writing.values_mut().find_map(|w| w.follows.as_mut().filter(|f| f.page == id && f.gen == gen));
+        let writing = self.closing.writing.values_mut().filter_map(|w| w.follows.as_mut());
+        let choosing = self.closing.choosing.as_mut().and_then(|c| c.follows.as_mut());
+        let follows = writing.chain(choosing).find(|f| f.page == id && f.gen == gen);
         match follows {
             Some(follows) => follows.then = then,
             None if then == Then::Leave => {
