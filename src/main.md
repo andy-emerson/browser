@@ -800,9 +800,9 @@ folder they name is given to the download hooks
 store trusted pages keep their site data in (`wrapper::SavedStore`) is
 named here, in the data folder, and made only when a page that keeps its
 site data or a clear first needs it, so a run that never keeps any
-writes nothing of it. The page icons earlier versions kept in its folder
-are deleted then (`wrapper::SavedStore::forget_old_icons`; Mako keeps
-none, D170), a failure said on standard error. The
+writes nothing of it. At every launch, the page icons earlier versions
+kept in its folder are deleted (`wrapper::SavedStore::forget_old_icons`;
+Mako keeps none, D170), a failure said on standard error. The
 trust switch starts as the settings say (D227): untrusted when At launch
 is Always untrusted, and otherwise as the navigator's file kept it
 (`trusted`, left out while off, so a file from before it and a first

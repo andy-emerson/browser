@@ -539,7 +539,8 @@ What a page's view or shell reports:
 - `OpenAsText`: the user chose Open as Text from a JSON file's grid's
   right-click menu, for main to show the page as text (W7). Only Linux's
   grid has that item (`watch_table_menu`), so only Linux has the event;
-  on macOS the View menu's item is the way (`main.md`).
+  on macOS the View menu's item and the not-table page's button
+  (`GridMessage::OpenAsText`) are the ways (`main.md`).
 - `OpenWeb`: a web address a Markdown page linked to, to open as a new
   lane (D225, D217); main checks it as an address.
 - `MarkdownBehind`: a Markdown file a local web page or a Markdown page
