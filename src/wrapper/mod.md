@@ -620,7 +620,6 @@ pub enum ViewEvent {
     WebFileLink(WebFileLink),
     Found(ui::FindAnswer),
     Selection(String),
-    Icon(Option<Vec<u8>>),
     OpenMarkdown { file: String, asked: Option<u64> },
     OpenAsTable,
     #[cfg(target_os = "linux")]
@@ -1390,13 +1389,12 @@ relative to the file the macro is in. The generated file is
 ```rust
 fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
     const PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'";
-    const PANE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:";
     const TERMINAL_CSP: &str =
         concat!("default-src 'none'; style-src ", origin!(), " 'unsafe-inline'; script-src ", origin!(), " 'unsafe-inline'");
     const HTML: &str = "text/html; charset=utf-8";
     Some(match path {
         BAR_PAGE => (bar_page_source().as_bytes(), HTML, PAGE_CSP),
-        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PANE_CSP),
+        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PAGE_CSP),
         SUGGEST_PAGE => (include_bytes!("../../assets/chrome/suggest.html"), HTML, PAGE_CSP),
         FIND_PAGE => (include_bytes!("../../assets/chrome/find.html"), HTML, PAGE_CSP),
         POPUP_PAGE => (include_bytes!("../../assets/chrome/popup.html"), HTML, PAGE_CSP),
@@ -2556,7 +2554,6 @@ macOS.
 
 ```rust
 const SAVED_FOLDER: &str = "web-data";
-const ICONS_FOLDER: &str = "icons";
 
 pub struct SavedStore {
     dir: PathBuf,
@@ -2650,13 +2647,24 @@ it has been made this run, without making it (a run that was never
 trusted needn't start one to delete files).
 
 ```rust
+const OLD_ICONS_FOLDER: &str = "icons";
+
 impl SavedStore {
-    pub fn forget_icons(&self) -> Result<(), String> {
-        let context = self.context.borrow();
-        crate::wrapper::forget_kept_icons(&self.dir.join(ICONS_FOLDER), context.as_ref())
+    pub fn forget_old_icons(&self) -> Result<(), String> {
+        let old = self.dir.join(OLD_ICONS_FOLDER);
+        let removed = match std::fs::symlink_metadata(&old) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&old),
+            Ok(_) => std::fs::remove_file(&old),
+        };
+        removed.map_err(|e| e.to_string())?;
+        testlog::event!("old-icons-deleted", {});
+        Ok(())
     }
 }
 ```
+
 
 A drop on a web page works only on an element that takes it (D97, D144):
 a navigation of the view to exactly the address dropped is refused, once,

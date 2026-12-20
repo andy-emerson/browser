@@ -594,7 +594,6 @@ pub fn build_content(
     container.mark_keyboard(&view, Holder::Page);
     if opener.is_none() && !keeps_site_data {
         downloads.watch(&view);
-        keep_icons_in_memory(&view);
     }
     add_anchoring(&view)?;
     let ended = nav.clone();
@@ -1013,7 +1012,6 @@ pub fn saved_context(dir: &Path, downloads: &Downloads) -> wry::Result<SavedCont
     let anchor = WebViewBuilder::new_with_web_context(&mut wry).with_devtools(false);
     let anchor = download_hooks(anchor, downloads).build_gtk(&home)?;
     let engine = anchor.webview().context().ok_or(wry::Error::InitScriptError)?;
-    engine.set_favicon_database_directory(Some(&dir.join(super::ICONS_FOLDER).to_string_lossy()));
     if let Some(cookies) = engine.website_data_manager().and_then(|m| m.cookie_manager()) {
         cookies.set_persistent_storage(&dir.join("cookies.sqlite").to_string_lossy(), CookiePersistentStorage::Sqlite);
     }
@@ -1080,19 +1078,6 @@ shows after the clear, in the same run, is kept only until quit, and
 fetched again in the next run. Without the context nothing has the
 database open, and the folder is simply deleted; one that isn't there is
 already clear.
-
-```rust
-pub fn forget_kept_icons(folder: &Path, context: Option<&SavedContext>) -> Result<(), String> {
-    use webkit2gtk::FaviconDatabaseExt;
-    if let Some(database) = context.and_then(|c| c.engine.favicon_database()) {
-        database.clear();
-    }
-    match std::fs::remove_dir_all(folder) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-        _ => Ok(()),
-    }
-}
-```
 
 In a test-hooks build, `on_store_freed` calls `freed` when an untrusted
 page's own store is freed: its view's context's website-data manager,
@@ -3563,16 +3548,6 @@ folder. Each context is given one before it loads anything:
   checks the disk: no file in the data folder or the home folder holds
   an icon after an untrusted run, and the trusted run's database does.
 
-```rust
-const NO_ICONS: &str = "/dev/null/mako-icons";
-
-fn keep_icons_in_memory(view: &WebView) {
-    if let Some(context) = view.webview().context() {
-        context.set_favicon_database_directory(Some(NO_ICONS));
-    }
-}
-```
-
 The view's `favicon` property is the icon its database gives for the
 page showing, or none, and GTK notifies each change: a new page's icon
 once WebKit has it, none when a page with no icon commits. `watch_icon`
@@ -3584,54 +3559,12 @@ watch, the handler lives as long as the view, so the watch is `()`, and
 is `keeps_site_data`: where an icon is kept is the context's own, set
 above.
 
-```rust
-#[derive(Clone)]
-pub struct Icons;
-
-impl Icons {
-    pub fn new(_data: &Path, _container: &Container) -> Icons {
-        Icons
-    }
-}
-
-pub type IconWatch = ();
-
-pub fn watch_icon(view: &WebView, _keeps_site_data: bool, _icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
-    let webview = view.webview();
-    let report = Rc::new(move |v: &webkit2gtk::WebView| on_icon(v.favicon().and_then(|s| icon_png(&s))));
-    if webview.favicon().is_some() {
-        report(&webview);
-    }
-    webview.connect_favicon_notify(move |v| report(v));
-}
-```
-
 `icon_png` turns the icon WebKitGTK gives, a cairo image surface, into
 PNG bytes, through a GdkPixbuf. The pane draws an icon 16 px square, so
 one larger than twice that (`ICON_PX`, for a display at twice the
 density) is scaled down to fit it, keeping its shape: a site's 256 px
 icon would otherwise be sent to the pane in every state. An icon that
 isn't an image surface, or that GdkPixbuf can't read or write, is none.
-
-```rust
-const ICON_PX: i32 = 32;
-
-fn icon_png(surface: &gtk::cairo::Surface) -> Option<Vec<u8>> {
-    let image = gtk::cairo::ImageSurface::try_from(surface.clone()).ok()?;
-    let (w, h) = (image.width(), image.height());
-    if w <= 0 || h <= 0 {
-        return None;
-    }
-    let pixbuf = gdk::pixbuf_get_from_surface(surface, 0, 0, w, h)?;
-    let pixbuf = if w.max(h) > ICON_PX {
-        let fit = |n: i32| (n * ICON_PX / w.max(h)).max(1);
-        pixbuf.scale_simple(fit(w), fit(h), gtk::gdk_pixbuf::InterpType::Bilinear)?
-    } else {
-        pixbuf
-    };
-    pixbuf.save_to_bufferv("png", &[]).ok()
-}
-```
 
 ## Downloads
 

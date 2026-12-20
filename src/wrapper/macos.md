@@ -2286,14 +2286,6 @@ responses is the trusted store's cache, cleared with the cache. An icon
 being fetched as the history is cleared may still be written once it
 arrives. Unchecked on a Mac.
 
-```rust
-pub fn forget_kept_icons(folder: &Path, _context: Option<&SavedContext>) -> Result<(), String> {
-    match std::fs::remove_dir_all(folder) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-        _ => Ok(()),
-    }
-}
-```
 
 In a test-hooks build, `on_store_freed` watches nothing on macOS: an
 untrusted page's own store is its view's configuration's, and the view's
@@ -3400,19 +3392,6 @@ Linux. An untrusted page's icon is never written: it is handed to main,
 which keeps it in memory for as long as the page's view lives
 (`ui::Ui::set_icon`).
 
-```rust
-#[derive(Clone)]
-pub struct Icons {
-    window: Rc<Window>,
-    kept: PathBuf,
-}
-
-impl Icons {
-    pub fn new(data: &Path, container: &Container) -> Icons {
-        Icons { window: container.window.clone(), kept: data.join(super::SAVED_FOLDER).join(super::ICONS_FOLDER) }
-    }
-}
-```
 
 A kept icon is a file in `kept`, named by its address (`viewer::icon_file`).
 It is read only for a page that keeps its site data, and shown at once, a restart
@@ -3426,26 +3405,6 @@ failed, or the PNG did) leaves it as it was. `kept_icon` reads one, and
 `keep_icon` writes one or, given none, removes one, each quietly doing
 nothing if it can't (an icon not kept is fetched all the same).
 
-```rust
-impl Icons {
-    fn kept_icon(&self, address: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.kept.join(mako::viewer::icon_file(address))).ok()
-    }
-
-    fn keep_icon(&self, address: &str, png: Option<&[u8]>) {
-        let file = self.kept.join(mako::viewer::icon_file(address));
-        match png {
-            Some(png) if std::fs::create_dir_all(&self.kept).is_ok() => {
-                let _ = std::fs::write(file, png);
-            }
-            Some(_) => {}
-            None => {
-                let _ = std::fs::remove_file(file);
-            }
-        }
-    }
-}
-```
 
 `watch_icon` follows the page's view's `loading` (key-value observation,
 as `install_url_watch` does, with the same observer class): each time a
@@ -3484,76 +3443,6 @@ shown. Known limit: an icon that doesn't load because the network is
 down counts as no icon (the image can't tell a missing icon from an
 unreachable one), so a trusted page opened offline loses its kept icon.
 
-```rust
-type FetchCell = RefCell<Option<IconFetch>>;
-
-enum Found {
-    Icon(String, Vec<u8>),
-    NoIcon,
-    Failed(Option<String>),
-}
-
-pub struct IconWatch {
-    observer: Retained<UrlObserver>,
-    fetch: Rc<FetchCell>,
-}
-
-impl Drop for IconWatch {
-    fn drop(&mut self) {
-        unsafe { self.observer.ivars().webview.removeObserver_forKeyPath(&self.observer, ns_string!("loading")) };
-        let old = self.fetch.borrow_mut().take();
-        drop(old);
-    }
-}
-
-pub fn watch_icon(view: &WebView, keeps_site_data: bool, icons: &Icons, on_icon: impl Fn(Option<Vec<u8>>) + 'static) -> IconWatch {
-    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let fetch: Rc<FetchCell> = Rc::default();
-    let shown: RefCell<Option<String>> = RefCell::new(None);
-    let report: Rc<dyn Fn(Found)> = Rc::new(move |found: Found| {
-        let png = match found {
-            Found::Icon(address, png) => {
-                *shown.borrow_mut() = Some(address);
-                Some(png)
-            }
-            Found::NoIcon => {
-                *shown.borrow_mut() = None;
-                None
-            }
-            Found::Failed(address) => {
-                if address.is_none() || *shown.borrow() == address {
-                    return;
-                }
-                *shown.borrow_mut() = None;
-                None
-            }
-        };
-        on_icon(png);
-    });
-    let (weak, icons, pending) = (objc2::rc::Weak::from_retained(&webview), icons.clone(), Rc::downgrade(&fetch));
-    let on_change = move || {
-        let Some(webview) = weak.load() else { return };
-        let Some(pending) = pending.upgrade() else { return };
-        if unsafe { webview.isLoading() } {
-            return;
-        }
-        let old = pending.borrow_mut().take();
-        drop(old);
-        find_icon(&webview, keeps_site_data, &icons, &pending, report.clone());
-    };
-    let observer = UrlObserver::alloc().set_ivars(UrlObserverIvars { webview: webview.clone(), on_change: Box::new(on_change) });
-    let observer: Retained<UrlObserver> = unsafe { msg_send![super(observer), init] };
-    unsafe {
-        webview.addObserver_forKeyPath_options_context(
-            &observer,
-            ns_string!("loading"),
-            NSKeyValueObservingOptions::New,
-            std::ptr::null_mut(),
-        );
-    }
-    IconWatch { observer, fetch }
-}
-```
 
 `find_icon` reads the page's address and its `<link>` elements, each as
 its `rel` and its `href` resolved by the page (`ICON_LINKS`), with a
@@ -3569,51 +3458,6 @@ in the watch's cell (`replace`), the old one, if any, dropped (and so
 ended) once the cell is no longer borrowed. If the watch is gone by the
 time the script answers, nothing is shown or fetched.
 
-```rust
-const ICON_WORLD: &str = "mako-icons";
-const ICON_LINKS: &str = "JSON.stringify({ page: location.href, \
-    links: Array.from(document.querySelectorAll('link[rel][href]'), (l) => [String(l.rel), String(l.href)]) })";
-
-#[derive(serde::Deserialize)]
-struct IconLinks {
-    page: String,
-    links: Vec<(String, String)>,
-}
-
-fn find_icon(
-    webview: &WKWebView,
-    keeps_site_data: bool,
-    icons: &Icons,
-    pending: &Rc<FetchCell>,
-    report: Rc<dyn Fn(Found)>,
-) {
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    let (weak, icons, pending) = (objc2::rc::Weak::from_retained(&webview.retain()), icons.clone(), Rc::downgrade(pending));
-    let block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
-        let Some(pending) = pending.upgrade() else { return };
-        let text = unsafe { result.as_ref() }
-            .filter(|_| error.is_null())
-            .and_then(|r| r.downcast_ref::<NSString>())
-            .map(|s| s.to_string());
-        let Some(found) = text.and_then(|t| serde_json::from_str::<IconLinks>(&t).ok()) else {
-            return report(Found::Failed(None));
-        };
-        let Some(address) = mako::viewer::icon_address(&found.page, &found.links) else {
-            return report(Found::NoIcon);
-        };
-        if keeps_site_data {
-            if let Some(png) = icons.kept_icon(&address) {
-                report(Found::Icon(address.clone(), png));
-            }
-        }
-        let Some(webview) = weak.load() else { return };
-        let fetch = IconFetch::start(&webview, &icons, &found.page, &address, keeps_site_data, report.clone(), &pending);
-        let old = pending.replace(fetch);
-        drop(old);
-    });
-    run_in_world(mtm, webview, ICON_WORLD, ICON_LINKS, Some(&*block));
-}
-```
 
 A fetch is the hidden view and its observer. `start` builds the view, 16
 points square, on a copy of the page's configuration, places it in the
@@ -3666,85 +3510,12 @@ with its old ground until then too). The snapshot of a view off the window's edg
 Mac (above); its size at the screen's scale and the colour scheme the
 hidden view follows are unchecked.
 
-```rust
-struct IconFetch {
-    id: u64,
-    view: Retained<WKWebView>,
-    observer: Retained<UrlObserver>,
-}
-
-static NEXT_FETCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-impl IconFetch {
-    fn start(
-        page: &WKWebView,
-        icons: &Icons,
-        page_url: &str,
-        address: &str,
-        keeps_site_data: bool,
-        report: Rc<dyn Fn(Found)>,
-        pending: &Rc<FetchCell>,
-    ) -> Option<IconFetch> {
-        let mtm = MainThreadMarker::new()?;
-        let parent: Retained<NSView> = content_view(&icons.window)?;
-        let configuration: Retained<objc2_web_kit::WKWebViewConfiguration> =
-            unsafe { msg_send![&*page.configuration(), copy] };
-        unsafe {
-            let own: Retained<AnyObject> = msg_send![objc2::class!(WKWebpagePreferences), new];
-            let _: () = msg_send![&*own, setAllowsContentJavaScript: false];
-            let _: () = msg_send![&*configuration, setDefaultWebpagePreferences: &*own];
-        }
-        let id = NEXT_FETCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let frame = NSRect::new(NSPoint::new(-1000.0, -1000.0), NSSize::new(16.0, 16.0));
-        let view = unsafe { WKWebView::initWithFrame_configuration(mtm.alloc::<WKWebView>(), frame, &configuration) };
-        parent.addSubview(&view);
-        let document = icon_document(address);
-        let (weak, icons, address, pending, done) =
-            (objc2::rc::Weak::from_retained(&view), icons.clone(), address.to_string(), Rc::downgrade(pending), Rc::new(Cell::new(false)));
-        let on_change = move || {
-            let Some(view) = weak.load() else { return };
-            if unsafe { view.isLoading() } || done.replace(true) {
-                return;
-            }
-            read_icon(&view, id, &icons, &address, keeps_site_data, report.clone(), &pending);
-        };
-        let observer = UrlObserver::alloc().set_ivars(UrlObserverIvars { webview: view.clone(), on_change: Box::new(on_change) });
-        let observer: Retained<UrlObserver> = unsafe { msg_send![super(observer), init] };
-        unsafe {
-            view.addObserver_forKeyPath_options_context(&observer, ns_string!("loading"), NSKeyValueObservingOptions::New, std::ptr::null_mut());
-            let base = NSURL::URLWithString(&NSString::from_str(page_url));
-            let _ = view.loadHTMLString_baseURL(&NSString::from_str(&document), base.as_deref());
-        }
-        Some(IconFetch { id, view, observer })
-    }
-}
-
-impl Drop for IconFetch {
-    fn drop(&mut self) {
-        unsafe {
-            self.view.removeObserver_forKeyPath(&self.observer, ns_string!("loading"));
-            let _: () = msg_send![&*self.view, stopLoading];
-        }
-        self.view.removeFromSuperview();
-    }
-}
-```
 
 The document is the icon alone, filling the view, with the address
 escaped for the attribute (it is a URL the `url` crate wrote, which
 already escapes quotes and angle brackets; `&` is escaped too). It runs
 no script of its own.
 
-```rust
-fn icon_document(address: &str) -> String {
-    let address = address.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
-    format!(
-        "<!doctype html><meta charset=utf-8><meta name=color-scheme content=\"light dark\"><style>\
-         html,body{{margin:0;background:#f4f4f4}}@media (prefers-color-scheme: dark){{html,body{{background:#242424}}}}\
-         img{{display:block;width:16px;height:16px}}</style><img alt=\"\" src=\"{address}\">"
-    )
-}
-```
 
 `read_icon` asks the hidden document whether its image loaded
 (`ICON_READ`, in the browser's world), then snapshots the view, and ends
@@ -3757,99 +3528,11 @@ snapshot that failed, or one AppKit can't write as PNG, is a failure
 (`Found::Failed`): the kept file stays, and the watch leaves the shown
 icon as it is.
 
-```rust
-const ICON_READ: &str = "(() => { const i = document.images[0]; return !!(i && i.complete && i.naturalWidth > 0); })()";
-
-fn read_icon(
-    view: &WKWebView,
-    id: u64,
-    icons: &Icons,
-    address: &str,
-    keeps_site_data: bool,
-    report: Rc<dyn Fn(Found)>,
-    pending: &std::rc::Weak<FetchCell>,
-) {
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    let (weak, icons, address, pending) = (objc2::rc::Weak::from_retained(&view.retain()), icons.clone(), address.to_string(), pending.clone());
-    let block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
-        let Some(view) = weak.load().filter(|_| is_current(&pending, id)) else { return };
-        let loaded: Option<bool> = match unsafe { result.as_ref() } {
-            Some(r) if error.is_null() => {
-                let loaded: bool = unsafe { msg_send![r, boolValue] };
-                Some(loaded)
-            }
-            _ => None,
-        };
-        match loaded {
-            None => return finish(&pending, id, &report, Found::Failed(Some(address.clone()))),
-            Some(false) => {
-                if keeps_site_data {
-                    icons.keep_icon(&address, None);
-                }
-                return finish(&pending, id, &report, Found::NoIcon);
-            }
-            Some(true) => {}
-        }
-        let (icons, address, pending, report) = (icons.clone(), address.clone(), pending.clone(), report.clone());
-        let shot = RcBlock::new(move |image: *mut AnyObject, _error: *mut NSError| {
-            if !is_current(&pending, id) {
-                return;
-            }
-            let found = match unsafe { image.as_ref() }.and_then(png_of) {
-                Some(png) => {
-                    if keeps_site_data {
-                        icons.keep_icon(&address, Some(png.as_slice()));
-                    }
-                    Found::Icon(address.clone(), png)
-                }
-                None => Found::Failed(Some(address.clone())),
-            };
-            finish(&pending, id, &report, found);
-        });
-        unsafe {
-            let _: () = msg_send![
-                &*view,
-                takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(),
-                completionHandler: &*shot
-            ];
-        }
-    });
-    run_in_world(mtm, view, ICON_WORLD, ICON_READ, Some(&*block));
-}
-
-fn is_current(pending: &std::rc::Weak<FetchCell>, id: u64) -> bool {
-    let Some(cell) = pending.upgrade() else { return false };
-    let now = cell.borrow().as_ref().map(|f| f.id);
-    now == Some(id)
-}
-
-fn finish(pending: &std::rc::Weak<FetchCell>, id: u64, report: &Rc<dyn Fn(Found)>, found: Found) {
-    let Some(cell) = pending.upgrade() else { return };
-    if !is_current(pending, id) {
-        return;
-    }
-    let fetch = cell.borrow_mut().take();
-    drop(fetch);
-    drop(cell);
-    report(found);
-}
-```
 
 `png_of` writes the snapshot, an `NSImage`, as PNG bytes: its TIFF form
 read as a bitmap (`NSBitmapImageRep`), written as PNG
 (`NSBitmapImageFileTypePNG`, 4). An image AppKit can't write is none.
 
-```rust
-fn png_of(image: &AnyObject) -> Option<Vec<u8>> {
-    unsafe {
-        let tiff: Option<Retained<NSData>> = msg_send![image, TIFFRepresentation];
-        let rep: Option<Retained<AnyObject>> = msg_send![objc2::class!(NSBitmapImageRep), imageRepWithData: &*tiff?];
-        let none = NSDictionary::<NSString, AnyObject>::new();
-        let png: Option<Retained<NSData>> = msg_send![&*rep?, representationUsingType: 4usize, properties: &*none];
-        Some(png?.to_vec())
-    }
-}
-```
 
 ## Downloads
 

@@ -4454,7 +4454,6 @@ pub struct PanePage {
     pub kind: Kind,
     pub running: bool,
     pub active: bool,
-    pub icon: String,
     pub can_add_favorite: bool,
     pub tooltip: String,
 }
@@ -4469,12 +4468,6 @@ policy allows (`wrapper/mod.md`, "The bundled pages"): the pane loads
 nothing from anywhere, and the site never learns the icon is shown.
 `icon_url` writes it.
 
-```rust
-pub fn icon_url(png: &[u8]) -> String {
-    use base64::Engine;
-    format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
-}
-```
 
 A refused navigation's reason (`viewer::Reason`) becomes a sentence for
 the user: on the error page, when the user asked for the address (below),
@@ -5587,7 +5580,6 @@ pub struct Ui {
     last_notices: Option<NoticesState>,
     pub launch_unread: bool,
     pub find: FindBar,
-    icons: std::collections::HashMap<String, String>,
     errors: std::collections::HashMap<String, ErrorPill>,
     popup: Option<Popup>,
     menu_level: std::cell::Cell<Option<&'static str>>,
@@ -5622,7 +5614,6 @@ impl Ui {
             last_notices: None,
             launch_unread: false,
             find: FindBar::default(),
-            icons: std::collections::HashMap::new(),
             errors: std::collections::HashMap::new(),
             popup: None,
             menu_level: std::cell::Cell::new(None),
@@ -6215,15 +6206,6 @@ pane never shows it.
 
 ```rust
 impl Ui {
-    pub fn set_icon(&mut self, page: &str, png: Option<&[u8]>) -> bool {
-        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
-        let url = png.filter(|b| b.starts_with(PNG) && self.rows.page(page).is_some()).map(icon_url);
-        match url {
-            Some(url) => self.icons.insert(page.to_string(), url.clone()).as_deref() != Some(url.as_str()),
-            None => self.icons.remove(page).is_some(),
-        }
-    }
-
     pub fn set_error(&mut self, page: &str, pill: Option<ErrorPill>) -> bool {
         match pill.filter(|_| self.rows.page(page).is_some()) {
             Some(pill) => self.errors.insert(page.to_string(), pill.clone()).as_ref() != Some(&pill),
@@ -6273,11 +6255,10 @@ impl Ui {
 
     pub fn pane(&self, running: impl Fn(&str) -> bool) -> PaneState {
         let active = self.rows.focused_page().map(|p| p.id.clone());
-        let own = |p: &Page| (pill_title(p), pill_detail(p), self.icons.get(&p.id).cloned().unwrap_or_default());
         let page = |p: &Page| {
-            let (title, detail, icon) = match self.errors.get(&p.id) {
-                Some(error) => (error.title.clone(), error.detail.clone(), String::new()),
-                None => own(p),
+            let (title, detail) = match self.errors.get(&p.id) {
+                Some(error) => (error.title.clone(), error.detail.clone()),
+                None => (pill_title(p), pill_detail(p)),
             };
             PanePage {
                 id: p.id.clone(),
@@ -6286,7 +6267,6 @@ impl Ui {
                 kind: p.kind,
                 running: running(&p.id),
                 active: active.as_deref() == Some(p.id.as_str()),
-                icon,
                 can_add_favorite: self.can_add_page(p),
                 tooltip: unloaded_address(p, running(&p.id)).unwrap_or_default().to_string(),
             }
@@ -10865,8 +10845,7 @@ pub struct LauncherState {
 
 impl Ui {
     pub fn launcher(&self, shell: &str, folder: &str) -> LauncherState {
-        let none = std::collections::HashMap::new();
-        LauncherState { favorites: favorites_listed(&self.favorites, "", &none), shell: shell.to_string(), folder: folder.to_string() }
+        LauncherState { favorites: favorites_listed(&self.favorites, ""), shell: shell.to_string(), folder: folder.to_string() }
     }
 }
 ```
@@ -11230,7 +11209,6 @@ open has the placeholder, as a lane that has never been shown does).
 pub struct PaneItemPage {
     pub title: String,
     pub detail: String,
-    pub icon: String,
 }
 
 fn from_where(url: &str) -> String {
@@ -11247,20 +11225,8 @@ its address in its starred form (`favorite_address`, which drops the
 fragment), for the lists to look up; `item_page` is one pill.
 
 ```rust
-impl Ui {
-    fn icons_by_address(&self) -> std::collections::HashMap<String, String> {
-        self.rows
-            .rows()
-            .into_iter()
-            .flat_map(|r| &r.pages)
-            .filter_map(|p| Some((favorite_address(&p.url)?, self.icons.get(&p.id)?.clone())))
-            .collect()
-    }
-}
-
-fn item_page(url: &str, title: Option<&str>, detail: String, icons: &std::collections::HashMap<String, String>) -> PaneItemPage {
-    let icon = favorite_address(url).and_then(|a| icons.get(&a).cloned()).unwrap_or_default();
-    PaneItemPage { title: title.filter(|t| !t.is_empty()).unwrap_or(url).to_string(), detail, icon }
+fn item_page(url: &str, title: Option<&str>, detail: String) -> PaneItemPage {
+    PaneItemPage { title: title.filter(|t| !t.is_empty()).unwrap_or(url).to_string(), detail }
 }
 ```
 
@@ -11332,16 +11298,11 @@ impl Ui {
         if cache.as_ref().is_none_or(|(k, _)| *k != key) {
             *cache = Some((key, history_list(visits, &self.history_filter, self.history_limit, today, offset)));
         }
-        let mut list = cache.as_ref().expect("just made").1.clone();
-        let icons = self.icons_by_address();
-        for v in list.days.iter_mut().flat_map(|d| &mut d.items) {
-            v.page.icon = favorite_address(&v.url).and_then(|a| icons.get(&a).cloned()).unwrap_or_default();
-        }
-        list
+        cache.as_ref().expect("just made").1.clone()
     }
 
     pub fn favorites_pane(&self) -> PaneFavorites {
-        favorites_listed(&self.favorites, &self.favorites_filter, &self.icons_by_address())
+        favorites_listed(&self.favorites, &self.favorites_filter)
     }
 }
 ```
@@ -11352,7 +11313,7 @@ filter, the launcher (`Ui::launcher`). The launcher passes no icons,
 so each page's `icon` is empty.
 
 ```rust
-fn favorites_listed(favorites: &Favorites, filter: &str, icons: &std::collections::HashMap<String, String>) -> PaneFavorites {
+fn favorites_listed(favorites: &Favorites, filter: &str) -> PaneFavorites {
     let filtering = !unfiltered(filter);
     let mut items = Vec::new();
     let mut sections = Vec::new();
@@ -11364,7 +11325,7 @@ fn favorites_listed(favorites: &Favorites, filter: &str, icons: &std::collection
     let card = |e: &Vec<Favorite>, section: &str| PaneFavorite {
         urls: e.iter().map(|f| f.url.clone()).collect(),
         section: section.to_string(),
-        pages: e.iter().map(|f| item_page(&f.url, Some(&f.title), from_where(&f.url), icons)).collect(),
+        pages: e.iter().map(|f| item_page(&f.url, Some(&f.title), from_where(&f.url))).collect(),
     };
     for item in &favorites.items {
         match item {
@@ -11422,11 +11383,10 @@ fn history_list(visits: &[Visit], filter: &str, limit: usize, today: i64, offset
     let mut shown = items.into_iter().filter(|i| matches(filter, &[i.url, i.title.unwrap_or("")]));
     let page: Vec<HistoryItem> = shown.by_ref().take(limit).collect();
     let more = shown.next().is_some();
-    let none = std::collections::HashMap::new();
     let mut days: Vec<PaneDay> = Vec::new();
     for i in page {
         let detail = format!("{} · {}", from_where(i.url), clock_time(i.at, offset(i.at)));
-        let visit = PaneVisit { url: i.url.to_string(), day: i.day, page: item_page(i.url, i.title, detail, &none) };
+        let visit = PaneVisit { url: i.url.to_string(), day: i.day, page: item_page(i.url, i.title, detail) };
         match days.last_mut() {
             Some(d) if d.day == i.day => d.items.push(visit),
             _ => days.push(PaneDay { day: i.day, label: day_label(i.day, today), items: vec![visit] }),

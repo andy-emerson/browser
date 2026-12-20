@@ -5864,26 +5864,20 @@ or icon beside another's address), or if its own don't come back.
 ```rust
 #[test]
 fn a_page_under_an_error_page_shows_its_pill_until_it_goes() {
-    let pills = |ui: &Ui| -> Vec<(String, String, String, String)> {
-        ui.pane(|_| true)
-            .rows
-            .iter()
-            .flat_map(|r| &r.pages)
-            .map(|p| (p.id.clone(), p.title.clone(), p.detail.clone(), p.icon.clone()))
-            .collect()
+    let pills = |ui: &Ui| -> Vec<(String, String, String)> {
+        ui.pane(|_| true).rows.iter().flat_map(|r| &r.pages).map(|p| (p.id.clone(), p.title.clone(), p.detail.clone())).collect()
     };
     let mut ui = Ui::new(three(), String::new());
     assert!(ui.rows.set_url("a1", "https://bank.example/"));
     assert!(ui.rows.set_title("a1", "Bank"));
-    assert!(ui.set_icon("a1", Some(PNG)));
     let before = pills(&ui);
     let own = before.iter().find(|p| p.0 == "a1").cloned().expect("a1 is sent");
-    assert_eq!((own.1.as_str(), own.2.as_str(), own.3.as_str()), ("Bank", "bank.example", icon_url(PNG).as_str()));
+    assert_eq!((own.1.as_str(), own.2.as_str()), ("Bank", "bank.example"));
     let error = error_pill(&load_refusal("https://evil.example:8443/", Failure::CantConnect, ""));
     assert!(ui.set_error("a1", Some(error.clone())), "the error page's pill changes the state");
     for p in pills(&ui) {
         let want = if p.0 == "a1" {
-            ("a1".to_string(), "evil.example:8443".to_string(), "This site can't be reached".to_string(), String::new())
+            ("a1".to_string(), "evil.example:8443".to_string(), "This site can't be reached".to_string())
         } else {
             before.iter().find(|b| b.0 == p.0).cloned().expect("the same pages")
         };
@@ -5894,8 +5888,8 @@ fn a_page_under_an_error_page_shows_its_pill_until_it_goes() {
     assert_eq!(pills(&ui).iter().find(|p| p.0 == "a1").map(|p| p.1.clone()).as_deref(), Some("evil.example:8443"));
     assert!(ui.set_error("a1", None), "the error page gone changes the state");
     assert_eq!(pills(&ui).iter().find(|p| p.0 == "a1").cloned(), Some((
-        "a1".to_string(), "Bank again".to_string(), "bank.example".to_string(), icon_url(PNG),
-    )), "its own title, host and icon come back");
+        "a1".to_string(), "Bank again".to_string(), "bank.example".to_string(),
+    )), "its own title and host come back");
     assert!(!ui.set_error("a1", None), "none again changes nothing");
 
     assert!(!ui.set_error("", Some(error.clone())), "the empty view's error page has no pill");
@@ -7816,7 +7810,6 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
         kind,
         running,
         active,
-        icon: String::new(),
         can_add_favorite: kind == Kind::Page && detail != "Empty",
         tooltip: tooltip.into(),
     };
@@ -7852,7 +7845,6 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
             kind: Kind::Launcher,
             running: false,
             active: false,
-            icon: String::new(),
             can_add_favorite: false,
             tooltip: String::new(),
         }]
@@ -7939,18 +7931,24 @@ placeholder. These tests were written before the code (T8). `PNG` is the
 eight bytes every PNG file begins with, then a byte of what would follow.
 
 ```rust
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00";
+// No pill carries a page icon (D170 reopened, the Human, 2026-12-19): the
+// pane's state, and each list item's page, has no `icon` field at all,
+// whatever icon a page may have. This fails if one is sent again.
+#[test]
+fn no_pill_is_sent_a_page_icon() {
+    let ui = Ui::new(three(), String::new());
+    let state = serde_json::to_value(ui.pane(|_| true)).expect("the pane's state");
+    let pages: Vec<&serde_json::Value> = state["rows"].as_array().expect("rows").iter().flat_map(|r| r["pages"].as_array().expect("pages")).collect();
+    assert!(!pages.is_empty());
+    assert!(pages.iter().all(|p| p.get("icon").is_none()), "{pages:?}");
+    let item = serde_json::to_value(item_page("https://e1.example/", Some("E1"), "e1.example".into())).expect("an item's page");
+    assert_eq!(item, serde_json::json!({ "title": "E1", "detail": "e1.example" }));
+}
 ```
 
 `icon_url` writes PNG bytes as a `data:` address, base64-encoded, with
 the PNG's own type. This fails if the type or the encoding is another.
 
-```rust
-#[test]
-fn an_icon_is_sent_as_a_data_address_of_its_png() {
-    assert_eq!(icon_url(PNG), "data:image/png;base64,iVBORw0KGgoA");
-}
-```
 
 An icon set for a page is sent with that page alone; a page with none is
 sent an empty one; setting the same icon again changes nothing, and
@@ -7959,25 +7957,6 @@ off. Each answer says whether the pane's state changed, so main sends the
 pane its state only then. This fails if an icon reaches another page,
 stays after it is taken off, or a change goes unreported.
 
-```rust
-#[test]
-fn a_pages_icon_is_sent_with_that_page_alone() {
-    let icons = |ui: &Ui| -> Vec<(String, String)> {
-        ui.pane(|_| true).rows.iter().flat_map(|r| &r.pages).map(|p| (p.id.clone(), p.icon.clone())).collect()
-    };
-    let mut ui = Ui::new(three(), String::new());
-    assert!(icons(&ui).iter().all(|(_, i)| i.is_empty()), "no icons at first");
-    assert!(ui.set_icon("a2", Some(PNG)), "a new icon changes the state");
-    let url = icon_url(PNG);
-    for (id, icon) in icons(&ui) {
-        assert_eq!(icon, if id == "a2" { url.clone() } else { String::new() }, "{id}");
-    }
-    assert!(!ui.set_icon("a2", Some(PNG)), "the same icon again changes nothing");
-    assert!(ui.set_icon("a2", None), "taking it off changes the state");
-    assert!(icons(&ui).iter().all(|(_, i)| i.is_empty()), "taken off");
-    assert!(!ui.set_icon("a2", None), "none again changes nothing");
-}
-```
 
 Only a PNG is kept: the wrapper encodes every icon it reports as one, so
 anything else is a mistake, and the pane is sent no icon for it rather
@@ -7985,19 +7964,6 @@ than an address of the wrong type. A page that isn't in the rows is
 given none. This fails if bytes that aren't a PNG are sent, or an icon is
 kept for a page the rows don't have.
 
-```rust
-#[test]
-fn only_a_png_is_kept_as_an_icon_and_only_for_a_page_in_the_rows() {
-    let mut ui = Ui::new(three(), String::new());
-    assert!(!ui.set_icon("a1", Some(b"GIF89a")), "not a PNG");
-    assert!(!ui.set_icon("a1", Some(b"")), "nothing");
-    assert!(ui.pane(|_| true).rows.iter().flat_map(|r| &r.pages).all(|p| p.icon.is_empty()));
-    assert!(!ui.set_icon("nowhere", Some(PNG)), "a page that isn't in the rows");
-    assert!(ui.set_icon("a1", Some(PNG)));
-    assert!(ui.rows.close("a1"));
-    assert!(ui.pane(|_| true).rows.iter().flat_map(|r| &r.pages).all(|p| p.icon.is_empty()));
-}
-```
 
 ## The user's navigation
 
@@ -14994,7 +14960,6 @@ fn the_launcher_lists_every_favorite_with_its_sections() {
     assert_eq!(urls, [vec![a], vec![a, b], vec![c]]);
     assert_eq!(state.favorites.items[1].section, work);
     assert_eq!(state.favorites.items[1].pages.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["A", "Bee"]);
-    assert!(state.favorites.items[1].pages.iter().all(|p| p.icon.is_empty()), "the launcher draws initials");
     assert_eq!(state.favorites.items[0].section, "");
     assert_eq!(state.favorites.items[2].pages[0].title, c, "an untitled page is named by its address");
     let sections: Vec<(&str, usize, bool)> = state.favorites.sections.iter().map(|s| (s.name.as_str(), s.at, s.collapsed)).collect();
@@ -15567,17 +15532,11 @@ fn each_tab_is_sent_its_own_list() {
     let f = ui.pane(|_| false).favorites.expect("the Favorites tab's list");
     assert_eq!(f.total, 2);
     assert_eq!(f.items.iter().map(|i| i.urls.len()).collect::<Vec<_>>(), [1, 2]);
-    assert_eq!(f.items[1].pages[0], PaneItemPage { title: "E1".into(), detail: "e1.example".into(), icon: String::new() });
+    assert_eq!(f.items[1].pages[0], PaneItemPage { title: "E1".into(), detail: "e1.example".into() });
     assert!(ui.set_filter(Tab::Favorites, "e2"));
     let f = ui.favorites_pane();
     assert_eq!((f.items.len(), f.items[0].urls.len(), f.filter.as_str()), (1, 2, "e2"), "a lane matches on any of its pages");
     assert!(!ui.set_filter(Tab::Open, "x"), "the Open tab has no filter");
-
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
-    assert!(ui.set_icon("e1", Some(PNG)));
-    let f = ui.favorites_pane();
-    assert!(f.items[0].pages[0].icon.starts_with("data:image/png;base64,"), "an open page's icon, from memory");
-    assert!(f.items[0].pages[1].icon.is_empty(), "e2 has none");
 
     assert!(ui.rows.set_tab(Tab::History));
     assert!(ui.pane(|_| false).history.is_none(), "main adds the history");
@@ -15594,7 +15553,7 @@ fn each_tab_is_sent_its_own_list() {
     assert_eq!(h.days[0].items[0].url, "https://site249.example/", "newest first");
     assert_eq!(
         h.days[0].items[0].page,
-        PaneItemPage { title: "https://site249.example/".into(), detail: "site249.example · 12:09".into(), icon: String::new() },
+        PaneItemPage { title: "https://site249.example/".into(), detail: "site249.example · 12:09".into() },
         "no title: the address; the host and the time"
     );
     ui.more_history();
@@ -15604,7 +15563,6 @@ fn each_tab_is_sent_its_own_list() {
     assert_eq!(h.days.iter().map(|d| d.label.as_str()).collect::<Vec<_>>(), ["Today", "Yesterday"]);
     let e1 = &h.days[1].items[0];
     assert_eq!(e1.page.title, "E1 page");
-    assert!(e1.page.icon.starts_with("data:image/png;base64,"), "e1 is open at that address, the fragment aside");
     assert_eq!(e1.day, local_day(base - 86_400, 0), "named by its day, for the pane's messages");
     assert!(ui.set_filter(Tab::History, "site1"));
     let h = ui.history_pane(&visits, 1, now, &utc);
@@ -15789,11 +15747,6 @@ fn the_history_list_is_worked_out_only_when_what_it_is_made_from_changes() {
     for _ in 0..1_000 {
         assert_eq!(ui.history_pane(&visits, 1, now, &utc), first, "the list kept, not worked out again");
     }
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
-    assert!(ui.set_icon("p2", Some(PNG)));
-    let iconed = ui.history_pane(&visits, 1, now, &utc);
-    assert!(iconed.days[0].items[0].page.icon.starts_with("data:image/png;base64,"), "an icon shows from the list kept");
-    assert_eq!(iconed.total, 10_001, "still the list kept");
     let next = ui.history_pane(&visits, 2, now, &utc);
     assert_eq!((next.total, next.days[0].items[0].url.as_str()), (10_002, "https://new.example/"), "a new generation");
     assert!(ui.set_filter(Tab::History, "site9999"));
