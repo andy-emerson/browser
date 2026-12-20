@@ -1216,7 +1216,7 @@ pub fn is_md(path: &Path) -> bool {
 
 A new document (W5 task 5: the launcher's New Markdown card) is a
 Markdown page with no file: titled "Untitled", as TextEdit, GNOME Text
-Editor and Typora title one, and downloaded as `Untitled.md`. It is a
+Editor and Typora title one, and offered as `Untitled.md` by Save As…. It is a
 web page in the navigator too, and needs an address, which is its
 identity for the run: one file's pages share one text (E4), and the two
 halves of a new document's split share one in the same way, by the
@@ -1297,7 +1297,7 @@ elsewhere, as a dotfiles manager's links do (`render`).
 
 A new document's reach (`Reach::new_document`) has no file and no
 folder (`new`): it is named `/Untitled.md`, which gives the page its
-address in the view (`mako-md://local/Untitled.md`) and a download its
+address in the view (`mako-md://local/Untitled.md`) and Save As… its
 name, and nothing of the disk is ever read for it. Its read is the empty
 text (`read`), every file is refused before anything is opened (`local`:
 an image; `link_file`: a link to a `.md` or a table file, which from a

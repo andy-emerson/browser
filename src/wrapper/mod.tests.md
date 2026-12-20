@@ -282,13 +282,10 @@ fn each_systems_bar_page_holds_its_own_icon_alone() {
 
 ## The bundled pages' policies
 
-The pane shows each page's icon as a `data:` image (D170, M5 part 2 T8),
-so its policy allows images from `data:` addresses, and from nowhere
-else; every other bundled page still allows no image at all, and every
-policy starts from `default-src 'none'`. Written before the code (T8).
-This fails if the pane can't show a `data:` image, if it may load an
-image from anywhere else (`*`, a scheme, a host), or if another page is
-given images too.
+No bundled page may show an image, the pane included, which shows no
+page icons (D170): every policy starts from `default-src 'none'` and
+has no `img-src`. This fails if any of them is given images, from
+anywhere.
 
 ```rust
 #[test]

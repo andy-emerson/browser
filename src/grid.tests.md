@@ -1572,8 +1572,10 @@ For one table, the queries that fit it come first, then the rest with
 why not; each part most recent first (the list is oldest first). A bare
 name fits in any case, a quoted one only exactly, and a bare name two
 columns answer to doesn't fit; an OR run of 1,000 terms fits, and one
-of 20,000 is refused as too long before it is parsed. The page may ask to forget or restore one by its
-text. This fails if a column's case keeps a query from fitting, or a
+of 20,000 is refused as too long before it is parsed. A query past the
+16 KiB limit, which only a hand-edited `queries.toml` holds, is kept and
+offered as not fitting, with that reason. The page may ask to forget or
+restore one by its text. This fails if a column's case keeps a query from fitting, or a
 query naming a column the table lacks is offered as fitting.
 
 ```rust

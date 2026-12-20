@@ -2781,7 +2781,7 @@ pub const MIN_HEIGHT: u32 = 320;
 
 A Markdown page (W5) has up to two views in its place, by its mode
 (`Mode`): the editor's page, whose top is the Markdown bar (Edit ·
-Preview, Split, Download; E3, E6), and the viewer's page, the preview.
+Preview, Split, Save As…; E3, E6), and the viewer's page, the preview.
 `markdown_places` is where each goes in the page's place, or `None` for
 one not shown: in Edit and in a split's editor, the editor fills it; in
 Preview, the editor's page is cut to its bar, `MARKDOWN_BAR_HEIGHT` tall
@@ -4432,11 +4432,11 @@ where the detail line would be the wrong test: a host is not a kind),
 whether it is
 running, which the pane shows as a dot, whether it is the active
 viewer (`active`, D176: the selected row's focused page), whose pill the
-pane marks in a row of two or three, and its `icon` (D170): the icon its
-view last reported, as a `data:` address of a PNG (`icon_url`), or empty
-for none, when the pane draws its placeholder. A page shown under an
-error page is sent the error page's pill instead (`error_pill`, under "A
-load that failed"), with no icon, and still its own kind.
+pane marks in a row of two or three. A pill has no page icon (D170,
+reopened: the Human chose none, 2026-12-19): Mako fetches none, and the
+pane's state names none. A page shown under an error page is sent the
+error page's pill instead (`error_pill`, under "A load that failed"),
+still its own kind.
 `can_add_favorite` is whether a drop of this page on the Favorites tab
 would add it: a page the star could add (`favorite_of`) that is not a
 one-page favorite yet. The Favorites tab's highlight reads these flags
@@ -4458,16 +4458,6 @@ pub struct PanePage {
     pub tooltip: String,
 }
 ```
-
-A page's icon is the site's own picture, fetched by the engine as it
-fetches the page's images, with the page's block lists and its trust's
-store (D170, `wrapper/mod.md`, "A page's icon"), and handed over as the
-bytes of a PNG, which the wrapper encodes whatever the site sent. It
-reaches the pane as a `data:` address, the one kind of image the pane's
-policy allows (`wrapper/mod.md`, "The bundled pages"): the pane loads
-nothing from anywhere, and the site never learns the icon is shown.
-`icon_url` writes it.
-
 
 A refused navigation's reason (`viewer::Reason`) becomes a sentence for
 the user: on the error page, when the user asked for the address (below),
@@ -4826,7 +4816,7 @@ from a page or from the engine's message.
 So the pill never shows one site's title beside another's address: the
 bar's field holds the error page's address while it shows (`main.md`,
 "Refused addresses"), and the pill names the same place. For the same
-reason it shows no icon: the page under it may be another site's. When
+reason it shows the error page's words alone: the page under it may be another site's. When
 the error page goes (Back, a Reload that loads, a new address taken, a
 commit under a failed load's) the pill is the page's own again. The
 empty view's error page has no pill: it has no row.
@@ -5478,8 +5468,6 @@ bar's state are computed with:
   settings' own, `Settings::ask`);
 - `downloads`, the downloads list (below), which main changes directly;
   the right pane's Downloads tab shows it.
-- `icons`, each page's icon (D170) as the pane is sent it, by page id: in
-  memory only, for as long as the page's view keeps it (`set_icon`).
 - `errors`, the pill of each page shown under an error page (`ErrorPill`),
   by page id, for as long as main shows the error page (`set_error`).
 - `popup`, which of the ☰ menu, Clear Browsing Data… and Keyboard
@@ -5980,9 +5968,8 @@ order shown. A page under an error page has that page in its place, not
 a card. `card` is what its card shows (`Card`): the page's title and the line
 under it, both as its pill has them (`pane`, under "The state sent to
 the views"): a web page's host, or "Local file", never its full address
-(the Human, 2026-12-04), and for any other page its kind. It has no icon: a page's icon is kept only while its view runs
-(D170, `set_icon`), and a page with a card has none, so the card draws
-the pill's empty square in its place, and nothing is fetched for it. A
+(the Human, 2026-12-04), and for any other page its kind. Like the
+pill, it has no icon (D170), and nothing is fetched for it. A
 card for a lane the drag is adding (D218) reads that lane from the
 preview, since those pages are not in the rows until the drop.
 
@@ -6173,33 +6160,19 @@ titled "New", the name of the button that opened it and of its page, and
 its detail, the second line, where a web page shows its host, says what
 kind of thing it is, "Launcher", as "Terminal" and "Local file" do (D90;
 M5's Q17, as the Human ruled it). Both follow its kind, not its page's
-title. Each page's icon is the one `set_icon` last kept for it, or none.
-A page main shows an error page for is sent the error page's pill
-instead, whatever its kind: its title and detail, and no icon
-(`set_error`, below; "The pill over an error page").
-
-`set_icon` keeps a page's icon, as its view reported it (D170), or with
-none (`None`: the view reported none, or the view is gone) takes it off,
-and says whether the pane's state changed, so main sends it only then. An
-untrusted page's icon is kept only here, in memory, and main takes it off
-when the page's view ends (`stop` in `main.md`), so it goes when the
-page's cookies go: its row closed, the browser quit, or the switch
-flipped (D167). The wrapper reports every icon as a PNG, so bytes that
-don't begin as a PNG does are taken for none, as is an icon for a page
-the rows don't have: the pane is never sent an address of another kind.
-An icon left for a page whose row then closes is sent with no row, so
-the pane never shows it.
+title. A page main shows an error page for is sent the error page's
+pill instead, whatever its kind: its title and detail (`set_error`,
+below; "The pill over an error page").
 
 `set_error` keeps the pill of a page main shows an error page for
 (`error_pill`), or with none takes it off when the error page goes, and
-says whether the pane's state changed, as `set_icon` does. A pill for a
-page the rows don't have is not kept: the empty view's error page (the
-empty id) has none. While it is kept, the pane is sent it as the page's
-title and detail, and no icon; the page's own title, address and icon
-are kept as they were, so they are sent again once it is taken off.
-Main alone takes a pill off, when its error page goes (`clear_refusal`
-in `main.md`), as main alone takes off a page's icon when its view
-ends: a page closes by many paths, and every one ends in main's `apply`,
+says whether the pane's state changed, so main sends it only then. A
+pill for a page the rows don't have is not kept: the empty view's error
+page (the empty id) has none. While it is kept, the pane is sent it as
+the page's title and detail; the page's own title and address are kept
+as they were, so they are sent again once it is taken off. Main alone
+takes a pill off, when its error page goes (`clear_refusal` in
+`main.md`): a page closes by many paths, and every one ends in main's `apply`,
 which drops each error page whose page has left the rows, and its pill
 with it. Until then a closed page's pill is sent with no row, so the
 pane never shows it.
@@ -8667,12 +8640,11 @@ by its style sheet (`prefers-color-scheme`), as it follows the
 system's, so none of them is told the choice: the bar, the pane, the
 launcher, the Settings window, the right pane, the popup, the error
 page, the find bar and the placeholder cards turn as the engine's
-preference does, live, with no reload. Two things drawn from a page
-keep the old scheme on the Mac until that page's next load, as they do
+preference does, live, with no reload. One thing drawn from a page
+keeps the old scheme on the Mac until that page's next load, as it does
 after a change of the system's (`wrapper/macos.md`): the active
 viewer's outline, whose grey is read from WebKit's under-page colour at
-each load, and a page's icon in the pane, a snapshot on the pane's
-ground. On Linux the outline is read again as the preference changes.
+each load. On Linux the outline is read again as the preference changes.
 A change of the system's while the browser runs is followed by "the
 system's", and Light and Dark hold over it (`main.md`,
 `system_theme_changed`). The terminal is dark in either
@@ -8731,13 +8703,13 @@ main applies it:
   a web page's view, beside the local-network guard's; looser, the
   guard's only (D154; `main.md`, `Maker::blocking`).
 - **Site data** (`SiteData`): safer, a web page's view keeps its
-  cookies, site data, sign-ins and icons in a store of its own in memory,
+  cookies, site data and sign-ins in a store of its own in memory,
   which goes at the first of its row closing, quitting and the switch
   flipping; looser, in the saved store every such page shares, kept over
-  a restart (D167, D182, D170; `main.md`, `Maker::content_view`). They
-  are one member because they are one store: sign-ins are answered and
-  icons kept by the store a view is on, and the shield's one rule keeps
-  them together.
+  a restart (D167, D182; `main.md`, `Maker::content_view`). They
+  are one member because they are one store: sign-ins are answered by
+  the store a view is on, and the shield's one rule keeps them
+  together.
 - **History** (`History`): safer, no visit is recorded; looser, each is
   appended to `history.toml` (D168; `main.md`, `committed`).
 - **Passwords in addresses** (`AddressPasswords`, the Human,
@@ -11199,10 +11171,8 @@ pub const HISTORY_PAGE: usize = 100;
 Each page of an item is drawn as a pill (`PaneItemPage`): its title, or
 its address where it has none; under it, where it is from, as a pill's
 detail line is (its host, or "Local file"), and for a history item the
-time of its last visit after it ("public.test · 14:05"); and its icon,
-only while an open page of the same address has one in memory (D170:
-icons are kept only while their page's view keeps them, so a page not
-open has the placeholder, as a lane that has never been shown does).
+time of its last visit after it ("public.test · 14:05"). It has no
+icon, as no pill has (D170).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -11220,9 +11190,8 @@ fn from_where(url: &str) -> String {
 }
 ```
 
-`Ui::icons_by_address` is the icon of each open page that has one, by
-its address in its starred form (`favorite_address`, which drops the
-fragment), for the lists to look up; `item_page` is one pill.
+`item_page` is one pill: its title, or its address where it has none,
+and its detail.
 
 ```rust
 fn item_page(url: &str, title: Option<&str>, detail: String) -> PaneItemPage {
@@ -11309,8 +11278,7 @@ impl Ui {
 
 `favorites_listed` is that list for a filter: the same items and
 sections the Favorites tab is sent (`favorites_pane`), and, with no
-filter, the launcher (`Ui::launcher`). The launcher passes no icons,
-so each page's `icon` is empty.
+filter, the launcher (`Ui::launcher`).
 
 ```rust
 fn favorites_listed(favorites: &Favorites, filter: &str) -> PaneFavorites {
@@ -11361,9 +11329,8 @@ The list is worked out from the visits once and kept (`history_cache`,
 changes: the visits (the history's `generation`, which every visit
 written, removal and clearing moves on), the filter, how many items are
 asked for, or the day (a day's heading is "Today" until midnight). A
-state sent for anything else (a title, an icon, a selection) takes the
-list kept, and puts in the icons, which are the open pages' and change
-without the visits (`history_pane`, above). The offset is taken as the
+state sent for anything else (a title, a selection) takes the list
+kept (`history_pane`, above). The offset is taken as the
 same throughout a run; a change of the system's time zone while it runs
 shows in the list's times and days only once the visits or the filter
 change (the Agent's choice, flagged).
@@ -11890,9 +11857,9 @@ Edit/Preview toggle on a Markdown page is ⇧⌘P on the Mac and
 Ctrl+Shift+P on Linux, GitHub's key for its own Edit/Preview toggle
 (the Human, 2026-12-05, by D166: the habits of the active viewer's
 users); no other command has P with Shift (Print is P without it).
-W5's Download of a Markdown page's text (task 3) is ⌘S and Ctrl+S, the
-Save key everywhere, since saving is downloading (D226); no other
-command has S. In a
+W5's Save As… of a Markdown page's text (task 3, D226) is ⌘S and
+Ctrl+S, the Save key everywhere, since Mako's one way to save is Save
+As; no other command has S. In a
 terminal on Linux Ctrl+H is the shell's erase and stays the
 terminal's, as every key but the way out does. `command` is the command a key is, if any:
 exactly that key and those modifiers, or the command's second key
@@ -12486,14 +12453,14 @@ its arm's state within that, so they can't drift apart. The Mac's menu bar
 greys an item that doesn't apply now, whatever the reason (D180); Linux's
 ☰ menu leaves out an item not for this kind of viewer, and greys one that
 is but doesn't apply now (the Human, 2026-12-05: hidden by the page's
-kind, as the Edit/Preview toggle and Download Markdown only on Markdown
+kind, as the Edit/Preview toggle and Save As… only on Markdown
 pages; greyed by the moment, as menus keep Back, Zoom Out, Actual Size
 and Stop and grey them; `popup_state`, under "The ☰ menu and the
 panels"). An item is hidden only where its feature can never apply: on
 a terminal and the launcher, what `acts_on` rules out (with nothing
 selected the empty view shows a launcher, D54, so it is judged as one);
-and on a web page or an error page, the Edit/Preview toggle and Download
-Markdown, which are a Markdown page's; and on a Markdown page, Open as
+and on a web page or an error page, the Edit/Preview toggle and Save
+As…, which are a Markdown page's; and on a Markdown page, Open as
 Table (W6), which is a JSON page's (`on_markdown`: which of the two kinds
 of page an item is only for, if either). Everything else is for every
 kind, and its state decides: find, zoom and printing are greyed on a

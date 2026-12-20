@@ -206,9 +206,9 @@ fn an_edit_may_bring_the_text_to_the_cap_but_not_past_it() {
 ### Unsaved edits
 
 A text just read has none; an applied edit makes them, a refused one
-doesn't; a download of the text as it is saves them, and an edit after
+doesn't; a save of the text as it is saves them, and an edit after
 it makes them again. Fails if unsaved is kept by anything but applied
-edits and successful downloads, or a refused edit counts.
+edits and successful saves, or a refused edit counts.
 
 ```rust
 #[test]
@@ -228,11 +228,11 @@ fn edits_are_unsaved_until_a_save_of_them_succeeds() {
 }
 ```
 
-A download that started before an edit saves only what it wrote: the
-edit made while it ran is still unsaved when it succeeds. Two downloads
+A save that started before an edit saves only what it wrote: the
+edit made while it ran is still unsaved when it succeeds. Two saves
 that end out of order leave the newer one's revision saved. A failed
-download is never told to the buffer, so it saves nothing. Fails if a
-download saves the text as it is when it ends, or an older download's end
+save is never told to the buffer, so it saves nothing. Fails if a
+save saves the text as it is when it ends, or an older save's end
 takes a newer one's back.
 
 ```rust
@@ -254,11 +254,11 @@ fn a_save_saves_the_revision_it_wrote_and_no_later_one() {
 }
 ```
 
-A download of a text that has since been replaced (Discard, or the file
+A save of a text that has since been replaced (Discard, or the file
 closed and opened again: a new buffer, its revisions from 0 again) marks
 nothing of the new text saved when it ends, even with the old revision
 at or past the new one's. Two buffers of the same text are two texts.
-Fails if a download is matched by its revision alone.
+Fails if a save is matched by its revision alone.
 
 ```rust
 #[test]
@@ -514,10 +514,10 @@ fn the_text_reaches_the_page_as_it_is() {
 
 The bar's buttons by mode (E7): unsplit, Edit · Preview act and Split
 does while the lane has room; a split's editor has Edit · Preview greyed
-and Split acting, to unsplit, whatever the room; Download acts in every
+and Split acting, to unsplit, whatever the room; Save As… acts in every
 mode, a notice (a text that couldn't be read) or none, since pressing it
 reads the file again. Fails if a split's editor can toggle, Split is
-offered in a full lane, or Download is greyed anywhere.
+offered in a full lane, or Save As… is greyed anywhere.
 
 ```rust
 #[test]
@@ -576,12 +576,12 @@ fn a_burst_during_a_render_makes_exactly_one_more() {
 }
 ```
 
-## What a download writes
+## What a save writes
 
 A file's text goes out with its own line endings (E9): a CRLF file read
 and written unedited is its bytes again, and an edit's line feed is a
 `\r\n` there; an LF file is its bytes; a file of mixed endings comes
-out all `\r\n`. Fails if a download writes line feeds alone for a CRLF
+out all `\r\n`. Fails if a save writes line feeds alone for a CRLF
 file, or adds carriage returns to an LF one.
 
 ```rust

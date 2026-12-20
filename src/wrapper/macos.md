@@ -84,7 +84,7 @@ A few calls are made in several places below, each the same way.
 
 `content_view` is the window's content view (tao's `ns_view`), the view
 wry builds every web view into, and the one our own views (the outline,
-the dividers, the icons' hidden views) are put in.
+the dividers) are put in.
 
 ```rust
 fn content_view(window: &Window) -> Option<Retained<NSView>> {
@@ -2336,14 +2336,6 @@ impl SavedContext {
 }
 ```
 
-`forget_kept_icons` deletes the trusted pages' kept icons (Clear history,
-D170): the folder `Icons` keeps them in ("A page's icon"), the browser's
-own files, which nothing holds open. WebKit's own cache of the icons'
-responses is the trusted store's cache, cleared with the cache. An icon
-being fetched as the history is cleared may still be written once it
-arrives. Unchecked on a Mac.
-
-
 In a test-hooks build, `on_store_freed` watches nothing on macOS: an
 untrusted page's own store is its view's configuration's, and the view's
 own end is logged (`view-freed`, below). That the store is freed with
@@ -3392,204 +3384,15 @@ pub fn read_title(view: &WebView, then: impl Fn(String) + 'static) {
 }
 ```
 
-## A page's icon
+## No page icons
 
-WebKit on macOS fetches no icon by itself (M5 part 2's T0 probe, on the
-Human's Mac: a page's `<link rel=icon>` was never asked for), and its
-public download call, B2, escapes the view's block lists and always
-writes a file. So the browser finds and fetches the icon itself, as D170
-decided (B3): once a page has loaded, the icon's address is read from the
-page; a hidden web view built on the page's own configuration loads a
-document holding only that icon as an image, with the page's address as
-its base; and that view's snapshot is the icon. The probe, with a rule
-list and a non-persistent store shared with the page, found the blocked
-icon never asked for, the allowed one asked for with the page's cookie,
-and the snapshot in memory, 16 by 16. Seen on a Mac (2026-11-23): in
-untrusted runs Wikipedia's and GitHub's icons arrived as PNG (648 and
-716 bytes), example.com, which has none, got none, and no icon file was
-written; on the merged build (request 67) the Human saw the icons once a
-row's page was shown. Unchecked on a Mac: trusted icons kept and shown
-after a restart, Clear history deleting them, a blocked icon, the hidden
-views' release, the dark scheme, and a failed fetch leaving the shown
-icon and the kept file (`Found::Failed`).
-
-The hidden view is built on a copy of the page's own configuration, so it
-shares the page's website-data store (its cookies, and for an untrusted
-page its in-memory store, D167) and its user content controller, which
-holds the page's content rules: the local-network guard's and, while
-untrusted, the block lists' in force, a newer set swapped in included
-(`main.md`, "Block lists"). WebKit judges the icon as it judges the
-page's own images (D170's Trust). The brief for T8 said one hidden view
-per trust mode; that would share one store among every untrusted page,
-whose stores are each their own (D167), so one untrusted page's icon
-requests could carry cookies another set: here the view is per page, made
-for one icon and released once it is read (accepted, the coordinator's
-ruling of 2026-11-23, logged for the Human; below, after `IconFetch`).
-
-The copy's own web-page preferences turn the content's JavaScript off
-(`allowsContentJavaScript`, public since macOS 11): the document holds
-no script, and an icon address can run none. A configuration's copy
-shares its preferences objects with the original, as `build_content`
-found of `preferences`, so the hidden view is given new web-page
-preferences of its own (`WKWebpagePreferences` can't be copied: on the
-Mac, `copy` threw "unrecognized selector", 2026-11-23), and the page's
-own JavaScript is left on. Scripts the browser itself
-runs in its own world, as `ICON_READ` is, are not content JavaScript, and
-still run. The page's user content controller, shared, also brings the
-anchoring script (D127), which WebKit runs as the browser's own; it is
-inert there: nothing in the hidden document can be clicked or dragged,
-and no input reaches a view off the window.
-
-`Icons` holds what this needs across pages: the window, whose content
-view the hidden views are placed in (off the window's edge, as a page
-out of sight is: a view in no window may not be drawn, unchecked), and
-`kept`, the folder trusted pages' icons are kept in on disk (D170):
-`web-data/icons` in the data folder, beside the trusted store's place on
-Linux. An untrusted page's icon is never written: it is handed to main,
-which keeps it in memory for as long as the page's view lives
-(`ui::Ui::set_icon`).
-
-
-A kept icon is a file in `kept`, named by its address (`viewer::icon_file`).
-It is read only for a page that keeps its site data, and shown at once, a restart
-included; the icon is still fetched each time, as the page's images are:
-WebKit's own cache in the trusted store decides by the response's
-headers whether that asks the site again (no clock of ours,
-`tests/no_timers.rs`). An icon the fetch finds replaces the kept one; a
-fetch that finds no icon (the image didn't load) removes it; a fetch
-that failed (its check of the image answered with an error, its snapshot
-failed, or the PNG did) leaves it as it was. `kept_icon` reads one, and
-`keep_icon` writes one or, given none, removes one, each quietly doing
-nothing if it can't (an icon not kept is fetched all the same).
-
-
-`watch_icon` follows the page's view's `loading` (key-value observation,
-as `install_url_watch` does, with the same observer class): each time a
-load ends, the icon is looked for again (`find_icon`), and whatever fetch
-was under way for the page's last load is ended first: taken out of the
-watch's cell, then dropped, which ends it (`IconFetch`'s `Drop`), so
-nothing holds the cell while it ends. The watch keeps
-the observer and the fetch under way; dropping it, with the page's view,
-unregisters the observer and ends the fetch the same way, so no hidden view outlives
-its page for long (an untrusted store is freed with the last view that
-holds it, the hidden one included).
-
-The watch is the cell's only owner: everything else that reaches it (the
-observers' closures, the blocks WebKit answers) holds it weakly
-(`std::rc::Weak`), and does nothing once it is gone. So an answer that
-comes after the watch was dropped, while the page's view lives on, can't
-start a fetch into a cell nobody owns: a fetch holds its observer, whose
-closure would hold the cell, which would hold the fetch, a cycle freed
-only when that fetch finished, and never if its snapshot never answered
-(T8 review round 3).
-
-Each look for an icon ends in what it found (`Found`): an icon, with its
-address; none, for a page that has none (no icon address, or an image
-that didn't load); or a failure, when it couldn't tell (a script or a
-snapshot WebKit answered with an error, or none, as when a web process
-died; a snapshot AppKit can't write as PNG). A failure is not "no icon":
-it leaves the kept file as it was and, for the icon address the pane
-already shows, the pane's icon too, a trusted page's kept icon included.
-The watch remembers which address the shown icon is for (`shown`), since
-on macOS nothing takes a page's icon off when it moves on: a failure for
-another address than the shown one takes the icon off, as it is an
-earlier page's. A failure whose address wasn't found (Mako's own script
-in the page's view, `ICON_LINKS`, failed, as when the web process died)
-leaves the icon: the page is most likely still the one whose icon is
-shown. Known limit: an icon that doesn't load because the network is
-down counts as no icon (the image can't tell a missing icon from an
-unreachable one), so a trusted page opened offline loses its kept icon.
-
-
-`find_icon` reads the page's address and its `<link>` elements, each as
-its `rel` and its `href` resolved by the page (`ICON_LINKS`), with a
-script run in a content world of the browser's own (`ICON_WORLD`), which
-the page's scripts can't reach or change, and chooses the icon's address
-(`viewer::icon_address`: the first icon link, else `/favicon.ico`; a page
-not on the web has none). With no address the page has no icon; a
-script that failed, or whose answer can't be read, is a failure, not no
-icon (`Found`). A page that keeps its site data shows the icon kept
-on disk at once; either way the icon is then
-fetched (`IconFetch::start`), and the new fetch takes the old one's place
-in the watch's cell (`replace`), the old one, if any, dropped (and so
-ended) once the cell is no longer borrowed. If the watch is gone by the
-time the script answers, nothing is shown or fetched.
-
-
-A fetch is the hidden view and its observer. `start` builds the view, 16
-points square, on a copy of the page's configuration, places it in the
-window's content view off the window's edge, and loads a document holding
-only the icon (`icon_document`), with the page's address as its base, so
-the icon is asked for as the page's own image would be. When that load
-ends (the view's `loading`, observed as above, the first time it is
-false), the image is checked (`ICON_READ`): one that loaded, the icon;
-one that didn't (blocked, missing, not an image), none, without a
-snapshot. A loaded one is snapshotted (`takeSnapshotWithConfiguration:`,
-the view as drawn), the snapshot turned into PNG bytes (`png_of`), kept
-on disk when the page keeps its site data (as above), and handed over. Either way the
-fetch ends (`finish`): the watch's cell lets it go, and dropping it
-unregisters its observer, stops its load and takes its view out of the
-window (`Drop`). However a fetch goes (finished, replaced by the next
-load's, or with its page's watch) it is ended the same way, so no path
-leaves a hidden view in the window or an observer registered on a view
-that is gone.
-
-Each fetch has an id (`NEXT_FETCH`, counting up), which its blocks carry:
-WebKit may answer a fetch's script or snapshot after it was replaced or
-ended, and `finish` then does nothing, neither ending the fetch now in
-the cell nor reporting an icon of an older load. Only the fetch in the
-cell, the latest, reports.
-
-A hidden view is released as soon as it has done its one job (the
-coordinator's ruling, 2026-11-23, which also accepted the view per page):
-once its snapshot is taken, or once its load ended with no image (blocked,
-missing, failed), `finish` takes the fetch out of the page's watch and
-ends it, and the last strong reference to the view, the fetch's own (its
-observer's included), goes with it; the blocks WebKit still holds keep
-only weak ones. So no hidden view, and no WebContent process WebKit may
-have started for it, outlives its icon: at most one per page while an
-icon is being fetched, and none once it has been. A fetch also ends when
-the page's next load ends (a new fetch takes its place) and when the
-page's view goes (the watch is dropped). Only a snapshot WebKit never
-answers would keep a view until one of those; none is expected.
-Unchecked on a Mac.
-
-The document's background is the pane's own (its `--bg` in each scheme),
-so an icon with transparent parts reads on the pane as it would on the
-page: a snapshot has no transparency, and a view's own background is
-WebKit's white unless a private setting turns it off (D160). On a
-selected or hovered row, whose grey is darker, those parts show the
-pane's ground. The ground is the scheme's at the moment of the snapshot,
-baked into the PNG: an icon fetched in the light scheme keeps the light
-ground after a switch to dark, until its page loads again and the icon
-is fetched again (a kept icon of a page that keeps its site data is shown
-with its old ground until then too). The snapshot of a view off the window's edge worked on the
-Mac (above); its size at the screen's scale and the colour scheme the
-hidden view follows are unchecked.
-
-
-The document is the icon alone, filling the view, with the address
-escaped for the attribute (it is a URL the `url` crate wrote, which
-already escapes quotes and angle brackets; `&` is escaped too). It runs
-no script of its own.
-
-
-`read_icon` asks the hidden document whether its image loaded
-(`ICON_READ`, in the browser's world), then snapshots the view, and ends
-the fetch with what it found (`finish`). Each answer is first checked to
-be its fetch's, the one in the watch's cell (`is_current`): a stale one
-does nothing, not even to the kept file. An image that didn't load is no
-icon, and the kept file of a page that keeps its site data goes. A script WebKit answered with
-an error or with nothing (the hidden view's web process died), a
-snapshot that failed, or one AppKit can't write as PNG, is a failure
-(`Found::Failed`): the kept file stays, and the watch leaves the shown
-icon as it is.
-
-
-`png_of` writes the snapshot, an `NSImage`, as PNG bytes: its TIFF form
-read as a bitmap (`NSBitmapImageRep`), written as PNG
-(`NSBitmapImageFileTypePNG`, 4). An image AppKit can't write is none.
-
+Mako shows no page icons and fetches none (D170, reopened: the Human
+chose none, 2026-12-19). WebKit on macOS fetches no icon by itself (M5
+part 2's T0 probe, on the Human's Mac: a page's `<link rel=icon>` was
+never asked for), so nothing here asks for one. The icons earlier
+versions kept in the data folder's `web-data/icons` are deleted at
+launch and by Clear history (`wrapper/mod.md`,
+`SavedStore::forget_old_icons`). Unchecked on a Mac.
 
 ## Downloads
 
@@ -3736,9 +3539,7 @@ impl Downloads {
 response is plain and the front piece itself, its delegate: it gets a
 number, is reported started, and its progress is followed.
 
-`number` takes the next number for a download of the browser's own, not
-the engine's, as on Linux (W5's Markdown downloads, `wrapper/mod.md`,
-`save_download`). Unchecked on a Mac.
+`number` takes the next number, for `follow`, as on Linux.
 
 ```rust
 impl Downloads {
@@ -5432,7 +5233,7 @@ the dialog's fields (which count only for OK; anything else is a
 cancel): an alert just goes on; a confirm answers whether OK was
 pressed; a prompt answers its field, or `null` if cancelled; a sign-in
 answers a credential made from its two fields; the question about
-unsaved edits is answered Download for OK, Discard for the third button,
+unsaved edits is answered Save As… for OK, Discard for the third button,
 Cancel for Cancel.
 
 A sign-in's name and password are kept in the browser's memory only,
@@ -6558,7 +6359,7 @@ impl DialogPanel {
 **The browser's own question** (`main.md`, "Closing with unsaved
 edits"), as on Linux (`linux.md`, "A view's dialogs"): `ask_unsaved` puts
 it on the view's panel, a Markdown page's editor or preview, as WebKit's
-dialogs are put (`ask`): Download as OK (Return), Cancel (Esc), Discard
+dialogs are put (`ask`): Save As… as OK (Return), Cancel (Esc), Discard
 at the box's other end, which no key answers (AppKit's save sheet takes
 ⌘D for Don't Save; this box doesn't). Neither view's delegate ends its
 dialogs (only a content view's front piece calls `end_dialogs_of`), so a

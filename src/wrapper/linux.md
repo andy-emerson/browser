@@ -558,10 +558,8 @@ browser's own load in the view's navigator (`ViewNavigator::ended`,
 the process is never taken for a swap later.
 
 A view that keeps no site data, and was not opened by another, has a
-context of its own, which wry makes ephemeral (incognito): its icons are
-kept in memory only (`keep_icons_in_memory`, under "A page's icon"),
-before it loads anything. A view that keeps its site data uses the saved
-store's context, whose icons are kept in its folder ("The saved store"),
+context of its own, which wry makes ephemeral (incognito). A view that
+keeps its site data uses the saved store's context ("The saved store"),
 and a new page's is its opener's.
 
 The boundary's one function takes all fourteen things a platform needs to
@@ -979,12 +977,6 @@ has no handlers but wry's download hook (`download_hooks`), and its
 developer tools are off, as every view's are. It and its container are
 kept with the context to the end.
 
-The context keeps trusted pages' icons too (D170): its favicon database
-is in the folder's `icons` (WebKit's `WebpageIcons.db` there), set as the
-context is made, before any page loads, so a trusted page's icon is kept
-across a restart and shown without being fetched again while WebKit
-holds it fresh ("A page's icon").
-
 WebKit keeps a manager's cookies in memory unless told where to save them;
 wry tells it, in a text file (`cookies`). The store tells it again, before
 any page has loaded: in `cookies.sqlite`, SQLite, WebKit's own default
@@ -1062,22 +1054,6 @@ impl SavedContext {
     }
 }
 ```
-
-`forget_kept_icons` deletes the trusted pages' kept icons (Clear history,
-D170): the folder, WebKit's database file and its journal, from the disk
-at once. With the saved store's context made this run, the database is
-open, and WebKit is first asked to clear it
-(`webkit_favicon_database_clear`), so it forgets them in memory too.
-That alone isn't enough: SQLite keeps the deleted rows' bytes in the
-database's journal (`WebpageIcons.db-wal`) and free pages, where the
-`favicons` scenario found the icon after the clear. Deleting the files
-while SQLite holds them open is safe on Linux: they go from the folder at
-once, and SQLite goes on writing to the open, unnamed files, which the
-system frees when the browser quits. The cost: an icon a trusted page
-shows after the clear, in the same run, is kept only until quit, and
-fetched again in the next run. Without the context nothing has the
-database open, and the folder is simply deleted; one that isn't there is
-already clear.
 
 In a test-hooks build, `on_store_freed` calls `freed` when an untrusted
 page's own store is freed: its view's context's website-data manager,
@@ -3581,48 +3557,17 @@ pub fn read_title(view: &WebView, then: impl Fn(String) + 'static) {
 const TITLE_WORLD: &str = "mako-title";
 ```
 
-## A page's icon
+## No page icons
 
-WebKitGTK finds a page's icon by itself (D170): the page's `<link
-rel=icon>`, or else `/favicon.ico` at its origin, as WebKit chooses. It
-fetches it as one of the page's own loads, through the page's web
-process, with the page's content rules (its block lists and the
-local-network guard's, so a blocked icon is never asked for: the
-`favicons` scenario) and its context's store, and keeps it in the
-context's favicon database, which WebKitGTK only has once it is given a
-folder. Each context is given one before it loads anything:
-
-- trusted pages' context, the saved store's, its folder's `icons`, on
-  disk ("The saved store");
-- each untrusted page's own context, ephemeral, a folder that can never
-  exist (`NO_ICONS`, under `/dev/null`, which is no folder). For an
-  ephemeral context WebKitGTK opens its database without writing to it
-  (`IconDatabase`'s `AllowDatabaseWrite::No`), and with no file there it
-  doesn't touch the disk at all: the icons it fetches are kept in its
-  memory, and go with the context, which goes with the page's view. So
-  an untrusted page's icon is never written, nor any trace of which
-  icons it fetched (the favicon-cache tracking D170 names), and it can't
-  read the trusted pages' database either. The `favicons` scenario
-  checks the disk: no file in the data folder or the home folder holds
-  an icon after an untrusted run, and the trusted run's database does.
-
-The view's `favicon` property is the icon its database gives for the
-page showing, or none, and GTK notifies each change: a new page's icon
-once WebKit has it, none when a page with no icon commits. `watch_icon`
-reports each, and the icon already there as the watch is made (a new
-page's view is watched only once it is given its row, after its load
-began): as the bytes of a PNG (`icon_png`), or none. Like the address's
-watch, the handler lives as long as the view, so the watch is `()`, and
-`Icons`, what the platform needs to fetch icons, is nothing here, and so
-is `keeps_site_data`: where an icon is kept is the context's own, set
-above.
-
-`icon_png` turns the icon WebKitGTK gives, a cairo image surface, into
-PNG bytes, through a GdkPixbuf. The pane draws an icon 16 px square, so
-one larger than twice that (`ICON_PX`, for a display at twice the
-density) is scaled down to fit it, keeping its shape: a site's 256 px
-icon would otherwise be sent to the pane in every state. An icon that
-isn't an image surface, or that GdkPixbuf can't read or write, is none.
+Mako shows no page icons and fetches none (D170, reopened: the Human
+chose none, 2026-12-19). WebKitGTK fetches a page's icon only into a
+context's favicon database, which it has only once it is given a folder
+for it, and no context here is given one. So no icon is asked for and
+none is written, trusted or not: the `no-page-icons` scenario checks
+that no icon request reaches the server and no icon file is on disk.
+The icons earlier versions kept in the saved store's folder are deleted
+at launch and by Clear history (`wrapper/mod.md`,
+`SavedStore::forget_old_icons`).
 
 ## Downloads
 
@@ -3727,9 +3672,7 @@ one here, and is shown finished, as WebKit reports it.
 The handlers hold no reference to the download, which holds them, so
 nothing keeps it alive in a cycle: `running` holds it until it ends.
 
-`number` takes the next number for a download of the browser's own, not
-the engine's: a Markdown page's text downloaded (W5, `wrapper/mod.md`,
-`save_download`), listed as any download is.
+`number` takes the next number, for `follow`.
 
 ```rust
 impl Downloads {
@@ -3941,7 +3884,7 @@ only for OK; anything else is a cancel):
   (`SignInKey::keep`), or, cancelled,
   no credential: the load goes on without one and the server's own 401
   page shows, as WebKit's own Cancel does (`WebKitAuthenticationDialog.cpp`);
-- the question about unsaved edits calls its answer: Download for OK,
+- the question about unsaved edits calls its answer: Save As… for OK,
   Discard for the third button, Cancel for Cancel.
 
 The `ScriptDialog` is released when the reply goes; WebKit holds no
@@ -4512,7 +4455,7 @@ preview's render is a reload of its page. It is placed, focused and
 clicked as a content view's (`place`, `focus`, `on_click`).
 
 `ask_unsaved` shows the question in the view's box: the heading and
-words given, Download as OK (Return), Cancel (Escape), and Discard, the
+words given, Save As… as OK (Return), Cancel (Escape), and Discard, the
 third button, at the box's other end, which no key answers (as on the
 Mac, where ⌘D answers Don't Save, a key this box doesn't take:
 unchecked as a choice). The answer is given to `answered`, once; if the
@@ -5126,7 +5069,7 @@ the Mac's save question puts Don't Save: leftmost, at the bottom left,
 when the buttons are side by side (a button box puts a secondary child
 at the far end), and first, at the top, when a page too narrow for them
 stacks them (`fit`). A button box makes
-its buttons one width, the widest's; three of Download's width don't fit
+its buttons one width, the widest's; three of Save As…'s width don't fit
 side by side in the box, so with a third button each is as wide as its
 own title. Its look is
 greys only (the Human's standing rule): `style_dialogs` gives the box,

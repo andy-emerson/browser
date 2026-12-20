@@ -43,13 +43,6 @@ platform (D49). Each platform's document takes these in this order:
 - a page going **full screen** (only the shown, focused page, D20) and
   leaving it, the engine's own way (D66);
 - following a view's **address and history**;
-- a page's **icon** (D170): the engine's own, fetched as the page's
-  images are, with its block lists and its trust's store, reported as a
-  PNG whenever it changes (`watch_icon`, with `IconWatch` and `Icons`):
-  on Linux WebKitGTK's favicon database, kept in the saved store's folder
-  for trusted pages and in memory only for untrusted ones; on macOS,
-  where WebKit fetches no icon by itself, a hidden view that loads the
-  icon as an image and whose snapshot is the icon (D170's B3);
 - **downloads**: following each one the engine makes, for the downloads
   list, and cancelling, pausing and resuming one where the engine can
   (D94, D101);
@@ -59,7 +52,8 @@ platform (D49). Each platform's document takes these in this order:
   answered as cancelled, when the user navigates the page
   (`end_page_dialogs`, D159); and the browser's own question about a
   Markdown file's unsaved edits, in the same box over a Markdown page's
-  view (`watch_questions`, `ask_unsaved`; W5 task 4);
+  view (`watch_questions`, `ask_unsaved`; W5 task 4); and the system's
+  save panel for a Markdown page's Save As… (`Container::choose_save`);
 - **downloading** a file with the system's own networking (the block
   lists, D103);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
@@ -112,9 +106,9 @@ can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command`,
-`mark_keyboard`, `watch_full_screen` and `choose_file`), `place`, `raise`, `raise_dialogs`, `Divider`
+`mark_keyboard`, `watch_full_screen`, `choose_file` and `choose_save`), `place`, `raise`, `raise_dialogs`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`, `behind_in_folder`,
-`SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
+`SavedContext` (with its `wry` and `clear`), `saved_context`, `on_store_freed`,
 `Finder` and `print`, `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `content_rule_identifiers`,
@@ -124,8 +118,7 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `navigation_asked`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
-`watch_icon`, `Downloads` (with its `new`,
+`UrlWatch`, `current_url`, `navigation_asked`, `load_url`, `read_background`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`,
 `watch_questions`, `ask_unsaved`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
 and `mock_capture`, and
@@ -531,8 +524,6 @@ What a page's view or shell reports:
   WebKit counts `u32::MAX`, its `kWKMoreThanMaximumMatchCount`).
 - `Selection`: the page's selected text, as the engine read it for Use
   selection for find (`Finder::selected_text`).
-- `Icon`: the page's icon changed (D170, `watch_icon`): the bytes of a
-  PNG, or none when the page shows none.
 - `OpenMarkdown`: a Markdown file the page linked to, as the `file:`
   address of the file it resolved to, to open in the Markdown viewer in
   the page's place, or a table file to open in the grid: followed from a
@@ -546,7 +537,9 @@ What a page's view or shell reports:
   menu, which offers it over a page whose address is a local JSON file's
   (`grid::is_json`), for main to show the page in the grid (W6).
 - `OpenAsText`: the user chose Open as Text from a JSON file's grid's
-  right-click menu (Linux), for main to show the page as text (W7).
+  right-click menu, for main to show the page as text (W7). Only Linux's
+  grid has that item (`watch_table_menu`), so only Linux has the event;
+  on macOS the View menu's item is the way (`main.md`).
 - `OpenWeb`: a web address a Markdown page linked to, to open as a new
   lane (D225, D217); main checks it as an address.
 - `MarkdownBehind`: a Markdown file a local web page or a Markdown page
@@ -1248,7 +1241,7 @@ own reader holds (`main.md`, "A table"). Clicks on it are reported like a
 content view's, so a click puts the focus on its place in the row (D38).
 It takes no drops. A JSON file's grid (`json`) has Open as Text at the
 end of its right-click menu on Linux (`linux.md`, `watch_table_menu`),
-sending `ViewEvent::OpenAsText`; macOS's grid has no such item yet, only
+sending `ViewEvent::OpenAsText`; macOS's grid has no such item, only
 the View menu's. Everything it shows comes in the reader's replies, as
 data (`grid::Reply::script`); its setup script is a test hook alone
 (`table_test_hooks`): in a test-hooks build it gives the page a
@@ -1374,11 +1367,6 @@ served with:
   `assets/table/table.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
   styles and scripts written inline in the page itself.
-- The pane shows each page's icon (D170), which main sends it in its
-  state as a `data:` address of a PNG (`ui::icon_url`), so its policy,
-  `PANE_CSP`, is `PAGE_CSP` with images from `data:` addresses allowed,
-  and from nowhere else: the pane still loads nothing, and no site is
-  asked for anything by it.
 - The terminal page loads the vendored xterm.js, its fit and web-links
   add-ons and its stylesheet (`assets/terminal/vendor/`) from the same origin, so its
   policy, `TERMINAL_CSP`, also allows scripts and styles from
@@ -1469,7 +1457,7 @@ whether the view keeps its site data: the site-data member of the trust
 switch as the view is made (`ui::TrustLinks`; the switch itself unless the user
 fixed it in Settings, D154), which the view keeps for its life. A flip,
 or a change of that setting that changes it, ends every web page. It
-decides the view's store, its kept sign-ins and where its icon is kept.
+decides the view's store and its kept sign-ins.
 Blocking is separate, and main gives it (`main.md`, `Maker::blocking`).
 `saved` is the store pages that keep their site data share (`SavedStore`,
 below).
@@ -2041,7 +2029,7 @@ How it works:
 - **Ended with the view.** `MarkdownReader` is held by main with the
   view (`main.md`, `MarkdownView`); dropping it closes the reader: its
   channel is dropped, so the thread ends once any read under way
-  returns and the jobs already sent have run (a download among them,
+  returns and the jobs already sent have run (a save among them,
   which so still ends), and a job that comes after (a request the
   engine still makes) is answered at once as busy. A local web page's reader is held
   by its navigation handler, and closes when the view's handlers are
@@ -2181,9 +2169,9 @@ pub fn read_for_editing(reader: &MarkdownReader, reach: viewer::markdown::Reach,
 ```
 
 `save_as` writes a Markdown page's text where the user chose in the
-system's save panel (Save As…, the Human's ruling of 2026-12-19, which
-replaced D226's "saving is downloading"): `path`, the file the panel
-answered. The text is the one being edited (`SaveText::Edited`, its
+system's save panel (Save As…; D226 as the Human changed it on
+2026-12-19: saving is Save As through the system's panel, never over the
+file the page opened): `path`, the file the panel answered. The text is the one being edited (`SaveText::Edited`, its
 bytes), or else the file's, read here for this save alone
 (`SaveText::File`): read as the editor reads it, by the viewer's own
 steps (`Reach::read`; a page made from a link whose name now leads
@@ -2444,10 +2432,6 @@ every content view's), and the platform's context for it
 and kept to the end, so a run that is never trusted makes nothing on
 disk.
 
-Trusted pages' icons are kept in its folder's `icons` (`ICONS_FOLDER`,
-D170): WebKitGTK's favicon database on Linux, the browser's own files on
-macOS.
-
 ```rust
 const SAVED_FOLDER: &str = "web-data";
 
@@ -2536,11 +2520,16 @@ impl SavedStore {
 }
 ```
 
-`forget_icons` deletes the trusted pages' kept icons, for Clear history
-(`main.md`, "Clearing what trusted mode keeps"): the platform's
-`forget_kept_icons`, given the icons' folder and the store's context if
-it has been made this run, without making it (a run that was never
-trusted needn't start one to delete files).
+Mako keeps no page icons (D170, reopened: the Human chose none,
+2026-12-19). Earlier versions kept trusted pages' icons in this
+folder's `icons` on both systems (WebKitGTK's favicon database on
+Linux, the browser's own PNGs on macOS), and those name sites visited.
+`forget_old_icons` deletes that folder, or a file of that name, without
+following a link: at launch, once the saved store is made, and with
+Clear history (`main.md`, "Clearing what trusted mode keeps"). It needs
+no context, so a run that is never trusted makes none to delete it. A
+folder that isn't there is nothing to do; any other failure is returned
+for the caller to report. It logs `old-icons-deleted` when it deletes.
 
 ```rust
 const OLD_ICONS_FOLDER: &str = "icons";
@@ -2560,7 +2549,6 @@ impl SavedStore {
     }
 }
 ```
-
 
 A drop on a web page works only on an element that takes it (D97, D144):
 a navigation of the view to exactly the address dropped is refused, once,
@@ -2717,8 +2705,9 @@ calls with nothing of the browser's in reach: one per thread, the main
 thread's being the browser's, where wry calls the hooks and main sets it
 (`set_downloads_folder`, from the settings at launch and on each
 change). `downloads_folder` is the folder the next download goes to, for
-the Settings window to show: the chosen one while it is there, else the
-system's, else `~/Downloads` (which isn't made just to be shown).
+the Settings window to show and for a Markdown page's Save As… panel to
+start in: the chosen one while it is there, else the system's, else
+`~/Downloads` (which isn't made just to be shown).
 
 ```rust
 thread_local! {

@@ -2885,14 +2885,15 @@ that doesn't parse, text after the condition, no such column (and the
 single-quotes hint), two columns, NULL, every form outside the subset
 (cut when long), ILIKE, LIKE on a column that isn't text or without a
 quoted pattern, a long ESCAPE, and nesting too deep. A value its column
-can't read is an error from the `Table`, before it is read whole. On a
-512 KiB stack, the deepest text accepted (`MAX_FILTER_PARTS`: an OR run
-of 1,000 terms, or a `+` chain of 1,999) parses, filters, fits and
-drops, and is refused in words, without overflowing, when the whole of
-it is compared with a value; one part more, the longest text a page can
-send, and a run of 20,000 terms are refused as too long before they are
-parsed, as filters and as saved queries. Without the bound, the 20,000
-terms overflow that stack. Through the text, a CSV file's columns compare as their types.
+can't read is an error from the `Table`, before it is read whole. The
+deepest text 16 KiB holds (a `+` chain, and an OR run) parses, filters,
+fits and drops, and is refused in words when it is no filter or the
+whole of it is compared with a value, without overflowing, on each
+path's own stack: the reader thread's 2 MiB for the bar's filter, the
+main thread's 8 MiB for a saved query. One step more, a run of 20,000
+terms, and longer text that wouldn't even tokenize are refused as too
+long before they are tokenized, as filters and as saved queries.
+Through the text, a CSV file's columns compare as their types.
 
 ```rust
 fn filter_schema() -> Schema {
