@@ -45597,6 +45597,7 @@ LOOK_WORDS = " ".join(("genie", "table", "value", "wraps", "grows", "column", "q
 LOOK_SHORTISH = "a value a little longer than its cell"
 LOOK_PARA = " ".join(LOOK_WORDS.split()[:80])
 LOOK_MEASURE = 70
+LOOK_AREA_SHARE = 0.6
 
 
 def look_centred(full, area):
@@ -45605,14 +45606,25 @@ def look_centred(full, area):
         and abs(full["rect"][1] + full["rect"][3] / 2 - (area[1] + area[3]) / 2) < 2
 
 
-def look_measured(full, cell, ch, area=None):
+def look_widest(cell, ch, area):
+    """The grown cell's widest by the rule: the smaller of LOOK_MEASURE
+    characters of its font (ch: a '0''s width in it) and LOOK_AREA_SHARE
+    of the data area's width, never narrower than its cell, never wider
+    than the area."""
+    aw = area[2] - area[0]
+    return min(aw, max(cell["rect"][2], min(LOOK_MEASURE * ch, LOOK_AREA_SHARE * aw)))
+
+
+def look_measured(full, cell, ch, area, long=False):
     """Whether the grown cell is at least as wide as its cell and at most
-    LOOK_MEASURE characters of its font (ch: a '0''s width in it); with
-    the area, for a value longer than one measure's line, also at least
-    0.9 of the measure where the area is wider than it."""
-    if not (full and cell and ch and cell["rect"][2] - 0.5 <= full["rect"][2] <= LOOK_MEASURE * ch + 0.5):
+    look_widest; for a long value (one longer than that line), also at
+    least 0.9 of it."""
+    if not (full and cell and ch and area):
         return False
-    return area is None or area[2] - area[0] <= LOOK_MEASURE * ch or full["rect"][2] >= 0.9 * LOOK_MEASURE * ch
+    widest = look_widest(cell, ch, area)
+    if not cell["rect"][2] - 0.5 <= full["rect"][2] <= widest + 0.5:
+        return False
+    return not long or full["rect"][2] >= 0.9 * widest
 
 
 def look_row_marked(grid, row, col):
@@ -45749,8 +45761,9 @@ def scenario_table_look():
     the area, with no transition run or running. Down three times and Left (B9, LOOK_CUT,
     one word of 10,000 c's): it wraps at the measure, nothing overflowing
     sideways. Back at C6, the window is set 600 px wide, its narrowest: the
-    data area is then 550 px, under the 560 px measure, and the grown cell
-    is the area's width. Screenshots,
+    data area is then 550 px, whose 0.6 (LOOK_AREA_SHARE) is under the
+    560 px measure, and the grown cell is at most that 0.6, no narrower
+    than its cell, its row's band showing beside it. Screenshots,
     for the reader's eyes (no check reads them): table-look-band,
     table-look-scrolling (C13), table-look-fitting (B26), table-look-long,
     table-look-edge and table-look-long-dark."""
@@ -46020,14 +46033,14 @@ def scenario_table_look():
     check(f"{label}: a value longer than the measure ({LOOK_MEASURE} characters of the cell's font) but short of filling "
           "the view: the cell is at most the measure wide, its value wrapped there, more than one row tall, the whole "
           "value shown",
-          ok and look_measured(full, cell, g.get("ch")) and full["rect"][3] >= 2 * 21 and full["size"][1] <= full["size"][3],
+          ok and look_measured(full, cell, g.get("ch"), area) and full["rect"][3] >= 2 * 21 and full["size"][1] <= full["size"][3],
           (full.get("rect"), full.get("size"), g.get("ch")))
     g = seen.get("words") or {}
     full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 12, 2) or {}, grid_area(g)
     ok = bool(full) and bool(cell) and bool(area)
     check(f"{label}: a 600-word value: the cell is the measure wide (0.9 of it at least, and no narrower than itself) "
           "and the visible area's height, scrolling inside downward, not sideways, centred in the area",
-          ok and full.get("text") == LOOK_WORDS and look_measured(full, cell, g.get("ch"), area)
+          ok and full.get("text") == LOOK_WORDS and look_measured(full, cell, g.get("ch"), area, long=True)
           and abs(full["rect"][1] - area[1]) < 1 and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1
           and full["size"][1] > full["size"][3] and full["size"][0] <= full["size"][2] and grid_full_inside(g, full)
           and look_centred(full, area),
@@ -46042,7 +46055,7 @@ def scenario_table_look():
     check(f"{label}: a wrapped value that fits, near the bottom (B26): the cell grows down from its row, moved up only as "
           "far as it must: its bottom on the area's, its width the measure's at most, sideways about its own centre",
           ok and full.get("text") == LOOK_PARA and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1
-          and full["size"][1] <= full["size"][3] and look_measured(full, cell, g.get("ch"))
+          and full["size"][1] <= full["size"][3] and look_measured(full, cell, g.get("ch"), area)
           and abs(full["rect"][0] - max(area[0], min(cell["rect"][0] + cell["rect"][2] / 2 - full["rect"][2] / 2,
                                                        area[2] - full["rect"][2]))) < 1,
           (full.get("rect"), full.get("size"), cell.get("rect"), area))
@@ -46060,7 +46073,7 @@ def scenario_table_look():
     g = seen.get("long") or {}
     full = grid_item(g, "full", None, None) or {}
     area = grid_area(g)
-    fills = bool(full) and bool(area) and look_measured(full, grid_item(g, "cell", 5, 2), g.get("ch"), area) \
+    fills = bool(full) and bool(area) and look_measured(full, grid_item(g, "cell", 5, 2), g.get("ch"), area, long=True) \
         and abs(full["rect"][1] - area[1]) < 1 and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1 and grid_full_inside(g, full) \
         and look_centred(full, area)
     check(f"{label}: a value too long for the grid's visible area: the cell is the measure wide (0.9 of it at least) and "
@@ -46076,23 +46089,34 @@ def scenario_table_look():
     check(f"{label}: with reduced motion (GTK animations off), the cell is grown at once: its first probe after the value "
           "sees it the area's height and the measure's width at most, centred in the area, no transition run or running",
           st_.get("reduced") is True and bool(sa) and bool(sf) and not sf.get("growing") and sf.get("grown") == 0
-          and look_measured(sf, grid_item(st_, "cell", 5, 2), st_.get("ch"), sa)
+          and look_measured(sf, grid_item(st_, "cell", 5, 2), st_.get("ch"), sa, long=True)
           and abs(sf["rect"][1] - sa[1]) < 1 and abs(sf["rect"][1] + sf["rect"][3] - sa[3]) < 1 and look_centred(sf, sa),
           (st_.get("reduced"), sf.get("rect"), sa, sf.get("growing"), sf.get("grown")))
     g = seen.get("word") or {}
     full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 8, 1) or {}, grid_area(g)
     check(f"{label}: a value of one long word (B9, LOOK_CUT) wraps at the measure, nothing overflowing sideways",
           bool(full) and bool(area) and full.get("text", "").startswith("c" * 100)
-          and look_measured(full, cell, g.get("ch"), area) and full["size"][0] <= full["size"][2]
+          and look_measured(full, cell, g.get("ch"), area, long=True) and full["size"][0] <= full["size"][2]
           and full["size"][1] > full["size"][3] and grid_full_inside(g, full),
           (full.get("rect"), full.get("size"), g.get("ch")))
     g = seen.get("narrow") or {}
-    full, area = grid_item(g, "full", None, None) or {}, grid_area(g)
-    check(f"{label}: in a window whose data area is narrower than the measure, the grown cell (C6) is as wide as the area",
-          bool(full) and bool(area) and bool(g.get("ch")) and area[2] - area[0] < LOOK_MEASURE * g["ch"]
-          and abs(full["rect"][0] - area[0]) < 1 and abs(full["rect"][0] + full["rect"][2] - area[2]) < 1
+    full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 5, 2) or {}, grid_area(g)
+    aw = area and area[2] - area[0]
+    beside = bool(full) and bool(area) and any(
+        i["mako"] == "cell" and i["row"] == 5 and i.get("band")
+        and (max(i["rect"][0], area[0]) < full["rect"][0] - 1 or min(i["rect"][0] + i["rect"][2], area[2]) > full["rect"][0] + full["rect"][2] + 1)
+        for i in g.get("items", []))
+    check(f"{label}: control: in the narrow window, {LOOK_AREA_SHARE} of the data area is narrower than the measure and "
+          "wider than C6's cell",
+          bool(area) and bool(cell) and bool(g.get("ch"))
+          and cell["rect"][2] < LOOK_AREA_SHARE * aw < LOOK_MEASURE * g["ch"],
+          (area, cell.get("rect"), g.get("view"), g.get("ch")))
+    check(f"{label}: in a window whose data area is narrow, the grown cell (C6) is at most {LOOK_AREA_SHARE} of the "
+          "area wide and no narrower than its cell, and its row's band shows beside it",
+          bool(full) and bool(cell) and bool(area) and cell["rect"][2] - 0.5 <= full["rect"][2] <= LOOK_AREA_SHARE * aw + 0.5
+          and look_measured(full, cell, g.get("ch"), area, long=True) and grid_full_inside(g, full) and beside
           and full["size"][0] <= full["size"][2],
-          (full.get("rect"), area, g.get("view"), g.get("ch")))
+          (full.get("rect"), cell.get("rect"), area, g.get("view"), g.get("ch")))
     g = seen.get("long") or {}
     said = g.get("said") or ""
     check(f"{label}: the status region says the name, the first 200 characters and the length, not the whole value",
