@@ -1,0 +1,70 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>ext-wasm spike</title></head>
+<body><pre id="log">running</pre>
+<script>/*GLUE*/</script>
+<script>
+// Spike: pandoc.wasm inside a trusted page served by our own scheme, under
+// the CSP the host sets (env SPIKE_CSP). Reports everything through the
+// message bridge (window.ipc.postMessage), as JSON lines.
+const post = (o) => window.ipc.postMessage(JSON.stringify(o));
+const now = () => performance.now();
+const log = (k, v) => { post({k, v}); document.getElementById("log").textContent += "\n" + k + ": " + JSON.stringify(v); };
+const violations = [];
+document.addEventListener("securitypolicyviolation", e => violations.push(e.violatedDirective + " " + e.blockedURI));
+function b64(u8) { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+(async () => {
+  try {
+    log("env", {webassembly: typeof WebAssembly, sab: typeof SharedArrayBuffer, coi: self.crossOriginIsolated, ua: navigator.userAgent});
+    try { eval("1"); log("eval", "ok"); } catch (e) { log("eval", "FAILED " + e); }
+    try { new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]))); log("tiny-sync-module", "ok"); } catch (e) { log("tiny-sync-module", "FAILED " + e); }
+    // 1. CSP alone: compile the smallest valid module (no fetch involved).
+    try { await WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0])); log("tiny-compile", "ok"); }
+    catch (e) { log("tiny-compile", "FAILED " + e); }
+    // 2. Fetch the module from our own scheme.
+    let t = now(); let bin;
+    try { bin = await (await fetch("app://localhost/pandoc.wasm")).arrayBuffer(); log("fetch-wasm", {ms: Math.round(now() - t), bytes: bin.byteLength}); }
+    catch (e) { log("fetch-wasm", "FAILED " + e); }
+    if (!bin) { log("violations", violations); log("done", 1); return; }
+    t = now(); let mod;
+    try { mod = await WebAssembly.compile(bin); log("compile", {ms: Math.round(now() - t)}); }
+    catch (e) { log("compile", "FAILED " + e); log("violations", violations); log("done", 1); return; }
+    t = now(); const p = await createPandocInstance(mod); log("instantiate+hs_init", {ms: Math.round(now() - t)});
+    const text = async (u) => { const a = now(); const s = await (await fetch(u)).text(); return [s, Math.round(now() - a)]; };
+    const [readme] = await text("app://localhost/readme.md");
+    const [lua] = await text("app://localhost/filter.lua");
+    async function run(label, opts, stdin, files) {
+      const a = now(); const r = await p.convert(opts, stdin, files || {}); const ms = Math.round(now() - a);
+      const out = opts["output-file"] ? r.files[opts["output-file"]] : null;
+      log(label, {ms, stdout: r.stdout.length, file: out ? out.size : 0, stderr: r.stderr.slice(0, 200)});
+      return r;
+    }
+    await run("readme->html (1st)", {from: "markdown", to: "html"}, readme);
+    await run("readme->html (2nd)", {from: "markdown", to: "html"}, readme);
+    await run("readme->html standalone", {from: "markdown", to: "html", standalone: true}, readme);
+    const d = await run("readme->docx", {from: "markdown", to: "docx", "output-file": "out.docx"}, readme);
+    const l = await run("readme->html +lua", {from: "markdown", to: "html", filters: ["f.lua"]}, readme, {"f.lua": lua});
+    log("lua-effect", {h2: /<h2/.test(l.stdout), strong: /<strong>Mako<\/strong>/.test(l.stdout)});
+    // Getting a file back: Blob -> bytes -> base64 -> the bridge.
+    t = now(); const u8 = new Uint8Array(await d.files["out.docx"].arrayBuffer()); const enc = b64(u8); const encMs = now() - t;
+    t = now(); post({k: "file", name: "readme.docx", b64: enc}); log("file-back readme.docx", {bytes: u8.length, b64: enc.length, encodeMs: Math.round(encMs), postMs: Math.round(now() - t)});
+    // Getting a file back without base64: POST the Blob to our own scheme.
+    async function upload(name, blob) {
+      const a = now();
+      try { const r = await fetch("app://localhost/upload/" + name, {method: "POST", body: new Uint8Array(await blob.arrayBuffer())}); log("upload " + name, {ms: Math.round(now() - a), status: r.status, answer: await r.text()}); }
+      catch (e) { log("upload " + name, "FAILED " + e); }
+    }
+    await upload("readme.docx", d.files["out.docx"]);
+    if (location.search.includes("big")) {
+      const [big, fms] = await text("app://localhost/big.md");
+      log("fetch big.md", {ms: fms, chars: big.length});
+      await run("big(1MB)->html", {from: "markdown", to: "html"}, big);
+      const bd = await run("big(1MB)->docx", {from: "markdown", to: "docx", "output-file": "big.docx"}, big);
+      t = now(); const bu = new Uint8Array(await bd.files["big.docx"].arrayBuffer()); const be = b64(bu); const bms = now() - t;
+      t = now(); post({k: "file", name: "big.docx", b64: be}); log("file-back big.docx", {bytes: bu.length, encodeMs: Math.round(bms), postMs: Math.round(now() - t)});
+      await upload("big.docx", bd.files["big.docx"]);
+    }
+    log("violations", violations);
+    log("done", 0);
+  } catch (e) { log("error", String(e) + " " + (e.stack || "")); log("violations", violations); log("done", 1); }
+})();
+</script></body></html>

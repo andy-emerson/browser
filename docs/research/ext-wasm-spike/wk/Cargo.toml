@@ -1,0 +1,13 @@
+[package]
+name = "ext-wasm-wk"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Spike only: detached from the browser's workspace. Same wry/tao as the browser (Cargo.lock copied).
+[workspace]
+
+[dependencies]
+wry = { version = "0.57", features = ["linux-body"] }
+tao = "0.37"
+base64 = "0.22"
