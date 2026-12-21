@@ -39,7 +39,7 @@ The Chromium track lives in `mako-browser`, with its own plans (C1 first). It us
 **Where things stand.**
 - **Earned.** M1, M2, M3, Simplify and M4 are earned on Linux, ruled by the Human: M1 and M2 on 2026-11-08, M3 on 2026-11-09, Simplify on 2026-11-10 and M4 on 2026-11-19. M4 is also earned on macOS (2026-11-22), M5 on 2026-11-24, M6 on 2026-11-27, W2 on 2026-12-04 (delegated), W4 and W6 on 2026-12-05 (delegated), W5 on 2026-12-07, W1 on 2026-12-11, and M7 on 2026-12-20.
 - **Next** (the Human's order, 2026-12-19): M8 to M16 in their numbers' order. The Chromium track runs in parallel. Still waiting from before: G43; G44, how a web page's `file:` link question is shown; and which local navigations ask (D262's reopen trigger).
-- **The branch.** GitHub's `main` holds W1 (`100d853`). M7 is on `w7/merge` (its code at `7a19045`), with its documents, not yet merged.
+- **The branch.** GitHub's `main` holds M7 (merged 2026-12-21, PR #1).
 
 **Working** is M3 (D55). The critical path is M1 → M2 → M3. After it come two tracks (D213; the Human, 2026-11-27): this repository's milestones, each about two days of work, grouped by related features; and the Chromium track, catching up.
 
@@ -255,6 +255,7 @@ Open entries only. The closed line follows the table.
 | B131 | Test gap: no check selects a cell whose value is wider than the grown cell's limit in a wide window. | M7 review |
 | B132 | Low: a stale test name, from M7's review (unchecked which; the review's notes name it). | M7 review |
 | B133 | Unchecked, from reading the code: a filter typed or a saved query chosen whose text is near or over 16 KiB makes a message from the grid page over the 16 KiB limit, which main drops before the reader sees it (`grid::parse_grid`), so the reader's "too long" error may never be shown, and what the page then shows ("Filtering…" with no answer?) is unchecked. | M7 doc review |
+| B134 | High, macOS: a download from a website fails as it starts, and the Downloads tab offers Resume. The system log shows WebKit's `sandbox_extension_issue_file failed for ~/Downloads/<name>: 1 (Operation not permitted)`, then the download failing with -3000 (cannot create the file); seen five times on 2026-12-20 in the demo build. Mako's own process can write to Downloads (Markdown saves did), so the failure is in handing the file to WebKit's network process; whether another folder works is untested. The failure is also silent: the tab should say it failed, and why. | The Human, 2026-12-20 |
 
 **Closed in M7:** B102 (`.tsv` files read: D278; the `table-ways-in` scenario and the TSV unit tests); B89 (no icons are kept: D280; the `no-page-icons` scenario).
 
