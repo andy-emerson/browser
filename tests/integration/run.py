@@ -8020,7 +8020,7 @@ def scenario_refusal_pages():
                         and e["detail"].get("entry") == "e1")
         check(f"{name}: Back leaves it and shows e1 as it was ({T9_PAGE}, no load, not stopped or rebuilt)",
               bool(gone) and bool(c.get("after")) and loads == [], [(e["event"], e["detail"]) for e in loads])
-        pill = (pill_titles[case_label], heading, "")
+        pill = (pill_titles[case_label], heading, False)
         over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
         check(f"{name}: while it shows, e1's pill reads {pill[:2]}, with no icon",
               bool(over) and all(p == pill for p in over), over)
@@ -10335,7 +10335,7 @@ def scenario_unvisited_untrusted_title():
     """D218 with the shield's rule (R1; W2 task 5): while untrusted, an
     unvisited lane's link text is kept in navigator.toml as any lane's
     title is. R1 covers what a page's store keeps (cookies, site data,
-    sign-ins, icons) and history; the navigator keeps the user's lanes and
+    sign-ins) and history; the navigator keeps the user's lanes and
     their titles whatever the switch. Untrusted from the file (no switch
     kept), /behind loads in e1 (its own title, "behind") and a middle click
     opens its first link behind (the link's text, "first"). At quit the
@@ -20232,7 +20232,7 @@ MENU_BUTTON = "button#menu"
 # BUTTON_MENU), each with every item it can hold, in its groups (lines
 # between them); Use Selection for Find isn't Linux's.
 MENU_SUBMENUS = {
-    "File": [["new-row", "reopen-closed-row"], ["open-address"], ["close-row"], ["download-markdown", "print"]],
+    "File": [["new-row", "reopen-closed-row"], ["open-address"], ["close-row"], ["save-as", "print"]],
     "Edit": [["find", "find-next", "find-previous"]],
     "View": [["toggle-rows", "show-downloads"], ["reload", "stop"], ["zoom-in", "zoom-out", "actual-size"], ["toggle-preview", "open-as-table"]],
     "History": [["back", "forward", "home"], ["show-history", "show-favorites"], ["toggle-favorite", "toggle-lane-favorite"],
@@ -20244,7 +20244,7 @@ MENU_SUBMENUS = {
 # for the two items that open a panel).
 MENU_KEYS = {
     "new-row": "Ctrl+T", "reopen-closed-row": "Ctrl+Shift+T", "open-address": "Ctrl+L", "close-row": "Ctrl+W",
-    "download-markdown": "Ctrl+S", "print": "Ctrl+P", "find": "Ctrl+F", "find-next": "Ctrl+G",
+    "save-as": "Ctrl+S", "print": "Ctrl+P", "find": "Ctrl+F", "find-next": "Ctrl+G",
     "find-previous": "Ctrl+Shift+G", "toggle-rows": "Ctrl+Shift+L", "show-downloads": "Ctrl+J", "reload": "Ctrl+R",
     "stop": "Esc", "zoom-in": "Ctrl++", "zoom-out": "Ctrl+-", "actual-size": "Ctrl+0", "toggle-preview": "Ctrl+Shift+P",
     "back": "Alt+Left", "forward": "Alt+Right", "home": "Alt+Home", "show-history": "Ctrl+H", "show-favorites": "Ctrl+B",
@@ -20853,9 +20853,9 @@ def scenario_menu_markdown():
     Human, 2026-12-05), by the rule the Mac's menu bar greys by
     (ui::Ui::menu_items, its kind half): a Markdown page (notes/a.md, typed) and then an
     ordinary web page (bb-one, typed) differ. On the Markdown page, File
-    holds Download Markdown and View the Edit/Preview toggle; Print, the
+    holds Save As… and View the Edit/Preview toggle; Print, the
     zoom and Edit's find are there, greyed (not built for a Markdown view
-    yet); on the web page File holds Print and no Download Markdown, View
+    yet); on the web page File holds Print and no Save As…, View
     holds Zoom In, enabled, and no Edit/Preview toggle. Each level is as tall as its rows, unscrolled, at 1200 by 800."""
     root = markdown_tree("menu")
     a_url = "file://" + str(root / "notes" / "a.md")
@@ -20907,8 +20907,8 @@ def scenario_menu_markdown():
                   "unscrolled", bool(applies[0]) and ok, what)
     rows = lambda page, level: menu_rows(((seen.get(page) or {}).get(level) or (None, None))[1])[0]
     md_file, md_view, md_top = rows("md", "File"), rows("md", "View"), rows("md", "top")
-    check(f"{label}: on the Markdown page File holds Download Markdown, View the Edit/Preview toggle",
-          "item-download-markdown" in md_file and "item-toggle-preview" in md_view, (md_file, md_view))
+    check(f"{label}: on the Markdown page File holds Save As…, View the Edit/Preview toggle",
+          "item-save-as" in md_file and "item-toggle-preview" in md_view, (md_file, md_view))
     grey = lambda page, level: {n for n, i in ((((seen.get(page) or {}).get(level) or (None, None))[1]) or {}).items()
                                 if isinstance(n, str) and n.startswith("item-") and i.get("disabled") is True}
     check(f"{label}: ... and Print and the zoom are there, greyed (not built for it yet)",
@@ -20916,8 +20916,8 @@ def scenario_menu_markdown():
           (grey("md", "File"), grey("md", "View")))
     check(f"{label}: ... and Edit is shown", "submenu-edit" in md_top, md_top)
     web_file, web_view, web_top = rows("web", "File"), rows("web", "View"), rows("web", "top")
-    check(f"{label}: on the web page File holds Print, not Download Markdown; View Zoom In, enabled, not the "
-          "Edit/Preview toggle", "item-print" in web_file and "item-download-markdown" not in web_file
+    check(f"{label}: on the web page File holds Print, not Save As…; View Zoom In, enabled, not the "
+          "Edit/Preview toggle", "item-print" in web_file and "item-save-as" not in web_file
           and "item-zoom-in" in web_view and "item-zoom-in" not in grey("web", "View")
           and "item-toggle-preview" not in web_view, (web_file, web_view))
     check(f"{label}: ... and Edit is shown", "submenu-edit" in web_top, web_top)
@@ -21131,7 +21131,7 @@ def scenario_clear_browsing_data():
 # checked here against the keys the D166 table gives.
 SHORTCUT_PAGE_KEYS = [
     ("settings", "Ctrl+,"), ("quit", "Ctrl+Q"), ("new-row", "Ctrl+T"), ("reopen-closed-row", "Ctrl+Shift+T"), ("open-address", "Ctrl+L"), ("close-row", "Ctrl+W"),
-    ("download-markdown", "Ctrl+S"), ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
+    ("save-as", "Ctrl+S"), ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
     ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
     ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("toggle-preview", "Ctrl+Shift+P"),
     ("back", "Alt+Left"),
@@ -27225,7 +27225,7 @@ def scenario_load_failures():
               during is not None and [(p.get("id"), p.get("url")) for p in nav_pages(during)] == [("e1", T9_PAGE)],
               during)
         host = urllib.parse.urlsplit(url).netloc
-        error, own = (host, heading, ""), ("bright", "localhost")
+        error, own = (host, heading, False), ("bright", "localhost")
         a, b = c.get("t"), c.get("after") and c["after"]["t"]
         over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
         check(f"{n}: while the error page shows, e1's pill names {host} and the error page's heading, with no icon",
@@ -27391,12 +27391,13 @@ def scenario_untitled_after_titled():
 
 def pane_pills(ev, a, b, page):
     """The pill the pane was sent for `page` in each pane event in [a, b),
-    as (title, detail, icon)."""
+    as (title, detail, whether it carries an icon field: none should, as
+    pills show no page icons, D170 reopened)."""
     out = []
     for e in ev:
         if a is None or e["t"] < a or (b is not None and e["t"] >= b) or e["event"] != "pane":
             continue
-        out += [(p.get("title"), p.get("detail"), p.get("icon")) for p in pane_pages(e["detail"]) if p.get("id") == page]
+        out += [(p.get("title"), p.get("detail"), "icon" in p) for p in pane_pages(e["detail"]) if p.get("id") == page]
     return out
 
 
@@ -27537,7 +27538,7 @@ def scenario_refused_port():
                     and e["detail"].get("entry") == "e1")
     check(f"{label}: Back leaves it and shows the blank page under it, as it is (no load)",
           bool(gone) and bool(under) and loads == [], [(e["event"], e["detail"]) for e in loads])
-    error = ("localhost:9", "This page couldn't be loaded", "")
+    error = ("localhost:9", "This page couldn't be loaded", False)
     over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
     check(f"{label}: while the error page shows, e1's pill names localhost:9 and the generic kind, with no icon",
           bool(over) and all(p == error for p in over), over)
@@ -27915,14 +27916,13 @@ def scenario_load_failure_reload():
     check(f"{label}: Reload, once the server is up, leaves the error page and loads the address in e1 (it commits "
           "and finishes, and the bar shows it)", bool(s.get("gone")) and bool(commit) and bool(s.get("done"))
           and bool(s.get("bar")), (s.get("gone"), commit, s.get("done")))
-    # The page's icon may be asked for too (WebKitGTK fetches /favicon.ico
-    # once the page loads, since T8).
-    asked = [p for p in up.get("paths", []) if p != "/favicon.ico"]
-    check(f"{label}: the server was asked for it", asked == ["/lf-reload"], up.get("paths"))
+    # Only the page: no icon is asked for (D170 reopened, 2026-12-19).
+    asked = up.get("paths", [])
+    check(f"{label}: the server was asked for it, and for no icon", asked == ["/lf-reload"], asked)
     sh, gone = s.get("shown"), s.get("gone")
     over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
     check(f"{label}: while the error page shows, e1's pill names public.test:8444 and the error page's kind",
-          bool(over) and all(p == ("public.test:8444", "This site can't be reached", "") for p in over), over)
+          bool(over) and all(p == ("public.test:8444", "This site can't be reached", False) for p in over), over)
     after = pane_pills(ev, commit[0]["t"] if commit else None, None, "e1")
     check(f"{label}: once Reload's load commits, e1's pill is the page's own (public.test, not bright)",
           bool(after) and all(p[1] == "public.test" and p[0] != "bright" for p in after), after)
@@ -28147,7 +28147,7 @@ def scenario_error_page_commit():
               and (again is None or e["t"] < again["t"])]
     check(f"{label}: no error page is placed after that (until the address is typed again)",
           bool(s.get("bar")) and all(not x for x in errors), errors[-1:])
-    error = ("public.test:8444", "This site can't be reached", "")
+    error = ("public.test:8444", "This site can't be reached", False)
     gone, commit = s.get("gone"), s.get("commit")
     sh = s.get("shown")
     over = pane_pills(ev, sh and sh["t"], gone and gone["t"], "e1")
@@ -31209,16 +31209,11 @@ def scenario_clear_data():
 
 
 
-# M5 part 2 T8 (D170): pages' icons in their pills.
-#
-# The `pane` event's pages each gain
-#   icon     the page's icon as a data: address of a PNG
-#            ("data:image/png;base64,…"), or "" for none, when the
-#            pane draws its placeholder.
-# The pane names each pill's icon "icon PAGE" (its data-mako), the image
-# or the placeholder, for pane-rects. And
-#   page-icon  {entry, bytes}: a page's view reported its icon, a PNG of
-#              that many bytes, or none (0).
+# D170 reopened (the Human, 2026-12-19, option (a)): lanes show no page
+# icons, and Mako fetches and keeps none. The server's icon pages
+# (server.py: /icon-page?icon=<address>, a page whose <link rel=icon>
+# names that address; /icon/<name>.png, marked mkicon-<name>; other.test's
+# /favicon.ico) stay, so a request for an icon would show in its log.
 
 ICON_BASE = "https://public.test:8443"
 
@@ -31227,69 +31222,6 @@ def icon_page(name, colour):
     """A page on public.test whose <link rel=icon> names /icon/<name>.png of
     `colour` (rrggbb), marked mkicon-<name> (server.py's icon_png)."""
     return f"{ICON_BASE}/icon-page?icon=" + urllib.parse.quote(f"/icon/{name}.png?c={colour}", safe="")
-
-
-def png_pixel(data_url, fx=0.5, fy=0.5):
-    """The colour (r, g, b) of the pixel at (fx, fy) of the PNG a data:
-    address holds: 8-bit RGB or RGBA, not interlaced, as GdkPixbuf writes
-    it. None if it isn't such a PNG."""
-    import base64
-    import struct
-    import zlib
-    prefix = "data:image/png;base64,"
-    if not isinstance(data_url, str) or not data_url.startswith(prefix):
-        return None
-    png = base64.b64decode(data_url[len(prefix):])
-    if png[:8] != b"\x89PNG\r\n\x1a\n":
-        return None
-    at, idat, head = 8, b"", None
-    while at < len(png):
-        n, kind = struct.unpack(">I4s", png[at:at + 8])
-        body = png[at + 8:at + 8 + n]
-        if kind == b"IHDR":
-            head = struct.unpack(">IIBBBBB", body)
-        elif kind == b"IDAT":
-            idat += body
-        at += 12 + n
-    if not head or head[2] != 8 or head[3] not in (2, 6) or head[6] != 0:
-        return None
-    w, h, bpp = head[0], head[1], 3 if head[3] == 2 else 4
-    raw, stride, rows, prev = zlib.decompress(idat), w * bpp, [], bytearray(w * bpp)
-    for y in range(h):
-        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
-        for i in range(stride):
-            a = line[i - bpp] if i >= bpp else 0
-            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
-            if f == 1:
-                line[i] = (line[i] + a) & 255
-            elif f == 2:
-                line[i] = (line[i] + b) & 255
-            elif f == 3:
-                line[i] = (line[i] + (a + b) // 2) & 255
-            elif f == 4:
-                p = a + b - c
-                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
-        rows.append(line)
-        prev = line
-    x, y = min(w - 1, int(w * fx)), min(h - 1, int(h * fy))
-    return tuple(rows[y][x * bpp:x * bpp + 3])
-
-
-def icon_of(detail, page):
-    """The icon the `pane` event's detail gives `page`, or None if the page
-    isn't in it."""
-    for r in (detail or {}).get("rows", []):
-        for p in row_pages(r):
-            if p.get("id") == page:
-                return p.get("icon")
-    return None
-
-
-def icon_shown(page, after, what):
-    """Waits for a `pane` event at or after `after` giving `page` an icon;
-    returns the event, or None."""
-    return logged(lambda e: e["event"] == "pane" and bool(icon_of(e["detail"], page)), what, after=after)
 
 
 def files_named(folder, word):
@@ -31306,252 +31238,73 @@ def near_rgb(rgb, want, slack=8):
     return bool(rgb) and all(abs(a - b) <= slack for a, b in zip(rgb, want))
 
 
-def scenario_favicons():
-    """D170 (M5 part 2 T8): a page's pill shows its icon, left of its title,
-    in its own colours; a page with none shows a grey placeholder. On Linux
-    the icons are WebKitGTK's favicon database's: for trusted pages kept in
-    the data folder (web-data/icons), for untrusted ones in memory only.
+def scenario_no_page_icons():
+    """D170 reopened (the Human, 2026-12-19): no page icons. Rows e2 (e1, a
+    page on public.test whose <link rel=icon> is /icon/red.png) and e4 (e3,
+    a page on other.test with no icon link, whose /favicon.ico the server
+    would serve), the pane open, each row selected in turn; untrusted in
+    run 1, then flipped to trusted with both selected again in run 2
+    (trusted pages' context once kept a favicon database on disk). For
+    each run:
 
-    Run 1, untrusted, the test lists installed (a stand-in EasyList holding
-    /ub-listed-ad.), the pane open. Rows e2 (e1, a page on public.test whose
-    <link rel=icon> is a red /icon/red.png), e4 (e3, a page on other.test
-    with no icon link: other.test's /favicon.ico is blue) and e6 (e5, a page
-    whose icon link, /icon/ub-listed-ad.png, the list blocks), each
-    selected in turn:
-
-    - e1's pill gets the red icon (the pane's state, and on screen: the
-      icon's middle in the pill is red); the server was asked for it;
-    - e3's gets the blue /favicon.ico, which the server was asked for;
-    - e5's icon is never asked for (the block lists apply to icons), and
-      its pill shows the placeholder: no icon in the state, and a grey on
-      screen;
-    - nothing of an icon reaches the disk: no file in the data folder or
-      the run's home holds an icon's bytes (each served icon is marked,
-      mkicon-<name>) or is named for icons, and nothing is written outside
-      the data folder.
-
-    Run 2, a data folder of its own, row e2 (e1, a page whose icon is a
-    magenta /icon/kept.png). Untrusted, e1's pill gets the icon. Flipped
-    to trusted, the pane's next state has no icon for e1 (an untrusted
-    icon goes with its page's view, as untrusted cookies do), and then the
-    trusted view's icon. The data folder then keeps it (web-data/icons
-    holds a file with its bytes: the control that run 1's disk check can
-    see an icon). Run 3, a relaunch on that folder, flipped to trusted
-    with e2 selected: e1's pill shows the icon, and the server is never
-    asked for /icon/kept.png: the trusted icon was kept across the
-    restart.
-
-    Runs 4 to 6: Clear history deletes the kept trusted icons (the
-    coordinator's ruling, 2026-11-23), whether or not a trusted page has
-    opened WebKit's database in the run: no file in the data folder holds
-    the icon after either clear, and a trusted load asks for it again. The
-    icons the pane shows stay after the clear (in memory, the pane's state:
-    T8 review round 2's F8)."""
-    reset_server_log()
-    label = "favicons"
-    name = f"fav-{time.time_ns()}"
-    write_lists(name)
-    data = WORK / f"favicons-{time.time_ns()}"
+    - the server is asked for both pages, and never for /icon/red.png or
+      /favicon.ico (watched 1.5 s after the last page finished loading:
+      WebKitGTK asked for an icon as the page loaded, before);
+    - no page in any `pane` event's state carries an `icon` field, and
+      the pane's elements (pane-rects) hold each page's pill and no icon
+      element ("icon <page>");
+    - no file in the data folder or the run's home folder holds an icon's
+      bytes (mkicon-) or is named for icons (WebKit's WebpageIcons.db)."""
+    label = "no page icons"
+    data = WORK / f"no-icons-{time.time_ns()}"
     red, fallback = icon_page("red", "ff0000"), "https://other.test:8443/fav-fallback"
-    blocked = icon_page("ub-listed-ad", "00ff00")
-    write_rows(data, [("e2", ("e1", red, "page"), None), ("e4", ("e3", fallback, "page"), None),
-                      ("e6", ("e5", blocked, "page"), None)])
+    write_rows(data, [("e2", ("e1", red, "page"), None), ("e4", ("e3", fallback, "page"), None)])
     s = {}
 
-    def run1(st):
-        s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
-        if not (s["installed"] and bar_ready() and handled(st, "bar", {"type": "toggle-pane"})):
-            return
-        for row, page, url in (("e2", "e1", red), ("e4", "e3", fallback)):
+    def visit(st, key):
+        for row, url in (("e2", red), ("e4", fallback)):
             sel = handled(st, "pane", {"type": "select", "row": row})
             if not (sel and finished(url, sel["t"])):
                 return
-            s[page] = icon_shown(page, sel["t"], f"{page}'s icon in the pane's state")
-        sel = handled(st, "pane", {"type": "select", "row": "e6"})
-        if not (sel and finished(blocked, sel["t"])):
-            return
-        # The blocked icon must never be asked for: watched 1.5 s after its
-        # page finished loading (an icon is asked for as the page loads).
+        # An icon was asked for as its page loaded: 1.5 s after the last
+        # load finished is past any such request.
         watch_on(time.time(), 1.5)
-        t = st.send("pane-rects", "icons")
-        hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "icons", "the pane's icons",
+        t = st.send("pane-rects", key)
+        hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == key, "the pane's elements",
                      after=t)
-        s["rects"] = {"icons": pane_items([hit], "icons") if hit else None}
-        wid = window_id()
-        points = [pane_point(s["rects"], (0, 0), "icons", f"icon {p}") for p in ("e1", "e3", "e5")]
-        s["points"] = points
-        s["pixels"] = shows(lambda: XCONN.rgb(wid, points) if wid and None not in points else None,
-                            lambda v: bool(v) and None not in v and near_rgb(v[0], (255, 0, 0)) and near_rgb(v[1], (0, 0, 255)),
-                            "the pane to draw the icons")
-        s["last"] = last_pane(events(CURRENT.get("log")), 0)
-        screenshot("favicons-pane")
+        s[key] = pane_items([hit], key) if hit else None
+        s[key + " pages"] = [p for e in events(CURRENT.get("log")) if e["event"] == "pane"
+                             for p in pane_pages(e["detail"])]
 
-    steps_run(None, run1, data_dir=data, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
-    home = LAST_HOME["path"]
-    asked = paths()
-    e1 = s.get("e1") and icon_of(s["e1"]["detail"], "e1")
-    check(f"{label}: control: the test lists are installed", bool(s.get("installed")), s.get("installed"))
-    check(f"{label}: a page's <link rel=icon> is its pill's icon, as a PNG data: address in the pane's state "
-          "(the red icon)", near_rgb(png_pixel(e1), (255, 0, 0)), (e1 or "")[:80])
-    check(f"{label}: ... which the server was asked for", any(p.startswith("/icon/red.png") for p in asked), asked[-20:])
-    e3 = s.get("e3") and icon_of(s["e3"]["detail"], "e3")
-    check(f"{label}: a page with no icon link gets its site's /favicon.ico (the blue icon)",
-          near_rgb(png_pixel(e3), (0, 0, 255)), (e3 or "")[:80])
-    check(f"{label}: ... which the server was asked for", "/favicon.ico" in asked, asked[-20:])
-    check(f"{label}: an icon the block lists block is never asked for (its page is)",
-          s.get("last") is not None and any(p.startswith("/icon-page?icon=%2Ficon%2Fub-listed-ad") for p in asked)
-          and not any(p.startswith("/icon/ub-listed-ad") for p in asked), [p for p in asked if "icon" in p])
-    check(f"{label}: ... and its page has no icon: the pane's state gives it none",
-          s.get("last") is not None and icon_of(s["last"], "e5") == "", icon_of(s.get("last"), "e5"))
-    px = s.get("pixels") or [None, None, None]
-    check(f"{label}: on screen each pill shows its icon in the icon's own colours (red, blue)",
-          near_rgb(px[0], (255, 0, 0)) and near_rgb(px[1], (0, 0, 255)), (px, s.get("points")))
-    check(f"{label}: ... and the page with none shows the placeholder, in a grey",
-          bool(px[2]) and px[2][0] == px[2][1] == px[2][2], px[2])
-    if s.get("rects") and s["rects"].get("icons"):
-        r1 = s["rects"]["icons"].get("icon e1")
-        t1 = s["rects"]["icons"].get("pill e1")
-        title_left = r1 and t1 and r1[0][0] < t1[0][0] + t1[0][2] / 2
-        check(f"{label}: the icon is at the pill's left, before its title", bool(title_left), (r1, t1))
-    marks = files_holding_bytes(data, b"mkicon-") + files_holding_bytes(home, b"mkicon-")
-    check(f"{label}: untrusted, no file in the data folder or the home folder holds an icon", marks == [], marks)
-    named = files_named(data, "icon") + files_named(home, "icon")
-    check(f"{label}: ... nor is named for icons (WebKit's WebpageIcons.db)", named == [], named)
-    check(f"{label}: ... and nothing is written outside the data folder", written_outside(home) == [],
-          written_outside(home))
-
-    reset_server_log()
-    data2 = WORK / f"favicons-kept-{time.time_ns()}"
-    kept = icon_page("kept", "ff00ff")
-    write_rows(data2, [("e2", ("e1", kept, "page"), None)])
-    r = {}
+    def run1(st):
+        if bar_ready() and handled(st, "bar", {"type": "toggle-pane"}):
+            visit(st, "untrusted")
 
     def run2(st):
-        if not bar_ready():
-            return
-        sel = handled(st, "pane", {"type": "select", "row": "e2"})
-        if not (sel and finished(kept, sel["t"])):
-            return
-        r["untrusted"] = icon_shown("e1", sel["t"], "e1's untrusted icon")
-        f = r["flip"] = flip(st, True)
-        if not (r["untrusted"] and f):
-            return
-        r["after flip"] = logged(lambda e: e["event"] == "pane", "the pane's state after the flip", after=f["t"])
-        r["trusted"] = icon_shown("e1", f["t"], "e1's trusted icon")
-        r["finished"] = finished(kept, f["t"])
+        if bar_ready() and handled(st, "bar", {"type": "toggle-pane"}) and trust_now(st, True):
+            visit(st, "trusted")
 
-    steps_run(None, run2, data_dir=data2)
-    check(f"{label}: untrusted, the page's pill gets its icon (magenta)",
-          near_rgb(png_pixel(r.get("untrusted") and icon_of(r["untrusted"]["detail"], "e1")), (255, 0, 255)),
-          bool(r.get("untrusted")))
-    check(f"{label}: flipped to trusted, the pane's next state has no icon for the page (its untrusted icon went "
-          "with its view)", bool(r.get("after flip")) and icon_of(r["after flip"]["detail"], "e1") == "",
-          r.get("after flip") and icon_of(r["after flip"]["detail"], "e1"))
-    check(f"{label}: ... then the trusted page's icon",
-          near_rgb(png_pixel(r.get("trusted") and icon_of(r["trusted"]["detail"], "e1")), (255, 0, 255)),
-          bool(r.get("trusted")))
-    holding = files_holding_bytes(data2, b"mkicon-kept")
-    check(f"{label}: trusted, the icon is kept in the data folder (web-data/icons; the control for run 1's check)",
-          bool(holding) and all(h.startswith("web-data/icons/") for h in holding), holding)
-
-    reset_server_log()
-    q = {}
-
-    def run3(st):
-        if not bar_ready():
-            return
-        # The relaunch starts at the launcher with nothing loaded (D201):
-        # what e1 asks for is asked after its row is selected, by the
-        # trusted page (checked below). The switch is already trusted.
-        q["before_flip"] = list(paths())
-        f = trust_now(st, True)
-        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
-        if not (sel and finished(kept, f["t"])):
-            return
-        q["flip"] = f["t"]
-        q["icon"] = icon_shown("e1", f["t"], "e1's kept icon")
-
-    steps_run(None, run3, data_dir=data2)
-    check(f"{label}: after a relaunch, nothing of e1 (its page or its icon) is asked for before its row is selected (D201)",
-          "before_flip" in q and not any(p.startswith(("/icon-page", "/icon/")) for p in q["before_flip"]),
-          q.get("before_flip"))
-    asked = paths_between(q["flip"]) if q.get("flip") else paths()
-    check(f"{label}: after a relaunch, trusted, the page's pill shows its icon",
-          near_rgb(png_pixel(q.get("icon") and icon_of(q["icon"]["detail"], "e1")), (255, 0, 255)), bool(q.get("icon")))
-    check(f"{label}: ... and its icon is never asked for again: it was kept across the restart",
-          bool(q.get("icon")) and any(p.startswith("/icon-page") for p in asked)
-          and not any(p.startswith("/icon/kept.png") for p in asked), asked)
-
-    # Clear history deletes the kept trusted icons (the coordinator's
-    # ruling, 2026-11-23: they reveal which sites were visited; Chrome drops
-    # favicons with history). Run 4: cleared at once, untrusted, before any
-    # trusted page has made the trusted store's context. Run 5: trusted,
-    # the icon fetched and kept again (it wasn't kept), then cleared while
-    # that context has its database open. Run 6: trusted again, the icon
-    # is asked for again.
-    def clear_history(st):
-        t = st.send("clear", "history")
-        return logged(lambda e: e["event"] == "cleared" and e["detail"]["what"] == "history", "the history cleared",
-                      after=t)
-
-    c = {}
-
-    def run4(st):
-        if bar_ready():
-            c["cleared 4"] = clear_history(st)
-
-    steps_run(None, run4, data_dir=data2)
-    held = files_holding_bytes(data2, b"mkicon-kept")
-    check(f"{label}: Clear history, before any trusted page this run, deletes the kept trusted icons",
-          bool(c.get("cleared 4")) and c["cleared 4"]["detail"]["ok"] is True and held == [], (c.get("cleared 4"), held))
-
-    reset_server_log()
-
-    def run5(st):
-        if not bar_ready():
-            return
-        f = trust_now(st, True)
-        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
-        if not (sel and finished(kept, sel["t"])):
-            return
-        c["icon 5"] = icon_shown("e1", sel["t"], "e1's icon, fetched again")
-        c["kept 5"] = files_holding_bytes(data2, b"mkicon-kept")
-        c["cleared 5"] = c["icon 5"] and clear_history(st)
-        # The icons the pane shows stay after the clear: they are in
-        # memory, the pane's state, and only the kept ones go. The pane's
-        # next state (a select of the row it is on) still has e1's.
-        sel = c["cleared 5"] and handled(st, "pane", {"type": "select", "row": "e2"})
-        c["pane after clear"] = sel and logged(lambda e: e["event"] == "pane", "the pane's state after the clear",
-                                               after=sel["t"])
-
-    steps_run(None, run5, data_dir=data2)
-    asked = paths()
-    check(f"{label}: after the clear, the trusted page's icon is asked for again (it wasn't kept) and shown",
-          bool(c.get("icon 5")) and any(p.startswith("/icon/kept.png") for p in asked), asked)
-    held = files_holding_bytes(data2, b"mkicon-kept")
-    check(f"{label}: Clear history with trusted pages open deletes the kept icons (WebKit's favicon database "
-          "included)", bool(c.get("cleared 5")) and c["cleared 5"]["detail"]["ok"] is True and held == [],
-          (c.get("kept 5"), c.get("cleared 5"), held))
-
-    after = c.get("pane after clear")
-    check(f"{label}: ... and the icons the pane shows stay: its next state still gives the page its icon",
-          bool(after) and near_rgb(png_pixel(icon_of(after["detail"], "e1")), (255, 0, 255)),
-          after and (icon_of(after["detail"], "e1") or "")[:40])
-
-    reset_server_log()
-
-    def run6(st):
-        if not bar_ready():
-            return
-        f = trust_now(st, True)
-        sel = f and handled(st, "pane", {"type": "select", "row": "e2"})
-        if sel and finished(kept, sel["t"]):
-            c["icon 6"] = icon_shown("e1", sel["t"], "e1's icon after the second clear")
-
-    steps_run(None, run6, data_dir=data2)
-    asked = paths()
-    check(f"{label}: ... and after a relaunch the icon is asked for again: nothing of it was kept",
-          bool(c.get("icon 6")) and any(p.startswith("/icon/kept.png") for p in asked), asked)
+    for key, run in (("untrusted", run1), ("trusted", run2)):
+        reset_server_log()
+        steps_run(None, run, data_dir=data)
+        home = LAST_HOME["path"]
+        asked = paths()
+        items = s.get(key)
+        pages = s.get(key + " pages") or []
+        check(f"{label}, {key}: control: both pages were asked for and the pane listed its pills",
+              any(p.startswith("/icon-page") for p in asked) and "/fav-fallback" in asked
+              and bool(items) and "pill e1" in items and "pill e3" in items, (asked[-20:], items and sorted(items)))
+        check(f"{label}, {key}: a page's <link rel=icon> is never asked for, nor /favicon.ico",
+              bool(items) and not any(p.startswith("/icon/") or p.split("?", 1)[0] == "/favicon.ico" for p in asked),
+              [p for p in asked if "icon" in p])
+        check(f"{label}, {key}: no page in the pane's state carries an icon",
+              bool(pages) and all("icon" not in p for p in pages), [p for p in pages if "icon" in p][:2])
+        check(f"{label}, {key}: a pill has no icon element",
+              bool(items) and not any(str(k).startswith("icon ") for k in items), items and sorted(items))
+        marks = files_holding_bytes(data, b"mkicon-") + files_holding_bytes(home, b"mkicon-")
+        named = files_named(data, "icon") + files_named(home, "icon")
+        check(f"{label}, {key}: no file in the data or home folder holds an icon or is named for icons",
+              marks == [] and named == [], (marks, named))
 
 
 # M6 T8 and T9 (D198, D180, D169, D166): the settings. M6 T25 (the Human,
@@ -33480,7 +33233,7 @@ def scenario_right_pane():
           seen.get("launch tab"))
     check(f"{label}: one button: the bell, named Notices and Downloads with its count, badge 1; no Downloads button",
           bell.get("label") == "Notices and Downloads, 1 notice open" and (bar.get("span#bell-badge") or {}).get("text") == "1"
-          and "button#downloads" not in bar, (bell.get("label"), sorted(k for k in bar if k.startswith("button#"))))
+          and "button#save-ass" not in bar, (bell.get("label"), sorted(k for k in bar if k.startswith("button#"))))
     p0 = seen.get("pane0") or {}
     tn, td = p0.get("button#tab-notices") or {}, p0.get("button#tab-downloads") or {}
     check(f"{label}: the pane's tabs: Notices selected and Downloads, each a tab of the tablist",
@@ -35295,7 +35048,7 @@ def launcher_favorites(pages):
     [(url, title, detail), ...] for one-page favorites, loose."""
     return {
         "filter": "",
-        "items": [{"urls": [url], "section": "", "pages": [{"title": title, "detail": detail, "icon": ""}]}
+        "items": [{"urls": [url], "section": "", "pages": [{"title": title, "detail": detail}]}
                   for url, title, detail in pages],
         "sections": [],
         "total": len(pages),
@@ -38573,11 +38326,28 @@ def scenario_history_clear():
     is back on Clear History. The question gives the keyboard to Cancel.
     Clear, then Clear, empties the list, removes history.toml, greys the
     button and leaves the keyboard on the filter; a second press asks
-    nothing. The bar's last button stays ☰ (the gear is hidden)."""
+    nothing. The bar's last button stays ☰ (the gear is hidden).
+
+    The icons earlier versions saved (web-data/icons: WebKitGTK's
+    WebpageIcons.db on Linux, PNGs on macOS) are deleted at launch, and an
+    icons folder made again while running is deleted by Clear; a sibling
+    file and folder in web-data are left as they were."""
     label = "history clear"
     u = lambda n: TABS_BASE + n  # noqa: E731
     data = WORK / f"history-clear-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", u("open"), "page"), None)])
+    web = data / "web-data"
+    old_icons = web / "icons"
+
+    def plant_icons():
+        old_icons.mkdir(parents=True, exist_ok=True)
+        (old_icons / "WebpageIcons.db").write_bytes(b"SQLite format 3\x00")
+        (old_icons / "https%3A%2F%2Fexample.com.png").write_bytes(b"\x89PNG\r\n")
+    plant_icons()
+    (web / "keep.txt").write_text("keep")
+    (web / "icons.bak").mkdir()
+    (web / "icons.bak" / "WebpageIcons.db").write_text("keep")
+    keep = {k: v for k, v in tree(web).items() if not (k == "icons" or k.startswith("icons/"))}
     now = int(time.time())
     stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
     (data / "history.toml").write_text(
@@ -38590,6 +38360,9 @@ def scenario_history_clear():
         wid = window_id()
         if not (wid and bar_ready()):
             return
+        s["launch_gone"] = not os.path.lexists(old_icons)
+        plant_icons()
+        s["replanted"] = (old_icons / "WebpageIcons.db").is_file()
         click_field(wid)
         s["t0"] = t = time.time()
         xdo("key", "ctrl+h")
@@ -38662,6 +38435,7 @@ def scenario_history_clear():
                     lambda r: ((r or {}).get("clear-history-yes") or {}).get("visible") is True, "Clear is there")
         s["t_do"] = t = pane_click(wid, raw, "clear-history-yes")
         s["cleared"] = t and logged(is_event("cleared", what="history", ok=True), "the history cleared", after=t)
+        s["clear_gone"] = s["cleared"] and not os.path.lexists(old_icons)
         s["empty"] = s["cleared"] and tab_sent("history", t, "the History list empty",
                                                lambda d: (d.get("history") or {}).get("total") == 0 and not history_shown(d))
         s["grey"] = s["empty"] and shows(lambda: pane_raw(st, f"clear grey {time.time_ns()}"),
@@ -38707,6 +38481,15 @@ def scenario_history_clear():
           [e["detail"].get("message") for e in ev if e["event"] == "pane-message"])
     check(f"{label}: history.toml is gone, the filter has the keyboard, and a second press asks nothing",
           hist == "" and bool(s.get("grey")) and bool(s.get("again_ask")) and len(cleared_n) == 1 and again == [], (hist, again))
+    check(f"{label}: the old saved icons folder is deleted at launch", s.get("launch_gone") is True,
+          sorted(p.name for p in web.iterdir()) if web.exists() else None)
+    check(f"{label}: control: the icons folder was planted again while running", s.get("replanted") is True)
+    check(f"{label}: Clear deletes the old saved icons folder planted while running", s.get("clear_gone") is True,
+          sorted(p.name for p in web.iterdir()) if web.exists() else None)
+    after = tree(web)
+    check(f"{label}: deleting the old icons touches nothing else in web-data",
+          {k: after.get(k) for k in keep} == keep and len(keep) == 3,
+          [k for k in keep if after.get(k) != keep[k]])
     bar = s.get("bar") or {}
     menu, icon = bar.get("button#menu") or {}, bar.get("svg#menu-icon") or {}
     check(f"{label}: Linux's last button stays ☰, named Menu, with no gear in the bar, hidden or not",
@@ -38805,22 +38588,16 @@ def scenario_address_suggest():
                               and str(e["detail"].get("url", "")).endswith("/suggest-beta"),
                               "the second favorite to load", after=t)
         # The row's text is its accessible name (`data-mako-text` is the
-        # button's textContent; it has no aria-label). WebKitGTK asks for
-        # /favicon.ico once the page just opened has loaded (D170), after
-        # the load-finished event, so that request can land while the next
-        # address is typed. It is the page's, not the list's (D216 fetches
-        # nothing).
-        def content_paths():
-            return [p for p in paths() if p.split("?", 1)[0] != "/favicon.ico"]
-
-        before = content_paths()
+        # button's textContent; it has no aria-label). No page icon is
+        # asked for (D170 reopened), so every request is a page's.
+        before = paths()
         click_field(wid)
         t = time.time()
         xdo("type", "--delay", "50", "two words")  # --delay: input pacing, not a wait
         if not logged(lambda e: e["event"] == "suggest" and e["detail"].get("query") == "two words"
                       and e["detail"].get("open") is True, "the search row", after=t):
             return
-        after = content_paths()
+        after = paths()
         seen["typing"].append((t, time.time()))
         seen["search_quiet"] = after == before
         seen["search_fetched"] = after[len(before):] if after[:len(before)] == before else after
@@ -39029,7 +38806,7 @@ def scenario_markdown_edit_toggle():
     by key (the Human's rulings E3, E6, E7, 2026-12-05).
 
     1. Typed, a.md opens in Preview: its bar's Preview pressed, Edit,
-       Split and Download enabled, the text area hidden; the bar is our
+       Split and Save As… enabled, the text area hidden; the bar is our
        editor's page cut to 40 px above the preview (editor-rects: the bar
        at the page's top).
     2. Edit, clicked with the real pointer: the page is in Edit, the file
@@ -39093,10 +38870,10 @@ def scenario_markdown_edit_toggle():
     visible = lambda items, n: (items.get(n) or {}).get("visible")
     page = ((seen.get("arrange") or {}).get("detail") or {}).get("pages", [None])[0]
     bar = (first.get("div#bar") or {}).get("rect")
-    check(f"{label}: at first the page is in Preview: Preview pressed, Edit, Split and Download enabled, no text area",
+    check(f"{label}: at first the page is in Preview: Preview pressed, Edit, Split and Save As… enabled, no text area",
           pressed(first, "button#preview") == "true" and pressed(first, "button#edit") == "false"
           and disabled(first, "button#edit") is False and disabled(first, "button#split") is False
-          and disabled(first, "button#download") is False and visible(first, "textarea#text") is False,
+          and disabled(first, "button#save-as") is False and visible(first, "textarea#text") is False,
           {k: (v.get("pressed"), v.get("disabled"), v.get("visible")) for k, v in first.items()})
     check(f"{label}: the bar is the editor's page, 40 px at the page's top, above the preview",
           isinstance(bar, list) and isinstance(page, list) and [round(bar[0]), round(bar[1]), round(bar[3])] == [page[0], page[1], 40],
@@ -39169,7 +38946,7 @@ def scenario_markdown_split():
        the same file right after it (the split's preview), in the split's
        preview mode, shown side by side.
     2. The editor's bar: Edit and Preview greyed, Split pressed and
-       enabled (it unsplits), Download enabled; the text area holds the file.
+       enabled (it unsplits), Save As… enabled; the text area holds the file.
     3. Typing in the editor shows in the preview, live: each change is a
        render of the split's preview (render-start, live), from the text
        (markdown-render), the last ending with what was typed; the renders
@@ -39234,9 +39011,9 @@ def scenario_markdown_split():
     check(f"{label}: Split makes a lane of the editor and, right of it, a preview of the same file, side by side",
           all(seen.get("modes") or [None]) and len(pages) == 2 and pages[0][0] < pages[1][0], pages)
     bar = seen.get("bar") or {}
-    state = {k: (bar.get(k) or {}).get("disabled") for k in ("button#edit", "button#preview", "button#split", "button#download")}
-    check(f"{label}: the split's editor greys Edit and Preview, keeps Split (pressed) and Download",
-          state == {"button#edit": True, "button#preview": True, "button#split": False, "button#download": False}
+    state = {k: (bar.get(k) or {}).get("disabled") for k in ("button#edit", "button#preview", "button#split", "button#save-as")}
+    check(f"{label}: the split's editor greys Edit and Preview, keeps Split (pressed) and Save As…",
+          state == {"button#edit": True, "button#preview": True, "button#split": False, "button#save-as": False}
           and (bar.get("button#split") or {}).get("pressed") == "true", state)
     check(f"{label}: the split's editor holds the file's text", seen.get("text") == "# Split\n\nText.\n", seen.get("text"))
     renders = ed_renders(ev, preview)
@@ -39343,7 +39120,7 @@ def scenario_markdown_render_burst():
     (render-held); its end starts exactly one more, of the text as it is
     then (all six keys); that one's end starts nothing more. From the log,
     the preview's render-start and render-end never overlap. Then, the
-    edits downloaded (Ctrl+S) so Reload asks nothing, two Reloads in the
+    edits saved (Ctrl+S) so Reload asks nothing, two Reloads in the
     split's preview follow the same rule."""
     f = md_file("burst", "# Burst\n", name="burst.md")
     url = "file://" + str(f)
@@ -39384,12 +39161,12 @@ def scenario_markdown_render_burst():
             t = time.time()
             xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
             logged(lambda x: x["event"] == "view-clicked" and x["detail"]["page"] == preview, "the preview clicked", after=t)
-            # The edits downloaded first (Ctrl+S), so Reload asks nothing
+            # The edits saved first (Ctrl+S), so Reload asks nothing
             # about them (W5 task 4) and goes straight to its render.
             t = time.time()
             xdo("key", "ctrl+s")
             seen["saved"] = logged(lambda x: x["event"] == "unsaved-wrote" and x["detail"]["saved"] is True,
-                                   "the edits downloaded", after=t)
+                                   "the edits saved", after=t)
             seen["t reload"] = time.time()
             xdo("key", "ctrl+r")
             seen["reload start"] = logged(lambda x: x["event"] == "render-start" and x["detail"]["entry"] == preview,
@@ -39404,7 +39181,7 @@ def scenario_markdown_render_burst():
         seen["end"] = time.time()
 
     home, _ = unsaved_home("burst")
-    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_STALL": "burst:2", "HOME": str(home)})
+    log = steps_run(None, drive, extra={"MAKO_TEST_MARKDOWN_STALL": "burst:2", "HOME": str(home), **SAVE_ANY})
     ev = events(log)
     label = "W5 render burst"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
@@ -39949,44 +39726,73 @@ def scenario_markdown_judged_doc():
           seen.get("judged text"))
 
 
-def scenario_markdown_download():
-    """W5 task 3: Download (D226: saving is downloading; E9), and the
-    review of 9368b3c (M2: a download makes no text for the file; L2: the
-    copy keeps the original's permission bits).
+SAVE_REFUSED = "Save As can't replace the file you opened; choose another name or folder."
+
+
+def ed_notice(st, entry, want, what):
+    """Reads `entry`'s editor bar until its notice's words are `want` (a
+    poll: the bar's words change with no event of their own). Returns what
+    it read last."""
+    end = time.time() + 10
+    while True:
+        got = (ed_items(st, entry, what).get("span#notice") or {}).get("text")
+        if got == want or time.time() > end:
+            return got
+        time.sleep(0.2)
+
+
+def scenario_markdown_save_as():
+    """Save As… (D226 as the Human changed it on 2026-12-19: saving is
+    Save As through the system's panel, never over the file opened; E9;
+    L2: a copy keeps a private original's permission bits).
 
     The downloads folder is $HOME/Downloads, which holds notes.md itself,
     written with CRLF lines and private (0600): the original, which Mako
-    must never write.
+    must never write. $HOME/Saved holds link.md, a symbolic link to it.
+    The save panel's hook (MAKO_TEST_SAVE_CHOICE) answers in turn: as
+    proposed ("*"), link.md, a cancel, Saved/notes.md, Saved/changed.md,
+    Saved/notes.md again; then the real panel shows.
 
-    1. notes.md typed, in Preview, unedited: Download clicked in its bar.
-       A download goes out as notes (1).md, the name taken by the original
-       (numbered as a download's is), its bytes the original's exactly
-       (the line endings put back); it is listed in the downloads, finished.
-       The download reads no text for the file (no markdown-doc).
-    2. The file is changed on disk, by another program. Reload (Ctrl+R):
-       the preview renders the file, not a text the download kept; Download
-       again: notes (2).md holds the changed bytes.
-    3. Edit, a line typed at the end, then Ctrl+S: notes (3).md, the edited
-       text with CRLF lines, the typed line's too.
-    4. The original is as the test left it, byte for byte, each copy is
-       0600 as it is, and the folder holds only those four files (nothing
-       hidden left).
-    5. The menus' Download Markdown item is enabled on the page."""
-    home = WORK / f"home-dl-{time.time_ns()}"
+    1. notes.md typed, in Preview, unedited: the bar's button reads
+       "Save As…" and acts. Clicked: the panel is asked to start in the
+       downloads folder with notes.md, and its proposal, the original
+       itself, is refused: nothing written, the bar says why.
+    2. Clicked: link.md, a link to the original: refused the same way.
+    3. Clicked: Cancel: nothing written.
+    4. Clicked: Saved/notes.md: the original's bytes exactly (the line
+       endings put back), 0600 as the original is; the bar's notice gone.
+    5. The file is changed on disk; Ctrl+R renders it; Ctrl+S: Saved/
+       changed.md holds the changed bytes.
+    6. Edit, a line typed, the ☰ menu's File, Save As…: Saved/notes.md
+       replaced by the edited text with CRLF lines, and the edits are
+       saved (unsaved-wrote).
+    7. Downloads holds only the original, as the test left it: no copy.
+    8. Ctrl+S once more: the real GTK save panel, transient for the
+       browser's window; its name replaced by real.md, Return: the text is
+       written to Downloads/real.md.
+    9. Ctrl+W: the page closes, nothing asked."""
+    home = WORK / f"home-save-{time.time_ns()}"
     (home / ".config").mkdir(parents=True)
     (home / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
-    folder = home / "Downloads"
+    folder, saved = home / "Downloads", home / "Saved"
     folder.mkdir()
+    saved.mkdir()
     original = b"# Notes\r\n\r\nOne.\r\n"
     changed = b"# Notes\r\n\r\nOne.\r\nChanged.\r\n"
+    edited = b"# Notes\r\n\r\nOne.\r\nChanged.\r\nTwo.\r\n"
     notes = folder / "notes.md"
     notes.write_bytes(original)
     notes.chmod(0o600)
+    (saved / "link.md").symlink_to(notes)
     url = "file://" + str(notes)
+    choices = ["*", str(saved / "link.md"), "", str(saved / "notes.md"), str(saved / "changed.md"), str(saved / "notes.md")]
     seen = {}
 
-    def saved(n_after, what):
-        return logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, what, after=n_after)
+    def ended(after, what):
+        return logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["entry"] == "e1", what, after=after)
+
+    def panels():
+        return xdo("search", "--onlyvisible", "--name", "^Save As$").split()
 
     def drive(st):
         wid = window_id()
@@ -39994,58 +39800,107 @@ def scenario_markdown_download():
             return
         if ed_open(st, url, "e1", "notes.md in Preview") is None:
             return
-        bar = ed_items(st, "e1", "the bar")
-        seen["download enabled"] = (bar.get("button#download") or {}).get("disabled") is False
-        t = ed_click(st, wid, "e1", "button#download", "Download")
-        seen["first"] = t and saved(t, "the first download written")
-        seen["first way"] = t and logged(lambda e: e["event"] == "markdown-download", "the first download's way", after=t)
-        seen["first listed"] = t and logged(lambda e: e["event"] == "downloads" and any(
-            i.get("name") == "notes (1).md" and i.get("state") == "finished" for i in e["detail"]["items"]),
-            "listed in the downloads, finished", after=t)
-        seen["first docs"] = [e for e in events(CURRENT["log"]) if e["event"] == "markdown-doc" and e["t"] >= (t or 0)]
-        seen["menus"] = [e for e in events(CURRENT["log"]) if e["event"] == "menus"][-1:]
-        notes.write_bytes(changed)
-        t = time.time()
-        xdo("key", "ctrl+r")
-        seen["reload"] = ed_render("e1", t, "Reload renders the file as it is now", source="file")
-        t = ed_click(st, wid, "e1", "button#download", "Download again")
-        seen["again"] = t and saved(t, "the second download written")
-        t = ed_click(st, wid, "e1", "button#edit", "Edit")
-        if not (t and ed_mode("e1", "edit", t, "Edit")):
-            return
-        ed_wait_text(st, "e1", "# Notes\n\nOne.\nChanged.\n", "the editor holds the file with line feeds")
-        xdo("key", "ctrl+End")
-        xdo("type", "Two.")
-        xdo("key", "Return")
-        ed_wait_text(st, "e1", "# Notes\n\nOne.\nChanged.\nTwo.\n", "the typed line")
-        t = time.time()
-        xdo("key", "ctrl+s")
-        seen["third"] = saved(t, "Ctrl+S: the third download written")
-        seen["end"] = time.time()
+        try:
+            button = ed_items(st, "e1", "the bar").get("button#save-as") or {}
+            seen["button"] = (button.get("text"), button.get("disabled"))
+            t = ed_click(st, wid, "e1", "button#save-as", "Save As…: the proposal")
+            seen["asked"] = t and logged(is_event("save-as-asked", entry="e1"), "the panel asked", after=t)
+            seen["proposal"] = t and ended(t, "the proposal's end")
+            seen["proposal notice"] = ed_notice(st, "e1", SAVE_REFUSED, "the bar after the refusal")
+            t = ed_click(st, wid, "e1", "button#save-as", "Save As…: the link")
+            seen["link"] = t and ended(t, "the link's end")
+            t = ed_click(st, wid, "e1", "button#save-as", "Save As…: Cancel")
+            seen["cancel"] = t and logged(is_event("save-as-chosen", entry="e1", path=None), "the cancel taken", after=t)
+            watch_on(time.time(), 0.5)  # the subject: a cancel writes nothing
+            seen["after cancel"] = [e for e in events(CURRENT["log"]) if e["event"] in ("markdown-save", "markdown-saved") and e["t"] >= (t or 0)]
+            t = ed_click(st, wid, "e1", "button#save-as", "Save As…: Saved/notes.md")
+            seen["first"] = t and ended(t, "the first save")
+            seen["first notice"] = ed_notice(st, "e1", "", "the bar after a save")
+            notes.write_bytes(changed)
+            t = time.time()
+            xdo("key", "ctrl+r")
+            seen["reload"] = ed_render("e1", t, "Reload renders the file as it is now", source="file")
+            t = time.time()
+            xdo("key", "ctrl+s")
+            seen["key"] = ended(t, "Ctrl+S: changed.md")
+            t = ed_click(st, wid, "e1", "button#edit", "Edit")
+            if not (t and ed_mode("e1", "edit", t, "Edit")):
+                return
+            ed_wait_text(st, "e1", "# Notes\n\nOne.\nChanged.\n", "the editor holds the file with line feeds")
+            xdo("key", "ctrl+End")
+            xdo("type", "Two.")
+            xdo("key", "Return")
+            ed_wait_text(st, "e1", "# Notes\n\nOne.\nChanged.\nTwo.\n", "the typed line")
+            _, sub = open_menu_at(st, wid, "File", "the ☰ menu's File")
+            r = ((sub or {}).get("item-save-as") or {}).get("rect")
+            seen["menu item"] = bool(r)
+            if not r:
+                return
+            t = click_at(wid, r)
+            seen["menu"] = ended(t, "the menu's Save As…")
+            seen["menu wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the save told to the text", after=t)
+            seen["downloads"] = sorted(p.name for p in folder.iterdir())
+            t = time.time()
+            xdo("key", "ctrl+s")
+            seen["real open"] = logged(is_event("save-panel", state="open"), "the real panel shown", after=t)
+            seen["panel"] = seen["real open"] and wait_until(panels, "the save panel on the display", x=True)
+            if not seen["panel"]:
+                return
+            pw = seen["panel"][0]
+            seen["transient"] = xprop(pw, "WM_TRANSIENT_FOR")
+            xdo("windowfocus", "--sync", pw)
+            screenshot("markdown-save-panel")
+            xdo("key", "ctrl+a")
+            xdo("type", "real.md")
+            t = time.time()
+            xdo("key", "Return")
+            seen["real closed"] = logged(is_event("save-panel", state="closed"), "the panel answered", after=t)
+            seen["real"] = ended(t, "the real panel's save")
+            seen["panel gone"] = wait_until(lambda: not panels(), "the panel off the display", x=True)
+            t = seen["t close"] = time.time()
+            xdo("windowfocus", "--sync", wid)
+            xdo("key", "ctrl+w")
+            seen["closed"] = unsaved_closed("e1", t, "the page closed")
+            seen["end"] = time.time()
+        finally:
+            for w in panels():
+                xdo("windowfocus", "--sync", w)
+                xdo("key", "Escape")
 
-    steps_run(None, drive, extra={"HOME": str(home)})
-    label = "W5 download"
+    log = steps_run(None, drive, extra={"HOME": str(home), "MAKO_TEST_SAVE_CHOICE": json.dumps(choices)})
+    ev = events(log)
+    label = "Save As"
+    detail = lambda k: (seen.get(k) or {}).get("detail") or {}
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
-    check(f"{label}: the bar's Download acts", seen.get("download enabled") is True)
-    first, second, third = (folder / f"notes ({k}).md" for k in (1, 2, 3))
+    check(f"{label}: the bar's button reads Save As… and acts", seen.get("button") == ("Save As…", False), seen.get("button"))
+    check(f"{label}: the panel starts in the downloads folder, with the file's own name",
+          (detail("asked").get("folder"), detail("asked").get("name")) == (str(folder), "notes.md"), detail("asked"))
+    check(f"{label}: the panel's proposal, the file itself, is refused, and the bar says why",
+          detail("proposal").get("refused") is True and seen.get("proposal notice") == SAVE_REFUSED,
+          (detail("proposal"), seen.get("proposal notice")))
+    check(f"{label}: a symbolic link to the file is refused too", detail("link").get("refused") is True, detail("link"))
+    check(f"{label}: Cancel writes nothing", bool(seen.get("cancel")) and seen.get("after cancel") == [], seen.get("after cancel"))
+    first, other = saved / "notes.md", saved / "changed.md"
     content = lambda p: p.exists() and p.read_bytes()
-    check(f"{label}: Download writes the file under its own name, numbered as it is taken: notes (1).md, the original's bytes",
-          content(first) == original, content(first))
-    check(f"{label}: it is listed in Mako's downloads, finished", bool(seen.get("first listed")))
-    check(f"{label}: control: unforced, it is moved to its name by the system's rename",
-          ((seen.get("first way") or {}).get("detail") or {}).get("way") == "rename", seen.get("first way"))
-    check(f"{label}: Download from Preview reads no text for the file", seen.get("first docs") == [], seen.get("first docs"))
-    check(f"{label}: Reload after it renders the file, changed on disk", bool(seen.get("reload")), seen.get("reload"))
-    check(f"{label}: a second Download writes the file as it is now: notes (2).md", content(second) == changed, content(second))
-    check(f"{label}: Ctrl+S downloads the edited text, CRLF lines put back: notes (3).md",
-          content(third) == b"# Notes\r\n\r\nOne.\r\nChanged.\r\nTwo.\r\n", content(third))
-    modes = {p.name: oct(p.stat().st_mode & 0o777) for p in (first, second, third) if p.exists()}
-    check(f"{label}: each copy keeps the private original's permissions, 0600", set(modes.values()) == {"0o600"} and len(modes) == 3, modes)
-    check(f"{label}: the original is as the test left it, and nothing else is written",
-          notes.read_bytes() == changed and sorted(p.name for p in folder.iterdir()) == ["notes (1).md", "notes (2).md", "notes (3).md", "notes.md"],
-          sorted(p.name for p in folder.iterdir()))
-    menus = {i.get("command"): i.get("enabled") for i in ((seen.get("menus") or [{}])[0].get("detail") or {}).get("items") or []}
-    check(f"{label}: the menus' Download Markdown is enabled on the page", menus.get("download-markdown") is True, menus.get("download-markdown"))
+    check(f"{label}: a file chosen elsewhere is written with the original's bytes, and the bar's notice goes",
+          detail("first").get("ok") is True and seen.get("first notice") == "" and seen.get("downloads") is not None,
+          (detail("first"), seen.get("first notice")))
+    check(f"{label}: Reload renders the file, changed on disk", bool(seen.get("reload")), seen.get("reload"))
+    check(f"{label}: Ctrl+S reaches it: changed.md holds the file as it is now", content(other) == changed, content(other))
+    check(f"{label}: the menu's Save As… reaches it: the edited text, CRLF lines put back, replaces Saved/notes.md, and the "
+          "edits are saved", content(first) == edited and detail("menu wrote").get("saved") is True, (content(first), detail("menu wrote")))
+    modes = {p.name: oct(p.stat().st_mode & 0o777) for p in (first, other) if p.exists()}
+    check(f"{label}: each new copy keeps the private original's permissions, 0600", set(modes.values()) == {"0o600"} and len(modes) == 2, modes)
+    check(f"{label}: the original is as the test left it, byte for byte, and no copy appears in Downloads",
+          notes.read_bytes() == changed and seen.get("downloads") == ["notes.md"], seen.get("downloads"))
+    check(f"{label}: nothing hidden is left in Saved", sorted(p.name for p in saved.iterdir()) == ["changed.md", "link.md", "notes.md"],
+          sorted(p.name for p in saved.iterdir()))
+    check(f"{label}: the real save panel shows over the browser's window", bool(seen.get("transient")), seen.get("transient"))
+    real = folder / "real.md"
+    check(f"{label}: the real panel's choice is written", detail("real").get("ok") is True and content(real) == edited
+          and detail("real closed").get("path") == str(real), (detail("real closed"), content(real)))
+    asked = [e for e in ev if e["event"] == "unsaved-asked"]
+    check(f"{label}: after a save the page closes asking nothing", bool(seen.get("closed")) and asked == [], asked)
 
 
 NEW_MARKDOWN_CARD = "button#new-markdown"
@@ -40086,7 +39941,7 @@ def new_lane_launcher(st, what):
 
 
 def md_saved_ok(entry, after, what):
-    """Waits for `entry`'s Markdown download to be written (markdown-saved,
+    """Waits for `entry`'s Markdown save to be written (markdown-saved,
     ok)."""
     return logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["entry"] == entry and e["detail"]["ok"] is True,
                   what, after=after)
@@ -40095,14 +39950,14 @@ def md_saved_ok(entry, after, what):
 def ed_exercise(st, wid, entry, text, what):
     """Works a Markdown page's editor bar, as it was opened (in Preview,
     its editor's page ready): reads the bar (Edit, Preview, Split and
-    Download enabled, Preview pressed); Edit, clicked: Edit, its text
+    Save As… enabled, Preview pressed); Edit, clicked: Edit, its text
     area holding `text`; Preview, clicked: Preview; Split, clicked: a
     split, its preview rendered; Split again on the editor: unsplit, in
-    Edit; Preview again; Download: written. Returns {step: result}, each
+    Edit; Preview again; Save As…: written. Returns {step: result}, each
     truthy where it held, and "end" once every step was reached."""
     got = {}
     bar = ed_items(st, entry, f"{what}: the bar")
-    got["bar"] = all((bar.get(f"button#{b}") or {}).get("disabled") is False for b in ("edit", "preview", "split", "download")) \
+    got["bar"] = all((bar.get(f"button#{b}") or {}).get("disabled") is False for b in ("edit", "preview", "split", "save-as")) \
         and (bar.get("button#preview") or {}).get("pressed") == "true"
     t = ed_click(st, wid, entry, "button#edit", f"{what}: Edit")
     got["edit"] = t and ed_mode(entry, "edit", t, f"{what}: Edit")
@@ -40117,8 +39972,8 @@ def ed_exercise(st, wid, entry, text, what):
     got["unsplit"] = t and ed_mode(entry, "edit", t, f"{what}: unsplit, in Edit")
     t = ed_click(st, wid, entry, "button#preview", f"{what}: Preview again")
     got["preview again"] = t and ed_mode(entry, "preview", t, f"{what}: Preview again")
-    t = ed_click(st, wid, entry, "button#download", f"{what}: Download")
-    got["download"] = t and md_saved_ok(entry, t, f"{what}: downloaded")
+    t = ed_click(st, wid, entry, "button#save-as", f"{what}: Save As…")
+    got["download"] = t and md_saved_ok(entry, t, f"{what}: saved")
     got["end"] = True
     return got
 
@@ -40128,8 +39983,8 @@ def scenario_markdown_ways_to_edit():
 
     Each of the five ways in (W4) opens a page in Preview under the
     editor's bar, and there Edit (the text area holding the file), Preview,
-    Split (a split, then unsplit by Split on its editor) and Download (a
-    copy written to the downloads folder) work (ed_exercise):
+    Split (a split, then unsplit by Split on its editor) and Save As… (a
+    copy written where the panel's hook chose) work (ed_exercise):
 
     1. dropped: notes/a.md dragged from another program onto the empty
        view's launcher;
@@ -40142,7 +39997,7 @@ def scenario_markdown_ways_to_edit():
        by Tab, Tab and Return: b.md in its place.
 
     The downloads folder ($HOME/Downloads, empty at first) then holds a
-    copy for each, a.md's three numbered as their name is taken."""
+    copy of a.md and of b.md, each Save As… answered as proposed."""
     if not DRAG_SOURCE.exists():
         check("markdown ways to edit: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
         return
@@ -40228,19 +40083,18 @@ def scenario_markdown_ways_to_edit():
         seen["from markdown"] = ed_exercise(st, wid, entry, b_text, "followed from a Markdown page")
         seen["end"] = time.time()
 
-    steps_run(None, drive, extra={"HOME": str(home), "MAKO_TEST_FILE_CHOICE": json.dumps([str(a)])})
+    steps_run(None, drive, extra={"HOME": str(home), **SAVE_ANY, "MAKO_TEST_FILE_CHOICE": json.dumps([str(a)])})
     label = "W5 ways to edit"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
     for way in ("dropped", "picked", "typed", "from page", "from markdown"):
         got = seen.get(way) or {}
         failed = sorted(k for k in ("bar", "edit", "text", "preview", "split", "unsplit", "preview again", "download") if not got.get(k))
-        check(f"{label}: a .md {way}: its bar acts, and Edit (the file's text), Preview, Split (and unsplit) and Download work",
+        check(f"{label}: a .md {way}: its bar acts, and Edit (the file's text), Preview, Split (and unsplit) and Save As… work",
               got.get("end") is True and failed == [], failed)
     names = sorted(p.name for p in folder.iterdir())
     content = {p.name: p.read_text() for p in folder.iterdir()}
-    check(f"{label}: each way's Download wrote its file's text, a name taken numbered",
-          names == ["a (1).md", "a (2).md", "a.md", "b (1).md", "b.md"]
-          and all(content[n] == (a_text if n.startswith("a") else b_text) for n in names), names)
+    check(f"{label}: each way's Save As… wrote its file's text where chosen (the hook: as proposed), a file there replaced",
+          names == ["a.md", "b.md"] and all(content[n] == (a_text if n.startswith("a") else b_text) for n in names), names)
 
 
 def scenario_markdown_new():
@@ -40257,8 +40111,8 @@ def scenario_markdown_new():
     3. Split: the preview beside it renders the text; " world" typed then
        redraws it. Split again on the editor: unsplit, in Edit.
     4. Ctrl+Shift+P: Preview, rendered from the text; again: Edit.
-    5. Download: Untitled.md in the downloads folder, holding the text;
-       again: Untitled (1).md.
+    5. Save As… (the hook answering as proposed): Untitled.md in the
+       downloads folder, holding the text; again: the same file, replaced.
     6. New, then New Markdown on its launcher: another new document
        (mako-new:2), empty: each new document has its own text.
     The navigator's file then holds no new document, nor a lane made only
@@ -40314,11 +40168,11 @@ def scenario_markdown_new():
         t = time.time()
         xdo("key", "ctrl+shift+p")
         seen["key edit"] = ed_mode(entry, "edit", t, "Ctrl+Shift+P again: Edit")
-        # 5. Download.
-        t = ed_click(st, wid, entry, "button#download", "Download")
-        seen["download"] = t and md_saved_ok(entry, t, "downloaded")
-        t = ed_click(st, wid, entry, "button#download", "Download again")
-        seen["again"] = t and md_saved_ok(entry, t, "downloaded again")
+        # 5. Save As…
+        t = ed_click(st, wid, entry, "button#save-as", "Save As…")
+        seen["download"] = t and md_saved_ok(entry, t, "saved")
+        t = ed_click(st, wid, entry, "button#save-as", "Save As… again")
+        seen["again"] = t and md_saved_ok(entry, t, "saved again")
         # 6. A second.
         if not new_lane_launcher(st, "for a second new document"):
             return
@@ -40331,7 +40185,7 @@ def scenario_markdown_new():
             seen["second empty"] = ed_wait_text(st, second["detail"]["entry"], "", "the second's text area empty") == ""
         seen["end"] = time.time()
 
-    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home), **SAVE_ANY})
     ev = events(log)
     label = "W5 new document"
     entry = seen.get("entry")
@@ -40340,9 +40194,9 @@ def scenario_markdown_new():
           (seen.get("made") or {}).get("url") == "mako-new:1" and bool(seen.get("opened")) and bool(seen.get("mode"))
           and bool(seen.get("doc")) and seen.get("empty") is True, seen.get("made"))
     bar = seen.get("bar") or {}
-    check(f"{label}: its bar is the editor's: Edit pressed, the text area shown, Split and Download enabled",
+    check(f"{label}: its bar is the editor's: Edit pressed, the text area shown, Split and Save As… enabled",
           (bar.get("button#edit") or {}).get("pressed") == "true" and (bar.get("textarea#text") or {}).get("visible") is True
-          and (bar.get("button#split") or {}).get("disabled") is False and (bar.get("button#download") or {}).get("disabled") is False,
+          and (bar.get("button#split") or {}).get("disabled") is False and (bar.get("button#save-as") or {}).get("disabled") is False,
           {k: v for k, v in bar.items() if k.startswith("button") or k.startswith("textarea")})
     address = (seen.get("address") or {}).get("detail") or {}
     check(f"{label}: the bar's field is empty on it, and the star isn't shown",
@@ -40358,9 +40212,10 @@ def scenario_markdown_new():
     check(f"{label}: Ctrl+Shift+P toggles Preview and Edit on it",
           bool(seen.get("key preview")) and bool(seen.get("key render")) and bool(seen.get("key edit")))
     content = {p.name: p.read_text() for p in folder.iterdir()}
-    check(f"{label}: Download writes Untitled.md with the text, and again, numbered, Untitled (1).md",
-          bool(seen.get("download")) and bool(seen.get("again"))
-          and content == {"Untitled.md": "# Hello world", "Untitled (1).md": "# Hello world"}, content)
+    asked = [e["detail"].get("name") for e in ev if e["event"] == "save-as-asked" and e["detail"]["entry"] == entry]
+    check(f"{label}: Save As… proposes Untitled.md and writes the text there; again, it replaces it (the panel asks first)",
+          bool(seen.get("download")) and bool(seen.get("again")) and asked == ["Untitled.md", "Untitled.md"]
+          and content == {"Untitled.md": "# Hello world"}, (asked, content))
     check(f"{label}: a second new document has its own address and its own, empty text",
           (seen.get("second") or {}).get("url") == "mako-new:2" and seen.get("second empty") is True, seen.get("second"))
     nav = read_nav(data)
@@ -40380,7 +40235,7 @@ def scenario_markdown_new_unsaved():
        for it (no markdown-read after); the page stays, in Edit, its text
        area empty.
     3. "Again" typed, then Ctrl+W (the last page of the document): asked.
-       Discard: the page and its lane close. Nothing was downloaded."""
+       Discard: the page and its lane close. Nothing was saved."""
     home, downloads = unsaved_home("new")
     data = WORK / f"md-new-unsaved-data-{time.time_ns()}"
     seen = {}
@@ -40428,7 +40283,7 @@ def scenario_markdown_new_unsaved():
         seen["entry"] = entry
         seen["end"] = time.time()
 
-    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home), **SAVE_ANY})
     ev = events(log)
     label = "W5 new document, unsaved"
     url, entry = seen.get("url"), seen.get("entry")
@@ -40445,7 +40300,7 @@ def scenario_markdown_new_unsaved():
     check(f"{label}: ... and the page stays open, in Edit", shown == [] and set(modes) <= {"edit"}, (modes, len(shown)))
     check(f"{label}: Ctrl+W on the last page of a new document with typed text asks; Discard then closes it",
           bool(seen.get("close")) and bool(seen.get("closed")))
-    check(f"{label}: nothing was downloaded", list(downloads.iterdir()) == [], [p.name for p in downloads.iterdir()])
+    check(f"{label}: nothing was saved", list(downloads.iterdir()) == [], [p.name for p in downloads.iterdir()])
 
 
 def scenario_markdown_new_refused():
@@ -40613,39 +40468,36 @@ def scenario_markdown_new_refused():
           bool(reopened) and after == [{"entry": reopened, "kind": "page", "judged": False}], after)
 
 
-def scenario_markdown_download_fail():
-    """The review of 9368b3c: a Markdown download that can't be written
-    ends, failed, and leaves nothing; one whose text couldn't be read is
-    read again by each way of asking.
+def scenario_markdown_save_as_fail():
+    """A Markdown Save As… that can't be written ends, failed, says so in
+    the editor's bar, and leaves the chosen folder as it was; one whose
+    text couldn't be read is read again by each way of asking. The panel's
+    hook answers as proposed: $HOME/Downloads, under the file's name.
 
-    1. (MAKO_TEST_DOWNLOAD_FAIL=write: the write stops halfway with an
-       error, as a full disk would.) Download from Preview: listed failed;
-       the folder holds only the original, nothing truncated, nothing
-       hidden (M1).
-    2. (=panic: the download's job panics on the reader.) Download: listed
+    1. (MAKO_TEST_SAVE_FAIL=write: the write stops halfway with an error,
+       as a full disk would.) Save As… from Preview: ended, failed, the bar
+       says the file couldn't be saved; the folder holds nothing, nothing
+       truncated, nothing hidden (M1).
+    2. (=panic: the save's job panics on the reader.) The same: ended,
        failed, not left running (L5).
-    3. (MAKO_TEST_DOWNLOAD_MOVE=link, then =reserve: the move to the name
-       starts at its link, then at its placeholder, as on file systems
-       without the ways before them.) The downloads folder holds another
-       a.md: the download is a (1).md, whole, a.md as it was, nothing
-       hidden left.
+    3. Downloads already holds an a.md (the panel asked before replacing
+       it): Save As… replaces it, whole, nothing hidden left.
     4. A file over 4 MiB, in Edit: its read fails, the bar says so, and
-       Download still acts (L3). Clicked: the read is retried, fails again,
-       and the download is listed failed. The file is cut small; Ctrl+S
-       retries the read, which succeeds, and the small file is downloaded
-       (the file is a.md, `md_file`'s name)."""
+       Save As… still acts (L3). Clicked: the read is retried, fails again,
+       and the save fails, said in the bar. The file is cut small; Ctrl+S
+       retries the read, which succeeds, and the small file is saved (the
+       file is a.md, `md_file`'s name)."""
     def setup(tag, text):
-        home = WORK / f"home-dlf-{tag}-{time.time_ns()}"
+        home = WORK / f"home-saf-{tag}-{time.time_ns()}"
         (home / ".config").mkdir(parents=True)
         (home / ".config" / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
         folder = home / "Downloads"
         folder.mkdir()
-        f = md_file(f"dlf-{tag}", text)
+        f = md_file(f"saf-{tag}", text)
         return home, folder, f
 
-    def failed(after, what):
-        return logged(lambda e: e["event"] == "downloads" and any(i.get("state") == "failed" for i in e["detail"]["items"]),
-                      what, after=after)
+    def ended(after, what):
+        return logged(lambda e: e["event"] == "markdown-saved", what, after=after)
 
     for hook in ("write", "panic"):
         home, folder, f = setup(hook, "# A\n\nOne.\n")
@@ -40657,45 +40509,42 @@ def scenario_markdown_download_fail():
                 return
             if ed_open(st, "file://" + str(f), "e1", "a.md in Preview") is None:
                 return
-            t = ed_click(st, wid, "e1", "button#download", "Download")
-            seen["saved"] = t and logged(lambda e: e["event"] == "markdown-saved", "the download's end", after=t)
-            seen["failed"] = t and failed(t, "listed failed")
-            time.sleep(0.5)
+            t = ed_click(st, wid, "e1", "button#save-as", "Save As…")
+            seen["saved"] = t and ended(t, "the save's end")
+            seen["notice"] = ed_notice(st, "e1", "The file couldn't be saved: MAKO_TEST_SAVE_FAIL" if hook == "write"
+                                       else "The file couldn't be saved: The save stopped.", "the bar after the failure")
             seen["end"] = time.time()
 
-        steps_run(None, drive, extra={"HOME": str(home), "MAKO_TEST_DOWNLOAD_FAIL": hook})
-        label = f"W5 download fails ({hook})"
+        steps_run(None, drive, extra={"HOME": str(home), **SAVE_ANY, "MAKO_TEST_SAVE_FAIL": hook})
+        label = f"Save As fails ({hook})"
         check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
-        check(f"{label}: the download ends, failed", ((seen.get("saved") or {}).get("detail") or {}).get("ok") is False and bool(seen.get("failed")),
-              seen.get("saved"))
-        check(f"{label}: nothing is left in the downloads folder", list(folder.iterdir()) == [], [p.name for p in folder.iterdir()])
+        check(f"{label}: the save ends, failed, and the bar says so",
+              ((seen.get("saved") or {}).get("detail") or {}).get("ok") is False
+              and str(seen.get("notice")).startswith("The file couldn't be saved: "), (seen.get("saved"), seen.get("notice")))
+        check(f"{label}: nothing is left in the folder", list(folder.iterdir()) == [], [p.name for p in folder.iterdir()])
         check(f"{label}: the original is as it was", f.read_text() == "# A\n\nOne.\n")
 
-    for move in ("link", "reserve"):
-        home, folder, f = setup(f"move-{move}", "# A\n\nOne.\n")
-        (folder / "a.md").write_text("someone else's\n")
-        seen = {}
+    home, folder, f = setup("replace", "# A\n\nOne.\n")
+    (folder / "a.md").write_text("someone else's\n")
+    seen = {}
 
-        def by_move(st):
-            wid = window_id()
-            if not (wid and bar_ready()):
-                return
-            if ed_open(st, "file://" + str(f), "e1", "a.md in Preview") is None:
-                return
-            t = ed_click(st, wid, "e1", "button#download", "Download")
-            seen["saved"] = t and logged(lambda e: e["event"] == "markdown-saved", "the download's end", after=t)
-            seen["way"] = t and logged(lambda e: e["event"] == "markdown-download", "the download's way", after=t)
-            seen["end"] = time.time()
+    def replace(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if ed_open(st, "file://" + str(f), "e1", "a.md in Preview") is None:
+            return
+        t = ed_click(st, wid, "e1", "button#save-as", "Save As…")
+        seen["saved"] = t and ended(t, "the save's end")
+        seen["end"] = time.time()
 
-        steps_run(None, by_move, extra={"HOME": str(home), "MAKO_TEST_DOWNLOAD_MOVE": move})
-        label = f"W5 download moved by {move}"
-        check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
-        check(f"{label}: the download is written", ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True, seen.get("saved"))
-        check(f"{label}: it is moved to its name by {move}, as forced", ((seen.get("way") or {}).get("detail") or {}).get("way") == move,
-              seen.get("way"))
-        check(f"{label}: numbered past the taken name, whole, the taken file as it was, nothing hidden left",
-              sorted((p.name, p.read_text()) for p in folder.iterdir()) == [("a (1).md", "# A\n\nOne.\n"), ("a.md", "someone else's\n")],
-              sorted(p.name for p in folder.iterdir()))
+    steps_run(None, replace, extra={"HOME": str(home), **SAVE_ANY})
+    label = "Save As over a file"
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    check(f"{label}: the save is written", ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True, seen.get("saved"))
+    check(f"{label}: the file there is replaced, whole, nothing hidden left",
+          sorted((p.name, p.read_text()) for p in folder.iterdir()) == [("a.md", "# A\n\nOne.\n")],
+          sorted(p.name for p in folder.iterdir()))
 
     home, folder, big = setup("retry", "# Big\n\n" + "x" * (4 << 20) + "\n")
     url = "file://" + str(big)
@@ -40712,39 +40561,33 @@ def scenario_markdown_download_fail():
         time.sleep(0.5)
         bar = ed_items(st, "e1", "the bar, unread")
         seen["notice"] = (bar.get("span#notice") or {}).get("text")
-        seen["enabled"] = (bar.get("button#download") or {}).get("disabled") is False
-        t = ed_click(st, wid, "e1", "button#download", "Download, unread")
+        seen["enabled"] = (bar.get("button#save-as") or {}).get("disabled") is False
+        t = ed_click(st, wid, "e1", "button#save-as", "Save As…, unread")
         seen["button retry"] = t and logged(is_event("markdown-doc-retry", url=url), "the button retries the read", after=t)
-        seen["button failed"] = t and failed(t, "the download listed failed")
+        seen["button failed"] = t and logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is False,
+                                             "the save fails", after=t)
+        seen["failed notice"] = ed_notice(st, "e1", "The file couldn't be saved: This file is too large to save: it is over 4 MB.",
+                                          "the bar after the failed save")
         big.write_text("# Small\n")
         t = time.time()
         xdo("key", "ctrl+s")
         seen["key retry"] = logged(is_event("markdown-doc-retry", url=url), "Ctrl+S retries the read", after=t)
-        seen["key saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "and downloads", after=t)
+        seen["key saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "and saves", after=t)
         seen["end"] = time.time()
 
-    steps_run(None, unread, extra={"HOME": str(home)})
-    label = "W5 download of an unread file"
+    steps_run(None, unread, extra={"HOME": str(home), **SAVE_ANY})
+    label = "Save As of an unread file"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
     check(f"{label}: control: the read fails and the bar says why", bool(seen.get("unread")) and "too large" in str(seen.get("notice")),
           seen.get("notice"))
-    check(f"{label}: the bar's Download still acts", seen.get("enabled") is True)
-    check(f"{label}: clicked, it reads the file again, and the download fails", bool(seen.get("button retry")) and bool(seen.get("button failed")))
-    check(f"{label}: Ctrl+S reads it again and downloads it", bool(seen.get("key retry")) and bool(seen.get("key saved")))
+    check(f"{label}: the bar's Save As… still acts", seen.get("enabled") is True)
+    check(f"{label}: clicked, it reads the file again, and the save fails, said in the bar",
+          bool(seen.get("button retry")) and bool(seen.get("button failed"))
+          and seen.get("failed notice") == "The file couldn't be saved: This file is too large to save: it is over 4 MB.",
+          seen.get("failed notice"))
+    check(f"{label}: Ctrl+S reads it again and saves it", bool(seen.get("key retry")) and bool(seen.get("key saved")))
     check(f"{label}: the copy is the small file", [(p.name, p.read_text()) for p in folder.iterdir()] == [("a.md", "# Small\n")],
           [p.name for p in folder.iterdir()])
-
-
-def dl_listed(name, after, what, state="finished"):
-    """Waits for a `downloads` event listing an item named `name` in `state`."""
-    return logged(lambda e: e["event"] == "downloads" and any(
-        i.get("name") == name and i.get("state") == state for i in e["detail"]["items"]), what, after=after)
-
-
-def dl_last_items():
-    """The items of the latest `downloads` event."""
-    dl = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "downloads"]
-    return dl[-1]["items"] if dl else []
 
 
 def first_render(entry):
@@ -40753,28 +40596,28 @@ def first_render(entry):
     return logged(lambda e: e["event"] == "markdown-render" and e["detail"].get("entry") == entry, f"{entry}'s first render", after=0)
 
 
-def scenario_markdown_download_page_gone():
-    """The W5 review's finding 1: a Markdown download ends whatever became
+def scenario_markdown_save_as_page_gone():
+    """The W5 review's finding 1: a Markdown Save As… ends whatever became
     of the page's view while it was written, and finding 5: a quit's
-    question whose view goes is answered as Cancel.
+    question whose view goes is answered as Cancel. The panel's hook
+    answers as proposed: $HOME/Downloads, under the file's name.
 
     The reader is held by MAKO_TEST_MARKDOWN_STALL (a render of stall-*.md
-    waits 6 s on its page's reader), so a Download asked after a render
+    waits 6 s on its page's reader), so a Save As… asked after a render
     waits behind it on the same reader.
     1. stall-notes.md typed, in Preview, rendered; Reload (the reader held), then
-       Download; the page closed from the Sidebar before the write. The
-       download ends: listed finished, with its name, and the file is in
-       Downloads, whole.
+       Save As…; the page closed from the Sidebar before the write. The
+       save ends, written, and the file is in Downloads, whole.
     2. stall-q.md restored and rendered, edited, then back in Preview (its render holds
-       the reader); the window's close button: asked; Return (Download),
+       the reader); the window's close button: asked; Return (Save As…),
        and the switch flipped before the write ends (every Markdown view
-       ended). The download ends, its edits are saved, and the quit goes
+       ended). The save ends, its edits are saved, and the quit goes
        on: the window closes, status 0.
     3. q.md restored, edited; the close button: asked; the switch flipped
        while the question is up: the question goes with its view, as
        Cancel (unsaved-stopped, quit). The close button again asks again
        (the edits are kept); Escape."""
-    label = "W5 download, its page gone"
+    label = "Save As, its page gone"
     stall = {"MAKO_TEST_MARKDOWN_STALL": "stall-:6"}
     home, folder = unsaved_home("pg-close")
     f = md_file("pg-close", "# Notes\n\nOne.\n", name="stall-notes.md")
@@ -40791,23 +40634,22 @@ def scenario_markdown_download_page_gone():
         t = time.time()
         handled(st, "bar", {"type": "reload"})
         seen["stall"] = logged(lambda e: e["event"] == "markdown-stall", "the reload holds the reader", after=t)
-        t = ed_click(st, wid, "e1", "button#download", "Download while the reader is held")
-        seen["asked"] = t and logged(is_event("markdown-download-asked", entry="e1"), "Download asked", after=t)
+        t = ed_click(st, wid, "e1", "button#save-as", "Save As… while the reader is held")
+        seen["asked"] = t and logged(is_event("save-as-chosen", entry="e1"), "Save As… chosen", after=t)
         t = seen["t close"] = time.time()
         if not handled(st, "pane", {"type": "close", "page": "e1"}):
             return
         seen["closed"] = unsaved_closed("e1", t, "the page closed")
-        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "the download's end reaches the list", after=t)
-        seen["listed"] = dl_listed("stall-notes.md", t, "listed finished, with its name")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "the save's end", after=t)
         seen["end"] = time.time()
 
-    steps_run(None, closed, extra={"HOME": str(home), **stall})
-    early = [e for e in events(CURRENT["log"]) if e["event"] == "markdown-download" and e["t"] < seen.get("t close", 0)]
+    steps_run(None, closed, extra={"HOME": str(home), **SAVE_ANY, **stall})
+    early = [e for e in events(CURRENT["log"]) if e["event"] == "markdown-save" and e["t"] < seen.get("t close", 0)]
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
-    check(f"{label}: control: the page closed before the download was written", bool(seen.get("closed")) and early == [], early)
-    check(f"{label}: a page closed during the write: its download is listed finished, with its name, and the file is there, whole",
-          ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True and bool(seen.get("listed"))
-          and (folder / "stall-notes.md").read_text() == "# Notes\n\nOne.\n", dl_last_items())
+    check(f"{label}: control: the page closed before the save was written", bool(seen.get("closed")) and early == [], early)
+    check(f"{label}: a page closed during the write: its save ends, written, and the file is there, whole",
+          ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True
+          and (folder / "stall-notes.md").read_text() == "# Notes\n\nOne.\n", seen.get("saved"))
 
     home, folder = unsaved_home("pg-quit")
     q = md_file("pg-quit", "# Q\n", name="stall-q.md")
@@ -40829,24 +40671,24 @@ def scenario_markdown_download_page_gone():
             return
         t = seen["t download"] = time.time()
         xdo("key", "Return")
-        seen["answer"] = logged(is_event("unsaved-answer", entry="e1", answer="Download"), "Return: Download", after=t)
+        seen["answer"] = logged(is_event("unsaved-answer", entry="e1", answer="SaveAs"), "Return: Save As…", after=t)
         seen["proc"] = CURRENT.get("proc")
         msg = handled(st, "bar", TOGGLE)
         seen["flipped"] = msg and logged(lambda e: e["event"] == "trust-changed", "the switch flipped", after=t)
         seen["t flip"] = seen["flipped"] and seen["flipped"]["t"]
-        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "the download's end", after=t)
-        seen["wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the download told to the text", after=t)
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "the save's end", after=t)
+        seen["wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the save told to the text", after=t)
         seen["closed"] = logged(lambda e: e["event"] == "window-close", "the quit goes on: the window closed", after=t)
         seen["gone"] = wait_until(lambda: not xdo("search", "--onlyvisible", "--name", "Mako"), "the browser's window gone", x=True)
         seen["end"] = time.time()
 
-    ev = events(steps_run(None, quit_flip, data_dir=data, extra={"HOME": str(home), **stall}))
-    written = [e["t"] for e in ev if e["event"] == "markdown-download"]
+    ev = events(steps_run(None, quit_flip, data_dir=data, extra={"HOME": str(home), **SAVE_ANY, **stall}))
+    written = [e["t"] for e in ev if e["event"] == "markdown-save"]
     code = seen["proc"].returncode if seen.get("proc") else None
     check(f"{label}, quitting: control: every step was reached", seen.get("end") is not None, sorted(seen))
-    check(f"{label}, quitting: control: the switch flipped before the download was written",
+    check(f"{label}, quitting: control: the switch flipped before the save was written",
           bool(seen.get("t flip")) and bool(written) and seen["t flip"] < written[0], {"flip": seen.get("t flip"), "written": written})
-    check(f"{label}, quitting: the download ends, saves the edits, and the quit goes on: window closed, status 0",
+    check(f"{label}, quitting: the save ends, saves the edits, and the quit goes on: window closed, status 0",
           ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True
           and ((seen.get("wrote") or {}).get("detail") or {}).get("saved") is True
           and bool(seen.get("closed")) and seen.get("gone") is True and code == 0, {"wrote": seen.get("wrote"), "code": code})
@@ -40881,29 +40723,31 @@ def scenario_markdown_download_page_gone():
         time.sleep(0.5)
         seen["end"] = time.time()
 
-    ev = events(steps_run(None, ask_flip, data_dir=data, extra={"HOME": str(home)}))
+    ev = events(steps_run(None, ask_flip, data_dir=data, extra={"HOME": str(home), **SAVE_ANY}))
     closes = [e for e in ev if e["event"] == "window-close"]
     check(f"{label}, asking: control: every step was reached", seen.get("end") is not None, sorted(seen))
     check(f"{label}, asking: a flip while the quit's question is up stops the quit, as Cancel", bool(seen.get("stopped")) and closes == [],
           closes)
     check(f"{label}, asking: the edits are kept: closing again asks again", bool(seen.get("again")) and bool(seen.get("cancel")))
-    check(f"{label}, asking: nothing was downloaded", list(folder.iterdir()) == [], [p.name for p in folder.iterdir()])
+    check(f"{label}, asking: nothing was saved", list(folder.iterdir()) == [], [p.name for p in folder.iterdir()])
 
 
-def scenario_markdown_download_waiting():
-    """The W5 review's finding 2: a Download waiting for another page's
-    read of the file is not lost when that page closes first.
+def scenario_markdown_save_as_reading():
+    """The W5 review's finding 2, as Save As… has it: a Save As… asked
+    while another page's read of the file for the editor is under way
+    writes the file, and isn't lost when that page closes first.
 
     stall-w.md restored twice in one lane, e1 and e2 (both named, so one
     text). MAKO_TEST_MARKDOWN_STALL holds each page's reader 8 s at its
     first render. e1: Edit, so its read of the file waits behind the
-    stall; e2: Download, which waits for that read (from: waiting). e1
-    closed from the Sidebar (nothing asked: no text yet). e2's download
-    starts: listed finished, with its name, the file whole in Downloads."""
-    label = "W5 download waiting on a closed page's read"
-    home, folder = unsaved_home("waiting")
-    f = md_file("waiting", "# W\n", name="stall-w.md")
-    data = unsaved_rows("waiting", f, f)
+    stall; e2: Save As… (the hook answers as proposed: Downloads), chosen
+    while that read is under way. e1 closed from the Sidebar (nothing
+    asked: no text yet). e2's save ends, written: the file whole in
+    Downloads."""
+    label = "Save As while a closed page's read is under way"
+    home, folder = unsaved_home("reading")
+    f = md_file("reading", "# W\n", name="stall-w.md")
+    data = unsaved_rows("reading", f, f)
     seen = {}
 
     def drive(st):
@@ -40913,25 +40757,23 @@ def scenario_markdown_download_waiting():
         t = ed_click(st, wid, "e1", "button#edit", "e1: Edit")
         if not (t and ed_mode("e1", "edit", t, "e1 in Edit")):
             return
-        t = ed_click(st, wid, "e2", "button#download", "e2: Download")
-        seen["asked"] = t and logged(is_event("markdown-download-asked", entry="e2"), "e2's Download asked", after=t)
+        t = ed_click(st, wid, "e2", "button#save-as", "e2: Save As…")
+        seen["chosen"] = t and logged(is_event("save-as-chosen", entry="e2"), "e2's Save As… chosen", after=t)
         t = seen["t close"] = time.time()
         if not handled(st, "pane", {"type": "close", "page": "e1"}):
             return
         seen["closed"] = unsaved_closed("e1", t, "e1 closed")
-        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "e2's download ends", after=t)
-        seen["listed"] = dl_listed("stall-w.md", t, "listed finished, with its name")
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "e2's save ends", after=t)
         seen["end"] = time.time()
 
-    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home), "MAKO_TEST_MARKDOWN_STALL": "stall-:8"}))
-    asked = ((seen.get("asked") or {}).get("detail") or {}).get("from")
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home), **SAVE_ANY, "MAKO_TEST_MARKDOWN_STALL": "stall-:8"}))
     docs = [e for e in ev if e["event"] == "markdown-doc" and e["t"] < seen.get("t close", 0)]
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
-    check(f"{label}: control: e2's Download waited for e1's read, and e1 closed before it came",
-          asked == "waiting" and docs == [], {"from": asked, "docs": docs})
-    check(f"{label}: the waiting download starts once the page reading closes: listed finished, the file whole",
-          ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True and bool(seen.get("listed"))
-          and (folder / "stall-w.md").exists() and (folder / "stall-w.md").read_text() == "# W\n", dl_last_items())
+    check(f"{label}: control: e2's Save As… was chosen while e1's read was under way, and e1 closed before it came",
+          bool(seen.get("chosen")) and docs == [], docs)
+    check(f"{label}: the save ends, written: the file whole",
+          ((seen.get("saved") or {}).get("detail") or {}).get("ok") is True
+          and (folder / "stall-w.md").exists() and (folder / "stall-w.md").read_text() == "# W\n", seen.get("saved"))
 
 
 def scenario_markdown_doc_pruned():
@@ -40941,7 +40783,7 @@ def scenario_markdown_doc_pruned():
 
     notes.md is shown twice: by e1, reached by a link from index.md
     (judged), in lane e9, and by e2, named, in lane e8. e2: Edit, a word
-    typed, Ctrl+S (downloaded, so saved); e2 closed (nothing asked). A new
+    typed, Ctrl+S (written, so saved); e2 closed (nothing asked). A new
     lane, notes.md typed, Edit: the editor holds the file as it is on
     disk, not the text e2 edited."""
     label = "W5 a text pruned by its key"
@@ -40971,7 +40813,7 @@ def scenario_markdown_doc_pruned():
             return
         t = time.time()
         xdo("key", "ctrl+s")
-        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "Ctrl+S: downloaded", after=t)
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "Ctrl+S: saved", after=t)
         time.sleep(0.5)
         t = seen["t close"] = time.time()
         if not handled(st, "pane", {"type": "close", "page": "e2"}):
@@ -40992,18 +40834,24 @@ def scenario_markdown_doc_pruned():
         seen["text"] = ed_wait_text(st, entry, "# N\n", "the editor holds the file as it is on disk")
         seen["end"] = time.time()
 
-    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home), **SAVE_ANY}))
     asked = [e for e in ev if e["event"] == "unsaved-asked"]
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
     check(f"{label}: control: e1 reached notes.md by the link, judged",
           ((seen.get("judged") or {}).get("detail") or {}).get("judged") is True, seen.get("judged"))
-    check(f"{label}: control: e2's edits were downloaded, and it closed asking nothing",
+    check(f"{label}: control: e2's edits were saved, and it closed asking nothing",
           bool(seen.get("saved")) and bool(seen.get("closed")) and asked == [], asked)
     check(f"{label}: notes.md named again is edited from the file, not from the closed page's text",
           seen.get("text") == "# N\n" and notes.read_text() == "# N\n", seen.get("text"))
 
 
 # ------------------------------------------------------------------ W5 task 4: closing with unsaved edits
+
+SAVE_ANY = {"MAKO_TEST_SAVE_CHOICE": json.dumps(["*"] * 20)}
+"""The save panel's test hook answering every Save As… as proposed: the
+downloads folder, under the file's own name (`save-as-asked`'s folder and
+name), as if Save were pressed in the panel at once."""
+
 
 def unsaved_home(tag):
     """A home folder whose downloads folder is $HOME/Downloads, empty.
@@ -41093,7 +40941,7 @@ def unsaved_events(ev, name, since, until=None):
 
 def scenario_markdown_unsaved_close():
     """W5 task 4: closing the last page that shows a file with unsaved
-    edits asks Download / Discard / Cancel; with no edits it asks nothing.
+    edits asks Save As… / Discard / Cancel; with no edits it asks nothing.
 
     One lane of two pages: e1 a.md and e2 b.md, side by side.
     1. e2: Edit, nothing typed, then its × in the Sidebar: it closes, and
@@ -41101,11 +40949,11 @@ def scenario_markdown_unsaved_close():
     2. e1: Edit, a word typed, then Ctrl+W (Close Lane, the active page,
        now alone in its lane): the question is asked over e1, its box
        drawn (heading naming a.md), three buttons. Escape: Cancel; the
-       page stays, and nothing is downloaded.
+       page stays, and nothing is saved.
     3. e1's × in the Sidebar: asked again (the page stayed, its edits
        unsaved). Discard, clicked with the real pointer (the box's
        Discard button): the text is dropped, the page and its lane close,
-       nothing is downloaded, and a.md on disk is as it was."""
+       nothing is saved, and a.md on disk is as it was."""
     home, downloads = unsaved_home("close")
     folder = WORK / f"unsaved-close-files-{time.time_ns()}"
     folder.mkdir()
@@ -41147,7 +40995,7 @@ def scenario_markdown_unsaved_close():
         seen["e1 closed"] = unsaved_closed("e1", t, "a.md's page closed")
         seen["end"] = time.time()
 
-    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home), **SAVE_ANY})
     ev = events(log)
     label = "W5 unsaved: closing"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
@@ -41157,14 +41005,14 @@ def scenario_markdown_unsaved_close():
     key = seen.get("ask close key") or (None, None, None)
     heading = ((key[1] or {}).get("detail") or {}).get("heading")
     check(f"{label}: Ctrl+W on the last page showing an edited file asks, over that page, naming the file",
-          bool(seen.get("ask close key")) and heading == "Do you want to download the changes made to “a.md”?", heading)
+          bool(seen.get("ask close key")) and heading == "Do you want to save the changes made to “a.md”?", heading)
     closed_after_cancel = [e for e in ev if e["event"] == "arrange" and "e1" not in e["detail"]["shown"]
                            and seen.get("t cancel", 0) <= e["t"] <= seen.get("t3", 0)]
     check(f"{label}: Escape is Cancel: the page stays", bool(seen.get("cancel")) and closed_after_cancel == [], closed_after_cancel)
     check(f"{label}: the Sidebar's × asks again: the edits are still unsaved after Cancel", bool(seen.get("ask close pane")))
     check(f"{label}: Discard drops the text and closes the page, and its lane with it",
           bool(seen.get("discard")) and bool(seen.get("discarded")) and bool(seen.get("e1 closed")))
-    check(f"{label}: nothing was downloaded, and a.md on disk is as it was",
+    check(f"{label}: nothing was saved, and a.md on disk is as it was",
           list(downloads.iterdir()) == [] and a.read_text() == "# A\n", [p.name for p in downloads.iterdir()])
 
 
@@ -41235,32 +41083,37 @@ def scenario_markdown_unsaved_long_name():
             return
         seen["end"] = time.time()
 
-    steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    steps_run(None, drive, data_dir=data, extra={"HOME": str(home), **SAVE_ANY})
     label = "W5 unsaved: a long file name"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
     for entry, name, what in (("e1", spaced, "of words"), ("e2", unbroken, "with no space")):
-        want = f"Do you want to download the changes made to \u201c{name}\u201d?"
+        want = f"Do you want to save the changes made to \u201c{name}\u201d?"
         ok, bad = heading_shown_whole(seen.get(entry), want)
         check(f"{label}: an 80-character name {what} is shown whole: the heading wraps within the box", ok,
               bad if bad is not None else len(seen.get(entry) or []))
 
 
-def scenario_markdown_unsaved_download():
-    """W5 task 4: Download, the question's default.
+def scenario_markdown_unsaved_save_as():
+    """Save As…, the question's default (the Human's ruling of 2026-12-19).
 
-    1. a.md, alone in its lane: Edit, a word typed, Ctrl+W: asked; Return
-       (Download): the edited text is downloaded (Downloads/a.md), its
+    a.md, alone in its lane: Edit, a word typed, Ctrl+W: asked, its
+    buttons Save As…, Discard and Cancel; Return (Save As…) opens the save
+    panel, whose hook answers:
+    1. As proposed (Downloads/a.md): the edited text is written there, its
        edits saved by it (unsaved-wrote), and then the page closes.
-    2. (MAKO_TEST_DOWNLOAD_FAIL=write: the write fails halfway.) The same,
-       but the download fails: the page stays (unsaved-stopped), and Ctrl+W
-       asks again: the edits are still unsaved."""
-    home, downloads = unsaved_home("download")
-    folder = WORK / f"unsaved-download-files-{time.time_ns()}"
+    2. (MAKO_TEST_SAVE_FAIL=write: the write fails halfway.) The same, but
+       the save fails: the page stays (unsaved-stopped), the bar says so,
+       and Ctrl+W asks again: the edits are still unsaved.
+    3. The original itself: refused, nothing written, the page stays, the
+       bar says why, and a.md is unchanged byte for byte.
+    4. Cancel: the close is cancelled; nothing written, the page stays."""
+    home, downloads = unsaved_home("save-as")
+    folder = WORK / f"unsaved-save-as-files-{time.time_ns()}"
     folder.mkdir()
     a = folder / "a.md"
     a.write_text("# A\n")
-    for fail in (False, True):
-        data = unsaved_rows(f"download-{fail}", a)
+    for run in ("written", "fails", "refused", "cancel"):
+        data = unsaved_rows(f"save-as-{run}", a)
         seen = {}
 
         def drive(st):
@@ -41271,48 +41124,66 @@ def scenario_markdown_unsaved_download():
                 return
             t = time.time()
             xdo("key", "ctrl+w")
-            if not unsaved_asked("e1", "close", t, "Ctrl+W"):
+            asked = unsaved_asked("e1", "close", t, "Ctrl+W")
+            if not asked:
                 return
-            t = seen["t download"] = time.time()
+            seen["labels"] = asked[2]["detail"].get("labels")
+            t = seen["t answer"] = time.time()
             xdo("key", "Return")
-            seen["answer"] = logged(is_event("unsaved-answer", entry="e1", answer="Download"), "Return: Download", after=t)
-            seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "the download's end", after=t)
-            seen["wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the download told to the text", after=t)
-            if fail:
+            seen["answer"] = logged(is_event("unsaved-answer", entry="e1", answer="SaveAs"), "Return: Save As…", after=t)
+            seen["chosen"] = logged(is_event("save-as-chosen", entry="e1"), "the panel answered", after=t)
+            if run == "cancel":
                 seen["stopped"] = logged(is_event("unsaved-stopped", entry="e1", then="close"), "the close stopped", after=t)
+                watch_on(time.time(), 0.5)  # the subject: Cancel in the panel writes nothing and closes nothing
+            else:
+                seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "the save's end", after=t)
+                seen["wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the save told to the text", after=t)
+            if run in ("fails", "refused"):
+                seen["stopped"] = logged(is_event("unsaved-stopped", entry="e1", then="close"), "the close stopped", after=t)
+                seen["notice"] = ed_notice(st, "e1", SAVE_REFUSED if run == "refused" else "The file couldn't be saved: MAKO_TEST_SAVE_FAIL",
+                                           "the bar after the save")
+            if run != "written":
                 time.sleep(0.5)
                 t = seen["t again"] = time.time()
                 xdo("key", "ctrl+w")
-                seen["again"] = unsaved_asked("e1", "close", t, "Ctrl+W after the failed download")
+                seen["again"] = unsaved_asked("e1", "close", t, "Ctrl+W again")
                 xdo("key", "Escape")
             else:
-                seen["closed"] = unsaved_closed("e1", t, "the page closed after the download")
+                seen["closed"] = unsaved_closed("e1", t, "the page closed after the save")
             seen["end"] = time.time()
 
-        extra = {"HOME": str(home)}
-        if fail:
-            extra["MAKO_TEST_DOWNLOAD_FAIL"] = "write"
+        choice = {"written": "*", "fails": "*", "refused": str(a), "cancel": ""}[run]
+        extra = {"HOME": str(home), "MAKO_TEST_SAVE_CHOICE": json.dumps([choice])}
+        if run == "fails":
+            extra["MAKO_TEST_SAVE_FAIL"] = "write"
         log = steps_run(None, drive, data_dir=data, extra=extra)
         ev = events(log)
-        label = f"W5 unsaved: Download{' fails' if fail else ''}"
+        label = f"Unsaved: Save As… ({run})"
         check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
-        saved = ((seen.get("saved") or {}).get("detail") or {}).get("ok")
+        check(f"{label}: the question's buttons are Save As…, Discard and Cancel",
+              sorted(seen.get("labels") or []) == ["Cancel", "Discard", "Save As…"], seen.get("labels"))
+        saved = ((seen.get("saved") or {}).get("detail") or {})
         wrote = (seen.get("wrote") or {}).get("detail") or {}
-        if fail:
-            closed = [e for e in ev if e["event"] == "arrange" and "e1" not in e["detail"]["shown"] and e["t"] >= seen.get("t download", 0)]
-            check(f"{label}: Return is Download; the download fails, saves nothing, and the page stays",
-                  bool(seen.get("answer")) and saved is False and wrote.get("saved") is False and bool(seen.get("stopped"))
-                  and closed == [], {"saved": saved, "wrote": wrote, "closed": closed})
-            check(f"{label}: Ctrl+W asks again: the edits are still unsaved", bool(seen.get("again")))
-            check(f"{label}: nothing is left in the downloads folder", list(downloads.iterdir()) == [], [p.name for p in downloads.iterdir()])
-        else:
+        closed = [e for e in ev if e["event"] == "arrange" and "e1" not in e["detail"]["shown"] and e["t"] >= seen.get("t answer", 0)]
+        if run == "written":
             got = (downloads / "a.md").read_text() if (downloads / "a.md").exists() else None
-            check(f"{label}: Return is Download: the edited text is downloaded, its edits saved, then the page closes",
-                  bool(seen.get("answer")) and saved is True and wrote.get("saved") is True and bool(seen.get("closed"))
+            check(f"{label}: Return is Save As…: the edited text is written where chosen, its edits saved, then the page closes",
+                  bool(seen.get("answer")) and saved.get("ok") is True and wrote.get("saved") is True and bool(seen.get("closed"))
                   and got == "# A\nKept", {"saved": saved, "wrote": wrote, "file": got})
-            check(f"{label}: a.md on disk is as it was", a.read_text() == "# A\n")
             for p in downloads.iterdir():
                 p.unlink()
+        else:
+            what = {"fails": "the save fails, saves nothing", "refused": "the original is refused, nothing written",
+                    "cancel": "Cancel in the panel cancels the close"}[run]
+            written = saved.get("ok") is False and wrote.get("saved") is False if run != "cancel" else not seen.get("saved")
+            check(f"{label}: {what}, and the page stays", bool(seen.get("answer")) and written and bool(seen.get("stopped")) and closed == [],
+                  {"saved": saved, "wrote": wrote, "closed": closed})
+            if run != "cancel":
+                check(f"{label}: the bar says why", seen.get("notice") in (SAVE_REFUSED, "The file couldn't be saved: MAKO_TEST_SAVE_FAIL")
+                      and (seen.get("notice") == SAVE_REFUSED) == (run == "refused"), seen.get("notice"))
+            check(f"{label}: Ctrl+W asks again: the edits are still unsaved", bool(seen.get("again")))
+            check(f"{label}: nothing is left in the downloads folder", list(downloads.iterdir()) == [], [p.name for p in downloads.iterdir()])
+        check(f"{label}: a.md on disk is as it was, byte for byte", a.read_bytes() == b"# A\n")
 
 
 def scenario_markdown_unsaved_rules():
@@ -41323,9 +41194,9 @@ def scenario_markdown_unsaved_rules():
        with nothing asked; the preview, which still shows the file, is left
        alone in Preview.
     2. Ctrl+R on the preview: Reload asks (E8), over the preview's view.
-       Return (Download): the text is downloaded, and then the preview
+       Return (Save As…): the text is saved, and then the preview
        renders again, from the text (Reload goes on).
-    3. Ctrl+W on the preview: the edits were downloaded, so it closes with
+    3. Ctrl+W on the preview: the edits were saved, so it closes with
        nothing asked."""
     home, downloads = unsaved_home("rules")
     folder = WORK / f"unsaved-rules-files-{time.time_ns()}"
@@ -41365,7 +41236,7 @@ def scenario_markdown_unsaved_rules():
             return
         t = time.time()
         xdo("key", "Return")
-        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "the download written", after=t)
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "the save written", after=t)
         seen["rendered"] = logged(lambda e: e["event"] == "render-start" and e["detail"]["entry"] == preview,
                                   "Reload goes on: the preview renders", after=t)
         time.sleep(0.5)
@@ -41374,7 +41245,7 @@ def scenario_markdown_unsaved_rules():
         seen["closed"] = unsaved_closed(preview, t, "the preview's page closed")
         seen["end"] = time.time()
 
-    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home), **SAVE_ANY})
     ev = events(log)
     label = "W5 unsaved: who asks"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
@@ -41386,10 +41257,10 @@ def scenario_markdown_unsaved_rules():
     check(f"{label}: Reload of a page whose file has unsaved edits asks, over the preview's view (not its 40 px bar)",
           bool(seen.get("reload")) and view[3] > 100, box)
     got = (downloads / "a.md").read_text() if (downloads / "a.md").exists() else None
-    check(f"{label}: Download, then Reload goes on: the text downloaded, the preview rendered",
+    check(f"{label}: Save As…, then Reload goes on: the text saved, the preview rendered",
           bool(seen.get("saved")) and bool(seen.get("rendered")) and got == "# A\nLive", got)
     asked_3 = unsaved_events(ev, "unsaved-asked", seen.get("t3", 0))
-    check(f"{label}: after a successful Download, closing the last page asks nothing",
+    check(f"{label}: after a successful Save As…, closing the last page asks nothing",
           bool(seen.get("closed")) and asked_3 == [], asked_3)
 
 
@@ -41401,12 +41272,15 @@ def scenario_markdown_unsaved_quit():
     1. The window's close button (WM_DELETE_WINDOW): asked about a.md,
        over e1 (the first page in the rows). Escape: Cancel; the browser
        stays (no window-close).
-    2. The close button again: asked about a.md; Return (Download): a.md's
-       text is downloaded, and then b.md is asked about, over e2: one
+    2. The close button again: asked about a.md; Return (Save As…): a.md's
+       text is saved, and then b.md is asked about, over e2: one
        question per file. Discard, clicked: the browser saves and ends,
        status 0. Downloads holds a.md's edited text and nothing of b.md;
        both files on disk are as they were.
-    And with no edits (a second run, a.md edited by nothing): the close
+    A second run, a.md alone edited: the close button, Return (Save As…),
+    Cancel in the panel: the quit stops; again, Return, the panel's
+    proposal (Downloads/a.md): written, and the browser ends, status 0.
+    And with no edits (a third run, a.md edited by nothing): the close
     button ends the browser at once, asking nothing."""
     home, downloads = unsaved_home("quit")
     folder = WORK / f"unsaved-quit-files-{time.time_ns()}"
@@ -41437,7 +41311,7 @@ def scenario_markdown_unsaved_quit():
             return
         t = time.time()
         xdo("key", "Return")
-        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "a.md downloaded", after=t)
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "a.md saved", after=t)
         asked = seen["b"] = unsaved_asked("e2", "quit", t, "then b.md")
         if not asked:
             return
@@ -41449,7 +41323,7 @@ def scenario_markdown_unsaved_quit():
         seen["gone"] = wait_until(lambda: not xdo("search", "--onlyvisible", "--name", "Mako"), "the browser's window gone", x=True)
         seen["end"] = time.time()
 
-    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home), **SAVE_ANY})
     ev = events(log)
     label = "W5 unsaved: quitting"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
@@ -41457,14 +41331,50 @@ def scenario_markdown_unsaved_quit():
     check(f"{label}: the close button asks about the first edited file; Escape (Cancel) stops the quit, the browser stays",
           bool(seen.get("cancel")) and all(t >= seen.get("t2", float("inf")) for t in closes), closes)
     asked = [(d["entry"], d["then"]) for d in unsaved_events(ev, "unsaved-asked", seen.get("t2", 0))]
-    check(f"{label}: closing again asks once per file, in turn: a.md (Download), then b.md",
+    check(f"{label}: closing again asks once per file, in turn: a.md (Save As…), then b.md",
           asked == [("e1", "quit"), ("e2", "quit")] and bool(seen.get("saved")), asked)
     code = seen["proc"].returncode if seen.get("proc") else None
     check(f"{label}: Discard on the last ends the browser: the window closed, status 0",
           bool(seen.get("discard")) and len(closes) == 1 and seen.get("gone") is True and code == 0, {"closes": closes, "code": code})
     got = sorted(p.name for p in downloads.iterdir())
-    check(f"{label}: a.md's edits were downloaded and b.md's discarded; both files on disk are as they were",
+    check(f"{label}: a.md's edits were saved and b.md's discarded; both files on disk are as they were",
           got == ["a.md"] and (downloads / "a.md").read_text() == "# A\nA1" and a.read_text() == "# A\n" and b.read_text() == "# B\n", got)
+
+    data = unsaved_rows("quit-panel", a)
+    panel = {}
+
+    def drive_panel(st):
+        wid = window_id()
+        if not (wid and bar_ready() and unsaved_select(st) and unsaved_ready("e1", a, "a.md")):
+            return
+        if unsaved_type(st, wid, "e1", "P1", "# A\nP1", "a.md, edited") is None:
+            return
+        t = panel["t1"] = close_button(wid)
+        if not unsaved_asked("e1", "quit", t, "the close button"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        panel["cancel"] = logged(is_event("save-as-chosen", entry="e1", path=None), "the panel cancelled", after=t)
+        panel["stopped"] = logged(is_event("unsaved-stopped", entry="e1", then="quit"), "the quit stopped", after=t)
+        watch_on(time.time(), 0.5)  # the subject: a cancelled panel ends nothing
+        panel["proc"] = CURRENT.get("proc")
+        t = panel["t2"] = close_button(wid)
+        if not unsaved_asked("e1", "quit", t, "the close button again"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        panel["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "a.md saved", after=t)
+        panel["closed"] = logged(lambda e: e["event"] == "window-close", "the window closed", after=t)
+        panel["gone"] = wait_until(lambda: not xdo("search", "--onlyvisible", "--name", "Mako"), "the browser's window gone", x=True)
+
+    ev = events(steps_run(None, drive_panel, data_dir=data, extra={"HOME": str(home), "MAKO_TEST_SAVE_CHOICE": json.dumps(["", "*"])}))
+    closes = [e["t"] for e in ev if e["event"] == "window-close"]
+    code = panel["proc"].returncode if panel.get("proc") else None
+    check(f"{label}: Save As… then Cancel in the panel stops the quit: the browser stays",
+          bool(panel.get("cancel")) and bool(panel.get("stopped")) and all(t >= panel.get("t2", float("inf")) for t in closes), closes)
+    check(f"{label}: Save As… with a file chosen writes it, and the quit goes on: the window closed, status 0",
+          bool(panel.get("saved")) and len(closes) == 1 and panel.get("gone") is True and code == 0
+          and (downloads / "a.md").read_text() == "# A\nP1" and a.read_text() == "# A\n", code)
 
     data = unsaved_rows("quit-clean", a)
     clean = {}
@@ -41480,7 +41390,7 @@ def scenario_markdown_unsaved_quit():
         clean["closed"] = logged(lambda e: e["event"] == "window-close", "the window closed", after=t)
         clean["gone"] = wait_until(lambda: not xdo("search", "--onlyvisible", "--name", "Mako"), "the browser's window gone", x=True)
 
-    ev = events(steps_run(None, drive_clean, data_dir=data, extra={"HOME": str(home)}))
+    ev = events(steps_run(None, drive_clean, data_dir=data, extra={"HOME": str(home), **SAVE_ANY}))
     code = clean["proc"].returncode if clean.get("proc") else None
     check(f"{label}: with no unsaved edits the close button ends the browser, asking nothing",
           bool(clean.get("closed")) and clean.get("gone") is True and code == 0
@@ -41520,9 +41430,9 @@ def scenario_markdown_unsaved_leave():
        would mean it moved). Shift+Left three times, Return: asked;
        Escape: the same backward selection is back.
     2. Return in it: asked again. Discard, clicked: a.md's text is dropped,
-       and e1 opens b.md. Nothing downloaded; a.md on disk as it was.
-    3. b.md edited, then the bar's Home: asked. Return (Download): b.md's
-       edited text is downloaded, and then e1 is the launcher.
+       and e1 opens b.md. Nothing saved; a.md on disk as it was.
+    3. b.md edited, then the bar's Home: asked. Return (Save As…): b.md's
+       edited text is saved, and then e1 is the launcher.
     Run 2, c.md (linking d.md) alone, edited, in Preview: its link
     followed (Tab, Return): asked; Escape: stays on c.md, nothing
     followed. Followed again: asked; Discard: d.md opens in e1.
@@ -41595,12 +41505,12 @@ def scenario_markdown_unsaved_leave():
             return
         t = time.time()
         xdo("key", "Return")
-        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "b.md downloaded", after=t)
+        seen["saved"] = logged(lambda e: e["event"] == "markdown-saved" and e["detail"]["ok"] is True, "b.md saved", after=t)
         seen["launcher"] = logged(is_event("entry-opened", entry="e1", kind="launcher"), "then e1 is the launcher", after=t)
         seen["end"] = time.time()
 
     data = unsaved_rows("leave", a)
-    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home), **SAVE_ANY}))
     label = "W5 unsaved: leaving"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
     left = [e for e in ev if e["event"] == "entry-opened" and e["detail"]["entry"] == "e1"
@@ -41618,9 +41528,9 @@ def scenario_markdown_unsaved_leave():
     check(f"{label}: asked again, Discard drops the text and the page goes to the typed address",
           bool(seen.get("discard")) and bool(seen.get("discarded")) and bool(seen.get("b")))
     got = (downloads / "b.md").read_text() if (downloads / "b.md").exists() else None
-    check(f"{label}: Home asks; Download writes the text, and then Home goes on: e1 is the launcher",
+    check(f"{label}: Home asks; Save As… writes the text, and then Home goes on: e1 is the launcher",
           bool(seen.get("saved")) and bool(seen.get("launcher")) and got == "# B\nB1", got)
-    check(f"{label}: only b.md was downloaded; the files on disk are as they were",
+    check(f"{label}: only b.md was saved; the files on disk are as they were",
           sorted(p.name for p in downloads.iterdir()) == ["b.md"] and a.read_text() == "# A\n" and b.read_text() == "# B\n",
           sorted(p.name for p in downloads.iterdir()))
 
@@ -41651,7 +41561,7 @@ def scenario_markdown_unsaved_leave():
         link["d"] = md_opened("e1", url["d"], t, "d.md opens in e1")
         link["end"] = time.time()
 
-    ev = events(steps_run(None, drive_link, data_dir=unsaved_rows("leave-link", c), extra={"HOME": str(home)}))
+    ev = events(steps_run(None, drive_link, data_dir=unsaved_rows("leave-link", c), extra={"HOME": str(home), **SAVE_ANY}))
     followed = [e for e in ev if e["event"] == "markdown-here" and link.get("t1", 0) <= e["t"] <= link.get("t2", 0)]
     check(f"{label}: control: every link step was reached", link.get("end") is not None, sorted(link))
     check(f"{label}: a preview's link to another Markdown file asks; Cancel stays on the page, nothing followed",
@@ -41701,7 +41611,7 @@ def scenario_markdown_unsaved_leave():
         time.sleep(0.5)
         other["end"] = time.time()
 
-    ev = events(steps_run(None, drive_other, data_dir=unsaved_rows("leave-other", a), extra={"HOME": str(home)}))
+    ev = events(steps_run(None, drive_other, data_dir=unsaved_rows("leave-other", a), extra={"HOME": str(home), **SAVE_ANY}))
     check(f"{label}: control: every step of the new document and the split was reached", other.get("end") is not None,
           sorted(other))
     check(f"{label}: a new document is asked about as a file is: Discard drops the draft and goes to the typed address",
@@ -41710,7 +41620,7 @@ def scenario_markdown_unsaved_leave():
     dropped = [d for d in unsaved_events(ev, "markdown-discarded", other.get("t split", 0)) if d.get("url") == url["a"]]
     check(f"{label}: an address typed over one half of a split asks nothing, and the other half keeps the edits",
           bool(other.get("d")) and split == [] and dropped == [], (split, dropped))
-    check(f"{label}: nothing else was downloaded; a.md on disk as it was",
+    check(f"{label}: nothing else was saved; a.md on disk as it was",
           sorted(p.name for p in downloads.iterdir()) == ["b.md"] and a.read_text() == "# A\n")
 
 
@@ -41847,7 +41757,7 @@ def scenario_markdown_unsaved_leave_more():
 
     data = WORK / f"unsaved-leave-more-{time.time_ns()}"
     write_rows(data, [("e9", ("e1", ua, "page"), None), ("e8", ("e2", ub, "page"), None)])
-    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+    ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home), **SAVE_ANY}))
     label = "W5 unsaved: leaving, the review's cases"
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
     asked_refused = unsaved_events(ev, "unsaved-asked", seen.get("t refused", 0), seen.get("t typed", 0))
@@ -41895,7 +41805,7 @@ def scenario_markdown_unsaved_leave_more():
         link["text"] = ed_wait_text(st, "e1", "# D\nD1", "the edits still in the editor half")
         link["end"] = time.time()
 
-    ev = events(steps_run(None, drive_link, data_dir=unsaved_rows("leave-more-link", c), extra={"HOME": str(home)}))
+    ev = events(steps_run(None, drive_link, data_dir=unsaved_rows("leave-more-link", c), extra={"HOME": str(home), **SAVE_ANY}))
     check(f"{label}: control: every step of the split was reached", link.get("end") is not None, sorted(link))
     dropped = [x for x in unsaved_events(ev, "markdown-discarded", link.get("t typed", 0))]
     check(f"{label}: the same file's address typed over a split half that would drop the link's text with the edits asks; "
@@ -41930,11 +41840,11 @@ def scenario_markdown_unsaved_leave_more():
     write_rows(data, [("e9", ("e1", ua, "page"), ("e3", page, "page"))])
     reset_server_log()
     with fullscreen_wm():
-        steps_run(None, drive_fs, data_dir=data, extra={"HOME": str(home)})
+        steps_run(None, drive_fs, data_dir=data, extra={"HOME": str(home), **SAVE_ANY})
     check(f"{label}: control: every full-screen step was reached", fs.get("end") is not None, sorted(fs))
     check(f"{label}: Ctrl+Q while a page is full screen takes it out and asks over the edited page, inside the window",
           bool(fs.get("asked")) and bool(fs.get("left")) and fs.get("shown") is True)
-    check(f"{label}: nothing was downloaded; the files on disk are as they were",
+    check(f"{label}: nothing was saved; the files on disk are as they were",
           list(downloads.iterdir()) == [] and a.read_text() == "# A\n" and d.read_text() == "# D\n")
 
 
@@ -41987,7 +41897,7 @@ def scenario_markdown_unsaved_leave_flip():
         time.sleep(0.5)
         seen["end"] = time.time()
 
-    ev = events(steps_run(None, drive, data_dir=unsaved_rows("leave-flip", a), extra={"HOME": str(home)}))
+    ev = events(steps_run(None, drive, data_dir=unsaved_rows("leave-flip", a), extra={"HOME": str(home), **SAVE_ANY}))
     label = "W5 unsaved: leaving, the switch flipped while asked"
     since, until = seen.get("t flip", 0), seen.get("t settled", 0)
     to_b = [e["detail"] for e in ev if e["event"] == "entry-opened" and e["t"] >= since
@@ -41999,24 +41909,24 @@ def scenario_markdown_unsaved_leave_flip():
     check(f"{label}: the field is not opened again by the flip", field == [], field)
     check(f"{label}: the edits are kept, and the browser still asks: Ctrl+Q asks the quit's question",
           seen.get("text") == "# A\nA1" and bool(seen.get("quit")) and bool(seen.get("cancel")), seen.get("text"))
-    check(f"{label}: nothing was downloaded; the files on disk are as they were",
+    check(f"{label}: nothing was saved; the files on disk are as they were",
           list(downloads.iterdir()) == [] and a.read_text() == "# A\n" and b.read_text() == "# B\n")
 
 
 def unsaved_gate():
-    """A named pipe for MAKO_TEST_DOWNLOAD_GATE: a Markdown download's write
-    waits on it (markdown-download-gate) until `unsaved_let_go`."""
+    """A named pipe for MAKO_TEST_SAVE_GATE: a Markdown save's write
+    waits on it (markdown-save-gate) until `unsaved_let_go`."""
     gate = WORK / f"download-gate-{time.time_ns()}"
     os.mkfifo(gate)
     return gate
 
 
 def unsaved_let_go(gate, after):
-    """Lets the held download's write go on, once it waits at the gate
-    (markdown-download-gate at or after `after`): the pipe opened for
+    """Lets the held save's write go on, once it waits at the gate
+    (markdown-save-gate at or after `after`): the pipe opened for
     writing and closed, so its reader reads to its end. Returns the time
     before, or None."""
-    if not logged(lambda e: e["event"] == "markdown-download-gate", "the download's write held at the gate", after=after):
+    if not logged(lambda e: e["event"] == "markdown-save-gate", "the save's write held at the gate", after=after):
         return None
     t = time.time()
     for _ in range(100):
@@ -42025,18 +41935,18 @@ def unsaved_let_go(gate, after):
             return t
         except OSError:
             time.sleep(0.05)  # the write logged the gate and has yet to open it
-    check("control: the held download's write let go", False)
+    check("control: the held save's write let go", False)
     return None
 
 
 def scenario_markdown_unsaved_leave_write():
-    """The review of 4a29f2e: a leave's Download whose view goes while the
-    file is written (MAKO_TEST_DOWNLOAD_GATE holds the write until the
+    """The review of 4a29f2e: a leave's Save As… whose view goes while the
+    file is written (MAKO_TEST_SAVE_GATE holds the write until the
     test lets it go) ends without its step, and never touches a question
     asked since over the page's new view.
 
     Each run: e1 leave-a.md alone in its lane, edited; leave-b.md's
-    address typed over it: asked (then leave); Return (Download): the
+    address typed over it: asked (then leave); Return (Save As…): the
     write held. The switch flipped: e1's view ends and is built again,
     the edits kept.
     Run 1: the write let go: it succeeds, the leave's kept step is dropped
@@ -42045,7 +41955,7 @@ def scenario_markdown_unsaved_leave_write():
     the new view. The write let go: it succeeds (unsaved-gone, not
     dropped: the kept step is the new question's). Discard: leave-c.md
     opens in e1.
-    Run 3 (MAKO_TEST_DOWNLOAD_FAIL=write too): as run 2, but the write
+    Run 3 (MAKO_TEST_SAVE_FAIL=write too): as run 2, but the write
     fails: the field is not opened, and Discard still opens leave-c.md."""
     folder = WORK / f"unsaved-leave-write-{time.time_ns()}"
     folder.mkdir()
@@ -42054,7 +41964,7 @@ def scenario_markdown_unsaved_leave_write():
     b.write_text("# B\n")
     c.write_text("# C\n")
     ua, ub, uc = ("file://" + str(f) for f in (a, b, c))
-    label = "W5 unsaved: a leave's Download whose view goes"
+    label = "W5 unsaved: a leave's Save As… whose view goes"
     for run, (asks, fails) in enumerate([(False, False), (True, False), (True, True)], 1):
         home, downloads = unsaved_home(f"leave-write-{run}")
         gate = unsaved_gate()
@@ -42072,7 +41982,7 @@ def scenario_markdown_unsaved_leave_write():
                 return
             t = seen["t download"] = time.time()
             xdo("key", "Return")
-            if not logged(is_event("unsaved-answer", entry="e1", answer="Download"), "Return: Download", after=t):
+            if not logged(is_event("unsaved-answer", entry="e1", answer="SaveAs"), "Return: Save As…", after=t):
                 return
             t = seen["t flip"] = time.time()
             seen["flipped"] = flip(st, True)
@@ -42100,9 +42010,9 @@ def scenario_markdown_unsaved_leave_write():
                 seen["c"] = md_opened("e1", uc, t, "Discard: leave-c.md opens in e1")
             seen["end"] = time.time()
 
-        extra = {"HOME": str(home), "MAKO_TEST_DOWNLOAD_GATE": str(gate)}
+        extra = {"HOME": str(home), **SAVE_ANY, "MAKO_TEST_SAVE_GATE": str(gate)}
         if fails:
-            extra["MAKO_TEST_DOWNLOAD_FAIL"] = "write"
+            extra["MAKO_TEST_SAVE_FAIL"] = "write"
         try:
             ev = events(steps_run(None, drive, data_dir=unsaved_rows(f"leave-write-{run}", a), extra=extra))
         finally:
@@ -42122,7 +42032,7 @@ def scenario_markdown_unsaved_leave_write():
             check(f"{name}: the write succeeds with the view gone: the leave's kept step is dropped (unsaved-gone), nothing opens "
                   "leave-b.md", wrote.get("ok") is True and gone.get("ok") is True and gone.get("dropped") is True and to_b == [],
                   {"wrote": wrote, "gone": gone, "to b": to_b})
-            check(f"{name}: the edited text was downloaded", got == "# A\nA1", got)
+            check(f"{name}: the edited text was saved", got == "# A\nA1", got)
         else:
             check(f"{name}: the old write ends ({'failed' if fails else 'saved'}) without taking the new question's step",
                   wrote.get("ok") is (not fails) and gone.get("dropped") is False and to_b == [],
@@ -42221,7 +42131,7 @@ def scenario_markdown_unsaved_leave_split_held():
         check(f"{name}: control: every step was reached", seen.get("end") is not None, sorted(seen))
         check(f"{name}: Home over {other} while the question is over {over} does nothing: {other} is held by it",
               held.get("held") == over and homed == [], {"held": held, "opened": homed})
-        check(f"{name}: nothing was downloaded; the file on disk is as it was",
+        check(f"{name}: nothing was saved; the file on disk is as it was",
               list(downloads.iterdir()) == [] and a.read_text() == "# A\n")
 
 
@@ -42270,7 +42180,7 @@ def scenario_markdown_unsaved_full_screen():
     write_rows(data, [("e9", ("e1", ua, "page"), ("e3", page, "page"))])
     reset_server_log()
     with fullscreen_wm():
-        ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home)}))
+        ev = events(steps_run(None, drive, data_dir=data, extra={"HOME": str(home), **SAVE_ANY}))
     label = "W5 unsaved: asked while a page is full screen"
     left_t = (fs.get("left") or {}).get("t", 0)
     still = [e["t"] for e in ev if e["event"] == "arrange-full-screen" and fs.get("t quit", float("inf")) <= e["t"] <= left_t]
@@ -42280,7 +42190,7 @@ def scenario_markdown_unsaved_full_screen():
     check(f"{label}: until WebKit's Left the browser still counts e3 full screen (arranged full screen, not in the rows)",
           still != [] and rows_before == [], {"full screen": still, "rows": rows_before})
     check(f"{label}: the Left clears it: the rows are arranged again after it", bool(fs.get("after")))
-    check(f"{label}: nothing was downloaded; the file on disk is as it was", list(downloads.iterdir()) == [] and a.read_text() == "# A\n")
+    check(f"{label}: nothing was saved; the file on disk is as it was", list(downloads.iterdir()) == [] and a.read_text() == "# A\n")
 
 
 def scenario_quit_command():
@@ -42294,7 +42204,7 @@ def scenario_quit_command():
        the quit stops, the browser stays (no window-close).
     2. The ☰ menu's Quit, clicked: asked again; Discard, clicked: the
        browser saves and ends, status 0; a.md on disk as it was, nothing
-       downloaded.
+       saved.
     And with no edits: Ctrl+Q ends the browser at once, asking nothing;
     and so does the ☰ menu's Quit."""
     home, downloads = unsaved_home("quit-command")
@@ -42354,7 +42264,7 @@ def scenario_quit_command():
     code = seen["proc"].returncode if seen.get("proc") else None
     check(f"{label}: Discard ends the browser: saved, the window gone, status 0",
           bool(seen.get("discard")) and len(closes) == 1 and seen.get("gone") is True and code == 0, {"closes": closes, "code": code})
-    check(f"{label}: nothing downloaded, a.md on disk as it was",
+    check(f"{label}: nothing saved, a.md on disk as it was",
           list(downloads.iterdir()) == [] and a.read_text() == "# A\n", [p.name for p in downloads.iterdir()])
 
     for way in ("key", "menu"):
@@ -42388,7 +42298,7 @@ def scenario_quit_command():
 
 # ---------------------------------------------------------------- W6: the table grid
 #
-# A CSV, Parquet, JSON or Arrow file typed as a file: address opens in the
+# A CSV, TSV, Parquet, JSON or Arrow file typed as a file: address opens in the
 # grid (W6 T3; src/grid.md, main.md "A table"). The grid's page is ours,
 # and the scenarios read what it shows with a live step of Rust's own:
 #
@@ -42397,14 +42307,33 @@ def scenario_quit_command():
 #   (main.md's GRID): `name`, `value` and `note` (the query bar: the
 #   selected cell's name, its value, and the note beside it), `status`
 #   (the count), `failed`, `heading`, `file` and `message` (the error
-#   page), `strays` (elements in the drawing area that aren't the page's
-#   own), and `items`, each element drawn in view: {mako ("cell",
-#   "error-row", "row-number", "letter", "name", "corner"), row, col,
-#   text, cut, selected, rect (window coordinates)}. `grid` is null when
-#   the focused page isn't such a table.
+#   page), `ways` (its buttons, for JSON that can't be a table: {text,
+#   mako ("open-key" or "open-as-text"), focused, rect}), `said` (the status region a screen reader reads for the
+#   selected cell), `reduced` (whether the page asks for reduced
+#   motion), `boxMeasures` (the box's measurings, shown or
+#   not), `saidChanges` (the changes to it a mutation observer
+#   has seen since the first probe), `chosen` (the length of the text
+#   selected), `view`
+#   (the pane's width and height), `strays` (elements in the drawing area
+#   that aren't the page's own), `aria` (the grid's tree for assistive
+#   technology: its role, row and column counts, and each row's index and
+#   its cells' roles and column indices), and `items`, each element drawn in view:
+#   {mako ("cell", "error-row", "row-number", "letter", "name", "corner",
+#   "full": the box showing the selected cell's whole value, and the
+#   headers' parts), row, col, text, cut, selected, band (in the selected
+#   cell's row or column), hidden (aria-hidden), role, colindex, colspan
+#   and rowindex (its aria-colindex and aria-colspan, and its row's
+#   aria-rowindex), measures (the
+#   box's measurings, test-hooks' data-measures), grown and growing (its finished growths, and
+#   whether one runs), size (scroll and client
+#   width and height, and scrollTop), look (its computed background,
+#   colour and box shadow), rect (window coordinates)}; and ch (the
+#   width of a '0' in the box's font, for the measure). `grid`
+#   is null when the focused page isn't such a table.
 #
 # The browser logs `grid-ready`, each `grid-ask` the page sends, and each
-# `grid-reply` the reader sends back ({type: opened, failed, counted,
+# `grid-reply` the reader sends back ({type: opened, failed, not-table
+# (message, keys: how many), counted,
 # count-failed, rows (seq, from, lines, errors) or cell (seq, row, col,
 # cut)}). A probe sent after a reply is logged runs after that reply's
 # script in the page (one view runs its scripts in order), so it sees it.
@@ -42494,16 +42423,46 @@ def table_shot(name, since):
     screenshot(name)
 
 
+def selected_text(grid):
+    """The selected cell's text as drawn, or None when none is drawn."""
+    return next((i["text"] for i in (grid or {}).get("items", []) if i["mako"] == "cell" and i.get("selected")), None)
+
+
+def grid_named(st, label, name, drawn=True, tries=40):
+    """Probes until the name box says `name` (the page has taken the key or
+    click) and, with `drawn`, the selected cell is drawn; that probe, or
+    None (a failed check) if it never does."""
+    g = None
+    for k in range(tries):
+        g = grid_probe(st, f"{label} {k}")
+        if g and g.get("name") == name and (not drawn or selected_text(g) is not None):
+            return g
+    check(f"tables: control: {label}: {name} selected and drawn", False, g and (g.get("name"), selected_text(g)))
+    return None
+
+
+def grid_filled(st, label, tries=40):
+    """Probes until every cell drawn holds text (the wheel may still be
+    scrolling, and the rows it brings into view still on their way, when
+    the first answer comes); that probe, or the last one."""
+    g = None
+    for k in range(tries):
+        g = grid_probe(st, f"{label} {k}")
+        cells = grid_cells(g)
+        if cells and all(cells.values()):
+            break
+    return g
+
+
 def grid_cell_shown(st, entry, after, label, row, col):
-    """Waits for the reader's answer for cell (row, col), then probes."""
-    if not table_reply(entry, "cell", after, f"the value of ({row}, {col}) ({label})", row=row, col=col):
-        return None
-    return grid_probe(st, label)
+    """Probes until cell (row, col) is the selected one and drawn."""
+    return grid_named(st, label, f"{letters_of(col)}{row + 1}")
 
 
 def scenario_table_open():
-    """W6 T3: a CSV, Parquet and Arrow file each open in the grid; a JSON
-    file opens as text (the Human, 2026-12-04; table-json has the rest).
+    """W6 T3: a CSV, TSV, semicolon CSV, Parquet and Arrow file each open
+    in the grid; newline-delimited JSON opens as text (the Human,
+    2026-12-04 and 2026-12-19; table-json has the rest).
 
     The same three rows (id, name, city) in each format, typed as a file:
     address: the first over the empty view (e1 in row e2), each next one in
@@ -42511,16 +42470,28 @@ def scenario_table_open():
     count, CSV counted after the first rows); the grid shows the
     column letters A to C over the file's names, the row numbers 1 to 3
     down the left, and the rows' values, numbers aligned right; the count
-    in the status ("3 rows · 3 columns · CSV"). The bar shows the file's
+    in the status ("3 rows · 3 columns · CSV"; "TSV" for the tab-separated
+    file, "CSV (semicolon)" for the semicolon one); to assistive
+    technology the pane is a grid of five rows (the letters' and the
+    names', header rows, and the three) and four columns (the row numbers'
+    and three), each row a row, the headers columnheaders, each number a
+    rowheader and each value a gridcell, placed by aria-rowindex and
+    aria-colindex. The bar shows the file's
     address, and the pane the file's name. Then the same rows as
     newline-delimited JSON, typed in e1's place, open as text in a web
-    page's view, never a table's; and the CSV is typed there again. The
+    page's view: the grid's view is built only for its reader's guess,
+    whose one reply is as-text, never rows; and the CSV is typed there
+    again. The
     navigator saves e1 as a web page (kind "page") at the CSV's file:
     address; relaunched and its row selected, it opens in the grid again."""
     folder = table_folder()
     csv = folder / "people.csv"
     csv.write_text("id,name,city\n1,Ann,Oslo\n2,Bo,Lima\n3,Cy,Rome\n")
-    files = [("CSV", csv), ("Parquet", table_convert(csv, folder / "people.parquet")),
+    tsv = folder / "people.tsv"
+    tsv.write_text("id\tname\tcity\n1\tAnn\tOslo\n2\tBo\tLima\n3\tCy\tRome\n")
+    semi = folder / "people-semicolon.csv"
+    semi.write_text("id;name;city\n1;Ann;Oslo\n2;Bo;Lima\n3;Cy;Rome\n")
+    files = [("CSV", csv), ("TSV", tsv), ("CSV (semicolon)", semi), ("Parquet", table_convert(csv, folder / "people.parquet")),
              ("Arrow", table_convert(csv, folder / "people.arrow"))]
     nd = folder / "people.ndjson"
     nd.write_text('{"id":1,"name":"Ann","city":"Oslo"}\n{"id":2,"name":"Bo","city":"Lima"}\n{"id":3,"name":"Cy","city":"Rome"}\n')
@@ -42539,7 +42510,6 @@ def scenario_table_open():
                 return
             rows = table_reply("e1", "rows", t, f"{path.name}'s first rows")
             counted = table_reply("e1", "counted", t, f"{path.name} counted", rows=3) if opened["detail"]["rows"] is None else None
-            table_reply("e1", "cell", t, f"{path.name}: A1's value", row=0, col=0)
             seen[fmt] = {"opened": opened["detail"], "rows": rows and rows["detail"], "counted": counted and counted["detail"],
                          "grid": grid_probe(st, f"open {fmt}"),
                          "bar": logged(lambda e: e["event"] == "address" and e["detail"]["url"] == "file://" + str(path),
@@ -42577,16 +42547,28 @@ def scenario_table_open():
               and grid_cells(g, "row-number") == {(0, None): "1", (1, None): "2", (2, None): "3"},
               (grid_cells(g, "letter"), grid_cells(g, "name"), grid_cells(g, "row-number")))
         check(f"{label}: {fmt}: the rows' values in their cells", grid_cells(g) == want, grid_cells(g))
+        aria = g.get("aria") or {}
+        rows_want = [{"role": "row", "index": "1", "cells": [f"columnheader:{k}" for k in range(1, 5)]},
+                     {"role": "row", "index": "2", "cells": [f"columnheader:{k}" for k in range(2, 5)]}] + \
+                    [{"role": "row", "index": str(r + 3), "cells": ["rowheader:1"] + [f"gridcell:{k}" for k in range(2, 5)]}
+                     for r in range(3)]
+        check(f"{label}: {fmt}: to assistive technology the pane is a grid of 5 rows (two header rows) and 4 columns (the "
+              "row numbers' and three): each row a row, the letters and names columnheaders, each number a rowheader, each "
+              "value a gridcell, each placed by its aria-rowindex and aria-colindex",
+              (aria.get("role"), aria.get("rowcount"), aria.get("colcount")) == ("grid", "5", "4") and aria.get("rows") == rows_want,
+              aria)
         check(f"{label}: {fmt}: the status gives the count", g.get("status") == f"3 rows · 3 columns · {fmt}", g.get("status"))
-        check(f"{label}: {fmt}: the query bar shows A1, the cell selected first, and its value",
-              g.get("name") == "A1" and g.get("value") == "1", (g.get("name"), g.get("value")))
+        check(f"{label}: {fmt}: the name box shows A1, the cell selected first, drawn selected",
+              g.get("name") == "A1" and selected_text(g) == "1", (g.get("name"), selected_text(g)))
         check(f"{label}: {fmt}: the bar shows the file's address, and the pane its name",
               bool(s.get("bar")) and bool(s.get("pane")))
     ev = events(log)
     in_grid = [e for e in ev if e["event"] == "entry-opened" and e["detail"].get("kind") == "table"
                and e["detail"].get("url") == nd_url]
-    check(f"{label}: a JSON file typed opens as text in a web page's view, never in the grid",
-          bool(seen.get("json")) and bool(seen.get("json loaded")) and in_grid == [], in_grid)
+    t0, t1 = seen.get("t json") or 0, seen.get("t csv again") or 0
+    guessed = [e["detail"]["type"] for e in ev if e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and t0 <= e["t"] < t1]
+    check(f"{label}: a newline-delimited JSON file typed opens as text in a web page's view: the grid's reader only guesses it, answering as-text, never its rows",
+          bool(seen.get("json")) and bool(seen.get("json loaded")) and len(in_grid) == 1 and guessed == ["as-text"], (in_grid, guessed))
     pages = nav_pages(read_nav(data))
     last = csv
     check(f"{label}: the table is saved as a web page at its file: address",
@@ -42606,8 +42588,8 @@ def scenario_table_open():
 
 
 def scenario_table_select():
-    """W6 T3: a cell is selected by a click and by the keys, and the query
-    bar shows its value.
+    """W6 T3: a cell is selected by a click and by the keys, and the name
+    box names it.
 
     A CSV of 300 rows and 6 columns (row r, column c holds "r<r>c<c>").
     A click on the cell of row 3 (shown "4"), column B selects it: it is
@@ -42645,14 +42627,14 @@ def scenario_table_select():
             seen[key] = grid_cell_shown(st, "e1", t, key, row, col)
         t = time.time()
         xdo("key", "Next")
-        e = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "row" in e["detail"]
-                   and e["detail"]["row"] > 10, "the cell a screen lower asked for", after=t)
-        if e:
-            seen["page row"] = e["detail"]["row"]
-            seen["Next"] = grid_cell_shown(st, "e1", t, "Next", e["detail"]["row"], cols - 1)
+        g = next((g for g in (grid_probe(st, f"Next {k}") for k in range(40))
+                  if g and g.get("name", "")[1:].isdigit() and int(g["name"][1:]) > 11 and selected_text(g) is not None), None)
+        if g:
+            row = seen["page row"] = int(g["name"][1:]) - 1
+            seen["Next"] = g
             t = time.time()
             xdo("key", "Up")
-            seen["Up"] = grid_cell_shown(st, "e1", t, "Up", e["detail"]["row"] - 1, cols - 1)
+            seen["Up"] = grid_cell_shown(st, "e1", t, "Up", row - 1, cols - 1)
         t, mark = time.time(), table_mark()
         xdo("key", "ctrl+Home")
         seen["ctrl+Home"] = grid_cell_shown(st, "e1", t, "ctrl+Home", 0, 0)
@@ -42665,23 +42647,25 @@ def scenario_table_select():
         t0, opened = table_typed(st, path, "e1", path.name)
         if not (opened and table_reply("e1", "rows", t0, "the first rows")):
             return
-        if grid_click(wid, grid_probe(st, "cancel first"), 0, 0) is None:
+        # B1, not A1 (selected already): its name shows the click has reached
+        # the page, as a click arriving after Ctrl+End would cancel the jump.
+        if grid_click(wid, grid_probe(st, "cancel first"), 0, 1) is None:
             return
-        t = time.time()
+        if not grid_named(st, "cancel B1", "B1"):
+            return
         xdo("key", "ctrl+End")
-        if not logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("row", 0) > 0,
-                      "Ctrl+End's cell asked for", after=t):
+        g = next((g for g in (grid_probe(st, f"cancel after ctrl+End {k}") for k in range(40))
+                  if g and g.get("name") not in ("B1", None)), None)
+        if not g:
+            check("tables: control: Ctrl+End moved the selection before the count", False)
             return
-        g = grid_probe(st, "cancel after ctrl+End")
         shown = sorted(r for r, c in grid_cells(g) if c == 1)
         if not shown:
             check("tables: control: cells drawn after Ctrl+End", False, g and g.get("name"))
             return
         seen["cancel row"] = row = shown[0]
         t = grid_click(wid, g, row, 1)
-        seen["cancel click"] = t and logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1"
-                                            and e["detail"].get("row") == row and e["detail"].get("col") == 1,
-                                            "the clicked cell asked for", after=t)
+        seen["cancel click"] = t and grid_named(st, "the clicked cell", f"B{row + 1}") and {"t": time.time()}
         seen["cancel counted"] = table_reply("e1", "counted", t0, "counted, held back", rows=300, timeout=WAIT + 4)
         seen["cancel"] = seen["cancel counted"] and grid_probe(st, "cancel counted")
 
@@ -42690,22 +42674,22 @@ def scenario_table_select():
     label = "W6 table select"
     g = seen.get("click") or {}
     item = grid_item(g, "cell", 3, 1) or {}
-    check(f"{label}: a click selects the cell, drawn selected, and the query bar names it and shows its value",
-          item.get("selected") is True and g.get("name") == "B4" and g.get("value") == "r3c1"
-          and sum(1 for i in g.get("items", []) if i.get("selected")) == 1, (item, g.get("name"), g.get("value")))
+    check(f"{label}: a click selects the cell, drawn selected, and the name box names it",
+          item.get("selected") is True and g.get("name") == "B4" and selected_text(g) == "r3c1"
+          and sum(1 for i in g.get("items", []) if i.get("selected")) == 1, (item, g.get("name"), selected_text(g)))
     for key, name, value in [("Down", "B5", "r4c1"), ("Right", "C5", "r4c2"), ("Home", "A5", "r4c0"), ("End", "F5", "r4c5"),
                              ("ctrl+Home", "A1", "r0c0")]:
         s = seen.get(key) or {}
-        check(f"{label}: {key} selects {name} and the query bar shows {value}",
-              s.get("name") == name and s.get("value") == value
+        check(f"{label}: {key} selects {name}, {value}, and the name box names it",
+              s.get("name") == name and selected_text(s) == value
               and (grid_item(s, "cell", int(name[1:]) - 1, ord(name[0]) - 65) or {}).get("selected") is True,
-              (s.get("name"), s.get("value")))
+              (s.get("name"), selected_text(s)))
     row = seen.get("page row")
     s, u = seen.get("Next") or {}, seen.get("Up") or {}
     check(f"{label}: Page Down moves a screen down, the row in view, and Up one back",
-          isinstance(row, int) and row > 20 and s.get("name") == f"F{row + 1}" and s.get("value") == f"r{row}c5"
+          isinstance(row, int) and row > 20 and s.get("name") == f"F{row + 1}" and selected_text(s) == f"r{row}c5"
           and grid_item(s, "cell", row, 5) is not None
-          and u.get("name") == f"F{row}" and u.get("value") == f"r{row - 1}c5", (row, s.get("name"), u.get("name")))
+          and u.get("name") == f"F{row}" and selected_text(u) == f"r{row - 1}c5", (row, s.get("name"), u.get("name")))
     row, clicked, counted = seen.get("cancel row"), seen.get("cancel click"), seen.get("cancel counted")
     check(f"{label}: control: Ctrl+End and the click came before the held-back count",
           bool(clicked) and bool(counted) and counted["t"] > clicked["t"], (clicked and clicked["t"], counted and counted["t"]))
@@ -42724,9 +42708,7 @@ def scenario_table_inert():
     characters, longer than the reader's 10,000. The grid shows the markup
     as its text, with no element made of it (`strays` 0), the override as
     ⟨U+202E⟩ and the controls as their symbols (␇ ␛ ␊), each cell one
-    line; the long value is drawn cut. Selected, the override's cell shows
-    the same in the query bar, and the long one its text with a note that
-    it was cut. A file whose name holds an override and a bell is named in
+    line; the long value is drawn cut. A file whose name holds an override and a bell is named in
     the pane with their stand-ins (odd⟨U+202E⟩name␇.csv)."""
     folder = table_folder()
     path = folder / "odd.csv"
@@ -42745,10 +42727,6 @@ def scenario_table_inert():
         if not (opened and table_reply("e1", "rows", t, "the rows") and table_reply("e1", "counted", t, "counted", rows=4)):
             return
         g = seen["grid"] = grid_probe(st, "shown")
-        t = grid_click(wid, g, 1, 1)
-        seen["bidi"] = t and grid_cell_shown(st, "e1", t, "bidi", 1, 1)
-        t = grid_click(wid, g, 3, 1)
-        seen["long"] = t and grid_cell_shown(st, "e1", t, "long", 3, 1)
         t, opened = table_typed(st, named, "e1", "the oddly named file",
                                 address="file://" + urllib.parse.quote(str(named)))
         seen["title"] = opened and logged(lambda e: e["event"] == "pane" and ("e1", "odd⟨U+202E⟩name␇.csv") in [
@@ -42769,13 +42747,6 @@ def scenario_table_inert():
     check(f"{label}: a value longer than the reader's 10,000 characters is drawn cut",
           item.get("cut") is True and item.get("text") == "x" * 200 + "…"
           and not any(i.get("cut") for i in g.get("items", []) if i is not item), item.get("cut"))
-    b = seen.get("bidi") or {}
-    check(f"{label}: the override's cell, selected, shows the same in the query bar",
-          b.get("name") == "B2" and b.get("value") == "abc⟨U+202E⟩def" and b.get("note") == "", (b.get("value"), b.get("note")))
-    lg = seen.get("long") or {}
-    check(f"{label}: the cut value, selected, shows the reader's 10,000 characters with a note that it was cut",
-          lg.get("value") == "x" * 10000 + "…" and "cut" in (lg.get("note") or "") and "10,000" in (lg.get("note") or ""),
-          ((lg.get("value") or "")[-5:], len(lg.get("value") or ""), lg.get("note")))
     check(f"{label}: a file's name in the pane shows its override and bell as their stand-ins",
           bool(seen.get("title")))
 
@@ -42790,12 +42761,15 @@ def scenario_table_errors():
     byte that isn't UTF-8, and the last row, 1,099, is longer than the
     32 MB one CSV read may hold. Ctrl+End goes to the last cell (B1100),
     whose row is an error row ("too long to show"), and it is the only
-    error row there. Page Up three times brings the block's edge into view:
+    error row there: a row of its own to assistive technology, its number
+    a rowheader and its error one gridcell spanning both columns. Page Up three times brings the block's edge into view:
     every row there is cells with their values, row 1,024's word with
     U+FFFD where the byte was. Then a file that isn't Parquet, typed in its
-    place, and a pretty-printed JSON file, typed there (it opens as text)
-    and then opened with Open as Table from the ☰ menu: the grid shows its
-    error page with the file's name and the reader's error, and the
+    place: the grid shows its error page with the file's name and the
+    reader's error. Then a pretty-printed JSON object, typed there (it
+    opens as text) and opened with Open as Table from the ☰ menu: the
+    grid's page says it can't be shown as a table, that it holds one
+    object, and offers Open as text (table-json-array has the rest). The
     browser goes on (a third file still opens)."""
     folder = table_folder()
     path = folder / "broken.csv"
@@ -42820,29 +42794,31 @@ def scenario_table_errors():
         if not (opened and table_reply("e1", "rows", t, "the rows") and table_reply("e1", "counted", t, "counted", rows=1100)):
             return
         g = grid_probe(st, "first")
-        if grid_click(wid, g, 0, 0) is None:
+        # B1, not A1 (selected already): its name shows the click has reached
+        # the page before Ctrl+End is pressed.
+        if grid_click(wid, g, 0, 1) is None or not grid_named(st, "errors B1", "B1"):
             return
         t = time.time()
         xdo("key", "ctrl+End")
         last = logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "rows"
                       and e["detail"]["from"] + e["detail"]["lines"] == 1100, "the last rows answered", after=t)
-        seen["end"] = last and grid_cell_shown(st, "e1", t, "end", 1099, 1)
+        seen["end"] = last and grid_named(st, "end", "B1100", drawn=False)
+        if not seen["end"]:
+            return
         for _ in range(2):
-            t = time.time()
+            before = grid_probe(st, "a screen up, before")
             xdo("key", "Prior")
-            if not logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "cell",
-                          "the cell a screen up answered", after=t):
+            if not next((g for g in (grid_probe(st, f"a screen up {k}") for k in range(40))
+                         if g and g.get("name") != (before or {}).get("name")), None):
                 return
         t = time.time()
         xdo("key", "Prior")
         r = grid_rows_after("e1", t, "the rows around the block's edge")
-        seen["edge"] = r and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1"
-                                    and e["detail"]["type"] == "cell", "the third cell up answered", after=t) \
-            and grid_probe(st, "edge")
+        seen["edge"] = r and grid_probe(st, "edge")
         t, failed = table_typed(st, bad, "e1", bad.name, kind="failed")
         seen[bad.name] = failed and {"reply": failed["detail"], "grid": grid_probe(st, bad.name)}
-        # A JSON file opens as text; Open as Table, from the ☰ menu's View, asks
-        # the grid for it (table-json).
+        # A JSON object opens as text (the guess); Open as Table, from the ☰
+        # menu's View, asks the grid for it (table-json).
         t = time.time()
         if not (handled(st, "bar", {"type": "navigate", "input": "file://" + str(pretty)})
                 and logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
@@ -42855,7 +42831,7 @@ def scenario_table_errors():
         t = click_at(wid, r)
         opened = logged(is_event("entry-opened", entry="e1", kind="table"), "pretty.json opened as a table", after=t)
         failed = opened and logged(is_event("grid-ready", entry="e1"), "pretty.json's grid ready", after=t) \
-            and table_reply("e1", "failed", t, "pretty.json: the reader's failed")
+            and table_reply("e1", "not-table", t, "pretty.json: the reader's not-table")
         seen[pretty.name] = failed and {"reply": failed["detail"], "grid": grid_probe(st, pretty.name)}
         t, opened = table_typed(st, good, "e1", good.name)
         seen["after"] = opened and table_reply("e1", "rows", t, "the third file's rows")
@@ -42865,10 +42841,15 @@ def scenario_table_errors():
     end = seen.get("end") or {}
     errs_end = {i["row"]: i["text"] for i in end.get("items", []) if i["mako"] == "error-row"}
     check(f"{label}: Ctrl+End goes to the last cell, its row shown as an error row",
-          end.get("name") == "B1100" and (end.get("note") or "").startswith("Error: "),
-          (end.get("name"), end.get("note")))
+          end.get("name") == "B1100" and 1099 in errs_end, (end.get("name"), sorted(errs_end)))
     check(f"{label}: the row too long to read is the only error row, with the reader's error",
           list(errs_end) == [1099] and "too long to show" in errs_end[1099], errs_end)
+    err = next((i for i in end.get("items", []) if i["mako"] == "error-row"), {})
+    err_row = next((r for r in (end.get("aria") or {}).get("rows", []) if r.get("index") == "1102"), {})
+    check(f"{label}: the error row is a row of its own (aria-rowindex 1102): its number a rowheader, its error one gridcell "
+          "spanning the columns",
+          (err.get("role"), err.get("colindex"), err.get("colspan"), err.get("rowindex")) == ("gridcell", "2", "2", "1102")
+          and err_row.get("cells") == ["rowheader:1", "gridcell:2"], (err, err_row))
     g = seen.get("edge") or {}
     errs = {i["row"]: i["text"] for i in g.get("items", []) if i["mako"] == "error-row"}
     cells = grid_cells(g)
@@ -42884,14 +42865,266 @@ def scenario_table_errors():
           (sorted(errs), [(r, cells.get((r, 1))) for r in after[:2]]))
     check(f"{label}: the byte that isn't UTF-8 shows as U+FFFD in its field", cells.get((1024, 1)) == "bad\ufffd",
           cells.get((1024, 1)))
-    for name in ("bad.parquet", "pretty.json"):
+    for name, heading in (("bad.parquet", "This file can’t be opened"), ("pretty.json", "This file can’t be shown as a table")):
         s = seen.get(name) or {}
         fg = s.get("grid") or {}
         check(f"{label}: {name} shows the error page with its name and the reader's error",
-              fg.get("failed") is True and fg.get("heading") == "This file can’t be opened" and fg.get("file") == name
+              fg.get("failed") is True and fg.get("heading") == heading and fg.get("file") == name
               and bool(fg.get("message")) and fg.get("message") == (s.get("reply") or {}).get("message"),
               (fg.get("failed"), fg.get("file"), fg.get("message")))
+    pg = (seen.get("pretty.json") or {}).get("grid") or {}
+    check(f"{label}: pretty.json, one object, says what it is and offers Open as text",
+          (pg.get("message") or "").startswith("It holds one JSON object") and [w["mako"] for w in pg.get("ways") or []] == ["open-as-text"],
+          (pg.get("message"), pg.get("ways")))
     check(f"{label}: the browser goes on: a third file opens after them", bool(seen.get("after")))
+
+
+def scenario_table_json_array():
+    """W7: a JSON file whose top level is an array of objects opens as a
+    table by itself, and sorts and filters as any table; an object whose
+    one key holds such an array opens it (Open as Table) and says so; JSON
+    that can't be a table shows what it is and its ways forward (solve
+    loudly).
+
+    1. data.json, the demo's kind of file: a pretty-printed array of 40
+       objects (id, name, team, joined, projects, remote, score; one item
+       lacks team, one has a nested `tags` list). Typed, it opens in the
+       grid by itself, never as text first: the reader's
+       `opened` with 8 columns in the order first seen, counted 40 rows,
+       the first row's values drawn, the missing team empty and the nested
+       list as its JSON.
+    2. A click on the score header sorts it ascending: the first row drawn
+       is the lowest score's. A filter `team = 'Run'` keeps its 13 rows
+       ("13 of 40").
+    3. wrapped.json, one object over lines whose only key holding an
+       array of objects is `results`: typed, it opens `results` in the
+       grid by itself (the guess), never as text first, its 3 rows drawn,
+       and the message line says "Showing “results”, the list inside this
+       file"; oneline.json, {"data": [...]} on one line, the same.
+       api.json, the same with `errors` holding one too: typed, it is
+       guessed as text (as-text); Open as Table
+       shows the error page, headed "This file can't be shown as a
+       table", saying it holds one object and naming both keys, with three
+       buttons, Open "results" as a table (focused), Open "errors" as a
+       table and Open as text. Before the click, the page's message asking for key 5 (one
+       never offered; the `grid-post` step) is ignored and nothing opens.
+       A click on the first opens the key's array in the grid, its 3 rows
+       drawn; asking that grid for key 0 (it was offered none) is ignored
+       too.
+    4. numbers.json, an array of numbers: the page says so, with Open as
+       text only; a click on it opens the file as text in a web page's
+       view, at the same address. Last, people.csv in the grid: Open as
+       text posted from its page (it isn't marked for the grid) is
+       ignored, and nothing opens."""
+    folder = table_folder()
+    teams = ["Build", "Run", "Ship"]
+    items = []
+    for i in range(40):
+        item = {"id": i + 1, "name": f"P{i:02d}", "team": teams[i % 3], "joined": f"2020-03-{(i % 28) + 1:02d}",
+                "projects": (i * 7) % 13, "remote": i % 2 == 0, "score": round(50 + ((i * 37) % 50) + 0.1, 1)}
+        if i == 5:
+            del item["team"]
+        if i == 1:
+            item["tags"] = ["a", {"b": 2}, "long " * 20]
+        items.append(item)
+    data_json = folder / "data.json"
+    data_json.write_text(json.dumps(items, indent=2))
+    lowest = min(items, key=lambda it: it["score"])
+    run_rows = sum(1 for it in items if it.get("team") == "Run")
+    results = [{"id": 1, "city": "Oslo"}, {"id": 2, "city": "Lima"}, {"id": 3, "city": "Rome"}]
+    wrapped = folder / "wrapped.json"
+    wrapped.write_text(json.dumps({"count": 3, "results": results, "meta": {"page": 1}}, indent=2))
+    one_line = folder / "oneline.json"
+    one_line.write_text(json.dumps({"data": results}) + "\n")
+    api = folder / "api.json"
+    api.write_text(json.dumps({"count": 3, "results": results, "errors": [{"code": 7}], "meta": {"page": 1}}, indent=2))
+    numbers = folder / "numbers.json"
+    numbers.write_text("[1, 2, 3]\n")
+    csv = folder / "people.csv"
+    csv.write_text("id,name\n1,Ann\n")
+    url = lambda p: "file://" + str(p)
+    seen = {}
+
+    def as_table(st, wid, path, what):
+        """Types the JSON file's address (it opens as text), then Open as
+        Table from the ☰ menu; returns the time of the click, or None."""
+        t = time.time()
+        if not (handled(st, "bar", {"type": "navigate", "input": url(path)})
+                and logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                           and e["detail"]["url"] == url(path), f"{what} loaded as text", after=t)):
+            return None
+        _, menu = open_menu_at(st, wid, "View", f"Open as Table on {what}")
+        r = (menu or {}).get("item-open-as-table", {}).get("rect")
+        if not r:
+            return None
+        t = click_at(wid, r)
+        opened = logged(is_event("entry-opened", entry="e1", kind="table"), f"{what} opened as a table", after=t)
+        return t if opened and logged(is_event("grid-ready", entry="e1"), f"{what}'s grid ready", after=t) else None
+
+    def unfit_page(st, t, what):
+        reply = table_reply("e1", "not-table", t, f"{what}: the reader's not-table")
+        g = reply and next((g for g in (grid_probe(st, f"{what} {k}") for k in range(40))
+                            if g and g.get("failed") and g.get("ways")), None)
+        return reply and {"reply": reply["detail"], "grid": g}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        # 1. data.json in the grid, by itself.
+        t, opened = table_typed(st, data_json, "e1", "data.json")
+        seen["data pages"] = [e["detail"]["kind"] for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] == "entry-opened"]
+        seen["opened"] = opened and opened["detail"]
+        seen["counted"] = opened and table_reply("e1", "counted", t, "data.json: counted", rows=40)
+        seen["first"] = seen["counted"] and grid_named(st, "data.json first", "A1")
+        if not seen["first"]:
+            return
+        mark = table_mark()
+        t = grid_click(wid, seen["first"], 1, 7)
+        seen["grown"] = t and look_settled(st, look_cell(st, t, "data.json tags", 1, 7), "data.json tags")
+        if seen["grown"]:
+            table_shot("table-json-array", mark)
+        # 2. Sort by score; filter on team.
+        g = seen["first"]
+        names = {c: x for (_, c), x in grid_cells(g, "name").items()}
+        score = next((c for c, x in names.items() if x.startswith("score")), None)
+        seen["score col"] = score
+        if score is None:
+            return
+        t = grid_header_click(wid, g, score, "sort by score")
+        seen["sorted"] = t and grid_sorted(st, "e1", t, "sorted by score")
+        g = (seen["sorted"] or {}).get("grid")
+        t = g and grid_filter_typed(st, wid, g, "team = 'Run'", "filter on team")
+        seen["filtered"] = t and grid_sorted(st, "e1", t, "filtered on team", kind="filtered")
+        # 3. wrapped.json: its one list opens, and the page says so.
+        t, w = table_typed(st, wrapped, "e1", "wrapped.json")
+        seen["wrapped pages"] = [e["detail"]["kind"] for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] == "entry-opened"]
+        seen["wrapped"] = w and w["detail"]
+        seen["wrapped view"] = w and grid_named(st, "wrapped first", "A1")
+        t, w = table_typed(st, one_line, "e1", "oneline.json")
+        seen["one line"] = w and w["detail"]
+        seen["one line view"] = w and grid_named(st, "one line first", "A1")
+        # api.json, two keys: the solve-loudly page, then a key as the table.
+        t0 = time.time()
+        t = as_table(st, wid, api, "api.json")
+        seen["api guessed"] = t and table_reply("e1", "as-text", t0, "api.json guessed as text")
+        seen["api"] = t and unfit_page(st, t, "api.json")
+        if seen["api"]:
+            # The shot waits for a drawing after the mark: a click on the
+            # page's empty ground takes the focus ring off the button.
+            mark = table_mark()
+            xdo("mousemove", "--window", wid, "1000", "700", "click", "1")
+            table_shot("table-json-unfit", mark)
+        ways = ((seen["api"] or {}).get("grid") or {}).get("ways") or []
+        key = next((w for w in ways if w["mako"] == "open-key"), None)
+        if not key:
+            return
+        # A page asking for a key it wasn't offered: ignored, nothing opens.
+        t = time.time()
+        st.send("grid-post", {"message": {"type": "open-key", "index": 5}})
+        seen["bad index"] = logged(is_event("open-key-ignored", entry="e1", index=5), "open-key 5 ignored", after=t)
+        seen["bad index opened"] = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] in ("entry-opened", "open-key-as-table")]
+        t = click_at(wid, key["rect"])
+        seen["key chose"] = logged(is_event("open-key-as-table", entry="e1", index=0), "Open results as a table", after=t)
+        seen["key grid"] = table_opened("e1", url(api), t, "api.json's results in the grid")
+        seen["key view"] = seen["key grid"] and grid_named(st, "results first", "A1")
+        # open-key again from the key's own grid, which was offered nothing.
+        t = time.time()
+        st.send("grid-post", {"message": {"type": "open-key", "index": 0}})
+        seen["again"] = logged(is_event("open-key-ignored", entry="e1", index=0), "open-key on the opened table ignored", after=t)
+        seen["again opened"] = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] in ("entry-opened", "open-key-as-table")]
+        # 4. numbers.json: Open as text.
+        t = as_table(st, wid, numbers, "numbers.json")
+        seen["numbers"] = t and unfit_page(st, t, "numbers.json")
+        ways = ((seen["numbers"] or {}).get("grid") or {}).get("ways") or []
+        text = next((w for w in ways if w["mako"] == "open-as-text"), None)
+        if not text:
+            return
+        t = click_at(wid, text["rect"])
+        seen["text chose"] = logged(is_event("open-as-text", entry="e1"), "Open as text", after=t)
+        seen["text page"] = seen["text chose"] and logged(is_event("entry-opened", entry="e1", kind="page"),
+                                                          "numbers.json in a web page's view", after=t)
+        seen["text load"] = seen["text page"] and logged(
+            lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["url"] == url(numbers),
+            "numbers.json loaded as text", after=t)
+        # Open as text from a CSV's grid, which isn't marked: ignored.
+        t, opened = table_typed(st, csv, "e1", csv.name)
+        if not opened:
+            return
+        t = time.time()
+        st.send("grid-post", {"message": {"type": "open-as-text"}})
+        seen["csv text"] = logged(is_event("open-as-text-ignored", entry="e1"), "open-as-text on the CSV ignored", after=t)
+        seen["csv text opened"] = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] in ("entry-opened", "open-as-text")]
+        seen["end"] = True
+
+    steps_run(None, drive)
+    label = "W7 table json array"
+    check(f"{label}: control: every step was reached", seen.get("end") is True, sorted(seen))
+    o = seen.get("opened") or {}
+    check(f"{label}: a JSON array of objects typed opens in the grid by itself, its 8 columns, counted 40 rows",
+          o.get("columns") == 8 and bool(seen.get("counted")) and seen.get("data pages") == ["table"],
+          (o, bool(seen.get("counted")), seen.get("data pages")))
+    g = seen.get("first") or {}
+    heads = [x for _, x in sorted((c, x) for (_, c), x in grid_cells(g, "name").items())]
+    check(f"{label}: the columns are the keys in the order first seen",
+          [h.split()[0] if h else h for h in heads][:8] == ["id", "name", "team", "joined", "projects", "remote", "score", "tags"],
+          heads)
+    cells = grid_cells(g)
+    check(f"{label}: the first row's values are drawn as the file has them",
+          [cells.get((0, c)) for c in range(7)] == ["1", "P00", "Build", "2020-03-01", "0", "true", str(items[0]["score"])],
+          [cells.get((0, c)) for c in range(8)])
+    tags = json.dumps(items[1]["tags"], separators=(",", ":"))
+    check(f"{label}: a missing key is an empty cell, a nested list its JSON",
+          cells.get((5, 2)) == "" and cells.get((1, 7)) == tags, (cells.get((5, 2)), cells.get((1, 7))))
+    full = grid_item(seen.get("grown"), "full", None, None) or {}
+    check(f"{label}: the nested list's cell, selected, grows to show its whole JSON",
+          full.get("text") == tags and full.get("grown", 0) >= 1, (full.get("text"), full.get("grown")))
+    s = seen.get("sorted") or {}
+    sg = grid_cells(s.get("grid"))
+    check(f"{label}: a click on score's header sorts the JSON table by it, the lowest score first",
+          (s.get("reply") or {}).get("keys") == [{"column": seen.get("score col"), "descending": False}]
+          and sg.get((0, 0)) == str(lowest["id"]), ((s.get("reply") or {}).get("keys"), sg.get((0, 0)), lowest["id"]))
+    f = (seen.get("filtered") or {}).get("reply") or {}
+    fg = grid_cells((seen.get("filtered") or {}).get("grid"))
+    check(f"{label}: the filter team = 'Run' keeps the {run_rows} rows of Run",
+          f.get("rows") == run_rows and f.get("total") == 40 and fg.get((0, 2)) == "Run", (f.get("rows"), f.get("total"), fg.get((0, 2))))
+    a = seen.get("api") or {}
+    ag = a.get("grid") or {}
+    ways = [(w["mako"], w["text"]) for w in ag.get("ways") or []]
+    wv = seen.get("wrapped view") or {}
+    wc = grid_cells(wv)
+    ov = seen.get("one line view") or {}
+    check(f"{label}: a one-line object whose one key holds a list of objects opens that list by itself, and says so",
+          (seen.get("one line") or {}).get("columns") == 2 and [grid_cells(ov).get((r, 1)) for r in range(3)] == ["Oslo", "Lima", "Rome"]
+          and ov.get("note") == "Showing “data”, the list inside this file", (seen.get("one line"), ov.get("note")))
+    check(f"{label}: an object over lines whose one key holds a list of objects opens that list by itself, and the message line says so",
+          seen.get("wrapped pages") == ["table"] and (seen.get("wrapped") or {}).get("columns") == 2 and [wc.get((r, 1)) for r in range(3)] == ["Oslo", "Lima", "Rome"]
+          and wv.get("note") == "Showing “results”, the list inside this file",
+          ((seen.get("wrapped") or {}).get("columns"), [wc.get((r, 1)) for r in range(3)], wv.get("note")))
+    check(f"{label}: a JSON object with two such keys opens as text by itself (the reader's guess: as-text)", bool(seen.get("api guessed")))
+    check(f"{label}: a JSON object with two such keys shows the solve-loudly page: what it is, the keys that can be a table, and its ways forward",
+          (a.get("reply") or {}).get("keys") == 2 and ag.get("heading") == "This file can’t be shown as a table"
+          and ag.get("file") == "api.json" and (ag.get("message") or "").startswith("It holds one JSON object, not rows of data.")
+          and "“results”, “errors”" in (ag.get("message") or "")
+          and ways == [("open-key", "Open “results” as a table"), ("open-key", "Open “errors” as a table"), ("open-as-text", "Open as text")]
+          and (ag.get("ways") or [{}])[0].get("focused") is True, (ag.get("heading"), ag.get("message"), ways))
+    kv = grid_cells(seen.get("key view"))
+    check(f"{label}: Open “results” as a table opens the key's array in the grid, on the same address",
+          bool(seen.get("key chose")) and bool(seen.get("key grid"))
+          and [kv.get((r, 1)) for r in range(3)] == ["Oslo", "Lima", "Rome"], [kv.get((r, 1)) for r in range(3)])
+    check(f"{label}: open-key with an index never offered is ignored, and nothing opens",
+          bool(seen.get("bad index")) and seen.get("bad index opened") == [], seen.get("bad index opened"))
+    check(f"{label}: open-key from a table already opened on its key is ignored, and nothing opens",
+          bool(seen.get("again")) and seen.get("again opened") == [], seen.get("again opened"))
+    check(f"{label}: open-as-text from a CSV's grid (not marked for the grid) is ignored, and nothing opens",
+          bool(seen.get("csv text")) and seen.get("csv text opened") == [], seen.get("csv text opened"))
+    n = seen.get("numbers") or {}
+    ng = n.get("grid") or {}
+    check(f"{label}: an array of numbers says so, with Open as text its one way forward",
+          (ng.get("message") or "").startswith("It holds an array of numbers, not of objects")
+          and [w["mako"] for w in ng.get("ways") or []] == ["open-as-text"], (ng.get("message"), ng.get("ways")))
+    check(f"{label}: Open as text opens the file as text in a web page's view",
+          bool(seen.get("text chose")) and bool(seen.get("text page")) and bool(seen.get("text load")))
 
 
 def scenario_table_scroll():
@@ -42900,7 +43133,7 @@ def scenario_table_scroll():
     A CSV of 1,000,000 rows (row r: r, "name<r>", r*7 mod 1000) and the
     same as Parquet. For each: Ctrl+End selects the last cell (C1000000); the grid
     asks for the rows at the end, and the reader answers; the last row's
-    values are drawn, numbered 1000000, and the query bar names it. The
+    values are drawn, numbered 1000000, and the name box names it. The
     CSV's count is held back 5 s (MAKO_TEST_COUNT_DELAY_MS), so its first
     probe and its Ctrl+End both come before it: the probe sees
     "counting…", and the key goes to the end once the count comes. The
@@ -42926,10 +43159,12 @@ def scenario_table_scroll():
             return
         s = seen[fmt] = {"probe": grid_probe(st, f"{fmt} first"), "t probe": time.time()}
         g = s["probe"]
-        if grid_click(wid, g, 0, 0) is None:
+        # B1, not A1 (selected already): its name shows that the click has
+        # reached the page, as a click that came after Ctrl+End would cancel
+        # its jump to the end.
+        if grid_click(wid, g, 0, 1) is None:
             return
-        # The CSV's reader is held in its count, so A1's value waits for it.
-        if fmt == "Parquet" and not table_reply("e1", "cell", t, f"{fmt}: A1's value", row=0, col=0):
+        if not grid_named(st, f"{fmt}: B1", "B1"):
             return
         t, mark = time.time(), table_mark()
         s["t key"] = t
@@ -42942,8 +43177,7 @@ def scenario_table_scroll():
         print(f"     {fmt}: Ctrl+End to the last row's rows answered: {s['latency']:.2f} s")
         s["counted"] = next((e for e in events(CURRENT["log"]) if e["event"] == "grid-reply" and e["detail"]["entry"] == "e1"
                              and e["detail"]["type"] == "counted" and e["t"] >= first["t"]), None)
-        cell = table_reply("e1", "cell", t, f"{fmt}: the last row's value", row=n - 1)
-        s["end"] = cell and grid_probe(st, f"{fmt} end")
+        s["end"] = grid_named(st, f"{fmt} end", "C1000000")
         if fmt == "Parquet":
             table_shot("table-scroll-end", mark)
         # The wheel: 30 steps up, past the rows already here.
@@ -42955,7 +43189,7 @@ def scenario_table_scroll():
             t = time.time()
             xdo("click", "--repeat", "30", "4")
             if grid_rows_after("e1", t, f"{fmt}: the wheel"):
-                s["wheel"] = grid_probe(st, f"{fmt} wheel")
+                s["wheel"] = grid_filled(st, f"{fmt} wheel")
 
     def drive(st):
         wid = window_id()
@@ -42978,11 +43212,11 @@ def scenario_table_scroll():
         g = s.get("end") or {}
         cells = grid_cells(g)
         last = n - 1
-        check(f"{label}: {fmt}: Ctrl+End shows the last row's values, numbered 1,000,000, named in the query bar",
+        check(f"{label}: {fmt}: Ctrl+End shows the last row's values, numbered 1,000,000, named in the name box",
               cells.get((last, 0)) == str(last) and cells.get((last, 1)) == f"name{last}"
               and cells.get((last, 2)) == str(last * 7 % 1000)
               and grid_cells(g, "row-number").get((last, None)) == "1000000" and g.get("name") == "C1000000"
-              and g.get("value") == str(last * 7 % 1000) and g.get("status") == f"1,000,000 rows · 3 columns · {fmt}",
+              and selected_text(g) == str(last * 7 % 1000) and g.get("status") == f"1,000,000 rows · 3 columns · {fmt}",
               ({k: v for k, v in cells.items() if k[0] == last}, g.get("name"), g.get("status")))
         lat = s.get("latency")
         check(f"{label}: {fmt}: the end's rows are answered within {bound} s of the key",
@@ -43003,7 +43237,7 @@ def scenario_table_scroll():
 
 
 # The extensions the Table card's picker shows (grid.md, OPENS_BY_ITSELF).
-TABLE_CARD_ONLY = ["csv", "parquet", "pq", "arrow", "ipc", "feather"]
+TABLE_CARD_ONLY = ["csv", "tsv", "parquet", "pq", "arrow", "ipc", "feather", "json"]
 
 
 def table_opened(entry, url, after, what):
@@ -43022,10 +43256,11 @@ def scenario_table_ways_in():
     2. Picked from the drop card: a click on New's launcher's drop card
        (e3), answered by the picker's hook with people.parquet, opens it
        in the grid there.
-    3. Picked from the Table card: a click on New's next launcher's Table
-       card (e5), the picker asked for table files only (the hook logs
-       the extensions it would show), answered with people.arrow, opens it
-       in the grid there.
+    3. Picked from the Table card ("Table", "CSV, TSV, Parquet or
+       Arrow"): a click on New's next launcher's Table
+       card (e5), the picker asked for table and JSON files only (the
+       hook logs the extensions it would show: .json among them),
+       answered with people.arrow, opens it in the grid there.
     4. Dropped on the address field: people.csv, from the drag source,
        onto e5's bar field, opens in the grid in e5's place.
     5. Followed from a local page: page.html, typed into a new lane (e7),
@@ -43095,6 +43330,8 @@ def scenario_table_ways_in():
             t = time.time()
             if not (handled(st, "bar", {"type": "new"}) and made_home("e5", t, "New's second launcher")):
                 return
+            seen["card name"] = next((i.get("name") for i in launcher_shows(st, TABLE_CARD, "table card name") or []
+                                      if i.get("mako") == TABLE_CARD and i.get("view") == "launcher"), None)
             t = click_drop_card(st, wid, "table card", card=TABLE_CARD)
             seen["asked"] = t and logged(is_event("launcher-message", entry="e5", message="OpenTable"),
                                          "the Table card's message", after=t)
@@ -43150,9 +43387,11 @@ def scenario_table_ways_in():
     check(f"{label}: a CSV dropped on the launcher opens in the grid", seen.get("dropped") is True and bool(seen.get("drop")))
     check(f"{label}: a Parquet file picked from the drop card opens in the grid", bool(seen.get("pick")))
     hook = (seen.get("hook") or {}).get("detail") or {}
-    check(f"{label}: the Table card asks for the picker showing table files only (CSV, Parquet, Arrow)",
+    check(f"{label}: the Table card asks for the picker showing table files only (CSV, TSV, Parquet, Arrow and JSON)",
           bool(seen.get("asked")) and hook.get("only") == TABLE_CARD_ONLY, hook)
     check(f"{label}: an Arrow file picked from the Table card opens in the grid", bool(seen.get("card")))
+    check(f"{label}: the Table card names the formats it opens, TSV among them",
+          seen.get("card name") == "Table CSV, TSV, Parquet or Arrow", seen.get("card name"))
     check(f"{label}: a CSV dropped on the address field opens in the grid", seen.get("field dropped") is True and bool(seen.get("field")))
     in_web = [e for e in ev if e["event"] == "page-load" and e["detail"]["url"] == url(csv)]
     check(f"{label}: a local page's link to a CSV opens it in the grid, in the page's place, never in the web view",
@@ -43163,40 +43402,52 @@ def scenario_table_ways_in():
 
 
 def scenario_table_json():
-    """W6 T4: a JSON file opens as text, and Open as Table shows it in the
-    grid (the Human, 2026-12-04), from the ☰ menu's View section (Linux's
-    View menu) and from the page's right-click menu.
+    """W6 T4 and W7: a JSON file opens by the best guess, a list of records
+    in the grid and anything else as text (the Human, 2026-12-19), and
+    switches either way: Open as Table and Open as Text, from the ☰ menu's
+    View section (one item, titled by the page's state) and from the
+    page's right-click menu.
 
-    1. people.json (newline-delimited) typed over the empty view (e1 in
-       row e2) loads in a web page's view, as text. Opened, the ☰ menu has
-       Open as Table enabled; chosen there, e1 opens in the grid on the
-       same address, its rows read, and the menu then greys it.
+    1. people.json (newline-delimited, its third line bringing `zone` then
+       `age`) typed over the empty view (e1 in row e2): its reader, asked
+       to guess, answers as-text, and it loads in a web page's view, as
+       text. The ☰ menu has Open as Table enabled; chosen there, e1 opens
+       in the grid on the same address, its columns id, name, zone, age
+       (the order first seen), and the menu's item is then Open as Text,
+       enabled; chosen, e1 is text again.
     2. people.csv typed in a new lane (e3) opens in the grid by itself;
        the ☰ menu greys Open as Table there.
     3. people.jsonl typed in a new lane (e5) loads as text; its
        right-click menu has Open as Table, which shows it in the grid.
     4. people.json typed again in e1's place: as text again (typing takes
-       the mark off).
-    5. Relaunched with e5 chosen as table and saved as a web page at its
-       file: address, its row selected: e5 opens as text, a web page's
-       view. A JSON page shown as a table keeps nothing of it in the saved
-       navigator, pending the Human's ruling on how a relaunch should
-       keep it (the coordinator, 2026-12-04).
+       the mark off, and the guess says text).
+    5. list.json, a pretty-printed array of two objects, typed in a new
+       lane (e7): in the grid by itself, never in a web page's view first;
+       the ☰ menu's item is Open as Text; the grid's right-click menu has
+       Open as Text, which shows it as text, where the ☰ menu's item is
+       Open as Table and the right-click menu's Open as Table shows the
+       grid again.
+    6. Relaunched (e5 and e7 last shown as tables, saved as web pages at
+       their file: addresses): nothing of the choice is kept (D232); each
+       page is guessed again as its row is selected: e5 (newline-delimited)
+       as text, its reader's one as-text, and e7 (a list) in the grid.
 
     The right-click menu has no Open as Table where it doesn't apply: on
     people.csv's grid (step 2; a menu comes up, but it is the grid view's
-    own, which our hook never sees, so no context-menu event is logged),
-    and, typed in e3's place after it, on a local HTML page (page.html)
-    and on a remote page whose address ends in .json
-    (https://public.test:8443/people.json, an HTML page from the test
-    server), whose menus are logged without it."""
+    own, which our hook, there only for a JSON file's grid, never sees, so
+    no context-menu event is logged), and, typed in e3's place after it,
+    on a local HTML page (page.html) and on a remote page whose address
+    ends in .json (https://public.test:8443/people.json, an HTML page from
+    the test server), whose menus are logged without it."""
     folder = table_folder()
     rows = '{"id":1,"name":"Ann"}\n{"id":2,"name":"Bo"}\n{"id":3,"name":"Cy"}\n'
     js, jl = folder / "people.json", folder / "people.jsonl"
-    js.write_text(rows)
+    js.write_text('{"id":1,"name":"Ann"}\n{"id":2,"name":"Bo"}\n{"id":3,"zone":"S","age":4,"name":"Cy"}\n')
     jl.write_text(rows)
     csv = folder / "people.csv"
     csv.write_text("id,name\n1,Ann\n")
+    listed = folder / "list.json"
+    listed.write_text('[\n  {"id": 1, "name": "Ann"},\n  {"id": 2, "name": "Bo"}\n]\n')
     (folder / "page.html").write_text("<!doctype html><title>plain page</title><p style=\"height:100vh\">plain</p>")
     url = lambda p: "file://" + str(p)
     remote = "https://public.test:8443/people.json"
@@ -43229,7 +43480,10 @@ def scenario_table_json():
 
     def menu_item(wid, what):
         _, items = open_menu_at(st_ref["st"], wid, "View", what)
-        return (items or {}).get("item-open-as-table")
+        item = (items or {}).get("item-open-as-table")
+        menus = [e for e in events(CURRENT["log"]) if e["event"] == "menus"][-1:]
+        title = next((i["title"] for e in menus for i in e["detail"]["items"] if i["command"] == "open-as-table"), None)
+        return item and {**item, "title": title}
 
     def close_menu(what):
         """Escape from View back to the top level, and again to close the
@@ -43253,6 +43507,7 @@ def scenario_table_json():
         if not handled(st, "bar", {"type": "navigate", "input": url(js)}):
             return
         seen["text"] = as_text("e1", js, t, "people.json")
+        seen["guessed text"] = table_reply("e1", "as-text", t, "people.json guessed as text")
         if not seen["text"]:
             return
         item = menu_item(wid, "on people.json")
@@ -43264,7 +43519,12 @@ def scenario_table_json():
         seen["menu grid"] = table_opened("e1", url(js), t, "people.json in the grid from the menu")
         seen["menu grid view"] = grid_probe(st, "json from the menu")
         seen["item after"] = menu_item(wid, "on people.json as a table")
-        close_menu("on people.json as a table")
+        r = (seen["item after"] or {}).get("rect")
+        if not r:
+            return
+        t = click_at(wid, r)
+        seen["menu text chose"] = logged(is_event("open-as-text", entry="e1"), "Open as Text from the menu", after=t)
+        seen["menu text"] = as_text("e1", js, t, "people.json as text from the menu")
         # 2. A CSV: in the grid by itself, the item greyed.
         t = time.time()
         if not (handled(st, "bar", {"type": "new"}) and made_home("e3", t, "New's launcher")):
@@ -43311,6 +43571,37 @@ def scenario_table_json():
         if not handled(st, "bar", {"type": "navigate", "input": url(js)}):
             return
         seen["again"] = as_text("e1", js, t, "people.json typed again")
+        # 5. A list of records typed in a new lane (e7): in the grid by
+        # itself; its right-click menu's Open as Text, then the text page's
+        # Open as Table.
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and made_home("e7", t, "New's third launcher")):
+            return
+        t, opened = table_typed(st, listed, "e7", "list.json")
+        seen["list"] = opened and opened["detail"]
+        seen["list pages"] = [e for e in events(CURRENT["log"]) if e["t"] >= t and e["event"] == "entry-opened" and e["detail"]["entry"] == "e7"]
+        seen["list item"] = menu_item(wid, "on list.json in the grid")
+        close_menu("on list.json in the grid")
+        before = visible_ids()
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "3")
+        if not wait_until(lambda: visible_ids() - before, "the grid's right-click menu on screen", x=True, alive=CURRENT.get("proc")):
+            return
+        seen["list right"] = labels(logged(lambda e: e["event"] == "context-menu", "the grid's right-click menu", after=t))
+        if not choose_menu_item("Open as Text", t):
+            return
+        seen["list text chose"] = logged(is_event("open-as-text", entry="e7"), "Open as Text from the grid's right-click menu", after=t)
+        seen["list text"] = as_text("e7", listed, t, "list.json as text")
+        seen["list text item"] = menu_item(wid, "on list.json as text")
+        close_menu("on list.json as text")
+        before = visible_ids()
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "3")
+        if not wait_until(lambda: visible_ids() - before, "the text page's right-click menu on screen", x=True, alive=CURRENT.get("proc")):
+            return
+        if not choose_menu_item("Open as Table", t):
+            return
+        seen["list table"] = table_opened("e7", url(listed), t, "list.json in the grid again")
         seen["end"] = True
 
     log = steps_run(None, drive, data_dir=data)
@@ -43318,15 +43609,36 @@ def scenario_table_json():
     label = "W6 table json"
     check(f"{label}: control: every step was reached", seen.get("end") is True, sorted(seen))
     check(f"{label}: a JSON file typed opens as text in a web page's view", bool(seen.get("text")))
+    check(f"{label}: newline-delimited JSON is guessed as no list of records: the reader says as-text, and the page shows text",
+          bool(seen.get("guessed text")) and bool(seen.get("text")))
     check(f"{label}: the ☰ menu's View section has Open as Table, enabled on a local JSON page shown as text",
           bool(seen.get("item")) and not (seen.get("item") or {}).get("disabled"), seen.get("item"))
     g = seen.get("menu grid view") or {}
     check(f"{label}: Open as Table from the menu shows the JSON page in the grid, on the same address",
           bool(seen.get("menu chose")) and bool(seen.get("menu grid")) and grid_cells(g).get((0, 1)) == "Ann",
           grid_cells(g))
-    check(f"{label}: the menu greys Open as Table on the page once it is a table, and on a CSV's grid",
-          (seen.get("item after") or {}).get("disabled") is True and (seen.get("csv item") or {}).get("disabled") is True
-          and bool(seen.get("csv")), (seen.get("item after"), seen.get("csv item")))
+    heads = [t for _, t in sorted((c, t) for (_, c), t in grid_cells(g, "name-text").items())]
+    check(f"{label}: newline-delimited JSON's columns are in the order first seen (a later line's new keys as it writes them)",
+          heads == ["id", "name", "zone", "age"], heads)
+    after = seen.get("item after") or {}
+    check(f"{label}: once the JSON page is a table the menu's item is Open as Text, enabled; it greys Open as Table on a CSV's grid",
+          after.get("disabled") is False and after.get("title") == "Open as Text"
+          and (seen.get("csv item") or {}).get("disabled") is True and bool(seen.get("csv")), (after, seen.get("csv item")))
+    check(f"{label}: Open as Text from the menu shows the JSON page as text again",
+          bool(seen.get("menu text chose")) and bool(seen.get("menu text")))
+    lo = seen.get("list") or {}
+    check(f"{label}: a list of records typed opens in the grid by itself, never as text first",
+          lo.get("columns") == 2 and [e["detail"]["kind"] for e in seen.get("list pages") or []] == ["table"],
+          (lo, [e["detail"].get("kind") for e in seen.get("list pages") or []]))
+    li = seen.get("list item") or {}
+    check(f"{label}: on it the ☰ menu offers Open as Text",
+          li.get("disabled") is False and li.get("title") == "Open as Text", li)
+    check(f"{label}: the JSON grid's right-click menu has Open as Text, which shows the file as text",
+          "Open as Text" in (seen.get("list right") or []) and bool(seen.get("list text chose")) and bool(seen.get("list text")),
+          seen.get("list right"))
+    lt = seen.get("list text item") or {}
+    check(f"{label}: shown as text, the ☰ menu offers Open as Table, and the text page's right-click Open as Table shows the grid again",
+          lt.get("disabled") is False and lt.get("title") == "Open as Table" and bool(seen.get("list table")), (lt, bool(seen.get("list table"))))
     csv_up, csv_menu = seen.get("csv right") or (False, None)
     check(f"{label}: a CSV's grid has a right-click menu with no Open as Table (none of ours: no context-menu logged)",
           csv_up and csv_menu is None, labels(csv_menu))
@@ -43350,12 +43662,15 @@ def scenario_table_json():
         t = time.time()
         if handled(st, "pane", {"type": "select", "row": "e6"}):
             again["text"] = as_text("e5", jl, t, "e5 after a relaunch")
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e8"}):
+            again["list"] = table_opened("e7", url(listed), t, "e7 after a relaunch")
         again["end"] = True
 
     log2 = steps_run(None, relaunch, data_dir=data)
-    tables = [e for e in events(log2) if e["event"] == "entry-opened" and e["detail"].get("kind") == "table"]
-    check(f"{label}: relaunched, a JSON page shown as a table opens as text (pending the Human's ruling)",
-          bool(again.get("text")) and tables == [], tables)
+    texts = [e["detail"]["entry"] for e in events(log2) if e["event"] == "grid-reply" and e["detail"]["type"] == "as-text"]
+    check(f"{label}: relaunched, nothing of the choice is kept: each JSON page is guessed again, newline-delimited as text, a list of records in the grid",
+          again.get("end") is True and bool(again.get("text")) and texts == ["e5"] and bool(again.get("list")), (texts, sorted(again)))
 
 
 def scenario_table_from_page():
@@ -43658,6 +43973,2197 @@ def scenario_local_links_anywhere():
              and str(e["detail"].get("url", "")).startswith(("file:", "mako-md:"))]
     check(f"{label}: a web page's clicked link to a local HTML or .md file opens nothing local",
           bool(seen.get("web x")) and bool(seen.get("web n")) and local == [], local)
+
+
+def grid_header_click(wid, grid, col, what):
+    """A real click on column `col`'s header (its name) in `grid` (a
+    probe); the time before, or None if it isn't drawn."""
+    item = grid_item(grid, "name", None, col)
+    if not item:
+        check(f"tables: control: {what}: header {col} is drawn to click", False, sorted(grid_cells(grid, "name")))
+        return None
+    t = time.time()
+    r = item["rect"]
+    xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    return t
+
+
+def grid_sorted(st, entry, after, what, kind="sorted"):
+    """Waits for the reader's answer to a sort or filter (`kind`: sorted,
+    sort-refused, filtered, filter-failed or filter-refused) after
+    `after`; for sorted and filtered, also for the rows the page then asks
+    for, and probes the grid once the selected cell is drawn. Returns
+    {"reply": its detail, and for sorted and filtered "grid": the probe,
+    "t": when the rows were answered}, or None."""
+    reply = table_reply(entry, kind, after, f"{what}: {kind}")
+    if not reply or kind not in ("sorted", "filtered"):
+        return reply and {"reply": reply["detail"]}
+    rows = grid_rows_after(entry, reply["t"], what)
+    if not rows:
+        return None
+    g = next((g for g in (grid_probe(st, f"{what} {k}") for k in range(40))
+              if g and g.get("busy") == "" and (reply["detail"].get("rows") == 0 or selected_text(g) is not None)), None)
+    return g and {"reply": reply["detail"], "grid": g, "t": rows["t"]}
+
+
+def grid_column(grid, col, count):
+    """Column `col`'s cells in rows 0 to count - 1, as drawn (None where not)."""
+    cells = grid_cells(grid)
+    return [cells.get((r, col)) for r in range(count)]
+
+
+def grid_labels(grid):
+    """Each drawn header button's accessible name: {col: aria-label}."""
+    return {i["col"]: i.get("label") for i in (grid or {}).get("items", []) if i["mako"] == "sort-button"}
+
+
+def letters_of(c):
+    """Column c's letters, as the page names it (A, B, ... Z, AA)."""
+    s, n = "", c + 1
+    while n > 0:
+        s = chr(65 + (n - 1) % 26) + s
+        n = (n - 1) // 26
+    return s
+
+
+def grid_marks(grid):
+    """Each drawn header's mark and aria-sort: {col: (mark, aria-sort)}."""
+    marks = grid_cells(grid, "sort-mark")
+    return {c: (marks.get((None, c), ""), (grid_item(grid, "name", None, c) or {}).get("sort")) for _, c in grid_cells(grid, "name")}
+
+
+# Five rows: n has an empty cell, two 9s, and 10 and 100 (which sort
+# before 9 as text); name and city have ties for a second key to order.
+SORT_CSV = "n,name,city\n10,bo,Oslo\n9,ann,Lima\n,cy,Rome\n100,ann,Oslo\n9,dee,Lima\n"
+
+
+def scenario_table_sort():
+    """W7 T3 (D258, D257): every header sorts, a click cycling its column.
+
+    SORT_CSV, typed over the empty view, A1 (n = 10) selected. Real clicks
+    on n's header: ascending (9, 9, 10, 100, then the empty cell: numbers,
+    not text), its mark ▲ and aria-sort ascending; descending (100, 10, 9,
+    9, the empty cell still last), ▼; unsorted, the file's order and no
+    mark. Each time the selection stays on 10's row (A3, A2, A1). Then city
+    and name, in that order: a two-column sort, city's ties ordered by
+    name, the marks ▲1 on city and ▲2 on name, aria-sort on city alone,
+    and the buttons named "city, sorted ascending, 1st" and "name, sorted
+    ascending, 2nd" (n's, sorted alone, "n, sorted ascending", then
+    "descending"). Relaunched, the table opens unsorted, no header marked
+    (a sort isn't kept)."""
+    folder = table_folder()
+    path = folder / "sort.csv"
+    path.write_text(SORT_CSV)
+    data = WORK / f"table-sort-data-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=5)
+                and grid_named(st, "sort A1", "A1")):
+            return
+        g = seen["before"] = grid_probe(st, "sort before")
+        for step, col in [("asc", 0), ("desc", 0), ("off", 0), ("city", 2), ("city name", 1)]:
+            t = grid_header_click(wid, g, col, step)
+            if t is None:
+                return
+            s = seen[step] = grid_sorted(st, "e1", t, f"sort {step}")
+            if not s:
+                return
+            g = s["grid"]
+        seen["end"] = True
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            opened = logged(is_event("entry-opened", entry="e1", kind="table"), "e1 a table after a relaunch", after=t)
+            if opened and table_reply("e1", "rows", t, "its rows after a relaunch"):
+                seen["again"] = grid_probe(st, "sort relaunched")
+
+    steps_run(None, drive, data_dir=data)
+    steps_run(None, relaunch, data_dir=data)
+    label = "W7 table sort"
+    check(f"{label}: control: every header was clicked", seen.get("end") is True, sorted(seen))
+    file_n = ["10", "9", "", "100", "9"]
+    none = {0: ("", None), 1: ("", None), 2: ("", None)}
+    b = seen.get("before") or {}
+    check(f"{label}: control: before a sort, the file's order and no header marked",
+          grid_column(b, 0, 5) == file_n and grid_marks(b) == none, (grid_column(b, 0, 5), grid_marks(b)))
+    for step, keys, n, marks, name, value in [
+        ("asc", [{"column": 0, "descending": False}], ["9", "9", "10", "100", ""],
+         {**none, 0: ("▲", "ascending")}, "A3", "10"),
+        ("desc", [{"column": 0, "descending": True}], ["100", "10", "9", "9", ""],
+         {**none, 0: ("▼", "descending")}, "A2", "10"),
+        ("off", [], file_n, none, "A1", "10"),
+    ]:
+        s = seen.get(step) or {}
+        g = s.get("grid") or {}
+        check(f"{label}: header n, click {['asc', 'desc', 'off'].index(step) + 1}: "
+              f"{ {'asc': 'ascending, as numbers, the empty cell last', 'desc': 'descending, the empty cell still last', 'off': 'unsorted, the file order'}[step] }; "
+              f"its mark {marks[0][0] or 'none'}; the selected row's value stays selected",
+              (s.get("reply") or {}).get("keys") == keys and grid_column(g, 0, 5) == n and grid_marks(g) == marks
+              and g.get("name") == name and selected_text(g) == value,
+              ((s.get("reply") or {}).get("keys"), grid_column(g, 0, 5), grid_marks(g), g.get("name"), selected_text(g)))
+    s = seen.get("city name") or {}
+    g = s.get("grid") or {}
+    rows = [[grid_cells(g).get((r, c)) for c in range(3)] for r in range(5)]
+    check(f"{label}: two headers sorted together: city, then name within it, numbered 1 and 2 in that order",
+          (s.get("reply") or {}).get("keys") == [{"column": 2, "descending": False}, {"column": 1, "descending": False}]
+          and rows == [["9", "ann", "Lima"], ["9", "dee", "Lima"], ["100", "ann", "Oslo"], ["10", "bo", "Oslo"], ["", "cy", "Rome"]]
+          and grid_marks(g) == {0: ("", None), 1: ("▲2", None), 2: ("▲1", "ascending")},
+          ((s.get("reply") or {}).get("keys"), rows, grid_marks(g)))
+    check(f"{label}: aria-sort is on the first sorted header alone; each button's name says its sort and its place",
+          grid_labels(g) == {0: "n", 1: "name, sorted ascending, 2nd", 2: "city, sorted ascending, 1st"}
+          and grid_labels((seen.get("asc") or {}).get("grid")).get(0) == "n, sorted ascending"
+          and grid_labels((seen.get("desc") or {}).get("grid")).get(0) == "n, sorted descending",
+          (grid_labels(g), grid_labels((seen.get("asc") or {}).get("grid"))))
+    a = seen.get("again") or {}
+    check(f"{label}: a sort isn't kept over a restart: relaunched, the file's order and no header marked",
+          grid_column(a, 0, 5) == file_n and grid_marks(a) == none, (grid_column(a, 0, 5), grid_marks(a)))
+
+
+def scenario_table_sort_keys():
+    """W7 T3: the headers by the keyboard.
+
+    SORT_CSV, opened from the bar, which hands the grid's view the
+    keyboard: Tab reaches the filter field, Tab again the first header's
+    button and Tab again the second's; Enter on it sorts its
+    column ascending, Space descending, Enter again unsorts it, each as a
+    click does (the reader's keys, the mark), the focus staying on it.
+    Then a file of 40 columns: Tab 36 times (the filter field first)
+    brings the focus to header 34, out of view at first, and the grid scrolls to it: once the rows
+    for the columns scrolled to are asked for and answered, its letter,
+    header and cell are drawn. If they never are, the check says where
+    the focus and the keyboard are (a focus on header 34 with the grid
+    left at columns 15-29 was how the strip's lost scroll showed).
+
+    No click gives the view the keyboard: WebKit can hand a press to the
+    page after keys typed after it (a press into the query bar reached
+    the page about 0.6 and 1.1 s after GTK had it, in two logged runs,
+    after Enter), and a press there takes the focus off the header, as
+    any click on the page's ground does.
+
+    The far check waits for the focus on header 34 before it waits for
+    the rows that show it (a probe could land before the last Tab). Then
+    the wide file again: a real click on the first header only partly in
+    view (the page's right edge from the arrangement) sorts that column,
+    so whatever scrolling the press's focus causes doesn't lose the click
+    (whether WebKitGTK focuses a button on a press isn't checked here)."""
+    folder = table_folder()
+    path = folder / "keys.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "A1 first", "A1")):
+            return
+        if not logged(is_event("focus", page="e1"), "the grid's view given the keyboard", after=t):
+            return
+        xdo("key", "Tab")
+        seen["tab 0"] = next((g for g in (grid_probe(st, f"keys tab 0 {k}") for k in range(40))
+                              if (g or {}).get("active") == "filter"), None)
+        if not seen["tab 0"]:
+            return
+        for n in (1, 2):
+            xdo("key", "Tab")
+            seen[f"tab {n}"] = focused = next(
+                (g for g in (grid_probe(st, f"keys tab {n} {k}") for k in range(20))
+                 if any(i.get("focused") and i["col"] == n - 1 for i in (g or {}).get("items", []))), None)
+            if not focused:
+                return
+        for step, key in [("enter", "Return"), ("space", "space"), ("enter again", "Return")]:
+            t = time.time()
+            xdo("key", key)
+            s = seen[step] = grid_sorted(st, "e1", t, f"keys {step}")
+            if not s:
+                return
+
+    wide = folder / "wide.csv"
+    cols = 40
+    wide.write_text(",".join(f"column{c}" for c in range(cols)) + "\n" + ",".join(str(c) for c in range(cols)) + "\n")
+
+    def far(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, wide, "e1", wide.name)
+        if not (opened and table_reply("e1", "rows", t, "the wide file's rows") and grid_named(st, "A1 first", "A1")):
+            return
+        seen["far before"] = grid_probe(st, "far before")
+        if not logged(is_event("focus", page="e1"), "the wide grid's view given the keyboard", after=t):
+            return
+        target = cols - 6
+        t = time.time()
+        for _ in range(cols - 4):
+            xdo("key", "Tab")
+        on = next((g for g in (grid_probe(st, f"far focus {k}") for k in range(30))
+                   if (g or {}).get("active") == "sort-button"
+                   and any(i.get("focused") and i["col"] == target for i in (g or {}).get("items", []))), None)
+        ask = on and logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("right", 0) > target,
+                            "the far columns' cells asked for", after=t)
+        if not ask:
+            st.send("focus-probe", "far lost")
+            seen["far lost"] = grid_probe(st, "far lost")
+            seen["far keyboard"] = logged(lambda e: e["event"] == "focus-probe" and e["detail"]["label"] == "far lost", "where the keyboard is")
+        answered = ask and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "rows"
+                                  and e["detail"]["seq"] >= ask["detail"]["seq"], "the far columns' cells answered", after=ask["t"])
+        if answered:
+            seen["far"] = grid_probe(st, "far drawn")
+
+    def partial(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, wide, "e1", wide.name)
+        if not (opened and table_reply("e1", "rows", t, "the wide file's rows") and grid_named(st, "A1 first", "A1")):
+            return
+        g = seen["partial before"] = grid_probe(st, "partial before")
+        heads = [i for i in (g or {}).get("items", []) if i["mako"] == "name"]
+        page = arranged_pages([e["detail"] for e in events(CURRENT["log"]) if e["event"] == "arrange"][-1])[0]
+        right = page[0] + page[2]
+        cut = next((i for i in sorted(heads, key=lambda i: i["col"]) if i["rect"][0] + i["rect"][2] > right + 1), None)
+        if not cut:
+            check("tables: control: a header is drawn only partly in view", False, (right, [(i["col"], i["rect"]) for i in heads]))
+            return
+        seen["partial col"] = cut["col"]
+        r = cut["rect"]
+        x = (r[0] + min(r[0] + r[2], right)) / 2
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(int(x)), str(int(r[1] + r[3] / 2)), "click", "1")
+        seen["partial"] = table_reply("e1", "sorted", t, "the partly shown header's sort")
+
+    steps_run(None, drive)
+    steps_run(None, far)
+    steps_run(None, partial)
+    label = "W7 table sort keys"
+    focus = lambda g: [(i["mako"], i["col"]) for i in (g or {}).get("items", []) if i.get("focused")]
+    check(f"{label}: Tab reaches the filter field, Tab again the first header's button, and Tab again the next",
+          (seen.get("tab 0") or {}).get("active") == "filter"
+          and focus(seen.get("tab 1")) == [("sort-button", 0)] and focus(seen.get("tab 2")) == [("sort-button", 1)],
+          ((seen.get("tab 0") or {}).get("active"), focus(seen.get("tab 1")), focus(seen.get("tab 2"))))
+    b, f = seen.get("far before") or {}, seen.get("far") or {}
+    target = cols - 6
+    check(f"{label}: Tab to a header out of view scrolls the grid to it: its column's letter, header and cells are drawn",
+          target not in {c for _, c in grid_cells(b, "letter")} and focus(f) == [("sort-button", target)]
+          and grid_cells(f, "letter").get((None, target)) == letters_of(target)
+          and grid_cells(f, "name").get((None, target)) == f"column{target}" and grid_cells(f).get((0, target)) == str(target),
+          (sorted(c for _, c in grid_cells(b, "letter")), focus(f), sorted(c for _, c in grid_cells(f, "letter")),
+           focus(seen.get("far lost")), sorted(c for _, c in grid_cells(seen.get("far lost"), "letter")),
+           (seen.get("far lost") or {}).get("active"), (seen.get("far lost") or {}).get("document"),
+           (seen.get("far keyboard") or {}).get("detail", {}).get("keyboard")))
+    c = seen.get("partial col")
+    check(f"{label}: a click on a header only partly in view sorts its column",
+          isinstance(c, int) and ((seen.get("partial") or {}).get("detail") or {}).get("keys") == [{"column": c, "descending": False}],
+          (c, (seen.get("partial") or {}).get("detail")))
+    for step, keys, mark in [("enter", [{"column": 1, "descending": False}], ("▲", "ascending")),
+                             ("space", [{"column": 1, "descending": True}], ("▼", "descending")),
+                             ("enter again", [], ("", None))]:
+        s = seen.get(step) or {}
+        g = s.get("grid") or {}
+        check(f"{label}: {step.split()[0].capitalize()} on the focused header cycles it as a click does ({mark[1] or 'unsorted'})",
+              (s.get("reply") or {}).get("keys") == keys and grid_marks(g).get(1) == mark and focus(g) == [("sort-button", 1)],
+              ((s.get("reply") or {}).get("keys"), grid_marks(g).get(1), focus(g)))
+
+
+def scenario_table_sort_refused():
+    """W7 T3 (D256): a sort refused for memory is a notice, and the grid
+    stays unsorted.
+
+    With MAKO_TEST_AVAILABLE_MEMORY=1 (one byte available), a click on a
+    header of SORT_CSV (big.csv) is answered sort-refused, with the
+    notice "A table couldn't be sorted", acknowledge-only, its text "big.csv
+    is too large to sort or filter in the memory available now.", and the
+    bell counts it; the grid keeps the file's order and no header is
+    marked."""
+    folder = table_folder()
+    path = folder / "big.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "A1 first", "A1")):
+            return
+        t = grid_header_click(wid, grid_probe(st, "refused before"), 0, "refused")
+        if t is None:
+            return
+        seen["refused"] = grid_sorted(st, "e1", t, "refused", kind="sort-refused")
+        seen["notice"] = logged(is_event("notice-added", kind="table-not-sorted"), "the refusal's notice", after=t)
+        seen["bell"] = bell_at(t, 1, "the bell to count 1")
+        seen["after"] = grid_probe(st, "refused after")
+
+    steps_run(None, drive, extra={"MAKO_TEST_AVAILABLE_MEMORY": "1"})
+    label = "W7 table sort refused"
+    text = "big.csv is too large to sort or filter in the memory available now."
+    n = (seen.get("notice") or {}).get("detail") or {}
+    check(f"{label}: with too little memory the reader refuses the sort, and says so in an acknowledge-only notice",
+          ((seen.get("refused") or {}).get("reply") or {}).get("message") == text
+          and n.get("detail") == text and n.get("title") == "A table couldn't be sorted" and n.get("acknowledge") is True
+          and bool(seen.get("bell")), (seen.get("refused"), n))
+    g = seen.get("after") or {}
+    check(f"{label}: the grid stays unsorted: the file's order, no header marked",
+          grid_column(g, 0, 5) == ["10", "9", "", "100", "9"] and grid_marks(g) == {0: ("", None), 1: ("", None), 2: ("", None)},
+          (grid_column(g, 0, 5), grid_marks(g)))
+
+
+def scenario_table_sort_scroll():
+    """W7 T3: a sorted table of a million rows pages in its sorted order.
+
+    table-scroll's CSV of 1,000,000 rows (id, name, score) and the same as
+    Parquet, each sorted by id with two real clicks (ascending, then
+    descending), A1 (id 0) selected. Each click's time to its rows and
+    cell answered is printed (a measurement of this run, not a check; the
+    first includes the whole read). Descending, the selection follows id
+    0 to the last row, numbered 1,000,000; Ctrl+Home shows the file's last
+    row first; and 30 wheel steps down draw the rows below in the sorted
+    order (row r holds id 999,999 - r).
+
+    Then the CSV again, B3 selected by a click: a click on name's header,
+    and Down as soon as the sort is asked for. While it runs the bar says
+    Sorting…; once answered it says nothing, and the selection is B4,
+    where Down put it, not where name2's row went."""
+    folder = table_folder()
+    n = 1_000_000
+    csv = folder / "million.csv"
+    with open(csv, "w") as f:
+        f.write("id,name,score\n")
+        f.writelines(f"{r},name{r},{r * 7 % 1000}\n" for r in range(n))
+    pq = table_convert(csv, folder / "million.parquet")
+    seen = {}
+
+    def run_one(st, wid, fmt, path):
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, f"{fmt}: the first rows")
+                and grid_named(st, f"{fmt}: A1", "A1")):
+            return
+        g = grid_probe(st, f"{fmt} sort scroll before")
+        s = seen[fmt] = {}
+        for step in ("asc", "desc"):
+            t = grid_header_click(wid, g, 0, f"{fmt} {step}")
+            got = t and grid_sorted(st, "e1", t, f"{fmt} {step}")
+            if not got:
+                return
+            s[step], g = got["reply"], got["grid"]
+            s[f"t {step}"] = got["t"] - t
+        s["end"] = g
+        t = time.time()
+        xdo("key", "ctrl+Home")
+        top = grid_rows_after("e1", t, f"{fmt}: Ctrl+Home")
+        s["top"] = g = top and grid_named(st, f"{fmt} sorted top", "A1")
+        item = grid_item(g, "cell", 0, 1)
+        if item:
+            r = item["rect"]
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + 100)))
+            t = time.time()
+            xdo("click", "--repeat", "30", "5")
+            if grid_rows_after("e1", t, f"{fmt}: the wheel"):
+                s["wheel"] = grid_filled(st, f"{fmt} sorted wheel")
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        for fmt, path in (("CSV", csv), ("Parquet", pq)):
+            if path is not None:
+                run_one(st, wid, fmt, path)
+        moved(st, wid)
+        seen["done"] = True
+
+    def moved(st, wid):
+        t, opened = table_typed(st, csv, "e1", "million.csv again")
+        if not (opened and table_reply("e1", "rows", t, "its first rows") and grid_named(st, "A1 first", "A1")):
+            return
+        g = grid_probe(st, "moved before")
+        t = grid_click(wid, g, 2, 1)
+        if t is None or not grid_named(st, "B3 clicked", "B3"):
+            return
+        t = grid_header_click(wid, g, 1, "moved")
+        if t is None or not logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and e["detail"].get("sort") == 1,
+                                   "the sort by name asked for", after=t):
+            return
+        xdo("key", "Down")
+        m = seen["moved"] = {"busy": grid_probe(st, "moved busy")}
+        reply = table_reply("e1", "sorted", t, "the sort by name")
+        rows = reply and grid_rows_after("e1", reply["t"], "the rows after it")
+        m["reply"] = reply and reply["detail"]
+        m["after"] = rows and grid_named(st, "moved after", "B4")
+
+    try:
+        steps_run(None, drive)
+    finally:
+        for f in folder.iterdir():
+            f.unlink()
+    label = "W7 table sort scroll"
+    check(f"{label}: control: both files were sorted and scrolled", seen.get("done") is True and "CSV" in seen and "Parquet" in seen,
+          sorted(seen))
+    last = n - 1
+    m = seen.get("moved") or {}
+    a = m.get("after") or {}
+    check(f"{label}: while a first sort runs the bar says Sorting…, and a selection moved meanwhile stays where it was moved",
+          (m.get("busy") or {}).get("busy") == "Sorting…" and a.get("busy") == ""
+          and isinstance((m.get("reply") or {}).get("row"), int) and m["reply"]["row"] != 3 and a.get("name") == "B4",
+          ((m.get("busy") or {}).get("busy"), m.get("reply"), a.get("busy"), a.get("name")))
+    for fmt in ("CSV", "Parquet"):
+        s = seen.get(fmt) or {}
+        for step in ("asc", "desc"):
+            if f"t {step}" in s:
+                print(f"     {fmt}: the {step} click to its rows and cell answered: {s[f't {step}']:.2f} s")
+        g = s.get("end") or {}
+        cells = grid_cells(g)
+        check(f"{label}: {fmt}: sorted by id descending, the selected row (A1, id 0) follows its data to the end, numbered 1,000,000",
+              (s.get("desc") or {}).get("keys") == [{"column": 0, "descending": True}] and (s.get("desc") or {}).get("row") == last
+              and cells.get((last, 0)) == "0" and cells.get((last, 1)) == "name0"
+              and grid_cells(g, "row-number").get((last, None)) == "1000000" and g.get("name") == "A1000000" and selected_text(g) == "0",
+              (s.get("desc"), {k: v for k, v in cells.items() if k[0] == last}, g.get("name"), selected_text(g)))
+        top = grid_cells(s.get("top") or {})
+        check(f"{label}: {fmt}: Ctrl+Home pages to the sorted top: the file's last row first",
+              top.get((0, 0)) == str(last) and top.get((0, 1)) == f"name{last}" and top.get((1, 0)) == str(last - 1)
+              and selected_text(s.get("top")) == str(last),
+              {k: v for k, v in top.items() if k[0] < 2})
+        w = s.get("wheel") or {}
+        rows_w = sorted({r for r, _ in grid_cells(w)})
+        check(f"{label}: {fmt}: 30 wheel steps down from the top draw the rows below it in the sorted order",
+              bool(rows_w) and rows_w[-1] > 40 and all(grid_cells(w).get((r, 0)) == str(last - r) for r in rows_w),
+              rows_w[:2] + rows_w[-2:])
+
+
+def grid_filter_typed(st, wid, g, text, what, replace=False):
+    """Clicks the filter field (from probe `g`), waits for its focus (a
+    first click in a view just opened can reach its page a second or more
+    after GTK has it), types `text` (after Ctrl+A, with `replace`), waits
+    until the field holds it, and presses Enter. Returns the time before
+    Enter, or None."""
+    r = (g or {}).get("filter_rect")
+    if not r:
+        check(f"tables: control: {what}: the filter field is drawn", False, g and sorted(g))
+        return None
+    # A field that has the focus already (the page gives it back after a
+    # choice) isn't clicked: a click WebKit hands the page late would land
+    # after Ctrl+A and undo its selection.
+    if (grid_probe(st, f"{what} has focus") or {}).get("active") != "filter":
+        click_at(wid, r)
+    # click_at leaves the pointer at (600, 780), outside a window made
+    # narrower, where the keys would follow it: back over the field.
+    xdo("mousemove", "--window", wid, str(int(r[0] + 4)), str(int(r[1] + r[3] / 2)))
+    if not next((p for p in (grid_probe(st, f"{what} focus {k}") for k in range(150)) if (p or {}).get("active") == "filter"), None):
+        check(f"tables: control: {what}: the filter field has the focus", False)
+        return None
+    if replace:
+        xdo("key", "ctrl+a")
+    xdo("type", text)
+    typed = [None]
+    if not next((p for p in (grid_probe(st, f"{what} typed {k}") for k in range(150)) if typed.__setitem__(0, (p or {}).get("filter"))
+                 or typed[0] == text), None):
+        check(f"tables: control: {what}: the filter field holds what was typed", False, (text, typed[0]))
+        return None
+    t = time.time()
+    xdo("key", "Return")
+    return t
+
+
+def scenario_table_filter():
+    """W7 T4 (D254, D255, D257): the query bar is the filter field.
+
+    SORT_CSV (n, name, city). A click in the field and
+    `n >= 10 OR name = 'dee'`, Enter: the reader keeps 3 of the 5 rows
+    (numbers compared as numbers: 10 and 100, and dee's 9), the grid shows
+    them in the file's order numbered 1 to 3, and the status says
+    "3 of 5 rows". A click on n's header sorts within the filter (9, 10,
+    100), still 3 of 5. Then `town = 'Oslo'`, Enter: the reader answers
+    filter-failed, the bar says "there is no column named town", and the
+    grid and status are unchanged. Then `n IN (1, 2) AND name = 'a'`: its
+    longer message is shown whole (wrapped under the bar, nothing cut or
+    scrolled out of sight). Escape: the field and the message are
+    cleared, the filter with them: all 5 rows, still sorted by n
+    (9, 9, 10, 100, the empty cell last), "5 rows". Relaunched, the field
+    is empty and every row is shown (a filter isn't kept)."""
+    folder = table_folder()
+    path = folder / "filter.csv"
+    path.write_text(SORT_CSV)
+    data = WORK / f"table-filter-data-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=5)
+                and grid_named(st, "filter A1", "A1")):
+            return
+        g = grid_probe(st, "filter before")
+        t = grid_filter_typed(st, wid, g, "n >= 10 OR name = 'dee'", "filter")
+        s = seen["filter"] = t and grid_sorted(st, "e1", t, "filter", kind="filtered")
+        if not s:
+            return
+        t = grid_header_click(wid, s["grid"], 0, "filter sort")
+        s = seen["sort"] = t and grid_sorted(st, "e1", t, "filter sort")
+        if not s:
+            return
+        t = grid_filter_typed(st, wid, s["grid"], "town = 'Oslo'", "filter error", replace=True)
+        s = seen["error"] = t and grid_sorted(st, "e1", t, "filter error", kind="filter-failed")
+        if not s:
+            return
+        seen["error grid"] = next((p for p in (grid_probe(st, f"filter error shown {k}") for k in range(40))
+                                   if (p or {}).get("note")), None)
+        t = grid_filter_typed(st, wid, seen["error grid"], "n IN (1, 2) AND name = 'a'", "filter long error", replace=True)
+        s = seen["long error"] = t and grid_sorted(st, "e1", t, "filter long error", kind="filter-failed")
+        if not s:
+            return
+        seen["long error grid"] = next((p for p in (grid_probe(st, f"filter long error shown {k}") for k in range(40))
+                                        if (p or {}).get("note") == s["reply"].get("message")), None)
+        t = time.time()
+        xdo("key", "Escape")
+        seen["escape"] = grid_sorted(st, "e1", t, "filter escape", kind="filtered")
+        seen["end"] = True
+
+    def relaunch(st):
+        if not bar_ready():
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            opened = logged(is_event("entry-opened", entry="e1", kind="table"), "e1 a table after a relaunch", after=t)
+            if opened and table_reply("e1", "counted", t, "counted after a relaunch", rows=5):
+                seen["again"] = grid_named(st, "filter relaunched", "A1")
+
+    steps_run(None, drive, data_dir=data)
+    steps_run(None, relaunch, data_dir=data)
+    label = "W7 table filter"
+    check(f"{label}: control: the filter, the sort, the error and Escape were each answered", seen.get("end") is True, sorted(seen))
+    rows = lambda g, n: [[grid_cells(g).get((r, c)) for c in range(3)] for r in range(n)]
+    f = seen.get("filter") or {}
+    g = f.get("grid") or {}
+    kept = [["10", "bo", "Oslo"], ["100", "ann", "Oslo"], ["9", "dee", "Lima"]]
+    check(f"{label}: a filter typed in the bar keeps the rows it matches, numbers as numbers, in the file's order, numbered 1 to 3",
+          (f.get("reply") or {}).get("rows") == 3 and (f.get("reply") or {}).get("total") == 5 and rows(g, 4)[:3] == kept
+          and grid_cells(g).get((3, 0)) is None and grid_cells(g, "row-number") == {(0, None): "1", (1, None): "2", (2, None): "3"},
+          (f.get("reply"), rows(g, 4), grid_cells(g, "row-number")))
+    check(f"{label}: the status says N of M rows", g.get("status") == "3 of 5 rows · 3 columns · CSV", g.get("status"))
+    s = seen.get("sort") or {}
+    sg = s.get("grid") or {}
+    check(f"{label}: a header sorts within the filter",
+          (s.get("reply") or {}).get("keys") == [{"column": 0, "descending": False}]
+          and rows(sg, 3) == [["9", "dee", "Lima"], ["10", "bo", "Oslo"], ["100", "ann", "Oslo"]]
+          and sg.get("status") == "3 of 5 rows · 3 columns · CSV", (rows(sg, 3), sg.get("status")))
+    e = seen.get("error") or {}
+    eg = seen.get("error grid") or {}
+    check(f"{label}: a filter naming no column is answered in the bar, and nothing else changes",
+          (e.get("reply") or {}).get("message") == "there is no column named town" and eg.get("note") == "there is no column named town"
+          and eg.get("filter") == "town = 'Oslo'" and rows(eg, 3) == rows(sg, 3) and eg.get("status") == sg.get("status"),
+          (e.get("reply"), eg.get("note"), eg.get("filter"), rows(eg, 3), eg.get("status")))
+    le = seen.get("long error") or {}
+    lg = seen.get("long error grid") or {}
+    check(f"{label}: a long message is shown whole, wrapped under the bar, not cut",
+          bool((le.get("reply") or {}).get("message")) and lg.get("note") == le["reply"]["message"]
+          and len(lg["note"]) > 80 and lg.get("note_whole") is True,
+          ((le.get("reply") or {}).get("message"), lg.get("note_whole")))
+    x = seen.get("escape") or {}
+    xg = x.get("grid") or {}
+    check(f"{label}: Escape clears the field, its message and the filter; the sort stays",
+          (x.get("reply") or {}).get("rows") == 5 and xg.get("filter") == "" and xg.get("note") == ""
+          and grid_column(xg, 0, 5) == ["9", "9", "10", "100", ""] and xg.get("status") == "5 rows · 3 columns · CSV",
+          (x.get("reply"), xg.get("filter"), xg.get("note"), grid_column(xg, 0, 5), xg.get("status")))
+    a = seen.get("again") or {}
+    check(f"{label}: a filter isn't kept over a restart: relaunched, the field is empty and every row shown",
+          a.get("filter") == "" and grid_column(a, 0, 5) == ["10", "9", "", "100", "9"] and a.get("status") == "5 rows · 3 columns · CSV",
+          (a.get("filter"), grid_column(a, 0, 5), a.get("status")))
+
+
+QUERIES_CSV = "Amount,City\n5,Oslo\n50,Lima\n7,5\n"
+
+
+def grid_until(st, label, pred, tries=60):
+    """Probes the grid until `pred` holds of the probe; that probe, or None."""
+    return next((p for p in (grid_probe(st, f"{label} {k}") for k in range(tries)) if p and pred(p)), None)
+
+
+def suggested(g):
+    """The suggestions a probe shows: (text, fits, reason) of each, in order."""
+    return [(i["text"], i["fits"], i["reason"]) for i in (((g or {}).get("suggest") or {}).get("items") or [])]
+
+
+def queries_saved(data):
+    """The texts queries.toml holds, oldest first, or None without the file."""
+    f = data / "queries.toml"
+    if not f.exists():
+        return None
+    import tomllib
+    return [q["text"] for q in tomllib.loads(f.read_text()).get("query", [])]
+
+
+def scenario_table_queries():
+    """W7 T6: every filter that runs is a saved query, offered on every table.
+
+    Run 1, SORT_CSV (n, name, city): `n >= 10`, Enter, runs and is saved
+    (queries.toml holds it). `town = 1` fails and `city = 5` is asked about
+    (city holds text): neither is saved. Compare as text runs the rewritten
+    `city = '5'`, which is saved, not the text typed. `city = 'Oslo'` is
+    saved too. Then QUERIES_CSV (Amount, City) in the same page: Down in
+    the empty field opens the list, a combobox's listbox, the first item
+    active: those that fit this table first, most recent first
+    (`city = 'Oslo'`, `city = '5'`: City in any case), then `n >= 10`,
+    greyed, with "there is no column named n". Down, Enter: runs
+    `city = '5'` (1 of 3 rows), which moves to the most recent. Typed
+    `oslo`, the list holds `city = 'Oslo'` alone; a click on it runs it. The
+    field emptied, a click on `n >= 10`'s × removes it at once (the file
+    no longer holds it) and the message line says so with Undo, the
+    query's text in it isolated for direction (a <bdi>); Undo puts
+    it back where it was. Down and Shift+Delete removes the active one
+    from the keyboard. Escape closes the list and leaves the filter;
+    Escape again clears the filter. Run 2, relaunched: the list is as the
+    file left it; Escape closes it, and Up opens it with its last option
+    active."""
+    folder = table_folder()
+    first, other = folder / "first.csv", folder / "amounts.csv"
+    first.write_text(SORT_CSV)
+    other.write_text(QUERIES_CSV)
+    data = WORK / f"table-queries-data-{time.time_ns()}"
+    seen = {}
+
+    def saves(after):
+        return [e for e in events(CURRENT["log"]) if e["event"] == "query-saved" and e["t"] >= after]
+
+    def field(wid, g):
+        r = g["filter_rect"]
+        xdo("mousemove", "--window", wid, str(int(r[0] + 4)), str(int(r[1] + r[3] / 2)))
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        start = time.time()
+        t, opened = table_typed(st, first, "e1", first.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "queries A1", "A1")):
+            return
+        g = grid_probe(st, "queries before")
+        t = grid_filter_typed(st, wid, g, "n >= 10", "queries first")
+        s = t and grid_sorted(st, "e1", t, "queries first", kind="filtered")
+        seen["first saved"] = s and logged(is_event("query-saved", entry="e1", count=1), "the first query saved", after=t)
+        seen["file 1"] = seen["first saved"] and logged(lambda e: e["event"] == "queries-saved", "queries.toml written", after=t) \
+            and queries_saved(data)
+        if not s:
+            return
+        t0 = time.time()
+        t = grid_filter_typed(st, wid, s["grid"], "town = 1", "queries failed", replace=True)
+        s = t and grid_sorted(st, "e1", t, "queries failed", kind="filter-failed")
+        g = s and grid_until(st, "queries failed shown", lambda p: bool(p.get("note")))
+        t = g and grid_filter_typed(st, wid, g, "city = 5", "queries asked", replace=True)
+        s = t and grid_sorted(st, "e1", t, "queries asked", kind="filter-asked")
+        g = s and grid_until(st, "queries asked shown", lambda p: "Compare as text" in p.get("note_buttons", []))
+        if not g:
+            return
+        seen["unsaved"] = saves(t0)
+        t = click_at(wid, g["note_button_rects"][g["note_buttons"].index("Compare as text")])
+        # It keeps no row of SORT_CSV, so the page asks for none: the reply alone.
+        s = seen["rewritten"] = table_reply("e1", "filtered", t, "queries compare as text: filtered", rows=0)
+        seen["rewritten saved"] = s and logged(is_event("query-saved", entry="e1", count=2), "the rewritten query saved", after=t)
+        g = seen["rewritten field"] = s and grid_until(st, "queries rewritten shown", lambda p: p.get("filter") == "city = '5'")
+        t = g and grid_filter_typed(st, wid, g, "city = 'Oslo'", "queries oslo", replace=True)
+        s = t and grid_sorted(st, "e1", t, "queries oslo", kind="filtered")
+        seen["file 2"] = s and logged(is_event("query-saved", entry="e1", count=3), "the third query saved", after=t) \
+            and queries_saved(data)
+        if not s:
+            return
+        # The other table, in the same page.
+        t, opened = table_typed(st, other, "e1", other.name)
+        if not (opened and table_reply("e1", "rows", t, "the other table's rows") and grid_named(st, "queries other A1", "A1")):
+            return
+        seen["sent"] = logged(is_event("queries-sent", entry="e1", fit=2, rest=1), "the other table sent its suggestions", after=t)
+        g = grid_probe(st, "queries other before")
+        click_at(wid, g["filter_rect"])
+        field(wid, g)
+        if not grid_until(st, "queries other focus", lambda p: p.get("active") == "filter", tries=150):
+            return
+        xdo("key", "Down")
+        g = seen["opened"] = grid_until(st, "queries opened", lambda p: (p.get("suggest") or {}).get("open"))
+        if not g:
+            return
+        xdo("key", "Down")
+        seen["second"] = grid_until(st, "queries second", lambda p: (p.get("suggest") or {}).get("activedescendant") == "query-1")
+        t = time.time()
+        xdo("key", "Return")
+        s = seen["keys"] = grid_sorted(st, "e1", t, "queries chosen by keys", kind="filtered")
+        seen["keys file"] = s and logged(is_event("query-saved", entry="e1"), "the chosen query used", after=t) and queries_saved(data)
+        if not s:
+            return
+        xdo("key", "ctrl+a")
+        xdo("type", "oslo")
+        g = seen["typed"] = grid_until(st, "queries typed", lambda p: p.get("filter") == "oslo" and (p.get("suggest") or {}).get("open"))
+        if not g:
+            return
+        t = click_at(wid, g["suggest"]["items"][0]["rect"])
+        field(wid, g)
+        seen["click"] = grid_sorted(st, "e1", t, "queries chosen by a click", kind="filtered")
+        g = seen["click field"] = seen["click"] and grid_until(st, "queries clicked shown", lambda p: p.get("filter") == "city = 'Oslo'")
+        if not g:
+            return
+        xdo("key", "ctrl+a")
+        xdo("key", "BackSpace")
+        g = grid_until(st, "queries all", lambda p: p.get("filter") == "" and len(suggested(p)) == 3)
+        if not g:
+            return
+        t = click_at(wid, g["suggest"]["items"][2]["forget"])
+        field(wid, g)
+        seen["forget"] = logged(is_event("query-forget", entry="e1", found=True), "the × removes", after=t)
+        seen["forgot"] = grid_until(st, "queries forgot", lambda p: "Undo" in p.get("note_buttons", []) and len(suggested(p)) == 2)
+        seen["forgot file"] = seen["forget"] and logged(lambda e: e["event"] == "queries-saved", "written without it", after=t) \
+            and queries_saved(data)
+        g = seen["forgot"]
+        if not g:
+            return
+        t = click_at(wid, g["note_button_rects"][g["note_buttons"].index("Undo")])
+        field(wid, g)
+        seen["restore"] = logged(is_event("query-restore", entry="e1", restored=True), "Undo restores", after=t)
+        seen["restored file"] = seen["restore"] and logged(lambda e: e["event"] == "queries-saved", "written with it", after=t) \
+            and queries_saved(data)
+        seen["restored"] = grid_until(st, "queries restored", lambda p: "Undo" not in p.get("note_buttons", [])
+                                      and p.get("active") == "filter")
+        if not seen["restored"]:
+            return
+        xdo("key", "Down")
+        g = grid_until(st, "queries keys open", lambda p: (p.get("suggest") or {}).get("activedescendant") == "query-0")
+        if not g:
+            return
+        t = time.time()
+        xdo("key", "shift+Delete")
+        seen["key forget"] = logged(is_event("query-forget", entry="e1", found=True), "Shift+Delete removes", after=t)
+        seen["key forgot"] = grid_until(st, "queries key forgot", lambda p: len(suggested(p)) == 2 and "Undo" in p.get("note_buttons", []))
+        xdo("key", "Escape")
+        seen["closed"] = grid_until(st, "queries closed", lambda p: (p.get("suggest") or {}).get("open") is False)
+        t = time.time()
+        xdo("key", "Escape")
+        seen["cleared"] = grid_sorted(st, "e1", t, "queries cleared", kind="filtered")
+        seen["all saves"] = saves(start)
+        seen["end"] = True
+
+    def relaunch(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            opened = logged(is_event("entry-opened", entry="e1", kind="table"), "e1 a table after a relaunch", after=t)
+            if not (opened and table_reply("e1", "rows", t, "rows after a relaunch") and grid_named(st, "queries relaunched", "A1")):
+                return
+            g = grid_probe(st, "queries relaunched field")
+            click_at(wid, g["filter_rect"])
+            field(wid, g)
+            if not grid_until(st, "queries relaunched focus", lambda p: p.get("active") == "filter", tries=150):
+                return
+            xdo("key", "Down")
+            seen["again"] = grid_until(st, "queries relaunched open", lambda p: (p.get("suggest") or {}).get("open"))
+            xdo("key", "Escape")
+            if grid_until(st, "queries relaunched closed", lambda p: (p.get("suggest") or {}).get("open") is False):
+                xdo("key", "Up")
+                seen["up"] = grid_until(st, "queries relaunched up", lambda p: (p.get("suggest") or {}).get("open"))
+
+    try:
+        steps_run(None, drive, data_dir=data)
+        steps_run(None, relaunch, data_dir=data)
+    finally:
+        for f in folder.iterdir():
+            f.unlink()
+    label = "W7 table queries"
+    check(f"{label}: control: every step was reached", seen.get("end") is True and bool(seen.get("again")), sorted(seen))
+    check(f"{label}: a filter that runs is saved in queries.toml", seen.get("file 1") == ["n >= 10"], seen.get("file 1"))
+    check(f"{label}: a filter that fails or is asked about and left unanswered isn't saved; those that ran before and after it are",
+          seen.get("unsaved") == [] and bool(seen.get("first saved")) and bool(seen.get("rewritten saved")),
+          (seen.get("unsaved"), bool(seen.get("first saved")), bool(seen.get("rewritten saved"))))
+    check(f"{label}: after Compare as text, the text that ran is saved",
+          bool(seen.get("rewritten field")) and bool(seen.get("rewritten saved"))
+          and seen.get("file 2") == ["n >= 10", "city = '5'", "city = 'Oslo'"], seen.get("file 2"))
+    o = seen.get("opened") or {}
+    sg = o.get("suggest") or {}
+    check(f"{label}: on another table, those that fit come first (City in any case), most recent first, the rest greyed with the reason",
+          suggested(o) == [("city = 'Oslo'", True, None), ("city = '5'", True, None), ("n >= 10", False, "there is no column named n")]
+          and bool(seen.get("sent")), (suggested(o), seen.get("sent")))
+    check(f"{label}: the field is a combobox whose listbox Down opens, its first option active",
+          sg.get("role") == "combobox" and sg.get("expanded") == "true" and sg.get("activedescendant") == "query-0"
+          and [i["selected"] for i in sg.get("items", [])] == ["true", "false", "false"], sg)
+    k = seen.get("keys") or {}
+    kg = k.get("grid") or {}
+    check(f"{label}: Down, Enter runs the active query, and it becomes the most recent",
+          bool(seen.get("second")) and (k.get("reply") or {}).get("rows") == 1 and (kg.get("suggest") or {}).get("open") is False
+          and kg.get("filter") == "city = '5'" and seen.get("keys file") == ["n >= 10", "city = 'Oslo'", "city = '5'"],
+          (k.get("reply"), kg.get("filter"), seen.get("keys file")))
+    check(f"{label}: typing shows the queries holding the text, in any case", suggested(seen.get("typed")) == [("city = 'Oslo'", True, None)],
+          suggested(seen.get("typed")))
+    c = (seen.get("click") or {}).get("reply") or {}
+    check(f"{label}: a click on a suggestion runs it", bool(seen.get("click field")) and c.get("rows") == 1, c)
+    fg = seen.get("forgot") or {}
+    check(f"{label}: × removes at once, and the message line offers Undo",
+          bool(seen.get("forget")) and seen.get("forgot file") == ["city = '5'", "city = 'Oslo'"]
+          and "Removed the saved query n >= 10." in (fg.get("note") or "") and fg.get("note_buttons") == ["Undo"],
+          (seen.get("forgot file"), fg.get("note"), fg.get("note_buttons")))
+    check(f"{label}: the removed query's text in that line is isolated for direction, as the suggestions' are",
+          fg.get("note_isolated") == ["n >= 10"], fg.get("note_isolated"))
+    check(f"{label}: Undo puts it back where it was", bool(seen.get("restore"))
+          and seen.get("restored file") == ["n >= 10", "city = '5'", "city = 'Oslo'"], seen.get("restored file"))
+    check(f"{label}: Shift+Delete removes the active suggestion from the keyboard",
+          bool(seen.get("key forget")) and [x[0] for x in suggested(seen.get("key forgot"))] == ["city = '5'", "n >= 10"],
+          suggested(seen.get("key forgot")))
+    cl = seen.get("closed") or {}
+    x = (seen.get("cleared") or {}).get("reply") or {}
+    check(f"{label}: Escape closes the list and leaves the filter; Escape again clears it",
+          (cl.get("status") or "").startswith("1 of 3 rows") and cl.get("note") != "" and x.get("rows") == 3,
+          (cl.get("status"), x))
+    check(f"{label}: control: exactly the five runs that ran were saved",
+          [e["detail"]["count"] for e in seen.get("all saves") or []] == [1, 2, 3, 3, 3], seen.get("all saves"))
+    up = (seen.get("up") or {}).get("suggest") or {}
+    check(f"{label}: Up opens the list too, its last option active",
+          up.get("activedescendant") == "query-1" and [i["selected"] for i in up.get("items", [])] == ["false", "true"], up)
+    check(f"{label}: the list outlives a restart",
+          suggested(seen.get("again")) == [("city = '5'", True, None), ("n >= 10", False, "there is no column named n")],
+          suggested(seen.get("again")))
+
+
+def scenario_table_filter_cancel():
+    """W7 T4: Escape stops a filter that is still running.
+
+    table-scroll's CSV of 1,000,000 rows (id, name, score). `id > 5`,
+    Enter, and Escape at once, while the reader is still reading the file
+    whole for it: the page asks the browser to cancel it, the reader
+    answers filter-stopped (the time from Escape is printed, a
+    measurement of this run, not a check), then answers the clear; the
+    field is empty, no message, and every row is shown, the file's first
+    rows first. The stopped filter isn't saved as a query (W7 T6); then
+    `id < 3`, left to run, is, the positive control."""
+    folder = table_folder()
+    n = 1_000_000
+    csv = folder / "million.csv"
+    with open(csv, "w") as f:
+        f.write("id,name,score\n")
+        f.writelines(f"{r},name{r},{r * 7 % 1000}\n" for r in range(n))
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, csv, "e1", csv.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows")
+                and table_reply("e1", "counted", t, "counted", rows=n, timeout=120) and grid_named(st, "cancel A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "cancel before"), "id > 5", "filter cancel")
+        if t is None:
+            return
+        ask = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "filter" in e["detail"],
+                     "the filter asked for", after=t)
+        if not ask:
+            return
+        escape = time.time()
+        xdo("key", "Escape")
+        seq = ask["detail"]["seq"]
+        seen["cancel"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"].get("cancel") is True
+                                and e["detail"]["seq"] == seq, "the cancel asked for", after=escape)
+        seen["stopped"] = table_reply("e1", "filter-stopped", escape, "the filter stopped", seq=seq, timeout=60)
+        if seen["stopped"]:
+            seen["t"] = seen["stopped"]["t"] - escape
+            print(f"     Escape to filter-stopped: {seen['t']:.2f} s")
+        cleared = table_reply("e1", "filtered", escape, "the clear answered", timeout=60)
+        seen["cleared"] = cleared and cleared["detail"]
+        rows = cleared and grid_rows_after("e1", cleared["t"], "the rows after the clear")
+        seen["after"] = rows and next((p for p in (grid_probe(st, f"cancel after {k}") for k in range(40))
+                                       if (p or {}).get("busy") == "" and selected_text(p)), None)
+        seen["saved"] = [e for e in events(CURRENT["log"]) if e["event"] == "query-saved"]
+        # The positive control: a filter left to run is saved.
+        t = seen["after"] and grid_filter_typed(st, wid, seen["after"], "id < 3", "filter after the cancel")
+        ran = t and table_reply("e1", "filtered", t, "the filter after the cancel", rows=3, timeout=120)
+        seen["control"] = ran and logged(is_event("query-saved", entry="e1", count=1), "the filter after the cancel saved", after=t)
+
+    try:
+        steps_run(None, drive)
+    finally:
+        for f in folder.iterdir():
+            f.unlink()
+    label = "W7 table filter cancel"
+    check(f"{label}: Escape while a filter runs asks the reader to stop it, and it answers filter-stopped",
+          bool(seen.get("cancel")) and bool(seen.get("stopped")), (bool(seen.get("cancel")), bool(seen.get("stopped"))))
+    g = seen.get("after") or {}
+    check(f"{label}: then the field is empty, no message, and every row is shown in the file's order",
+          (seen.get("cleared") or {}).get("seq", 0) > ((seen.get("stopped") or {}).get("detail") or {}).get("seq", 0)
+          and g.get("filter") == "" and g.get("note") == "" and grid_cells(g).get((0, 0)) == "0"
+          and g.get("status") == "1,000,000 rows · 3 columns · CSV",
+          (seen.get("cleared"), g.get("filter"), g.get("note"), grid_cells(g).get((0, 0)), g.get("status")))
+    check(f"{label}: the stopped filter isn't saved as a query, and one left to run is (W7 T6)",
+          seen.get("saved") == [] and bool(seen.get("control")), (seen.get("saved"), bool(seen.get("control"))))
+
+
+def scenario_table_filter_message():
+    """W7 T4: the filter's message is a line of its own under the bar.
+
+    SORT_CSV, in a window 600 wide (the narrowest it can be). Before any
+    message the grid's top is where it is with none.
+    `n IN (1, 2, ... 29)`, Enter: the longest kind of message (a cut
+    fragment and the subset's words) shows under the bar, starting under
+    the filter field, wrapped onto more than one line and whole; its box
+    is at most three lines high and scrolls past that (its CSS: a maximum
+    height of three lines and its padding, overflow auto); the grid has
+    moved down by the message's height. Not seen here: a message taller
+    than three lines, scrolled and made a Tab stop: at 600 wide no failure
+    message needs more than three lines (table-note-keys sees four
+    questions do, and its keys). Then a
+    short message (`town = 1`): one line, not a Tab stop. Escape: no
+    message, and the grid back where it was."""
+    folder = table_folder()
+    path = folder / "message.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        xdo("windowsize", wid, "600", "700")
+        if not logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 600, "the views laid out at 600 wide", after=t):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "message A1", "A1")):
+            return
+        g = seen["before"] = grid_probe(st, "message before")
+        long = "n IN (" + ", ".join(str(k) for k in range(1, 30)) + ")"
+        t = grid_filter_typed(st, wid, g, long, "message long")
+        reply = t and table_reply("e1", "filter-failed", t, "the long filter failed")
+        seen["long reply"] = reply and reply["detail"]
+        seen["long"] = reply and next((p for p in (grid_probe(st, f"message long shown {k}") for k in range(40))
+                                       if (p or {}).get("note") == reply["detail"]["message"]), None)
+        if not seen["long"]:
+            return
+        t = grid_filter_typed(st, wid, seen["long"], "town = 1", "message short", replace=True)
+        reply = t and table_reply("e1", "filter-failed", t, "the short filter failed")
+        seen["short"] = reply and next((p for p in (grid_probe(st, f"message short shown {k}") for k in range(40))
+                                        if (p or {}).get("note") == reply["detail"]["message"]), None)
+        xdo("key", "Escape")
+        seen["after"] = next((p for p in (grid_probe(st, f"message after {k}") for k in range(40))
+                              if (p or {}).get("note") == "" and (p or {}).get("filter") == ""), None)
+
+    steps_run(None, drive)
+    label = "W7 table filter message"
+    b, lg, sh, a = (seen.get(k) or {} for k in ("before", "long", "short", "after"))
+    box = lg.get("note_box") or {}
+    check(f"{label}: control: every step was reached", bool(b and lg and sh and a), sorted(seen))
+    check(f"{label}: a long message wraps, whole, in a box at most three lines high that scrolls past them",
+          box.get("line") and abs(box.get("max", 0) - 3 * box["line"] - 7) < 1.5 and box.get("height", 0) > 1.5 * box["line"]
+          and box.get("height", 99) <= box.get("max", 0) + 0.5 and box.get("overflow") == "auto" and lg.get("note_whole") is True
+          and box.get("tab") is None, (box, lg.get("note_whole")))
+    check(f"{label}: the message starts under the filter field", box.get("left") is not None and box.get("left") == box.get("field"),
+          (box.get("left"), box.get("field")))
+    check(f"{label}: the grid moves down by the message's height while it shows",
+          isinstance(b.get("grid_top"), (int, float)) and abs(lg.get("grid_top", 0) - b["grid_top"] - box.get("height", 0) - 1) < 2,
+          (b.get("grid_top"), lg.get("grid_top"), box.get("height")))
+    sbox = sh.get("note_box") or {}
+    check(f"{label}: a short message is one line, whole, and no Tab stop",
+          sh.get("note_whole") is True and sbox.get("tab") is None and sbox.get("line") and sbox.get("height", 99) < 2 * sbox["line"] + 8,
+          (sbox, sh.get("note_whole")))
+    check(f"{label}: Escape takes the message away, and the grid goes back up",
+          a.get("note") == "" and a.get("grid_top") == b.get("grid_top"), (a.get("note"), a.get("grid_top"), b.get("grid_top")))
+
+
+def scenario_table_note_keys():
+    """W7 fix round (M1): keys on the message line, when it is a Tab stop,
+    scroll it and leave the selected cell alone.
+
+    A CSV of four text columns, in a window 600 wide. `a = 1 AND b = 1 AND
+    c = 1 AND d = 1`, Enter: four questions, more than the line's three
+    lines, so it scrolls and is a Tab stop. Tab from the field puts the
+    focus on it. Down scrolls it a line, and A1 stays selected; End scrolls
+    it to its end, Home back to its top, and A1 stays; Left and Right do
+    nothing to the selection."""
+    folder = table_folder()
+    path = folder / "note-keys.csv"
+    path.write_text("a,b,c,d\nw,x,y,z\nww,xx,yy,zz\nwww,xxx,yyy,zzz\n")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = time.time()
+        xdo("windowsize", wid, "600", "700")
+        if not logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 600, "the views laid out at 600 wide", after=t):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "note keys A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "note keys before"), "a = 1 AND b = 1 AND c = 1 AND d = 1", "note keys asked")
+        if not (t and table_reply("e1", "filter-asked", t, "four columns asked about")):
+            return
+        seen["asked"] = grid_until(st, "note keys asked shown", lambda p: len(p.get("note_buttons") or []) == 8)
+        if not seen["asked"]:
+            return
+        xdo("key", "Tab")
+        seen["focused"] = grid_until(st, "note keys focused", lambda p: p.get("active") == "note")
+        if not seen["focused"]:
+            return
+        xdo("key", "Down")
+        seen["down"] = grid_until(st, "note keys down", lambda p: (p.get("note_box") or {}).get("scroll", 0) > 0 or p.get("name") != "A1")
+        xdo("key", "End")
+        seen["end"] = grid_until(st, "note keys end", lambda p: (p.get("note_box") or {}).get("scroll", 0)
+                                 > ((seen["down"] or {}).get("note_box") or {}).get("scroll", 0) or p.get("name") != "A1")
+        xdo("key", "Right")
+        xdo("key", "Home")
+        seen["home"] = grid_until(st, "note keys home", lambda p: (p.get("note_box") or {}).get("scroll") == 0 or p.get("name") != "A1")
+
+    steps_run(None, drive)
+    label = "W7 table note keys"
+    a, f, d, e, h = (seen.get(k) or {} for k in ("asked", "focused", "down", "end", "home"))
+    check(f"{label}: control: every step was reached", bool(a and f and d and e and h), sorted(seen))
+    check(f"{label}: control: four questions overflow the line's three lines, and it is a Tab stop",
+          (a.get("note_box") or {}).get("tab") == "0" and a.get("note_whole") is False, (a.get("note_box"), a.get("note_whole")))
+    check(f"{label}: Tab from the field puts the focus on the line", f.get("active") == "note", f.get("active"))
+    scroll = lambda p: (p.get("note_box") or {}).get("scroll")
+    check(f"{label}: Down scrolls the line, and the selected cell stays A1",
+          (scroll(d) or 0) > 0 and d.get("name") == "A1" and d.get("active") == "note", (scroll(d), d.get("name"), d.get("active")))
+    check(f"{label}: End scrolls it to its end, A1 still selected",
+          (scroll(e) or 0) > (scroll(d) or 0) and e.get("name") == "A1", (scroll(e), scroll(d), e.get("name")))
+    check(f"{label}: Right leaves the selection, and Home scrolls the line back to its top",
+          scroll(h) == 0 and h.get("name") == "A1" and h.get("active") == "note", (scroll(h), h.get("name"), h.get("active")))
+
+
+def scenario_table_filter_like():
+    """W7 T4 (the Human's rulings of 2026-12-09 on LIKE and column names).
+
+    SORT_CSV. `name LIKE '%n%' AND city NOT LIKE 'O%'`: 1 of 5 rows, ann
+    in Lima (case exactly: no capital matches). `n LIKE '9%'`: answered in
+    the bar, "n is a number column; LIKE only works on text". `NAME =
+    'bo'`: a bare name matches its column in any case: 1 of 5, bo."""
+    folder = table_folder()
+    path = folder / "like.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=5)
+                and grid_named(st, "like A1", "A1")):
+            return
+        g = grid_probe(st, "like before")
+        for step, text, kind, replace in [("like", "name LIKE '%n%' AND city NOT LIKE 'O%'", "filtered", False),
+                                          ("number", "n LIKE '9%'", "filter-failed", True),
+                                          ("case", "NAME = 'bo'", "filtered", True)]:
+            t = grid_filter_typed(st, wid, g, text, f"like {step}", replace=replace)
+            got = seen[step] = t and grid_sorted(st, "e1", t, f"like {step}", kind=kind)
+            if not got:
+                return
+            g = got.get("grid") or grid_probe(st, f"like {step} after")
+            if kind == "filter-failed":
+                got["grid"] = next((p for p in (grid_probe(st, f"like {step} shown {k}") for k in range(40)) if (p or {}).get("note")), None)
+                g = got["grid"] or g
+
+    steps_run(None, drive)
+    label = "W7 table filter like"
+    rows = lambda g, n: [[grid_cells(g).get((r, c)) for c in range(3)] for r in range(n)]
+    lk = seen.get("like") or {}
+    check(f"{label}: LIKE and NOT LIKE match text with % and case exactly",
+          (lk.get("reply") or {}).get("rows") == 1 and rows(lk.get("grid"), 1) == [["9", "ann", "Lima"]]
+          and (lk.get("grid") or {}).get("status") == "1 of 5 rows · 3 columns · CSV",
+          (lk.get("reply"), rows(lk.get("grid"), 1), (lk.get("grid") or {}).get("status")))
+    nb = seen.get("number") or {}
+    message = "n is a number column; LIKE only works on text"
+    check(f"{label}: LIKE on a number column is answered in the bar, naming its type",
+          (nb.get("reply") or {}).get("message") == message and (nb.get("grid") or {}).get("note") == message,
+          (nb.get("reply"), (nb.get("grid") or {}).get("note")))
+    cs = seen.get("case") or {}
+    check(f"{label}: a bare column name matches its column in any case",
+          (cs.get("reply") or {}).get("rows") == 1 and rows(cs.get("grid"), 1) == [["10", "bo", "Oslo"]],
+          (cs.get("reply"), rows(cs.get("grid"), 1)))
+
+
+def scenario_table_filter_loud():
+    """W7 T4 (the Human's "solve loudly", 2026-12-09): a value that doesn't
+    fit its column is asked about, not guessed.
+
+    A CSV whose zip column is text (an N/A among its first rows) and
+    whose price column is numbers (an N/A after its first 1,000 rows).
+    `zip > 80000`, Enter: nothing runs; the line under the bar says "zip
+    holds text, so 80000 would be compared as text (dictionary order)."
+    with [Compare as numbers] [Compare as text]. Tab from the field
+    reaches the first button, Enter on it: compared as numbers, the line
+    saying so with the row left out and [Change]. `zip >= 90001`: not
+    asked again, the answer kept for zip. Tab, Enter on Change: asked
+    again; Tab twice, Enter on Compare as text: the bar's text becomes
+    `zip >= '90001'`, what ran, and the focus goes back to the field; Tab,
+    Enter on Change: the field holds `zip >= 90001` again, as typed, and
+    the question is back. `price > 0`: "1 cell in price isn't a number:
+    left out." in the same line."""
+    folder = table_folder()
+    path = folder / "loud.csv"
+    lines = ["zip,price"] + [f"{'N/A' if i == 3 else 79990 + i},{i}" for i in range(1010)] + ["90001,N/A"]
+    path.write_text("\n".join(lines) + "\n")
+    seen = {}
+
+    def note_with(st, what, test):
+        return next((p for p in (grid_probe(st, f"{what} {k}") for k in range(60)) if test(p or {})), None)
+
+    def key_until(st, key, what, test):
+        xdo("key", key)
+        return note_with(st, what, test)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "loud A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "loud before"), "zip > 80000", "loud asked")
+        if not (t and table_reply("e1", "filter-asked", t, "zip asked about")):
+            return
+        seen["asked"] = note_with(st, "loud asked shown", lambda p: p.get("note_buttons"))
+        seen["tab"] = key_until(st, "Tab", "loud tab", lambda p: p.get("active") == "choice")
+        if not seen["tab"]:
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["numbers"] = grid_sorted(st, "e1", t, "loud numbers", kind="filtered")
+        seen["numbers note"] = note_with(st, "loud numbers note", lambda p: "compared as numbers" in (p.get("note") or ""))
+        t = grid_filter_typed(st, wid, seen["numbers note"], "zip >= 90001", "loud kept", replace=True)
+        seen["kept"] = t and grid_sorted(st, "e1", t, "loud kept", kind="filtered")
+        if not seen["kept"]:
+            return
+        if not key_until(st, "Tab", "loud change tab", lambda p: p.get("active") == "choice"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["again"] = table_reply("e1", "filter-asked", t, "asked again after Change")
+        shown = seen["again"] and note_with(st, "loud again shown", lambda p: len(p.get("note_buttons") or []) == 2)
+        if not shown:
+            return
+        # The button that had the focus is gone: back to the field, then
+        # Tab twice to the second choice.
+        click_at(wid, shown["filter_rect"])
+        xdo("mousemove", "--window", wid, str(int(shown["filter_rect"][0] + 4)), str(int(shown["filter_rect"][1] + 8)))
+        if not note_with(st, "loud field again", lambda p: p.get("active") == "filter"):
+            return
+        xdo("key", "Tab")
+        if not key_until(st, "Tab", "loud text tab", lambda p: p.get("active") == "choice"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        seen["text"] = grid_sorted(st, "e1", t, "loud text", kind="filtered")
+        if not note_with(st, "loud text note", lambda p: "compared as text" in (p.get("note") or "")):
+            return
+        focus = note_with(st, "loud text field", lambda p: p.get("active") == "filter")
+        if not focus:
+            return
+        if not key_until(st, "Tab", "loud text change tab", lambda p: p.get("active") == "choice"):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        if table_reply("e1", "filter-asked", t, "asked again after Change of the rewrite"):
+            seen["change back"] = note_with(st, "loud change back", lambda p: len(p.get("note_buttons") or []) == 2)
+        t = grid_filter_typed(st, wid, (seen.get("text") or {}).get("grid"), "price > 0", "loud price", replace=True)
+        seen["price"] = t and grid_sorted(st, "e1", t, "loud price", kind="filtered")
+        seen["price note"] = seen["price"] and note_with(st, "loud price note", lambda p: "price" in (p.get("note") or ""))
+
+    steps_run(None, drive)
+    label = "W7 table filter loud"
+    a = seen.get("asked") or {}
+    check(f"{label}: a number against a text column is asked about, with two choices, and nothing runs",
+          a.get("note") == "zip holds text, so 80000 would be compared as text (dictionary order). Compare as numbers Compare as text"
+          and a.get("note_buttons") == ["Compare as numbers", "Compare as text"] and a.get("status") == "1,011 rows · 2 columns · CSV",
+          (a.get("note"), a.get("note_buttons"), a.get("status")))
+    check(f"{label}: Tab from the field reaches the first choice", (seen.get("tab") or {}).get("active") == "choice")
+    n = seen.get("numbers") or {}
+    nn = seen.get("numbers note") or {}
+    check(f"{label}: compared as numbers: the rows that are, the one that isn't left out and said so, with Change",
+          (n.get("reply") or {}).get("rows") == 1000 and nn.get("note") == "zip compared as numbers (1 cell isn't a number: left out). Change"
+          and nn.get("filter") == "zip > 80000", ((n.get("reply") or {}).get("rows"), nn.get("note"), nn.get("filter")))
+    k = seen.get("kept") or {}
+    check(f"{label}: the answer is kept for the column: a later filter on it isn't asked about, and says so",
+          (k.get("reply") or {}).get("rows") == 1 and "zip compared as numbers" in ((k.get("grid") or {}).get("note") or ""),
+          ((k.get("reply") or {}).get("rows"), (k.get("grid") or {}).get("note")))
+    check(f"{label}: Change asks again", bool(seen.get("again")))
+    tx = seen.get("text") or {}
+    tg = tx.get("grid") or {}
+    check(f"{label}: compared as text: the bar's text becomes what ran",
+          tg.get("filter") == "zip >= '90001'" and "compared as text" in (tg.get("note") or ""), (tg.get("filter"), tg.get("note")))
+    pn = seen.get("price note") or {}
+    check(f"{label}: a cell that isn't its column's type is said, with its count",
+          "1 cell in price isn't a number: left out." in (pn.get("note") or ""), pn.get("note"))
+    ch = seen.get("change back") or {}
+    check(f"{label}: Change after a rewrite puts back the text the user typed, and asks again",
+          ch.get("filter") == "zip >= 90001" and (ch.get("note_buttons") or []) == ["Compare as numbers", "Compare as text"]
+          and "Rows still filtered with zip compared as text; answer above to change." in (ch.get("note") or ""),
+          (ch.get("filter"), ch.get("note_buttons"), ch.get("note")))
+
+
+def scenario_table_filter_keys():
+    """W7 T4: Enter while an input method is composing doesn't filter.
+
+    SORT_CSV; `n > 9` typed in the field, no Enter. A keydown of Enter
+    with isComposing (the grid-key hook dispatches it on the field), then
+    one with keyCode 229 (WebKit's for the Enter that commits a
+    composition): no filter is asked for. Then a real Enter: it is, as
+    the first filter asked (seq 1), so neither keydown asked for one (had
+    one, the real Enter's would be later, or none, its text already
+    asked)."""
+    folder = table_folder()
+    path = folder / "keys.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def key(st, label, **detail):
+        t = st.send("grid-key", {"label": label, "key": "Enter", **detail})
+        return logged(lambda e: e["event"] == "grid-key" and e["detail"]["label"] == label, f"the {label} keydown dispatched", after=t)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "keys A1", "A1")):
+            return
+        g = grid_probe(st, "keys before")
+        r = g and g.get("filter_rect")
+        if not r:
+            return
+        click_at(wid, r)
+        xdo("mousemove", "--window", wid, str(int(r[0] + 4)), str(int(r[1] + r[3] / 2)))
+        if not next((p for p in (grid_probe(st, f"keys focus {k}") for k in range(150)) if (p or {}).get("active") == "filter"), None):
+            return
+        xdo("type", "n > 9")
+        if not next((p for p in (grid_probe(st, f"keys typed {k}") for k in range(150)) if (p or {}).get("filter") == "n > 9"), None):
+            return
+        t0 = time.time()
+        seen["composing"] = key(st, "composing", composing=True)
+        seen["229"] = key(st, "keyCode 229", keyCode=229)
+        t = time.time()
+        xdo("key", "Return")
+        seen["real"] = logged(lambda e: e["event"] == "grid-ask" and "filter" in e["detail"], "the real Enter's filter asked for", after=t)
+        seen["asks"] = [e["detail"]["seq"] for e in events(CURRENT["log"]) if e["event"] == "grid-ask" and "filter" in e["detail"] and e["t"] >= t0]
+
+    steps_run(None, drive)
+    label = "W7 table filter keys"
+    parse = lambda e: json.loads(((e or {}).get("detail") or {}).get("result") or "null") or {}
+    c, k = parse(seen.get("composing")), parse(seen.get("229"))
+    check(f"{label}: control: the keydowns were dispatched as composing, and with keyCode 229",
+          c.get("composing") is True and k.get("keyCode") == 229, (c, k))
+    check(f"{label}: Enter while composing (either way) asks for no filter: the real Enter's is the first, seq 1",
+          bool(seen.get("real")) and seen.get("asks") == [1], seen.get("asks"))
+
+
+def scenario_table_filter_typing():
+    """W7 T4: a filter that comes back doesn't overwrite what the user has
+    typed meanwhile.
+
+    The grid-hold step holds the next filter in its reader (at its next
+    stop check) until grid-release. A CSV with a text zip column, Compare
+    as text chosen for it first (so a filter on zip comes back rewritten,
+    `zip > 5` as `zip > '5'`). Then:
+    - `n > 9`, held, Enter; while held, ` AND n < 50` typed after it;
+      released: the filter runs, and the field still holds
+      `n > 9 AND n < 50`.
+    - `zip > 5`, held, Enter; while held, `zip > 7` typed in its place and
+      Enter (a newer filter waits), then `zip > 5` typed back; released:
+      both run, and the field holds `zip > 5`, not the first's rewrite
+      `zip > '5'`, which a page with no check for the waiting filter
+      would have put there."""
+    folder = table_folder()
+    path = folder / "typing.csv"
+    path.write_text("zip,n\n" + "".join(f"{'N/A' if i == 2 else 10 + i},{i}\n" for i in range(60)))
+    seen = {}
+
+    def field(st, what, text):
+        return next((p for p in (grid_probe(st, f"{what} {k}") for k in range(150)) if (p or {}).get("filter") == text), None)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and grid_named(st, "typing A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "typing before"), "zip > 1", "typing ask")
+        if not (t and table_reply("e1", "filter-asked", t, "zip asked about")):
+            return
+        if not next((p for p in (grid_probe(st, f"typing asked {k}") for k in range(60)) if (p or {}).get("note_buttons")), None):
+            return
+        xdo("key", "Tab")
+        xdo("key", "Tab")
+        if not next((p for p in (grid_probe(st, f"typing text tab {k}") for k in range(60)) if (p or {}).get("active") == "choice"), None):
+            return
+        t = time.time()
+        xdo("key", "Return")
+        if not (table_reply("e1", "filtered", t, "compared as text") and field(st, "typing rewritten", "zip > '1'")):
+            return
+        # One: more typed while the filter is held.
+        t = time.time()
+        st.send("grid-hold", "e1")
+        if not logged(is_event("grid-hold", entry="e1", table=True), "the hold armed", after=t):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "typing one"), "n > 9", "typing one", replace=True)
+        if not (t and logged(is_event("grid-held", entry="e1"), "the filter held", after=t)):
+            return
+        xdo("key", "End")
+        xdo("type", " AND n < 50")
+        if not field(st, "typing one more", "n > 9 AND n < 50"):
+            return
+        r = time.time()
+        st.send("grid-release", "e1")
+        one = table_reply("e1", "filtered", r, "the held filter answered")
+        seen["one"] = one and next((p for p in (grid_probe(st, f"typing one after {k}") for k in range(40)) if (p or {}).get("busy") == ""), None)
+        # Two: a newer filter waiting, and the sent text typed back.
+        t = time.time()
+        st.send("grid-hold", "e1")
+        if not logged(is_event("grid-hold", entry="e1", table=True), "the hold armed again", after=t):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "typing two"), "zip > 5", "typing two", replace=True)
+        if not (t and logged(is_event("grid-held", entry="e1"), "the second filter held", after=t)):
+            return
+        xdo("key", "ctrl+a")
+        xdo("type", "zip > 7")
+        if not field(st, "typing two newer", "zip > 7"):
+            return
+        xdo("key", "Return")
+        xdo("key", "ctrl+a")
+        xdo("type", "zip > 5")
+        if not field(st, "typing two back", "zip > 5"):
+            return
+        r = time.time()
+        st.send("grid-release", "e1")
+        first = table_reply("e1", "filtered", r, "the held filter answered")
+        second = first and logged(lambda e: e["event"] == "grid-reply" and e["detail"]["entry"] == "e1" and e["detail"]["type"] == "filtered"
+                                  and e["detail"]["seq"] > first["detail"]["seq"], "the waiting filter answered", after=first["t"])
+        seen["two"] = second and next((p for p in (grid_probe(st, f"typing two after {k}") for k in range(40)) if (p or {}).get("busy") == ""), None)
+
+    steps_run(None, drive)
+    label = "W7 table filter typing"
+    o, w = seen.get("one") or {}, seen.get("two") or {}
+    check(f"{label}: what the user typed while a filter ran stays in the field when it comes back",
+          o.get("filter") == "n > 9 AND n < 50", o.get("filter"))
+    check(f"{label}: with a newer filter waiting, the first's rewrite doesn't replace the field, even holding the text it sent",
+          w.get("filter") == "zip > 5", w.get("filter"))
+
+
+def scenario_table_filter_refused():
+    """W7 T4 (D256): a filter refused for memory is a notice, and the grid
+    stays as it was.
+
+    With MAKO_TEST_AVAILABLE_MEMORY=1 (one byte available), `n > 9` typed
+    in the bar of SORT_CSV (big.csv) and Enter is answered filter-refused,
+    with the notice "A table couldn't be filtered", acknowledge-only, its
+    text "big.csv is too large to sort or filter in the memory available
+    now.", and the bell counts it; the grid keeps every row, "5 rows".
+    The refused filter isn't saved as a query (W7 T6: no query-saved); a
+    second launch with the memory there is runs the same filter, and it
+    is saved, the positive control."""
+    folder = table_folder()
+    path = folder / "big.csv"
+    path.write_text(SORT_CSV)
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=5)
+                and grid_named(st, "refused A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "filter refused before"), "n > 9", "filter refused")
+        if t is None:
+            return
+        seen["refused"] = grid_sorted(st, "e1", t, "filter refused", kind="filter-refused")
+        seen["notice"] = logged(is_event("notice-added", kind="table-not-filtered"), "the refusal's notice", after=t)
+        seen["bell"] = bell_at(t, 1, "the bell to count 1")
+        seen["after"] = next((p for p in (grid_probe(st, f"filter refused after {k}") for k in range(40))
+                              if (p or {}).get("busy") == ""), None)
+        seen["saved"] = [e for e in events(CURRENT["log"]) if e["event"] == "query-saved"]
+
+    def control(st):
+        # The positive control: the same filter with the memory there is runs, and is saved.
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "control: the first rows") and grid_named(st, "refused control A1", "A1")):
+            return
+        t = grid_filter_typed(st, wid, grid_probe(st, "refused control before"), "n > 9", "refused control")
+        ran = t and table_reply("e1", "filtered", t, "control: the filter runs")
+        seen["control"] = ran and logged(is_event("query-saved", entry="e1", count=1), "control: the filter saved", after=t)
+
+    steps_run(None, drive, extra={"MAKO_TEST_AVAILABLE_MEMORY": "1"})
+    steps_run(None, control)
+    check("W7 table filter refused: a refused filter isn't saved as a query, and the same filter that runs is (W7 T6)",
+          seen.get("saved") == [] and bool(seen.get("control")), (seen.get("saved"), bool(seen.get("control"))))
+    label = "W7 table filter refused"
+    text = "big.csv is too large to sort or filter in the memory available now."
+    n = (seen.get("notice") or {}).get("detail") or {}
+    check(f"{label}: with too little memory the reader refuses the filter, and says so in an acknowledge-only notice",
+          ((seen.get("refused") or {}).get("reply") or {}).get("message") == text
+          and n.get("detail") == text and n.get("title") == "A table couldn't be filtered" and n.get("acknowledge") is True
+          and bool(seen.get("bell")), (seen.get("refused"), n))
+    g = seen.get("after") or {}
+    check(f"{label}: the grid stays as it was: every row, in the file's order",
+          grid_column(g, 0, 5) == ["10", "9", "", "100", "9"] and g.get("status") == "5 rows · 3 columns · CSV",
+          (grid_column(g, 0, 5), g.get("status")))
+
+
+def table_greys(dark=False):
+    """The table page's --chrome and --field greys, light (its first
+    definitions) or dark (its second), as window_pixels gives them."""
+    css = (ROOT / "assets" / "table" / "table.html").read_text()
+    out = {}
+    for name in ("chrome", "field"):
+        found = re.findall(r"--" + name + r":\s*#([0-9a-fA-F]{6})", css)
+        h = found[1 if dark else 0] if len(found) > 1 else None
+        out[name] = h and "rgb({},{},{})".format(*(int(h[i:i + 2], 16) for i in (0, 2, 4)))
+    return out
+
+
+def band_pixels(wid, grid, row, col, dark=False):
+    """Waits for the screen to show (row, col)'s band: a point near the
+    top left of a cell in its row and one in its column in the --chrome
+    grey, and of a cell in neither in the --field grey. Returns what the
+    three points showed last (None if the cells aren't drawn)."""
+    rects = {(i["row"], i["col"]): i["rect"] for i in (grid or {}).get("items", []) if i["mako"] == "cell"}
+    # The second row and column drawn: the first may be partly under the
+    # headers or the row numbers.
+    rows = sorted({r for r, _ in rects if r != row})
+    cols = sorted({c for _, c in rects if c != col})
+    other_row = rows[1] if len(rows) > 1 else None
+    other_col = cols[1] if len(cols) > 1 else None
+    want = [(row, other_col), (other_row, col), (other_row, other_col)]
+    if not all(k in rects for k in want):
+        return None
+    points = [(int(rects[k][0]) + 3, int(rects[k][1]) + 3) for k in want]
+    greys = table_greys(dark)
+    good = [greys["chrome"], greys["chrome"], greys["field"]]
+    return shows(lambda: window_pixels(wid, points), lambda v: v == good, f"the band drawn at ({row}, {col})")
+
+
+def grid_bands(grid, row, col):
+    """Whether every drawn cell is marked as (row, col)'s selection asks:
+    selected alone at (row, col), banded in its row and column elsewhere,
+    and neither outside them; and some of the band is drawn each way."""
+    cells = [i for i in (grid or {}).get("items", []) if i["mako"] == "cell"]
+    right = all(i.get("selected") == (i["row"] == row and i["col"] == col)
+                and i.get("band") == ((i["row"] == row) != (i["col"] == col)) for i in cells)
+    across = any(i.get("band") and i["row"] == row for i in cells)
+    down = any(i.get("band") and i["col"] == col for i in cells)
+    return right and across and down
+
+
+def grid_area(grid):
+    """The grid's data area in window coordinates, (left, top, right,
+    bottom): right of the row numbers, under the headers, within the pane
+    (the corner is at the pane's top left, as wide as the row numbers and
+    as tall as the headers)."""
+    corner = grid_item(grid, "corner", None, None)
+    view = (grid or {}).get("view")
+    if not (corner and view):
+        return None
+    cx, cy, cw, ch = corner["rect"]
+    return cx + cw, cy + ch, cx + view[0], cy + view[1]
+
+
+def look_settled(st, g, label):
+    """Probes until the grown cell has finished growing (or isn't shown)."""
+    for k in range(60):
+        full = grid_item(g, "full", None, None)
+        if not full or not full.get("growing"):
+            return g
+        g = grid_probe(st, f"{label} settle {k}")
+    check(f"tables: control: {label}: the cell finished growing", False)
+    return g
+
+
+def grid_full_inside(grid, full):
+    """Whether the full value's box lies in the grid's data area: right of
+    the row numbers, under the headers, within the pane (the corner is at
+    the pane's top left, as wide as the row numbers and as tall as the
+    headers)."""
+    corner = grid_item(grid, "corner", None, None)
+    view = (grid or {}).get("view")
+    if not (corner and view and full):
+        return False
+    cx, cy, cw, ch = corner["rect"]
+    x, y, w, h = full["rect"]
+    return x >= cx + cw - 0.5 and y >= cy + ch - 0.5 and x + w <= cx + view[0] + 0.5 and y + h <= cy + view[1] + 0.5
+
+
+LOOK_MEDIUM = "a medium value longer than its column: " + "one two three four five " * 3
+LOOK_LONG = "a long value " + " ".join(f"word{i}" for i in range(1100))
+LOOK_CUT = "c" * 10050
+LOOK_WORDS = " ".join(("genie", "table", "value", "wraps", "grows", "column", "quick", "brown", "fox", "browser")[i % 10]
+                      for i in range(600))
+LOOK_SHORTISH = "a value a little longer than its cell"
+LOOK_PARA = " ".join(LOOK_WORDS.split()[:80])
+LOOK_MEASURE = 70
+LOOK_AREA_SHARE = 0.6
+
+
+def look_centred(full, area):
+    """Whether the grown cell's centre is the data area's, within 2 px each way."""
+    return bool(full) and bool(area) and abs(full["rect"][0] + full["rect"][2] / 2 - (area[0] + area[2]) / 2) < 2 \
+        and abs(full["rect"][1] + full["rect"][3] / 2 - (area[1] + area[3]) / 2) < 2
+
+
+def look_widest(cell, ch, area):
+    """The grown cell's widest by the rule: the smaller of LOOK_MEASURE
+    characters of its font (ch: a '0''s width in it) and LOOK_AREA_SHARE
+    of the data area's width, never narrower than its cell, never wider
+    than the area."""
+    aw = area[2] - area[0]
+    return min(aw, max(cell["rect"][2], min(LOOK_MEASURE * ch, LOOK_AREA_SHARE * aw)))
+
+
+def look_measured(full, cell, ch, area, long=False):
+    """Whether the grown cell is at least as wide as its cell and at most
+    look_widest; for a long value (one longer than that line), also at
+    least 0.9 of it."""
+    if not (full and cell and ch and area):
+        return False
+    widest = look_widest(cell, ch, area)
+    if not cell["rect"][2] - 0.5 <= full["rect"][2] <= widest + 0.5:
+        return False
+    return not long or full["rect"][2] >= 0.9 * widest
+
+
+def look_row_marked(grid, row, col):
+    """The selected cell's row number and column letter, their computed
+    background, text colour and box shadow, and whether the two match in
+    background and colour with each mark an inset 2 px line (the row's on
+    its right, the column's at its bottom)."""
+    num, letter = grid_item(grid, "row-number", row, None) or {}, grid_item(grid, "letter", None, col) or {}
+    a, b = num.get("look") or {}, letter.get("look") or {}
+    same = bool(a) and bool(b) and a.get("background") == b.get("background") and a.get("color") == b.get("color")
+    marks = "inset" in (a.get("shadow") or "") and "-2px 0px" in (a.get("shadow") or "") \
+        and "inset" in (b.get("shadow") or "") and "0px -2px" in (b.get("shadow") or "")
+    return same and marks, (a, b)
+
+
+def luminance(hexa):
+    """WCAG's relative luminance of a #rrggbb grey."""
+    def ch(v):
+        v /= 255
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (int(hexa[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+
+
+def contrast(a, b):
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def table_var(name, dark=False):
+    """The table page's --name, light (its first definition) or dark (its second)."""
+    found = re.findall(r"--" + name + r":\s*(#[0-9a-fA-F]{6})", (ROOT / "assets" / "table" / "table.html").read_text())
+    return found[1 if dark else 0] if len(found) > 1 else None
+
+
+def look_cell(st, after, label, row, col):
+    """Waits for the reader's answer for cell (row, col) after `after`, then probes."""
+    if not table_reply("e1", "cell", after, f"the value of ({row}, {col}) ({label})", row=row, col=col):
+        return None
+    return grid_probe(st, label)
+
+
+def look_keys(st, keys, row, col, label):
+    t = time.time()
+    for k in keys:
+        xdo("key", k)
+    return look_cell(st, t, label, row, col)
+
+
+def look_focus(st, label, want):
+    """Probes until the page's focused element is `want` (by its data-mako or id)."""
+    g = next((g for g in (grid_probe(st, f"{label} {k}") for k in range(40)) if (g or {}).get("active") == want), None)
+    if not g:
+        check(f"tables: control: {label}: the focus on {want}", False)
+    return g
+
+
+def scenario_table_look():
+    """W7 T5: the selected cell's row and column are highlighted, and its
+    whole value is shown, read aloud, and reachable by keys and mouse.
+
+    look.csv: 300 rows and 6 columns (id 1 to 300, name, note and three
+    more); row 2's name is LOOK_MEDIUM, row 5's note LOOK_LONG, row 8's
+    name LOOK_CUT (past the reader's 10,000 characters, so marked cut),
+    row 10's note empty, row 12's note LOOK_WORDS and row 14's name
+    LOOK_SHORTISH. Filtered by `id > 0` first (all 300 rows, "300 of
+    300"), so the box's keys are seen not to touch the filter.
+
+    A click on B4: every drawn cell in row 4 and column B but B4 is
+    banded, no other is, B4 alone selected; no box (its value fits); the
+    status region says "B4, n3"; the screen shows the band in --chrome and
+    a cell outside it in --field, and the lines in --line: the band's own
+    (B2's bottom), its left edge (A2's right) and its top edge (D3's
+    bottom: the row above B4, outside the band); a line elsewhere (C2's
+    bottom) in --grid; B9's cut mark, in the band, is drawn in
+    --muted, which is at least 3:1 against both greys, light and dark (read
+    from the page's own values); the row number 4 has the column letter
+    B's computed background and text colour, each with its inset mark on
+    its inner edge (as in the dark run's C5). Down and Right (C5): the
+    band follows. A click on C13 (LOOK_WORDS, 600 words): the cell grows
+    (the box) to the measure's width (LOOK_MEASURE characters of its font,
+    the probe's ch: at most that, at least 0.9 of it, never narrower than
+    the cell) and the area's height, centred in the visible area (within
+    2 px each way: it still doesn't fit), scrolling downward only. Down,
+    Down, Left (B15, LOOK_SHORTISH, longer than its cell and shorter than
+    the measure): one line, as wide as the value. A click on B26
+    (LOOK_PARA, 80 words, wrapped to some six lines near the area's
+    bottom, where it would fit centred on its cell but not hanging from
+    its top): it grows down from its row and moves up just as far as it
+    must, its bottom on the area's. A click on B3: the cell grows to show
+    the medium value whole, its top on its row, wider about its own
+    centre and moved right just as far as it must to stay right of the
+    row numbers, not scrolling, wrapped at the measure and so taller than
+    a row. Down three times and
+    Right (C6): the cell is the measure wide (at most, and at least 0.9
+    of it) and the visible data area's height, centred in it, the long
+    value wrapped and scrolling inside it, its growth animated to its end
+    (data-grown), a region named "C6, whole value", hidden from assistive
+    technology; a wheel step down and back over the row numbers moves the
+    grid and the box, which isn't measured again; the region says the
+    name, the first 200 characters and the length, not the whole value.
+    Enter puts the focus in the box (no longer aria-hidden), Page Down
+    scrolls it, Ctrl+A selects its text, and Escape gives the focus back
+    to the grid without touching the filter: Right then asks for D6, and
+    no filter ask is sent. A drag inside the box selects its text and no
+    other cell (the focus stays with the grid: Right then asks for D6); a
+    wheel step over the row numbers scrolls the grid under it, and its
+    text, scroll and selection are kept.
+    Back at C6 (Left), wheel steps over the
+    box scroll it to its end and then the grid. C11: the region says
+    "C11, empty". C6 again, two clicks on id's header sort descending:
+    the selection follows its row to 294, banded and boxed there. Ctrl+Up:
+    C1, rows asked for as the grid scrolls, banded, no box; Up there (the
+    same cell, answered again) leaves the status region untouched.
+
+    edge.csv: 300 rows and 30 columns, the last cell's value LOOK_LONG.
+    Ctrl+Down selects A300, a short value whose row isn't here yet: its
+    value is answered before its row, and the box is never measured for
+    it (boxMeasures stays 0: no flash of the box), and the band shows
+    there. Ctrl+End selects AD300 at the grid's bottom right: the cell
+    grows left and up, toward the centre, staying in the data area, and
+    the row's band shows beside it: a band cell left of it is drawn in
+    --chrome (read from the screen). error.csv: its
+    last row longer than one CSV read may hold; Ctrl+End selects it, and
+    the region says "B4, Error: …".
+
+    Relaunched with GTK_THEME=Adwaita:dark, C5 clicked: the band in the
+    dark --chrome and a cell outside it in the dark --field; then C6, grown,
+    for the screenshot. Relaunched with GTK's animations off
+    (gtk-enable-animations=false in a settings.ini under its own
+    XDG_CONFIG_HOME), which the page sees as reduced motion: C6 clicked,
+    the first probe after its value sees it grown to the area's height and
+    the measure's width (at most, and at least 0.9 of it), centred in
+    the area, with no transition run or running. Down three times and Left (B9, LOOK_CUT,
+    one word of 10,000 c's): it wraps at the measure, nothing overflowing
+    sideways. Back at C6, the window is set 600 px wide, its narrowest: the
+    data area is then 550 px, whose 0.6 (LOOK_AREA_SHARE) is under the
+    560 px measure, and the grown cell is at most that 0.6, no narrower
+    than its cell, its row's band showing beside it. Screenshots,
+    for the reader's eyes (no check reads them): table-look-band,
+    table-look-scrolling (C13), table-look-fitting (B26), table-look-long,
+    table-look-edge and table-look-long-dark."""
+    folder = table_folder()
+    path = folder / "look.csv"
+    lines = ["id,name,note,d,e,f"]
+    for r in range(300):
+        name = {2: LOOK_MEDIUM, 8: LOOK_CUT, 14: LOOK_SHORTISH, 25: LOOK_PARA}.get(r, f"n{r}")
+        note = {5: LOOK_LONG, 10: "", 12: LOOK_WORDS}.get(r, f"short{r}")
+        lines.append(f"{r + 1},{name},{note},d{r},e{r},f{r}")
+    path.write_text("\n".join(lines) + "\n")
+    edge = folder / "edge.csv"
+    edge.write_text(",".join(f"c{c}" for c in range(30)) + "\n" + "".join(
+        ",".join(LOOK_LONG if (r, c) == (299, 29) else f"r{r}c{c}" for c in range(30)) + "\n" for r in range(300)))
+    error = folder / "error.csv"
+    with open(error, "wb") as f:
+        f.write(b"n,word\n0,a\n1,b\n2,c\n3," + b"x" * (33 << 20) + b"\n")
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows") and table_reply("e1", "counted", t, "counted", rows=300)
+                and table_reply("e1", "cell", t, "A1's value", row=0, col=0)):
+            return
+        g = grid_probe(st, "look before")
+        t = grid_filter_typed(st, wid, g, "id > 0", "look filter")
+        s = t and grid_sorted(st, "e1", t, "look filter", kind="filtered")
+        if not s:
+            return
+        g = s["grid"]
+        mark = table_mark()
+        t = grid_click(wid, g, 3, 1)
+        if t is None:
+            return
+        g = seen["click"] = look_cell(st, t, "look click", 3, 1)
+        seen["click pixels"] = band_pixels(wid, g, 3, 1)
+        cells = {(i["row"], i["col"]): i["rect"] for i in (g or {}).get("items", []) if i["mako"] == "cell"}
+        if all(k in cells for k in ((1, 1), (1, 0), (2, 3), (1, 2))):
+            b, l, a, o = cells[(1, 1)], cells[(1, 0)], cells[(2, 3)], cells[(1, 2)]
+            seen["lines"] = window_pixels(wid, [(int(b[0] + b[2]) - 4, int(b[1] + b[3]) - 1),
+                                                (int(l[0] + l[2]) - 1, int(l[1]) + 10),
+                                                (int(a[0] + a[2]) - 4, int(a[1] + a[3]) - 1),
+                                                (int(o[0] + o[2]) - 4, int(o[1] + o[3]) - 1)])
+        cut = grid_item(g, "cell", 8, 1)
+        if cut:
+            r = cut["rect"]
+            seen["cut pixel"] = window_pixels(wid, [(int(r[0] + r[2]) - 3, int(r[1]) + 1)])
+            seen["cut item"] = cut
+        table_shot("table-look-band", mark)
+        seen["keys"] = look_keys(st, ["Down", "Right"], 4, 2, "look keys")
+        mark = table_mark()
+        t = grid_click(wid, seen["keys"], 12, 2)
+        if t is None:
+            return
+        seen["words"] = look_settled(st, look_cell(st, t, "look words", 12, 2), "look words")
+        table_shot("table-look-scrolling", mark)
+        seen["shortish"] = look_settled(st, look_keys(st, ["Down", "Down", "Left"], 14, 1, "look shortish"), "look shortish")
+        t = grid_click(wid, seen["shortish"], 25, 1)
+        if t is None:
+            return
+        mark = table_mark()
+        seen["para"] = look_settled(st, look_cell(st, t, "look para", 25, 1), "look para")
+        table_shot("table-look-fitting", mark)
+        t = grid_click(wid, seen["para"], 2, 1)
+        if t is None:
+            return
+        seen["medium"] = look_settled(st, look_cell(st, t, "look medium", 2, 1), "look medium")
+        mark = table_mark()
+        g = seen["long"] = look_settled(st, look_keys(st, ["Down", "Down", "Down", "Right"], 5, 2, "look long"), "look long")
+        table_shot("table-look-long", mark)
+        a = grid_item(g, "row-number", 5, None)
+        if a:
+            r = a["rect"]
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "5")
+            seen["scrolled"] = next((p for p in (grid_probe(st, f"look scrolled {k}") for k in range(40))
+                                     if min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=0) > 0), None)
+            xdo("click", "4")
+            seen["scrolled back"] = next((p for p in (grid_probe(st, f"look scrolled back {k}") for k in range(40))
+                                          if min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=1) == 0), None)
+        xdo("key", "Return")
+        g = seen["open"] = look_focus(st, "look open", "full")
+        if not g:
+            return
+        xdo("key", "Next")
+        seen["paged"] = next((g for g in (grid_probe(st, f"look paged {k}") for k in range(40))
+                              if ((grid_item(g, "full", None, None) or {}).get("size") or [0] * 5)[4] > 0), None)
+        xdo("key", "ctrl+a")
+        seen["chosen"] = next((g for g in (grid_probe(st, f"look chosen {k}") for k in range(40))
+                               if (g or {}).get("chosen", 0) > 0), None)
+        t = time.time()
+        xdo("key", "Escape")
+        seen["closed"] = look_focus(st, "look closed", "BODY")
+        xdo("key", "Right")
+        seen["after escape"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "row" in e["detail"]
+                                      and "col" in e["detail"],
+                                      "the next cell asked for after Escape in the box", after=t)
+        seen["asks after escape"] = [e["detail"] for e in events(CURRENT.get("log")) if e["event"] == "grid-ask" and e["t"] >= t]
+        g = look_settled(st, look_keys(st, ["Left"], 5, 2, "look back"), "look back")
+        full = grid_item(g, "full", None, None)
+        if not full:
+            check("tables: control: the box drawn to drag in", False)
+            return
+        t = time.time()
+        r = full["rect"]
+        xdo("mousemove", "--window", wid, str(int(r[0] + 12)), str(int(r[1] + 8)), "mousedown", "1")
+        xdo("mousemove", "--window", wid, str(int(r[0] + 300)), str(int(r[1] + 70)))
+        xdo("mouseup", "1")
+        seen["box drag"] = next((p for p in (grid_probe(st, f"look box drag {k}") for k in range(40))
+                                 if (p or {}).get("chosen", 0) > 0), None)
+        a = grid_item(seen["box drag"], "row-number", 5, None)
+        if a:
+            r = a["rect"]
+            xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "5")
+            seen["drag scrolled"] = next((p for p in (grid_probe(st, f"look drag scrolled {k}") for k in range(40))
+                                          if min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=0) > 0), None)
+            xdo("click", "4")
+            next((p for p in (grid_probe(st, f"look drag back {k}") for k in range(40))
+                  if min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=1) == 0), None)
+        xdo("key", "Right")
+        seen["after drag"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "col" in e["detail"],
+                                    "the next cell asked for after a drag in the box", after=t)
+        g = look_settled(st, look_keys(st, ["Left"], 5, 2, "look wheel"), "look wheel")
+        full = grid_item(g, "full", None, None)
+        if not full:
+            return
+        r = full["rect"]
+        xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)))
+        steps = []
+        for k in range(80):
+            xdo("click", "5")
+            p = grid_probe(st, f"look wheel {k}")
+            box = grid_item(p, "full", None, None)
+            steps.append((box and box["size"][4], min((i["row"] for i in (p or {}).get("items", []) if i["mako"] == "row-number"), default=None)))
+            if steps[-1][1]:
+                break
+        seen["wheel"] = steps
+        g = look_keys(st, ["ctrl+Up"], 0, 2, "look wheel back")
+        seen["empty"] = look_keys(st, ["Down"] * 10, 10, 2, "look empty")
+        g = look_keys(st, ["Up"] * 5, 5, 2, "look back again")
+        for step in ("asc", "desc"):
+            t = grid_header_click(wid, g, 0, f"look sort {step}")
+            if t is None:
+                return
+            s = seen[step] = grid_sorted(st, "e1", t, f"look sort {step}")
+            if not s:
+                return
+            g = s["grid"]
+        seen["desc cell"] = look_settled(st, look_cell(st, t, "look sorted", 294, 2), "look sorted")
+        seen["top"] = look_keys(st, ["ctrl+Up"], 0, 2, "look top")
+        seen["top again"] = look_keys(st, ["Up"], 0, 2, "look top again")
+        t, opened = table_typed(st, edge, "e1", edge.name)
+        if not (opened and table_reply("e1", "rows", t, "edge rows") and table_reply("e1", "counted", t, "edge counted", rows=300)):
+            return
+        seen["edge before"] = grid_named(st, "look edge before", "A1")
+        t = time.time()
+        xdo("key", "ctrl+Down")
+        rows = grid_rows_after("e1", t, "look jump")
+        seen["jump"] = rows and look_cell(st, t, "look jump", 299, 0)
+        seen["edge pixels"] = band_pixels(wid, seen["jump"], 299, 0)
+        mark = table_mark()
+        seen["edge"] = look_settled(st, look_keys(st, ["ctrl+End"], 299, 29, "look edge"), "look edge")
+        full, area = grid_item(seen["edge"], "full", None, None), grid_area(seen["edge"])
+        left = full and area and [i for i in seen["edge"].get("items", []) if i["mako"] == "cell" and i["row"] == 299 and i.get("band")
+                         and i["rect"][0] >= area[0] and i["rect"][0] + i["rect"][2] <= full["rect"][0]]
+        if left:
+            r = left[-1]["rect"]
+            seen["edge row band"] = shows(lambda: window_pixels(wid, [(int(r[0]) + 3, int(r[1]) + 3)]),
+                                          lambda v: v == [table_greys()["chrome"]], "the row's band beside the grown cell")
+        table_shot("table-look-edge", mark)
+        t, opened = table_typed(st, error, "e1", error.name)
+        if not (opened and table_reply("e1", "rows", t, "error rows")):
+            return
+        seen["error"] = look_keys(st, ["ctrl+End"], 3, 1, "look error")
+
+    def dark(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows (dark)")
+                and table_reply("e1", "cell", t, "A1's value (dark)", row=0, col=0)):
+            return
+        t = grid_click(wid, grid_probe(st, "look dark"), 4, 2)
+        g = t is not None and look_cell(st, t, "look dark C5", 4, 2)
+        if g:
+            seen["dark click"] = g
+            seen["dark pixels"] = band_pixels(wid, g, 4, 2, dark=True)
+            mark = table_mark()
+            t = grid_click(wid, g, 5, 2)
+            if t is not None and look_settled(st, look_cell(st, t, "look dark long", 5, 2), "look dark long"):
+                table_shot("table-look-long-dark", mark)
+
+    def still(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, path, "e1", path.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows (reduced motion)")
+                and table_reply("e1", "cell", t, "A1's value (reduced motion)", row=0, col=0)):
+            return
+        t = grid_click(wid, grid_probe(st, "look still"), 5, 2)
+        seen["still"] = t is not None and look_cell(st, t, "look still long", 5, 2)
+        if not seen["still"]:
+            return
+        seen["word"] = look_keys(st, ["Down", "Down", "Down", "Left"], 8, 1, "look still word")
+        seen["word up"] = look_keys(st, ["Up", "Up", "Up", "Right"], 5, 2, "look still back")
+        xdo("windowsize", wid, "600", "800")
+        seen["narrow"] = next((p for p in (grid_probe(st, f"look narrow {k}") for k in range(60))
+                               if (p or {}).get("view") and p["view"][0] <= 600 and grid_item(p, "full", None, None)), None)
+
+    steps_run(None, drive)
+    steps_run(None, dark, extra={"GTK_THEME": "Adwaita:dark"})
+    quiet = WORK / f"look-still-{time.time_ns()}"
+    (quiet / "gtk-3.0").mkdir(parents=True)
+    (quiet / "gtk-3.0" / "settings.ini").write_text("[Settings]\ngtk-enable-animations=false\n")
+    steps_run(None, still, extra={"XDG_CONFIG_HOME": str(quiet)})
+    label = "W7 table look"
+    g = seen.get("click") or {}
+    check(f"{label}: a click on B4 bands its row and column, B4 alone selected; its short value fits, so no box; "
+          "the status region names it and says its value",
+          grid_bands(g, 3, 1) and grid_item(g, "full", None, None) is None and g.get("said") == "B4, n3",
+          (g.get("name"), g.get("said"), [(i["row"], i["col"]) for i in g.get("items", []) if i.get("band")][:12]))
+    for key, dark in (("click pixels", False), ("dark pixels", True)):
+        greys = table_greys(dark)
+        check(f"{label}: {key}: the band is drawn in the {'dark' if dark else 'light'} --chrome grey, a cell outside it in "
+              "the --field grey (read from the screen)",
+              seen.get(key) == [greys["chrome"], greys["chrome"], greys["field"]], (seen.get(key), greys))
+    muted = table_var("muted")
+    want = muted and "rgb({},{},{})".format(*(int(muted[i:i + 2], 16) for i in (1, 3, 5)))
+    check(f"{label}: a cut cell in the band keeps its corner mark, drawn in --muted",
+          (seen.get("cut item") or {}).get("cut") is True and (seen.get("cut item") or {}).get("band") is True
+          and seen.get("cut pixel") == [want], (seen.get("cut pixel"), want))
+    ratios = {(d, ground): round(contrast(table_var("muted", d), table_var(ground, d)), 2)
+              for d in (False, True) for ground in ("field", "chrome")}
+    check(f"{label}: the cut mark's grey is at least 3:1 against the cells' and the band's grounds, light and dark",
+          all(v >= 3 for v in ratios.values()), ratios)
+    g = seen.get("keys") or {}
+    check(f"{label}: Down and Right move the band with the selection (C5)",
+          g.get("name") == "C5" and grid_bands(g, 4, 2) and g.get("said") == "C5, short4", (g.get("name"), g.get("said")))
+    g = seen.get("medium") or {}
+    full, cell = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 2, 1) or {}
+    area = grid_area(g)
+    ok = bool(full) and bool(cell) and bool(area)
+    covers = toward = False
+    w = 0
+    if ok:
+        ax, ay = (area[0] + area[2]) / 2, (area[1] + area[3]) / 2
+        fx, fy = full["rect"][0] + full["rect"][2] / 2, full["rect"][1] + full["rect"][3] / 2
+        cx, cy = cell["rect"][0] + cell["rect"][2] / 2, cell["rect"][1] + cell["rect"][3] / 2
+        x, y, w, h = full["rect"]
+        covers = x <= cell["rect"][0] + 0.5 and y <= cell["rect"][1] + 0.5 and x + w >= cell["rect"][0] + cell["rect"][2] - 0.5 \
+            and y + h >= cell["rect"][1] + cell["rect"][3] - 0.5
+        clampf = lambda v, lo, hi: max(lo, min(v, hi))
+        # Grown about the cell's own centre, then moved toward the area's
+        # centre only as far as it must to lie in the area.
+        toward = abs(x - clampf(cx - w / 2, area[0], area[2] - w)) < 1 and abs(y - clampf(cell["rect"][1], area[1], area[3] - h)) < 1 \
+            and abs(fx - ax) < abs(cx - ax) - 1
+    check(f"{label}: a value longer than its cell that fits: the cell grows over its own place, its top on its row, "
+          "wider about its own centre and moved toward the grid's centre just as far as it must to stay in view (B3 is "
+          "near the left edge), the whole value shown, not scrolling",
+          ok and full.get("text") == LOOK_MEDIUM and covers and toward and w > cell["rect"][2]
+          and full["size"][0] <= full["size"][2] and full["size"][1] <= full["size"][3] and grid_full_inside(g, full),
+          (full.get("rect"), full.get("size"), cell.get("rect"), area))
+    check(f"{label}: a value longer than the measure ({LOOK_MEASURE} characters of the cell's font) but short of filling "
+          "the view: the cell is at most the measure wide, its value wrapped there, more than one row tall, the whole "
+          "value shown",
+          ok and look_measured(full, cell, g.get("ch"), area) and full["rect"][3] >= 2 * 21 and full["size"][1] <= full["size"][3],
+          (full.get("rect"), full.get("size"), g.get("ch")))
+    g = seen.get("words") or {}
+    full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 12, 2) or {}, grid_area(g)
+    ok = bool(full) and bool(cell) and bool(area)
+    check(f"{label}: a 600-word value: the cell is the measure wide (0.9 of it at least, and no narrower than itself) "
+          "and the visible area's height, scrolling inside downward, not sideways, centred in the area",
+          ok and full.get("text") == LOOK_WORDS and look_measured(full, cell, g.get("ch"), area, long=True)
+          and abs(full["rect"][1] - area[1]) < 1 and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1
+          and full["size"][1] > full["size"][3] and full["size"][0] <= full["size"][2] and grid_full_inside(g, full)
+          and look_centred(full, area),
+          (full.get("rect"), full.get("size"), cell.get("rect"), area, g.get("ch")))
+    g = seen.get("para") or {}
+    full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 25, 1) or {}, grid_area(g)
+    ok = bool(full) and bool(cell) and bool(area)
+    check(f"{label}: control: B26's wrapped value would fit centred on its cell but not hanging from its top",
+          ok and cell["rect"][1] + full["rect"][3] > area[3] + 1
+          and cell["rect"][1] + cell["rect"][3] / 2 + full["rect"][3] / 2 < area[3] - 1,
+          (full.get("rect"), cell.get("rect"), area))
+    check(f"{label}: a wrapped value that fits, near the bottom (B26): the cell grows down from its row, moved up only as "
+          "far as it must: its bottom on the area's, its width the measure's at most, sideways about its own centre",
+          ok and full.get("text") == LOOK_PARA and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1
+          and full["size"][1] <= full["size"][3] and look_measured(full, cell, g.get("ch"), area)
+          and abs(full["rect"][0] - max(area[0], min(cell["rect"][0] + cell["rect"][2] / 2 - full["rect"][2] / 2,
+                                                       area[2] - full["rect"][2]))) < 1,
+          (full.get("rect"), full.get("size"), cell.get("rect"), area))
+    g = seen.get("shortish") or {}
+    full, cell = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 14, 1) or {}
+    check(f"{label}: a value longer than its cell but within the measure stays one line, as wide as the value",
+          bool(full) and bool(cell) and full.get("text") == LOOK_SHORTISH and full["rect"][2] > cell["rect"][2]
+          and full["rect"][3] <= 23 and full["size"][0] <= full["size"][2] and full["size"][1] <= full["size"][3]
+          and full["rect"][2] < LOOK_MEASURE * (g.get("ch") or 0) - 20,
+          (full.get("rect"), full.get("size"), cell.get("rect"), g.get("ch")))
+    for key, row, col in (("click", 3, 1), ("dark click", 4, 2)):
+        ok, looks = look_row_marked(seen.get(key) or {}, row, col)
+        check(f"{label}: {key}: the selected row's number is drawn as its column's letter: the same background and text "
+              "colour (computed), each marked on its inner edge", ok, looks)
+    g = seen.get("long") or {}
+    full = grid_item(g, "full", None, None) or {}
+    area = grid_area(g)
+    fills = bool(full) and bool(area) and look_measured(full, grid_item(g, "cell", 5, 2), g.get("ch"), area, long=True) \
+        and abs(full["rect"][1] - area[1]) < 1 and abs(full["rect"][1] + full["rect"][3] - area[3]) < 1 and grid_full_inside(g, full) \
+        and look_centred(full, area)
+    check(f"{label}: a value too long for the grid's visible area: the cell is the measure wide (0.9 of it at least) and "
+          "the area's height, centred in the area, and the value wraps and scrolls within it; hidden from assistive "
+          "technology until it has the focus",
+          g.get("name") == "C6" and grid_bands(g, 5, 2) and full.get("text") == LOOK_LONG and fills
+          and full["size"][1] > full["size"][3] and full.get("hidden") == "true",
+          (g.get("name"), full.get("rect"), area, full.get("size"), full.get("hidden")))
+    check(f"{label}: the growth is animated: it ran its transition to its end (data-grown counted it)",
+          g.get("reduced") is False and (full.get("grown") or 0) >= 1, (g.get("reduced"), full.get("grown")))
+    st_ = seen.get("still") or {}
+    sf, sa = grid_item(st_, "full", None, None) or {}, grid_area(st_)
+    check(f"{label}: with reduced motion (GTK animations off), the cell is grown at once: its first probe after the value "
+          "sees it the area's height and the measure's width at most, centred in the area, no transition run or running",
+          st_.get("reduced") is True and bool(sa) and bool(sf) and not sf.get("growing") and sf.get("grown") == 0
+          and look_measured(sf, grid_item(st_, "cell", 5, 2), st_.get("ch"), sa, long=True)
+          and abs(sf["rect"][1] - sa[1]) < 1 and abs(sf["rect"][1] + sf["rect"][3] - sa[3]) < 1 and look_centred(sf, sa),
+          (st_.get("reduced"), sf.get("rect"), sa, sf.get("growing"), sf.get("grown")))
+    g = seen.get("word") or {}
+    full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 8, 1) or {}, grid_area(g)
+    check(f"{label}: a value of one long word (B9, LOOK_CUT) wraps at the measure, nothing overflowing sideways",
+          bool(full) and bool(area) and full.get("text", "").startswith("c" * 100)
+          and look_measured(full, cell, g.get("ch"), area, long=True) and full["size"][0] <= full["size"][2]
+          and full["size"][1] > full["size"][3] and grid_full_inside(g, full),
+          (full.get("rect"), full.get("size"), g.get("ch")))
+    g = seen.get("narrow") or {}
+    full, cell, area = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 5, 2) or {}, grid_area(g)
+    aw = area and area[2] - area[0]
+    beside = bool(full) and bool(area) and any(
+        i["mako"] == "cell" and i["row"] == 5 and i.get("band")
+        and (max(i["rect"][0], area[0]) < full["rect"][0] - 1 or min(i["rect"][0] + i["rect"][2], area[2]) > full["rect"][0] + full["rect"][2] + 1)
+        for i in g.get("items", []))
+    check(f"{label}: control: in the narrow window, {LOOK_AREA_SHARE} of the data area is narrower than the measure and "
+          "wider than C6's cell",
+          bool(area) and bool(cell) and bool(g.get("ch"))
+          and cell["rect"][2] < LOOK_AREA_SHARE * aw < LOOK_MEASURE * g["ch"],
+          (area, cell.get("rect"), g.get("view"), g.get("ch")))
+    check(f"{label}: in a window whose data area is narrow, the grown cell (C6) is at most {LOOK_AREA_SHARE} of the "
+          "area wide and no narrower than its cell, and its row's band shows beside it",
+          bool(full) and bool(cell) and bool(area) and cell["rect"][2] - 0.5 <= full["rect"][2] <= LOOK_AREA_SHARE * aw + 0.5
+          and look_measured(full, cell, g.get("ch"), area, long=True) and grid_full_inside(g, full) and beside
+          and full["size"][0] <= full["size"][2],
+          (full.get("rect"), cell.get("rect"), area, g.get("view"), g.get("ch")))
+    g = seen.get("long") or {}
+    said = g.get("said") or ""
+    check(f"{label}: the status region says the name, the first 200 characters and the length, not the whole value",
+          said == f"C6, {LOOK_LONG[:200]}…, {len(LOOK_LONG):,} characters", said[:60] + " … " + said[-40:])
+    o = seen.get("open") or {}
+    p = seen.get("paged") or {}
+    check(f"{label}: Enter puts the focus in the box, no longer hidden from assistive technology, and Page Down scrolls it",
+          (grid_item(o, "full", None, None) or {}).get("hidden") is None and bool(p), (grid_item(o, "full", None, None) or {}).get("hidden"))
+    c = seen.get("chosen") or {}
+    check(f"{label}: Ctrl+A in the box selects its text", c.get("chosen") == len(LOOK_LONG), c.get("chosen"))
+    a = (seen.get("after escape") or {}).get("detail") or {}
+    asks = seen.get("asks after escape") or []
+    check(f"{label}: Escape in the box gives the focus back to the grid and leaves the filter: Right then asks for D6, no filter ask",
+          bool(seen.get("closed")) and (a.get("row"), a.get("col")) == (5, 3) and not any("filter" in x for x in asks)
+          and (seen.get("closed") or {}).get("status", "").startswith("300 of 300 rows"),
+          (a, asks[:4], (seen.get("closed") or {}).get("status")))
+    b = seen.get("box drag") or {}
+    check(f"{label}: a drag inside the box selects its text, as in the cell, and selects no other cell: Right then asks for D6",
+          b.get("name") == "C6" and b.get("chosen", 0) > 0 and b.get("active") != "full"
+          and ((seen.get("after drag") or {}).get("detail") or {}).get("col") == 3
+          and ((seen.get("after drag") or {}).get("detail") or {}).get("row") == 5,
+          (b.get("name"), b.get("chosen"), b.get("active"), (seen.get("after drag") or {}).get("detail")))
+    d, ds = seen.get("box drag") or {}, seen.get("drag scrolled") or {}
+    df, dsf = grid_item(d, "full", None, None) or {}, grid_item(ds, "full", None, None) or {}
+    check(f"{label}: scrolling the grid under the grown cell keeps its text, its scroll and the text selected in it",
+          bool(ds) and d.get("chosen", 0) > 0 and ds.get("chosen") == d.get("chosen") and dsf.get("text") == df.get("text")
+          and (dsf.get("size") or [0] * 5)[4] == (df.get("size") or [1] * 5)[4],
+          (d.get("chosen"), ds.get("chosen"), (df.get("size") or [None] * 5)[4], (dsf.get("size") or [None] * 5)[4]))
+    w = seen.get("wheel") or []
+    scrolled = [x for x, _ in w if x]
+    check(f"{label}: the wheel over the box scrolls the box to its end, then the grid",
+          bool(w) and bool(scrolled) and bool(w[-1][1]) and w[-1][0] in (None, max(scrolled)), w[-6:])
+    e = seen.get("empty") or {}
+    check(f"{label}: an empty cell is said empty", e.get("said") == "C11, empty", e.get("said"))
+    s = seen.get("desc") or {}
+    g = seen.get("desc cell") or {}
+    row = (s.get("reply") or {}).get("row")
+    full = grid_item(g, "full", None, None) or {}
+    check(f"{label}: sorted descending by id, the selection follows its row to 294, banded there, its value boxed whole",
+          row == 294 and g.get("name") == "C295" and grid_bands(g, 294, 2) and full.get("text") == LOOK_LONG
+          and grid_full_inside(g, full), (row, g.get("name"), full.get("rect")))
+    lw, gw = table_var("line"), table_var("grid")
+    as_rgb = lambda h: h and "rgb({},{},{})".format(*(int(h[i:i + 2], 16) for i in (1, 3, 5)))
+    check(f"{label}: the band's lines are --line: its own (B2's bottom), its left edge (A2's right), its top edge (D3's "
+          "bottom, the row above B4, outside the band); a line elsewhere (C2's bottom) is --grid",
+          seen.get("lines") == [as_rgb(lw), as_rgb(lw), as_rgb(lw), as_rgb(gw)], (seen.get("lines"), lw, gw))
+    g, s1, s2 = seen.get("long") or {}, seen.get("scrolled") or {}, seen.get("scrolled back") or {}
+    m = [(grid_item(x, "full", None, None) or {}).get("measures") for x in (g, s1, s2)]
+    check(f"{label}: the box is measured once for its value, cell width and pane: scrolling the grid moves it, measuring nothing",
+          bool(s1) and bool(s2) and m[0] is not None and m[0] == m[1] == m[2], m)
+    full = grid_item(g, "full", None, None) or {}
+    check(f"{label}: the box is a region named for its cell", full.get("role") == "region" and full.get("label") == "C6, whole value",
+          (full.get("role"), full.get("label")))
+    a, b = seen.get("keys") or {}, seen.get("click") or {}
+    t1, t2 = seen.get("top") or {}, seen.get("top again") or {}
+    check(f"{label}: the status region is set only when its text changes: Up on C1 (the same cell, answered again) leaves it, "
+          "while a move changes it",
+          t2.get("said") == t1.get("said") == "C1, short299" and t1.get("saidChanges") is not None
+          and t2.get("saidChanges") == t1.get("saidChanges") and (a.get("saidChanges") or 0) > (b.get("saidChanges") or 0),
+          (t1.get("saidChanges"), t2.get("saidChanges"), b.get("saidChanges"), a.get("saidChanges")))
+    t2, j = seen.get("edge before") or {}, seen.get("jump") or {}
+    check(f"{label}: Ctrl+Down to A300 (a short value, its value answered before its row): the box is never measured "
+          "for it (no flash of the short value): it waits for the row",
+          j.get("name") == "A300" and t2.get("boxMeasures") == 0 and j.get("boxMeasures") == 0
+          and grid_item(j, "full", None, None) is None, (j.get("name"), t2.get("boxMeasures"), j.get("boxMeasures")))
+    g = seen.get("top") or {}
+    check(f"{label}: Ctrl+Up scrolls to C1: the rows that come are banded, and its short value has no box",
+          g.get("name") == "C1" and g.get("said") == "C1, short299" and grid_bands(g, 0, 2)
+          and grid_item(g, "full", None, None) is None, (g.get("name"), g.get("said")))
+    g = seen.get("edge") or {}
+    full, cell = grid_item(g, "full", None, None) or {}, grid_item(g, "cell", 299, 29) or {}
+    check(f"{label}: at the grid's bottom right the cell grows left and up, toward the centre, staying in the data area",
+          full.get("text") == LOOK_LONG and bool(cell) and full["rect"][0] < cell["rect"][0] - 1
+          and full["rect"][1] < cell["rect"][1] - 1 and grid_full_inside(g, full), (full.get("rect"), cell.get("rect"), g.get("view")))
+    check(f"{label}: beside the grown cell at the bottom right, the selected row's band still shows (a band cell left of "
+          "it is drawn in --chrome, read from the screen)", seen.get("edge row band") == [table_greys()["chrome"]],
+          (seen.get("edge row band"), full.get("rect"), g.get("ch")))
+    greys = table_greys()
+    check(f"{label}: edge pixels: the band at A300 drawn in --chrome, a cell outside it in --field",
+          seen.get("edge pixels") == [greys["chrome"], greys["chrome"], greys["field"]], seen.get("edge pixels"))
+    g = seen.get("error") or {}
+    check(f"{label}: a cell the reader can't read is said as its error", (g.get("said") or "").startswith("B4, Error: "),
+          (g.get("said") or "")[:80])
+
+
+def scenario_table_look_empty():
+    """W7 T5: when a filter leaves no row, nothing is said for a cell.
+
+    A CSV of 1,000 rows (id, name), its count held back 15 s in the
+    reader (MAKO_TEST_COUNT_DELAY_MS), so the reader is busy while the
+    user clicks B6 (its value asked for) and enters `id < 0`: the reader
+    then takes the asks together, answers the filter (no rows) first, and
+    B6's value after it (an error: its row is gone). The page drops that
+    late answer: the name box says only the column ("B") and the status
+    region says nothing."""
+    folder = table_folder()
+    csv = folder / "thousand.csv"
+    csv.write_text("id,name\n" + "".join(f"{r},name{r}\n" for r in range(1000)))
+    seen = {}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t, opened = table_typed(st, csv, "e1", csv.name)
+        if not (opened and table_reply("e1", "rows", t, "the first rows")):
+            return
+        g = grid_named(st, "empty before", "A1")
+        t = g and grid_click(wid, g, 5, 1)
+        if t is None:
+            return
+        seen["cell ask"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1"
+                                  and e["detail"].get("row") == 5 and e["detail"].get("col") == 1, "B6's value asked for", after=t)
+        t = grid_filter_typed(st, wid, g, "id < 0", "empty filter")
+        if t is None:
+            return
+        seen["filter ask"] = logged(lambda e: e["event"] == "grid-ask" and e["detail"]["entry"] == "e1" and "filter" in e["detail"],
+                                    "the filter asked for", after=t)
+        seen["counted"] = table_reply("e1", "counted", 0, "the held-back count", timeout=60)
+        empty = table_reply("e1", "filtered", t, "the empty filter answered", rows=0, timeout=60)
+        if not empty:
+            return
+        seen["late"] = table_reply("e1", "cell", empty["t"], "B6's value answered after the empty filter", row=5, col=1)
+        seen["after"] = next((p for p in (grid_probe(st, f"empty after {k}") for k in range(40)) if (p or {}).get("busy") == ""), None)
+
+    steps_run(None, drive, extra={"MAKO_TEST_COUNT_DELAY_MS": "15000"})
+    label = "W7 table look empty"
+    c, f, n = seen.get("cell ask"), seen.get("filter ask"), seen.get("counted")
+    check(f"{label}: control: B6's value and the filter were both asked for while the reader was busy (before the count came)",
+          bool(c) and bool(f) and bool(n) and n["t"] > f["t"] > c["t"], [x and x["t"] for x in (c, f, n)])
+    late = seen.get("late")
+    check(f"{label}: control: B6's value was answered after the empty filter (the late answer this drops)",
+          bool(late), late and late["detail"])
+    g = seen.get("after") or {}
+    check(f"{label}: with no row, the name box says only the column and the status region nothing",
+          g.get("name") == "B" and g.get("said") == "" and (g.get("status") or "").startswith("0 of"),
+          (g.get("name"), g.get("said"), g.get("status")))
 
 
 def scenario_markdown_table_links():
@@ -44294,7 +46800,7 @@ SCENARIOS = {
     "trust-switch-popups": scenario_trust_switch_popups,
     "trust-switch-loads": scenario_trust_switch_loads,
     "trusted-cookies": scenario_trusted_cookies,
-    "favicons": scenario_favicons,
+    "no-page-icons": scenario_no_page_icons,
     "history": scenario_history,
     "clear-data": scenario_clear_data,
     "new-page": scenario_new_page,
@@ -44328,14 +46834,14 @@ SCENARIOS = {
     "markdown-split-named": scenario_markdown_split_named,
     "markdown-editor-drag": scenario_markdown_editor_drag,
     "markdown-judged-doc": scenario_markdown_judged_doc,
-    "markdown-download": scenario_markdown_download,
-    "markdown-download-fail": scenario_markdown_download_fail,
-    "markdown-download-page-gone": scenario_markdown_download_page_gone,
-    "markdown-download-waiting": scenario_markdown_download_waiting,
+    "markdown-save-as": scenario_markdown_save_as,
+    "markdown-save-as-fail": scenario_markdown_save_as_fail,
+    "markdown-save-as-page-gone": scenario_markdown_save_as_page_gone,
+    "markdown-save-as-reading": scenario_markdown_save_as_reading,
     "markdown-doc-pruned": scenario_markdown_doc_pruned,
     "markdown-unsaved-close": scenario_markdown_unsaved_close,
     "markdown-unsaved-long-name": scenario_markdown_unsaved_long_name,
-    "markdown-unsaved-download": scenario_markdown_unsaved_download,
+    "markdown-unsaved-save-as": scenario_markdown_unsaved_save_as,
     "markdown-unsaved-rules": scenario_markdown_unsaved_rules,
     "markdown-unsaved-quit": scenario_markdown_unsaved_quit,
     "quit-command": scenario_quit_command,
@@ -44407,7 +46913,24 @@ SCENARIOS = {
     "table-scroll": scenario_table_scroll,
     "table-ways-in": scenario_table_ways_in,
     "table-json": scenario_table_json,
+    "table-json-array": scenario_table_json_array,
     "table-from-page": scenario_table_from_page,
+    "table-sort": scenario_table_sort,
+    "table-sort-keys": scenario_table_sort_keys,
+    "table-sort-refused": scenario_table_sort_refused,
+    "table-sort-scroll": scenario_table_sort_scroll,
+    "table-filter": scenario_table_filter,
+    "table-filter-refused": scenario_table_filter_refused,
+    "table-filter-cancel": scenario_table_filter_cancel,
+    "table-filter-message": scenario_table_filter_message,
+    "table-note-keys": scenario_table_note_keys,
+    "table-filter-like": scenario_table_filter_like,
+    "table-filter-loud": scenario_table_filter_loud,
+    "table-filter-keys": scenario_table_filter_keys,
+    "table-queries": scenario_table_queries,
+    "table-filter-typing": scenario_table_filter_typing,
+    "table-look": scenario_table_look,
+    "table-look-empty": scenario_table_look_empty,
     "markdown-table-links": scenario_markdown_table_links,
     "local-links-anywhere": scenario_local_links_anywhere,
     "local-file-title": scenario_local_file_title,

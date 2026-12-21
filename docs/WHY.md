@@ -18,7 +18,7 @@ Security can't be judged until what's trusted is stated. For this project:
 - **Trusted:**
   - our own code (Rust, D2);
   - the engine the operating system supplies (D1, D49);
-  - the packages on the trusted list: the dependencies in `Cargo.toml` (the latest added by D225: `comrak`, the Markdown parser, and `math-core`, its maths), and xterm.js and its add-ons in `assets/terminal/vendor`. A package is trusted for its stable features; its experimental and deprecated features count as untrusted (D9, D20, D68). A deprecated item a dependency uses inside its own code doesn't count against it (D191);
+  - the packages on the trusted list: the dependencies in `Cargo.toml` (the latest added by D253 and D268, for the table viewer's sort and filter: `sqlparser`, the filter's SQL; Arrow's kernels `arrow-ord`, `arrow-select`, `arrow-string` and `arrow-buffer`; and `flate2`, `brotli-decompressor`, `lz4_flex`, `snap` and `zstd`, the memory estimate's own decoders), and xterm.js and its add-ons in `assets/terminal/vendor`. A package is trusted for its stable features; its experimental and deprecated features count as untrusted (D9, D20, D68). A deprecated item a dependency uses inside its own code doesn't count against it (D191);
   - the tools the tests run outside `Cargo.toml` (cargo-mutants, Xvfb, xdotool, tesseract, xclip and the like), as part of the user's own machine. [Human to rule: trust test tools this way, or record each as a decision like a package.]
   - the user, and their own machine, including the shell in the terminal.
 - **Untrusted:** outside data, wherever it travels: web pages and what they carry, the contents of files, and program output.
@@ -77,17 +77,17 @@ Where the platforms differ, a question can get a different answer on each platfo
 
 **The colour rule** (the Human, 2026-11-19 and 2026-11-20; closed by the Human, 2026-11-23): **what we make is grey; what we use keeps its own colour.** The browser adds no colour of its own anywhere in its interface, and removes none from what it uses: a terminal program's output keeps its colours, and WebKit's own text selection and focus rings, and AppKit's own push buttons, are the engine's and the system's. Evidence: D130 (the shield), Q11 (the pane's greys), D165 (the logo), D176 (the outline), D188 (the ☰ menu drawn by us, not GTK's blue), and `tests/no_colour.rs` (every shipped page of ours). Open: AppKit's dialog buttons in the system's colour, accepted for now (2026-11-21), to be revisited near the end.
 
-**The shield's one rule** (the Human, 2026-11-23, R1; closed by the Human, 2026-11-23): **everything tied to the shield follows one rule, for now.** Untrusted, nothing outlives the page's store: cookies, site data, sign-ins and icons go at the first of its lane closing, quitting and a flip, and no visit is recorded. Trusted, they are kept. Each may later become an option the user sets. Evidence: D167, D168, D170, D182.
+**The shield's one rule** (the Human, 2026-11-23, R1; closed by the Human, 2026-11-23): **everything tied to the shield follows one rule, for now.** Secure, nothing outlives the page's store: cookies, site data and sign-ins go at the first of its lane closing, quitting and a flip, and no visit is recorded. Trusted, they are kept. Each may later become an option the user sets. Evidence: D167, D168, D170, D182.
 
-**Trust is a customizable master switch** (the Human, 2026-11-25 00:59; its open question closed by the Human, 2026-11-27 23:08): the trust switch owns no behaviour of its own. It switches a set of behaviours, its members, each with a safer form and a looser one: untrusted gives the safer, trusted the looser. Each member has a setting that follows the switch or fixes it at one form (one form, not a form for each side). A new behaviour with a safer and a looser form joins the set, following the switch. Evidence: D154, D167, D168, M6's Trust settings, D227 (trust at launch) and D215 (passwords in addresses). Reopen trigger: a behaviour that can't be stated as safer or looser.
+**Trust is a customizable master switch** (the Human, 2026-11-25 00:59; its open question closed by the Human, 2026-11-27 23:08): the trust switch owns no behaviour of its own. It switches a set of behaviours, its members, each with a safer form and a looser one: secure gives the safer, trusted the looser. The switch's two modes are **trusted** and **secure** (the Human, 2026-12-19); decisions recorded before then call the secure mode "untrusted", and the code's identifiers and some of the interface's words still do (`HOW.md`, Open work). Each member has a setting that follows the switch or fixes it at one form (one form, not a form for each side). A new behaviour with a safer and a looser form joins the set, following the switch. Evidence: D154, D167, D168, M6's Trust settings, D227 (trust at launch) and D215 (passwords in addresses). Reopen trigger: a behaviour that can't be stated as safer or looser.
 
-**The shield governs what sites leave behind, not what the user chooses to keep** (the Human, 2026-11-27 23:08): a scope on the shield's one rule. Untrusted, nothing a site stores outlives the page; what the user keeps by their own act, such as a favorite, is kept either way, as a bookmark made in a private window is. Evidence: D204.
+**The shield governs what sites leave behind, not what the user chooses to keep** (the Human, 2026-11-27 23:08): a scope on the shield's one rule. Secure, nothing a site stores outlives the page; what the user keeps by their own act, such as a favorite, is kept either way, as a bookmark made in a private window is. Evidence: D204.
 
 **The container decides** (the Human, 2026-11-25 11:31; recorded 2026-11-27 23:08): where one thing works inside another, the one it works inside decides how it looks. Websites follow Mako's Appearance, not the system's. Evidence: D208.
 
 **A debug build may add logging, never behaviour** (the Human, 2026-11-28 09:00–09:07): a debug or test build differs from the release build only in what it records. It opens no port, takes no extra command, and loosens no check. Tests drive the app from outside, as a person would. It applies to both tracks, this repository and `mako-browser`. Evidence: the removal of the Chromium track's test-only remote debugging port (2026-11-28). **Scope** (the Human, 2026-11-28 09:15): it governs every build a person runs, debug or release. The `test-hooks` build (WHAT, "Test hooks") is outside it: it is never shipped or handed to anyone and exists only for the automated suite, which drives it with stand-in servers, exit timers and the pane's drag driver. Rejected: rewriting the suite to drive only from outside (weeks of work for no user-facing gain).
 
-**Solve loudly** (the Human, 2026-12-09 07:52; merged at 21:19 with "Take the safer path, and say so once", 2026-12-01, worded 2026-12-04): when Mako must choose between refusing and guessing, it does neither silently. It says what doesn't fit and offers a one-click fix, or applies a safe fix and says so, with undo. Where it can't honour a saved choice, or changes one on its own, the safe fix is the safer path: it takes it, says so once in the right pane's Notices tab, and offers one click to what you chose. One notice per kind or per column, not per row; an answer applies to the whole column and is remembered. Never a dialog; not at quit, where you are present and asked directly (D226). **Scope:** user input and recoverable problems. Safety refusals stay: a boundary may ask instead of refusing (D260, D262), and is never loosened to avoid a word. Evidence: D227 (trust at launch); D31 (a damaged lanes file set aside and said once); D230; D267 (an older settings file's question); D260 and D262 (links that ask instead of being refused); D266 (a drop the shell can't be given is refused, and the terminal says why); the deferred Appearance notice. The survey of where Mako refuses or guesses today is kept in the Project's research notes (`solve-loudly-survey.md`); its fixes are open work (`HOW.md`). Reopen trigger: notices pile up often enough to be noise.
+**Solve loudly** (the Human, 2026-12-09 07:52; merged at 21:19 with "Take the safer path, and say so once", 2026-12-01, worded 2026-12-04): when Mako must choose between refusing and guessing, it does neither silently. It says what doesn't fit and offers a one-click fix, or applies a safe fix and says so, with undo. Where it can't honour a saved choice, or changes one on its own, the safe fix is the safer path: it takes it, says so once in the right pane's Notices tab, and offers one click to what you chose. One notice per kind or per column, not per row; an answer applies to the whole column and is remembered. Never a dialog; not at quit, where you are present and asked directly (D226). **Scope:** user input and recoverable problems. Safety refusals stay: a boundary may ask instead of refusing (D260, D262), and is never loosened to avoid a word. Evidence: D227 (trust at launch); D31 (a damaged lanes file set aside and said once); D230; D267 (an older settings file's question); D260 and D262 (links that ask instead of being refused); D266 (a drop the shell can't be given is refused, and the terminal says why); D272 (a filter's value of another kind than its column is asked about, once a column, and the answer kept and said); D274 (a filter over the 16 KiB limit is refused in words); D279 (a JSON guess undone in one step, and a page that says why a file can't be a table); the deferred Appearance notice. The survey of where Mako refuses or guesses today is kept in the Project's research notes (`solve-loudly-survey.md`); its fixes are open work (`HOW.md`). Reopen trigger: notices pile up often enough to be noise.
 
 **A lean core: heavy capabilities are optional parts, fetched the first time you use them** (the Human, 2026-12-01). No optional part is built yet. Evidence: D225 (full Pandoc, and drawing Mermaid diagrams, as optional parts later). Reopen trigger: an optional part is needed by most users.
 
@@ -712,6 +712,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Changed by:** D75 (the fake capture devices, a test-only hook on Linux).
 - **Reopen trigger:** None.
 - **Scope** (the Human, 2026-11-17, M4 code review MN-P6): D59 covers state too: fields, flags and labels that only test hooks read are in the test build only, the `data-ub` labels where the pages' own ids and labels can stand in for them.
+- **Applied under this scope** (the Human, 2026-12-19 11:54, M7's milestone code review, finding M3, option (a) over keeping them in every build): the table page's counters of its grown cell, which the scenarios read, exist only in the test-hooks build (`window.makoTally`, defined by that build's setup script for the table view; checked by `tests/test_hooks.rs`).
 
 ### D60. Content rules guard only the local network
 - **Question:** What are WebKit's content rules, which block subresources, used for?
@@ -997,7 +998,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Options, what it loads:** (A) Only the file itself. (B) Its own folder and everything below it. (C) Anything on the disk.
 - **Options, its links** (2026-12-04 and 05): the folder and below for every file; any local file; Markdown and table files anywhere and any other file only in the folder and below; local HTML pages reading only themselves (Chrome's model).
 - **Decision:**
-  - **What it loads: B** (the Human, 2026-11-14). On macOS the file is loaded with WebKit's own call for local files, which takes the folder the page may read. On Linux it reads what WebKitGTK allows a file page, which hasn't been checked against this rule. Reopened and kept (the Human, 2026-11-28 09:21, planning W3), with the network as for any page.
+  - **What it loads: B** (the Human, 2026-11-14). On macOS the file is loaded with WebKit's own call for local files, which takes the folder the page may read. On Linux it reads what WebKitGTK allows a file page, which hasn't been checked against this rule. Reopened and kept (the Human, 2026-11-28 09:21, planning M12), with the network as for any page.
   - **Its links. Changed** (the Human, 2026-12-04 22:41: any local file; narrowed 2026-12-05 06:22, ruling (a)): a link the user clicks in the page's main frame to a **Markdown or table file** (`.md`; `.csv`, `.parquet` or `.pq`, `.arrow`, `.ipc` or `.feather`, in any letter case) opens wherever the file is, judged by its real path, in the Markdown viewer or the grid in the page's place, and is checked again when its lane opens, also after a restart (D231, D232). Any **other file outside the page's folder**: on macOS it is refused with a notice, "Only Markdown and table files open from outside this page's folder"; on Linux WebKitGTK opens it, as before, which is a known bug (`HOW.md`, B101). Inside the folder, nothing changed.
   - **Opened behind. Changed** (the Human, 2026-12-05 06:47; D126, D166): a middle-click or Ctrl/⌘-click on a local page's link opens behind exactly what a left click would open in its place, as a lane that waits (D218); before, a `file:` link opened behind was refused as D147's. A `file:` link opened behind whose path hides a slash in its encoding (`%2F` or `%5C`) is refused. On macOS a file that is neither Markdown nor a table opens behind only if it really lies in the page's folder or below (its path decoded and resolved, symbolic links followed), else it is refused with the notice above. Such a lane is made at the file's real path and marked (`link = "file"`); each time it loads, also after a restart, its address must still be the real path of a plain file, or nothing loads and the notice says its name now leads to another file. A link to the page's own folder, or to anything but a plain file, is refused.
   - **How macOS hears the click:** WebKit on macOS drops a link out of the page's folder before it asks the browser, so the anchoring script reports the user's own click on such a link (a trusted event, in the main frame, with no window named) through `makoGuard` in its isolated world (D184 as changed), and Rust judges it as a followed link. A click the page's script makes is never reported. Unchecked on a Mac (`wrapper/macos.md`, "A local page's links out of its folder").
@@ -1007,11 +1008,11 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Strategy:** Meet expectations (it's what browsers do with a local page).
 - **Principles:** Familiarity, Trust.
 - **Changes:** D147 (a link opened behind is no longer one of its refusals).
-- **Reopen trigger:** The Linux check (W3) shows WebKitGTK allows more or less; the Linux bug (B101) is closed; or HTML files get Chrome's model.
+- **Reopen trigger:** The Linux check (M12) shows WebKitGTK allows more or less; the Linux bug (B101) is closed; or HTML files get Chrome's model.
 - **Changed by:** D262 ("a web page's links never open a local file" no longer holds: the user's own click on a web page's `file:` link asks, and Open opens it).
 
-### D89. M10 is not part of v1
-- **Question:** Is M10 (what the window research doesn't fold into M4, and Windows) part of v1?
+### D89. Windows is not part of v1
+- **Question:** Is the milestone then numbered M10 (what the window research doesn't fold into M4, and Windows) part of v1? (Since 2026-12-19, M10 is another milestone: `HOW.md`, "Earlier milestone numbers".)
 - **Options:** In v1; not in v1.
 - **Decision:** Not in v1 (the Human, 2026-11-14). v1 is Working (M3) plus M4–M9. The niche milestones' plan (M7–M9) is written when M4–M6 are done.
 - **Why:** v1 is the version ready for public release on macOS and Linux. Windows is a new platform, not a feature v1's users need.
@@ -1019,6 +1020,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Minimalism.
 - **Changes:** D83 (v1's extent).
 - **Reopen trigger:** v1 is released.
+- **Changed by** the Human, 2026-12-19: Windows is dropped from this repository's milestones; it comes through the Chromium (CEF) track (D213).
 
 ### D90. A local file's pill says "Local file"
 - **Question:** A page's pill shows its host under the title, and "Empty" when it has none. A `file:` page has no host, so its pill said "Empty". What should it say?
@@ -1724,6 +1726,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
   - **Linux:** untrusted icons are kept in memory by pointing WebKitGTK's database at a folder that can't exist.
   - **Clearing:** Clear history also deletes the kept trusted icons, because they reveal visited sites (Chrome drops favicons with history).
   - **Known limit:** a trusted page opened offline loses its kept icon.
+- **Changed by:** D280 (the Human, 2026-12-19: lanes show no page icons, and Mako fetches and keeps none; the icon sources and stores above are gone).
 
 ### D171. The bar's layout (changes D131)
 - **Question:** Which side of the address field do the buttons go on?
@@ -2186,7 +2189,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Minimalism, Familiarity. **Closes:** G31.
 - **Reopen trigger:** Users moving from another browser ask to import.
 
-### D220. Developer tools, their own milestone (W11)
+### D220. Developer tools, their own milestone (M13)
 - **Question:** Which developer tools does Mako offer for web apps?
 - **Options:** (a) none; (b) the engine's own tools behind a Develop menu, Safari's pattern; (c) tools of our own.
 - **Decision** (the Human, 2026-11-28 09:05–09:15): (b) first, as its own milestone. A Develop menu, hidden until turned on in Settings, following each engine's familiar pattern; Inspect opens the engine's tools (Web Inspector on WebKit, DevTools on Chromium) for web pages only, never for Mako's own pages (D7). Then Mako's own additions: what a page has stored, shown against the trust switch; what the blocker stopped on it; per-lane "disable cache" and "offline". The tools may be done differently later; having them is enough now.
@@ -2257,7 +2260,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Closes:** G36.
 - **Reopen trigger:** Downloading to save proves too slow in use (many small edits to one file).
 - **Built in W5** (the Human, 2026-12-07): D233–D241 settle the editor's design; a download with no downloads folder is listed as failed (the Human, 2026-12-05 09:25, L4); a new, empty document comes from the launcher's New Markdown card, titled "Untitled" and downloaded as `Untitled.md`.
-- **Changed by:** D240 and D247 (Reload and leaving a page ask too, not only closing and quitting); D245 (quitting asks through Mako's own Quit; the Dock's Quit, logging out and a termination signal still can't ask, and lose unsaved edits).
+- **Changed by:** D240 and D247 (Reload and leaving a page ask too, not only closing and quitting); D245 (quitting asks through Mako's own Quit; the Dock's Quit, logging out and a termination signal still can't ask, and lose unsaved edits); D281 (saving is Save As… through the system's save panel, no longer a download; the opened file is still never written).
 
 ### D227. Trust at launch: as it was at quit, by a setting (changes D154)
 - **Question:** D154 starts every launch untrusted. The Human found it annoying. Should the switch be remembered?
@@ -2273,12 +2276,13 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 ### D228. The table viewer: files only, read with Apache Arrow (G37)
 - **Question:** Where does the table viewer's reading run, and on what?
 - **Options:** (a) GlueSQL with Arrow; (b) DuckDB embedded; (c) Polars, trimmed to the formats used, in Rust; (d) DuckDB compiled to WebAssembly in the page; (e) Arrow alone, with no SQL; (f) Arrow with a SQL subset of our own. DataFusion was ruled out earlier as too large (the Human, 2026-11-27).
-- **Decision** (the Human, 2026-11-28 11:07: (c); **changed** 2026-12-01 19:20 to (e) for W6, with the SQL engine left to W7): the viewer opens files (CSV, Parquet, JSON lines, Arrow IPC), not databases, read in Rust with Apache Arrow's readers (arrow-csv, arrow-json, arrow-ipc, parquet). Rows go to the page only as it scrolls; the data stays in Rust. The SQL engine for the query bar (W7) is an optional part, chosen when W7 is planned. Arrow Flight SQL (W8) is dropped for now: databases are a later addition, as a client whose Arrow results become one more table in the same grid.
+- **Decision** (the Human, 2026-11-28 11:07: (c); **changed** 2026-12-01 19:20 to (e) for W6, with the SQL engine left to M7): the viewer opens files (CSV, Parquet, JSON lines, Arrow IPC), not databases, read in Rust with Apache Arrow's readers (arrow-csv, arrow-json, arrow-ipc, parquet). Rows go to the page only as it scrolls; the data stays in Rust. The SQL engine for the query bar (M7) is an optional part, chosen when M7 is planned. Arrow Flight SQL (W8) is dropped for now: databases are a later addition, as a client whose Arrow results become one more table in the same grid.
 - **Why:** W6's first task measured Polars at 91.5 MB added to a release build (63.7 MB at its minimum) against the 30 MB line the Human set, a stop; Arrow's readers add 15.0 MB, with first screens in milliseconds (`tests/measure/polars.sh` on the branch `w6/t1-polars`, `36f40c8`, not merged). Over GlueSQL and DuckDB: both are embedded databases, which the Human didn't want. Over the WebAssembly engine: a large script in our own page, with the data passing through the page.
 - **Rejected:** Polars in the core (its size); GlueSQL and DuckDB (embedded databases); DuckDB as WebAssembly in the page (the data through the page).
 - **Principles:** a lean core; Trust (the data stays in Rust); One thing well; Minimalism (files only, databases later).
 - **Closes:** G37. **Drops for now:** W8 and its gate G38.
-- **Reopen trigger:** W7's planning, for the SQL engine; or the Human wants databases.
+- **Reopen trigger:** M7's planning, for the SQL engine; or the Human wants databases.
+- **Changed by:** D253 (the query bar's engine is a SQL subset of our own in the core; a full engine is a later optional part).
 
 ### D229. Notices live in a notice pane
 - **Question:** Where do notices go, how do several show, and how do they leave?
@@ -2311,7 +2315,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
   - notices as a Settings tab, which hides the count and puts actions far from the page;
   - a pop-up alert that fades, which needs a timer.
 - **Principles:** Familiarity, Trust; no timers (D57).
-- **Intended uses, not built:** a developer feed behind the Develop toggle (W11); a summary of what blocking caught.
+- **Intended uses, not built:** a developer feed behind the Develop toggle (M13); a summary of what blocking caught.
 - **Changes:** D141, D190 (the notice icon and its panel).
 - **Reopen trigger:** the floating pane feels crowded beside the Sidebar.
 - **Changed by:** D244 (the notice pane is the right pane's Notices tab, beside Downloads; the bell opens it at the tab most relevant).
@@ -2357,6 +2361,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Rejected:** JSON opening in the grid by itself, as W6's third task first built it.
 - **Principles:** Familiarity (a JSON file looks as it does in other browsers).
 - **Reopen trigger:** None.
+- **Changed by:** D278 (a `.tsv` file opens by itself too, and the Table card lists it; a CSV whose header has semicolons and no comma is read with semicolons); D279 (JSON that is a list of records opens in the grid by itself, and a page switches either way).
 
 ### D233. The Markdown editor is a plain text area in a page of ours (W5, E1)
 - **Question:** What does the Markdown editor edit in?
@@ -2381,6 +2386,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** GitHub's file view puts its Preview and Code toggle at the top of the file; the controls sit with the page they act on, not on the browser's bar.
 - **Principles:** Familiarity (GitHub); the colour rule.
 - **Reopen trigger:** None.
+- **Changed by:** D281 (Download is now Save As…, through the system's save panel).
 
 ### D236. One set of edits per file, shared by every page showing it (W5, E4)
 - **Question:** When two pages show the same file (a split's two halves, or the same file in two lanes), whose edits are they?
@@ -2412,6 +2418,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** D166: a key that exists in one place keeps its meaning there. GitHub's toggle key is the one its users know, and Save's key is Download here, as saving is downloading (D226).
 - **Principles:** Familiarity. **Changes:** D166 (two keys added for the Markdown viewer).
 - **Reopen trigger:** None.
+- **Changed by:** D281 (Download is now Save As…, through the system's save panel).
 
 ### D240. Reload with unsaved edits asks first (W5, E8)
 - **Question:** What does Reload do to a Markdown page whose file has unsaved edits?
@@ -2431,7 +2438,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 
 ### D242. Settings in tabs: General and Trust (W5 amendment)
 - **Question:** The Settings window's groups had grown taller than the window. How are they arranged?
-- **Decision** (the Human, 2026-12-05 09:25): a row of tabs at the window's top, showing one panel at a time. **General** holds the General group (Home address, Downloads folder, Default zoom, Appearance) and, on the Mac, the Terminal group (Option as Meta). **Trust** holds the Trust group (At launch and the members) and the Block lists group. An Extensions tab comes with the Extensions milestone, and Develop later (W11). As built: the window opens at General, and a notice's Settings button opens it at the tab its setting is on; the window is as tall as the taller panel, so choosing a tab never changes its size (the Agent's choice, not checked against any one app); the tab is never saved.
+- **Decision** (the Human, 2026-12-05 09:25): a row of tabs at the window's top, showing one panel at a time. **General** holds the General group (Home address, Downloads folder, Default zoom, Appearance) and, on the Mac, the Terminal group (Option as Meta). **Trust** holds the Trust group (At launch and the members) and the Block lists group. An Extensions tab comes with the Extensions milestone, and Develop later (M13). As built: the window opens at General, and a notice's Settings button opens it at the tab its setting is on; the window is as tall as the taller panel, so choosing a tab never changes its size (the Agent's choice, not checked against any one app); the tab is never saved.
 - **Why:** Tabs are the familiar form of an app's settings window (Safari's), and they leave room for the tabs to come.
 - **Principles:** Familiarity.
 - **Changes:** D206 (groups in one window become tabs); M6's T35, the Settings window's sections (its layout).
@@ -2490,6 +2497,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** The familiar question for losing a document's edits; one question per file can say which file it means.
 - **Principles:** Familiarity (TextEdit); D226.
 - **Reopen trigger:** None.
+- **Changed by:** D281 (Download is now Save As…, through the system's save panel).
 
 ### D249. Links in the terminal (W1)
 - **Question:** Which links in a terminal open, how, and where?
@@ -2524,49 +2532,55 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Reopen trigger:** None.
 - **Changed by:** D267 (what an older file's missing key means, which this entry first held).
 
-### D253. The table viewer's query engine: a SQL subset of our own (W7; reopens D228)
+### D253. The table viewer's query engine: a SQL subset of our own (M7; reopens D228)
 - **Question:** What runs the table viewer's queries?
 - **Options:** (a) a subset of our own: the `sqlparser` crate and Arrow's compute kernels; (b) DataFusion, trimmed; (c) Polars, trimmed; (d) a full engine only as an optional part.
-- **Measured** (2026-12-07, stripped release builds over 21.3 MB; `tests/measure/w7.sh` on `w7/t1-measure`): DataFusion 56 with only `sql`, +108.0 MB; Polars at its minimum, +63.7 MB (W6, D228); the subset's sort and filter with `sqlparser`, +7.75 MB (+12.12 MB had it used `arrow_cast::cast`, which it doesn't need).
+- **Measured** (2026-12-07, stripped release builds over 21.3 MB; `tests/measure/w7.sh` on `w7/t1-measure`): DataFusion 56 with only `sql`, +108.0 MB; Polars at its minimum, +63.7 MB (W6, D228); the subset's sort and filter with `sqlparser`, +7.75 MB (+12.12 MB had it used `arrow_cast::cast`, which it doesn't need). That was the task's probe (`tests/measure/w7_probe.rs`); the viewer as built (its estimate's decoders, saved queries) has not been measured again.
 - **Decision** (the Human, 2026-12-07 21:17): (a) in the core. A full engine comes later as an optional part (Extensions); whether DataFusion or Polars is open (G42).
 - **Why:** Only the subset fits the 30 MB line. The parser is real SQL grammar, so the subset can grow toward SELECT without being rewritten.
 - **Rejected:** DataFusion and Polars in the core (their size).
 - **Principles:** A lean core.
 - **Reopen trigger:** the subset can't do what people need and no optional part offers it.
+- **Its packages:** D268.
 
-### D254. W7 is sort and filter (W7)
-- **Decision** (the Human, 2026-12-07 21:17): W7 sorts from the column headers and filters from the query bar in SQL's WHERE syntax, kept small: comparisons (`=`, `!=`, `<`, `>`, `<=`, `>=`), AND, OR, NOT and parentheses, LIKE for contains, starts with and ends with, and IS NULL for empty cells. Not in W7: SELECT, joins, editing (Table editing, later) and keeping a query over a restart.
+### D254. M7 is sort and filter (M7)
+- **Decision** (the Human, 2026-12-07 21:17): M7 sorts from the column headers and filters from the query bar in SQL's WHERE syntax, kept small: comparisons (`=`, `!=`, `<`, `>`, `<=`, `>=`), AND, OR, NOT and parentheses, LIKE for contains, starts with and ends with, and IS NULL for empty cells. Not in M7: SELECT, joins, editing (Table editing, later) and keeping a query over a restart.
 - **Why:** The spreadsheet basics first, within a week, each a step toward SQL.
 - **Principles:** Minimalism.
 - **Reopen trigger:** None.
+- **As built:** `LIKE` is SQL's whole pattern (`%`, `_`, and `ESCAPE`), which covers contains, starts with and ends with; also `<>`, `NOT LIKE`, `IS NOT NULL` and an optional leading `WHERE`. Anything else is an error in words.
+- **Changed by:** D269 (LIKE's case; `ILIKE` refused), D270 (LIKE on a column that isn't text), D271 (a column name's case), D272 (a value of another kind than its column), D273 (NaN and -0), D274 (a filter's length).
 
-### D255. The query bar is the filter field (W7)
+### D255. The query bar is the filter field (M7)
 - **Question:** The query bar shows the selected cell's value. Does it keep that job?
 - **Options:** (a) the bar becomes the filter field; (b) it shows the cell until clicked into; (c) a second field beside it.
 - **Decision** (the Human, 2026-12-07 21:23): (a). In its place the grid shows values better: the selected cell's row and column are highlighted, and a long value is shown whole.
 - **Why:** One job per control, and the bar is ready for fuller SQL.
 - **Principles:** Simplicity.
 - **Reopen trigger:** None.
+- **Built as:** D275 (the row and column band) and D276 (the grown cell).
 
-### D256. A table is sorted or filtered whole if it fits in memory (W7)
+### D256. A table is sorted or filtered whole if it fits in memory (M7)
 - **Decision** (the Human, 2026-12-07 21:23 and 21:29): before a sort or filter reads a table whole, its estimated size in memory is compared with the memory available at that moment; if it fits, it is read, and if not, the sort or filter is refused with a notice. There is no fixed cap.
-- **As measured** (W7 task 1): the estimate is the one the viewer can make before reading (Parquet's row-group estimate; Arrow IPC's decoded size; for CSV and NDJSON, its first records decoded and scaled by bytes), and the check asks for 4.5 times it. The worst peak measured was 3.96 times the estimate; 4.5 is headroom chosen above it.
+- **As built** (M7 tasks 1 to 3; settled in build by the Agent under this decision): the estimate is an upper bound from what the file says about itself, never a sample that could fall short (CSV, TSV and NDJSON: rows and columns counted and bytes checked over the whole file; Parquet: its footer, and where that doesn't say, its pages' headers and dictionary pages; Arrow IPC: its batches' decoded sizes). A Parquet file it can't bound is refused, as Mako can't tell how much memory it would need. The read asks for 4.5 times its estimate; each sort and each filter then asks for 2.0 times its own. Every reservation is held in one pool for the process, shared by every table, and checked against the memory available less what is reserved, so two tables can't count the same memory.
+- **Measured:** 4.5 was chosen at task 1 above the worst peak of its probe, 3.96 times the estimate, a probe that joined and copied the table. On the built code the worst whole-process peak over a read, a sort and a filter is 2.57 times the estimate, and a sort alone 1.12 times its own; 2.0 keeps 4.5's margin over 2.57 (1.75 × 1.12 = 1.96, rounded up). These are seven files on one Linux machine (`table.md`, "The whole table" and "Available memory"); the filter's estimate is reasoned, not measured, and nothing has been measured on a Mac.
 - **Why:** No arbitrary limit, and no crash from a table that can't fit.
 - **Reopen trigger:** a table that passed the check runs the browser out of memory.
 
-### D257. A sort or filter isn't kept over a restart (W7)
+### D257. A sort or filter isn't kept over a restart (M7)
 - **Decision** (the Human, 2026-12-07): the page reopens on its file, unsorted and unfiltered, with an empty bar. Saved queries (D259) are kept; the query in the bar is not.
 - **Reopen trigger:** None.
 
-### D258. Every header sorts; several sorted headers make a multi-sort (W7)
+### D258. Every header sorts; several sorted headers make a multi-sort (M7)
 - **Decision** (the Human, 2026-12-07 21:29): clicking a header cycles its column through ascending, descending and unsorted. Every sorted column applies at once, in the order its header was first clicked, so two sorted headers are a two-column sort. A sorted header shows its arrow and, when more than one is sorted, its number in that order. No modifier keys.
 - **Why:** Every column has a header and every header can sort; nothing else to learn.
 - **Principles:** Simplicity; Familiarity.
 - **Reopen trigger:** None.
 
-### D259. Saved queries (W7)
-- **Decision** (the Human, 2026-12-07 21:23): a query in the bar can be saved under a name, suggested under the bar as one types, and run when chosen; saved queries are kept in `queries.toml`, read and saved as `favorites.toml` is. Their design (one list for every table or one per file; how they are named, chosen and removed) comes to the Human before they are built (W7 task 6).
+### D259. Saved queries (M7)
+- **Decision** (the Human, 2026-12-07 21:23): a query in the bar can be saved under a name, suggested under the bar as one types, and run when chosen; saved queries are kept in `queries.toml`, read and saved as `favorites.toml` is. Their design (one list for every table or one per file; how they are named, chosen and removed) comes to the Human before they are built (M7 task 6).
 - **Reopen trigger:** None.
+- **Changed by:** D277 (the design: every filter that runs is saved, named by its text, in one list; nothing is saved under a name).
 
 ### D260. A terminal's link that reaches past a page asks first (W1)
 - **Question:** A terminal's link takes a typed address's standing (D249), so a link a program prints, its target hidden behind OSC 8 text, can reach what a page's link may not: a `file:` page, or a request to this machine or the local network. Should such a link open, be refused, or ask?
@@ -2640,3 +2654,147 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Solve loudly (the safer path, said once, with the choice).
 - **Changes:** D230, D252.
 - **Reopen trigger:** None. Open beside it: a newer file read by an older Mako (`HOW.md`, G43).
+
+### D268. M7's packages (M7)
+- **Question:** M7's sort, filter and memory estimate call packages directly. Which, and on what standing in the trust model?
+- **Options:** (a) the packages D253 named, and for the rest packages already in the tree through trusted ones, named in `Cargo.toml` at the versions and features already there; (b) each recorded as a decision of its own; (c) write the parts ourselves.
+- **Decision:** (a). From D253 (the Human, 2026-12-07 21:17: "`sqlparser` and Arrow's compute kernels"): `sqlparser` 0.64 with its default features (std, and recursion protection, which brings `recursive`, `stacker` and `psm` into the tree), and Arrow's `arrow-ord`, `arrow-select`, `arrow-string` and `arrow-buffer` 60; of these only `sqlparser` and `arrow-string` are new to the tree. Settled in build by the Agent under the trust model ("trust runs through dependencies"): `flate2` (zlib-rs), `brotli-decompressor`, `lz4_flex`, `snap` and `zstd`, already in the tree through `parquet`'s codecs, used directly so the estimate can decompress a Parquet dictionary page to at most the size its header gives (Parquet's own decoders read a frame to its end before checking). `brotli` is a test-only dependency. The decoders confirmed by the Human, 2026-12-19, C libraries included: `zstd` wraps the C library libzstd (`zstd-sys`), as `parquet`'s own codec does, and may stay.
+- **Why:** Nothing new is trusted for the decoders: they are what `parquet` already runs. Over (c): a decoder of our own would be untrusted code doing a trusted package's job. Unchecked: whether the packages new to the tree through `sqlparser` (`recursive`, `stacker`, `psm`) were looked at before being trusted.
+- **Principles:** Trust; a lean core.
+- **Reopen trigger:** a package here leaves `parquet`'s tree, or adds a feature M7 doesn't use.
+
+### D269. LIKE matches case exactly; ILIKE isn't part of the filter (M7)
+- **Question** (M7 task 4, question 1): does the filter's `LIKE` ignore case?
+- **Options** (as the notes record them): (a) exact case, as standard SQL and Arrow's `like`, with no `ILIKE`; (b) case ignored.
+- **Decision** (the Human, 2026-12-09 07:30): (a). `ILIKE` is an error: "ILIKE isn't part of a filter; LIKE matches case exactly".
+- **Why:** SQL's own meaning, so a filter means what it will mean when the bar grows toward fuller SQL.
+- **Principles:** Familiarity.
+- **Reopen trigger:** None recorded.
+
+### D270. LIKE on a column that isn't text is an error naming its kind (M7)
+- **Question** (M7 task 4, question 3): what does `LIKE` do on a number, date or other column that isn't text?
+- **Options** (as the notes record them): (a) an error naming the column's kind, as PostgreSQL gives; (b) match the column's text as the grid shows it.
+- **Decision** (the Human, 2026-12-09 07:38): (a). "year is a number column; LIKE only works on text".
+- **Why:** PostgreSQL's rule, said in words; over (b), a pattern on a number's shown text would depend on how the grid formats it.
+- **Principles:** Familiarity; Solve loudly (the error says what to change).
+- **Reopen trigger:** None recorded.
+
+### D271. A column name ignores case unless it is quoted (M7)
+- **Question** (M7 task 4, question 4): does a column name in the filter match its column whatever its case?
+- **Options** (as the notes record them): (a) only as written; (b) SQL's rule: a bare name in any case, a name in double quotes only as written.
+- **Decision** (the Human, 2026-12-09 07:30): (b). A bare name two columns answer to (differing only in case) is an error naming both and asking for double quotes. Text in double quotes is always a column's name, never a value.
+- **Why:** SQL's rule, so a typed name finds its column, and quotes reach any name exactly.
+- **Principles:** Familiarity.
+- **Reopen trigger:** None recorded.
+
+### D272. A filter's value of another kind than its column is asked about (M7)
+- **Question** (M7 task 4, question 2): what does a value of another kind than its column mean: a bare number or `true`/`false` against a text column (`zip > 80000`), or a quoted number against a number column (`age = '5'`)?
+- **Options:** (a) as written, the value read as the column's type, so `zip > 80000` compares text; (b) PostgreSQL's rule for literals; (c) neither: ask.
+- **Decision** (the Human: (b) at 2026-12-09 07:30, taken back at 07:33; settled at 07:52 by the principle Solve loudly, approved then): (c). Nothing runs until the message line's question is answered, one question a column: Compare as numbers, or as true or false, or Compare as text (the value put in quotes); against a number column, Use the number (the quotes taken off). The answer applies to every later filter on that column for the page's life, kept in the page's reader and never saved, and is said each time with a Change button. A rewritten value comes back as the text that ran, which the field shows. A quoted value that isn't a number against a number column is the column type's error, not a question.
+- **Why:** Either silent reading is a guess the user can't see: as text, `80000` compares in dictionary order. Over (b): PostgreSQL's rule is asymmetric between the two cases (the Human's objection, 2026-12-09).
+- **Rejected:** (a), (b).
+- **Principles:** Solve loudly.
+- **Reopen trigger:** None recorded. Open beside it: offering to treat a column as text when its cells don't read as its type (the solve-loudly survey, `HOW.md`).
+
+### D273. NaN and -0 compare and sort as SQL has them (M7)
+- **Question:** Arrow's kernels order floating-point values by IEEE 754's total order: -0 below 0, a NaN with its sign bit set below every number, NaNs with different payloads unequal. Should the filter and sort follow them?
+- **Options:** (a) Arrow's order as it is; (b) PostgreSQL's: -0 equal to 0, every NaN one value, equal to itself and above every number.
+- **Decision** (settled in build by the Agent under Familiarity, after task 4's reviews, 2026-12-08 to 09): (b). Every NaN and -0 in a column a filter or sort compares, and in a filter's value, is made canonical first; a column is copied only when a value needs it, and a dictionary's copy is reserved in the table's memory pool before it is made. So `x = 0` keeps -0, `x >= 0` keeps NaN, and an ascending sort puts NaN after every number.
+- **Why:** What SQL and a spreadsheet's users expect; under (a) a file written by numpy or pandas sorted its NaNs first, and `x = 0` missed -0.
+- **Principles:** Familiarity.
+- **Reopen trigger:** None.
+
+### D274. A filter's only length limit is the 16 KiB of a page's message (M7)
+- **Question:** `sqlparser` builds a run of N operators as a tree N deep, and Rust drops and prints such a tree recursively; a long `OR` run overflowed a thread's stack on the Mac. How long may a filter be?
+- **Options:** (a) count the operators, keywords and parentheses before parsing, and refuse more than 2,000 in words; (b) bound the filter only by the 16 KiB every message from Mako's pages already has (`ui::MAX_MESSAGE_BYTES`), and make sure the deepest text within it fits each thread's stack; (c) parse on a thread with a larger stack.
+- **Decision** (the Human, 2026-12-19, at M7's review): (b). Text longer than 16 KiB is refused before it is tokenized: "the filter is too long: at most 16 KiB". As built, only a saved query shows those words: a typed filter near the limit makes a page message over 16 KiB, which the grid drops unanswered (B133, open). A saved query is read the same way, so one over 16 KiB in a hand-edited `queries.toml` stays in the file and is greyed in the list with that reason, never parsed. `sqlparser`'s recursion protection (its default feature) stays, because printing an expression in an error recurses without it.
+- **Why:** Over (a): 2,000 was a number the Agent chose in build (2026-12-10) and the Human never saw before it shipped; a user could meet it with no reason behind it beyond the stack, and the existing limit already bounds the text. Measured once, debug build: the worst 16 KiB text (a `+` chain, 8,191 levels) needs about 790 KiB on the reader's path and 782 KiB on main's, inside their 2 MiB and 8 MiB stacks (commit `7c3ebba`). Over (c): the depth would still grow with the text.
+- **Rejected:** (a), the 2,000-part cap, built and removed; (c).
+- **Principles:** Simplicity (one limit, already there); Solve loudly (refused in words, never a crash).
+- **Reopen trigger:** someone needs a filter longer than 16 KiB, or a stack measurement on a Mac comes out over a thread's stack.
+
+### D275. The grid's look for the selected cell (M7)
+- **Question** (M7 task 5, the look): how are the selected cell's row and column shown, in what grey, and what does a click inside a grown cell do?
+- **Options, the click:** (a) it selects the grid cell under it; (b) it selects the grown cell's text, as a click in the cell would.
+- **Decision** (the Human, 2026-12-09 08:13): the row and column are banded on the Sidebar's subtle grey (`--chrome`), kept over a darker one, with the Sidebar's lines on all four sides of the band; (b): the grown cell is the cell, zoomed, so a click or drag in it selects its text and the keyboard stays with the grid.
+- **Why:** The band finds the cell across the grid without shouting, in our greys (the colour rule); the grown cell behaves as the cell it shows.
+- **Rejected:** (a).
+- **Principles:** Familiarity; the colour rule.
+- **Reopen trigger:** None recorded.
+
+### D276. A long value grows from its cell (M7)
+- **Question** (M7 task 5): D255 shows a long value whole. How?
+- **Options:** (A) a box over the grid; (B) the row grows taller; (C) the cell grows in place (the "genie").
+- **Decision** (the Human, 2026-12-09 21:19: (C), judged hands-on, not from screenshots; 2026-12-10 07:58: 1(b) and 2(b)): the selected cell that can't show its whole value grows from its own place, wider up to a measure and then taller, wrapped. 2(b): a value that fits keeps its top on its row and grows downward, moved only as far as it must to stay in the grid's visible area. 1(b): a value that still doesn't fit grows to the area's height, centred in the area, and scrolls inside. It grows and shrinks back in 160 ms, at once with reduced motion. Its widest is the smaller of a measure of 70 characters and 60% of the grid's data area, never narrower than its own cell, and never wider than the area. The 70 characters were the Agent's answer to the Human's Mac report (2026-12-09, item 1: a grown cell as wide as the view hid its row's band), confirmed by the Human, 2026-12-19. In a narrow view, such as a split, 70 characters still hid the band, and the Human chose a share of the area as well, the smaller of the two winning (2026-12-19); 60% is the Agent's starting value, open to the Human's hands-on judgement.
+- **Why:** The value stays where the eye already is. Over (A): a box elsewhere loses the cell's place. Over (B): it moves every row below, and was the costliest and riskiest to build.
+- **Rejected:** (A), (B); for the width, 70 characters alone (it fills a narrow view).
+- **Principles:** Familiarity (a spreadsheet's cell shows its value in place).
+- **Reopen trigger:** the Human's hands-on look finds 60% wrong.
+
+### D277. Saved queries: every filter that runs, one list (M7)
+- **Question** (M7 task 6, D259's named stop): one list for every table or one per file, and how is a query saved, named, chosen and removed?
+- **Options, the list:** (a) one list for every table; (b) one per file; (c) one list, those that fit the table first. **Saving:** (a) the user saves one, starred and named; (b) every filter that runs successfully.
+- **Decision** (the Human, 2026-12-09 21:35): (c), and saving (b). A query is saved when it runs, as the text that ran (after a "compare as" rewrite, the rewritten text), named by its text; a text is in the list once, and used again moves to the most recent. A refused, failed, asked or cancelled filter isn't saved. They are chosen from suggestions under the filter field as one types (Down and Up open them too), those whose columns this table has first, the rest greyed with why not, the most recent first in each. A × removes one at once, with Undo in the message line. `queries.toml` keeps each as its `name` and `text`, version 1, read and saved as `favorites.toml` is; the name is there for a later renaming. As built by the Agent: Shift+Delete removes the active suggestion, as an address bar's suggestion is removed; a query that doesn't fit runs too, and fails in words.
+- **Why:** Nothing to manage: what ran is what can be run again, in the order it was used. One list carries a query to any table with the same columns; per file would lose it. Over saving by hand: a star and a name are steps the user would skip.
+- **Rejected:** (a) and (b) for the list; saving by hand.
+- **Principles:** Simplicity; Familiarity (the address field's suggestions).
+- **Changes:** D259 (saved under a name).
+- **Reopen trigger:** the list grows long enough that its suggestions stop helping.
+
+### D278. Tab-separated and semicolon CSV files open as tables (M7 amendment)
+- **Question:** A `.tsv` file didn't open (B102), and a CSV written with semicolons (as spreadsheets write it where the comma is the decimal mark) opened as one column. Should they open in the grid, before the demo?
+- **Options:** (a) yes; (b) later.
+- **Decision** (the Human, 2026-12-10 07:58): (a), into the demo. A `.tsv` opens by itself, by every way in, and the Table card lists it. A `.csv` is read with semicolons when its header line holds no comma outside quotes and at least one semicolon; else with commas (settled in build by the Agent: the header alone decides, so a later row can't change the separator). Decimal-comma values stay text. The status line names the format: `TSV`, or `CSV (semicolon)`.
+- **Why:** Both are everyday table files; the header is where the separator shows.
+- **Principles:** Familiarity.
+- **Changes:** D232.
+- **Reopen trigger:** a semicolon file whose header has a comma, or a decimal-comma column people want as numbers.
+
+### D279. A JSON file opens as a table when it holds a list of records, and switches between table and text (M7 amendment)
+- **Question** (the Human, 2026-12-19, putting JSON into M7): does a JSON file that is a list of records open in the grid by itself, can the user switch views, and in what order are its columns?
+- **Options:** 1, opening: (a) by Mako's best guess, in the grid when the file is a list of records; (b) as text always, as D232 had it. 2, switching: (a) both ways, Open as Table from text and Open as Text from the grid; (b) one way only. 3, column order: (a) the order keys first appear, for an array and newline-delimited JSON alike; (b) by name.
+- **Decision** (the Human, 2026-12-19: 1(a), 2(a), 3(a)): a JSON page opens by a guess made on the grid's reader thread, never the browser's. A file whose first characters, within its first 64 KB, are `[` then `{` opens in the grid; so does an object whose only top-level key holding a list of objects is the whole file (`{"data": [...]}`), found by a streamed scan, and the message line then says "Showing “data”, the list inside this file". Anything else, newline-delimited JSON included, opens as text. The View menu's item is Open as Table on JSON shown as text and Open as Text on a JSON grid; the right-click menu has Open as Table on the text, and Open as Text on the grid on Linux only (macOS's grid has no right-click item). The Table card's picker shows `.json` files; the card's words don't name JSON, as only some JSON opens as a table by itself.
+  - Kept by the Human (2026-12-19), each closed until a feature request asks: the view chosen is not kept over a restart (a reopened JSON page is guessed again), and Open as Table on JSON that can't be a table shows the grid's "This file can't be shown as a table" page with its ways forward (Open as text, or a key's list).
+- **Why:** A list of records is a table, and making the user ask each time is a step the browser can take for them; the switch undoes a wrong guess in one step. One column rule: the same records never show their columns in two orders. Over 1(b): D232's reason, that most JSON isn't a table, holds for the files the guess sends to text.
+- **Rejected:** 1(b); 2(b); 3(b); keeping the view over a restart (a format change to `navigator.toml`).
+- **Principles:** Simplicity (no step to see a table that is plainly one); Solve loudly (a guess undone in one step, and a page that says why a file can't be a table).
+- **Changes:** D232.
+- **Reopen trigger:** a user asks for the view to be kept over a restart, or the guess is wrong often enough to be noticed.
+
+### D280. Lanes show no page icons, and Mako fetches and keeps none (M7 amendment; reopens D170)
+- **Question** (the Human, 2026-12-19): the lanes have no room for a page's icon beside its title, and it reads well only without a split. Should the pills show icons, and should Mako fetch them?
+- **Options:** (a) no icons in the lanes, and none fetched or kept: no hidden snapshot view on macOS, no WebKitGTK favicon database on Linux; (b) keep D170's icons as built. Other options put are not recorded here.
+- **Decision** (the Human, 2026-12-19): (a). Icons that earlier versions kept (`web-data/icons` in the data folder) are deleted at launch and by Clear history (the Human: "Yes, delete the old saved icons"), without following a link; a failure is written to standard error.
+- **Why:** With nothing showing icons, fetching them is work for nothing and a privacy leak: each is a request a site can see, and a kept icon is a record of visits (D170's own reason for clearing them). Over (b): the space isn't there.
+- **Rejected:** (b).
+- **Principles:** Simplicity; Trust.
+- **Changes:** D170.
+- **Reopen trigger:** a layout with room for icons.
+
+### D281. A Markdown page saves by Save As…, through the system's save panel (M7 amendment; changes D226)
+- **Question** (the Human, 2026-12-19): a Markdown page's Download saved silently into the downloads folder, so it looked as if nothing happened, and repeated saves piled up numbered copies. What should saving do?
+- **Options:** (a) Save As…: the system's save panel, and Mako writes where the user chose; (b) keep Download and open the Downloads tab when it finishes; (c) keep Download and say "Downloaded as …" in the page's bar.
+- **Decision** (the Human, 2026-12-19): (a). The bar's button, ⌘S (Ctrl+S on Linux) and the menu item are Save As…, which opens the system's save panel (AppKit's, as a sheet; GTK's, asking before it replaces a file) in the downloads folder Settings names, with the file's own name. Mako writes the text to a hidden file beside the choice and renames it over it, keeping the replaced file's permission bits, or else the original's. It refuses the file the page opened (the same canonical path, or the same file on the same device), saying so in the page's bar; Cancel writes nothing; a failed write is said in the bar. A written file marks the edits saved. The unsaved-edits question is Save As…, Discard, Cancel; the panel's Cancel or a refusal stops the close or quit. Saves are no longer downloads: they aren't in the Downloads tab. ⌘⇧S isn't added (Ctrl+Shift+S is the terminal's way-out key on Linux, D202).
+- **Why:** The user sees where the file goes and names it, as every editor's Save As does; the opened file is still never written. Over (b) and (c): each says where the copy went after the fact, and the copies still pile up.
+- **Rejected:** (b), (c).
+- **Principles:** Familiarity (an editor's Save As); Trust (Mako writes only where the user chose).
+- **Changes:** D226 (saving is downloading), D235, D239, D248.
+- **Reopen trigger:** users want Save, over the opened file.
+
+### D282. A Developer tools switch, off by default (direction)
+- **Question** (the Human, 2026-12-20): Mako's power-user tools (the terminal, the Markdown editor) sit beside viewers that serve everyone. How are they kept out of a general user's way?
+- **Options:** (a) a paid Pro tier holding them; (b) everything visible to everyone, as now; (c) a "Developer tools" switch in Settings, off by default.
+- **Decision** (the Human, 2026-12-20 14:08 and 14:54): (c), in direction. Behind the switch: the terminal, the Markdown editor (editing, the split preview, Save As…) and the planned local web server (D283). The Markdown and table viewers stay on for everyone. Not yet planned or built; its own decisions are open (`HOW.md`, G49–G51: the settings version, what switching off does to saved terminal lanes and unsaved edits, and whether table editing goes behind it).
+- **Why:** The power-user tools are out of a general user's way without hiding the viewers that serve everyone. Over (a): a paid tier needs accounts, payments and code hidden from some users. Over (b): a general user meets tools they didn't ask for.
+- **Rejected:** (a), (b).
+- **Principles:** Simplicity.
+- **Reopen trigger:** None recorded.
+
+### D283. A built-in local web server, on `tiny_http` (direction)
+- **Question** (the Human's idea, 2026-12-20): how does Mako preview a local web app that needs to be served over HTTP, and on what?
+- **Options, the server:** (a) `tiny_http`; (b) `static-web-server`; (c) `hyper` or `axum`.
+- **Decision** (the Human, 2026-12-20): a built-in server serving only a folder the user chose, at `http://127.0.0.1:<a random port>/`, off until asked, behind the Developer tools switch (D282), built on (a) `tiny_http`. Not yet planned or built, and not yet in `Cargo.toml`; its own decisions are open (`HOW.md`, G52–G54: how the folder is chosen, live reload, stopping when its lane closes).
+- **Why:** (a) is small and thread-based, with no async runtime. Over (b) and (c): larger, and (c) brings an async runtime Mako doesn't otherwise need.
+- **Rejected:** (b), (c).
+- **Principles:** Simplicity; a lean core.
+- **Reopen trigger:** None recorded.

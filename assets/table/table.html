@@ -35,32 +35,71 @@ body { display: flex; flex-direction: column; }
 [hidden] { display: none !important; }
 
 /* The query bar, where Excel's formula bar is: the selected cell's name in
-   a box of its own on the left, its value, read-only (queries are W7), in
-   a field filling the rest, and a note on it. On the Sidebar's ground, the
-   two fields white (dark: the bar's field), edged in the Sidebar's line. The
-   bar is one line high whatever the value, so the grid under it never
-   moves; a value longer than the line wraps inside it, and the rest is
-   scrolled to. */
+   a box of its own on the left, the filter field filling the rest (W7,
+   D255: the bar is the filter field, and no longer shows the cell's
+   value); the filter's message goes under it. On the Sidebar's ground, the
+   two fields white (dark: the bar's field), edged in the Sidebar's line;
+   the focused field outlined as a focused header is. The bar is one line
+   high; the grid under it moves down only while a message shows. */
 #bar { flex: none; display: flex; align-items: stretch; gap: 6px; height: calc(1.4em + 15px); padding: 3px 6px;
   background: var(--chrome); border-bottom: 1px solid var(--line); }
 #name { flex: none; width: 96px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 5px;
   background: var(--field); font-variant-numeric: tabular-nums; font-weight: 600; text-align: center;
   white-space: nowrap; overflow: hidden; }
-#query { flex: 1; min-width: 0; padding: 3px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--field);
-  overflow: hidden auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; unicode-bidi: isolate; }
-#note { flex: none; max-width: 45%; padding: 4px 2px; color: var(--muted); font-size: 12px; font-style: italic;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#filter { flex: 1; min-width: 0; margin: 0; padding: 3px 8px; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--field); color: var(--text); font: inherit; unicode-bidi: isolate; }
+#filter:focus-visible { outline: 2px solid var(--mark); outline-offset: -1px; }
+#filter::placeholder { color: var(--quiet); }
+/* The filter's message (an error, in words): a line of its own under the
+   bar, shown only when there is one, wrapped rather than cut, its left
+   edge under the filter field, three lines at most and then scrolled, so
+   a long message can be read whole and the bar keeps its one line. */
+#note { flex: none; max-height: calc(3 * 1.4em + 7px); padding: 2px 6px 4px; overflow-y: auto;
+  background: var(--chrome); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; font-style: italic;
+  white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; }
 #note:empty { display: none; }
+/* A choice in the message line: a small button in the bar's greys. */
+#note .choice { margin: 1px 0 1px 4px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--field);
+  color: var(--text); font: inherit; font-style: normal; }
+#note .choice:focus-visible { outline: 2px solid var(--mark); outline-offset: -1px; }
+/* The saved queries that match the field's text (W7 task 6), a list
+   under the field as the address bar's suggestions are, and under the
+   message line, so an Undo there stays in sight: on the field's ground,
+   edged in the Sidebar's line, over the grid; the active one on
+   the Sidebar's selected grey. One that doesn't fit this table is in the
+   quiet grey, its reason after it in italic; each has a × that removes it. */
+#suggest { position: absolute; z-index: 3; margin: 2px 0 0; padding: 3px 0; list-style: none;
+  max-height: calc(10 * 24px + 8px); overflow-y: auto; background: var(--field); border: 1px solid var(--line);
+  border-radius: 5px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18); }
+#suggest li { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 4px 0 8px; cursor: default; }
+#suggest li.active { background: var(--shown); }
+#suggest .q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; unicode-bidi: isolate; }
+#suggest .unfit .q-text { color: var(--quiet); }
+#suggest .q-why { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--quiet);
+  font-size: 12px; font-style: italic; unicode-bidi: isolate; }
+#suggest .forget { flex: none; width: 20px; height: 20px; margin: 0; padding: 0; border: 0; border-radius: 4px; background: none;
+  color: var(--muted); font: inherit; line-height: 20px; }
+#suggest .forget:hover { background: var(--line); color: var(--text); }
+/* "Sorting…" or "Filtering…" while a header's sort or a filter is asked
+   for and not yet answered, quiet as the message is. */
+#busy { flex: none; padding: 4px 2px; color: var(--muted); font-size: 12px; font-style: italic; white-space: nowrap; }
+#busy:empty { display: none; }
 
 /* The grid: the scroller's content is as large as the whole table (up to
    a cap, past which the scroll position is scaled), and the pane, sticky
-   at the scroller's top left, draws only what is in view. Laid out as
+   at the scroller's top left, draws only what is in view (the headers
+   aside, below). Laid out as
    Excel's: cells white (dark: the bar's field) with light lines between
    them; the column letters, the file's names and the row numbers on the
    Sidebar's ground in its muted grey, with its line; the selected cell
    outlined in a dark grey (light in the dark scheme), and its column's
    letter and row's number on the Sidebar's selected grey, edged in the
-   outline's grey on the side toward the cell. */
+   outline's grey on the side toward the cell, and the rest of its row
+   and column banded (.band). The headers (.h) are drawn over the cells
+   that scroll under them, and the corner over the row numbers that do,
+   by z-index: the letters' row comes first in the grid, as an ARIA
+   grid's header row does, and in the page's order it would be drawn
+   under the rows after it. */
 #grid { position: relative; flex: 1; min-height: 0; }
 #scroller { position: absolute; inset: 0; overflow: auto; }
 #content { position: relative; }
@@ -68,16 +107,71 @@ body { display: flex; flex-direction: column; }
 .c { position: absolute; height: 22px; padding: 0 6px; line-height: 21px; white-space: pre; overflow: hidden;
   text-overflow: ellipsis; border-right: 1px solid var(--grid); border-bottom: 1px solid var(--grid); unicode-bidi: isolate; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
-.h { background: var(--chrome); color: var(--muted); border-color: var(--line); font-size: 12px; text-align: center; }
+.h { z-index: 1; background: var(--chrome); color: var(--muted); border-color: var(--line); font-size: 12px; text-align: center; }
+.corner { z-index: 2; }
 .h.on { background: var(--shown); color: var(--text); }
 .h.on:not(.num) { box-shadow: inset 0 -2px 0 var(--mark); }
 .h.num.on { box-shadow: inset -2px 0 0 var(--mark); }
 .name { color: var(--text); font-size: 13px; font-weight: 600; text-align: left; }
+/* The file's names, each its column's header and the button that sorts
+   it (W7, D258): one for every column, kept in a strip (#strip in #heads)
+   whose scroll follows the grid's, so each is in the page for Tab to
+   reach; above the cells scrolling under them. The button fills the
+   header and is drawn as it, outlined as the selected cell is when the
+   keyboard brings it the focus. A sorted header's mark (▲ ascending, ▼
+   descending, and its number in the sort when more than one is sorted)
+   sits at its right in the muted grey, the name cut before it. */
+#heads { position: absolute; top: 22px; height: 22px; overflow: hidden; z-index: 1; }
+#strip { position: relative; height: 22px; }
+.name.c { padding: 0; }
+.name button { display: flex; align-items: center; gap: 4px; width: 100%; height: 100%; margin: 0; padding: 0 6px; border: 0;
+  background: none; color: inherit; font: inherit; text-align: left; cursor: default; }
+.name button:focus-visible { outline: 2px solid var(--mark); outline-offset: -2px; }
+.label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; unicode-bidi: isolate; }
+.mark { flex: none; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.mark:empty { display: none; }
 .selected { outline: 2px solid var(--mark); outline-offset: -2px; }
+/* The selected cell's row and column, the cell aside, banded on the
+   Sidebar's ground so the eye finds them across the grid: one step off
+   the cells' white (dark: the bar's field), lighter than the headers'
+   selected grey. Its lines are the Sidebar's, a step darker than the
+   grid's, so they show on it as the grid's do on white: its own right
+   and bottom lines, and those of the cells facing its left and top
+   edges (.edge-r: the column before the selected one; .edge-b: the row
+   above it, an error row there included), so all four sides of the
+   band are drawn alike. A
+   background colour, so a cut cell's corner mark (a background image)
+   still shows on it. */
+.band, .edge-b { border-bottom-color: var(--line); }
+.band, .edge-r { border-right-color: var(--line); }
+.band { background-color: var(--chrome); }
+/* The selected cell, grown to show its whole value when it can't show
+   it all (the Human's "genie", 2026-12-09): it grows from its own place,
+   wider up to the smaller of a readable measure (MEASURE) and a share of
+   the data area (AREA_SHARE, D276), and then taller, its lines wrapped,
+   until the whole value shows. Where it goes (the Human's
+   ruling of 2026-12-10, 07:58): a value that fits keeps its top on its
+   row and grows downward, moved up only as far as it must be to stay in
+   the grid's visible area, and sideways grows about its own centre,
+   moved toward the area's centre only as far as it must; a value that
+   still doesn't fit grows to the area's height, centred in the area, and
+   scrolls downward inside it (place, below). On the cells'
+   ground, outlined as the selection (more thickly while it has the
+   focus). It grows and shrinks back in 160 ms (.grow, only while it
+   moves, so it follows a scroll at once); with reduced motion, at once. */
+#full { position: absolute; z-index: 2; padding: 0 6px 1px; line-height: 21px; white-space: pre-wrap;
+  overflow-wrap: anywhere; overflow: hidden auto; background: var(--field); outline: 2px solid var(--mark); outline-offset: -2px;
+  user-select: text; unicode-bidi: isolate; }
+#full:focus { outline-width: 3px; outline-offset: -3px; }
+#full.grow { transition: left 160ms ease-out, top 160ms ease-out, width 160ms ease-out, height 160ms ease-out; }
+@media (prefers-reduced-motion: reduce) { #full.grow { transition: none; } }
+/* Read by assistive technology, not shown (#said). */
+.sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A value the reader cut shows as cut: its text ends in the reader's
-   ellipsis, and the cell is marked in its corner, a small triangle in a
-   quiet grey. */
-.cut { background-image: linear-gradient(225deg, var(--quiet) 5px, transparent 5px); }
+   ellipsis, and the cell is marked in its corner, a small triangle in the
+   muted grey (at least 3:1 against the cells' and the band's grounds,
+   light and dark; the quiet grey was 2.56:1 on the band). */
+.cut { background-image: linear-gradient(225deg, var(--muted) 5px, transparent 5px); }
 /* A row the reader couldn't read: one cell across the row, its error in
    the muted grey and italic, on light diagonal stripes, so it reads as
    no data at a glance. */
@@ -97,40 +191,74 @@ body { display: flex; flex-direction: column; }
 #failed-file { margin: 0 0 12px; font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
   overflow-wrap: anywhere; unicode-bidi: isolate; }
 #failed-message { margin: 0; color: var(--muted); overflow-wrap: anywhere; unicode-bidi: isolate; }
+/* A JSON file that isn't a table: its ways forward, as buttons under the
+   message (Open as text; Open "key" as a table). */
+#failed-ways { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+#failed-ways:empty { display: none; }
+#failed-ways button { padding: 4px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--field);
+  color: var(--text); font: inherit; font-size: 14px; overflow-wrap: anywhere; unicode-bidi: isolate; }
+#failed-ways button:focus-visible { outline: 2px solid var(--mark); outline-offset: 1px; }
 </style>
 </head>
 <body>
 <div id="bar" role="group" aria-label="Query bar">
   <div id="name" aria-label="Cell"></div>
-  <div id="query"><span id="value"></span></div>
-  <div id="note"></div>
+  <input id="filter" type="text" spellcheck="false" autocomplete="off" aria-label="Filter"
+    aria-describedby="note" placeholder="Filter, as SQL's WHERE: city = 'Oslo' AND n > 5"
+    role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggest">
+  <div id="busy" role="status"></div>
 </div>
-<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"></div></div></div></div>
+<div id="note" aria-live="polite"></div>
+<ul id="suggest" role="listbox" aria-label="Saved queries; Shift+Delete removes one" hidden></ul>
+<!-- #full, the selected cell grown to show its whole value (called the
+     box in this page's code): one element, kept out of the pane's pool of
+     cells, so the grid redrawing as it scrolls never resets its text, its
+     scroll or the text selected in it. A region, named for its cell
+     (showCell), so a screen reader says the name when it takes the focus.
+     It sits in #grid, beside the scroller, not in the pane: the pane is
+     the grid (role="grid"), whose children are its rows (render), and a
+     region there would break that tree; the pane is at #grid's top left,
+     so the box is placed in the same coordinates. -->
+<div id="grid"><div id="scroller"><div id="content"><div id="pane" role="grid" aria-label="Table"><div id="letters" data-mako="letters" role="row" aria-rowindex="1"></div><div id="heads" data-mako="heads" role="row" aria-rowindex="2"><div id="strip" data-mako="strip"></div></div></div></div></div><div id="full" data-mako="full" role="region" aria-hidden="true" hidden></div></div>
+<!-- The selected cell's name and value, for a screen reader (the box
+     shows the value, and is hidden from it as a copy until it has the
+     focus). -->
+<div id="said" class="sr" role="status"></div>
 <div id="status" role="status">Opening…</div>
 <main id="failed" hidden>
   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
   <h1 id="failed-heading">This file can’t be opened</h1>
   <p id="failed-file"></p>
   <p id="failed-message"></p>
+  <div id="failed-ways" data-mako="failed-ways"></div>
 </main>
 <script>
 "use strict";
 (() => {
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   const $ = (id) => document.getElementById(id);
-  const scroller = $("scroller"), content = $("content"), pane = $("pane");
+  const scroller = $("scroller"), content = $("content"), pane = $("pane"), heads = $("heads"), strip = $("strip");
 
   // Sizes, in CSS pixels: a row, the two header rows (column letters, then
   // the file's names), and the most the scroller's content is made tall.
   // Past that (about 360,000 rows) the scroll position is scaled to the
   // rows, so a file of any length scrolls end to end.
   const ROW = 22, HEAD = 2 * ROW, MAX_HEIGHT = 8000000;
+  // The most of a value the status region says (with its length after,
+  // so a long value isn't read out whole on every move).
+  const SAID_CHARS = 200;
   // How many rows and columns beyond those in view are asked for, and the
   // most one ask may hold (grid::MAX_ASK_ROWS, grid::MAX_ASK_COLUMNS).
   const MARGIN_ROWS = 20, MARGIN_COLS = 2, MAX_ROWS = 200, MAX_COLS = 100;
   const KEEP = 4000;
+  // A grown cell's widest in a wide view, in ch of its font: past a readable line's length the eye loses its place.
+  // A ch is a "0"'s width and the 70 include the cell's padding: about 68 zeros of text, or 76 to 80
+  // characters of proportional text, whose letters are mostly narrower.
+  const MEASURE = 70;
+  // A grown cell's widest, as a share of the data area's width: keeps its row's band visible on both sides in a narrow view.
+  const AREA_SHARE = 0.6;
 
-  let columns = [], lefts = [0], numWidth = 48, format = "", limit = 0;
+  let columns = [], lefts = [0], numWidth = 48, format = "";
   // total: the row count once known; end: where a read found the end
   // before that; loaded: one past the last row received.
   let total = null, end = null, loaded = 0, countError = null, wantEnd = false;
@@ -138,8 +266,34 @@ body { display: flex; flex-direction: column; }
   // past MAX_HEIGHT); set: the scrollTop the page last set itself.
   let vy = 0, set = -1, first = 0, offset = 0;
   const rows = new Map();
-  let seq = 0, asked = null, sel = { row: 0, col: 0 }, cellSeq = 0, cellAsked = false;
+  let seq = 0, asked = null, sel = { row: 0, col: 0 }, named = false;
+  let headers = [], keys = [], sortSeq = 0, changing = false, headsSet = -1, sentRow = 0;
+  // whole: the table's row count, M (total is what is shown, N, while a
+  // filter is set); applied: the filter the reader applied ("" for none);
+  // sentFilter: the one last asked for; sentKind: what is being asked
+  // (a sort or a filter); filterLines: the last filter's notes, said again
+  // with a sort's.
+  let whole = null, applied = "", sentFilter = "", sentKind = "", filterLines = [];
+  const queued = [];
+  // cellSeq: the last `cell` ask's; held: the value its answer gave
+  // ({seq, row, col, text}, text null for none), said until the next
+  // answer, and grown until the selection moves; fit: the grown size for
+  // held (place); grownSeq: the answer the box has grown for (-1: none,
+  // so the next shows it growing from its cell); reduced: whether the
+  // user asks for reduced motion; limit: the reader's cut; paneW, paneH:
+  // the pane's size, as layout set it.
+  let grownSeq = -1;
+  const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let cellSeq = 0, held = null, fit = null, limit = 0, paneW = 0, paneH = 0;
 
+  // The tests count the box's measurings and finished growths (place,
+  // and its transitionend): a test-hooks build's setup script gives the
+  // page window.makoTally, which keeps them as data-measures and
+  // data-grown on the box (src/wrapper/mod.md, table_test_hooks). A
+  // plain build has none, and this does nothing.
+  const tally = (what) => {
+    if (typeof window.makoTally === "function") window.makoTally(what);
+  };
   const fmt = (n) => n.toLocaleString("en-US");
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
   const known = () => (total !== null ? total : end);
@@ -163,7 +317,8 @@ body { display: flex; flex-direction: column; }
   function status() {
     const what = `${fmt(columns.length)} column${columns.length === 1 ? "" : "s"} · ${format}`;
     let rowsText;
-    if (total !== null) rowsText = `${fmt(total)} row${total === 1 ? "" : "s"}`;
+    if (applied !== "" && total !== null && whole !== null) rowsText = `${fmt(total)} of ${fmt(whole)} row${whole === 1 ? "" : "s"}`;
+    else if (total !== null) rowsText = `${fmt(total)} row${total === 1 ? "" : "s"}`;
     else if (countError !== null) rowsText = `rows not counted: ${countError}`;
     else rowsText = "counting…";
     $("status").textContent = `${rowsText} · ${what}`;
@@ -177,8 +332,12 @@ body { display: flex; flex-direction: column; }
     const height = HEAD + Math.min(count() * ROW, MAX_HEIGHT);
     content.style.height = Math.max(height, scroller.clientHeight) + "px";
     content.style.width = Math.max(numWidth + lefts[columns.length], scroller.clientWidth) + "px";
-    pane.style.width = scroller.clientWidth + "px";
-    pane.style.height = scroller.clientHeight + "px";
+    paneW = scroller.clientWidth;
+    paneH = scroller.clientHeight;
+    pane.style.width = paneW + "px";
+    pane.style.height = paneH + "px";
+    pane.setAttribute("aria-rowcount", String(known() !== null ? known() + 2 : -1));
+    pane.setAttribute("aria-colcount", String(columns.length + 1));
   }
 
   const span = () => ({
@@ -196,20 +355,52 @@ body { display: flex; flex-direction: column; }
     scroller.scrollTop = set;
   };
 
-  // The pane's elements are kept and used again from one drawing to the
-  // next. Every element in the pane carries data-mako, so nothing else is
-  // ever in it.
-  const pool = [];
-  let used = 0;
-  function put(mako, cls, x, y, w, text, row, col) {
-    let el = pool[used];
+  // The pane is an ARIA grid, and its children are its rows: the letters'
+  // (#letters, aria-rowindex 1: the corner and each letter a
+  // columnheader), the names' (#heads, 2: each name a columnheader, made
+  // once in head), and a row element for each row drawn (line; its
+  // aria-rowindex the row's, counted from 1 after the two), holding its
+  // number as a rowheader and its cells as gridcells, or an error row's
+  // one gridcell spanning the columns. Each cell's aria-colindex is its
+  // place, the row numbers' column first, and the grid's aria-rowcount
+  // and aria-colcount (layout) count the headers' rows and column too
+  // (-1 rows until the end is known), so a screen reader places the few
+  // rows and columns drawn in the whole table. A row element takes no
+  // space: its cells are placed in the pane. The elements are kept and
+  // used again from one drawing to the next (each row's in its own
+  // pool). Every element in the pane carries data-mako, so nothing else
+  // is ever in it.
+  const letterRow = { el: $("letters"), pool: [], used: 0 };
+  const lines = [];
+  let usedLines = 0;
+  function line(r) {
+    let at = lines[usedLines];
+    if (!at) {
+      const el = document.createElement("div");
+      el.dataset.mako = "row";
+      el.setAttribute("role", "row");
+      pane.appendChild(el);
+      at = { el, pool: [], used: 0 };
+      lines.push(at);
+    }
+    usedLines += 1;
+    at.used = 0;
+    at.el.hidden = false;
+    at.el.setAttribute("aria-rowindex", String(r + 3));
+    return at;
+  }
+  function put(at, mako, role, cls, x, y, w, text, row, col) {
+    let el = at.pool[at.used];
     if (!el) {
       el = document.createElement("div");
-      pool.push(el);
-      pane.appendChild(el);
+      at.pool.push(el);
+      at.el.appendChild(el);
     }
-    used += 1;
+    at.used += 1;
     el.hidden = false;
+    el.setAttribute("role", role);
+    el.setAttribute("aria-colindex", String(col === null ? 1 : col + 2));
+    el.removeAttribute("aria-colspan");
     el.dataset.mako = mako;
     el.className = cls;
     el.style.left = x + "px";
@@ -234,34 +425,147 @@ body { display: flex; flex-direction: column; }
     const c0 = columnAt(x0);
     let c1 = c0;
     while (c1 < columns.length && lefts[c1] < x0 + width) c1 += 1;
-    used = 0;
+    usedLines = 0;
+    letterRow.used = 0;
+    let at = null;
+    put(letterRow, "corner", "columnheader", "c h corner", 0, 0, numWidth, "", null, null).style.height = HEAD + "px";
+    for (let c = c0; c < c1; c += 1) {
+      const x = numWidth + lefts[c] - x0, w = lefts[c + 1] - lefts[c];
+      put(letterRow, "letter", "columnheader", "c h" + (c === sel.col ? " on" : ""), x, 0, w, letters(c), null, c)
+        .title = `${columns[c].name} (${columns[c].kind})`;
+    }
     for (let r = first; r < last; r += 1) {
       const y = HEAD + (r - first) * ROW - offset;
-      const line = rows.get(r);
-      if (line && line.error !== null) {
-        put("error-row", "c error-row", numWidth, y, Math.max(width, 0), `Error: ${line.error}`, r, null);
+      const kept = rows.get(r);
+      const here = line(r);
+      put(here, "row-number", "rowheader", "c h num" + (r === sel.row ? " on" : ""), 0, y, numWidth, String(r + 1), r, null);
+      if (kept && kept.error !== null) {
+        const error = put(here, "error-row", "gridcell", "c error-row" + (r === sel.row - 1 ? " edge-b" : ""), numWidth, y,
+          Math.max(width, 0), `Error: ${kept.error}`, r, null);
+        error.setAttribute("aria-colindex", "2");
+        error.setAttribute("aria-colspan", String(columns.length));
         continue;
       }
       for (let c = c0; c < c1; c += 1) {
-        const cls = "c" + (columns[c].numeric ? " num" : "") + (line && line.cut.has(c) ? " cut" : "")
-          + (r === sel.row && c === sel.col ? " selected" : "");
-        const text = line ? line.cells.get(c) ?? "" : "";
-        put("cell", cls, numWidth + lefts[c] - x0, y, lefts[c + 1] - lefts[c], text, r, c);
+        const selected = r === sel.row && c === sel.col;
+        const cls = "c" + (columns[c].numeric ? " num" : "") + (kept && kept.cut.has(c) ? " cut" : "")
+          + (selected ? " selected" : r === sel.row || c === sel.col ? " band" : "")
+          + (r === sel.row - 1 ? " edge-b" : "") + (c === sel.col - 1 ? " edge-r" : "");
+        const text = kept ? kept.cells.get(c) ?? "" : "";
+        const el = put(here, "cell", "gridcell", cls, numWidth + lefts[c] - x0, y, lefts[c + 1] - lefts[c], text, r, c);
+        if (held && r === held.row && c === held.col) {
+          at = { el, x: numWidth + lefts[c] - x0, y, w: lefts[c + 1] - lefts[c], ready: !!kept && kept.cells.has(c) };
+        }
       }
     }
-    for (let r = first; r < last; r += 1) {
-      const y = HEAD + (r - first) * ROW - offset;
-      put("row-number", "c h num" + (r === sel.row ? " on" : ""), 0, y, numWidth, String(r + 1), r, null);
-    }
-    for (let c = c0; c < c1; c += 1) {
-      const x = numWidth + lefts[c] - x0, w = lefts[c + 1] - lefts[c];
-      put("letter", "c h" + (c === sel.col ? " on" : ""), x, 0, w, letters(c), null, c)
-        .title = `${columns[c].name} (${columns[c].kind})`;
-      put("name", "c h name", x, ROW, w, columns[c].name, null, c).title = `${columns[c].name} (${columns[c].kind})`;
-    }
-    put("corner", "c h", 0, 0, numWidth, "", null, null).style.height = HEAD + "px";
-    for (let i = used; i < pool.length; i += 1) pool[i].hidden = true;
+    for (const each of [letterRow, ...lines]) for (let i = each.used; i < each.pool.length; i += 1) each.pool[i].hidden = true;
+    for (let i = usedLines; i < lines.length; i += 1) lines[i].el.hidden = true;
+    place(at);
+    // The header strip shows the columns the grid shows: its scroll is
+    // the grid's (headsSet, what it was set to, tells this from a scroll
+    // the engine makes to show a header that has the focus).
+    heads.style.left = numWidth + "px";
+    heads.style.width = Math.max(0, width) + "px";
+    if (heads.scrollLeft !== x0) heads.scrollLeft = x0;
+    headsSet = heads.scrollLeft;
     ask(first, first + screenRows, c0, c1);
+  }
+
+  // The cell grown with held's value (at: the cell's element and place
+  // in the pane, null when it isn't drawn), if the cell doesn't show that
+  // value all: its text was cut for the grid (grid::shown, at
+  // GRID_CHARS), or is wider than the cell. Its size is the value's own:
+  // as wide as the value up to the smaller of MEASURE ch and AREA_SHARE
+  // of the data area's width (D276; never narrower than the cell, never
+  // wider than the area), wrapped there, and as tall
+  // as the wrapped value up to the area's height, scrolling past it;
+  // measured once for each answer, cell width, drawn text (rows
+  // arriving change it) and pane size (fit, counted for the tests: tally).
+  // Its place, inside the area (never over the headers or the row
+  // numbers): when the wrapped value fits (fit.scrolls false), its top on
+  // the cell's, moved up only as far as it must be, and sideways centred
+  // on the cell, moved toward the area's centre only as far as it must
+  // be; when it scrolls, centred in the area. A new answer's grow starts from the cell's own
+  // rect; once the selection moves, it shrinks back to its cell and hides
+  // when that ends (transitionend), or at once with reduced motion. It is
+  // hidden whenever the cell's row isn't here (at.ready false): the cell
+  // is drawn empty then, and a short value would flash after a jump. A
+  // render that only scrolls just moves it, reading no layout.
+  function place(at) {
+    const box = $("full");
+    if (!at || !at.ready || !held || !held.text) {
+      fit = null;
+      hideBox();
+      return;
+    }
+    const cell = { left: at.x, top: at.y, width: at.w, height: ROW };
+    if (sel.row !== held.row || sel.col !== held.col) {
+      if (box.hidden || reduced()) {
+        hideBox();
+        return;
+      }
+      box.classList.add("grow");
+      setRect(box, cell);
+      return;
+    }
+    const text = at.el.textContent;
+    const areaW = Math.max(0, paneW - numWidth), areaH = Math.max(ROW, paneH - HEAD);
+    if (!fit || fit.seq !== held.seq || fit.w !== at.w || fit.text !== text || fit.paneW !== paneW || fit.paneH !== paneH) {
+      fit = { seq: held.seq, w: at.w, text, paneW, paneH, show: text !== held.text || at.el.scrollWidth > at.el.clientWidth };
+      if (fit.show) {
+        box.classList.remove("grow");
+        box.hidden = false;
+        box.style.width = "max-content";
+        box.style.height = "auto";
+        box.style.minWidth = Math.min(at.w, areaW) + "px";
+        box.style.maxWidth = `min(${areaW}px, max(${at.w}px, min(${MEASURE}ch, ${AREA_SHARE * areaW}px)))`;
+        box.style.minHeight = ROW + "px";
+        box.style.maxHeight = areaH + "px";
+        box.style.textAlign = columns[held.col].numeric ? "right" : "";
+        fit.bw = box.offsetWidth;
+        fit.bh = box.offsetHeight;
+        fit.scrolls = box.scrollHeight > box.clientHeight + 1;
+        tally("measures");
+        grownSeq = -1;
+      }
+    }
+    if (!fit.show) {
+      hideBox();
+      return;
+    }
+    if (grownSeq !== held.seq) {
+      grownSeq = held.seq;
+      box.classList.remove("grow");
+      box.hidden = false;
+      setRect(box, cell);
+      if (!reduced()) {
+        void box.offsetWidth;
+        box.classList.add("grow");
+      }
+    }
+    const cx = at.x + at.w / 2;
+    setRect(box, {
+      left: fit.scrolls ? numWidth + (areaW - fit.bw) / 2 : clamp(cx - fit.bw / 2, numWidth, paneW - fit.bw),
+      top: fit.scrolls ? HEAD + (areaH - fit.bh) / 2 : clamp(at.y, HEAD, paneH - fit.bh),
+      width: fit.bw,
+      height: fit.bh,
+    });
+  }
+
+  function setRect(box, r) {
+    box.style.left = r.left + "px";
+    box.style.top = r.top + "px";
+    box.style.width = r.width + "px";
+    box.style.height = r.height + "px";
+  }
+
+  function hideBox() {
+    const box = $("full");
+    if (box.hidden) return;
+    if (document.activeElement === box) box.blur();
+    box.hidden = true;
+    box.classList.remove("grow");
+    grownSeq = -1;
   }
 
   // Asks Rust for the rows and columns in view and a margin around them,
@@ -302,13 +606,16 @@ body { display: flex; flex-direction: column; }
     if (l < scroller.scrollLeft) scroller.scrollLeft = l;
     else if (r > scroller.scrollLeft + w) scroller.scrollLeft = Math.min(l, r - w);
     $("name").textContent = n > 0 ? letters(sel.col) + (sel.row + 1) : letters(sel.col);
-    $("value").textContent = "";
-    $("note").textContent = "";
-    $("query").scrollTop = 0;
-    cellAsked = n > 0;
-    if (cellAsked) {
+    named = n > 0;
+    if (named) {
       cellSeq += 1;
       send({ type: "cell", seq: cellSeq, row: sel.row, col: sel.col });
+    } else {
+      // No cell selected (a filter left no row): an answer still on its
+      // way for the cell selected before is dropped, by its seq.
+      cellSeq += 1;
+      held = null;
+      $("said").textContent = "";
     }
     render();
   }
@@ -335,6 +642,155 @@ body { display: flex; flex-direction: column; }
     }
   }
 
+  // Column c's header: a columnheader holding a button with the column's
+  // name and its sort mark, placed in the strip at the column's left. Its
+  // title, as the letter's, names the column and its type.
+  function head(c) {
+    const box = document.createElement("div"), button = document.createElement("button");
+    const label = document.createElement("span"), mark = document.createElement("span");
+    box.dataset.mako = "name";
+    button.dataset.mako = "sort-button";
+    label.dataset.mako = "name-text";
+    mark.dataset.mako = "sort-mark";
+    for (const el of [box, button, label, mark]) el.dataset.col = c;
+    mark.setAttribute("aria-hidden", "true");
+    box.className = "c h name";
+    box.setAttribute("role", "columnheader");
+    box.setAttribute("aria-colindex", String(c + 2));
+    box.style.left = lefts[c] + "px";
+    box.style.top = "0px";
+    box.style.width = lefts[c + 1] - lefts[c] + "px";
+    box.title = `${columns[c].name} (${columns[c].kind})`;
+    button.type = "button";
+    label.className = "label";
+    label.textContent = columns[c].name;
+    mark.className = "mark";
+    button.setAttribute("aria-label", columns[c].name);
+    button.append(label, mark);
+    button.addEventListener("click", () => sortBy(c));
+    box.appendChild(button);
+    strip.appendChild(box);
+    return { box, button, mark };
+  }
+
+  const ordinal = (n) => {
+    const tens = n % 100, ones = n % 10;
+    const end = tens >= 11 && tens <= 13 ? "th" : ones === 1 ? "st" : ones === 2 ? "nd" : ones === 3 ? "rd" : "th";
+    return `${n}${end}`;
+  };
+
+  // Each header's aria-sort (the first sorted header's alone: ARIA has
+  // one sorted column), its button's name for assistive technology (its
+  // sort and its place among the keys), and its mark (hidden from that,
+  // as the name says it), from the keys the reader applied.
+  function marks() {
+    headers.forEach(({ box, button, mark }, c) => {
+      const at = keys.findIndex((k) => k.column === c);
+      if (at < 0) {
+        box.removeAttribute("aria-sort");
+        button.setAttribute("aria-label", columns[c].name);
+        mark.textContent = "";
+        return;
+      }
+      const way = keys[at].descending ? "descending" : "ascending";
+      if (at === 0) box.setAttribute("aria-sort", way);
+      else box.removeAttribute("aria-sort");
+      button.setAttribute("aria-label", `${columns[c].name}, sorted ${way}` + (keys.length > 1 ? `, ${ordinal(at + 1)}` : ""));
+      mark.textContent = (keys[at].descending ? "▼" : "▲") + (keys.length > 1 ? String(at + 1) : "");
+    });
+  }
+
+  // A header's click (or Enter or Space on it) asks the reader to cycle
+  // its column, and Enter in the filter field (or Escape) to filter, each
+  // with the selected row; one ask at a time, so the row is a place in the
+  // order the reader has: a click or filter while one is unanswered waits
+  // its turn, and a newer filter replaces one waiting. sentRow is that
+  // row, so the answer can tell whether the selection moved meanwhile; the
+  // bar says Sorting… or Filtering… until then.
+  function sortBy(c) {
+    change({ sort: c });
+  }
+
+  function filterBy(text) {
+    for (let i = queued.length - 1; i >= 0; i -= 1) if (queued[i].filter !== undefined) queued.splice(i, 1);
+    change({ filter: text });
+  }
+
+  function change(next) {
+    if (changing) {
+      queued.push(next);
+      return;
+    }
+    changing = true;
+    sortSeq += 1;
+    sentRow = sel.row;
+    sentKind = next.filter !== undefined ? "filter" : "sort";
+    if (next.filter !== undefined) {
+      sentFilter = next.filter;
+      $("busy").textContent = "Filtering…";
+      send({ type: "filter", seq: sortSeq, text: next.filter, row: sel.row, choose: next.choose || [] });
+    } else {
+      $("busy").textContent = "Sorting…";
+      send({ type: "sort", seq: sortSeq, col: next.sort, row: sel.row });
+    }
+  }
+
+  // The reader's answer. Sorted: the marks as the reader has them, the
+  // rows held dropped (every reply from now on is in the new order), and
+  // the selection moved to the place its row's data went (or, if the user
+  // moved it while the sort ran, left where they put it), which asks for
+  // the rows in view again, and the message line says the filter's notes
+  // and the key columns' unread cells. Filtered: the same, with the rows
+  // shown (N) and the table's (M) for the status, the field set to the
+  // text that ran, and the message line saying each column's choice
+  // applied (with Change, asking again from the text the user sent) and
+  // the unread cells. Failed: the line says why. Asked: the line asks,
+  // with its choices; nothing runs. Either way nothing else changes.
+  // Refused: nothing changes (the browser says why in a notice).
+  function changed(reply) {
+    if (reply.seq !== sortSeq) return;
+    if (reply.type === "sorted" || reply.type === "filtered") forgetHeld();
+    changing = false;
+    $("busy").textContent = "";
+    if (reply.type === "sorted") {
+      keys = reply.keys;
+      say(filterLines.concat(unreadLines(reply.unread, "sorted last")));
+      marks();
+      rows.clear();
+      asked = null;
+      select(sel.row === sentRow ? reply.row : sel.row, sel.col);
+    } else if (reply.type === "filtered") {
+      // The field takes the text that ran (raw), unless the user has
+      // changed it since the ask or a newer filter waits.
+      const ranFrom = sentFilter;
+      if (typeof reply.text === "string") {
+        if (filter.value === ranFrom && !queued.some((q) => q.filter !== undefined)) filter.value = reply.text;
+        sentFilter = reply.text;
+      }
+      applied = sentFilter.trim() === "" ? "" : sentFilter;
+      filterLines = saidLines(reply.said, ranFrom).concat(unreadLines(reply.unread, "left out"));
+      say(filterLines);
+      if (typeof reply.rows === "number" && typeof reply.total === "number") {
+        total = reply.rows;
+        whole = reply.total;
+        end = null;
+        loaded = 0;
+        countError = null;
+        wantEnd = false;
+      }
+      rows.clear();
+      asked = null;
+      status();
+      layout();
+      select(sel.row === sentRow ? reply.row : sel.row, sel.col);
+    } else if (reply.type === "filter-failed" && !queued.some((q) => q.filter !== undefined)) {
+      say(reply.message);
+    } else if (reply.type === "filter-asked" && !queued.some((q) => q.filter !== undefined)) {
+      say(askedLines(reply.asked, sentFilter).concat(filterLines));
+    }
+    if (queued.length) change(queued.shift());
+  }
+
   function opened(reply) {
     columns = reply.columns;
     format = reply.format;
@@ -345,17 +801,79 @@ body { display: flex; flex-direction: column; }
       const w = clamp(Math.round(c.name.length * 7.5) + 28, c.numeric ? 72 : 88, 240);
       lefts.push(lefts[lefts.length - 1] + w);
     }
+    strip.style.width = lefts[columns.length] + "px";
+    headers = columns.map((_, c) => head(c));
     status();
     layout();
     select(0, 0);
+    // A JSON object's one list of records, opened by itself (the best
+    // guess): said once, in the message line, which the next message
+    // replaces.
+    if (typeof reply.inside === "string")
+      say([{ text: "Showing \u201C", quoted: reply.inside, after: "\u201D, the list inside this file", buttons: [] }]);
+  }
+
+  // The selected cell's answer: its value into the box (scrolled back to
+  // its start for another cell or value), and its name and value into the
+  // status region: the value whole up to SAID_CHARS, else its start, "…"
+  // and its length; "empty"; or its error. The region is set only when
+  // that text changes, so it isn't read out again for the same cell.
+  function showCell(reply) {
+    const text = typeof reply.text === "string" ? reply.text : null;
+    const box = $("full");
+    if (!held || held.row !== reply.row || held.col !== reply.col || held.text !== text) box.scrollTop = 0;
+    if (!held || held.text !== text) box.textContent = text ?? "";
+    held = { seq: reply.seq, row: reply.row, col: reply.col, text };
+    box.setAttribute("aria-label", `${letters(reply.col)}${reply.row + 1}, whole value`);
+    let said;
+    if (typeof reply.error === "string") said = `Error: ${reply.error}`;
+    else if (text === null || text === "") said = "empty";
+    else {
+      const chars = Array.from(text);
+      said = chars.length <= SAID_CHARS ? text
+        : `${chars.slice(0, SAID_CHARS).join("")}…, ${reply.cut ? "more than " : ""}${fmt(reply.cut ? limit : chars.length)} characters`;
+    }
+    said = `${letters(reply.col)}${reply.row + 1}, ${said}`;
+    if ($("said").textContent !== said) $("said").textContent = said;
+    render();
+  }
+
+  // The rows' data changed (a sort or a filter): the value held is no
+  // longer the cell's, so the box goes until the selected cell's comes.
+  function forgetHeld() {
+    held = null;
+    fit = null;
+    hideBox();
   }
 
   function failed(reply, heading) {
-    for (const id of ["bar", "grid", "status"]) $(id).hidden = true;
+    for (const id of ["bar", "note", "grid", "status"]) $(id).hidden = true;
     if (heading) $("failed-heading").textContent = heading;
     $("failed-file").textContent = reply.name;
     $("failed-message").textContent = reply.message;
     $("failed").hidden = false;
+  }
+
+  // A JSON file that can't be a table (grid::Reply::NotTable): the error
+  // page, saying what the file is, with its ways forward. A key is sent
+  // back as its place in the list, never as text.
+  function notTable(reply) {
+    failed(reply, "This file can\u2019t be shown as a table");
+    const ways = $("failed-ways");
+    ways.replaceChildren();
+    const way = (text, msg, mako) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = text;
+      b.dataset.mako = mako;
+      b.addEventListener("click", () => send(msg));
+      ways.appendChild(b);
+      return b;
+    };
+    (Array.isArray(reply.keys) ? reply.keys : []).forEach((key, index) =>
+      way(`Open \u201C${key}\u201D as a table`, { type: "open-key", index }, "open-key"));
+    way("Open as text", { type: "open-as-text" }, "open-as-text");
+    ways.firstChild.focus();
   }
 
   function counted() {
@@ -380,11 +898,15 @@ body { display: flex; flex-direction: column; }
         case "failed":
           failed(reply);
           break;
+        case "not-table":
+          notTable(reply);
+          break;
         case "refused":
           failed(reply, "This file was refused");
           break;
         case "counted":
-          total = reply.rows;
+          whole = reply.rows;
+          if (applied === "") total = reply.rows;
           counted();
           break;
         case "count-failed":
@@ -399,17 +921,25 @@ body { display: flex; flex-direction: column; }
             asked = null;
           }
           layout();
-          if (!cellAsked && count() > 0) select(sel.row, sel.col);
+          if (!named && count() > 0) select(sel.row, sel.col);
           else render();
           break;
         }
         case "cell":
-          if (reply.seq !== cellSeq) break;
-          $("value").textContent = typeof reply.text === "string" ? reply.text : "";
-          if (typeof reply.error === "string") $("note").textContent = `Error: ${reply.error}`;
-          else if (typeof reply.text !== "string") $("note").textContent = "(empty)";
-          else if (reply.cut) $("note").textContent = `(cut: the value is longer than the ${fmt(limit)} characters shown)`;
-          else $("note").textContent = "";
+          if (reply.seq === cellSeq) showCell(reply);
+          break;
+        case "sorted":
+        case "sort-refused":
+        case "filtered":
+        case "filter-failed":
+        case "filter-refused":
+        case "filter-stopped":
+        case "filter-asked":
+          changed(reply);
+          break;
+        case "queries":
+          saved = Array.isArray(reply.list) ? reply.list : [];
+          if (!suggest.hidden) suggestions();
           break;
         default:
           break;
@@ -422,6 +952,24 @@ body { display: flex; flex-direction: column; }
     set = -1;
     render();
   });
+  // A header that Tab brings the focus to: its column is brought into
+  // view in the grid, and drawn, at once, before the engine would scroll
+  // the strip to show it. Following the engine's scroll alone lost it now
+  // and then: the grid's scroll from the Tab before could set the strip
+  // back first, and the strip's own scroll then looked like the page's.
+  strip.addEventListener("focusin", (e) => {
+    const c = Number(e.target.dataset.col);
+    if (!Number.isInteger(c) || c < 0 || c >= columns.length) return;
+    const l = lefts[c], r = lefts[c + 1], w = scroller.clientWidth - numWidth;
+    if (l < scroller.scrollLeft) scroller.scrollLeft = l;
+    else if (r > scroller.scrollLeft + w) scroller.scrollLeft = Math.min(l, r - w);
+    render();
+  });
+  // Any other scroll the engine makes of the strip: the grid follows it,
+  // and its scroll sets the strip's.
+  heads.addEventListener("scroll", () => {
+    if (Math.abs(heads.scrollLeft - headsSet) >= 1) scroller.scrollLeft = heads.scrollLeft;
+  });
   new ResizeObserver(() => {
     if (!columns.length) return;
     layout();
@@ -429,8 +977,15 @@ body { display: flex; flex-direction: column; }
     render();
   }).observe(scroller);
 
-  // A click selects the cell under it. Like a key, it cancels a jump to
-  // the end still waiting on the count: the user has chosen another cell.
+  // A click selects the cell under it (and asks nothing again if it is
+  // the selected one). Like a key, it cancels a jump to the end still
+  // waiting on the count: the user has chosen another cell. The box is
+  // the cell, zoomed (the Human, 2026-12-09): it lies outside the pane,
+  // so a click or drag inside it never reaches here; it selects its text,
+  // as in the cell, and the focus stays with the grid (its own listeners,
+  // below). A click outside it takes the focus from it (the engine's
+  // own: the page under it takes no focus) if Enter, F2 or a
+  // double-click had put it there.
   pane.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !columns.length) return;
     const box = pane.getBoundingClientRect();
@@ -440,7 +995,7 @@ body { display: flex; flex-direction: column; }
     const col = columnAt(x - numWidth + scroller.scrollLeft);
     if (row < count() && x - numWidth + scroller.scrollLeft < lefts[columns.length]) {
       wantEnd = false;
-      select(row, col);
+      if (row !== sel.row || col !== sel.col) select(row, col);
     }
   });
 
@@ -448,9 +1003,81 @@ body { display: flex; flex-direction: column; }
   // cell, Page Up and Page Down by a screen, Home and End to the row's
   // first and last column; with Ctrl (or Command), the arrows to the
   // table's edge, and Home and End to its first and last cell. The end of
-  // a CSV or JSON file not yet counted is gone to once it is.
+  // a CSV or JSON file not yet counted is gone to once it is. In the
+  // filter field the keys are the field's but for the saved queries' list
+  // (Down and Up move through it, Enter runs the active one, Shift+Delete
+  // removes it), and Enter applies the filter; Escape, anywhere on the
+  // page, closes the list when it is open, and otherwise clears the filter.
+  // The message line, when it has the focus (a Tab stop while its text
+  // overflows, say), has the arrows, Page Up and Page Down, Home and End:
+  // they scroll it, by a line, a page, or to its top or end, and move
+  // nothing in the grid.
   document.addEventListener("keydown", (e) => {
     if (!columns.length || e.altKey) return;
+    const composing = e.isComposing || e.keyCode === 229;
+    // The box, with the focus, has the keys: the arrows and Page Up and
+    // Down scroll it (the engine's own), Ctrl+A selects its text, and
+    // Escape, Enter or F2 give the focus back to the grid (Escape here
+    // never clears the filter). Enter or F2 with the focus on the grid
+    // (not the filter field, a header or the message's buttons), with the
+    // box showing, puts the focus in it.
+    const full = $("full");
+    if (e.target === full) {
+      if (e.key === "Escape" || e.key === "Enter" || e.key === "F2") {
+        e.preventDefault();
+        full.blur();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        getSelection().selectAllChildren(full);
+      }
+      return;
+    }
+    if ((e.key === "Enter" || e.key === "F2") && !composing && !full.hidden
+        && (e.target === document.body || e.target === document.documentElement)) {
+      e.preventDefault();
+      openBox();
+      return;
+    }
+    if (e.key === "Escape" && !composing) {
+      e.preventDefault();
+      if (!suggest.hidden) closeSuggestions();
+      else clearFilter();
+      return;
+    }
+    const note = $("note");
+    if (e.target === note) {
+      const line = parseFloat(getComputedStyle(note).lineHeight) || ROW;
+      const page = Math.max(line, note.clientHeight - line);
+      const by = { ArrowUp: -line, ArrowDown: line, PageUp: -page, PageDown: page }[e.key];
+      if (by !== undefined) note.scrollTop += by;
+      else if (e.key === "Home") note.scrollTop = 0;
+      else if (e.key === "End") note.scrollTop = note.scrollHeight;
+      else return;
+      e.preventDefault();
+      return;
+    }
+    if (e.target === filter) {
+      if (composing) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const opening = suggest.hidden;
+        if (opening) suggestions();
+        if (suggest.hidden) return;
+        if (opening && e.key === "ArrowUp") activate(shown.length - 1);
+        else activate(e.key === "ArrowDown" ? Math.min(active + 1, shown.length - 1) : Math.max(active - 1, -1));
+      } else if (e.key === "Enter" && !suggest.hidden && active >= 0) {
+        e.preventDefault();
+        pick(shown[active].text);
+      } else if (e.key === "Delete" && e.shiftKey && !suggest.hidden && active >= 0) {
+        e.preventDefault();
+        forget(shown[active].text);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        closeSuggestions();
+        applyFilter();
+      }
+      return;
+    }
     const screen = Math.max(1, Math.floor(bodyHeight() / ROW) - 1);
     const mod = e.ctrlKey || e.metaKey;
     const lastRow = count() - 1, lastCol = columns.length - 1;
@@ -471,6 +1098,316 @@ body { display: flex; flex-direction: column; }
     wantEnd = toEnd && total === null && countError === null;
     select(row, col);
   }, true);
+
+  // Enter (not while an input method is composing: isComposing, or the
+  // keyCode 229 WebKit can give the Enter that commits): the field's text,
+  // unless it is the filter last asked for (waiting, running or applied:
+  // wanted) and no message is showing (an Undo line alone isn't one).
+  // Escape: the field and its message, the Undo line included, emptied;
+  // a filter running is cancelled (the reader stops it and
+  // answers filter-stopped), and the filter cleared if one is applied or
+  // running (else any waiting is dropped). A failure answered once Escape
+  // has queued the clear isn't shown.
+  const filter = $("filter");
+  const filtering = () => changing && sentKind === "filter";
+  const plural = (n, one, many) => `${fmt(n)} ${n === 1 ? one : many}`;
+  // A choice's button: the filter asked again, with the choice for its
+  // column; a filter waiting is dropped (the choice supersedes it).
+  // Change (forget) also puts back in the field the text the user typed
+  // before a rewrite, and replaces the line it said with one naming the
+  // choice the rows on screen are still filtered with, said with the
+  // question and after a sort until an answer replaces it.
+  const choose = (label, text, column, choice, still) => ({
+    label,
+    act: () => {
+      if (choice === "forget") {
+        filter.value = text;
+        filterLines = still ? [{ text: `Rows still filtered with ${still}; answer above to change.`, buttons: [] }] : [];
+      }
+      for (let i = queued.length - 1; i >= 0; i -= 1) if (queued[i].filter !== undefined) queued.splice(i, 1);
+      change({ filter: text, choose: [{ column, choice }] });
+    },
+  });
+  function askedLines(asked, text) {
+    return (Array.isArray(asked) ? asked : []).map((a) => {
+      if (a.mismatch === "text-number") {
+        return { text: `${a.name} holds text, so ${a.value} would be compared as text (dictionary order).`,
+                 buttons: [choose("Compare as numbers", text, a.column, "numbers"), choose("Compare as text", text, a.column, "text")] };
+      }
+      if (a.mismatch === "text-boolean") {
+        return { text: `${a.name} holds text, so ${a.value} would be compared as the text '${a.value}'.`,
+                 buttons: [choose("Compare as true or false", text, a.column, "booleans"), choose("Compare as text", text, a.column, "text")] };
+      }
+      return { text: `${a.name} holds numbers; '${a.value}' is text.`, buttons: [choose(`Use the number ${a.value}`, text, a.column, "number")] };
+    });
+  }
+  function saidLines(said, ranFrom) {
+    return (Array.isArray(said) ? said : []).map((s) => {
+      const how = s.choice === "numbers" ? `${s.name} compared as numbers` : s.choice === "booleans" ? `${s.name} compared as true or false`
+        : s.choice === "text" ? `${s.name} compared as text` : `${s.name}'s '${s.value}' used as the number ${s.value}`;
+      const change = choose("Change", ranFrom, s.column, "forget", how);
+      if (s.choice === "numbers" || s.choice === "booleans") {
+        const what = s.choice === "numbers" ? ["a number", "numbers"] : ["true or false", "true or false"];
+        const out = typeof s.unread === "number" && s.unread > 0
+          ? ` (${unreadText(s.unread, s.kept || 0, what, "left out")})` : "";
+        return { text: `${s.name} compared as ${s.choice === "numbers" ? "numbers" : "true or false"}${out}.`, buttons: [change] };
+      }
+      if (s.choice === "text") return { text: `${s.name} compared as text: ${s.value} became '${s.value}'.`, buttons: [change] };
+      return { text: `${s.name}: '${s.value}' used as the number ${s.value}.`, buttons: [change] };
+    });
+  }
+  // N cells that aren't the kind: those left out of the result, and
+  // those in it, in rows kept anyway (IS NULL found them, or an OR
+  // found the row another way).
+  function unreadText(count, kept, what, out, name) {
+    const left = count - kept;
+    const where = name === undefined ? "" : ` in ${name}`;
+    const head = `${plural(count, "cell", "cells")}${where} ${count === 1 ? `isn't ${what[0]}` : `aren't ${what[1]}`}`;
+    if (kept === 0) return `${head}: ${out}`;
+    if (left === 0) return `${head}: in rows kept anyway`;
+    return `${head}: ${fmt(left)} ${out}, ${fmt(kept)} in rows kept anyway`;
+  }
+  const one = { numbers: "a number", dates: "a date", times: "a time", "true or false": "true or false" };
+  function unreadLines(unread, out) {
+    return (Array.isArray(unread) ? unread : []).map((u) => ({
+      text: `${unreadText(u.count, u.kept || 0, [one[u.kind] || u.kind, u.kind], out, u.name)}.`,
+      buttons: [] }));
+  }
+  // The message line: a text, or lines, each a text and its buttons.
+  // The buttons are real buttons, after the field in the Tab order, and
+  // the line is a polite live region, so a question is announced and its
+  // choices reached from the keyboard. Its left edge is the field's (no
+  // fixed indent), and it is a Tab stop of its own only while its text
+  // overflows its three lines, so it can be scrolled from the keyboard. A
+  // line may quote a text of the user's (quoted, then after): it is set
+  // in a <bdi>, isolated for direction as the suggestions' texts are.
+  function say(message) {
+    const note = $("note");
+    const focused = document.activeElement;
+    const hadFocus = note.contains(focused);
+    noted = typeof message === "string" ? (message === "" ? [] : [{ text: message, buttons: [] }]) : message;
+    const lines = undo ? noted.concat([undo]) : noted;
+    note.replaceChildren(...lines.map((line) => {
+      const div = document.createElement("div");
+      const text = document.createElement("span");
+      text.textContent = line.text;
+      div.append(text);
+      if (typeof line.quoted === "string") {
+        const quoted = document.createElement("bdi");
+        quoted.textContent = line.quoted;
+        div.append(quoted, line.after || "");
+      }
+      for (const b of line.buttons) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "choice";
+        button.dataset.mako = "choice";
+        button.textContent = b.label;
+        button.addEventListener("click", b.act);
+        div.append(" ", button);
+      }
+      return div;
+    }));
+    note.style.paddingLeft = filter.offsetLeft + "px";
+    note.scrollTop = 0;
+    if (lines.length && note.scrollHeight > note.clientHeight) note.tabIndex = 0;
+    else note.removeAttribute("tabindex");
+    // If the element that had the focus is gone with the line (a
+    // button), the field takes it; the line itself keeps it.
+    if (hadFocus && !focused.isConnected) filter.focus();
+    if (!suggest.hidden) placeSuggestions();
+  }
+  function wanted() {
+    for (let i = queued.length - 1; i >= 0; i -= 1) if (queued[i].filter !== undefined) return queued[i].filter;
+    return filtering() ? sentFilter : applied;
+  }
+  function applyFilter() {
+    const text = filter.value;
+    if (text.trim() === wanted().trim() && noted.length === 0) return;
+    filterBy(text);
+  }
+  function clearFilter() {
+    filter.value = "";
+    undo = null;
+    say("");
+    const running = filtering() && sentFilter.trim() !== "";
+    if (running) send({ type: "cancel", seq: sortSeq });
+    if (applied !== "" || running) filterBy("");
+    else for (let i = queued.length - 1; i >= 0; i -= 1) if (queued[i].filter !== undefined) queued.splice(i, 1);
+  }
+
+  // The box takes the focus (Enter, F2, or a double-click on it), shown
+  // to assistive technology while it has it; giving it up, it loses its
+  // tabindex, so a click in it never takes the focus from the grid.
+  function openBox() {
+    const full = $("full");
+    full.tabIndex = -1;
+    full.removeAttribute("aria-hidden");
+    full.focus();
+  }
+  $("full").addEventListener("blur", () => {
+    $("full").setAttribute("aria-hidden", "true");
+    $("full").removeAttribute("tabindex");
+  });
+  $("full").addEventListener("dblclick", openBox);
+  // A grow or shrink ended (one event per property; the first is taken):
+  // a shrink hides the box; a grow is counted (tally) and drops .grow,
+  // so the box follows the grid's scroll at once from then on. An end
+  // that comes while the box isn't yet at the rect last set for it is an
+  // earlier move's (a shrink a new answer cut short), and is passed over:
+  // taken, it dropped .grow and counted a grow still running.
+  $("full").addEventListener("transitionend", (e) => {
+    const full = $("full");
+    if (e.target !== full || !full.classList.contains("grow")) return;
+    const r = full.getBoundingClientRect(), g = $("grid").getBoundingClientRect();
+    const off = [r.left - g.left - parseFloat(full.style.left), r.top - g.top - parseFloat(full.style.top),
+      r.width - parseFloat(full.style.width), r.height - parseFloat(full.style.height)];
+    if (off.some((d) => Math.abs(d) > 0.5)) return;
+    if (held && (sel.row !== held.row || sel.col !== held.col)) {
+      hideBox();
+      return;
+    }
+    full.classList.remove("grow");
+    tally("grown");
+  });
+  // A click in the box cancels a jump to the end still waiting, as any
+  // click does. (A jump waits only for a CSV's or JSON file's count, and
+  // the reader answers the box's value only after counting, so no test
+  // stages the two together.) The wheel over the box scrolls it, and once
+  // it can't scroll further that way, the grid: the box isn't inside the
+  // scroller, so the engine doesn't pass the wheel on by itself.
+  $("full").addEventListener("pointerdown", (e) => {
+    if (e.button === 0) wantEnd = false;
+  });
+  $("full").addEventListener("wheel", (e) => {
+    const full = $("full");
+    const unit = e.deltaMode === 1 ? ROW : e.deltaMode === 2 ? full.clientHeight : 1;
+    const dy = e.deltaY * unit, dx = e.deltaX * unit;
+    const more = dy > 0 ? full.scrollTop + full.clientHeight < full.scrollHeight - 1 : dy < 0 && full.scrollTop > 0;
+    if (more && dx === 0) return;
+    e.preventDefault();
+    scroller.scrollTop += dy;
+    scroller.scrollLeft += dx;
+  }, { passive: false });
+
+  // The saved queries (W7 task 6): Rust sends them all, those that fit
+  // this table first, each later one with the reason it doesn't (saved).
+  // Typing in the field opens the list of those whose text holds the
+  // field's, in any case (shown), under it, as the address bar's
+  // suggestions; so does Down, its first option active, or Up, its last.
+  // It is a combobox's listbox: Down and Up move the active one (active;
+  // -1 is the field itself), named to assistive technology by
+  // aria-activedescendant while the focus stays in the field; Enter or a
+  // click puts its text in the field and runs it
+  // (one that doesn't fit runs too, and the line says why it failed).
+  // Escape closes the list; Escape again clears the filter, as before.
+  // The list closes when the field loses the focus. A press in the list
+  // doesn't take the focus from the field.
+  // Its × (or Shift+Delete on the active one) removes the query at once:
+  // Rust is told (forget) and the message line says so with an Undo
+  // (undo, a line kept after the filter's own lines until Undo, another
+  // removal, or Escape empties the line), which asks Rust to put it back
+  // (restore). The line quotes the query, isolated for direction.
+  const suggest = $("suggest");
+  let saved = [], shown = [], active = -1, undo = null, noted = [];
+  function suggestions() {
+    const want = filter.value.toLowerCase();
+    shown = saved.filter((q) => typeof q.text === "string" && q.text.toLowerCase().includes(want));
+    if (!shown.length) {
+      closeSuggestions();
+      return;
+    }
+    active = Math.min(active, shown.length - 1);
+    suggest.replaceChildren(...shown.map((q, i) => {
+      const li = document.createElement("li"), text = document.createElement("span"), x = document.createElement("button");
+      li.id = `query-${i}`;
+      li.dataset.mako = "query";
+      li.setAttribute("role", "option");
+      if (!q.fits) li.className = "unfit";
+      text.className = "q-text";
+      text.textContent = q.text;
+      li.append(text);
+      if (!q.fits && typeof q.reason === "string") {
+        const why = document.createElement("span");
+        why.className = "q-why";
+        why.textContent = q.reason;
+        li.append(why);
+      }
+      x.type = "button";
+      x.className = "forget";
+      x.dataset.mako = "forget";
+      x.tabIndex = -1;
+      x.title = "Remove this saved query";
+      x.setAttribute("aria-hidden", "true");
+      x.textContent = "×";
+      x.addEventListener("click", (e) => {
+        e.stopPropagation();
+        forget(q.text);
+      });
+      li.addEventListener("click", () => pick(q.text));
+      li.append(x);
+      return li;
+    }));
+    suggest.hidden = false;
+    placeSuggestions();
+    filter.setAttribute("aria-expanded", "true");
+    activate(active);
+  }
+  function placeSuggestions() {
+    const f = filter.getBoundingClientRect(), note = $("note");
+    const over = note.textContent === "" ? $("bar") : note;
+    suggest.style.top = over.getBoundingClientRect().bottom + "px";
+    suggest.style.left = f.left + "px";
+    suggest.style.width = f.width + "px";
+  }
+  function activate(i) {
+    active = i;
+    [...suggest.children].forEach((li, k) => {
+      li.classList.toggle("active", k === active);
+      li.setAttribute("aria-selected", String(k === active));
+    });
+    if (active >= 0) {
+      filter.setAttribute("aria-activedescendant", `query-${active}`);
+      suggest.children[active].scrollIntoView({ block: "nearest" });
+    } else {
+      filter.removeAttribute("aria-activedescendant");
+    }
+  }
+  function closeSuggestions() {
+    suggest.hidden = true;
+    suggest.replaceChildren();
+    shown = [];
+    active = -1;
+    filter.setAttribute("aria-expanded", "false");
+    filter.removeAttribute("aria-activedescendant");
+  }
+  function pick(text) {
+    filter.value = text;
+    closeSuggestions();
+    applyFilter();
+  }
+  function forget(text) {
+    send({ type: "forget", text });
+    saved = saved.filter((q) => q.text !== text);
+    undo = { text: "Removed the saved query ", quoted: text, after: ".", buttons: [{ label: "Undo", act: () => {
+      send({ type: "restore", text });
+      undo = null;
+      say(noted);
+    } }] };
+    say(noted);
+    if (!suggest.hidden) suggestions();
+  }
+  filter.addEventListener("input", (e) => {
+    if (e.isComposing) return;
+    active = -1;
+    suggestions();
+  });
+  filter.addEventListener("compositionend", () => {
+    active = -1;
+    suggestions();
+  });
+  filter.addEventListener("blur", closeSuggestions);
+  suggest.addEventListener("mousedown", (e) => e.preventDefault());
 
   // Nothing dropped on this page is taken (the browser refuses a drag from
   // outside before the page sees it); this keeps one started in the page

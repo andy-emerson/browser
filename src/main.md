@@ -346,10 +346,9 @@ once the loop has ended, when there is no one left to tell.
   half, `ui::Modes`), kept over a restart in the navigator's file too, and
   `docs`, each edited file's text, by its address and whether its
   pages were made from a link ("The Markdown editor"), and
-  `downloads_due`, the Markdown pages whose download waits for their
-  file's text to be read ("Downloading"), `closing`, the questions
-  asked about unsaved edits and what follows each ("Closing with unsaved
-  edits"), and `new_documents`, the addresses of the new documents New
+  `closing`, the questions asked about unsaved edits, the Save As panel
+  up and the saves being written, and what follows each ("Save As",
+  "Closing with unsaved edits"), and `new_documents`, the addresses of the new documents New
   Markdown has made this run, the only ones that open as a document ("A
   new document"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
@@ -387,11 +386,7 @@ once the loop has ended, when there is no one left to tell.
   "Block lists");
 - `downloads`, which follows every content view's downloads and cancels
   one (`wrapper::Downloads`); the list the bar shows of them is the UI's
-  (`ui.downloads`);
-- `icons`, what the platform needs to find pages' icons
-  (`wrapper::Icons`, D170: on macOS the trusted icons' folder in the data
-  folder; nothing on Linux, where each view's context keeps its own), for
-  each web page's icon watch (`icon_watch`, under "A web page"); and
+  (`ui.downloads`); and
 - in a test-hooks build only, what only the test hooks read (D59):
   whether the bar's, the pane's, the suggestion
   list's, the Settings window's, the popup's and the right pane's pages
@@ -442,7 +437,6 @@ struct Browser {
     judged: ui::Marks,
     modes: ui::Modes,
     docs: HashMap<DocKey, Doc>,
-    downloads_due: Vec<(String, DocKey)>,
     closing: Closing,
     new_documents: std::collections::HashSet<String>,
     full_screen: Option<String>,
@@ -455,9 +449,10 @@ struct Browser {
     settings_notice: (String, String),
     terminal_fonts: Vec<String>,
     favorites: ui::FavoritesFile,
+    queries_file: ui::QueriesFile,
+    queries: ui::Queries,
     lists: Lists,
     downloads: wrapper::Downloads,
-    icons: wrapper::Icons,
     #[cfg(feature = "test-hooks")]
     bar_ready: bool,
     #[cfg(feature = "test-hooks")]
@@ -621,7 +616,7 @@ A web page's running view holds:
 - `_watch`, which reports the view's address, history and loading changes
   for as long as it is kept, `_full_screen`, which reports the page going full
   screen and leaving it (D20), `_close`, which reports the page closing
-  its window (D113), and `_icon`, which reports the page's icon (D170);
+  its window (D113);
 - `_store`, the rule store that governs the view, which the page keeps
   for as long as it lives ("Block lists");
 - `finder`, the engine's find in the page (`wrapper::Finder`, D139),
@@ -636,7 +631,6 @@ struct PageView {
     _watch: wrapper::UrlWatch,
     _full_screen: wrapper::FullScreenWatch,
     _close: wrapper::CloseWatch,
-    _icon: wrapper::IconWatch,
     _store: Rc<Store>,
     finder: wrapper::Finder,
 }
@@ -688,6 +682,7 @@ struct MarkdownView {
     mode: ui::Mode,
     preview: Option<Preview>,
     editor: Option<EditorView>,
+    saved_notice: Option<String>,
 }
 
 struct Preview {
@@ -727,7 +722,18 @@ impl MarkdownView {
 A table's running view (W6; "A table") holds its generation, the grid's
 web view, the reader that holds the file (`grid::Reader`), and the
 reader's replies held until the grid's page is ready (`pending`, `None`
-once it is), as a terminal's session holds its shell's output.
+once it is), as a terminal's session holds its shell's output, and the
+seq of the filter its page last asked for (`filtering`): a cancel from
+the page is passed to the reader only for that filter
+(`cancels_filter`), so a page can't cancel one it never asked for, nor
+an earlier one. It also holds the table's column names as the file has
+them once the reader has opened it (`columns`, from `opened`'s `names`,
+which the page isn't sent; `None` until then), which the saved queries
+are fitted to; the saved query its page last removed, with where it
+was (`removed`), for that page's Undo ("The saved queries", below); and
+the keys a not-table reply offered, as the file has them (`offered`), so
+the page's Open "key" as a table names one by its place and can open no
+key the reader didn't offer.
 
 ```rust
 struct TableView {
@@ -735,6 +741,14 @@ struct TableView {
     view: WebView,
     reader: grid::Reader,
     pending: Option<Vec<grid::Reply>>,
+    filtering: u64,
+    columns: Option<Vec<String>>,
+    removed: Option<(usize, ui::Query)>,
+    offered: Vec<String>,
+}
+
+fn cancels_filter(filtering: u64, seq: u64) -> bool {
+    filtering != 0 && seq == filtering
 }
 ```
 
@@ -776,7 +790,9 @@ kept from before (`Lists::open`), the history of trusted visits (`ui::History::o
 file set aside too, and the settings (`ui::SettingsFile::read`, D180),
 logging a file not wholly read (`settings-damaged`, with the notice), and
 the favorites (`ui::FavoritesFile::read`, M6 T16), logging a damaged file
-set aside (`favorites-damaged`); the
+set aside (`favorites-damaged`), and the saved queries
+(`ui::QueriesFile::read`, W7 task 6), logging a damaged file set aside
+(`queries-damaged`); the
 pane's notice says what each set aside or couldn't read. The settings
 are the UI's from the start (`ui::Ui::start_with`), and the downloads
 folder they name is given to the download hooks
@@ -784,7 +800,9 @@ folder they name is given to the download hooks
 store trusted pages keep their site data in (`wrapper::SavedStore`) is
 named here, in the data folder, and made only when a page that keeps its
 site data or a clear first needs it, so a run that never keeps any
-writes nothing of it. The
+writes nothing of it. At every launch, the page icons earlier versions
+kept in its folder are deleted (`wrapper::SavedStore::forget_old_icons`;
+Mako keeps none, D170), a failure said on standard error. The
 trust switch starts as the settings say (D227): untrusted when At launch
 is Always untrusted, and otherwise as the navigator's file kept it
 (`trusted`, left out while off, so a file from before it and a first
@@ -873,8 +891,19 @@ impl Browser {
         if let Some(a) = &favorites_aside {
             testlog::event!("favorites-damaged", { "kept": a.kept, "saving": a.saving });
         }
+        let (queries_file, queries, queries_aside) = ui::QueriesFile::read(&data);
+        if let Some(a) = &queries_aside {
+            testlog::event!("queries-damaged", { "kept": a.kept, "saving": a.saving });
+        }
         wrapper::set_downloads_folder(settings.downloads.clone());
-        let notice = [move_notice, aside.map(|a| a.notice), history_aside.map(|a| a.notice), settings_notice, favorites_aside.map(|a| a.notice)]
+        let notice = [
+            move_notice,
+            aside.map(|a| a.notice),
+            history_aside.map(|a| a.notice),
+            settings_notice,
+            favorites_aside.map(|a| a.notice),
+            queries_aside.map(|a| a.notice),
+        ]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -926,7 +955,6 @@ impl Browser {
             let _ = report.send_event(AppEvent::Download { id, event });
         });
         let container = Rc::new(container);
-        let icons = wrapper::Icons::new(&data, &container);
         let mut ui = ui::Ui::new(rows, notice);
         ui.start_with(settings);
         ui.favorites = favorites;
@@ -968,6 +996,9 @@ impl Browser {
             stores: Rc::default(),
             governing: Rc::default(),
         };
+        if let Err(e) = maker.saved.forget_old_icons() {
+            eprintln!("the old saved icons couldn't be deleted: {e}");
+        }
         let mut browser = Browser {
             window,
             container,
@@ -1008,7 +1039,6 @@ impl Browser {
             judged,
             modes,
             docs: HashMap::new(),
-            downloads_due: Vec::new(),
             closing: Closing::default(),
             new_documents: std::collections::HashSet::new(),
             full_screen: None,
@@ -1021,8 +1051,9 @@ impl Browser {
             settings_notice: Default::default(),
             terminal_fonts: Vec::new(),
             favorites: favorites_file,
+            queries_file,
+            queries,
             downloads,
-            icons,
             #[cfg(feature = "test-hooks")]
             bar_ready: false,
             #[cfg(feature = "test-hooks")]
@@ -1317,7 +1348,7 @@ browser ends:
 - Closing the window writes the navigator, including any change a page made
   that no save has written yet, and ends the browser; but first, a file
   with unsaved edits is asked about, and the browser ends only once each
-  is downloaded or discarded (`close_window`, "Closing with unsaved
+  is saved (Save As…) or discarded (`close_window`, "Closing with unsaved
   edits"), in a later event, which ends it then (`closing.ending`).
 - `Quit` saves the navigator and ends the browser with status 0, as
   closing the window does, but asks nothing: a termination signal is the
@@ -1366,7 +1397,8 @@ browser ends:
   list (`download_changed`), a new page's view built to `adopt`
   (under "New pages"), a command from a key or a menu item to `command`
   (under "The browser's commands"), the folder chooser's answer to
-  `folder_chosen` (under "The settings"), a placeholder card's saying it
+  `folder_chosen` (under "The settings"), the save panel's to
+  `save_chosen` (under "Save As"), a placeholder card's saying it
   is ready to `card_ready` (under "Arranging the views"), and the block
   lists' progress to `handle_lists`.
 - An event from an error page's view (D141) is handled for the place it
@@ -1381,11 +1413,11 @@ browser ends:
   (`ui::NoticeKind::SignInSent`; the Human, 2026-12-04 22:36) whether or
   not its view is still running, since the name and password were sent
   either way, even if the page closed or loaded again right after. And a
-  Markdown download's end (`ViewEvent::Saved`, by its number) goes to
-  `markdown_saved` ("Downloading"), since the file was written or not
-  either way: it ends in the downloads list, and tells the file's text
-  it is saved, after its page is closed, typed over, sent Home, replaced
-  by a link, or ended by a flip of the switch.
+  Markdown page's Save As end (`ViewEvent::Saved`, by its number) goes
+  to `markdown_saved` ("Save As"), since the file was written or not
+  either way: it tells the file's text it is saved, after its page is
+  closed, typed over, sent Home, replaced by a link, or ended by a flip
+  of the switch.
 
 ```rust
 impl Browser {
@@ -1453,10 +1485,11 @@ impl Browser {
             Event::UserEvent(AppEvent::Born) => self.adopt(),
             Event::UserEvent(AppEvent::Command(command)) => self.command(command),
             Event::UserEvent(AppEvent::FolderChosen(choice)) => self.folder_chosen(choice),
+            Event::UserEvent(AppEvent::SaveChosen { n, path }) => self.save_chosen(n, path),
             Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
-            Event::UserEvent(AppEvent::View { key, event: ViewEvent::Saved { n, saved } }) => self.markdown_saved(&key.page, n, saved),
+            Event::UserEvent(AppEvent::View { key, event: ViewEvent::Saved { n, saved } }) => self.markdown_saved(&key, n, saved),
             Event::UserEvent(AppEvent::View { key, event }) if self.is_error_view(&key) => {
                 self.error_view_event(&key.page, event);
             }
@@ -1945,7 +1978,9 @@ which it keeps if its load fails, as a browser's new tab keeps the address
 that failed (D174, "Refused addresses"). A web page with a view but
 nothing committed (one whose first load failed) loads it there too. A
 Markdown file's or a table file's address is never loaded in a web
-page's view, and a Markdown page's or a table's view loads nothing else:
+page's view, nor is a JSON file's in the view the page has (it is
+guessed, "A table"), and a Markdown page's or a table's view loads
+nothing else:
 either way the focused page is given the address (`typed`) and a new
 view, the Markdown viewer's, the grid's or a web page's ("A Markdown
 page", "A table"). Any other page is given a new view by
@@ -1961,7 +1996,7 @@ page.
 An address that passed its checks, over a page whose change would drop
 the last text holding unsaved edits, waits for the question about them
 (`leave_asked`, "Closing with unsaved edits"): nothing is changed until
-the answer, and Download or Discard takes the same step again, from the
+the answer, and Save As… or Discard takes the same step again, from the
 same text, as typed (`field`: from the bar's field, given back to it on
 Cancel, with `selection`, the field's caret or selection at Return when
 the bar sent one), or dropped. While the page is held by such a question nothing
@@ -2032,7 +2067,7 @@ impl Browser {
         let committed = |id: &String| matches!(self.running.get(id), Some(Running::Page(p)) if p.nav.borrow().committed().is_some());
         let over_empty = self.focused().is_none();
         let markdown = viewer::markdown::is_markdown(&url);
-        let table = grid::is_table(&url);
+        let table = grid::is_table(&url) || grid::is_json(&url);
         let page = match self.focused().filter(committed).filter(|_| !markdown && !table) {
             Some(page) => page,
             None => self.ui.rows.typed(&url),
@@ -2243,8 +2278,8 @@ state, whose bell draws the downloads' progress
 Human, 2026-12-05): the bell's progress shows it. A download is not a
 page's: it goes on, stays listed, and ends in the list after the page
 that started it is closed or navigated, or its view is ended by a flip
-of the switch; a Markdown download's end (`ViewEvent::Saved`) is taken
-whatever became of the view that sent it ("The event loop").
+of the switch. A Markdown page's Save As is not a download, and is not
+listed ("Save As").
 
 ```rust
 impl Browser {
@@ -3082,10 +3117,7 @@ field, and the notice says why. A load that failed before it committed, of a kin
 engine shows a page for, shows our error page in the page's place, saying
 what happened (`load_failed`, D174; "Refused addresses"). An error page's message never comes from a page's own
 view (`error_view_event` takes those), so here it changes nothing, and
-nor does a sign-in sent, which `handle_event` takes first. A
-page's icon (D170) is logged (`page-icon`, its size in bytes, 0 for none)
-and kept for the pane (`ui::Ui::set_icon`), which is sent its state if
-that changed it. A change of full screen goes
+nor does a sign-in sent, which `handle_event` takes first. A change of full screen goes
 to `full_screen_changed`. A page that closed its window goes to
 `page_closed`. A link the user opened behind goes to `open_behind` (under
 "The browser's commands"). A terminal's link the user opened goes to
@@ -3146,6 +3178,8 @@ impl Browser {
             }
             ViewEvent::OpenMarkdown { file, asked } => self.open_markdown_here(id, &file, asked),
             ViewEvent::OpenAsTable => self.open_as_table(id),
+            #[cfg(target_os = "linux")]
+            ViewEvent::OpenAsText => self.open_as_text(id),
             ViewEvent::OpenWeb(url) => self.open_web_lane(&url),
             ViewEvent::MarkdownBehind { link, file } => {
                 self.open_markdown_behind(id, &file, &wrapper::take_link_title(key, &link));
@@ -3158,12 +3192,6 @@ impl Browser {
             ViewEvent::FileChecked { url, refused } => self.file_checked(id, &url, refused),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
-            ViewEvent::Icon(png) => {
-                testlog::event!("page-icon", { "entry": id, "bytes": png.as_ref().map_or(0, Vec::len) });
-                if self.ui.set_icon(id, png.as_deref()) {
-                    self.push_pane();
-                }
-            }
         }
     }
 }
@@ -3480,7 +3508,7 @@ impl Browser {
             }
             LauncherMessage::OpenTable {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "OpenTable" });
-                self.pick_file(id, "Open Table", grid::OPENS_BY_ITSELF);
+                self.pick_file(id, "Open Table", grid::TABLE_CARD);
             }
             LauncherMessage::Terminal {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
@@ -3531,9 +3559,9 @@ page", "The Markdown editor"): its text is read as a file's is, on its
 reader, and a new document's read is the empty text
 (`markdown::Reach::new_document`), so it has a text of its own, by its
 address, that its pages share (E4), a split's two halves included;
-Preview, Split, ⇧⌘P / Ctrl+Shift+P and Download act on it as on a file's
-page, and a Download is written as `Untitled.md`, numbered when the name
-is taken ("Downloading"). Its address is never saved, recorded or
+Preview, Split, ⇧⌘P / Ctrl+Shift+P and Save As… act on it as on a
+file's page, and Save As… offers the name `Untitled.md` ("Save As").
+Its address is never saved, recorded or
 starred, and the bar shows none (`markdown.md`, "A new document"): it
 lasts the run, and closing its page drops its text (`prune_docs`).
 
@@ -3670,13 +3698,15 @@ view, an answer that comes after that launcher was replaced (the user
 typed an address while the picker was up) is dropped by `is_current`,
 as a late drop would be. A cancel does nothing. Files come in by upload
 (D226): the file opens where a dropped file does, a Markdown file in the
-Markdown viewer ("A Markdown page"), and a CSV, Parquet or Arrow file in
-the grid ("A table"). The Table card (W6), beside it, opens the same picker titled Open Table,
-showing only the files that open in the grid by themselves (CSV, Parquet
-and Arrow IPC: `grid::OPENS_BY_ITSELF`); the file picked comes the same
-way, as a drop, and opens in the grid ("A table"). JSON isn't offered
-there: it opens as text, and in the grid only by Open as Table (the
-Human, 2026-12-04). In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
+Markdown viewer ("A Markdown page"), and a CSV, TSV, Parquet or Arrow
+file in the grid ("A table"). The Table card (W6), beside it, opens the same picker titled Open Table,
+showing only the files that open in the grid (CSV, TSV, Parquet and
+Arrow IPC, and `.json`: `grid::TABLE_CARD`); the file picked comes the
+same way, as a drop, and opens in the grid ("A table"), a JSON file by
+the reader's guess: in the grid if it is a list of records or an object
+holding one, as text otherwise (the Human, 2026-12-19). The card's
+words name CSV, TSV, Parquet and Arrow only, as JSON opens in the grid
+only when it holds a list. In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
 as a JSON list, the files the picker answers in turn (an empty one for a
 cancel), as if picked, sent through the event loop as the real picker's
 answer is, and logged as `file-chooser` with the state `hook` and the
@@ -4495,14 +4525,18 @@ impl Browser {
             C::ShowFavorites => self.show_tab(ui::Tab::Favorites),
             C::ToggleLaneFavorite => self.toggle_lane_favorite(),
             C::TogglePreview => self.toggle_preview(),
-            C::DownloadMarkdown => {
+            C::SaveAs => {
                 if let Some(id) = self.focused().filter(|id| !self.unsaved_busy(id)) {
-                    self.download_markdown(&id);
+                    self.save_as(&id, None);
                 }
             }
             C::OpenAsTable => {
                 if let Some(id) = self.focused() {
-                    self.open_as_table(&id);
+                    if self.ui.rows.page(&id).is_some_and(|p| self.ui.shows_as_table(p)) {
+                        self.open_as_text(&id);
+                    } else {
+                        self.open_as_table(&id);
+                    }
                 }
             }
             C::Quit => {
@@ -5663,10 +5697,7 @@ pane"). So every user action is saved at once. Dropping a
 page's view destroys it, and with it an untrusted page's store, which is
 the view's own (D46, D167: a closed row's cookies go with it), unless a
 page it opened, which shares it, still lives; a visit of the page still
-waiting for its title is written (`ui::History::end`), and its icon is
-taken off the pane's state (`ui::Ui::set_icon`, D170): an untrusted
-page's icon goes as its cookies do, and a trusted page's is shown again
-once its new view reports it. Dropping a
+waiting for its title is written (`ui::History::end`). Dropping a
 terminal's ends its shell. A page that
 was full screen when its view is dropped leaves full screen with it, and
 the main window is taken out of full screen on every platform; on Linux
@@ -5726,7 +5757,6 @@ impl Browser {
 
     fn stop(&mut self, id: &str) {
         self.link_asked.forget(id);
-        self.downloads_unwaited(id);
         self.unsaved_view_gone(id);
         let appended = self.history.end(id);
         self.appended(id, appended);
@@ -5735,7 +5765,6 @@ impl Browser {
         self.full_screen_asked.remove(id);
         self.loads.remove(id);
         self.blank_titles.remove(id);
-        self.ui.set_icon(id, None);
         let was = self.running.remove(id);
         let typed_on_launcher = matches!(was, Some(Running::Launcher(_)))
             && self.ui.rows.page(id).is_some_and(|p| p.kind == Kind::Page);
@@ -5785,7 +5814,9 @@ impl Browser {
                 Kind::Page if viewer::markdown::is_markdown(&page.url) || self.new_documents.contains(&page.url) => {
                     self.open_markdown(id, gen, &to, &page.url)
                 }
-                Kind::Page if grid::is_table(&page.url) || self.ui.shows_as_table(&page) => self.open_table(id, gen, &to, &page.url),
+                Kind::Page if grid::is_table(&page.url) || self.ui.shows_as_table(&page) || self.ui.guess_table(id) => {
+                    self.open_table(id, gen, &to, &page.url)
+                }
                 Kind::Page => self.open_page(id, gen, &to, &page.url),
                 Kind::Terminal => self.open_terminal(id, gen, &to),
             },
@@ -5885,7 +5916,6 @@ impl Browser {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),
             _close: close_watch(&view, to),
-            _icon: self.icon_watch(&view, to),
             _store: store,
             finder: finder(&view, to),
             gen,
@@ -5990,25 +6020,6 @@ fn url_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::UrlWatch {
 The close watch sends `Closed` with the view's key when the page closes its
 window (`wrapper::on_close`). It is made after the view is hardened, which
 takes off wry's own answer to a close.
-
-The icon watch (`wrapper::watch_icon`, D170) sends `Icon` with the view's
-key whenever the page's icon changes, as the bytes of a PNG or none. The
-watch is given whether the page keeps its site data (`Maker::keeps`,
-the same as its view was made with: a flip, or a change of the setting
-that changes it, ends every web page), and the browser's `icons`.
-The engine fetches the icon as one of the page's images, with the page's
-block lists and its store; the icon of a page that keeps nothing is kept
-only in memory, in the pane's state (`ui::Ui::set_icon`), until the
-page's view ends (`stop`).
-
-```rust
-impl Browser {
-    fn icon_watch(&self, view: &WebView, to: &wrapper::ViewSender) -> wrapper::IconWatch {
-        let to = to.clone();
-        wrapper::watch_icon(view, self.maker.keeps(), &self.icons, move |png| to.send(ViewEvent::Icon(png)))
-    }
-}
-```
 
 ```rust
 fn close_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::CloseWatch {
@@ -6131,6 +6142,7 @@ impl Browser {
             mode: ui::Mode::Preview,
             preview: None,
             editor: None,
+            saved_notice: None,
         };
         if !self.sync_markdown_view(id, view, true) {
             return false;
@@ -6300,7 +6312,7 @@ kept while the page lives:
   more after it for changes made during it, no timer). Split is greyed
   where the lane holds three pages already (D177). Closing either half,
   or moving it away, leaves the other as itself (`ui::Navigator::unsplit`,
-  in `apply_as`). Download acts in every mode ("Downloading", below).
+  in `apply_as`). Save As… acts in every mode ("Save As", below).
 
 **One text per file** (E4). The text being edited is `docs`', by the
 file's address, and apart for pages made from a link (`judged`): such a
@@ -6328,7 +6340,7 @@ These lose them without asking:
 
 Back and Forward act only on a web page's view (`user_load`), so on a
 Markdown page they change nothing, and lose nothing. Nothing of the text
-is ever written but by a download.
+is ever written but by Save As…, and never over the file the page opened.
 
 **Reload** (E8) renders the page's preview again from the text being
 edited, if any, without reading the file (`reload_markdown`, above),
@@ -6441,7 +6453,8 @@ impl Browser {
         if m.editor.is_none() && m.preview.is_none() {
             return false;
         }
-        let bar = editor::Bar::of(mode, self.ui.rows.lane_has_room(id), self.doc_notice(&m.doc_key()));
+        let notice = m.saved_notice.as_deref().unwrap_or_else(|| self.doc_notice(&m.doc_key()));
+        let bar = editor::Bar::of(mode, self.ui.rows.lane_has_room(id), notice);
         if let Some(e) = m.editor.as_mut().filter(|e| e.ready && e.bar.as_ref() != Some(&bar)) {
             let _ = e.view.evaluate_script(&editor::ToEditor::Bar(bar.clone()).script());
             e.bar = Some(bar);
@@ -6529,11 +6542,6 @@ impl Browser {
         let crlf = matches!(doc, Doc::Ready { endings: editor::LineEndings::Crlf, .. });
         testlog::event!("markdown-doc", { "url": url, "judged": key.1, "ready": matches!(doc, Doc::Ready { .. }), "crlf": crlf });
         self.docs.insert(key.clone(), doc);
-        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.downloads_due).into_iter().partition(|(_, k)| *k == key);
-        self.downloads_due = waiting;
-        for (page, _) in due {
-            self.start_download(&page);
-        }
         if let Some(Doc::Ready { buffer, .. }) = self.docs.get(&key) {
             for r in self.running.values_mut() {
                 let Running::Markdown(m) = r else { continue };
@@ -6645,7 +6653,7 @@ greyed button would do (the page greys them, but Rust decides); and on
 none of them while the page is held by the question about its unsaved
 edits (`unsaved_busy`), which is drawn over one of its two views: in
 Preview its bar, above the box, could otherwise change its mode under
-the question, or download again.
+the question, or open a second save.
 
 - **Edit** from Preview, and **Preview** from Edit: the page's mode
   changes (`set_mode`). `toggle_preview` is the same, from the key and
@@ -6661,8 +6669,8 @@ the question, or download again.
   where it led). From a split's
   editor it unsplits: the preview beside it is closed, as its × would
   close it, and the editor is left in Edit (`unsplit`).
-- **Download**, from any mode: the file's text goes out as a download
-  (`download_markdown`, "Downloading", below).
+- **Save As…**, from any mode: the page's text is written where the
+  system's save panel chooses (`save_as`, "Save As", below).
 
 `split_partner` is a split's other half (`apply_as` keeps the pairs
 whole, so it is the page beside). A page the user names (an address
@@ -6690,8 +6698,8 @@ impl Browser {
                     self.close_page(&preview);
                 }
             }
-            (Ask::Download, _) => {
-                self.download_markdown(id);
+            (Ask::SaveAs, _) => {
+                self.save_as(id, None);
             }
             (Ask::Split, Mode::Edit | Mode::Preview) => {
                 if let Some(new) = self.ui.rows.split_beside(id) {
@@ -6755,143 +6763,163 @@ impl Browser {
 }
 ```
 
-### Downloading
+### Save As
 
-A Markdown page's Download (its bar's button, ⌘S or Ctrl+S, the menus'
-Download Markdown; W5 task 3, D226) writes the file's text as a
-download: Mako never writes the file itself, and saving is downloading.
-All three act on every Markdown page, in every mode, the same way: where
-the file's text couldn't be read, each reads it again, as Edit and Reload
-do (`retry_doc`; the user asked), and downloads.
+A Markdown page's Save As… (its bar's button, ⌘S or Ctrl+S, the menus'
+Save As…; W5 task 3, D226 as the Human changed it on 2026-12-19) writes
+the page's text to a file the user chooses in the system's save panel
+(`wrapper::Container::choose_save`), never over the file the page
+opened: Mako has no Save. All three act on every Markdown page, in every
+mode, the same way. `save_as` first reads again a file whose text
+couldn't be read, as Edit and Reload do (`retry_doc`; the user asked),
+then opens the panel in the downloads folder (`wrapper::downloads_folder`,
+the one Settings names or the system's) with the file's own name in it (a
+new document's `Untitled.md`), and numbers the save from the run's count
+(`closing.saves`). One panel at a time (`closing.choosing`): a Save As
+while one is up does nothing (logged `save-as-skipped`), and neither does
+one whose panel isn't shown; each says so (`false`). In a test-hooks
+build, `MAKO_TEST_SAVE_CHOICE` answers in the panel's place
+(`test_save_choice`: a JSON list of answers, one taken per Save As; `*`
+is the panel's own folder and name, an empty one Cancel; with none left
+the panel is shown).
 
-The text is the one being edited, if the file is (`docs`, ready), and
-otherwise the file's, read on the page's reader for that download alone
-(`wrapper::DownloadText::File`): a download never makes a text for the
-file, so a page in Preview goes on rendering the file as it is now, and a
-later Download reads it again. A download asked while the file's text is
-being read for the editor waits for it (`downloads_due`) and starts when
-it comes (`markdown_read`), from the text, or as a failed download if the
-read failed (the editor's bar says why). If the page reading the text,
-or the page that asked, stops first (`stop`), the read's answer would be
-dropped with its view, so the download starts then, from the file
-(`downloads_unwaited`, logged `markdown-download-unwaited`). So a
-download is listed when it starts: at once, or, waiting for a read, when
-the read comes or one of those pages stops; a read that stalls keeps it
-waiting, unlisted, for as long. Once started it always ends.
-`start_download` lists a download whose page is no longer running as
-failed (`gone`): no path reaches that today (each waiting page's own
-`stop` starts its download while its view still runs), so it is a safety
-net, not a tested guarantee. The bytes are the text with the
-file's line endings put back (E9, `editor::Buffer::bytes`), written on
-the page's reader under the file's own name (a new document's
-`Untitled.md`, `markdown::Reach::new_document`) in the downloads folder,
-numbered if that name is taken there, all or nothing
-(`wrapper::save_download`). The download is listed with the engine's,
-numbered from the same count (`wrapper::Downloads::number`): started
-when it starts, as above, then saved where it went, all its bytes, and finished; or
-failed, if the file couldn't be read, there is no downloads folder (no
-home folder), or the copy couldn't be written (`markdown_saved`).
+The panel's answer (`AppEvent::SaveChosen`, `save_chosen`) is taken only
+for the save it numbered, and only while the page's view is the one that
+asked (its generation). Cancel, or a view gone, writes nothing. Otherwise
+the text is the one being edited, if the file is (`docs`, ready), and
+else the file's, read on the page's reader for that save alone
+(`wrapper::SaveText::File`): a save never makes a text for the file, so a
+page in Preview goes on rendering the file as it is now. The bytes are
+the text with the file's line endings put back (E9,
+`editor::Buffer::bytes`), written on the page's reader where the panel
+chose, all or nothing (`wrapper::save_as`), which refuses the file the
+page opened, whatever path names it (`wrapper::Unwritten::TheOpenFile`).
 
-A download of the text being edited notes the text's revision and the
-text's key as it starts (`closing.writing`, by its number), and once it
-has been written whole tells that text it is saved up to there
-(`editor::Buffer::downloaded`), so its edits are no longer unsaved
-("Closing with unsaved edits"); a failed one changes nothing. A download
-the question about unsaved edits asked for (Download) is followed there
-too, by the page, the step and the view's generation it was asked
-over (`Follows`), not by the view. `download_markdown` says the
-download's number if it started now.
+Its end (`ViewEvent::Saved`, `markdown_saved`) is said in the page's bar
+(`saved_notice`, until the next Save As): nothing for a file written,
+`SAVE_REFUSED` for the file the page opened, and "The file couldn't be
+saved: …" with the reason for a failure. A save is not a download: the
+right pane's Downloads doesn't list it.
+
+A save of the text being edited notes the text's revision and key
+(`closing.writing`, by its number), and once it has been written whole
+tells that text it is saved up to there (`editor::Buffer::saved_up_to`),
+so its edits are no longer unsaved ("Closing with unsaved edits"); a
+failed or refused one changes nothing. A Save As the question about
+unsaved edits asked for is followed there too, through the panel
+(`Choosing`) and the write (`Writing`), by the page, the step and the
+view's generation it was asked over (`Follows`), not by the view.
+`save_as` says whether the panel was opened (or answered by the hook).
 
 ```rust
+const SAVE_REFUSED: &str = "Save As can't replace the file you opened; choose another name or folder.";
+
+struct Choosing {
+    n: u64,
+    page: String,
+    gen: u64,
+    follows: Option<Follows>,
+}
+
 impl Browser {
-    fn download_markdown(&mut self, id: &str) -> Option<u64> {
-        let Some(Running::Markdown(m)) = self.running.get(id) else { return None };
-        let (key, url) = (m.doc_key(), m.url.clone());
+    fn save_as(&mut self, id: &str, follows: Option<Follows>) -> bool {
+        if let Some(up) = &self.closing.choosing {
+            testlog::event!("save-as-skipped", { "entry": id, "up": up.page });
+            return false;
+        }
+        let Some(Running::Markdown(m)) = self.running.get_mut(id) else { return false };
+        m.saved_notice = None;
+        let (url, gen) = (m.url.clone(), m.gen);
+        let name = m.reach.file().file_name().map_or_else(|| "Untitled.md".to_string(), |n| n.to_string_lossy().into_owned());
         self.retry_doc(&url);
         self.sync_all_markdown();
-        let from = match self.docs.get(&key) {
-            Some(Doc::Ready { .. }) => "text",
-            Some(Doc::Reading { page, gen }) if self.running.get(page).is_some_and(|r| r.gen() == *gen) => "waiting",
-            _ => "file",
-        };
-        testlog::event!("markdown-download-asked", { "entry": id, "from": from });
-        match from {
-            "waiting" => {
-                self.downloads_due.push((id.to_string(), key));
-                None
-            }
-            _ => self.start_download(id),
+        self.closing.saves += 1;
+        let n = self.closing.saves;
+        self.closing.choosing = Some(Choosing { n, page: id.to_string(), gen, follows });
+        let folder = wrapper::downloads_folder();
+        testlog::event!("save-as-asked", { "entry": id, "n": n, "folder": folder, "name": name });
+        let proxy = self.proxy.clone();
+        let send = move |path| drop(proxy.send_event(AppEvent::SaveChosen { n, path }));
+        #[cfg(feature = "test-hooks")]
+        if let Some(answer) = test_save_choice() {
+            let path = answer.map(|p| if p == "*" { folder.clone().unwrap_or_default().join(&name) } else { PathBuf::from(p) });
+            testlog::event!("save-panel", { "state": "hook", "path": path });
+            send(path);
+            return true;
         }
+        if !self.container.choose_save("Save As", folder.as_deref(), &name, send) {
+            self.closing.choosing = None;
+            return false;
+        }
+        true
     }
 
-    fn start_download(&mut self, id: &str) -> Option<u64> {
-        let n = self.downloads.number();
-        let Some(Running::Markdown(m)) = self.running.get(id) else {
-            self.download_changed(n, ui::DownloadEvent::Started);
-            self.markdown_saved(id, n, Err("gone".to_string()));
-            return Some(n);
+    fn save_chosen(&mut self, n: u64, path: Option<PathBuf>) {
+        let Some(Choosing { page: id, gen, follows, .. }) = self.closing.choosing.take_if(|c| c.n == n) else { return };
+        let running = match self.running.get(&id) {
+            Some(Running::Markdown(m)) if m.gen == gen => Some(m),
+            _ => None,
+        };
+        testlog::event!("save-as-chosen", { "entry": id, "n": n, "path": path, "running": running.is_some() });
+        let (Some(path), Some(m)) = (path, running) else {
+            return self.followed(follows, false);
         };
         let key = m.doc_key();
-        let text = match self.docs.get(&key) {
-            Some(Doc::Ready { buffer, endings }) => {
-                self.closing.writing.insert(n, Writing { key, revision: buffer.revision(), follows: None });
-                wrapper::DownloadText::Edited(buffer.bytes(*endings))
-            }
-            Some(Doc::Failed(_)) => {
-                self.download_changed(n, ui::DownloadEvent::Started);
-                self.markdown_saved(id, n, Err("unread".to_string()));
-                return Some(n);
-            }
-            Some(Doc::Reading { .. }) | None => wrapper::DownloadText::File,
+        let (text, revision) = match self.docs.get(&key) {
+            Some(Doc::Ready { buffer, endings }) => (wrapper::SaveText::Edited(buffer.bytes(*endings)), Some(buffer.revision())),
+            _ => (wrapper::SaveText::File, None),
         };
-        let name = m.reach.file().file_name().map_or_else(|| std::ffi::OsString::from("download.md"), std::ffi::OsStr::to_os_string);
-        wrapper::save_download(&m.reader, wrapper::downloads_folder(), name, text, m.reach.clone(), &m.to, n);
-        self.download_changed(n, ui::DownloadEvent::Started);
-        Some(n)
+        wrapper::save_as(&m.reader, path, text, m.reach.clone(), &m.to, n);
+        self.closing.writing.insert(n, Writing { key, revision, follows });
     }
 
-    fn downloads_unwaited(&mut self, id: &str) {
-        let Some(Running::Markdown(m)) = self.running.get(id) else { return };
-        let key = m.doc_key();
-        let reading = matches!(self.docs.get(&key), Some(Doc::Reading { page, gen }) if page == id && *gen == m.gen);
-        let (due, waiting): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.downloads_due).into_iter().partition(|(page, k)| page == id || (reading && *k == key));
-        self.downloads_due = waiting;
-        for (page, _) in due {
-            testlog::event!("markdown-download-unwaited", { "entry": page, "stopped": id });
-            self.start_download(&page);
+    fn markdown_saved(&mut self, key: &wrapper::ViewKey, n: u64, saved: Result<PathBuf, wrapper::Unwritten>) {
+        let refused = matches!(saved, Err(wrapper::Unwritten::TheOpenFile));
+        testlog::event!("markdown-saved", { "entry": key.page, "n": n, "ok": saved.is_ok(), "refused": refused });
+        if let Some(Running::Markdown(m)) = self.running.get_mut(&key.page).filter(|r| r.gen() == key.gen) {
+            m.saved_notice = match &saved {
+                Ok(_) => None,
+                Err(wrapper::Unwritten::TheOpenFile) => Some(SAVE_REFUSED.to_string()),
+                Err(wrapper::Unwritten::Failed(why)) => Some(format!("The file couldn't be saved: {why}")),
+            };
+            self.sync_markdown(&key.page);
         }
-    }
-
-    fn markdown_saved(&mut self, id: &str, n: u64, saved: Result<(PathBuf, u64), String>) {
-        testlog::event!("markdown-saved", { "entry": id, "n": n, "ok": saved.is_ok() });
         if let Some(writing) = self.closing.writing.remove(&n) {
             self.wrote(writing, saved.is_ok());
         }
-        match saved {
-            Ok((path, bytes)) => {
-                self.download_changed(n, ui::DownloadEvent::Saving(path));
-                self.download_changed(n, ui::DownloadEvent::Progress { received: bytes, total: Some(bytes) });
-                self.download_changed(n, ui::DownloadEvent::State(ui::DownloadState::Finished));
-            }
-            Err(_) => self.download_changed(n, ui::DownloadEvent::State(ui::DownloadState::Failed)),
-        }
     }
+}
+```
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn test_save_choice() -> Option<Option<String>> {
+    use std::collections::VecDeque;
+    static LEFT: std::sync::Mutex<Option<VecDeque<String>>> = std::sync::Mutex::new(None);
+    let mut left = LEFT.lock().ok()?;
+    let queue = left.get_or_insert_with(|| {
+        std::env::var("MAKO_TEST_SAVE_CHOICE")
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .unwrap_or_default()
+            .into()
+    });
+    queue.pop_front().map(|p| (!p.is_empty()).then_some(p))
 }
 ```
 
 ### Closing with unsaved edits
 
 A file's text being edited has **unsaved edits** while an edit has been
-applied to it since it was read or since the last download of it that
-succeeded (`editor::Buffer::unsaved`, the one rule; "Downloading" tells
-the text of each download that succeeds). Before such edits would be
+applied to it since it was read or since the last Save As of it that
+succeeded (`editor::Buffer::unsaved`, the one rule; "Save As" tells
+the text of each save that succeeds). Before such edits would be
 lost, the browser asks, as TextEdit asks before closing a document
-(W5 task 4): **Download**, **Discard** or **Cancel**
+(W5 task 4): **Save As…**, **Discard** or **Cancel**
 (`editor::Question`), in the box a page's dialog is drawn in, over the
 page's view that stands for it (`MarkdownView::main`: the editor in
 Edit, the preview in Preview; `wrapper::ask_unsaved`). Return is
-Download and Escape Cancel; Discard is the pointer's. Before it asks,
+Save As… and Escape Cancel; Discard is the pointer's. Before it asks,
 the page's lane is selected with the page focused, so the box is seen
 and has the keyboard.
 
@@ -6951,16 +6979,17 @@ What asks, and what follows each answer:
 
 Then:
 
-- **Download** downloads the text, as the bar's Download does
-  ("Downloading"), and waits for it: once it has been written whole, the
+- **Save As…** opens the save panel, as the bar's Save As… does
+  ("Save As"), and waits: once the text has been written whole, the
   step that asked is taken again (`unsaved_then`; a page left is shown
   again first, so the step acts on it whatever was selected meanwhile),
-  which asks again only
-  if an edit came while the download ran, so the edits it didn't write
-  aren't lost unasked. If it fails, the step is not taken: the page
-  stays, the failure is in the right pane's Downloads as any download's,
-  a quit stops, and a leave ends as Cancel ends it, so an address typed
-  in the bar's field is given back to the field.
+  which asks again only if an edit came while the save ran, so the edits
+  it didn't write aren't lost unasked. If nothing is written (the
+  panel's Cancel, the file the page opened chosen, a write that failed,
+  or a panel that couldn't be shown), the step is not taken: the page
+  stays, its bar says why (for all but Cancel), a quit stops, and a
+  leave ends as Cancel ends it, so an address typed in the bar's field
+  is given back to the field.
 - **Discard** drops the file's text (`discard`): every page editing the
   file reads it again from disk (`ensure_doc`), and the step is taken
   again, which now asks nothing. A new document has no file: its text
@@ -6978,8 +7007,8 @@ Then:
   its end. An address dropped on the bar, or Home, leaves the field
   shut. Nothing else is changed.
 
-While its question is up, or its Download is being written, the page is
-held (`unsaved_busy`): a second close or Reload of it, its bar's buttons
+While its question is up, or its Save As is open or being written, the
+page is held (`unsaved_busy`): a second close or Reload of it, its bar's buttons
 and the toggle do nothing, and so does a navigation of it (an address
 typed, dropped or chosen, Home, a link followed), and no error page is
 put over it (`show_error_page`), as a document with a sheet takes
@@ -6989,7 +7018,7 @@ for an address typed over a split half, the other half whose link mark
 it clears), so nothing done there can race the kept step. A request on a
 held page is dropped, not queued: an address typed over it is not given
 back to the field, and the drop is logged (`unsaved-held`, with the page
-and the page whose question or Download holds it).
+and the page whose question or Save As holds it).
 A second reason to ask about a page already asked takes the first's
 place, with no second question. A quit asks about one file at a time, so
 it takes a page's question only when it reaches that page's file, and
@@ -7002,25 +7031,27 @@ done. The page's view may go while it is held
 the hold goes with the view (`unsaved_view_gone`, from `stop`). A
 question up goes with it as Cancel: a quit stops, and a leave's step is
 dropped without opening the field again or showing a page, so nothing
-navigates while a flip is ending the views. A Download being
-written goes on, and when it ends (`wrote`) its step is taken, or
-stopped if the write failed, as above, only if the view that asked still
-runs, or if the step is the quit's, which is the window's: the quit then
-asks again about whatever is still unsaved, or stops. A close, a Reload
-or a leave whose view went is neither taken nor stopped, whether the
-write failed or not (logged `unsaved-gone`): the leave's kept step is
+navigates while a flip is ending the views. A Save As under way goes
+on: a panel still up is answered as ever, but writes nothing once its
+view is gone (`save_chosen`), and a write goes on to its end (`wrote`).
+Either way its step is taken, or stopped if nothing was written, as
+above (`followed`), only if the view that asked still runs, or if the
+step is the quit's, which is the window's: the quit then asks again
+about whatever is still unsaved, or stops. A close, a Reload or a leave
+whose view went is neither taken nor stopped, whether anything was
+written or not (logged `unsaved-gone`): the leave's kept step is
 dropped if it is still the one that view's question kept (`Leaving`'s
 `gen`), and left alone if the page has been asked about again since,
 over its new view, so the old write never acts on the new question.
 
 The test log names each step: `unsaved-asked` (the page, why: `close`,
 `reload`, `quit` or `leave`, and the file), `unsaved-answer` (the page and its
-answer), `unsaved-wrote` (a download of the text written or not, and
+answer), `unsaved-wrote` (a save of the text written or not, and
 whether it saved the text's edits), `unsaved-then` (the step taken
 again), `unsaved-gone` (a step not taken, its view gone: whether its
 write succeeded, and whether a leave's kept step was dropped),
 `unsaved-held` (a request on a held page dropped, and the page whose
-question or Download holds it),
+question or Save As holds it),
 `markdown-discarded`, and `window-close` (the window closed with nothing
 left to ask).
 
@@ -7053,7 +7084,7 @@ enum Leave {
 
 struct Writing {
     key: DocKey,
-    revision: editor::Revision,
+    revision: Option<editor::Revision>,
     follows: Option<Follows>,
 }
 
@@ -7075,6 +7106,8 @@ struct Closing {
     held: HashMap<String, (Then, u64)>,
     leaving: HashMap<String, Leaving>,
     writing: HashMap<u64, Writing>,
+    choosing: Option<Choosing>,
+    saves: u64,
     quitting: bool,
     ending: bool,
 }
@@ -7283,8 +7316,10 @@ impl Browser {
 ```
 
 `unsaved_answered` is the answer (`ViewEvent::Unsaved`); `wrote`, a
-download of the text written or not ("Downloading"); `unsaved_then`, the
-step taken again; `discard`, the file's text dropped.
+save of the text written or not ("Save As"); `followed`, the step a
+Save As… answer waited on, taken or stopped once the panel or the write
+has ended; `unsaved_view_gone`, a held page's view gone; `unsaved_then`,
+the step taken again; `discard`, the file's text dropped.
 
 ```rust
 impl Browser {
@@ -7297,26 +7332,30 @@ impl Browser {
                 self.discard(id);
                 self.unsaved_then(id, then);
             }
-            editor::Unsaved::Download => match self.download_markdown(id).and_then(|n| self.closing.writing.get_mut(&n)) {
-                Some(writing) => {
-                    writing.follows = Some(Follows { page: id.to_string(), then, gen });
-                    self.closing.held.insert(id.to_string(), (then, gen));
+            editor::Unsaved::SaveAs => {
+                self.closing.held.insert(id.to_string(), (then, gen));
+                if !self.save_as(id, Some(Follows { page: id.to_string(), then, gen })) {
+                    self.closing.held.remove(id);
+                    self.unsaved_stopped(id, then);
                 }
-                None => self.unsaved_stopped(id, then),
-            },
+            }
         }
     }
 
     fn wrote(&mut self, writing: Writing, ok: bool) {
-        let saved = match self.docs.get_mut(&writing.key) {
-            Some(Doc::Ready { buffer, .. }) if ok => {
-                buffer.downloaded(writing.revision);
+        let saved = match (self.docs.get_mut(&writing.key), writing.revision) {
+            (Some(Doc::Ready { buffer, .. }), Some(revision)) if ok => {
+                buffer.saved_up_to(revision);
                 !buffer.unsaved()
             }
             _ => false,
         };
         testlog::event!("unsaved-wrote", { "ok": ok, "saved": saved, "follows": writing.follows.as_ref().map(|f| &f.page) });
-        let Some(Follows { page: id, mut then, gen }) = writing.follows else { return };
+        self.followed(writing.follows, ok);
+    }
+
+    fn followed(&mut self, follows: Option<Follows>, ok: bool) {
+        let Some(Follows { page: id, mut then, gen }) = follows else { return };
         if let Some(&(held, _)) = self.closing.held.get(&id).filter(|(_, g)| *g == gen) {
             then = held;
             self.closing.held.remove(&id);
@@ -7341,7 +7380,9 @@ impl Browser {
             return;
         }
         self.closing.held.remove(id);
-        let follows = self.closing.writing.values_mut().find_map(|w| w.follows.as_mut().filter(|f| f.page == id && f.gen == gen));
+        let writing = self.closing.writing.values_mut().filter_map(|w| w.follows.as_mut());
+        let choosing = self.closing.choosing.as_mut().and_then(|c| c.follows.as_mut());
+        let follows = writing.chain(choosing).find(|f| f.page == id && f.gen == gen);
         match follows {
             Some(follows) => follows.then = then,
             None if then == Then::Leave => {
@@ -7398,18 +7439,31 @@ impl Browser {
 
 ### A table
 
-A web page whose address is a CSV, Parquet or Arrow IPC file's
-(`grid::is_table`: a `file:` address ending in `.csv`, `.parquet`,
-`.arrow` or `.ipc`, and the reader's other names for them) opens in the
-grid (W6, D228), and so does one whose address is a JSON file's that the
-user asked to see as a table this run (`Ui::shows_as_table`, below): one
+A web page whose address is a CSV, TSV, Parquet or Arrow IPC file's
+(`grid::is_table`: a `file:` address ending in `.csv`, `.tsv`,
+`.parquet`, `.arrow` or `.ipc`, and the reader's other names for them) opens in the
+grid (W6, D228), and so does one whose address is a JSON file's that is
+guessed a list of records or that the user asked to see as a table this
+run (`Ui::shows_as_table`, below): one
 of our own views (`wrapper::build_table`), whose page
 (`assets/table/table.html`) is laid out as Excel's, and a reader
 (`grid::Reader`), a thread that holds the file and answers the page. It
 stays a web page in the navigator, with that address, so the file saves
-it as a typed `file:` page always was, and a relaunch opens a CSV,
-Parquet or Arrow file in the grid again, and a JSON file as text: no new
-kind of page is written (`ui.md`'s `Kind` is unchanged).
+it as a typed `file:` page always was, and a relaunch opens a CSV, TSV,
+Parquet or Arrow file in the grid again, and guesses a JSON file again:
+no new kind of page is written (`ui.md`'s `Kind` is unchanged).
+
+A JSON page with no choice made this run is guessed (the Human,
+2026-12-19): `open` marks it guessed (`Ui::guess_table`) and builds the
+grid, whose reader is asked to guess (`grid::Json::Guess`). If the file
+isn't a list of records, nor one object whose one key holds a list (which
+opens as that list and says so), the reader answers `as-text`, having
+read only the first characters or the object's scan; `table_reply` then marks the page as text (`Ui::guessed_text`,
+only while it is still the guess) and builds its view again, a web
+page's. So the browser's thread reads nothing of the file, as for every
+table (D228), at the cost of a grid view built and dropped for each JSON
+file that opens as text. A table the user asked for is opened as asked
+(`Json::Table`), and a key chosen as that key (`Json::Key`).
 
 Every way a table file comes ends here, in `open`, as a Markdown file's
 does: typed, or dropped on the address field (`navigate_user`, which
@@ -7422,8 +7476,12 @@ the rule for its links as one to a `.md` is (`wrapper::build_content_view`'s
 (`markdown::Reach::link`; D232 as extended, the Human, 2026-12-04), each
 sent as `ViewEvent::OpenMarkdown` or `MarkdownBehind`, and opened by
 `open_markdown_here` or as a waiting lane. A JSON file comes
-the same ways and opens as text, in a web page's view, until Open as
-Table (`open_as_table`, below; the Human, 2026-12-04). The page's title is the file's name, set here, as nothing
+the same ways it is typed or dropped, and is guessed (above); a link to
+one from a page is followed in that page's view, as text, and guessed
+only once the page's view is built again (a relaunch, or its lane
+reopened). A typed JSON address whose file is missing or can't be read
+shows the grid's page saying it can't be opened (`grid::Reply::Failed`),
+where WebKit would show its own error. The page's title is the file's name, set here, as nothing
 else gives it one, made inert as the grid's texts are (`grid::inert`): a
 name's control and bidirectional characters show as their stand-ins in
 the pane, and an ordinary name is unchanged.
@@ -7472,7 +7530,7 @@ impl Browser {
                 None => return false,
             },
         };
-        let view = match wrapper::build_table(&self.container, to) {
+        let view = match wrapper::build_table(&self.container, to, grid::is_json(url)) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "table view failed", e);
@@ -7484,7 +7542,12 @@ impl Browser {
             self.ui.rows.set_title(id, &grid::inert(&name.to_string_lossy()));
         }
         let replies = to.clone();
-        let reader = grid::Reader::open(path, reach, move |reply| {
+        let json = match self.ui.table_key(id) {
+            Some(key) => grid::Json::Key(key),
+            None if self.ui.guesses(id) => grid::Json::Guess,
+            None => grid::Json::Table,
+        };
+        let reader = grid::Reader::open(path, reach, json, move |reply| {
             #[cfg(feature = "test-hooks")]
             test_count_delay(&reply);
             if let (grid::Reply::Refused { .. }, Some(why)) = (&reply, judged) {
@@ -7492,7 +7555,7 @@ impl Browser {
             }
             replies.send(ViewEvent::TableReply(reply));
         });
-        self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()) }));
+        self.running.insert(id.to_string(), Running::Table(TableView { gen, view, reader, pending: Some(Vec::new()), filtering: 0, columns: None, removed: None, offered: Vec::new() }));
         testlog::event!("entry-opened", { "entry": id, "kind": "table", "url": url, "judged": judged.is_some() });
         true
     }
@@ -7514,9 +7577,49 @@ The grid's messages: once its page says it is ready, it is sent what the
 reader has replied so far, and from then on each reply as it comes
 (`table_reply`); its background is read, for the outline, as a
 launcher's is. Its asks go to its reader. Each is logged for the tests
-(`grid-ready`, `grid-ask`), and so is each reply (`grid-reply`, what it
-answered and how many lines, not the file's text), whose time the tests
-measure a scroll by.
+(`grid-ready`, `grid-ask`, a header's sort with its column as `sort`, a
+filter with the length of its text as `filter`, not the text, and how
+many choices it carries, a cancel as `cancel` with the filter last
+asked, and a saved query's removal as `query-forget` and its Undo as
+`query-restore`), and so
+is each reply (`grid-reply`, what it answered and how many lines, a
+sort's keys and the selected row's new place, a filter's rows kept and
+the table's, the columns and choices said and the unread counts, a
+question's columns and mismatches, a failure's or refusal's text, a
+not-table's text and how many keys it offers, a guess's `as-text`, a
+stopped filter's seq; not the file's text), whose
+time the tests measure a scroll by.
+
+The not-table page's two ways forward (`grid.md`, "The replies") are
+main's, not the reader's. Open as text (`open-as-text`) is Open as Text
+(`open_as_text`, below): it marks the page as text and builds its view
+again, which `open` now builds as a web page's; it acts only on a JSON
+page in the grid, and is logged as `open-as-text`.
+Open "key" as a table (`open-key`, by its place in `offered`) keeps that
+key with the mark (`Ui::open_key_as_table`) and builds the view again,
+whose reader `open_table` opens on the key (`Ui::table_key`); it is
+logged as `open-key-as-table`, with the place, not the key. Either one
+that can't act (a place the reader never offered, as from a table
+already opened on its key, which was offered nothing; Open as text on a
+page not marked for the grid) changes nothing and is logged as
+`open-key-ignored` or `open-as-text-ignored`.
+
+In a test-hooks build, `grid-post` posts a message to Rust as the focused
+grid's page does (`window.ipc.postMessage`), so a scenario can send what
+the page's buttons never would.
+
+A sort or a filter the reader refuses (`grid::Reply::SortRefused`,
+`FilterRefused`: too large for the memory available now, Mako can't tell
+how much memory it would need, or the read failed) is said in a notice
+(`ui::NoticeKind::TableNotSorted`, `TableNotFiltered`, its text the
+reader's), whether or not the table is still focused when the answer
+comes: a first sort or filter of a large CSV file reads it whole, which
+can take seconds. A filter whose text is wrong
+(`grid::Reply::FilterFailed`) is no notice: the page's bar says it. The grid itself stays as it was. A refusal from a
+table's earlier view (the page closed or reloaded since) never gets
+here: its reader sends nothing once stopped (`grid.md`, "The reader"),
+and an event from a view that is no longer the page's is dropped as
+stale before it is handled.
 
 ```rust
 impl Browser {
@@ -7528,6 +7631,7 @@ impl Browser {
                 for reply in t.pending.take().unwrap_or_default() {
                     let _ = t.view.evaluate_script(&reply.script());
                 }
+                self.push_queries(id);
                 self.read_background(id);
             }
             grid::GridMessage::Rows { seq, from, to, left, right } => {
@@ -7538,17 +7642,72 @@ impl Browser {
                 testlog::event!("grid-ask", { "entry": id, "seq": seq, "row": row, "col": col });
                 t.reader.ask(message);
             }
+            grid::GridMessage::Sort { seq, col, row } => {
+                testlog::event!("grid-ask", { "entry": id, "seq": seq, "sort": col, "row": row });
+                t.reader.ask(message);
+            }
+            grid::GridMessage::Filter { seq, ref text, row, ref choose } => {
+                testlog::event!("grid-ask", { "entry": id, "seq": seq, "filter": text.chars().count(), "row": row, "choose": choose.len() });
+                t.filtering = seq;
+                t.reader.ask(message);
+            }
+            grid::GridMessage::Cancel { seq } => {
+                testlog::event!("grid-ask", { "entry": id, "seq": seq, "cancel": true, "asked": t.filtering });
+                if cancels_filter(t.filtering, seq) {
+                    t.reader.cancel(seq);
+                }
+            }
+            grid::GridMessage::Forget { ref text } => {
+                let removed = self.queries.remove(text);
+                testlog::event!("query-forget", { "entry": id, "found": removed.is_some() });
+                if let Some(removed) = removed {
+                    t.removed = Some(removed);
+                    self.queries_changed();
+                }
+            }
+            grid::GridMessage::Restore { ref text } => {
+                let removed = t.removed.take_if(|(_, q)| q.text == *text);
+                let restored = removed.is_some_and(|(at, q)| self.queries.restore(at, q));
+                testlog::event!("query-restore", { "entry": id, "restored": restored });
+                if restored {
+                    self.queries_changed();
+                }
+            }
+            grid::GridMessage::OpenAsText {} => self.open_as_text(id),
+            grid::GridMessage::OpenKey { index } => {
+                let opened = t.offered.get(index).cloned().is_some_and(|key| self.ui.open_key_as_table(id, &key));
+                if !opened {
+                    testlog::event!("open-key-ignored", { "entry": id, "index": index });
+                    return;
+                }
+                testlog::event!("open-key-as-table", { "entry": id, "index": index });
+                self.stop(id);
+                self.apply();
+            }
         }
     }
 
     fn table_reply(&mut self, id: &str, reply: grid::Reply) {
         let Some(Running::Table(t)) = self.running.get_mut(id) else { return };
         match &reply {
-            grid::Reply::Opened { rows, columns, .. } => {
+            grid::Reply::Opened { rows, columns, names, .. } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "opened", "rows": rows, "columns": columns.len() });
+                t.columns = Some(names.clone());
             }
             grid::Reply::Failed { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "failed", "message": message }),
+            grid::Reply::NotTable { message, keys, raw, .. } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "not-table", "message": message, "keys": keys.len() });
+                t.offered = raw.clone();
+            }
             grid::Reply::Refused { message, .. } => testlog::event!("grid-reply", { "entry": id, "type": "refused", "message": message }),
+            grid::Reply::AsText { .. } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "as-text" });
+                if self.ui.guessed_text(id) {
+                    self.stop(id);
+                    self.apply();
+                }
+                return;
+            }
             grid::Reply::Counted { rows } => testlog::event!("grid-reply", { "entry": id, "type": "counted", "rows": rows }),
             grid::Reply::CountFailed { message } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "count-failed", "message": message });
@@ -7560,30 +7719,138 @@ impl Browser {
             grid::Reply::Cell { seq, row, col, cut, .. } => {
                 testlog::event!("grid-reply", { "entry": id, "type": "cell", "seq": seq, "row": row, "col": col, "cut": cut });
             }
+            grid::Reply::Sorted { seq, keys, row, unread } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "sorted", "seq": seq, "keys": keys, "row": row,
+                    "unread": unread.iter().map(|u| (u.column, u.count)).collect::<Vec<_>>() });
+            }
+            grid::Reply::SortRefused { seq, message } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "sort-refused", "seq": seq, "message": message });
+            }
+            grid::Reply::Filtered { seq, rows, total, row, said, unread, .. } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "filtered", "seq": seq, "rows": rows, "total": total, "row": row,
+                    "said": said.iter().map(|s| (s.column, s.choice, s.unread, s.kept)).collect::<Vec<_>>(),
+                    "unread": unread.iter().map(|u| (u.column, u.count, u.kept)).collect::<Vec<_>>() });
+            }
+            grid::Reply::FilterAsked { seq, asked } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "filter-asked", "seq": seq,
+                    "asked": asked.iter().map(|a| (a.column, a.mismatch)).collect::<Vec<_>>() });
+            }
+            grid::Reply::FilterFailed { seq, message } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "filter-failed", "seq": seq, "message": message });
+            }
+            grid::Reply::FilterRefused { seq, message } => {
+                testlog::event!("grid-reply", { "entry": id, "type": "filter-refused", "seq": seq, "message": message });
+            }
+            grid::Reply::FilterStopped { seq } => testlog::event!("grid-reply", { "entry": id, "type": "filter-stopped", "seq": seq }),
         }
+        let refused = match &reply {
+            grid::Reply::SortRefused { message, .. } => Some(ui::NoticeKind::TableNotSorted(message.clone())),
+            grid::Reply::FilterRefused { message, .. } => Some(ui::NoticeKind::TableNotFiltered(message.clone())),
+            _ => None,
+        };
+        let ran = match &reply {
+            grid::Reply::Filtered { text, .. } if !text.trim().is_empty() => Some(text.clone()),
+            _ => None,
+        };
+        let opened = matches!(reply, grid::Reply::Opened { .. });
         match &mut t.pending {
             Some(pending) => pending.push(reply),
             None => {
                 let _ = t.view.evaluate_script(&reply.script());
             }
         }
+        if let Some(kind) = refused {
+            self.notify(kind);
+        }
+        if let Some(text) = ran {
+            self.queries.used(&text);
+            testlog::event!("query-saved", { "entry": id, "count": self.queries.list().len() });
+            self.queries_changed();
+        } else if opened {
+            self.push_queries(id);
+        }
     }
 }
 ```
 
-`open_as_table` shows a JSON page in the grid (the Human, 2026-12-04):
-Open as Table, from the View menu (`ui::Command::OpenAsTable`) for the
-focused page, or from the page's own right-click menu
-(`ViewEvent::OpenAsTable`) for that page. A JSON file otherwise opens as
-text, in a web page's view, as WebKit shows it (`grid::is_json`). The
-page keeps its id, its place and its address; `Ui::open_as_table` marks
-it, if it is a web page at a local JSON file's address not marked
-already, and its view is dropped and built again (`apply`), which `open`
-now builds as a table's. It is logged as `open-as-table`. The mark is
-this run's: a relaunch opens the page as text again, as the saved page
-says nothing of it (`ui.md`, "Open as Table"). An address typed or
-dropped on the bar takes the mark off its page (`navigate_user`), so
-the file opens as it would anywhere.
+The saved queries (W7 task 6; `ui::Queries`, `grid.md`, "Saved
+queries"): every filter that ran with a text, the one that ran (after a
+"compare as" rewrite, the rewritten text), is used (`ui::Queries::used`)
+when its `filtered` reply comes. A refused, failed or asked filter is
+answered otherwise, and so is one cancelled before the reader's last
+look at its cancel, once it is done, even after its last stop check
+(`grid.md`, `filtered`), so none of them is saved. A cancel that comes
+after that look finds the filter answered `filtered`, and the query is
+saved: it ran. The page's × is `forget`: the query is removed
+and the view keeps it, and where it was (`TableView::removed`, the last
+one only), for its Undo, `restore`, which puts it back only if the text
+is the one removed. After each change the file is written
+(`ui::QueriesFile::save`, as the favorites' is, a failure logged and its
+first notice in the pane) and every table's page whose columns are known
+is sent its suggestions (`push_queries`, `grid::suggestions`); a page is
+sent them too once it is ready and its table opened. Each is logged:
+`query-saved` with how many queries the list holds, `queries-saved` or
+`queries-save-failed` for the file, and `queries-sent` with how many of
+a table's suggestions fit it and how many don't. These events carry no
+query's text; a test-hooks build's `grid` probe does (the suggestions it
+shows), and a damaged file's notice names a line or a query's place,
+not its text (`ui.md`, "The saved queries"). The suggestions themselves,
+the × and the Undo are the page's (`assets/table/table.html`). That page
+is Mako's own, bundled and loaded in its own view, never a website's, so
+a `forget` from it, which names a query by its text, is taken as the
+user's; its `restore` puts back only what that view removed.
+
+```rust
+impl Browser {
+    fn queries_changed(&mut self) {
+        match self.queries_file.save(&self.queries) {
+            ui::Saved::Unchanged => {}
+            ui::Saved::Written => testlog::event!("queries-saved", { "count": self.queries.list().len() }),
+            ui::Saved::Failed { error, notice } => {
+                eprintln!("saved queries couldn't be saved: {error}");
+                testlog::event!("queries-save-failed", { "error": error.to_string() });
+                if let Some(notice) = notice {
+                    self.ui.set_pane_notice(notice);
+                    self.push_pane();
+                }
+            }
+        }
+        let tables: Vec<String> =
+            self.running.iter().filter(|(_, r)| matches!(r, Running::Table(_))).map(|(id, _)| id.clone()).collect();
+        for id in tables {
+            self.push_queries(&id);
+        }
+    }
+
+    fn push_queries(&self, id: &str) {
+        let Some(Running::Table(t)) = self.running.get(id) else { return };
+        let (None, Some(columns)) = (&t.pending, &t.columns) else { return };
+        let names: Vec<&str> = columns.iter().map(String::as_str).collect();
+        let list = grid::suggestions(self.queries.list().iter().map(|q| q.text.as_str()), &names);
+        testlog::event!("queries-sent", { "entry": id, "fit": list.iter().filter(|s| s.fits).count(), "rest": list.iter().filter(|s| !s.fits).count() });
+        let _ = t.view.evaluate_script(&grid::queries_script(&list));
+    }
+}
+```
+
+`open_as_table` shows a JSON page shown as text in the grid (the Human,
+2026-12-04), and `open_as_text` a JSON page in the grid as text (the
+Human, 2026-12-19): the two ways of the switch, whichever way the guess
+went. Open as Table comes from the page's right-click menu
+(`ViewEvent::OpenAsTable`), Open as Text from the JSON grid's (Linux,
+`ViewEvent::OpenAsText`) or its not-table page's button, and either
+from the View menu's one item for the focused page
+(`ui::Command::OpenAsTable`, titled Open as Text while the page is in
+the grid), which runs the one that applies. The page keeps its id, its
+place and its address; `Ui::open_as_table` or `Ui::open_as_text` marks
+it, if it is a web page at a local JSON file's address not shown that
+way already, and its view is dropped and built again (`apply`). Each is
+logged (`open-as-table`, `open-as-text`), and an Open as Text that
+can't act as `open-as-text-ignored`. The mark is this run's: a relaunch
+guesses the page again, as the saved page says nothing of it (`ui.md`,
+"Open as Table"). An address typed or dropped on the bar takes the mark
+off its page (`navigate_user`), so the file is guessed as it would be
+anywhere.
 
 ```rust
 impl Browser {
@@ -7592,6 +7859,16 @@ impl Browser {
             return;
         }
         testlog::event!("open-as-table", { "entry": id });
+        self.stop(id);
+        self.apply();
+    }
+
+    fn open_as_text(&mut self, id: &str) {
+        if !self.ui.open_as_text(id) {
+            testlog::event!("open-as-text-ignored", { "entry": id });
+            return;
+        }
+        testlog::event!("open-as-text", { "entry": id });
         self.stop(id);
         self.apply();
     }
@@ -7620,9 +7897,9 @@ and no section, a dashed outline says how one is added. An empty section
 is still a section, and the outline stays hidden while one is drawn. Every card's face is a small picture of what it opens: Terminal's is
 a terminal, in the terminal's own colours, font and cursor; New
 Markdown's a page holding a heading's and three lines' grey bars; a favorite's is
-a page under a strip standing for the bar, with its site's initial (a
-site's icon is kept only while its page is open, D170, so an initial is
-what every favorite can show). Why this layout: the launcher is where
+a page under a strip standing for the bar, with its site's initial
+(Mako fetches no site icons, D170, so an initial is what every favorite
+can show). Why this layout: the launcher is where
 anything starts, so the things to start come first and look like what they
 start, and a card's place doesn't depend on which kinds exist or how many
 favorites there are. The cards fill as many columns as the lane has room
@@ -7865,7 +8142,6 @@ impl Browser {
                 _watch: url_watch(&b.view, &b.to),
                 _full_screen: self.full_screen_watch(&b.view, &b.page, &b.to),
                 _close: close_watch(&b.view, &b.to),
-                _icon: self.icon_watch(&b.view, &b.to),
                 _store: b.store,
                 finder: finder(&b.view, &b.to),
                 gen: b.gen,
@@ -8055,7 +8331,7 @@ The error page goes in front of the page it was asked for, the focused
 page (or the launcher it was dropped on), which is left as it was,
 running, under it; with nothing selected, it fills the empty view (D54),
 and no row is made. So the row shows the error page, and its pill in the
-pane names the error page's host and kind, with no icon, as Chrome's tab
+pane names the error page's host and kind, as Chrome's tab
 does (`ui.md`, "The pill over an error page"); Back leaves it
 (`leave_refusal`) and shows the page under it again, as it was, the way
 Back from an error page returns to the page before; and since the
@@ -9585,14 +9861,16 @@ Each clears what was kept on disk: by default only trusted pages keep
 anything, but the Trust settings can keep an untrusted page's site data
 or visits too, and those are in the same saved store and history, so
 they are cleared alike (the popup's panel says so). `clear_history` removes the
-history's file (`ui::History::clear`), and the trusted pages' kept icons
-with it (`wrapper::SavedStore::forget_icons`, D170): they too say which
-sites were visited, and Chrome drops favicons with the history (the
-coordinator's ruling, 2026-11-23); the icons the pane shows now stay, in
-memory. It logs `cleared` as working only if both did, and the pane is
-sent its state, whose History tab is then empty. A history file that
-can't be removed is also said there, in the pane's notice (as
-`History::remove` says a visit that stays), and on standard error. `clear_web_data` asks the engine to
+history's file (`ui::History::clear`), and with it the page icons
+earlier versions kept, if any are left
+(`wrapper::SavedStore::forget_old_icons`; Mako keeps none, D170): they
+too say which sites were visited, as Chrome drops favicons with the
+history (the coordinator's ruling, 2026-11-23). It logs `cleared` as
+working only if both did, and the pane is sent its state, whose History
+tab is then empty. A history file that can't be removed is also said
+there, in the pane's notice (as `History::remove` says a visit that
+stays), and on standard error; icons that can't be deleted, on standard
+error alone. `clear_web_data` asks the engine to
 clear the saved store's cookies and site data, or its cache
 (`wrapper::SavedStore::clear`),
 and the engine answers when it is done. Each logs `cleared` with whether
@@ -9608,9 +9886,9 @@ impl Browser {
             eprintln!("the history couldn't be cleared: {e}");
             self.ui.set_pane_notice(format!("Your history couldn't be cleared ({e})."));
         }
-        let icons = self.maker.saved.forget_icons();
+        let icons = self.maker.saved.forget_old_icons();
         if let Err(e) = &icons {
-            eprintln!("the kept icons couldn't be cleared: {e}");
+            eprintln!("the old saved icons couldn't be deleted: {e}");
         }
         testlog::event!("cleared", { "what": "history", "ok": cleared.is_ok() && icons.is_ok() });
         self.push_pane();
@@ -11344,6 +11622,22 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "ui-rects" => log_ui_rects(browser, message.as_str().unwrap_or("").to_string()),
         "focus-probe" => log_focus_probe(browser, message.as_str().unwrap_or("").to_string()),
         "grid" => log_grid(browser, message.as_str().unwrap_or("").to_string()),
+        "grid-key" => grid_key(browser, &message),
+        "grid-post" => grid_post(browser, &message),
+        "grid-hold" | "grid-release" => {
+            let entry = message.as_str().unwrap_or("").to_string();
+            let Some(Running::Table(t)) = browser.running.get(&entry) else {
+                testlog::event!(target, { "entry": entry, "table": false });
+                return;
+            };
+            if target == "grid-hold" {
+                let held = entry.clone();
+                t.reader.hold(move || testlog::event!("grid-held", { "entry": held }));
+            } else {
+                t.reader.release();
+            }
+            testlog::event!(target, { "entry": entry, "table": true });
+        }
         "hold-pane" => {
             let hold = message.as_bool().unwrap_or(false);
             browser.pane_held.set(hold);
@@ -11793,17 +12087,83 @@ fn log_focus_probe(browser: &Browser, label: String) {
 }
 ```
 
+`grid-hold`, with a table's entry, arms that table's reader's pause
+(`grid::Reader::hold`, `grid.md`, "The reader"): its next stop check
+waits, and logs `grid-held` with the entry as it starts to, until
+`grid-release` with the same entry, a cancel or the page's closing
+lets it go. Each logs itself with the entry and whether it named a
+table.
+
+`grid-key` dispatches a keydown on the focused table's filter field,
+with the `key`, `keyCode` and `isComposing` (`composing`) given, as an
+input method's would come, and logs `grid-key` with what the event
+held once dispatched (`result`), so a scenario can see Enter ignored
+while composing. A person's keys come through `xdotool`; no input
+method runs in the test display.
+
 `grid` logs what the focused table's grid shows (W6), read by a script of
-the browser's own (`GRID`), not the grid page's: the query bar's cell
-name, value and note; the count's status; whether the grid shows its
+the browser's own (`GRID`), not the grid page's: the bar's cell name,
+the filter field's text (`filter`) and rectangle (`filter_rect`, in the
+window's coordinates, for the tests to click), the bar's message
+(`note`) and whether it is shown whole (`note_whole`: nothing of it cut
+or scrolled out of its box), its box (`note_box`: its height, its
+maximum height, its line height, its overflow, its Tab index, how far
+it is scrolled, where its text starts, and where the field starts), the
+texts in it isolated for direction (`note_isolated`: each element in it
+but a button whose computed `unicode-bidi` is `isolate`), its buttons' labels
+(`note_buttons`) and rectangles (`note_button_rects`), the saved
+queries' list (`suggest`: whether it is open, the field's `role`,
+`aria-expanded` and `aria-activedescendant`, and each option's id,
+text, whether it fits, its reason, `aria-selected`, and the rectangles
+of its text and its ×), the grid's top (`grid_top`), and whether it says a
+sort or filter is running (`busy`); the
+count's status; whether the grid shows its
 error page, and that page's heading, file and message; how many elements
 in the grid's drawing area are none of the page's own (`strays`: each the
 page draws carries `data-mako`, so markup in a cell's text, if it were
 ever read as markup, would show here); and each element the page draws
-that is on screen, by its `data-mako` (`cell`, `error-row`,
-`row-number`, `letter`, `name`), with its row and column, its text, whether it is
-marked cut or selected, and its rectangle as `[x, y, width, height]` in
-the window's coordinates (the view's place added), for the tests to click.
+that is on screen (in the pane, and the box `#full` beside it), by its `data-mako` (`cell`, `error-row`,
+`row-number`, `letter`; a column's header, `name`, and in it its
+`sort-button`, `name-text` and `sort-mark`; the strip that holds the
+headers, `heads` and `strip`; and `full`, the box showing the selected
+cell's whole value), with its row and column, its text, whether it is
+marked cut, selected or banded (`band`: in the selected cell's row or
+column), its `aria-sort` (a header's), `aria-label` (a header's button)
+and `aria-hidden` (`hidden`), its `role`, its `aria-colindex` and
+`aria-colspan` (`colindex`, `colspan`) and the `aria-rowindex` of the row
+it is in (`rowindex`), how often the page has
+measured it (`measures`: the box's `data-measures`, which a test-hooks
+build's setup script keeps, `wrapper/mod.md`, `table_test_hooks`), how many growths it
+has finished (`grown`: `data-grown`) and whether one is running
+(`growing`), whether it has the focus, its sizes
+(`size`: `[scrollWidth, scrollHeight, clientWidth, clientHeight,
+scrollTop]`, so a test sees the box scroll), its computed background,
+text colour and box shadow (`look`: `background`, `color`, `shadow`), so
+a test can compare a row number's highlight with a column letter's, and
+its rectangle as `[x, y, width, height]` in
+the window's coordinates (the view's place added, as it is to every
+rectangle the probe gives), for the tests to click;
+whether the page asks for reduced motion (`reduced`); the status
+region's text, which a screen reader reads for the selected
+cell (`said`), how often the page has measured the box, shown or not
+(`boxMeasures`), and how many changes to it a mutation observer has seen
+since the first probe of the page installed it (`saidChanges`), so a
+test can tell it isn't set again with the same text; the length of the text selected in the page (`chosen`);
+the width of a `0` in the box's font (`ch`, measured in a span added to
+the page and removed at once), so a test can hold the box's width to the
+page's measure of characters;
+the pane's size (`view`: `[width, height]`), so a test can tell the box
+stays in it;
+the grid's tree for assistive technology (`aria`: the pane's `role`,
+`aria-rowcount` and `aria-colcount`, and each of its rows shown, with
+its role, its `aria-rowindex` and its cells' roles and `aria-colindex`es
+in order, `role:index`);
+and, for where the keyboard is in the page, the focused element
+(`active`: its `data-mako`, else its id or tag) and whether the document
+has the focus (`document`), so a focus on a header the strip doesn't show
+is still seen.
+Every column's header is in the page, in a strip that clips them, so a
+header counts as on screen only where the strip shows it.
 It logs `grid` with the label, or with `grid` null when the focused page
 isn't a table whose page is ready.
 
@@ -11811,19 +12171,100 @@ isn't a table whose page is ready.
 #[cfg(feature = "test-hooks")]
 const GRID: &str = "(() => { const q = (s) => document.querySelector(s); \
     const t = (s) => (q(s) ? q(s).textContent : null); const pane = q('#pane'); \
-    const box = pane ? pane.getBoundingClientRect() : null; \
-    const items = [...document.querySelectorAll('#pane [data-mako]')].filter((el) => { \
+    const box = pane ? pane.getBoundingClientRect() : null; const heads = q('#heads'); \
+    const inside = (r, b) => r.width > 0 && r.height > 0 && r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom; \
+    const items = [...document.querySelectorAll('#pane [data-mako], #full')].filter((el) => { \
         const r = el.getBoundingClientRect(); \
-        return r.width > 0 && r.height > 0 && r.right > box.left && r.left < box.right && r.bottom > box.top && r.top < box.bottom; }) \
+        return inside(r, box) && (el === heads || !heads.contains(el) || inside(r, heads.getBoundingClientRect())); }) \
       .map((el) => { const r = el.getBoundingClientRect(); \
         return { mako: el.dataset.mako, row: el.dataset.row === undefined ? null : Number(el.dataset.row), \
                  col: el.dataset.col === undefined ? null : Number(el.dataset.col), text: el.textContent, \
                  cut: el.classList.contains('cut'), selected: el.classList.contains('selected'), \
+                 band: el.classList.contains('band'), \
+                 size: [el.scrollWidth, el.scrollHeight, el.clientWidth, el.clientHeight, el.scrollTop], \
+                 hidden: el.getAttribute('aria-hidden'), role: el.getAttribute('role'), \
+                 colindex: el.getAttribute('aria-colindex'), colspan: el.getAttribute('aria-colspan'), \
+                 rowindex: el.closest('[role=row]') ? el.closest('[role=row]').getAttribute('aria-rowindex') : null, \
+                 measures: el.dataset.measures === undefined ? null : Number(el.dataset.measures), \
+                 grown: el.dataset.grown === undefined ? null : Number(el.dataset.grown), \
+                 growing: el.classList.contains('grow'), \
+                 sort: el.getAttribute('aria-sort'), label: el.getAttribute('aria-label'), \
+                 focused: document.activeElement === el, \
+                 look: (({ backgroundColor, color, boxShadow }) => ({ background: backgroundColor, color, shadow: boxShadow }))(getComputedStyle(el)), \
                  rect: [r.x, r.y, r.width, r.height] }; }); \
-    return { name: t('#name'), value: t('#value'), note: t('#note'), status: t('#status'), \
+    return { active: document.activeElement ? (document.activeElement.dataset.mako || document.activeElement.id || document.activeElement.tagName) : null, \
+             document: document.hasFocus(), name: t('#name'), filter: q('#filter') ? q('#filter').value : null, \
+             filter_rect: q('#filter') ? (({ x, y, width, height }) => [x, y, width, height])(q('#filter').getBoundingClientRect()) : null, \
+             note: t('#note'), note_whole: q('#note') ? q('#note').scrollWidth <= q('#note').clientWidth && q('#note').scrollHeight <= q('#note').clientHeight : null, \
+             note_box: q('#note') ? { height: q('#note').getBoundingClientRect().height, max: parseFloat(getComputedStyle(q('#note')).maxHeight), \
+                                      line: parseFloat(getComputedStyle(q('#note')).lineHeight), overflow: getComputedStyle(q('#note')).overflowY, \
+                                      tab: q('#note').getAttribute('tabindex'), scroll: q('#note').scrollTop, left: q('#note').textContent ? Math.round(q('#note').getBoundingClientRect().left + parseFloat(getComputedStyle(q('#note')).paddingLeft)) : null, \
+                                      field: q('#filter') ? Math.round(q('#filter').getBoundingClientRect().left) : null } : null, \
+             grid_top: q('#grid') ? q('#grid').getBoundingClientRect().top : null, \
+             note_buttons: [...document.querySelectorAll('#note button')].map((b) => b.textContent), \
+             note_isolated: [...document.querySelectorAll('#note *')].filter((el) => el.tagName !== 'BUTTON' && getComputedStyle(el).unicodeBidi === 'isolate').map((el) => el.textContent), \
+             note_button_rects: [...document.querySelectorAll('#note button')].map((b) => (({ x, y, width, height }) => [x, y, width, height])(b.getBoundingClientRect())), \
+             suggest: q('#suggest') ? { open: !q('#suggest').hidden, expanded: q('#filter').getAttribute('aria-expanded'), \
+                 activedescendant: q('#filter').getAttribute('aria-activedescendant'), role: q('#filter').getAttribute('role'), \
+                 items: [...document.querySelectorAll('#suggest [role=option]')].map((li) => ({ id: li.id, \
+                   text: li.querySelector('.q-text').textContent, fits: !li.classList.contains('unfit'), \
+                   reason: li.querySelector('.q-why') ? li.querySelector('.q-why').textContent : null, \
+                   selected: li.getAttribute('aria-selected'), \
+                   rect: (({ x, y, width, height }) => [x, y, width, height])(li.querySelector('.q-text').getBoundingClientRect()), \
+                   forget: (({ x, y, width, height }) => [x, y, width, height])(li.querySelector('.forget').getBoundingClientRect()) })) } : null, \
+             busy: t('#busy'), status: t('#status'), \
              failed: !!q('#failed') && !q('#failed').hidden, heading: t('#failed-heading'), \
              file: t('#failed-file'), message: t('#failed-message'), \
-             strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, items }; })()";
+             ways: [...document.querySelectorAll('#failed-ways button')].map((b) => ({ text: b.textContent, mako: b.dataset.mako, \
+                 focused: document.activeElement === b, rect: (({ x, y, width, height }) => [x, y, width, height])(b.getBoundingClientRect()) })), \
+             said: t('#said'), reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, boxMeasures: q('#full') ? Number(q('#full').dataset.measures) : null, saidChanges: (() => { const s = q('#said'); if (!s) return null; \
+                 if (!s.makoCount) { s.makoCount = { n: 0 }; new MutationObserver((m) => { s.makoCount.n += m.length; }) \
+                 .observe(s, { childList: true, characterData: true, subtree: true }); } return s.makoCount.n; })(), chosen: String(getSelection()).length, \
+             ch: q('#full') ? (() => { const s = document.createElement('span'); const f = getComputedStyle(q('#full')); \
+                 for (const k of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontStretch']) s.style[k] = f[k]; \
+                 s.style.position = 'absolute'; s.style.whiteSpace = 'pre'; s.textContent = '0'.repeat(100); document.body.appendChild(s); \
+                 const w = s.getBoundingClientRect().width / 100; s.remove(); return w; })() : null, view: pane ? [pane.clientWidth, pane.clientHeight] : null, \
+             strays: pane ? pane.querySelectorAll(':not([data-mako])').length : null, \
+             aria: pane ? { role: pane.getAttribute('role'), rowcount: pane.getAttribute('aria-rowcount'), colcount: pane.getAttribute('aria-colcount'), \
+                 rows: [...pane.children].filter((r) => !r.hidden).map((r) => ({ role: r.getAttribute('role'), index: r.getAttribute('aria-rowindex'), \
+                   cells: [...r.querySelectorAll('[role]')].filter((c) => !c.hidden).map((c) => `${c.getAttribute('role')}:${c.getAttribute('aria-colindex')}`) })) } : null, \
+             items }; })()";
+
+#[cfg(feature = "test-hooks")]
+fn grid_key(browser: &mut Browser, message: &serde_json::Value) {
+    let label = message.get("label").and_then(|l| l.as_str()).unwrap_or("").to_string();
+    let init = serde_json::json!({
+        "key": message.get("key").and_then(|k| k.as_str()).unwrap_or(""),
+        "keyCode": message.get("keyCode").and_then(|k| k.as_u64()).unwrap_or(0),
+        "isComposing": message.get("composing").and_then(|c| c.as_bool()).unwrap_or(false),
+        "bubbles": true,
+        "cancelable": true,
+    });
+    let Some(Running::Table(t)) = browser.focused().and_then(|id| browser.running.get(&id)) else {
+        testlog::event!("grid-key", { "label": label, "sent": false });
+        return;
+    };
+    let script = format!(
+        "(() => {{ const f = document.getElementById('filter'); if (!f) return null; \
+         const e = new KeyboardEvent('keydown', {init}); const sent = f.dispatchEvent(e); \
+         return {{ sent, keyCode: e.keyCode, composing: e.isComposing }}; }})()"
+    );
+    let _ = t.view.evaluate_script_with_callback(&script, move |done| {
+        testlog::event!("grid-key", { "label": label, "sent": true, "result": done });
+    });
+}
+
+#[cfg(feature = "test-hooks")]
+fn grid_post(browser: &mut Browser, message: &serde_json::Value) {
+    let Some(Running::Table(t)) = browser.focused().and_then(|id| browser.running.get(&id)) else {
+        testlog::event!("grid-post", { "sent": false });
+        return;
+    };
+    let body = serde_json::to_string(&message.get("message").cloned().unwrap_or_default()).unwrap_or_default();
+    let script = format!("window.ipc.postMessage(JSON.stringify({body}));");
+    let _ = t.view.evaluate_script(&script);
+    testlog::event!("grid-post", { "sent": true });
+}
 
 #[cfg(feature = "test-hooks")]
 fn log_grid(browser: &mut Browser, label: String) {
@@ -11843,12 +12284,28 @@ fn log_grid(browser: &mut Browser, label: String) {
     };
     let _ = view.evaluate_script_with_callback(GRID, move |json| {
         let mut grid: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-        if let Some(items) = grid.get_mut("items").and_then(|i| i.as_array_mut()) {
-            for item in items {
-                if let Some([x, y, ..]) = item.get_mut("rect").and_then(|r| r.as_array_mut()).map(Vec::as_mut_slice) {
-                    *x = serde_json::json!(x.as_f64().unwrap_or(0.0) + place.x as f64);
-                    *y = serde_json::json!(y.as_f64().unwrap_or(0.0) + place.y as f64);
+        let mut rects: Vec<&mut serde_json::Value> = Vec::new();
+        if let Some(map) = grid.as_object_mut() {
+            for (key, value) in map.iter_mut() {
+                match (key.as_str(), value) {
+                    ("filter_rect", rect) => rects.push(rect),
+                    ("items" | "ways", serde_json::Value::Array(items)) => rects.extend(items.iter_mut().filter_map(|i| i.get_mut("rect"))),
+                    ("note_button_rects", serde_json::Value::Array(list)) => rects.extend(list.iter_mut()),
+                    ("suggest", serde_json::Value::Object(suggest)) => {
+                        if let Some(serde_json::Value::Array(items)) = suggest.get_mut("items") {
+                            for item in items.iter_mut().filter_map(|i| i.as_object_mut()) {
+                                rects.extend(item.iter_mut().filter(|(k, _)| *k == "rect" || *k == "forget").map(|(_, v)| v));
+                            }
+                        }
+                    }
+                    _ => {}
                 }
+            }
+        }
+        for rect in rects {
+            if let Some([x, y, ..]) = rect.as_array_mut().map(Vec::as_mut_slice) {
+                *x = serde_json::json!(x.as_f64().unwrap_or(0.0) + place.x as f64);
+                *y = serde_json::json!(y.as_f64().unwrap_or(0.0) + place.y as f64);
             }
         }
         testlog::event!("grid", { "label": label, "entry": id, "grid": grid });

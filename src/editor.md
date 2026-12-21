@@ -6,7 +6,7 @@ indent, the engine's own undo), `assets/editor/editor.html`. That page is
 a trusted view, as the terminal's is: bundled, with a message bridge whose
 every message is read into a closed set before Rust acts on it (D7). Its
 top is the Markdown page's bar (E3, E6): Edit · Preview, Split and
-Download. This module is what Rust holds and decides: a file's text,
+Save As…. This module is what Rust holds and decides: a file's text,
 each editor page's copy of it, the page's messages and what is sent back,
 and when a split's preview renders. It uses nothing of GTK and WebKit, so
 its tests (`editor.tests.md`) run without a display.
@@ -20,14 +20,15 @@ the text when another changed it.
 
 **The text is Rust's.** A page shows the text and sends each change as
 an edit; Rust applies it to the buffer, which is the one the preview
-renders and a download writes. The page's copy is a view of it: when Rust
+renders and a Save As writes. The page's copy is a view of it: when Rust
 refuses an edit, it sends the page the buffer's text, and the page shows
 that (`PageText::answer`).
 
 **The document never touches disk.** Nothing here reads or writes a file:
 the text comes in as the bytes main had read on the view's reader
-(`Buffer::from_file`) and goes out as a string. Saving is downloading
-(D226), which is not this module's.
+(`Buffer::from_file`) and goes out as a string. Saving is Save As
+through the system's panel, never over the file opened (D226), which is
+not this module's (`main.md`, "Save As").
 
 **The cap** is the viewer's (`markdown::MAX_BYTES`, 4 MiB, of UTF-8): the
 viewer shows no file larger, and the editor holds no text larger, so
@@ -64,9 +65,9 @@ so a larger number, a negative one or a fraction is no position, and the
 message doesn't read.
 
 Its bar's buttons are messages too, naming nothing: Edit and Preview
-(`show-edit`, `show-preview`), Split (`split`) and Download
-(`download`). Whether a button may act now (Edit and Preview are greyed
-in a split; Download always acts) is main's to check, by the page's
+(`show-edit`, `show-preview`), Split (`split`) and Save As…
+(`save-as`). Whether a button may act now (Edit and Preview are greyed
+in a split; Save As… always acts) is main's to check, by the page's
 mode, not the page's to say.
 
 ```rust
@@ -78,7 +79,7 @@ pub enum EditorMessage {
     ShowEdit {},
     ShowPreview {},
     Split {},
-    Download {},
+    SaveAs {},
 }
 ```
 
@@ -101,7 +102,7 @@ pub fn parse_editor(raw: &str) -> Option<EditorMessage> {
 
 `Buffer` is a file's text and its length in UTF-16 code units (`units`,
 kept as edits come, so no edit counts the whole text), and what it knows
-of its edits being downloaded (`identity`, `revision` and `saved`,
+of its edits being saved (`identity`, `revision` and `saved`,
 "Unsaved edits", below).
 
 ```rust
@@ -155,7 +156,7 @@ sent would be refused as drifted, and answered, and refused again. So
 `from_file` makes the text as the page will hold it: the bytes read as
 UTF-8, each bad byte as U+FFFD, as the viewer reads them; every `\r\n`,
 then every `\r` left, made `\n`. It remembers whether the file had
-`\r\n` lines (`LineEndings::Crlf`), for a download to write them back
+`\r\n` lines (`LineEndings::Crlf`), for a save to write them back
 (task 3); a file with none is `Lf`. A text over the cap once read
 (U+FFFD takes three bytes where a bad byte took one) makes none.
 
@@ -176,10 +177,10 @@ impl Buffer {
 }
 ```
 
-`bytes` is the text as a download writes it (task 3): with the file's
+`bytes` is the text as a save writes it (task 3): with the file's
 line endings put back, every line feed a carriage return and line feed
 for a file that had them (E9), and as it is otherwise. So a file of
-`\r\n` lines, downloaded unedited, is the same bytes again; what reading
+`\r\n` lines, saved unedited, is the same bytes again; what reading
 changed for good stays changed: a bad byte is U+FFFD, a lone `\r` a
 line feed, and a file of mixed endings has `\r\n` throughout.
 
@@ -254,24 +255,24 @@ fn byte_at(text: &str, units: usize) -> Option<usize> {
 ### Unsaved edits
 
 A file's text has **unsaved edits** when an edit has been applied to it
-since it was read, or since the last download of it that succeeded
+since it was read, or since the last save of it that succeeded
 (W5 task 4). This is the one place that says so; main asks before closing
 the last page showing such a text, before quitting, and before a Reload
 (`main.md`, "Closing with unsaved edits").
 
 Each applied edit is a new `revision` (a refused one changes nothing, so
-it isn't). A download writes the text as it is at one revision: main
-notes that revision as the download starts (`Revision`, which names the
-text too), and tells the buffer when it has succeeded (`downloaded`).
+it isn't). A save writes the text as it is at one revision: main
+notes that revision as the save starts (`Revision`, which names the
+text too), and tells the buffer when it has succeeded (`saved_up_to`).
 A text replaced by another (its edits discarded, or its last page closed
 and the file opened again) is a new `Buffer`, whose revisions count from
 0 again; so each buffer has an identity of its own (`identity`, never
-reused in a run), and a download of another buffer's text, ending late,
+reused in a run), and a save of another buffer's text, ending late,
 marks nothing of this one's saved, however its revisions compare. The edits are saved up to the newest
-revision a successful download wrote (`saved`), so a download that
+revision a successful save wrote (`saved`), so a save that
 succeeds after a later one doesn't make the later one's edits unsaved
-again, and an edit made while a download runs is still unsaved when it
-ends. A failed download changes nothing. Undoing every edit is more
+again, and an edit made while a save runs is still unsaved when it
+ends. A failed or refused save changes nothing. Undoing every edit is more
 edits: the text is the file's again, but nothing compares them, so it is
 unsaved, as a text editor's document is after typing and deleting.
 
@@ -292,7 +293,7 @@ impl Buffer {
         Revision { identity: self.identity, revision: self.revision }
     }
 
-    pub fn downloaded(&mut self, written: Revision) {
+    pub fn saved_up_to(&mut self, written: Revision) {
         if written.identity == self.identity {
             self.saved = self.saved.max(written.revision);
         }
@@ -307,10 +308,10 @@ impl Buffer {
 ### Asking about them
 
 The question asked is the Mac's save question (TextEdit's "Do you want to
-save the changes made to the document…?"), with Download for Save, as
-saving is downloading here (D226): the file's name in the heading,
+save the changes made to the document…?"), with Save As… for Save, as
+Save As is Mako's one way to save (D226): the file's name in the heading,
 which wraps in the box, so a long name is shown whole, and under it what
-Discard does. Its answers (`Unsaved`) are Download, the
+Discard does. Its answers (`Unsaved`) are Save As…, the
 default (Return), Discard, and Cancel (Escape); the dialog that asks it
 is a page's dialog box (`wrapper::ask_unsaved`). A box whose view goes
 before it is answered goes with it: on Linux it is never answered (the
@@ -323,7 +324,7 @@ with unsaved edits").
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsaved {
-    Download,
+    SaveAs,
     Discard,
     Cancel,
 }
@@ -336,13 +337,13 @@ pub struct Question {
 impl Question {
     pub fn of(name: &str) -> Question {
         Question {
-            heading: format!("Do you want to download the changes made to \u{201c}{name}\u{201d}?"),
-            text: "Your changes will be lost if you don't download them.".to_string(),
+            heading: format!("Do you want to save the changes made to \u{201c}{name}\u{201d}?"),
+            text: "Your changes will be lost if you don't save them.".to_string(),
         }
     }
 }
 
-pub const DOWNLOAD: &str = "Download";
+pub const SAVE_AS: &str = "Save As…";
 pub const DISCARD: &str = "Discard";
 pub const CANCEL: &str = "Cancel";
 ```
@@ -428,7 +429,7 @@ pub enum Ask {
     Edit,
     Preview,
     Split,
-    Download,
+    SaveAs,
 }
 
 impl PageText {
@@ -454,7 +455,7 @@ impl EditorMessage {
             EditorMessage::ShowEdit {} => Some(Ask::Edit),
             EditorMessage::ShowPreview {} => Some(Ask::Preview),
             EditorMessage::Split {} => Some(Ask::Split),
-            EditorMessage::Download {} => Some(Ask::Download),
+            EditorMessage::SaveAs {} => Some(Ask::SaveAs),
             EditorMessage::Ready {} | EditorMessage::Edit { .. } => None,
         }
     }
@@ -467,10 +468,11 @@ The page is sent the text (`Text`, above) and its bar's state (`Bar`):
 which mode its page is in (`edit`, `preview`, or `split` for a split's
 editor, E7), and which buttons act. In a split, Edit and Preview are
 greyed and Split unsplits (E7). Split is greyed when the lane holds three
-pages already (E7), unless it would unsplit. Download acts in every mode,
-a file whose text couldn't be read included, since pressing it reads the
-file again, as ⌘S / Ctrl+S and the menus' item do (`main.md`,
-"Downloading"); it is greyed only until the page is first sent its bar.
+pages already (E7), unless it would unsplit. Save As… acts in every
+mode (`save_as`), a file whose text couldn't be read included, since
+pressing it reads the file again, as ⌘S / Ctrl+S and the menus' item do
+(`main.md`, "Save As"); it is greyed only until the page is first sent
+its bar.
 `notice` is a line the bar shows, or empty: that the file is too large to
 edit, or couldn't be read.
 
@@ -481,7 +483,7 @@ pub struct Bar {
     pub mode: &'static str,
     pub toggle: bool,
     pub split: bool,
-    pub download: bool,
+    pub save_as: bool,
     pub notice: String,
 }
 
@@ -492,7 +494,7 @@ impl Bar {
             Mode::Preview | Mode::SplitPreview => ("preview", true, room),
             Mode::SplitEdit => ("split", false, true),
         };
-        Bar { mode: name, toggle, split, download: true, notice: notice.to_string() }
+        Bar { mode: name, toggle, split, save_as: true, notice: notice.to_string() }
     }
 }
 

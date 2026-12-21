@@ -5851,39 +5851,33 @@ fn the_pill_over_an_error_page_names_its_host_and_kind() {
 ```
 
 While main keeps a page's error pill (`set_error`), the pane is sent the
-pill's title and detail for that page, whatever its kind, and no icon,
-and every other page as it was; taking it off (the error page gone, by
-Back, a Reload that loads or a new address) sends the page's own title,
-host and icon again, unchanged by the error page. Each answer says
+pill's title and detail for that page, whatever its kind, and every
+other page as it was; taking it off (the error page gone, by Back, a
+Reload that loads or a new address) sends the page's own title and host
+again, unchanged by the error page. Each answer says
 whether the pane's state changed. The empty view's error page (the
 empty id) and a page the rows don't have get no pill, and a page that
 closes takes its pill with it. This fails if the page under an error
-page shows its own title, host or icon while it shows (one site's title
-or icon beside another's address), or if its own don't come back.
+page shows its own title or host while it shows (one site's title
+beside another's address), or if its own don't come back.
 
 ```rust
 #[test]
 fn a_page_under_an_error_page_shows_its_pill_until_it_goes() {
-    let pills = |ui: &Ui| -> Vec<(String, String, String, String)> {
-        ui.pane(|_| true)
-            .rows
-            .iter()
-            .flat_map(|r| &r.pages)
-            .map(|p| (p.id.clone(), p.title.clone(), p.detail.clone(), p.icon.clone()))
-            .collect()
+    let pills = |ui: &Ui| -> Vec<(String, String, String)> {
+        ui.pane(|_| true).rows.iter().flat_map(|r| &r.pages).map(|p| (p.id.clone(), p.title.clone(), p.detail.clone())).collect()
     };
     let mut ui = Ui::new(three(), String::new());
     assert!(ui.rows.set_url("a1", "https://bank.example/"));
     assert!(ui.rows.set_title("a1", "Bank"));
-    assert!(ui.set_icon("a1", Some(PNG)));
     let before = pills(&ui);
     let own = before.iter().find(|p| p.0 == "a1").cloned().expect("a1 is sent");
-    assert_eq!((own.1.as_str(), own.2.as_str(), own.3.as_str()), ("Bank", "bank.example", icon_url(PNG).as_str()));
+    assert_eq!((own.1.as_str(), own.2.as_str()), ("Bank", "bank.example"));
     let error = error_pill(&load_refusal("https://evil.example:8443/", Failure::CantConnect, ""));
     assert!(ui.set_error("a1", Some(error.clone())), "the error page's pill changes the state");
     for p in pills(&ui) {
         let want = if p.0 == "a1" {
-            ("a1".to_string(), "evil.example:8443".to_string(), "This site can't be reached".to_string(), String::new())
+            ("a1".to_string(), "evil.example:8443".to_string(), "This site can't be reached".to_string())
         } else {
             before.iter().find(|b| b.0 == p.0).cloned().expect("the same pages")
         };
@@ -5894,8 +5888,8 @@ fn a_page_under_an_error_page_shows_its_pill_until_it_goes() {
     assert_eq!(pills(&ui).iter().find(|p| p.0 == "a1").map(|p| p.1.clone()).as_deref(), Some("evil.example:8443"));
     assert!(ui.set_error("a1", None), "the error page gone changes the state");
     assert_eq!(pills(&ui).iter().find(|p| p.0 == "a1").cloned(), Some((
-        "a1".to_string(), "Bank again".to_string(), "bank.example".to_string(), icon_url(PNG),
-    )), "its own title, host and icon come back");
+        "a1".to_string(), "Bank again".to_string(), "bank.example".to_string(),
+    )), "its own title and host come back");
     assert!(!ui.set_error("a1", None), "none again changes nothing");
 
     assert!(!ui.set_error("", Some(error.clone())), "the empty view's error page has no pill");
@@ -7037,6 +7031,8 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::ShellFellBack { shell: "/x".into(), why: "isn't there".into(), fallback: "/bin/sh".into() },
         NoticeKind::SettingMissing(Missing::TrustAtLaunch),
         NoticeKind::FileLinkAsk { page: "e1".into(), seq: 1, site: "s".into(), shown: "f".into() },
+        NoticeKind::TableNotSorted("t".into()),
+        NoticeKind::TableNotFiltered("t".into()),
     ];
     let which = |k: &NoticeKind| match k {
         NoticeKind::TrustAtLaunch => 0,
@@ -7049,8 +7045,10 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::ShellFellBack { .. } => 7,
         NoticeKind::SettingMissing(_) => 8,
         NoticeKind::FileLinkAsk { .. } => 9,
+        NoticeKind::TableNotSorted(_) => 10,
+        NoticeKind::TableNotFiltered(_) => 11,
     };
-    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..10).collect::<Vec<_>>(), "one of each kind");
+    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..12).collect::<Vec<_>>(), "one of each kind");
     let mut checked = 0;
     for kind in every.iter().filter(|k| k.actions().contains(&NoticeAction::Settings)) {
         let want = match kind {
@@ -7812,7 +7810,6 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
         kind,
         running,
         active,
-        icon: String::new(),
         can_add_favorite: kind == Kind::Page && detail != "Empty",
         tooltip: tooltip.into(),
     };
@@ -7848,7 +7845,6 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
             kind: Kind::Launcher,
             running: false,
             active: false,
-            icon: String::new(),
             can_add_favorite: false,
             tooltip: String::new(),
         }]
@@ -7925,73 +7921,22 @@ fn the_pane_marks_the_active_page_alone() {
 }
 ```
 
-### The pane's icons
+### No page icons
 
-A page's icon (D170, M5 part 2 T8) reaches the pane as a `data:` address
-of a PNG, which the pane's own policy allows as an image and nothing
-else (`wrapper/mod.md`, "The bundled pages"). A page whose view has
-reported no icon is sent none (`icon` empty), and the pane draws its
-placeholder. These tests were written before the code (T8). `PNG` is the
-eight bytes every PNG file begins with, then a byte of what would follow.
-
-```rust
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00";
-```
-
-`icon_url` writes PNG bytes as a `data:` address, base64-encoded, with
-the PNG's own type. This fails if the type or the encoding is another.
+No pill carries a page icon (D170, reopened: the Human chose none,
+2026-12-19): the pane's state, and each list item's page, has no `icon`
+field at all. This fails if one is sent again.
 
 ```rust
 #[test]
-fn an_icon_is_sent_as_a_data_address_of_its_png() {
-    assert_eq!(icon_url(PNG), "data:image/png;base64,iVBORw0KGgoA");
-}
-```
-
-An icon set for a page is sent with that page alone; a page with none is
-sent an empty one; setting the same icon again changes nothing, and
-setting none (the page's view gone, or its page showing none) takes it
-off. Each answer says whether the pane's state changed, so main sends the
-pane its state only then. This fails if an icon reaches another page,
-stays after it is taken off, or a change goes unreported.
-
-```rust
-#[test]
-fn a_pages_icon_is_sent_with_that_page_alone() {
-    let icons = |ui: &Ui| -> Vec<(String, String)> {
-        ui.pane(|_| true).rows.iter().flat_map(|r| &r.pages).map(|p| (p.id.clone(), p.icon.clone())).collect()
-    };
-    let mut ui = Ui::new(three(), String::new());
-    assert!(icons(&ui).iter().all(|(_, i)| i.is_empty()), "no icons at first");
-    assert!(ui.set_icon("a2", Some(PNG)), "a new icon changes the state");
-    let url = icon_url(PNG);
-    for (id, icon) in icons(&ui) {
-        assert_eq!(icon, if id == "a2" { url.clone() } else { String::new() }, "{id}");
-    }
-    assert!(!ui.set_icon("a2", Some(PNG)), "the same icon again changes nothing");
-    assert!(ui.set_icon("a2", None), "taking it off changes the state");
-    assert!(icons(&ui).iter().all(|(_, i)| i.is_empty()), "taken off");
-    assert!(!ui.set_icon("a2", None), "none again changes nothing");
-}
-```
-
-Only a PNG is kept: the wrapper encodes every icon it reports as one, so
-anything else is a mistake, and the pane is sent no icon for it rather
-than an address of the wrong type. A page that isn't in the rows is
-given none. This fails if bytes that aren't a PNG are sent, or an icon is
-kept for a page the rows don't have.
-
-```rust
-#[test]
-fn only_a_png_is_kept_as_an_icon_and_only_for_a_page_in_the_rows() {
-    let mut ui = Ui::new(three(), String::new());
-    assert!(!ui.set_icon("a1", Some(b"GIF89a")), "not a PNG");
-    assert!(!ui.set_icon("a1", Some(b"")), "nothing");
-    assert!(ui.pane(|_| true).rows.iter().flat_map(|r| &r.pages).all(|p| p.icon.is_empty()));
-    assert!(!ui.set_icon("nowhere", Some(PNG)), "a page that isn't in the rows");
-    assert!(ui.set_icon("a1", Some(PNG)));
-    assert!(ui.rows.close("a1"));
-    assert!(ui.pane(|_| true).rows.iter().flat_map(|r| &r.pages).all(|p| p.icon.is_empty()));
+fn no_pill_is_sent_a_page_icon() {
+    let ui = Ui::new(three(), String::new());
+    let state = serde_json::to_value(ui.pane(|_| true)).expect("the pane's state");
+    let pages: Vec<&serde_json::Value> = state["rows"].as_array().expect("rows").iter().flat_map(|r| r["pages"].as_array().expect("pages")).collect();
+    assert!(!pages.is_empty());
+    assert!(pages.iter().all(|p| p.get("icon").is_none()), "{pages:?}");
+    let item = serde_json::to_value(item_page("https://e1.example/", Some("E1"), "e1.example".into())).expect("an item's page");
+    assert_eq!(item, serde_json::json!({ "title": "E1", "detail": "e1.example" }));
 }
 ```
 
@@ -11291,7 +11236,7 @@ fn each_command_has_its_key_on_each_system() {
         (ShowFavorites, k(c('b'), "ctrl")),
         (ToggleLaneFavorite, k(c('d'), "ctrl+shift")),
         (TogglePreview, k(c('p'), "ctrl+shift")),
-        (DownloadMarkdown, k(c('s'), "ctrl")),
+        (SaveAs, k(c('s'), "ctrl")),
         (Quit, k(c('q'), "ctrl")),
     ];
     let mac = [
@@ -11322,7 +11267,7 @@ fn each_command_has_its_key_on_each_system() {
         (ShowFavorites, k(c('b'), "cmd+alt")),
         (ToggleLaneFavorite, k(c('d'), "cmd+shift")),
         (TogglePreview, k(c('p'), "cmd+shift")),
-        (DownloadMarkdown, k(c('s'), "cmd")),
+        (SaveAs, k(c('s'), "cmd")),
         (Quit, k(c('q'), "cmd")),
     ];
     assert_eq!(mac.len(), Command::ALL.len() - 3, "the menus' own two items have no key (T9), nor has Open as Table (W6)");
@@ -11732,7 +11677,7 @@ fn the_menus_are_d180s_on_each_system() {
     assert_eq!(
         flat(System::Mac),
         [
-            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, DownloadMarkdown, Print]),
+            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, SaveAs, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious, UseSelectionForFind]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview, OpenAsTable]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
@@ -11743,7 +11688,7 @@ fn the_menus_are_d180s_on_each_system() {
     assert_eq!(
         flat(System::Linux),
         [
-            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, DownloadMarkdown, Print]),
+            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, SaveAs, Print]),
             ("Edit", vec![Find, FindNext, FindPrevious]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview, OpenAsTable]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
@@ -11951,7 +11896,7 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
     use Command::*;
     let web = [
         Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize, ToggleFavorite,
-        ToggleLaneFavorite, TogglePreview, DownloadMarkdown, OpenAsTable,
+        ToggleLaneFavorite, TogglePreview, SaveAs, OpenAsTable,
     ];
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
@@ -11994,12 +11939,13 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
 ```
 
 Open as Table (W6) applies only to a web page whose address is a local
-JSON file's and that isn't marked for the grid already; marking it
-(`open_as_table`) holds while the page's address is that one, takes no
-other page or kind, and is taken off by `not_as_table` or by the page
-going elsewhere. Nothing of it is in the saved navigator. This fails if
-the item applies to a CSV (which opens in the grid by itself), a web
-address or a launcher, or if the mark outlives the address.
+JSON file's; once the page is marked for the grid (`open_as_table`, only
+on a page not there already) the item is Open as Text. The mark holds
+while the page's address is that one, takes no other page or kind, and
+is taken off by `not_as_table` or by the page going elsewhere. Nothing
+of it is in the saved navigator. This fails if the item applies to a CSV
+(which opens in the grid by itself), a web address or a launcher, or if
+the mark outlives the address.
 
 ```rust
 #[test]
@@ -12016,7 +11962,8 @@ fn open_as_table_applies_to_a_local_json_page_and_marks_it_for_this_run() {
     let saved = ui.rows.to_toml();
     assert!(ui.open_as_table(&id));
     assert!(ui.shows_as_table(ui.rows.page(&id).unwrap()));
-    assert!(!enabled(&ui), "not once it is in the grid");
+    let item = ui.menu_items(System::Linux).into_iter().find(|i| i.command == Command::OpenAsTable).unwrap();
+    assert!(item.enabled && item.title == "Open as Text", "in the grid, the item is Open as Text: {item:?}");
     assert!(!ui.open_as_table(&id), "marked once");
     assert_eq!(ui.rows.to_toml(), saved, "nothing of the mark is saved");
     assert!(ui.rows.set_url(&id, "file:///tmp/other.json"));
@@ -12034,6 +11981,82 @@ fn open_as_table_applies_to_a_local_json_page_and_marks_it_for_this_run() {
     ui.bar(BarPage::default(), false, false);
     assert!(!enabled(&ui) && !ui.open_as_table(&launcher), "a launcher");
     assert!(!ui.open_as_table("nobody"));
+}
+```
+
+A JSON page is guessed first and switches either way (W7, the Human,
+2026-12-19): an unmarked JSON page is guessed in the grid, once; the
+reader's "not a list" turns only a guess into text, never a table the
+user asked for; shown as text it is never guessed again, and the item is
+Open as Table; Open as Text acts only on a page in the grid, and drops a
+chosen key. Nothing of it is saved, and a typed address (`not_as_table`)
+is guessed again. A CSV, a web address or no page is never guessed nor
+switched.
+
+```rust
+#[test]
+fn a_json_page_is_guessed_first_and_switches_either_way_for_this_run() {
+    let item = |ui: &Ui| ui.menu_items(System::Mac).into_iter().find(|i| i.command == Command::OpenAsTable).unwrap();
+    let mut ui = sample_ui();
+    let json = "file:///tmp/rows.json";
+    let id = ui.rows.typed(json);
+    ui.bar(BarPage { url: json.into(), ..BarPage::default() }, false, false);
+    let saved = ui.rows.to_toml();
+    assert!(ui.guess_table(&id), "an unmarked JSON page is guessed in the grid");
+    assert!(ui.guesses(&id) && ui.shows_as_table(ui.rows.page(&id).unwrap()));
+    assert!(!ui.guess_table(&id), "guessed once");
+    assert_eq!((item(&ui).enabled, item(&ui).title), (true, "Open as Text"));
+    assert!(ui.guessed_text(&id), "the reader said it isn't a list of records");
+    assert!(!ui.guesses(&id) && !ui.shows_as_table(ui.rows.page(&id).unwrap()));
+    assert!(!ui.guessed_text(&id) && !ui.guess_table(&id), "a page shown as text isn't guessed again");
+    assert_eq!((item(&ui).enabled, item(&ui).title), (true, "Open as Table"));
+    assert!(ui.open_as_table(&id) && !ui.guesses(&id), "asked for, not guessed");
+    assert!(!ui.guessed_text(&id), "a table the user asked for stays one");
+    assert!(ui.open_as_text(&id), "Open as Text from the grid");
+    assert!(!ui.open_as_text(&id), "shown as text already");
+    assert!(ui.open_as_table(&id) && ui.open_key_as_table(&id, "data") && ui.open_as_text(&id));
+    assert_eq!(ui.table_key(&id), None, "Open as Text drops the key");
+    assert_eq!(ui.rows.to_toml(), saved, "nothing of the choice is saved");
+    ui.not_as_table(&id);
+    assert!(ui.guess_table(&id), "a typed address is guessed again");
+    for url in ["file:///tmp/data.csv", "https://example.com/data.json"] {
+        assert!(ui.rows.set_url(&id, url));
+        assert!(!ui.guess_table(&id) && !ui.open_as_text(&id), "{url}");
+    }
+    assert!(!ui.guess_table("nobody") && !ui.open_as_text("nobody"));
+}
+```
+
+A key opened from the grid's page (Open "key" as a table) is kept with
+the mark (`open_key_as_table`), only on a page marked for the grid, and
+only while its address is the one marked; Open as Table again doesn't
+take it off, and `not_as_table` (an address typed) does, with the mark.
+Nothing of it is saved.
+
+```rust
+#[test]
+fn a_key_opened_as_the_table_is_kept_with_the_mark_for_this_run() {
+    let mut ui = sample_ui();
+    let json = "file:///tmp/api.json";
+    let id = ui.rows.typed(json);
+    let saved = ui.rows.to_toml();
+    assert!(!ui.open_key_as_table(&id, "data"), "not marked for the grid");
+    assert!(ui.open_as_table(&id));
+    assert_eq!(ui.table_key(&id), None);
+    assert!(ui.open_key_as_table(&id, "data"));
+    assert_eq!(ui.table_key(&id).as_deref(), Some("data"));
+    assert!(ui.shows_as_table(ui.rows.page(&id).unwrap()));
+    assert!(!ui.open_as_table(&id), "marked already: the key stays");
+    assert_eq!(ui.table_key(&id).as_deref(), Some("data"));
+    assert_eq!(ui.rows.to_toml(), saved, "nothing of the key is saved");
+    assert!(ui.rows.set_url(&id, "file:///tmp/other.json"));
+    assert_eq!(ui.table_key(&id), None, "the key holds only for its address");
+    assert!(!ui.open_key_as_table(&id, "data"));
+    assert!(ui.rows.set_url(&id, json));
+    ui.not_as_table(&id);
+    assert_eq!(ui.table_key(&id), None);
+    assert!(!ui.shows_as_table(ui.rows.page(&id).unwrap()), "Open as text takes the mark off");
+    assert_eq!(ui.table_key("nobody"), None);
 }
 ```
 
@@ -12213,7 +12236,7 @@ is hidden, as are History's Back, Forward and the favorites' items,
 while Reopen Closed Lane and Close Lane are there, greyed; on a web page
 Edit is shown, Back is there but greyed (nothing before), and View holds
 Reload and the zoom but not the Edit/Preview toggle; on a Markdown page
-View holds the toggle and File Download Markdown, which a web page's
+View holds the toggle and File Save As…, which a web page's
 don't, and Edit's find, the zoom and Print are there, greyed (not built
 for its view yet). For Clear Browsing Data…, which
 of the three are checked to start with: all three, as Chrome's dialog
@@ -12290,7 +12313,7 @@ fn the_popup_is_sent_the_items_for_the_kind_greyed_by_the_moment() {
     assert!(sub(&page, "History").contains(&"back") && g.contains(&"back"), "Back is there, greyed: nothing before ({g:?})");
     assert!(sub(&page, "View").contains(&"reload") && sub(&page, "View").contains(&"zoom-in") && sub(&page, "View").contains(&"actual-size"));
     assert!(g.contains(&"actual-size") && g.contains(&"stop"), "at the default zoom, not loading: greyed ({g:?})");
-    assert!(!sub(&page, "View").contains(&"toggle-preview") && !sub(&page, "File").contains(&"download-markdown"));
+    assert!(!sub(&page, "View").contains(&"toggle-preview") && !sub(&page, "File").contains(&"save-as"));
     ui.bar(
         BarPage { url: "file:///home/a/notes.md".into(), markdown: true, markdown_mode: Some(Mode::Preview), ..BarPage::default() },
         false,
@@ -12299,7 +12322,7 @@ fn the_popup_is_sent_the_items_for_the_kind_greyed_by_the_moment() {
     let (_, md, _) = menu(&ui, System::Linux);
     let md = names(&md);
     assert!(sub(&md, "View").contains(&"toggle-preview"), "a Markdown page: the Edit/Preview toggle ({md:?})");
-    assert!(sub(&md, "File").contains(&"download-markdown"), "a Markdown page: Download Markdown ({md:?})");
+    assert!(sub(&md, "File").contains(&"save-as"), "a Markdown page: Save As… ({md:?})");
     let (_, md_subs, _) = menu(&ui, System::Linux);
     let g = greyed(&md_subs);
     assert_eq!(sub(&md, "Edit"), ["find", "find-next", "find-previous"], "Edit is shown on a Markdown page ({md:?})");
@@ -14912,7 +14935,6 @@ fn the_launcher_lists_every_favorite_with_its_sections() {
     assert_eq!(urls, [vec![a], vec![a, b], vec![c]]);
     assert_eq!(state.favorites.items[1].section, work);
     assert_eq!(state.favorites.items[1].pages.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["A", "Bee"]);
-    assert!(state.favorites.items[1].pages.iter().all(|p| p.icon.is_empty()), "the launcher draws initials");
     assert_eq!(state.favorites.items[0].section, "");
     assert_eq!(state.favorites.items[2].pages[0].title, c, "an untitled page is named by its address");
     let sections: Vec<(&str, usize, bool)> = state.favorites.sections.iter().map(|s| (s.name.as_str(), s.at, s.collapsed)).collect();
@@ -15466,12 +15488,10 @@ list is the items that match the filter, by day, each day headed, at
 most `HISTORY_PAGE` items and `more` while there are more; Show more
 adds a page; a new filter starts again at one page and says how many
 items the whole history has. A history item's pill is its title (or its
-address), its host and time; a page open at the same address lends its
-icon from memory, and a page not open has none. The favorites' list
+address), its host and time. The favorites' list
 is in the user's order, each with its addresses and a pill per page,
 and filtered on all of a lane's pages. This fails if a long history is
-sent whole, a list goes to the wrong tab, or an icon is shown that no
-open page holds.
+sent whole, or a list goes to the wrong tab.
 
 ```rust
 #[test]
@@ -15485,17 +15505,11 @@ fn each_tab_is_sent_its_own_list() {
     let f = ui.pane(|_| false).favorites.expect("the Favorites tab's list");
     assert_eq!(f.total, 2);
     assert_eq!(f.items.iter().map(|i| i.urls.len()).collect::<Vec<_>>(), [1, 2]);
-    assert_eq!(f.items[1].pages[0], PaneItemPage { title: "E1".into(), detail: "e1.example".into(), icon: String::new() });
+    assert_eq!(f.items[1].pages[0], PaneItemPage { title: "E1".into(), detail: "e1.example".into() });
     assert!(ui.set_filter(Tab::Favorites, "e2"));
     let f = ui.favorites_pane();
     assert_eq!((f.items.len(), f.items[0].urls.len(), f.filter.as_str()), (1, 2, "e2"), "a lane matches on any of its pages");
     assert!(!ui.set_filter(Tab::Open, "x"), "the Open tab has no filter");
-
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
-    assert!(ui.set_icon("e1", Some(PNG)));
-    let f = ui.favorites_pane();
-    assert!(f.items[0].pages[0].icon.starts_with("data:image/png;base64,"), "an open page's icon, from memory");
-    assert!(f.items[0].pages[1].icon.is_empty(), "e2 has none");
 
     assert!(ui.rows.set_tab(Tab::History));
     assert!(ui.pane(|_| false).history.is_none(), "main adds the history");
@@ -15512,7 +15526,7 @@ fn each_tab_is_sent_its_own_list() {
     assert_eq!(h.days[0].items[0].url, "https://site249.example/", "newest first");
     assert_eq!(
         h.days[0].items[0].page,
-        PaneItemPage { title: "https://site249.example/".into(), detail: "site249.example · 12:09".into(), icon: String::new() },
+        PaneItemPage { title: "https://site249.example/".into(), detail: "site249.example · 12:09".into() },
         "no title: the address; the host and the time"
     );
     ui.more_history();
@@ -15522,7 +15536,6 @@ fn each_tab_is_sent_its_own_list() {
     assert_eq!(h.days.iter().map(|d| d.label.as_str()).collect::<Vec<_>>(), ["Today", "Yesterday"]);
     let e1 = &h.days[1].items[0];
     assert_eq!(e1.page.title, "E1 page");
-    assert!(e1.page.icon.starts_with("data:image/png;base64,"), "e1 is open at that address, the fragment aside");
     assert_eq!(e1.day, local_day(base - 86_400, 0), "named by its day, for the pane's messages");
     assert!(ui.set_filter(Tab::History, "site1"));
     let h = ui.history_pane(&visits, 1, now, &utc);
@@ -15685,8 +15698,7 @@ The list is worked out once and kept: with ten thousand visits, a
 thousand states sent for the same visits (the same generation), the
 same filter and page and the same day take the list kept, so a visit
 added without moving the generation on doesn't show, which it would if
-the list were worked out again; an icon, which isn't the visits', shows
-at once. A new generation, a new filter, Show more and the next day each
+the list were worked out again. A new generation, a new filter, Show more and the next day each
 work it out again. This fails if a state sent for a title or a
 selection reads the whole history again, or if the list kept goes stale
 when what it is made from changes.
@@ -15707,11 +15719,6 @@ fn the_history_list_is_worked_out_only_when_what_it_is_made_from_changes() {
     for _ in 0..1_000 {
         assert_eq!(ui.history_pane(&visits, 1, now, &utc), first, "the list kept, not worked out again");
     }
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
-    assert!(ui.set_icon("p2", Some(PNG)));
-    let iconed = ui.history_pane(&visits, 1, now, &utc);
-    assert!(iconed.days[0].items[0].page.icon.starts_with("data:image/png;base64,"), "an icon shows from the list kept");
-    assert_eq!(iconed.total, 10_001, "still the list kept");
     let next = ui.history_pane(&visits, 2, now, &utc);
     assert_eq!((next.total, next.days[0].items[0].url.as_str()), (10_002, "https://new.example/"), "a new generation");
     assert!(ui.set_filter(Tab::History, "site9999"));
@@ -16075,5 +16082,124 @@ fn a_file_link_question_is_a_notice_with_open_and_dismiss_while_it_is_current() 
     assert_eq!(notices.acknowledge_all(), 0);
     assert!(!notices.acknowledge(id));
     assert_eq!(notices.act(id, NoticeAction::DismissLink), Some(NoticeAction::DismissLink));
+}
+```
+
+## The saved queries (W7 task 6)
+
+A query run again isn't added twice: it moves to the end, the most
+recent, keeping its name; a new one is named by its text. `remove` says
+where a query was, and `restore` puts it back there, unless its text is
+in the list again. This fails if a text is kept twice, or the order
+isn't recency.
+
+```rust
+#[test]
+fn saved_queries_are_kept_once_in_order_of_use() {
+    let mut q = Queries::default();
+    for text in ["a = 1", "b = 2", "c = 3", "a = 1"] {
+        q.used(text);
+    }
+    let texts = |q: &Queries| q.list().iter().map(|x| x.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&q), ["b = 2", "c = 3", "a = 1"]);
+    assert!(q.list().iter().all(|x| x.name == x.text));
+    let (at, removed) = q.remove("c = 3").expect("there");
+    assert_eq!((at, texts(&q)), (1, vec!["b = 2".to_string(), "a = 1".to_string()]));
+    assert!(q.remove("c = 3").is_none(), "not there twice");
+    assert!(q.restore(at, removed.clone()));
+    assert_eq!(texts(&q), ["b = 2", "c = 3", "a = 1"], "back where it was");
+    let (at, removed) = q.remove("c = 3").unwrap();
+    q.used("c = 3");
+    assert!(!q.restore(at, removed), "run again since: not put back twice");
+    assert_eq!(texts(&q), ["b = 2", "a = 1", "c = 3"]);
+    let (_, last) = q.remove("c = 3").unwrap();
+    q.remove("b = 2");
+    assert!(q.restore(9, last), "a place past the end is the end");
+    assert_eq!(texts(&q), ["a = 1", "c = 3"]);
+}
+```
+
+`queries.toml` is version 1, one `[[query]]` per query, oldest first,
+read back the same; an empty list is the version alone. Another version,
+an unknown key, a blank text or a text twice is damaged. No file is no
+queries and reading writes nothing; a change is written, an unchanged
+list isn't, and no temporary file is left. A damaged file is set aside
+as the favorites' is, kept whole, the list empty, with a notice; a
+folder in its place is set aside too.
+
+```rust
+#[test]
+fn the_queries_file_is_written_read_and_set_aside_when_damaged() {
+    let mut q = Queries::default();
+    assert_eq!(q.to_toml(), "version = 1\n");
+    q.used("city = 'Oslo'");
+    q.used("n > \"5\"");
+    let text = q.to_toml();
+    assert!(text.starts_with("version = 1\n") && text.find("Oslo").unwrap() < text.find("n > ").unwrap(), "{text}");
+    assert_eq!(Queries::from_toml(&text), Ok(q.clone()));
+    for bad in [
+        "version = 2\n",
+        "version = 1\n[[query]]\nname = \"a\"\ntext = \"a = 1\"\nstar = true\n",
+        "version = 1\n[[query]]\nname = \"a\"\ntext = \" \"\n",
+        "version = 1\n[[query]]\nname = \"a\"\ntext = \"a = 1\"\n[[query]]\nname = \"b\"\ntext = \"a = 1\"\n",
+        "version = 1\n[[query]]\ntext = \"a = 1\"\n",
+        "not toml",
+    ] {
+        assert!(Queries::from_toml(bad).is_err(), "{bad}");
+    }
+
+    let dir = favorites_folder("queries");
+    let (mut file, read, aside) = QueriesFile::read(&dir);
+    assert!(aside.is_none() && read.list().is_empty());
+    assert!(!dir.join("queries.toml").exists(), "reading writes nothing");
+    assert!(matches!(file.save(&q), Saved::Written));
+    assert!(matches!(file.save(&q), Saved::Unchanged));
+    let (_, again, aside) = QueriesFile::read(&dir);
+    assert!(aside.is_none());
+    assert_eq!(again, q);
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["queries.toml"], "no temporary file is left");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = favorites_folder("queries-damaged");
+    let damaged = "version = 7\n";
+    std::fs::write(dir.join("queries.toml"), damaged).unwrap();
+    let (mut file, read, aside) = QueriesFile::read(&dir);
+    let aside = aside.expect("set aside");
+    assert!(aside.saving && read.list().is_empty());
+    assert!(aside.notice.contains("saved queries couldn't be read") && aside.notice.contains("queries.toml.damaged-"), "{}", aside.notice);
+    assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), damaged, "kept whole");
+    assert!(matches!(file.save(&q), Saved::Written));
+    assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), damaged, "never written over");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = favorites_folder("queries-folder");
+    std::fs::create_dir(dir.join("queries.toml")).unwrap();
+    let (_, read, aside) = QueriesFile::read(&dir);
+    assert!(aside.expect("a folder in its place is set aside too").kept.is_dir() && read.list().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+A damaged `queries.toml`'s reason names a line or a query's place,
+never a query's text, so the pane's notice can't carry one.
+
+```rust
+#[test]
+fn a_damaged_queries_files_reason_quotes_no_query() {
+    for (bad, why) in [
+        ("version = 1\n[[query]]\nname = \"secret\"\ntext = \"secret\"\n[[query]]\nname = \"secret\"\ntext = \"secret\"\n", "query 2 is in the list twice"),
+        ("version = 1\n[[query]]\nname = \"secret\"\ntext = \"secret\"\nsecret = true\n", "at line 5"),
+        ("version = 1\n\n[[query]]\nname = \"secret\ntext = \"secret\"\n", "at line 4"),
+    ] {
+        let reason = Queries::from_toml(bad).unwrap_err().0;
+        assert!(reason.contains(why) && !reason.contains("secret"), "{reason}");
+    }
+    let dir = favorites_folder("queries-quiet");
+    std::fs::write(dir.join("queries.toml"), "version = 1\n[[query]]\nname = \"secret\"\ntext = \"secret\"\nsecret = 1\n").unwrap();
+    let (_, _, aside) = QueriesFile::read(&dir);
+    let notice = aside.expect("set aside").notice;
+    assert!(!notice.contains("secret"), "{notice}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 ```

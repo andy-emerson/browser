@@ -1216,7 +1216,7 @@ pub fn is_md(path: &Path) -> bool {
 
 A new document (W5 task 5: the launcher's New Markdown card) is a
 Markdown page with no file: titled "Untitled", as TextEdit, GNOME Text
-Editor and Typora title one, and downloaded as `Untitled.md`. It is a
+Editor and Typora title one, and offered as `Untitled.md` by Save As…. It is a
 web page in the navigator too, and needs an address, which is its
 identity for the run: one file's pages share one text (E4), and the two
 halves of a new document's split share one in the same way, by the
@@ -1297,7 +1297,7 @@ elsewhere, as a dotfiles manager's links do (`render`).
 
 A new document's reach (`Reach::new_document`) has no file and no
 folder (`new`): it is named `/Untitled.md`, which gives the page its
-address in the view (`mako-md://local/Untitled.md`) and a download its
+address in the view (`mako-md://local/Untitled.md`) and Save As… its
 name, and nothing of the disk is ever read for it. Its read is the empty
 text (`read`), every file is refused before anything is opened (`local`:
 an image; `link_file`: a link to a `.md` or a table file, which from a
@@ -1703,8 +1703,8 @@ the user followed (or the page's own first load):
   what opens is the file that was judged, not whatever its name leads to
   by then, and it is checked again as it opens (`Reach::judged`). That
   page's own reach for images is then its own folder (D88).
-- **A table file anywhere** (`Table`): a CSV, Parquet or Arrow IPC file
-  (`grid::opens_by_itself`), named so both as written and as resolved,
+- **A table file anywhere** (`Table`): a CSV, TSV, Parquet or Arrow IPC
+  file (`grid::opens_by_itself`), named so both as written and as resolved,
   in the folder or out of it, under the rule for a local page's clicked
   links (D232 as extended, the Human, 2026-12-04; `opens_anywhere`,
   below): it opens in the grid in this page's place, as the `file:`
@@ -1812,7 +1812,7 @@ browser's thread; any other answer opens files and is asked on the view's reader
 (`wrapper/mod.md`, `judge`).
 
 A local page's link to a table file (`grid::opens_by_itself`: a CSV,
-Parquet or Arrow IPC file) is judged by the same rule, to open in the
+TSV, Parquet or Arrow IPC file) is judged by the same rule, to open in the
 grid in the page's place (W6): `opens_from_as` is `opens_from` with the
 kind of file asked for, which the name must have as written and as
 resolved (`NotMarkdown` otherwise, the refusal's name kept from W4).

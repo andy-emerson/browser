@@ -7,7 +7,7 @@
 /* The Markdown editor (W5, D226; E1, the Human, 2026-12-04): a plain text
    area in a page of ours, monospace, with Tab to indent and the engine's
    own undo, under the Markdown bar (E3, E6): Edit · Preview, Split and
-   Download. In Preview the browser cuts this page to the bar
+   Save As…; in Preview the browser cuts this page to the bar
    (ui::markdown_places, MARKDOWN_BAR_HEIGHT, which is #bar's 40 px), over
    the preview. Greys only, no colour (tests/no_colour.rs reads this page),
    in the Markdown viewer's greys (src/markdown.md, STYLE). The text is
@@ -51,7 +51,7 @@ body[data-mode="preview"] textarea { display: none; }
   </div>
   <button id="split" type="button" aria-pressed="false" disabled>Split</button>
   <span id="notice" data-mako-text></span>
-  <button id="download" type="button" disabled>Download</button>
+  <button id="save-as" type="button" data-mako-text disabled>Save As…</button>
 </div>
 <textarea id="text" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Markdown" readonly></textarea>
 <script>
@@ -145,7 +145,7 @@ body[data-mode="preview"] textarea { display: none; }
 
   // The bar's buttons ask; Rust decides by the page's mode, and sends the
   // bar's state back. A press doesn't take the keyboard from the text.
-  for (const [id, type] of [["edit", "show-edit"], ["preview", "show-preview"], ["split", "split"], ["download", "download"]]) {
+  for (const [id, type] of [["edit", "show-edit"], ["preview", "show-preview"], ["split", "split"], ["save-as", "save-as"]]) {
     button(id).addEventListener("mousedown", (e) => e.preventDefault());
     button(id).addEventListener("click", () => send({ type }));
   }
@@ -173,7 +173,7 @@ body[data-mode="preview"] textarea { display: none; }
       button("split").setAttribute("aria-pressed", String(state.mode === "split"));
       button("edit").disabled = button("preview").disabled = !state.toggle;
       button("split").disabled = !state.split;
-      button("download").disabled = !state.download;
+      button("save-as").disabled = !state.saveAs;
       button("notice").textContent = typeof state.notice === "string" ? state.notice : "";
       if (state.mode !== "preview" && document.hasFocus()) area.focus();
     },

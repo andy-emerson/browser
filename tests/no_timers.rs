@@ -104,6 +104,8 @@ const CLOCK_READERS: &[(&str, &str)] = &[
     ("src/main.md", "notice_time"),
     // M6 T16: a damaged favorites file set aside, named by the time.
     ("src/ui.md", "set_favorites_aside"),
+    // W7 T6: a damaged queries file set aside, named by the time.
+    ("src/ui.md", "set_queries_aside"),
     ("src/testlog.md", "write"),
 ];
 

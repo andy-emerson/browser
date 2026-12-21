@@ -514,110 +514,6 @@ fn no_pattern_uses_alternation_or_counted_repeats() {
 }
 ```
 
-### A page's icon
-
-Where a page's icon is asked for on macOS (D170): WebKit there asks for
-no icon by itself, so the browser reads the page's `<link>` elements, each
-as its `rel` and its `href` as the page resolved it, and chooses. These
-tests were written before the code (M5 part 2 T8). `links` makes the
-list from pairs.
-
-```rust
-fn links(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-    pairs.iter().map(|(r, h)| (r.to_string(), h.to_string())).collect()
-}
-```
-
-A link whose `rel` holds the word `icon` names the icon, whatever the
-case and whatever other words are with it (`shortcut icon`, the old form);
-the first such link wins, and links of other kinds are passed over,
-`apple-touch-icon` among them (a word of its own, not `icon`). This fails
-if a link that isn't an icon is taken, a later icon wins, or the old
-form or another case is missed.
-
-```rust
-#[test]
-fn the_first_link_whose_rel_has_the_word_icon_names_the_icon() {
-    let page = "https://example.com/a/b?q=1";
-    let chosen = |pairs: &[(&str, &str)]| icon_address(page, &links(pairs));
-    assert_eq!(
-        chosen(&[("stylesheet", "https://example.com/s.css"), ("icon", "https://example.com/i.png"), ("icon", "https://example.com/j.png")]),
-        Some("https://example.com/i.png".to_string())
-    );
-    assert_eq!(chosen(&[("shortcut icon", "https://cdn.example/f.ico")]), Some("https://cdn.example/f.ico".to_string()));
-    assert_eq!(chosen(&[("ICON", "https://example.com/i.png")]), Some("https://example.com/i.png".to_string()));
-    assert_eq!(chosen(&[("  Shortcut\tIcon ", "https://example.com/i.png")]), Some("https://example.com/i.png".to_string()));
-    assert_eq!(
-        chosen(&[("apple-touch-icon", "https://example.com/t.png"), ("icons", "https://example.com/x.png")]),
-        Some("https://example.com/favicon.ico".to_string()),
-        "neither is the word icon"
-    );
-}
-```
-
-With no icon link, the icon is `/favicon.ico` at the page's own origin:
-its scheme, host and port, none of its path or query. This fails if the
-port is lost or the page's path is kept.
-
-```rust
-#[test]
-fn with_no_icon_link_the_icon_is_favicon_ico_at_the_pages_origin() {
-    assert_eq!(icon_address("https://example.com/a/b?q=1#f", &[]), Some("https://example.com/favicon.ico".to_string()));
-    assert_eq!(icon_address("http://localhost:8080/x", &[]), Some("http://localhost:8080/favicon.ico".to_string()));
-    assert_eq!(
-        icon_address("https://public.test:8443/p", &links(&[("stylesheet", "https://public.test:8443/s.css")])),
-        Some("https://public.test:8443/favicon.ico".to_string())
-    );
-}
-```
-
-A link's address is taken only if it is a web address (`http` or
-`https`), and is resolved against the page if the page didn't resolve it;
-one that isn't (a `data:` or `javascript:` address, an unreadable one, an
-empty one) is passed over, for the next icon link or `/favicon.ico`. A
-page that isn't a web page (a local file, `about:blank`, our own `app:`
-pages, a `data:` page) has no icon. This fails if a link of another
-scheme is taken, a relative one isn't resolved, or a page that isn't on
-the web is given an icon.
-
-```rust
-#[test]
-fn only_web_addresses_are_icons_and_only_web_pages_have_them() {
-    let page = "https://example.com/a/b";
-    let chosen = |pairs: &[(&str, &str)]| icon_address(page, &links(pairs));
-    assert_eq!(
-        chosen(&[("icon", "data:image/png;base64,AAAA"), ("icon", "javascript:1"), ("icon", ""), ("icon", "https://example.com/ok.png")]),
-        Some("https://example.com/ok.png".to_string())
-    );
-    assert_eq!(chosen(&[("icon", "data:image/png;base64,AAAA")]), Some("https://example.com/favicon.ico".to_string()));
-    assert_eq!(chosen(&[("icon", "i/x.png")]), Some("https://example.com/a/i/x.png".to_string()));
-    for not_web in ["file:///home/u/p.html", "about:blank", "app://localhost/pane.html", "data:text/html,hi", "", "not an address"] {
-        assert_eq!(icon_address(not_web, &links(&[("icon", "https://example.com/i.png")])), None, "{not_web}");
-    }
-}
-```
-
-On macOS a trusted page's icon is kept on disk by its address (D170), in
-a file whose name `icon_file` gives: the same for the same address, in
-every run, another for another address, and a plain file name whatever
-the address holds. This fails if the name changes from run to run (a
-kept icon would never be found again), two addresses share one, or the
-name could leave the folder.
-
-```rust
-#[test]
-fn a_kept_icons_file_is_named_by_its_address() {
-    let a = icon_file("https://example.com/favicon.ico");
-    assert_eq!(a, icon_file("https://example.com/favicon.ico"));
-    assert_eq!(a, "e004381b1f611187.png", "the same name in every run: FNV-1a's 64 bits, in hex");
-    assert_ne!(a, icon_file("https://example.com/favicon.icp"));
-    for odd in ["https://e.com/../../etc/passwd", "https://e.com/a/b?c=/d", &"x".repeat(5000)] {
-        let n = icon_file(odd);
-        assert!(n.len() == 20 && n.ends_with(".png") && n[..16].chars().all(|c| c.is_ascii_hexdigit()), "{n}");
-    }
-}
-```
-
 ### How a page sees the browser
 
 On macOS the browser says what Safari says, with Safari's version, and a
@@ -2123,6 +2019,7 @@ fn dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id
         eprintln!("\n*** SKIPPED dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id: not root on Linux, so the PID can't be chosen (needs /proc/sys/kernel/ns_last_pid). NOTHING WAS CHECKED. ***\n");
         return;
     }
+    let _alone = pid_counter_lock();
     let (pty, rx, shell) = interactive_shell();
     let (group, moved) = leave_the_foreground_group_empty(&pty, &rx, shell);
 
@@ -2237,6 +2134,24 @@ process has PID", and in none of 24 without it, nor in 18 once the counter
 was put back). The rewind still spans the start of one program;
 a process another test starts in that moment can still take a freed PID.
 
+The counter is the PID namespace's, shared by every process on the
+machine, so two runs of this test at once (two test runs side by side,
+or another worktree's) could still collide: one run's rewind let a
+process take the PID the other had just freed, between its freeing and
+its check ("control: no process has PID 3457", 1 of 8 runs of the suite
+four at a time). So both tests that move the counter (this one and
+`the_pid_counter_is_put_back_when_the_start_panics`) hold an exclusive
+lock, a `flock` on `/tmp/mako-ns-last-pid.lock` (`pid_counter_lock`),
+for their whole run, once they know they can run: one run at a time
+frees, checks and rewinds (10 of 10 runs four at a time once it did).
+The path is `/tmp` itself, not `TMPDIR`, so every run on the machine
+shares it. It is opened without following a symbolic link there, and
+refused unless it is a plain file of this user's, so a file someone else
+put there first can't be used. A held lock is tried again every 100 ms
+for 120 s, and then the test fails saying so, rather than hanging the
+run. A build without the lock (an older branch) running beside it still
+doesn't take it.
+
 ```rust
 fn start_unrelated_with_pid(
     want: i32,
@@ -2282,6 +2197,48 @@ before the counter is moved, so it happens as the guard drops: when
 ```rust
 const LAST_PID: &str = "/proc/sys/kernel/ns_last_pid";
 
+struct PidCounterLock(std::fs::File);
+
+impl Drop for PidCounterLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the file's own descriptor, open for as long as `self`.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+fn pid_counter_lock() -> PidCounterLock {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    const PATH: &str = "/tmp/mako-ns-last-pid.lock";
+    const TRIES: usize = 1_200;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(PATH)
+        .unwrap_or_else(|e| panic!("open the PID counter's lock {PATH} (a symbolic link there isn't followed): {e}"));
+    let meta = file.metadata().unwrap_or_else(|e| panic!("read {PATH}'s metadata: {e}"));
+    // SAFETY: geteuid can't fail.
+    let me = unsafe { libc::geteuid() };
+    assert!(
+        meta.is_file() && meta.uid() == me,
+        "{PATH} isn't a file of this user's (uid {}, not {me}): remove it, or find who made it",
+        meta.uid()
+    );
+    for _ in 0..TRIES {
+        // SAFETY: the file's own descriptor, open for as long as the lock.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return PidCounterLock(file);
+        }
+        let error = std::io::Error::last_os_error();
+        assert_eq!(error.raw_os_error(), Some(libc::EWOULDBLOCK), "take the PID counter's lock {PATH}: {error}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the PID counter's lock {PATH} was held by another process for {} s: is a test run stuck?", TRIES / 10)
+}
+
 fn last_pid() -> Option<i32> {
     std::fs::read_to_string(LAST_PID).ok().and_then(|t| t.trim().parse::<i32>().ok())
 }
@@ -2318,9 +2275,13 @@ counter can't be written (not root).
 ```rust
 #[test]
 fn the_pid_counter_is_put_back_when_the_start_panics() {
-    let Some(before) = last_pid() else {
+    if last_pid().is_none() {
         eprintln!("\n*** SKIPPED the_pid_counter_is_put_back_when_the_start_panics: can't read {LAST_PID}. NOTHING WAS CHECKED. ***\n");
         return;
+    }
+    let _alone = pid_counter_lock();
+    let Some(before) = last_pid() else {
+        panic!("{LAST_PID} could be read, and then not");
     };
     let to = before.saturating_sub(10_000).max(1);
     let ended = std::panic::catch_unwind(|| with_pid_counter_at::<()>(to, || panic!("between the rewind and the putting back")));

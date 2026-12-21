@@ -43,13 +43,6 @@ platform (D49). Each platform's document takes these in this order:
 - a page going **full screen** (only the shown, focused page, D20) and
   leaving it, the engine's own way (D66);
 - following a view's **address and history**;
-- a page's **icon** (D170): the engine's own, fetched as the page's
-  images are, with its block lists and its trust's store, reported as a
-  PNG whenever it changes (`watch_icon`, with `IconWatch` and `Icons`):
-  on Linux WebKitGTK's favicon database, kept in the saved store's folder
-  for trusted pages and in memory only for untrusted ones; on macOS,
-  where WebKit fetches no icon by itself, a hidden view that loads the
-  icon as an image and whose snapshot is the icon (D170's B3);
 - **downloads**: following each one the engine makes, for the downloads
   list, and cancelling, pausing and resuming one where the engine can
   (D94, D101);
@@ -59,7 +52,8 @@ platform (D49). Each platform's document takes these in this order:
   answered as cancelled, when the user navigates the page
   (`end_page_dialogs`, D159); and the browser's own question about a
   Markdown file's unsaved edits, in the same box over a Markdown page's
-  view (`watch_questions`, `ask_unsaved`; W5 task 4);
+  view (`watch_questions`, `ask_unsaved`; W5 task 4); and the system's
+  save panel for a Markdown page's Save As… (`Container::choose_save`);
 - **downloading** a file with the system's own networking (the block
   lists, D103);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
@@ -112,9 +106,9 @@ can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command`,
-`mark_keyboard`, `watch_full_screen` and `choose_file`), `place`, `raise`, `raise_dialogs`, `Divider`
+`mark_keyboard`, `watch_full_screen`, `choose_file` and `choose_save`), `place`, `raise`, `raise_dialogs`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `watch_menus`, `on_dialog`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`, `behind_in_folder`,
-`SavedContext` (with its `wry` and `clear`), `saved_context`, `forget_kept_icons`, `on_store_freed`,
+`SavedContext` (with its `wry` and `clear`), `saved_context`, `on_store_freed`,
 `Finder` and `print`, `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `content_rule_identifiers`,
@@ -124,8 +118,7 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `navigation_asked`, `load_url`, `read_background`, `Icons` (with its `new`), `IconWatch`,
-`watch_icon`, `Downloads` (with its `new`,
+`UrlWatch`, `current_url`, `navigation_asked`, `load_url`, `read_background`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `has_keyboard`, `end_page_dialogs`,
 `watch_questions`, `ask_unsaved`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`
 and `mock_capture`, and
@@ -385,6 +378,9 @@ item (the Mac: `macos.md`, "The menu bar");
 `FolderChosen`, the system's folder chooser answered (`ViewWindow::choose_folder`,
 for the settings' Downloads folder, D180): the folder chosen, a place
 with no local path, or a cancel (`ui::FolderChoice`);
+`SaveChosen`, the system's save panel answered (`Container::choose_save`,
+for a Markdown page's Save As…, number `n`): the file chosen, or none for
+a cancel;
 `Quit`, sent when the operating system asks the browser to end (a
 termination signal; see "The program" in `main.md`); `Wake`, sent when
 the system has woken from sleep (`watch_wake`; see "Lifecycle triggers" in
@@ -418,6 +414,7 @@ pub enum AppEvent {
     Born,
     Command(ui::Command),
     FolderChosen(ui::FolderChoice),
+    SaveChosen { n: u64, path: Option<PathBuf> },
     Quit,
     Wake,
     Lists(ListsEvent),
@@ -527,8 +524,6 @@ What a page's view or shell reports:
   WebKit counts `u32::MAX`, its `kWKMoreThanMaximumMatchCount`).
 - `Selection`: the page's selected text, as the engine read it for Use
   selection for find (`Finder::selected_text`).
-- `Icon`: the page's icon changed (D170, `watch_icon`): the bytes of a
-  PNG, or none when the page shows none.
 - `OpenMarkdown`: a Markdown file the page linked to, as the `file:`
   address of the file it resolved to, to open in the Markdown viewer in
   the page's place, or a table file to open in the grid: followed from a
@@ -541,6 +536,11 @@ What a page's view or shell reports:
 - `OpenAsTable`: the user chose Open as Table from the page's right-click
   menu, which offers it over a page whose address is a local JSON file's
   (`grid::is_json`), for main to show the page in the grid (W6).
+- `OpenAsText`: the user chose Open as Text from a JSON file's grid's
+  right-click menu, for main to show the page as text (W7). Only Linux's
+  grid has that item (`watch_table_menu`), so only Linux has the event;
+  on macOS the View menu's item and the not-table page's button
+  (`GridMessage::OpenAsText`) are the ways (`main.md`).
 - `OpenWeb`: a web address a Markdown page linked to, to open as a new
   lane (D225, D217); main checks it as an address.
 - `MarkdownBehind`: a Markdown file a local web page or a Markdown page
@@ -558,11 +558,10 @@ What a page's view or shell reports:
   the editor (`read_for_editing`), with the file's address and whether
   the page was made from a link (its text is kept apart, `main.md`); or
   the sentence for why there are none (too large, unreadable).
-- `Saved`: a Markdown page's text was written as a download
-  (`save_download`), download number `n`: where, and how many bytes, or
-  why it couldn't be.
+- `Saved`: a Markdown page's Save As… ended (`save_as`), save number
+  `n`: the file written, or why nothing was (`Unwritten`).
 - `Unsaved`: the user answered the question about the page's file's
-  unsaved edits (`ask_unsaved`): Download, Discard or Cancel.
+  unsaved edits (`ask_unsaved`): Save As…, Discard or Cancel.
 - `Rendered`: a Markdown page's view had its page answered, or can't
   have it: served (`served`), served as refused (`moved`), refused
   (`refused`), answered busy (`busy`), or its web process ended
@@ -618,15 +617,16 @@ pub enum ViewEvent {
     WebFileLink(WebFileLink),
     Found(ui::FindAnswer),
     Selection(String),
-    Icon(Option<Vec<u8>>),
     OpenMarkdown { file: String, asked: Option<u64> },
     OpenAsTable,
+    #[cfg(target_os = "linux")]
+    OpenAsText,
     OpenWeb(String),
     MarkdownBehind { link: String, file: String },
     Editor(Option<viewer::editor::EditorMessage>),
     MarkdownRead { url: String, judged: bool, read: Result<Vec<u8>, String> },
     Rendered(&'static str),
-    Saved { n: u64, saved: Result<(PathBuf, u64), String> },
+    Saved { n: u64, saved: Result<PathBuf, Unwritten> },
     Unsaved(viewer::editor::Unsaved),
     FileBehind { link: String, file: String },
     FileChecked { url: String, refused: Option<ui::Refused> },
@@ -1233,23 +1233,60 @@ fn terminal_test_hooks() -> &'static str {
 }
 ```
 
-A table's grid (W6, `grid.md`) shows a CSV, Parquet, JSON or Arrow file
-held by its reader in Rust. Like a terminal there can be several, so its
+A table's grid (W6, `grid.md`) shows a CSV, TSV, Parquet, JSON or Arrow
+file held by its reader in Rust. Like a terminal there can be several, so its
 messages carry its view key, through `to`, and become `ViewEvent::Grid`;
 its parser is the grid's (`grid::parse_grid`), a closed set of asks for
 rows and cells that names no file, so a grid can ask only of the file its
 own reader holds (`main.md`, "A table"). Clicks on it are reported like a
 content view's, so a click puts the focus on its place in the row (D38).
-It takes no drops, and has no setup script: everything it shows comes in
-the reader's replies, as data (`grid::Reply::script`).
+It takes no drops. A JSON file's grid (`json`) has Open as Text at the
+end of its right-click menu on Linux (`linux.md`, `watch_table_menu`),
+sending `ViewEvent::OpenAsText`; macOS's grid has no such item, only
+the View menu's. Everything it shows comes in the reader's replies, as
+data (`grid::Reply::script`); its setup script is a test hook alone
+(`table_test_hooks`): in a test-hooks build it gives the page a
+`window.makoTally`, which the page calls, if it is there, each time it
+measures the grown cell (its box, `#full`) and each time a growth
+finishes, and which keeps those counts on the box as `data-measures` and
+`data-grown` (from 0, set as the page's document is read) for the grid
+probe (`main.md`, `GRID`) to read. A plain build gives the view no setup
+script, so the page carries neither attribute (`tests/test_hooks.rs`).
 
 ```rust
-pub fn build_table(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
+fn table_test_hooks() -> Option<String> {
+    #[cfg(feature = "test-hooks")]
+    return Some(
+        r#"(() => {
+  const counts = ["measures", "grown"];
+  window.makoTally = Object.freeze((what) => {
+    const box = document.getElementById("full");
+    if (box && counts.includes(what)) box.dataset[what] = String(Number(box.dataset[what] || 0) + 1);
+  });
+  document.addEventListener("DOMContentLoaded", () => {
+    const box = document.getElementById("full");
+    if (box) for (const what of counts) if (box.dataset[what] === undefined) box.dataset[what] = "0";
+  });
+})();"#
+            .to_string(),
+    );
+    #[cfg(not(feature = "test-hooks"))]
+    return None;
+}
+
+pub fn build_table(container: &Container, to: &ViewSender, json: bool) -> wry::Result<WebView> {
     let me = to.clone();
-    let view = build_trusted_view(container, TABLE_PAGE, "table", to.proxy.clone(), None, None, move |raw| {
+    let view = build_trusted_view(container, TABLE_PAGE, "table", to.proxy.clone(), table_test_hooks(), None, move |raw| {
         grid::parse_grid(raw).map(|message| me.event(ViewEvent::Grid(message)))
     })?;
     report_clicks(&view, to);
+    #[cfg(target_os = "linux")]
+    if json {
+        let text = to.clone();
+        watch_table_menu(&view, move || text.send(ViewEvent::OpenAsText));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = json;
     Ok(view)
 }
 ```
@@ -1331,11 +1368,6 @@ served with:
   `assets/table/table.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
   styles and scripts written inline in the page itself.
-- The pane shows each page's icon (D170), which main sends it in its
-  state as a `data:` address of a PNG (`ui::icon_url`), so its policy,
-  `PANE_CSP`, is `PAGE_CSP` with images from `data:` addresses allowed,
-  and from nowhere else: the pane still loads nothing, and no site is
-  asked for anything by it.
 - The terminal page loads the vendored xterm.js, its fit and web-links
   add-ons and its stylesheet (`assets/terminal/vendor/`) from the same origin, so its
   policy, `TERMINAL_CSP`, also allows scripts and styles from
@@ -1349,13 +1381,12 @@ relative to the file the macro is in. The generated file is
 ```rust
 fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
     const PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'";
-    const PANE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:";
     const TERMINAL_CSP: &str =
         concat!("default-src 'none'; style-src ", origin!(), " 'unsafe-inline'; script-src ", origin!(), " 'unsafe-inline'");
     const HTML: &str = "text/html; charset=utf-8";
     Some(match path {
         BAR_PAGE => (bar_page_source().as_bytes(), HTML, PAGE_CSP),
-        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PANE_CSP),
+        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PAGE_CSP),
         SUGGEST_PAGE => (include_bytes!("../../assets/chrome/suggest.html"), HTML, PAGE_CSP),
         FIND_PAGE => (include_bytes!("../../assets/chrome/find.html"), HTML, PAGE_CSP),
         POPUP_PAGE => (include_bytes!("../../assets/chrome/popup.html"), HTML, PAGE_CSP),
@@ -1427,7 +1458,7 @@ whether the view keeps its site data: the site-data member of the trust
 switch as the view is made (`ui::TrustLinks`; the switch itself unless the user
 fixed it in Settings, D154), which the view keeps for its life. A flip,
 or a change of that setting that changes it, ends every web page. It
-decides the view's store, its kept sign-ins and where its icon is kept.
+decides the view's store and its kept sign-ins.
 Blocking is separate, and main gives it (`main.md`, `Maker::blocking`).
 `saved` is the store pages that keep their site data share (`SavedStore`,
 below).
@@ -1999,7 +2030,7 @@ How it works:
 - **Ended with the view.** `MarkdownReader` is held by main with the
   view (`main.md`, `MarkdownView`); dropping it closes the reader: its
   channel is dropped, so the thread ends once any read under way
-  returns and the jobs already sent have run (a download among them,
+  returns and the jobs already sent have run (a save among them,
   which so still ends), and a job that comes after (a request the
   engine still makes) is answered at once as busy. A local web page's reader is held
   by its navigation handler, and closes when the view's handlers are
@@ -2138,93 +2169,114 @@ pub fn read_for_editing(reader: &MarkdownReader, reach: viewer::markdown::Reach,
 }
 ```
 
-`save_download` writes a Markdown page's text as a download (W5, task 3,
-D226: saving is downloading), in `folder` (the downloads folder,
-`downloads_folder`, made if it is missing), under `name`, the page's
-file's own name, numbered as a download's is when that name is taken
-there (`numbered`: `notes.md`, then `notes (1).md`). The text is the one
-being edited (`DownloadText::Edited`, its bytes), or else the file's,
-read here for this download alone (`DownloadText::File`): read as the
-editor reads it, by the viewer's own steps (`Reach::read`; a page made
-from a link whose name now leads elsewhere is not read), and written with
-its line endings put back (`editor::Buffer::from_file`, then `bytes`,
-E9), so a file downloaded unedited is its bytes again. Nothing of that
-read is kept: the page's later renders and Reloads read the file as
-before. It runs on the page's reader, as every file of the page is read
-there, so a stalled disk holds that page alone. It sends the path and the
-bytes written, or why it failed, as `Saved`, whatever happened: with no
-downloads folder (no home folder), with a read or a write that failed, and
-with a job that panicked (`unpanicked`). The job runs even if the view
-is gone by then (a closed reader still runs the jobs already sent it),
-and main takes `Saved` whatever became of the view (`main.md`, "The
-event loop"), so a download listed as started always ends. Mako writes
-nothing else of the page: the original is never opened for writing.
+`save_as` writes a Markdown page's text where the user chose in the
+system's save panel (Save As…; D226 as the Human changed it on
+2026-12-19: saving is Save As through the system's panel, never over the
+file the page opened): `path`, the file the panel answered. The text is the one being edited (`SaveText::Edited`, its
+bytes), or else the file's, read here for this save alone
+(`SaveText::File`): read as the editor reads it, by the viewer's own
+steps (`Reach::read`; a page made from a link whose name now leads
+elsewhere is not read), and written with its line endings put back
+(`editor::Buffer::from_file`, then `bytes`, E9), so a file saved unedited
+is its bytes again. Nothing of that read is kept. It runs on the page's
+reader, as every file of the page is read there, so a stalled disk holds
+that page alone. It sends the path, or why nothing was written, as
+`Saved`, whatever happened: the file the page opened chosen
+(`Unwritten::TheOpenFile`), a read or a write that failed, and a job that
+panicked (`unpanicked`). The job runs even if the view is gone by then
+(a closed reader still runs the jobs already sent it), and main takes
+`Saved` whatever became of the view (`main.md`, "The event loop").
 
 ```rust
-pub enum DownloadText {
+pub enum SaveText {
     Edited(Vec<u8>),
     File,
 }
 
-pub fn save_download(
-    reader: &MarkdownReader, folder: Option<PathBuf>, name: OsString, text: DownloadText, reach: viewer::markdown::Reach, to: &ViewSender,
-    n: u64,
-) {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unwritten {
+    TheOpenFile,
+    Failed(String),
+}
+
+pub fn save_as(reader: &MarkdownReader, path: PathBuf, text: SaveText, reach: viewer::markdown::Reach, to: &ViewSender, n: u64) {
     let to = to.clone();
     reader.0.run(Box::new(move |read| {
-        let saved = if read { unpanicked(|| download(folder.as_deref(), &name, text, &reach)) } else { Err("busy".to_string()) };
-        testlog::event!("markdown-download", {
-            "entry": to.key.page, "n": n, "saved": saved.as_ref().map(|(p, _, _)| p).ok(), "way": saved.as_ref().map(|(_, _, way)| way).ok(),
-            "error": saved.as_ref().err(),
+        let saved = if read { unpanicked(|| save_to(&path, text, &reach)) } else { Err(Unwritten::Failed("busy".to_string())) };
+        testlog::event!("markdown-save", {
+            "entry": to.key.page, "n": n, "path": path, "bytes": saved.as_ref().ok(), "error": saved.as_ref().err().map(|e| format!("{e:?}")),
         });
-        to.send(ViewEvent::Saved { n, saved: saved.map(|(path, bytes, _)| (path, bytes)) });
+        to.send(ViewEvent::Saved { n, saved: saved.map(|_| path) });
     }));
 }
 
-fn unpanicked<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("The download stopped.".to_string()))
+fn unpanicked<T>(work: impl FnOnce() -> Result<T, Unwritten>) -> Result<T, Unwritten> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err(Unwritten::Failed("The save stopped.".to_string())))
 }
 ```
 
-`download` is one download's work. The copy is given the original's
-permission bits, as far as the user's file mode mask allows (a new
-file's `mode`, which the mask then narrows), so a private note (0600)
-stays private in the downloads folder; where there is no original to
-look at (`original`: a new document has none, and a link-made page whose
-name leads elsewhere is not looked at) or it is gone, the copy is made
-as any new file is (0666, narrowed by the mask).
+`save_to` is one save's work. It refuses the file the page opened
+(`opened`: a new document has none): the panel's choice is that file if
+it is after both are made canonical (a symbolic link to it, a path
+through one), or if it is the same file on the same device (a hard link
+to it), `same_file`. Saving over the original is Save, which Mako
+doesn't have; Save As writes a copy. The copy is given the permission
+bits of the file it replaces, if any, as a text editor's save keeps them,
+or else the original's (`original`: none for a new document, and a
+link-made page whose name leads elsewhere is not looked at), so a private
+note (0600) stays private; otherwise it is made as any new file is (0666,
+narrowed by the mask).
 
 ```rust
-fn download(folder: Option<&Path>, name: &OsStr, text: DownloadText, reach: &viewer::markdown::Reach) -> Result<(PathBuf, u64, Move), String> {
+fn save_to(path: &Path, text: SaveText, reach: &viewer::markdown::Reach) -> Result<u64, Unwritten> {
     use std::os::unix::fs::PermissionsExt as _;
     #[cfg(feature = "test-hooks")]
-    download_gate_for_test();
+    save_gate_for_test();
     #[cfg(feature = "test-hooks")]
-    let failure = download_failure_for_test();
+    let failure = save_failure_for_test();
     #[cfg(feature = "test-hooks")]
     if failure.as_deref() == Some("panic") {
-        panic!("MAKO_TEST_DOWNLOAD_FAIL");
+        panic!("MAKO_TEST_SAVE_FAIL");
     }
-    let folder = folder.ok_or_else(|| "There is no downloads folder.".to_string())?;
+    if opened(reach).is_some_and(|file| same_file(path, file)) {
+        return Err(Unwritten::TheOpenFile);
+    }
     let bytes = match text {
-        DownloadText::Edited(bytes) => bytes,
-        DownloadText::File => file_text(reach)?,
+        SaveText::Edited(bytes) => bytes,
+        SaveText::File => file_text(reach).map_err(Unwritten::Failed)?,
     };
-    let original = original(reach).and_then(|file| std::fs::metadata(file).ok());
-    let mode = original.map_or(0o666, |m| m.permissions().mode() & 0o777);
-    write_new(folder, name, mode, |file| {
+    let kept = std::fs::metadata(path).ok().or_else(|| original(reach).and_then(|file| std::fs::metadata(file).ok()));
+    let mode = kept.map_or(0o666, |m| m.permissions().mode() & 0o777);
+    write_replacing(path, mode, |file| {
         use std::io::Write as _;
         #[cfg(feature = "test-hooks")]
         if failure.as_deref() == Some("write") {
             file.write_all(&bytes[..bytes.len() / 2])?;
-            return Err(std::io::Error::other("MAKO_TEST_DOWNLOAD_FAIL"));
+            return Err(std::io::Error::other("MAKO_TEST_SAVE_FAIL"));
         }
         file.write_all(&bytes)
     })
+    .map_err(Unwritten::Failed)
+}
+
+fn opened(reach: &viewer::markdown::Reach) -> Option<&Path> {
+    (!reach.is_new()).then(|| reach.file())
 }
 
 fn original(reach: &viewer::markdown::Reach) -> Option<&Path> {
     (!reach.is_new() && !reach.moved()).then(|| reach.file())
+}
+
+fn same_file(chosen: &Path, opened: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let canonical = |p: &Path| std::fs::canonicalize(p).ok();
+    if canonical(chosen).is_some_and(|c| Some(c) == canonical(opened)) {
+        return true;
+    }
+    match (std::fs::metadata(chosen), std::fs::metadata(opened)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
 }
 
 fn file_text(reach: &viewer::markdown::Reach) -> Result<Vec<u8>, String> {
@@ -2232,63 +2284,36 @@ fn file_text(reach: &viewer::markdown::Reach) -> Result<Vec<u8>, String> {
     match if reach.moved() { Read::Unreadable } else { reach.read() } {
         Read::Bytes(bytes) => viewer::editor::Buffer::from_file(&bytes)
             .map(|(buffer, endings)| buffer.bytes(endings))
-            .ok_or_else(|| "This file is too large to download: it is over 4 MB.".to_string()),
-        Read::TooLarge => Err("This file is too large to download: it is over 4 MB.".to_string()),
+            .ok_or_else(|| "This file is too large to save: it is over 4 MB.".to_string()),
+        Read::TooLarge => Err("This file is too large to save: it is over 4 MB.".to_string()),
         Read::Unreadable => Err("This file couldn't be read.".to_string()),
     }
 }
 ```
 
-`write_new` makes the download all or nothing: a write that fails (a
-full disk, a quota, a failed sync) leaves no file behind, never a
-truncated one under a plain name. The bytes are written (`write`) to a
-hidden file of its own in the same folder (`part_file`, made new, with
-the copy's `mode`) and synced, and only then given their name, numbered,
-by a move that doesn't write over a file already there (`move_new`,
-with its limits below): a name taken between its numbering and the move
-is numbered again, so nothing already in the folder is written over, the
-page's own file among them when the downloads folder is its folder. On
-any error the hidden file is deleted (`Part`, on its drop, a panic's
-too). After a move it is still deleted if it is still there (a move by
-link whose removal of the old name failed): that removal is tried once
-more on the way out, and if it fails again the hidden file stays, as
-`Part` can't say so. A browser ended in the middle of the write leaves
-the hidden file, never a plain one. It returns the copy's path, its
-bytes, and the way it was moved (`Move`), which `save_download` logs as
-`way`. `write_new_by` is the same with the move given, for the tests.
+`write_replacing` makes the save all or nothing: a write that fails (a
+full disk, a quota, a failed sync) leaves the file chosen as it was, or
+absent, never half written. The bytes are written (`write`) to a hidden
+file of its own in the chosen file's folder (`part_file`, made new, with
+the copy's `mode`) and synced, and only then renamed over the chosen
+name, which replaces whatever is there: the panel has already asked
+whether to replace it. On any error the hidden file is deleted (`Part`,
+on its drop, a panic's too). A browser ended in the middle of the write
+leaves the hidden file, never a part of the text under the chosen name.
+It returns the bytes written.
 
 ```rust
-fn write_new(
-    folder: &Path, name: &OsStr, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
-) -> Result<(PathBuf, u64, Move), String> {
-    write_new_by(folder, name, mode, write, move_new)
-}
-
-fn write_new_by(
-    folder: &Path, name: &OsStr, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
-    move_to: impl Fn(&Path, &Path) -> std::io::Result<Move>,
-) -> Result<(PathBuf, u64, Move), String> {
+fn write_replacing(path: &Path, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> Result<u64, String> {
     let text = |e: std::io::Error| e.to_string();
-    std::fs::create_dir_all(folder).map_err(text)?;
+    let folder = path.parent().filter(|f| !f.as_os_str().is_empty()).ok_or_else(|| "The file chosen has no folder.".to_string())?;
     let (mut file, mut part) = part_file(folder, mode).map_err(text)?;
     write(&mut file).and_then(|()| file.sync_all()).map_err(text)?;
     let bytes = file.metadata().map_err(text)?.len();
     drop(file);
     let from = part.0.clone().unwrap_or_default();
-    for _ in 0..1000 {
-        let path = numbered(folder, name);
-        match move_to(&from, &path) {
-            Ok(way) => {
-                if std::fs::symlink_metadata(&from).is_err() {
-                    part.0 = None;
-                }
-                return Ok((path, bytes, way));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Err("no free name".to_string())
+    std::fs::rename(&from, path).map_err(text)?;
+    part.0 = None;
+    Ok(bytes)
 }
 
 struct Part(Option<PathBuf>);
@@ -2306,7 +2331,7 @@ fn part_file(folder: &Path, mode: u32) -> std::io::Result<(std::fs::File, Part)>
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     loop {
         let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = folder.join(format!(".mako-download-{}-{k}", std::process::id()));
+        let path = folder.join(format!(".mako-save-{}-{k}", std::process::id()));
         match std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&path) {
             Ok(file) => return Ok((file, Part(Some(path)))),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -2316,132 +2341,31 @@ fn part_file(folder: &Path, mode: u32) -> std::io::Result<(std::fs::File, Part)>
 }
 ```
 
-`move_new` gives a file a new name in its folder, and fails as
-`AlreadyExists` if that name is taken. It tries three ways in turn
-(`Move`), each where the one before can't be done on the folder's file
-system, and says which it took:
-
-1. `Rename`: one call to the system, `renameat2` with `RENAME_NOREPLACE`
-   on Linux and `renamex_np` with `RENAME_EXCL` on macOS (unchecked on a
-   Mac). An older file system answers that it doesn't know the flag
-   (`EINVAL`, `ENOSYS`, `ENOTSUP`, `EOPNOTSUPP`).
-2. `Link`: the file linked under the new name, which fails as
-   `AlreadyExists` where the name is taken, and its old name removed
-   (`link_new`, which doesn't report a removal that fails; `write_new`
-   tries it once more). A file system with no hard links (vboxsf, some
-   9p, FAT and exFAT, some SMB shares on macOS) answers `EPERM`,
-   `ENOTSUP`, `EOPNOTSUPP` or `ENOSYS`.
-3. `Reserve`: the name taken first by an empty file of its own, made new
-   (`AlreadyExists` where the name is taken), then the file renamed over
-   that placeholder (`reserve_new`). The rename replaces whatever is
-   under the name by then: the placeholder, unless another program wrote
-   that name in the moment between. If the rename fails, the name is
-   removed, the placeholder or, in that same moment, the other program's
-   file. A browser ended between the two leaves the empty placeholder
-   under the real name. Only this way has these gaps; the first two
-   have none.
-
-In a test-hooks build `MAKO_TEST_DOWNLOAD_MOVE` set to `link` or
-`reserve` starts at that way, as on a file system without the ones
-before it (`markdown-download-fail`'s scenario).
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Move {
-    Rename,
-    Link,
-    Reserve,
-}
-
-fn move_new(from: &Path, to: &Path) -> std::io::Result<Move> {
-    move_from(from, to, first_move())
-}
-
-fn first_move() -> Move {
-    #[cfg(feature = "test-hooks")]
-    match std::env::var("MAKO_TEST_DOWNLOAD_MOVE").as_deref() {
-        Ok("link") => return Move::Link,
-        Ok("reserve") => return Move::Reserve,
-        _ => {}
-    }
-    Move::Rename
-}
-
-fn move_from(from: &Path, to: &Path, first: Move) -> std::io::Result<Move> {
-    let answers = |e: &std::io::Error, codes: &[i32]| e.raw_os_error().is_some_and(|code| codes.contains(&code));
-    if first <= Move::Rename {
-        match rename_no_replace(from, to) {
-            Err(e) if answers(&e, &[libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]) => {}
-            done => return done.map(|()| Move::Rename),
-        }
-    }
-    if first <= Move::Link {
-        match link_new(from, to) {
-            Err(e) if answers(&e, &[libc::EPERM, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP]) => {}
-            done => return done.map(|()| Move::Link),
-        }
-    }
-    reserve_new(from, to).map(|()| Move::Reserve)
-}
-
-fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput));
-        let (f, t) = (c(from)?, c(to)?);
-        // SAFETY: both are NUL-terminated paths that live through the call.
-        #[cfg(target_os = "linux")]
-        let r = unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
-        // SAFETY: as above.
-        #[cfg(target_os = "macos")]
-        let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
-        if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
-}
-
-fn link_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::hard_link(from, to)?;
-    let _ = std::fs::remove_file(from);
-    Ok(())
-}
-
-fn reserve_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
-    std::fs::rename(from, to).inspect_err(|_| {
-        let _ = std::fs::remove_file(to);
-    })
-}
-```
-
-`MAKO_TEST_DOWNLOAD_FAIL`, in a test-hooks build, makes every Markdown
-download fail on its reader: set to `write`, its write stops halfway
-with an error, as a full disk would; set to `panic`, the job panics
-(`markdown-download-fail`'s scenario).
+`MAKO_TEST_SAVE_FAIL`, in a test-hooks build, makes every Markdown save
+fail on its reader: set to `write`, its write stops halfway with an
+error, as a full disk would; set to `panic`, the job panics
+(`markdown-save-as-fail`'s scenario).
 
 ```rust
 #[cfg(feature = "test-hooks")]
-fn download_failure_for_test() -> Option<String> {
-    std::env::var("MAKO_TEST_DOWNLOAD_FAIL").ok()
+fn save_failure_for_test() -> Option<String> {
+    std::env::var("MAKO_TEST_SAVE_FAIL").ok()
 }
 ```
 
-`MAKO_TEST_DOWNLOAD_GATE`, in a test-hooks build, names a named pipe
-that every Markdown download's job opens and reads to its end before it
-writes, logged as `markdown-download-gate`: the write waits there,
-holding its page's reader, until the test opens the pipe for writing and
-closes it (`markdown-unsaved-leave-write`'s scenario: a view that goes
-while its Download is being written). It waits on the pipe, not a timer.
+`MAKO_TEST_SAVE_GATE`, in a test-hooks build, names a named pipe that
+every Markdown save's job opens and reads to its end before it writes,
+logged as `markdown-save-gate`: the write waits there, holding its
+page's reader, until the test opens the pipe for writing and closes it
+(`markdown-unsaved-leave-write`'s scenario: a view that goes while its
+Save As is being written). It waits on the pipe, not a timer.
 
 ```rust
 #[cfg(feature = "test-hooks")]
-fn download_gate_for_test() {
+fn save_gate_for_test() {
     use std::io::Read as _;
-    if let Some(gate) = std::env::var_os("MAKO_TEST_DOWNLOAD_GATE") {
-        testlog::event!("markdown-download-gate", {});
+    if let Some(gate) = std::env::var_os("MAKO_TEST_SAVE_GATE") {
+        testlog::event!("markdown-save-gate", {});
         if let Ok(mut fifo) = std::fs::File::open(gate) {
             let _ = fifo.read_to_end(&mut Vec::new());
         }
@@ -2509,13 +2433,8 @@ every content view's), and the platform's context for it
 and kept to the end, so a run that is never trusted makes nothing on
 disk.
 
-Trusted pages' icons are kept in its folder's `icons` (`ICONS_FOLDER`,
-D170): WebKitGTK's favicon database on Linux, the browser's own files on
-macOS.
-
 ```rust
 const SAVED_FOLDER: &str = "web-data";
-const ICONS_FOLDER: &str = "icons";
 
 pub struct SavedStore {
     dir: PathBuf,
@@ -2602,17 +2521,32 @@ impl SavedStore {
 }
 ```
 
-`forget_icons` deletes the trusted pages' kept icons, for Clear history
-(`main.md`, "Clearing what trusted mode keeps"): the platform's
-`forget_kept_icons`, given the icons' folder and the store's context if
-it has been made this run, without making it (a run that was never
-trusted needn't start one to delete files).
+Mako keeps no page icons (D170, reopened: the Human chose none,
+2026-12-19). Earlier versions kept trusted pages' icons in this
+folder's `icons` on both systems (WebKitGTK's favicon database on
+Linux, the browser's own PNGs on macOS), and those name sites visited.
+`forget_old_icons` deletes that folder, or a file of that name, without
+following a link: at launch, once the saved store is made, and with
+Clear history (`main.md`, "Clearing what trusted mode keeps"). It needs
+no context, so a run that is never trusted makes none to delete it. A
+folder that isn't there is nothing to do; any other failure is returned
+for the caller to report. It logs `old-icons-deleted` when it deletes.
 
 ```rust
+const OLD_ICONS_FOLDER: &str = "icons";
+
 impl SavedStore {
-    pub fn forget_icons(&self) -> Result<(), String> {
-        let context = self.context.borrow();
-        crate::wrapper::forget_kept_icons(&self.dir.join(ICONS_FOLDER), context.as_ref())
+    pub fn forget_old_icons(&self) -> Result<(), String> {
+        let old = self.dir.join(OLD_ICONS_FOLDER);
+        let removed = match std::fs::symlink_metadata(&old) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&old),
+            Ok(_) => std::fs::remove_file(&old),
+        };
+        removed.map_err(|e| e.to_string())?;
+        testlog::event!("old-icons-deleted", {});
+        Ok(())
     }
 }
 ```
@@ -2772,8 +2706,9 @@ calls with nothing of the browser's in reach: one per thread, the main
 thread's being the browser's, where wry calls the hooks and main sets it
 (`set_downloads_folder`, from the settings at launch and on each
 change). `downloads_folder` is the folder the next download goes to, for
-the Settings window to show: the chosen one while it is there, else the
-system's, else `~/Downloads` (which isn't made just to be shown).
+the Settings window to show and for a Markdown page's Save As… panel to
+start in: the chosen one while it is there, else the system's, else
+`~/Downloads` (which isn't made just to be shown).
 
 ```rust
 thread_local! {

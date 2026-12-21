@@ -59,6 +59,9 @@ what it means:
    **the pane's History and Favorites tabs** are what those two tabs show
    and how their lists are filtered, paged and sent (`history_pane`,
    `favorites_pane`, M6 T36).
+   **The saved queries** are `queries.toml`, every table filter that ran,
+   one list for every table in order of use, which each table's filter
+   field suggests (`Queries`, `QueriesFile`, W7 task 6).
 11. **The keys** (D166, D180) are which command each key is on each
    system, which a page may never take, the second keys of Next and
    Previous lane (Linux's way out of a terminal), where a key goes by what holds the keyboard, the menus that carry them on each system (the Mac's
@@ -2778,7 +2781,7 @@ pub const MIN_HEIGHT: u32 = 320;
 
 A Markdown page (W5) has up to two views in its place, by its mode
 (`Mode`): the editor's page, whose top is the Markdown bar (Edit ·
-Preview, Split, Download; E3, E6), and the viewer's page, the preview.
+Preview, Split, Save As…; E3, E6), and the viewer's page, the preview.
 `markdown_places` is where each goes in the page's place, or `None` for
 one not shown: in Edit and in a split's editor, the editor fills it; in
 Preview, the editor's page is cut to its bar, `MARKDOWN_BAR_HEIGHT` tall
@@ -3869,6 +3872,17 @@ Today's kinds:
   its question is still the asking page's current one
   (`NoticeConditions`' `asks`), so a newer question from the page, its
   page stopping, or its answer takes it away. One per question.
+- **`TableNotSorted`**: a table's sort was refused (W7, D256): the table
+  is too large to sort in the memory available now, Mako can't tell how
+  much memory it would need, or its whole read failed. Its text is the
+  reader's (`table::NotHeld::message`), naming the file: "big.csv is too
+  large to sort or filter in the memory available now.", or for a failed
+  read "big.csv couldn't be sorted or filtered: " and the error. The grid stays
+  as it was, unsorted or in the order it had. Acknowledge-only.
+- **`TableNotFiltered`**: a table's filter was refused (W7, D256), for
+  the same reasons and with the same texts as `TableNotSorted`. The grid
+  stays as it was: its rows, its order, and the bar's text. A filter
+  whose text is wrong isn't a notice; the grid's bar says it.
 
 A kind with a condition tells of a state, so one of it is open at a
 time: adding another while one is open adds nothing (`Notices::add`).
@@ -3905,6 +3919,8 @@ pub enum NoticeKind {
     ShellFellBack { shell: String, why: String, fallback: String },
     SettingMissing(Missing),
     FileLinkAsk { page: String, seq: u64, site: String, shown: String },
+    TableNotSorted(String),
+    TableNotFiltered(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3976,6 +3992,8 @@ impl NoticeKind {
             NoticeKind::ShellFellBack { .. } => "The Shell setting couldn't be run",
             NoticeKind::SettingMissing(_) => "A setting was missing",
             NoticeKind::FileLinkAsk { .. } => "A page links to a file on this computer",
+            NoticeKind::TableNotSorted(_) => "A table couldn't be sorted",
+            NoticeKind::TableNotFiltered(_) => "A table couldn't be filtered",
         }
     }
 
@@ -4000,6 +4018,7 @@ impl NoticeKind {
                 m.safer_label()
             ),
             NoticeKind::FileLinkAsk { site, shown, .. } => format!("{site} links to {shown}. Open it?"),
+            NoticeKind::TableNotSorted(text) | NoticeKind::TableNotFiltered(text) => text.clone(),
         }
     }
 
@@ -4046,7 +4065,9 @@ impl NoticeKind {
             | NoticeKind::ErrorPageUnshown { .. }
             | NoticeKind::SignInSent { .. }
             | NoticeKind::ShellFellBack { .. }
-            | NoticeKind::FileLinkAsk { .. } => SettingsTab::General,
+            | NoticeKind::FileLinkAsk { .. }
+            | NoticeKind::TableNotSorted(_)
+            | NoticeKind::TableNotFiltered(_) => SettingsTab::General,
         }
     }
 
@@ -4091,6 +4112,8 @@ impl NoticeKind {
             NoticeKind::ShellFellBack { .. } => "shell-fell-back",
             NoticeKind::SettingMissing(_) => "setting-missing",
             NoticeKind::FileLinkAsk { .. } => "file-link-ask",
+            NoticeKind::TableNotSorted(_) => "table-not-sorted",
+            NoticeKind::TableNotFiltered(_) => "table-not-filtered",
         }
     }
 }
@@ -4409,11 +4432,11 @@ where the detail line would be the wrong test: a host is not a kind),
 whether it is
 running, which the pane shows as a dot, whether it is the active
 viewer (`active`, D176: the selected row's focused page), whose pill the
-pane marks in a row of two or three, and its `icon` (D170): the icon its
-view last reported, as a `data:` address of a PNG (`icon_url`), or empty
-for none, when the pane draws its placeholder. A page shown under an
-error page is sent the error page's pill instead (`error_pill`, under "A
-load that failed"), with no icon, and still its own kind.
+pane marks in a row of two or three. A pill has no page icon (D170,
+reopened: the Human chose none, 2026-12-19): Mako fetches none, and the
+pane's state names none. A page shown under an error page is sent the
+error page's pill instead (`error_pill`, under "A load that failed"),
+still its own kind.
 `can_add_favorite` is whether a drop of this page on the Favorites tab
 would add it: a page the star could add (`favorite_of`) that is not a
 one-page favorite yet. The Favorites tab's highlight reads these flags
@@ -4431,25 +4454,8 @@ pub struct PanePage {
     pub kind: Kind,
     pub running: bool,
     pub active: bool,
-    pub icon: String,
     pub can_add_favorite: bool,
     pub tooltip: String,
-}
-```
-
-A page's icon is the site's own picture, fetched by the engine as it
-fetches the page's images, with the page's block lists and its trust's
-store (D170, `wrapper/mod.md`, "A page's icon"), and handed over as the
-bytes of a PNG, which the wrapper encodes whatever the site sent. It
-reaches the pane as a `data:` address, the one kind of image the pane's
-policy allows (`wrapper/mod.md`, "The bundled pages"): the pane loads
-nothing from anywhere, and the site never learns the icon is shown.
-`icon_url` writes it.
-
-```rust
-pub fn icon_url(png: &[u8]) -> String {
-    use base64::Engine;
-    format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
 }
 ```
 
@@ -4810,7 +4816,7 @@ from a page or from the engine's message.
 So the pill never shows one site's title beside another's address: the
 bar's field holds the error page's address while it shows (`main.md`,
 "Refused addresses"), and the pill names the same place. For the same
-reason it shows no icon: the page under it may be another site's. When
+reason it shows the error page's words alone: the page under it may be another site's. When
 the error page goes (Back, a Reload that loads, a new address taken, a
 commit under a failed load's) the pill is the page's own again. The
 empty view's error page has no pill: it has no row.
@@ -5462,8 +5468,6 @@ bar's state are computed with:
   settings' own, `Settings::ask`);
 - `downloads`, the downloads list (below), which main changes directly;
   the right pane's Downloads tab shows it.
-- `icons`, each page's icon (D170) as the pane is sent it, by page id: in
-  memory only, for as long as the page's view keeps it (`set_icon`).
 - `errors`, the pill of each page shown under an error page (`ErrorPill`),
   by page id, for as long as main shows the error page (`set_error`).
 - `popup`, which of the ☰ menu, Clear Browsing Data… and Keyboard
@@ -5564,7 +5568,6 @@ pub struct Ui {
     last_notices: Option<NoticesState>,
     pub launch_unread: bool,
     pub find: FindBar,
-    icons: std::collections::HashMap<String, String>,
     errors: std::collections::HashMap<String, ErrorPill>,
     popup: Option<Popup>,
     menu_level: std::cell::Cell<Option<&'static str>>,
@@ -5579,7 +5582,7 @@ pub struct Ui {
     preview: Option<PaneMessage>,
     told_end: std::cell::Cell<bool>,
     suggest: Option<Suggesting>,
-    as_table: std::collections::HashMap<String, String>,
+    as_table: std::collections::HashMap<String, (String, JsonView)>,
 }
 
 impl Ui {
@@ -5599,7 +5602,6 @@ impl Ui {
             last_notices: None,
             launch_unread: false,
             find: FindBar::default(),
-            icons: std::collections::HashMap::new(),
             errors: std::collections::HashMap::new(),
             popup: None,
             menu_level: std::cell::Cell::new(None),
@@ -5966,9 +5968,8 @@ order shown. A page under an error page has that page in its place, not
 a card. `card` is what its card shows (`Card`): the page's title and the line
 under it, both as its pill has them (`pane`, under "The state sent to
 the views"): a web page's host, or "Local file", never its full address
-(the Human, 2026-12-04), and for any other page its kind. It has no icon: a page's icon is kept only while its view runs
-(D170, `set_icon`), and a page with a card has none, so the card draws
-the pill's empty square in its place, and nothing is fetched for it. A
+(the Human, 2026-12-04), and for any other page its kind. Like the
+pill, it has no icon (D170), and nothing is fetched for it. A
 card for a lane the drag is adding (D218) reads that lane from the
 preview, since those pages are not in the rows until the drop.
 
@@ -6159,48 +6160,25 @@ titled "New", the name of the button that opened it and of its page, and
 its detail, the second line, where a web page shows its host, says what
 kind of thing it is, "Launcher", as "Terminal" and "Local file" do (D90;
 M5's Q17, as the Human ruled it). Both follow its kind, not its page's
-title. Each page's icon is the one `set_icon` last kept for it, or none.
-A page main shows an error page for is sent the error page's pill
-instead, whatever its kind: its title and detail, and no icon
-(`set_error`, below; "The pill over an error page").
-
-`set_icon` keeps a page's icon, as its view reported it (D170), or with
-none (`None`: the view reported none, or the view is gone) takes it off,
-and says whether the pane's state changed, so main sends it only then. An
-untrusted page's icon is kept only here, in memory, and main takes it off
-when the page's view ends (`stop` in `main.md`), so it goes when the
-page's cookies go: its row closed, the browser quit, or the switch
-flipped (D167). The wrapper reports every icon as a PNG, so bytes that
-don't begin as a PNG does are taken for none, as is an icon for a page
-the rows don't have: the pane is never sent an address of another kind.
-An icon left for a page whose row then closes is sent with no row, so
-the pane never shows it.
+title. A page main shows an error page for is sent the error page's
+pill instead, whatever its kind: its title and detail (`set_error`,
+below; "The pill over an error page").
 
 `set_error` keeps the pill of a page main shows an error page for
 (`error_pill`), or with none takes it off when the error page goes, and
-says whether the pane's state changed, as `set_icon` does. A pill for a
-page the rows don't have is not kept: the empty view's error page (the
-empty id) has none. While it is kept, the pane is sent it as the page's
-title and detail, and no icon; the page's own title, address and icon
-are kept as they were, so they are sent again once it is taken off.
-Main alone takes a pill off, when its error page goes (`clear_refusal`
-in `main.md`), as main alone takes off a page's icon when its view
-ends: a page closes by many paths, and every one ends in main's `apply`,
+says whether the pane's state changed, so main sends it only then. A
+pill for a page the rows don't have is not kept: the empty view's error
+page (the empty id) has none. While it is kept, the pane is sent it as
+the page's title and detail; the page's own title and address are kept
+as they were, so they are sent again once it is taken off. Main alone
+takes a pill off, when its error page goes (`clear_refusal` in
+`main.md`): a page closes by many paths, and every one ends in main's `apply`,
 which drops each error page whose page has left the rows, and its pill
 with it. Until then a closed page's pill is sent with no row, so the
 pane never shows it.
 
 ```rust
 impl Ui {
-    pub fn set_icon(&mut self, page: &str, png: Option<&[u8]>) -> bool {
-        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
-        let url = png.filter(|b| b.starts_with(PNG) && self.rows.page(page).is_some()).map(icon_url);
-        match url {
-            Some(url) => self.icons.insert(page.to_string(), url.clone()).as_deref() != Some(url.as_str()),
-            None => self.icons.remove(page).is_some(),
-        }
-    }
-
     pub fn set_error(&mut self, page: &str, pill: Option<ErrorPill>) -> bool {
         match pill.filter(|_| self.rows.page(page).is_some()) {
             Some(pill) => self.errors.insert(page.to_string(), pill.clone()).as_ref() != Some(&pill),
@@ -6250,11 +6228,10 @@ impl Ui {
 
     pub fn pane(&self, running: impl Fn(&str) -> bool) -> PaneState {
         let active = self.rows.focused_page().map(|p| p.id.clone());
-        let own = |p: &Page| (pill_title(p), pill_detail(p), self.icons.get(&p.id).cloned().unwrap_or_default());
         let page = |p: &Page| {
-            let (title, detail, icon) = match self.errors.get(&p.id) {
-                Some(error) => (error.title.clone(), error.detail.clone(), String::new()),
-                None => own(p),
+            let (title, detail) = match self.errors.get(&p.id) {
+                Some(error) => (error.title.clone(), error.detail.clone()),
+                None => (pill_title(p), pill_detail(p)),
             };
             PanePage {
                 id: p.id.clone(),
@@ -6263,7 +6240,6 @@ impl Ui {
                 kind: p.kind,
                 running: running(&p.id),
                 active: active.as_deref() == Some(p.id.as_str()),
-                icon,
                 can_add_favorite: self.can_add_page(p),
                 tooltip: unloaded_address(p, running(&p.id)).unwrap_or_default().to_string(),
             }
@@ -8664,12 +8640,11 @@ by its style sheet (`prefers-color-scheme`), as it follows the
 system's, so none of them is told the choice: the bar, the pane, the
 launcher, the Settings window, the right pane, the popup, the error
 page, the find bar and the placeholder cards turn as the engine's
-preference does, live, with no reload. Two things drawn from a page
-keep the old scheme on the Mac until that page's next load, as they do
+preference does, live, with no reload. One thing drawn from a page
+keeps the old scheme on the Mac until that page's next load, as it does
 after a change of the system's (`wrapper/macos.md`): the active
 viewer's outline, whose grey is read from WebKit's under-page colour at
-each load, and a page's icon in the pane, a snapshot on the pane's
-ground. On Linux the outline is read again as the preference changes.
+each load. On Linux the outline is read again as the preference changes.
 A change of the system's while the browser runs is followed by "the
 system's", and Light and Dark hold over it (`main.md`,
 `system_theme_changed`). The terminal is dark in either
@@ -8728,13 +8703,13 @@ main applies it:
   a web page's view, beside the local-network guard's; looser, the
   guard's only (D154; `main.md`, `Maker::blocking`).
 - **Site data** (`SiteData`): safer, a web page's view keeps its
-  cookies, site data, sign-ins and icons in a store of its own in memory,
+  cookies, site data and sign-ins in a store of its own in memory,
   which goes at the first of its row closing, quitting and the switch
   flipping; looser, in the saved store every such page shares, kept over
-  a restart (D167, D182, D170; `main.md`, `Maker::content_view`). They
-  are one member because they are one store: sign-ins are answered and
-  icons kept by the store a view is on, and the shield's one rule keeps
-  them together.
+  a restart (D167, D182; `main.md`, `Maker::content_view`). They
+  are one member because they are one store: sign-ins are answered by
+  the store a view is on, and the shield's one rule keeps them
+  together.
 - **History** (`History`): safer, no visit is recorded; looser, each is
   appended to `history.toml` (D168; `main.md`, `committed`).
 - **Passwords in addresses** (`AddressPasswords`, the Human,
@@ -10842,8 +10817,7 @@ pub struct LauncherState {
 
 impl Ui {
     pub fn launcher(&self, shell: &str, folder: &str) -> LauncherState {
-        let none = std::collections::HashMap::new();
-        LauncherState { favorites: favorites_listed(&self.favorites, "", &none), shell: shell.to_string(), folder: folder.to_string() }
+        LauncherState { favorites: favorites_listed(&self.favorites, ""), shell: shell.to_string(), folder: folder.to_string() }
     }
 }
 ```
@@ -10853,6 +10827,186 @@ A shell is named by its program's file name: `/bin/zsh` is `zsh`.
 ```rust
 pub fn shell_shown(program: &str) -> String {
     std::path::Path::new(program).file_name().map_or_else(|| program.to_string(), |n| n.to_string_lossy().into_owned())
+}
+```
+
+## The saved queries
+
+Every filter a table ran is a saved query (W7 task 6): one list for every
+table, kept in `queries.toml` in the data folder, beside
+`favorites.toml`. A query is its `name` and its `text`; it is named by
+its text (the name is there for a later renaming). The list is in order
+of use, the most recent last, with no cap; a text is in it once
+(`used` moves a query used again to the end). `remove` takes one out
+and says where it was, so `restore` can put it back there (Undo); a text
+already back in the list (run again since) isn't put in twice.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Query {
+    pub name: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Queries {
+    list: Vec<Query>,
+}
+
+impl Queries {
+    pub fn list(&self) -> &[Query] {
+        &self.list
+    }
+
+    pub fn used(&mut self, text: &str) {
+        let query = match self.list.iter().position(|q| q.text == text) {
+            Some(at) => self.list.remove(at),
+            None => Query { name: text.to_string(), text: text.to_string() },
+        };
+        self.list.push(query);
+    }
+
+    pub fn remove(&mut self, text: &str) -> Option<(usize, Query)> {
+        let at = self.list.iter().position(|q| q.text == text)?;
+        Some((at, self.list.remove(at)))
+    }
+
+    pub fn restore(&mut self, at: usize, query: Query) -> bool {
+        if self.list.iter().any(|q| q.text == query.text) {
+            return false;
+        }
+        self.list.insert(at.min(self.list.len()), query);
+        true
+    }
+}
+```
+
+`queries.toml` is TOML with its format's version first, as the
+favorites' file is: version 1, one `[[query]]` table per query, oldest
+first. An empty list is the version alone.
+
+```toml
+version = 1
+
+[[query]]
+name = "city = 'Oslo'"
+text = "city = 'Oslo'"
+```
+
+`from_toml` reads it whole: a file that isn't TOML, has another version
+or a key the format doesn't have, a query whose text is blank, or a text
+in the list twice, is damaged, with the reason. The reason quotes no
+query, so the pane's notice (and a test-hooks build's log of the pane)
+never shows one: TOML's own message, which can quote the file, is left
+out for the line it found the fault at, and a query is named by its
+place in the list ("query 2 is in the list twice"). The favorites'
+reasons still quote what they found (a favorite's address).
+
+```rust
+pub const QUERIES_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueriesText {
+    version: u32,
+    #[serde(default, rename = "query", skip_serializing_if = "Vec::is_empty")]
+    list: Vec<Query>,
+}
+
+impl Queries {
+    pub fn to_toml(&self) -> String {
+        toml::to_string(&QueriesText { version: QUERIES_VERSION, list: self.list.clone() }).expect("the queries are strings")
+    }
+
+    pub fn from_toml(text: &str) -> Result<Queries, Damaged> {
+        let unread = |e: toml::de::Error| {
+            let line = e.span().map_or(1, |span| text.as_bytes()[..span.start.min(text.len())].iter().filter(|&&b| b == b'\n').count() + 1);
+            Damaged(format!("it can't be read as the format, at line {line}"))
+        };
+        match toml::from_str::<Version>(text).map_err(unread)?.version {
+            QUERIES_VERSION => {}
+            v => return Err(Damaged(format!("format version {v} isn't {QUERIES_VERSION}"))),
+        }
+        let list = toml::from_str::<QueriesText>(text).map_err(unread)?.list;
+        for (n, q) in list.iter().enumerate() {
+            if q.text.trim().is_empty() {
+                return Err(Damaged(format!("query {} has no text", n + 1)));
+            }
+            if list[..n].iter().any(|p| p.text == q.text) {
+                return Err(Damaged(format!("query {} is in the list twice", n + 1)));
+            }
+        }
+        Ok(Queries { list })
+    }
+}
+```
+
+`QueriesFile` is `queries.toml`, read and written as `FavoritesFile` is:
+no file is no queries; a damaged one is set aside
+(`queries.toml.damaged-<stamp>`, kept whole), the list starts empty, and
+the pane says so, and if it can't be moved aside saving is off for the
+run; a save writes only a changed list, atomically, and a failure is
+reported once.
+
+```rust
+pub struct QueriesFile {
+    dir: Option<PathBuf>,
+    saved: Option<String>,
+    failure_reported: bool,
+}
+
+const QUERIES_FILE: &str = "queries.toml";
+
+impl QueriesFile {
+    pub fn read(dir: &Path) -> (QueriesFile, Queries, Option<SetAside>) {
+        let file = |saved, saving: bool| QueriesFile { dir: saving.then(|| dir.to_path_buf()), saved, failure_reported: false };
+        let why = match std::fs::read_to_string(dir.join(QUERIES_FILE)).map(|text| Queries::from_toml(&text)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(None, true), Queries::default(), None),
+            Err(e) => e.to_string(),
+            Ok(Err(damaged)) => damaged.0,
+            Ok(Ok(list)) => return (file(Some(list.to_toml()), true), list, None),
+        };
+        let aside = set_queries_aside(dir, &why);
+        (file(None, aside.saving), Queries::default(), Some(aside))
+    }
+
+    pub fn save(&mut self, queries: &Queries) -> Saved {
+        let text = queries.to_toml();
+        let Some(dir) = &self.dir else { return Saved::Unchanged };
+        if self.saved.as_ref() == Some(&text) {
+            return Saved::Unchanged;
+        }
+        match write_file(dir, QUERIES_FILE, &text) {
+            Ok(()) => {
+                self.saved = Some(text);
+                Saved::Written
+            }
+            Err(error) => {
+                let notice = (!self.failure_reported).then(|| format!("The saved queries couldn't be saved ({error})."));
+                self.failure_reported = true;
+                Saved::Failed { error, notice }
+            }
+        }
+    }
+}
+```
+
+```rust
+fn set_queries_aside(dir: &Path, why: &str) -> SetAside {
+    let kept_name = format!("{QUERIES_FILE}.damaged-{}", Clock::unix_nanos());
+    let kept = dir.join(&kept_name);
+    let (notice, saving) = match std::fs::rename(dir.join(QUERIES_FILE), &kept) {
+        Ok(()) => (format!("Your saved queries couldn't be read ({why}). The file was kept as {kept_name}, and the list starts empty."), true),
+        Err(e) => (
+            format!(
+                "Your saved queries couldn't be read ({why}) or moved aside ({e}): \
+                 the list starts empty, and changes won't be saved until the browser restarts."
+            ),
+            false,
+        ),
+    };
+    SetAside { kept, saving, notice }
 }
 ```
 
@@ -11017,17 +11171,14 @@ pub const HISTORY_PAGE: usize = 100;
 Each page of an item is drawn as a pill (`PaneItemPage`): its title, or
 its address where it has none; under it, where it is from, as a pill's
 detail line is (its host, or "Local file"), and for a history item the
-time of its last visit after it ("public.test · 14:05"); and its icon,
-only while an open page of the same address has one in memory (D170:
-icons are kept only while their page's view keeps them, so a page not
-open has the placeholder, as a lane that has never been shown does).
+time of its last visit after it ("public.test · 14:05"). It has no
+icon, as no pill has (D170).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PaneItemPage {
     pub title: String,
     pub detail: String,
-    pub icon: String,
 }
 
 fn from_where(url: &str) -> String {
@@ -11039,25 +11190,12 @@ fn from_where(url: &str) -> String {
 }
 ```
 
-`Ui::icons_by_address` is the icon of each open page that has one, by
-its address in its starred form (`favorite_address`, which drops the
-fragment), for the lists to look up; `item_page` is one pill.
+`item_page` is one pill: its title, or its address where it has none,
+and its detail.
 
 ```rust
-impl Ui {
-    fn icons_by_address(&self) -> std::collections::HashMap<String, String> {
-        self.rows
-            .rows()
-            .into_iter()
-            .flat_map(|r| &r.pages)
-            .filter_map(|p| Some((favorite_address(&p.url)?, self.icons.get(&p.id)?.clone())))
-            .collect()
-    }
-}
-
-fn item_page(url: &str, title: Option<&str>, detail: String, icons: &std::collections::HashMap<String, String>) -> PaneItemPage {
-    let icon = favorite_address(url).and_then(|a| icons.get(&a).cloned()).unwrap_or_default();
-    PaneItemPage { title: title.filter(|t| !t.is_empty()).unwrap_or(url).to_string(), detail, icon }
+fn item_page(url: &str, title: Option<&str>, detail: String) -> PaneItemPage {
+    PaneItemPage { title: title.filter(|t| !t.is_empty()).unwrap_or(url).to_string(), detail }
 }
 ```
 
@@ -11129,27 +11267,21 @@ impl Ui {
         if cache.as_ref().is_none_or(|(k, _)| *k != key) {
             *cache = Some((key, history_list(visits, &self.history_filter, self.history_limit, today, offset)));
         }
-        let mut list = cache.as_ref().expect("just made").1.clone();
-        let icons = self.icons_by_address();
-        for v in list.days.iter_mut().flat_map(|d| &mut d.items) {
-            v.page.icon = favorite_address(&v.url).and_then(|a| icons.get(&a).cloned()).unwrap_or_default();
-        }
-        list
+        cache.as_ref().expect("just made").1.clone()
     }
 
     pub fn favorites_pane(&self) -> PaneFavorites {
-        favorites_listed(&self.favorites, &self.favorites_filter, &self.icons_by_address())
+        favorites_listed(&self.favorites, &self.favorites_filter)
     }
 }
 ```
 
 `favorites_listed` is that list for a filter: the same items and
 sections the Favorites tab is sent (`favorites_pane`), and, with no
-filter, the launcher (`Ui::launcher`). The launcher passes no icons,
-so each page's `icon` is empty.
+filter, the launcher (`Ui::launcher`).
 
 ```rust
-fn favorites_listed(favorites: &Favorites, filter: &str, icons: &std::collections::HashMap<String, String>) -> PaneFavorites {
+fn favorites_listed(favorites: &Favorites, filter: &str) -> PaneFavorites {
     let filtering = !unfiltered(filter);
     let mut items = Vec::new();
     let mut sections = Vec::new();
@@ -11161,7 +11293,7 @@ fn favorites_listed(favorites: &Favorites, filter: &str, icons: &std::collection
     let card = |e: &Vec<Favorite>, section: &str| PaneFavorite {
         urls: e.iter().map(|f| f.url.clone()).collect(),
         section: section.to_string(),
-        pages: e.iter().map(|f| item_page(&f.url, Some(&f.title), from_where(&f.url), icons)).collect(),
+        pages: e.iter().map(|f| item_page(&f.url, Some(&f.title), from_where(&f.url))).collect(),
     };
     for item in &favorites.items {
         match item {
@@ -11197,9 +11329,8 @@ The list is worked out from the visits once and kept (`history_cache`,
 changes: the visits (the history's `generation`, which every visit
 written, removal and clearing moves on), the filter, how many items are
 asked for, or the day (a day's heading is "Today" until midnight). A
-state sent for anything else (a title, an icon, a selection) takes the
-list kept, and puts in the icons, which are the open pages' and change
-without the visits (`history_pane`, above). The offset is taken as the
+state sent for anything else (a title, a selection) takes the list
+kept (`history_pane`, above). The offset is taken as the
 same throughout a run; a change of the system's time zone while it runs
 shows in the list's times and days only once the visits or the filter
 change (the Agent's choice, flagged).
@@ -11219,11 +11350,10 @@ fn history_list(visits: &[Visit], filter: &str, limit: usize, today: i64, offset
     let mut shown = items.into_iter().filter(|i| matches(filter, &[i.url, i.title.unwrap_or("")]));
     let page: Vec<HistoryItem> = shown.by_ref().take(limit).collect();
     let more = shown.next().is_some();
-    let none = std::collections::HashMap::new();
     let mut days: Vec<PaneDay> = Vec::new();
     for i in page {
         let detail = format!("{} · {}", from_where(i.url), clock_time(i.at, offset(i.at)));
-        let visit = PaneVisit { url: i.url.to_string(), day: i.day, page: item_page(i.url, i.title, detail, &none) };
+        let visit = PaneVisit { url: i.url.to_string(), day: i.day, page: item_page(i.url, i.title, detail) };
         match days.last_mut() {
             Some(d) if d.day == i.day => d.items.push(visit),
             _ => days.push(PaneDay { day: i.day, label: day_label(i.day, today), items: vec![visit] }),
@@ -11345,40 +11475,124 @@ impl Ui {
 
 ### Open as Table
 
-A JSON file opens as text, in WebKit's own view (`grid.md`, "Which
-addresses"); Open as Table shows the page in the grid instead, from the
-View menu (`Command::OpenAsTable`) or the page's right-click menu
-(`wrapper/mod.md`, `ViewEvent::OpenAsTable`). `open_as_table` marks a
-page for the grid: one that is a web page whose address is a local JSON
-file's, and not marked already, which it says it marked. The mark holds the page's address, and
-holds only while the page's address is that one (`shows_as_table`), so a
-page the user takes elsewhere shows its next JSON file as text again;
-`not_as_table` takes it off, for an address typed or dropped on the bar,
-which opens as it would anywhere.
+A JSON file opens by the best guess of what the user wants, and the user
+can switch it either way (the Human, 2026-12-19; `grid.md`, "Which
+addresses"): a list of records, or an object whose one key holds one,
+in the grid, anything else as text in
+WebKit's own view. The page's choice is a mark (`JsonView`) holding the
+page's address, which holds only while the page's address is that one,
+so a page the user takes elsewhere has its next JSON file guessed again:
+
+- none: the page hasn't been opened through `open` at this address yet
+  (or is shown as text by a link WebKit followed in its view);
+- guessed (`Table { guess: true }`): `guess_table` marks an unmarked
+  JSON page as main builds it in the grid, and `guesses` asks the
+  reader to guess; `guessed_text` turns the guess into text when the
+  reader says the file isn't a list of records, and only while the page
+  is still the guess;
+- a table asked for (`Table { guess: false }`, with a key once one is
+  chosen): Open as Table (`open_as_table`, on a JSON page not in the
+  grid), and Open "key" as a table on the grid's not-table page
+  (`open_key_as_table`, only on a page in the grid), whose key is read
+  back for its reader (`table_key`);
+- text: Open as Text (`open_as_text`, on a JSON page in the grid, the
+  grid's not-table page's Open as text among them), or the guess.
+
+`shows_as_table` is whether the page is in the grid: guessed, or asked
+for. Each of these says whether it changed anything. `not_as_table`
+drops the mark, for an address typed or dropped on the bar, which is
+guessed as it would be anywhere. Open as Table comes from the View menu
+(`Command::OpenAsTable`, titled Open as Text while the focused page is
+in the grid, as Add to Favorites becomes Remove from Favorites) and the
+text page's right-click menu (`wrapper/mod.md`, `ViewEvent::OpenAsTable`);
+Open as Text from that View item and, on Linux, the JSON grid's
+right-click menu (`ViewEvent::OpenAsText`). One View item, not two: a
+second made Linux's ☰ View submenu taller than the smallest window
+allows (`each_level_of_the_menu_fits_unscrolled`).
 
 The mark is this run's alone: nothing of it is saved. The navigator saves
-the page as any web page, at its `file:` address, so a relaunch opens it
-as text again. Keeping it a table across a relaunch would need the saved
-file to say so, which the Human ruled out (2026-12-04 20:15, D232: no
-saved `view` field, no marker in the address).
+the page as any web page, at its `file:` address, so a relaunch guesses
+it again: a list of records is a table again, and a switch either way is
+lost. Keeping a switch across a relaunch would need the saved file to
+say so, which the Human ruled out (2026-12-04 20:15, D232: no saved
+`view` field, no marker in the address).
 
 ```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsonView {
+    Table { key: Option<String>, guess: bool },
+    Text,
+}
+
 impl Ui {
+    fn json_view(&self, page: &Page) -> Option<&JsonView> {
+        if page.kind != Kind::Page || !crate::grid::is_json(&page.url) {
+            return None;
+        }
+        self.as_table.get(&page.id).filter(|(at, _)| at == &page.url).map(|(_, view)| view)
+    }
+
+    fn mark(&mut self, id: &str, view: JsonView) {
+        if let Some(url) = self.rows.page(id).map(|p| p.url.clone()) {
+            self.as_table.insert(id.to_string(), (url, view));
+        }
+    }
+
+    pub fn guess_table(&mut self, id: &str) -> bool {
+        let Some(page) = self.rows.page(id) else { return false };
+        if page.kind != Kind::Page || !crate::grid::is_json(&page.url) || self.json_view(page).is_some() {
+            return false;
+        }
+        self.mark(id, JsonView::Table { key: None, guess: true });
+        true
+    }
+
+    pub fn guesses(&self, id: &str) -> bool {
+        self.rows.page(id).and_then(|p| self.json_view(p)).is_some_and(|v| matches!(v, JsonView::Table { guess: true, .. }))
+    }
+
+    pub fn guessed_text(&mut self, id: &str) -> bool {
+        if !self.guesses(id) {
+            return false;
+        }
+        self.mark(id, JsonView::Text);
+        true
+    }
+
     pub fn open_as_table(&mut self, id: &str) -> bool {
         let Some(page) = self.rows.page(id) else { return false };
-        if page.kind != Kind::Page || !crate::grid::is_json(&page.url) {
+        if page.kind != Kind::Page || !crate::grid::is_json(&page.url) || self.shows_as_table(page) {
             return false;
         }
-        if self.as_table.get(id) == Some(&page.url) {
+        self.mark(id, JsonView::Table { key: None, guess: false });
+        true
+    }
+
+    pub fn open_as_text(&mut self, id: &str) -> bool {
+        if !self.rows.page(id).is_some_and(|page| self.shows_as_table(page)) {
             return false;
         }
-        let url = page.url.clone();
-        self.as_table.insert(id.to_string(), url);
+        self.mark(id, JsonView::Text);
         true
     }
 
     pub fn shows_as_table(&self, page: &Page) -> bool {
-        page.kind == Kind::Page && self.as_table.get(&page.id) == Some(&page.url) && crate::grid::is_json(&page.url)
+        matches!(self.json_view(page), Some(JsonView::Table { .. }))
+    }
+
+    pub fn open_key_as_table(&mut self, id: &str, key: &str) -> bool {
+        if !self.rows.page(id).is_some_and(|page| self.shows_as_table(page)) {
+            return false;
+        }
+        self.mark(id, JsonView::Table { key: Some(key.to_string()), guess: false });
+        true
+    }
+
+    pub fn table_key(&self, id: &str) -> Option<String> {
+        match self.rows.page(id).and_then(|p| self.json_view(p)) {
+            Some(JsonView::Table { key, .. }) => key.clone(),
+            _ => None,
+        }
     }
 
     pub fn not_as_table(&mut self, id: &str) {
@@ -11446,7 +11660,7 @@ pub enum Command {
     ShowFavorites,
     ToggleLaneFavorite,
     TogglePreview,
-    DownloadMarkdown,
+    SaveAs,
     OpenAsTable,
     Quit,
 }
@@ -11459,7 +11673,7 @@ impl Command {
         Command::ReopenClosedRow,
         Command::OpenAddress,
         Command::CloseRow,
-        Command::DownloadMarkdown,
+        Command::SaveAs,
         Command::Print,
         Command::Find,
         Command::FindNext,
@@ -11518,7 +11732,7 @@ impl Command {
             Command::ShowFavorites => "show-favorites",
             Command::ToggleLaneFavorite => "toggle-lane-favorite",
             Command::TogglePreview => "toggle-preview",
-            Command::DownloadMarkdown => "download-markdown",
+            Command::SaveAs => "save-as",
             Command::OpenAsTable => "open-as-table",
             Command::Quit => "quit",
         }
@@ -11643,9 +11857,9 @@ Edit/Preview toggle on a Markdown page is ⇧⌘P on the Mac and
 Ctrl+Shift+P on Linux, GitHub's key for its own Edit/Preview toggle
 (the Human, 2026-12-05, by D166: the habits of the active viewer's
 users); no other command has P with Shift (Print is P without it).
-W5's Download of a Markdown page's text (task 3) is ⌘S and Ctrl+S, the
-Save key everywhere, since saving is downloading (D226); no other
-command has S. In a
+W5's Save As… of a Markdown page's text (task 3, D226) is ⌘S and
+Ctrl+S, the Save key everywhere, since Mako's one way to save is Save
+As; no other command has S. In a
 terminal on Linux Ctrl+H is the shell's erase and stays the
 terminal's, as every key but the way out does. `command` is the command a key is, if any:
 exactly that key and those modifiers, or the command's second key
@@ -11697,7 +11911,7 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::ShowFavorites => (Key::Char('b'), accel(false)),
         Command::ToggleLaneFavorite => (Key::Char('d'), accel(true)),
         Command::TogglePreview => (Key::Char('p'), accel(true)),
-        Command::DownloadMarkdown => (Key::Char('s'), accel(false)),
+        Command::SaveAs => (Key::Char('s'), accel(false)),
         Command::Quit => (Key::Char('q'), accel(false)),
     };
     Some(Chord { key, mods })
@@ -12057,7 +12271,7 @@ const MAC_MENUS: Menus = &[
             None,
             Some(Command::CloseRow),
             None,
-            Some(Command::DownloadMarkdown),
+            Some(Command::SaveAs),
             Some(Command::Print),
         ],
     ),
@@ -12110,7 +12324,7 @@ pub const BUTTON_MENU: Menus = &[
             None,
             Some(Command::CloseRow),
             None,
-            Some(Command::DownloadMarkdown),
+            Some(Command::SaveAs),
             Some(Command::Print),
         ],
     ),
@@ -12211,7 +12425,7 @@ impl Command {
                 | C::ToggleFavorite
                 | C::ToggleLaneFavorite
                 | C::TogglePreview
-                | C::DownloadMarkdown
+                | C::SaveAs
                 | C::OpenAsTable
         );
         match viewer {
@@ -12223,7 +12437,7 @@ impl Command {
 
     pub fn on_markdown(self) -> Option<bool> {
         match self {
-            Command::TogglePreview | Command::DownloadMarkdown => Some(true),
+            Command::TogglePreview | Command::SaveAs => Some(true),
             Command::OpenAsTable => Some(false),
             _ => None,
         }
@@ -12239,14 +12453,14 @@ its arm's state within that, so they can't drift apart. The Mac's menu bar
 greys an item that doesn't apply now, whatever the reason (D180); Linux's
 ☰ menu leaves out an item not for this kind of viewer, and greys one that
 is but doesn't apply now (the Human, 2026-12-05: hidden by the page's
-kind, as the Edit/Preview toggle and Download Markdown only on Markdown
+kind, as the Edit/Preview toggle and Save As… only on Markdown
 pages; greyed by the moment, as menus keep Back, Zoom Out, Actual Size
 and Stop and grey them; `popup_state`, under "The ☰ menu and the
 panels"). An item is hidden only where its feature can never apply: on
 a terminal and the launcher, what `acts_on` rules out (with nothing
 selected the empty view shows a launcher, D54, so it is judged as one);
-and on a web page or an error page, the Edit/Preview toggle and Download
-Markdown, which are a Markdown page's; and on a Markdown page, Open as
+and on a web page or an error page, the Edit/Preview toggle and Save
+As…, which are a Markdown page's; and on a Markdown page, Open as
 Table (W6), which is a JSON page's (`on_markdown`: which of the two kinds
 of page an item is only for, if either). Everything else is for every
 kind, and its state decides: find, zoom and printing are greyed on a
@@ -12277,8 +12491,9 @@ and is Remove from Favorites while the shown page is starred
 where the selected lane can be one (`lane_target`), and is Remove Lane
 from Favorites while it is. Show History and Show Favorites always
 apply. Open as Table, last in View on both, applies where the page shown
-is a web page whose address is a local JSON file's and isn't in the grid
-already (`open_as_table`, above); a table's own view has no use for it.
+is a web page whose address is a local JSON file's, and is Open as Text
+while that page is in the grid (`shows_as_table`, above); a CSV's, TSV's,
+Parquet's or Arrow's grid has no use for it.
 
 `menu_applies` says whether a command's item is in this system's menus
 (`top_items` included) and applies now: what main asks before
@@ -12346,10 +12561,8 @@ impl Ui {
                     Command::ToggleFavorite => bar.is_some_and(|b| b.starrable),
                     Command::ToggleLaneFavorite => self.lane_target().is_some(),
                     Command::TogglePreview => bar.is_some_and(|b| matches!(b.markdown_mode, Some(Mode::Edit | Mode::Preview))),
-                    Command::DownloadMarkdown => bar.is_some_and(|b| b.markdown_mode.is_some()),
-                    Command::OpenAsTable => {
-                        web && focused.is_some_and(|p| p.kind == Kind::Page && crate::grid::is_json(&p.url) && !self.shows_as_table(p))
-                    }
+                    Command::SaveAs => bar.is_some_and(|b| b.markdown_mode.is_some()),
+                    Command::OpenAsTable => web && focused.is_some_and(|p| p.kind == Kind::Page && crate::grid::is_json(&p.url)),
                     Command::ZoomIn | Command::ZoomOut | Command::ActualSize => {
                         view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
@@ -12377,6 +12590,7 @@ impl Ui {
             Command::ToggleFavorite if self.last_bar.as_ref().is_some_and(|b| b.starred) => "Remove from Favorites",
             Command::ToggleLaneFavorite if self.lane_starred() => "Remove Lane from Favorites",
             Command::TogglePreview if self.last_bar.as_ref().is_some_and(|b| b.markdown_mode != Some(Mode::Edit)) => "Show Editor",
+            Command::OpenAsTable if self.rows.focused_page().is_some_and(|p| self.shows_as_table(p)) => "Open as Text",
             _ => title(command),
         }
     }
@@ -12419,7 +12633,7 @@ fn title(command: Command) -> &'static str {
         Command::ShowFavorites => "Show Favorites",
         Command::ToggleLaneFavorite => "Add Lane to Favorites",
         Command::TogglePreview => "Show Preview",
-        Command::DownloadMarkdown => "Download Markdown",
+        Command::SaveAs => "Save As…",
         Command::OpenAsTable => "Open as Table",
         Command::Quit => "Quit",
     }

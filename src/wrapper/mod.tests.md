@@ -282,28 +282,19 @@ fn each_systems_bar_page_holds_its_own_icon_alone() {
 
 ## The bundled pages' policies
 
-The pane shows each page's icon as a `data:` image (D170, M5 part 2 T8),
-so its policy allows images from `data:` addresses, and from nowhere
-else; every other bundled page still allows no image at all, and every
-policy starts from `default-src 'none'`. Written before the code (T8).
-This fails if the pane can't show a `data:` image, if it may load an
-image from anywhere else (`*`, a scheme, a host), or if another page is
-given images too.
+No bundled page may show an image, the pane included, which shows no
+page icons (D170): every policy starts from `default-src 'none'` and
+has no `img-src`. This fails if any of them is given images, from
+anywhere.
 
 ```rust
 #[test]
-fn the_pane_alone_may_show_images_and_only_from_data_addresses() {
+fn no_bundled_page_may_show_images() {
     let csp = |path: &str| bundled(path).map(|(_, _, csp)| csp.to_string()).unwrap_or_default();
-    let images = |csp: &str| -> Option<Vec<String>> {
-        csp.split(';').map(str::trim).find_map(|d| d.strip_prefix("img-src ").map(|s| s.split_whitespace().map(str::to_string).collect()))
-    };
-    let pane = csp(PANE_PAGE);
-    assert!(pane.starts_with("default-src 'none';"), "{pane}");
-    assert_eq!(images(&pane), Some(vec!["data:".to_string()]), "{pane}");
-    for page in [BAR_PAGE, LAUNCHER_PAGE, TERMINAL_PAGE, ERROR_PAGE, EDITOR_PAGE, "/terminal/xterm.js"] {
-        let other = csp(page);
-        assert!(other.starts_with("default-src 'none';"), "{page}: {other}");
-        assert_eq!(images(&other), None, "{page}: {other}");
+    for page in [PANE_PAGE, BAR_PAGE, LAUNCHER_PAGE, TERMINAL_PAGE, ERROR_PAGE, EDITOR_PAGE, CARD_PAGE, "/terminal/xterm.js"] {
+        let policy = csp(page);
+        assert!(policy.starts_with("default-src 'none';"), "{page}: {policy}");
+        assert!(!policy.split(';').any(|d| d.trim().starts_with("img-src")), "{page}: {policy}");
     }
 }
 ```
@@ -636,14 +627,14 @@ fn a_closed_reader_ends_once_its_read_returns() {
 }
 ```
 
-## A Markdown page's download
+## A Markdown page's Save As
 
-A Markdown page's text downloaded (W5 task 3, `save_download`) is
-written all or nothing, under a name nothing already has, with the
-original's permission bits, read from the file afresh when the file isn't
-being edited, and always ends. Each test has a folder of its own
-(`Folder`, above). `listing` is a folder's names, hidden ones included,
-sorted.
+A Markdown page's text saved where the user chose (`save_as`) is
+written all or nothing, never over the file the page opened, with the
+permission bits of the file it replaces or else the original's, read from
+the file afresh when the file isn't being edited, and always ends. Each
+test has a folder of its own (`Folder`, above). `listing` is a folder's
+names, hidden ones included, sorted.
 
 ```rust
 fn listing(folder: &Path) -> Vec<String> {
@@ -658,134 +649,93 @@ fn reach_of(path: &Path) -> viewer::markdown::Reach {
 ```
 
 A write that fails halfway (a full disk, played by a writer that writes
-half and then errs) leaves nothing in the folder: no file under the
-name, numbered or not, and no hidden file either. A write that succeeds
-leaves exactly the named file, whole. Fails where the bytes are written
-straight to the final name (the review of 9368b3c, M1: a truncated
-`notes.md` was left), or where the hidden file is not deleted.
+half and then errs) leaves the folder as it was: a file under the chosen
+name keeps its bytes, an absent one stays absent, and no hidden file is
+left. A write that succeeds replaces the file under the name, whole.
+Fails where the bytes are written straight to the chosen name, or where
+the hidden file is not deleted.
 
 ```rust
 #[test]
-fn a_failed_write_leaves_no_file() {
-    let folder = Folder::with("write-fails", &[]);
-    let failed = write_new(&folder.0, OsStr::new("notes.md"), 0o644, |file| {
+fn a_failed_write_leaves_the_chosen_file_as_it_was() {
+    let half = |file: &mut std::fs::File| {
         use std::io::Write as _;
         file.write_all(b"# Half")?;
         Err(std::io::Error::other("disk full"))
-    });
-    assert!(failed.is_err());
+    };
+    let folder = Folder::with("write-fails", &[]);
+    assert!(write_replacing(&folder.0.join("notes.md"), 0o644, half).is_err());
     assert_eq!(listing(&folder.0), Vec::<String>::new(), "nothing is left");
-    let written = write_new(&folder.0, OsStr::new("notes.md"), 0o644, |file| {
+    std::fs::write(folder.0.join("notes.md"), b"# Old\n").unwrap();
+    assert!(write_replacing(&folder.0.join("notes.md"), 0o644, half).is_err());
+    assert_eq!(listing(&folder.0), ["notes.md"]);
+    assert_eq!(std::fs::read(folder.0.join("notes.md")).unwrap(), b"# Old\n", "the file under the name is as it was");
+    let written = write_replacing(&folder.0.join("notes.md"), 0o644, |file| {
         use std::io::Write as _;
         file.write_all(b"# Whole\n")
     });
-    assert_eq!(written, Ok((folder.0.join("notes.md"), 8, Move::Rename)));
+    assert_eq!(written, Ok(8));
     assert_eq!(listing(&folder.0), ["notes.md"]);
-    assert_eq!(std::fs::read(folder.0.join("notes.md")).unwrap(), b"# Whole\n");
+    assert_eq!(std::fs::read(folder.0.join("notes.md")).unwrap(), b"# Whole\n", "replaced, whole");
 }
 ```
 
 A writer that panics leaves nothing either (the hidden file is deleted
-on the way out), and a download whose work panics ends with an error,
-never without an answer (L5: a job that panicked left its download
-"started" for good).
+on the way out), and a save whose work panics ends with an error, never
+without an answer.
 
 ```rust
 #[test]
-fn a_panicking_write_leaves_no_file_and_its_download_ends() {
+fn a_panicking_write_leaves_no_file_and_its_save_ends() {
     let folder = Folder::with("write-panics", &[]);
-    let path = folder.0.clone();
-    let ended = unpanicked(|| write_new(&path, OsStr::new("notes.md"), 0o644, |_| panic!("the write")));
-    assert_eq!(ended, Err("The download stopped.".to_string()));
+    let path = folder.0.join("notes.md");
+    let ended = unpanicked(|| write_replacing(&path, 0o644, |_| panic!("the write")).map_err(Unwritten::Failed));
+    assert_eq!(ended, Err(Unwritten::Failed("The save stopped.".to_string())));
     assert_eq!(listing(&folder.0), Vec::<String>::new());
 }
 ```
 
-The move to the final name writes over no file already there, by each
-of its three ways (`Move`), each tried first as on a file system without
-the ones before it: a name taken is refused as `AlreadyExists`, and the
-file there and the one to move are both as they were, the folder holding
-nothing more; a free name is taken, the old name is gone, and the move
-says which way it took. And a placeholder made for a rename that then
-fails (its source gone) is removed. Fails if a way is a plain rename,
-which replaces, if the placeholder way writes over a taken name, or if
-a failed rename leaves its placeholder. It doesn't reach the moment
-between the placeholder and its rename, when another program could
-write the name.
+The refusal rule: Save As never writes the file the page opened. The
+same path, a symbolic link to it, a path through a symbolically linked
+folder and a hard link to it are each refused (`Unwritten::TheOpenFile`),
+and the original is unchanged byte for byte. A different file, even one
+with the same bytes, and a new name beside the original are written. A
+new document has no file of its own, so nothing is refused for it. Fails
+if the check compares the paths as given, or only canonical paths (a hard
+link), or refuses a file that only looks the same.
 
 ```rust
 #[test]
-fn the_move_to_the_name_never_writes_over_a_file() {
-    for first in [Move::Rename, Move::Link, Move::Reserve] {
-        let folder = Folder::with(&format!("no-replace-{first:?}"), &["taken.md", "part"]);
-        std::fs::write(folder.0.join("taken.md"), b"mine\n").unwrap();
-        std::fs::write(folder.0.join("part"), b"moved\n").unwrap();
-        let e = move_from(&folder.0.join("part"), &folder.0.join("taken.md"), first).unwrap_err();
-        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{first:?}");
-        assert_eq!(std::fs::read(folder.0.join("taken.md")).unwrap(), b"mine\n", "{first:?}");
-        assert_eq!(listing(&folder.0), ["part", "taken.md"], "{first:?}");
-        assert_eq!(move_from(&folder.0.join("part"), &folder.0.join("free.md"), first).unwrap(), first);
-        assert_eq!(listing(&folder.0), ["free.md", "taken.md"], "{first:?}: under the free name, the old name gone");
-        assert_eq!(std::fs::read(folder.0.join("free.md")).unwrap(), b"moved\n", "{first:?}");
+fn save_as_never_writes_the_file_the_page_opened() {
+    let notes = Folder::with("refused", &["notes.md"]);
+    let file = notes.0.join("notes.md");
+    std::fs::write(&file, b"# One\r\n").unwrap();
+    let reach = reach_of(&file);
+    let elsewhere = Folder::with("refused-links", &[]);
+    std::os::unix::fs::symlink(&file, elsewhere.0.join("link.md")).unwrap();
+    std::os::unix::fs::symlink(&notes.0, elsewhere.0.join("folder")).unwrap();
+    std::fs::hard_link(&file, elsewhere.0.join("hard.md")).unwrap();
+    std::fs::write(elsewhere.0.join("copy.md"), b"# One\r\n").unwrap();
+    let edited = || SaveText::Edited(b"# Two\n".to_vec());
+    for same in [file.clone(), elsewhere.0.join("link.md"), elsewhere.0.join("folder").join("notes.md"), elsewhere.0.join("hard.md")] {
+        assert_eq!(save_to(&same, edited(), &reach), Err(Unwritten::TheOpenFile), "{same:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"# One\r\n", "the original is unchanged ({same:?})");
     }
-    let folder = Folder::with("reserve-fails", &[]);
-    assert!(reserve_new(&folder.0.join("gone"), &folder.0.join("notes.md")).is_err());
-    assert_eq!(listing(&folder.0), Vec::<String>::new(), "a failed rename removes its placeholder");
+    assert_eq!(listing(&notes.0), ["notes.md"], "nothing hidden is left beside it");
+    assert_eq!(save_to(&elsewhere.0.join("copy.md"), edited(), &reach), Ok(6), "a different file with the same bytes");
+    assert_eq!(std::fs::read(elsewhere.0.join("copy.md")).unwrap(), b"# Two\n");
+    assert_eq!(save_to(&notes.0.join("other.md"), edited(), &reach), Ok(6), "a new name beside it");
+    assert_eq!(std::fs::read(&file).unwrap(), b"# One\r\n");
+    let new = viewer::markdown::Reach::new_document();
+    assert_eq!(opened(&new), None);
+    assert_eq!(save_to(&notes.0.join("Untitled.md"), edited(), &new), Ok(6), "a new document refuses nothing");
 }
 ```
 
-A whole download by the placeholder way, the name taken, is numbered
-and written whole, with nothing hidden left. And a move that leaves the
-hidden file under its old name too (a link whose removal of the old name
-failed, played by a move that only links) leaves no hidden file:
-`write_new` removes it, where the second try at removing it succeeds,
-as here. Fails if `write_new` lets the hidden file go on the move's word
-alone (the review of 9096025).
-
-```rust
-#[test]
-fn a_download_by_any_move_leaves_no_hidden_file() {
-    let write = |file: &mut std::fs::File| {
-        use std::io::Write as _;
-        file.write_all(b"# Whole\n")
-    };
-    let folder = Folder::with("by-reserve", &["notes.md"]);
-    let written = write_new_by(&folder.0, OsStr::new("notes.md"), 0o644, write, |f, t| move_from(f, t, Move::Reserve));
-    assert_eq!(written, Ok((folder.0.join("notes (1).md"), 8, Move::Reserve)));
-    assert_eq!(listing(&folder.0), ["notes (1).md", "notes.md"]);
-    assert_eq!(std::fs::read(folder.0.join("notes (1).md")).unwrap(), b"# Whole\n");
-    let folder = Folder::with("link-kept", &[]);
-    let written = write_new_by(&folder.0, OsStr::new("notes.md"), 0o644, write, |f, t| std::fs::hard_link(f, t).map(|()| Move::Link));
-    assert_eq!(written, Ok((folder.0.join("notes.md"), 8, Move::Link)));
-    assert_eq!(listing(&folder.0), ["notes.md"], "the hidden file is removed");
-    assert_eq!(std::fs::read(folder.0.join("notes.md")).unwrap(), b"# Whole\n");
-}
-```
-
-A broken link named as the file takes the name: the download is
-numbered past it, and written. Fails if the name is judged free by
-following the link (`exists`), which numbered nothing and then failed
-every try (the review's L1).
-
-```rust
-#[test]
-fn a_broken_link_under_the_name_is_numbered_past() {
-    let folder = Folder::with("broken-link", &[]);
-    std::os::unix::fs::symlink(folder.0.join("gone.md"), folder.0.join("notes.md")).unwrap();
-    assert_eq!(numbered(&folder.0, OsStr::new("notes.md")), folder.0.join("notes (1).md"));
-    let written = write_new(&folder.0, OsStr::new("notes.md"), 0o644, |file| {
-        use std::io::Write as _;
-        file.write_all(b"x")
-    });
-    assert_eq!(written, Ok((folder.0.join("notes (1).md"), 1, Move::Rename)));
-}
-```
-
-A new document has no original: its download is made as any new file
-is, whatever is at the name its reach gives it (`/Untitled.md`). A
-file's page has its file as its original. Fails if a new document's
-download looks at `/Untitled.md` for its permission bits (the W5
-review's finding 4).
+A new document has no original: its save is made as any new file is,
+whatever is at the name its reach gives it (`/Untitled.md`). A file's
+page has its file as its original. Fails if a new document's save looks
+at `/Untitled.md` for its permission bits (the W5 review's finding 4).
 
 ```rust
 #[test]
@@ -797,34 +747,38 @@ fn a_new_document_has_no_original() {
 }
 ```
 
-The file's own text, downloaded while it isn't being edited, is read for
-the download: a change to the file shows in the next download. The copy
-has the original's permission bits, a private note's 0600 as its own,
-not a new file's default. With no downloads folder, the download fails
-with a reason. Fails if the copy of a 0600 file is readable by others
-(L2), or if the folder's absence is not an error (L4).
+The file's own text, saved while it isn't being edited, is read for the
+save: a change to the file shows in the next save. A new file has the
+original's permission bits, a private note's 0600 as its own, not a new
+file's default; a file replaced keeps its own (0644 here). Fails if the
+copy of a 0600 file is readable by others (L2), or if a replaced file
+takes the original's bits.
 
 ```rust
 #[test]
-fn a_files_download_reads_it_afresh_with_its_permissions() {
+fn a_files_save_reads_it_afresh_with_its_permissions() {
     use std::os::unix::fs::PermissionsExt as _;
     let notes = Folder::with("notes", &["notes.md"]);
     let file = notes.0.join("notes.md");
     std::fs::write(&file, b"# One\r\n").unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let reach = reach_of(&file);
-    let out = Folder::with("downloads", &[]);
-    let (first, n, _) = download(Some(&out.0), OsStr::new("notes.md"), DownloadText::File, &reach).unwrap();
-    assert_eq!((std::fs::read(&first).unwrap(), n), (b"# One\r\n".to_vec(), 7));
-    assert_eq!(std::fs::metadata(&first).unwrap().permissions().mode() & 0o777, 0o600, "a private note stays private");
+    let out = Folder::with("saved", &[]);
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let first = out.0.join("notes.md");
+    assert_eq!(save_to(&first, SaveText::File, &reach), Ok(7));
+    assert_eq!(std::fs::read(&first).unwrap(), b"# One\r\n");
+    assert_eq!(mode(&first), 0o600, "a private note stays private");
     std::fs::write(&file, b"# Two\r\n").unwrap();
-    let (second, _, _) = download(Some(&out.0), OsStr::new("notes.md"), DownloadText::File, &reach).unwrap();
-    assert_eq!(second, out.0.join("notes (1).md"));
-    assert_eq!(std::fs::read(&second).unwrap(), b"# Two\r\n", "the file as it is now");
-    let (edited, _, _) = download(Some(&out.0), OsStr::new("notes.md"), DownloadText::Edited(b"# Three\n".to_vec()), &reach).unwrap();
-    assert_eq!(std::fs::read(&edited).unwrap(), b"# Three\n");
-    assert_eq!(std::fs::metadata(&edited).unwrap().permissions().mode() & 0o777, 0o600);
-    assert!(download(None, OsStr::new("notes.md"), DownloadText::File, &reach).is_err(), "no downloads folder");
+    let kept = out.0.join("kept.md");
+    std::fs::write(&kept, b"old").unwrap();
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(save_to(&kept, SaveText::File, &reach), Ok(7));
+    assert_eq!(std::fs::read(&kept).unwrap(), b"# Two\r\n", "the file as it is now");
+    assert_eq!(mode(&kept), 0o644, "a file replaced keeps its own bits");
+    assert_eq!(save_to(&first, SaveText::Edited(b"# Three\n".to_vec()), &reach), Ok(8));
+    assert_eq!(std::fs::read(&first).unwrap(), b"# Three\n");
+    assert_eq!(listing(&out.0), ["kept.md", "notes.md"], "nothing hidden left");
     assert_eq!(std::fs::read(&file).unwrap(), b"# Two\r\n", "the original is never written");
 }
 ```

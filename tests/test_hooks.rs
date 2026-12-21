@@ -194,6 +194,8 @@ const HOOKS: &[&str] = &[
     "MAKO_TEST_FILE_CHOICE",
     // W6 T3: a table's count held back (main.md, `test_count_delay`).
     "MAKO_TEST_COUNT_DELAY_MS",
+    // W7 T3: the memory available to a sort (table.md, `available_memory`).
+    "MAKO_TEST_AVAILABLE_MEMORY",
     // macOS's rule for a local page's file links opened behind, on Linux
     // (wrapper/linux.md, `behind_in_folder`).
     "MAKO_TEST_BEHIND_IN_FOLDER",
@@ -205,15 +207,14 @@ const HOOKS: &[&str] = &[
     // W4 T3: scripts put into a Markdown page, to see that none runs
     // (wrapper/mod.md, `with_test_script`).
     "MAKO_TEST_MARKDOWN_SCRIPT",
-    // W5 task 3's review: a Markdown download's write or job failing
-    // (wrapper/mod.md, `download_failure_for_test`).
-    "MAKO_TEST_DOWNLOAD_FAIL",
-    // The review of 9096025: a Markdown download's move started at its
-    // link or its placeholder (wrapper/mod.md, `first_move`).
-    "MAKO_TEST_DOWNLOAD_MOVE",
-    // The review of 4a29f2e: a Markdown download's write held until the
-    // test lets it go (wrapper/mod.md, `download_gate_for_test`).
-    "MAKO_TEST_DOWNLOAD_GATE",
+    // Save As…: a Markdown save's write or job failing (wrapper/mod.md,
+    // `save_failure_for_test`).
+    "MAKO_TEST_SAVE_FAIL",
+    // The review of 4a29f2e: a Markdown save's write held until the test
+    // lets it go (wrapper/mod.md, `save_gate_for_test`).
+    "MAKO_TEST_SAVE_GATE",
+    // Save As…: the save panel's answers (main.md, `test_save_choice`).
+    "MAKO_TEST_SAVE_CHOICE",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {
@@ -278,6 +279,44 @@ fn window_mako_screen_is_only_in_a_test_hooks_build() {
         assert!(in_page.is_empty(), "the plain binary's terminal page defines screen: {in_page:?}");
         let anywhere: Vec<String> = strict_screen().find_iter(bin).map(lossy).collect();
         assert!(anywhere.is_empty(), "the plain binary defines screen: {anywhere:?}");
+    }
+}
+
+// The table page's counters for the tests, `data-measures` and
+// `data-grown` on its grown cell (`#full`), are a test hook too (the
+// Human's ruling of 2026-12-19 on the W7 review's M3): a test-hooks
+// build's setup script defines `window.makoTally`, which keeps them
+// (`table_test_hooks`, `src/wrapper/mod.md`). The table page embedded in
+// the binary (found from its title to its `</html>`) must set neither in
+// any build: no attribute written in its markup, no `dataset` write of
+// either in its script (its comments may name them). A plain binary
+// must hold no definition of the tally and none of those four anywhere;
+// a test-hooks one must hold the definition, and the probe that reads
+// the counters (the control that the search finds what is there).
+// Control: the page found is the real one.
+
+fn table_page(bin: &[u8]) -> Option<&[u8]> {
+    let title = find(bin, b"<title>Table</title>", 0)?;
+    let start = bin[..title].windows(15).rposition(|w| w.eq_ignore_ascii_case(b"<!doctype html>"))?;
+    let end = find(bin, b"</html>", title)? + 7;
+    Some(&bin[start..end])
+}
+
+#[test]
+fn the_table_page_s_counters_are_only_in_a_test_hooks_build() {
+    const COUNTERS: &[&str] = &["data-measures=", "data-grown=", "dataset.measures", "dataset.grown"];
+    let (path, bin) = binary_bytes();
+    let page = table_page(bin).expect("control: the table page is embedded in the binary");
+    assert!(contains(page, "id=\"full\"") && contains(page, "window.mako = Object.freeze("), "control: it is the real page");
+    let in_page: Vec<&str> = COUNTERS.iter().copied().filter(|c| contains(page, c)).collect();
+    assert!(in_page.is_empty(), "the table page carries its test counters itself: {in_page:?} (in {path})");
+    let defined = contains(bin, "window.makoTally = ");
+    if cfg!(feature = "test-hooks") {
+        assert!(defined, "a test-hooks build should define window.makoTally ({path})");
+        assert!(contains(bin, "dataset.measures") && contains(bin, "dataset.grown"), "control: the probe that reads them is found ({path})");
+    } else {
+        let anywhere: Vec<&str> = COUNTERS.iter().copied().filter(|c| contains(bin, c)).collect();
+        assert!(!defined && anywhere.is_empty(), "the plain binary holds the table's test counters: {anywhere:?}, tally {defined} ({path})");
     }
 }
 

@@ -628,3 +628,16 @@ fn the_shell_setting_is_run_only_when_it_can_be() {
     assert_eq!(settings_shell("  "), Ok(None), "blank: the account's shell");
 }
 ```
+
+A table's cancel from its page is passed to the reader only for the
+filter the page last asked for.
+
+```rust
+#[test]
+fn a_table_s_cancel_is_passed_on_only_for_the_filter_last_asked() {
+    assert!(cancels_filter(4, 4));
+    assert!(!cancels_filter(4, 3), "an earlier filter");
+    assert!(!cancels_filter(4, 5), "one never asked for");
+    assert!(!cancels_filter(0, 0), "none asked yet");
+}
+```
