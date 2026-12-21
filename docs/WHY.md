@@ -4,7 +4,7 @@
 
 ### The root
 
-**Everything necessary to do one thing well:** all of the things, and only the things, needed to do it. For this browser, the one thing is running browser apps: apps that use the browser as their interface, whether they're served from the web or from the user's own machine.
+**Everything necessary to do one thing well:** all of the things, and only the things, needed to do it. For this browser, the one thing is building and running browser apps: apps that use the browser as their interface, whether they're served from the web or from the user's own machine (D284).
 
 Two principles come from the root:
 
@@ -2780,6 +2780,7 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Familiarity (an editor's Save As); Trust (Mako writes only where the user chose).
 - **Changes:** D226 (saving is downloading), D235, D239, D248.
 - **Reopen trigger:** users want Save, over the opened file.
+- **Changed by:** D285 (Save As… may replace the opened file, after the panel's warning).
 
 ### D282. A Developer tools switch, off by default (direction)
 - **Question** (the Human, 2026-12-20): Mako's power-user tools (the terminal, the Markdown editor) sit beside viewers that serve everyone. How are they kept out of a general user's way?
@@ -2797,4 +2798,23 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Why:** (a) is small and thread-based, with no async runtime. Over (b) and (c): larger, and (c) brings an async runtime Mako doesn't otherwise need.
 - **Rejected:** (b), (c).
 - **Principles:** Simplicity; a lean core.
+- **Reopen trigger:** None recorded.
+
+### D284. The one thing is building and running browser apps (changes the root principle)
+- **Question** (the Human, 2026-12-20 and 21): Mako grew from running browser apps into the tools for building them (a terminal, a Markdown editor, data tables, a planned local server). Does the root principle still say what Mako is for?
+- **Options:** (a) "building and running browser apps"; (b) keep "running browser apps"; (c) a wider "the browser developers reach for".
+- **Decision** (the Human, 2026-12-21): (a). The README opens with it.
+- **Why:** It names what Mako already holds without claiming an audience it hasn't reached. Over (b): the terminal, editor and tables are tools for building, and "running" alone no longer covers them. Over (c): a bet about who uses Mako, not a statement of what it does.
+- **Rejected:** (b), (c).
+- **Principles:** Everything necessary to do one thing well (its own root).
+- **Reopen trigger:** None recorded.
+
+### D285. Save As… may replace the opened file, after the save panel's warning (changes D281)
+- **Question** (the Human, 2026-12-21): D281's Save As… refuses the file the page opened, so an edited file can never be saved over its original. Was that intended?
+- **Options:** (a) replace it after the system panel's usual "replace?" warning, as every other app does; (b) keep refusing it.
+- **Decision** (the Human, 2026-12-21): (a). The intent of D281 was a warning before overwriting, not a refusal. Not yet built: B135 in `HOW.md`.
+- **Why:** Familiarity: every editor saves over its file after a warning. Over (b): a user can't keep editing one file, and the refusal surprises them.
+- **Rejected:** (b).
+- **Principles:** Familiarity.
+- **Changes:** D281 (the refusal of the opened file).
 - **Reopen trigger:** None recorded.
