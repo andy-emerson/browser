@@ -1,0 +1,4 @@
+{"browser":{"enable_spellchecking":false},"spellcheck":{"dictionaries":[]},"translate":{"enabled":false},"safebrowsing":{"enabled":false},
+ "default_search_provider":{"enabled":false},
+ "homepage":"about:blank","homepage_is_newtabpage":false,
+ "session":{"restore_on_startup":4,"startup_urls":["about:blank"]}}

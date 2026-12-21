@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- No external requests: everything is inline, and the policy forbids any fetch. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; media-src 'none'; frame-src 'none'; worker-src 'none'">
+<title>P10 engine report</title>
+<style>
+  :root { --bg: #ffffff; --fg: #1a1a1a; --muted: #666666; --line: #d8d8d8; --yes: #1f6f3a; --no: #8a2a2a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161616; --fg: #e8e8e8; --muted: #a0a0a0; --line: #333333; --yes: #7fd49a; --no: #f0a0a0; }
+  }
+  body { background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; margin: 0; padding: 16px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { margin: 0 0 12px; color: var(--muted); }
+  table { border-collapse: collapse; margin: 0 0 16px; max-width: 100%; }
+  td, th { border-bottom: 1px solid var(--line); padding: 3px 10px 3px 0; text-align: left; vertical-align: top; }
+  .yes { color: var(--yes); } .no { color: var(--no); }
+  pre { background: transparent; border: 1px solid var(--line); padding: 8px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.4 ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<h1>P10: what this engine reports</h1>
+<p id="status">Running…</p>
+<table id="summary"></table>
+<pre id="p10" data-done="false">{}</pre>
+<script>
+"use strict";
+// Each check is independent: a failure is recorded, never thrown.
+const TIMEOUT_MS = 4000;
+function withTimeout(promise, ms = TIMEOUT_MS) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("timeout after " + ms + " ms")), ms)),
+  ]);
+}
+function err(e) { return { error: (e && e.name ? e.name + ": " : "") + (e && e.message ? e.message : String(e)) }; }
+async function attempt(fn) { try { return await withTimeout(Promise.resolve().then(fn)); } catch (e) { return err(e); } }
+
+// Codecs asked about. Two spellings where containers differ (VP9 in WebM and MP4; HEVC as hvc1 and hev1).
+const CODECS = {
+  "H.264 (avc1, MP4)": 'video/mp4; codecs="avc1.42E01E"',
+  "H.264 High (avc1.640028, MP4)": 'video/mp4; codecs="avc1.640028"',
+  "AAC-LC (mp4a.40.2, MP4)": 'audio/mp4; codecs="mp4a.40.2"',
+  "VP8 (WebM)": 'video/webm; codecs="vp8"',
+  "VP9 (WebM)": 'video/webm; codecs="vp9"',
+  "VP9 (vp09, MP4)": 'video/mp4; codecs="vp09.00.10.08"',
+  "AV1 (av01, MP4)": 'video/mp4; codecs="av01.0.05M.08"',
+  "AV1 (av01, WebM)": 'video/webm; codecs="av01.0.05M.08"',
+  "Opus (WebM)": 'audio/webm; codecs="opus"',
+  "Opus (MP4)": 'audio/mp4; codecs="opus"',
+  "HEVC (hvc1, MP4)": 'video/mp4; codecs="hvc1.1.6.L93.B0"',
+  "HEVC (hev1, MP4)": 'video/mp4; codecs="hev1.1.6.L93.B0"',
+  "MP3": "audio/mpeg",
+  "FLAC (MP4)": 'audio/mp4; codecs="flac"',
+};
+
+function media() {
+  const v = document.createElement("video");
+  const out = {};
+  for (const [name, type] of Object.entries(CODECS)) {
+    out[name] = {
+      type,
+      mediaSource: typeof MediaSource !== "undefined" && MediaSource.isTypeSupported ? MediaSource.isTypeSupported(type) : "no MediaSource",
+      canPlayType: v.canPlayType(type) || "(empty)",
+    };
+  }
+  return out;
+}
+
+// EME: one plain configuration per key system; a refusal is the answer, not an error of the page.
+const EME_CONFIG = [{
+  initDataTypes: ["cenc"],
+  videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }],
+  audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }],
+}];
+async function eme() {
+  const out = {};
+  if (!navigator.requestMediaKeySystemAccess) return { error: "navigator.requestMediaKeySystemAccess is missing" };
+  for (const ks of ["com.widevine.alpha", "org.w3.clearkey"]) {
+    out[ks] = await attempt(async () => {
+      const access = await navigator.requestMediaKeySystemAccess(ks, EME_CONFIG);
+      const c = access.getConfiguration();
+      return { supported: true, keySystem: access.keySystem, videoCapabilities: c.videoCapabilities, audioCapabilities: c.audioCapabilities, persistentState: c.persistentState, distinctiveIdentifier: c.distinctiveIdentifier };
+    }).then(r => (r && r.error) ? { supported: false, reason: r.error } : r);
+  }
+  return out;
+}
+
+async function userAgent() {
+  const out = { userAgent: navigator.userAgent, vendor: navigator.vendor, platform: navigator.platform };
+  const d = navigator.userAgentData;
+  if (!d) { out.userAgentData = null; return out; }
+  out.userAgentData = { brands: d.brands, mobile: d.mobile, platform: d.platform };
+  out.highEntropy = await attempt(() => d.getHighEntropyValues(
+    ["architecture", "bitness", "fullVersionList", "model", "platformVersion", "uaFullVersion", "wow64", "formFactors"]));
+  return out;
+}
+
+// Presence only, read from the global object: no call that could reach a server.
+// Each entry: name -> path, where the path is read from window.
+const PRESENCE = {
+  "window.chrome": "chrome",
+  "chrome.runtime": "chrome.runtime",
+  "chrome.app": "chrome.app",
+  "chrome.csi": "chrome.csi",
+  "chrome.loadTimes": "chrome.loadTimes",
+  "Web Bluetooth (navigator.bluetooth)": "navigator.bluetooth",
+  "WebUSB (navigator.usb)": "navigator.usb",
+  "WebHID (navigator.hid)": "navigator.hid",
+  "Web Serial (navigator.serial)": "navigator.serial",
+  "WebGPU (navigator.gpu)": "navigator.gpu",
+  "WebNN (navigator.ml)": "navigator.ml",
+  "WebXR (navigator.xr)": "navigator.xr",
+  "Translator": "Translator",
+  "LanguageDetector": "LanguageDetector",
+  "Summarizer": "Summarizer",
+  "Writer": "Writer",
+  "Rewriter": "Rewriter",
+  "Proofreader": "Proofreader",
+  "LanguageModel (Prompt API)": "LanguageModel",
+  "PaymentRequest": "PaymentRequest",
+  "Credential Management (navigator.credentials)": "navigator.credentials",
+  "PasswordCredential": "PasswordCredential",
+  "FedCM (IdentityCredential)": "IdentityCredential",
+  "FedCM login status (navigator.login)": "navigator.login",
+  "WebAuthn (PublicKeyCredential)": "PublicKeyCredential",
+  "Digital Credentials (DigitalCredential)": "DigitalCredential",
+  "Topics (document.browsingTopics)": "document.browsingTopics",
+  "Protected Audience (navigator.joinAdInterestGroup)": "navigator.joinAdInterestGroup",
+  "Protected Audience (navigator.runAdAuction)": "navigator.runAdAuction",
+  "Shared Storage (window.sharedStorage)": "sharedStorage",
+  "Attribution Reporting (window.attributionReporting)": "attributionReporting",
+  "Private State Tokens (document.hasPrivateToken)": "document.hasPrivateToken",
+  "Storage Access (document.requestStorageAccess)": "document.requestStorageAccess",
+  "Web Speech recognition (webkitSpeechRecognition)": "webkitSpeechRecognition",
+  "Web Speech recognition (SpeechRecognition)": "SpeechRecognition",
+  "speechSynthesis": "speechSynthesis",
+  "Push (PushManager)": "PushManager",
+  "Notifications": "Notification",
+  "Web Share (navigator.share)": "navigator.share",
+  "Document Picture-in-Picture": "documentPictureInPicture",
+  "File System Access (showOpenFilePicker)": "showOpenFilePicker",
+  "EyeDropper": "EyeDropper",
+  "Shape Detection (BarcodeDetector)": "BarcodeDetector",
+  "Compute Pressure (PressureObserver)": "PressureObserver",
+  "Window Management (getScreenDetails)": "getScreenDetails",
+  "Local Font Access (queryLocalFonts)": "queryLocalFonts",
+  "Media Session (navigator.mediaSession)": "navigator.mediaSession",
+  "Encrypted Media (MediaKeys)": "MediaKeys",
+  "WebCodecs (VideoDecoder)": "VideoDecoder",
+  "WebTransport": "WebTransport",
+};
+function lookup(path) {
+  let v = window;
+  for (const part of path.split(".")) {
+    if (v == null) return { present: false };
+    try { if (!(part in Object(v))) return { present: false }; v = v[part]; } catch (e) { return { present: false, error: String(e) }; }
+  }
+  return { present: v !== undefined && v !== null, type: typeof v };
+}
+function presence() {
+  const out = {};
+  for (const [name, path] of Object.entries(PRESENCE)) out[name] = lookup(path);
+  return out;
+}
+
+// Local answers only: availability() reports without downloading a model, and
+// requestAdapter() asks the local GPU stack.
+async function details() {
+  const out = {};
+  for (const name of ["Translator", "LanguageDetector", "Summarizer", "Writer", "Rewriter", "Proofreader", "LanguageModel"]) {
+    const api = window[name];
+    if (!api || typeof api.availability !== "function") continue;
+    const opts = name === "Translator" ? { sourceLanguage: "en", targetLanguage: "fr" } : {};
+    out[name + ".availability()"] = await attempt(() => api.availability(opts));
+  }
+  if (navigator.gpu) {
+    out["navigator.gpu.requestAdapter()"] = await attempt(async () => {
+      const a = await navigator.gpu.requestAdapter();
+      if (!a) return null;
+      const info = a.info || {};
+      return { vendor: info.vendor, architecture: info.architecture, isFallbackAdapter: a.isFallbackAdapter ?? info.isFallbackAdapter };
+    });
+  }
+  if (window.speechSynthesis) out["speechSynthesis.getVoices().length"] = speechSynthesis.getVoices().length;
+  out["chrome keys"] = window.chrome ? Object.keys(window.chrome).sort() : null;
+  return out;
+}
+
+function row(table, cells, cls) {
+  const tr = table.insertRow();
+  cells.forEach((c, i) => { const td = tr.insertCell(); td.textContent = c; if (i === 1 && cls) td.className = cls; });
+}
+
+(async () => {
+  const result = { page: "p10", version: 1, generatedAt: new Date().toISOString() };
+  result.userAgent = await attempt(userAgent);
+  result.media = await attempt(media);
+  result.eme = await attempt(eme);
+  result.presence = await attempt(presence);
+  // Not under one timeout: each of its calls has its own.
+  result.details = await details().catch(err);
+
+  const pre = document.getElementById("p10");
+  pre.textContent = JSON.stringify(result, null, 2);
+  pre.dataset.done = "true";
+  window.__P10_RESULT__ = result;
+
+  const t = document.getElementById("summary");
+  const fv = result.userAgent.highEntropy && result.userAgent.highEntropy.fullVersionList;
+  row(t, ["Full version list", fv ? fv.map(b => b.brand + " " + b.version).join(", ") : "(none)"]);
+  for (const [name, m] of Object.entries(result.media || {})) {
+    const ok = m.mediaSource === true;
+    row(t, [name, "MSE " + m.mediaSource + " · canPlayType " + m.canPlayType], ok ? "yes" : "no");
+  }
+  for (const [ks, r] of Object.entries(result.eme || {})) row(t, ["EME " + ks, r.supported ? "supported" : "refused: " + r.reason], r.supported ? "yes" : "no");
+  document.getElementById("status").textContent = "Done. The full report is the JSON below.";
+})();
+</script>
+</body>
+</html>
