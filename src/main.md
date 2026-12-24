@@ -2289,7 +2289,9 @@ listed ("Save As").
 A download macOS refused Mako the folder for (`ui::DownloadFailure::NotAllowed`,
 B134) is failed in the list with its reason, and also said in a notice
 (`ui::NoticeKind::DownloadNotAllowed`), with the button that opens the
-place where the user allows Mako: the list says what happened to that
+place where the user allows Mako; so is one that ended while macOS
+was still asking about its folder (`ui::DownloadFailure::Unanswered`,
+`ui::NoticeKind::DownloadUnanswered`). The list says what happened to that
 download, and the notice how to go on. It is posted once a download, as
 the list's item changes to failed; the wrapper's later report of the
 same end changes nothing, and so posts nothing.
@@ -2297,13 +2299,18 @@ same end changes nothing, and so posts nothing.
 ```rust
 impl Browser {
     fn download_changed(&mut self, id: u64, event: ui::DownloadEvent) {
-        let refused = match &event {
-            ui::DownloadEvent::Failed(ui::DownloadFailure::NotAllowed(folder)) => Some(folder.clone()),
+        let notice = match &event {
+            ui::DownloadEvent::Failed(ui::DownloadFailure::NotAllowed(folder)) => {
+                Some(ui::NoticeKind::DownloadNotAllowed(folder.clone()))
+            }
+            ui::DownloadEvent::Failed(ui::DownloadFailure::Unanswered(folder)) => {
+                Some(ui::NoticeKind::DownloadUnanswered(folder.clone()))
+            }
             _ => None,
         };
         if self.ui.downloads.apply(id, event) {
-            if let Some(folder) = refused {
-                self.notify(ui::NoticeKind::DownloadNotAllowed(folder));
+            if let Some(kind) = notice {
+                self.notify(kind);
             }
             self.push_downloads();
             self.push_bar();

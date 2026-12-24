@@ -3896,6 +3896,17 @@ Today's kinds:
   in the folder again), so Dismiss is its way out. It is an event's: the
   next download looks again, and goes ahead once allowed; refusals merge
   as identical notices do. Only macOS makes it.
+- **`DownloadUnanswered`**: a download ended while macOS was still
+  asking the user whether Mako may use its folder
+  (`DownloadFailure::Unanswered`): WebKit gives up on a request whose
+  file isn't decided (a Mac run of 2026-12-24 saw it time out, -1001,
+  after about a minute). It names the folder and has the same two
+  answers as `DownloadNotAllowed`, for the same reasons. Open System
+  Settings is offered here too because the question it was waiting on
+  may be out of sight (behind a window, or on another space) or already
+  gone, and System Settings is the one place sure to hold the answer;
+  without it the user would know only that the download failed. Only
+  macOS makes it.
 
 A kind with a condition tells of a state, so one of it is open at a
 time: adding another while one is open adds nothing (`Notices::add`).
@@ -3935,6 +3946,7 @@ pub enum NoticeKind {
     TableNotSorted(String),
     TableNotFiltered(String),
     DownloadNotAllowed(String),
+    DownloadUnanswered(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -4010,6 +4022,7 @@ impl NoticeKind {
             NoticeKind::TableNotSorted(_) => "A table couldn't be sorted",
             NoticeKind::TableNotFiltered(_) => "A table couldn't be filtered",
             NoticeKind::DownloadNotAllowed(_) => "A download wasn't allowed",
+            NoticeKind::DownloadUnanswered(_) => "A download ended while macOS asked",
         }
     }
 
@@ -4038,6 +4051,9 @@ impl NoticeKind {
             NoticeKind::DownloadNotAllowed(folder) => format!(
                 "Mako isn't allowed to save to {folder}. Allow Mako in System Settings, Privacy & Security, Files and Folders, then download again."
             ),
+            NoticeKind::DownloadUnanswered(folder) => format!(
+                "The download ended while macOS was asking whether Mako may save to {folder}. Answer macOS's question, or allow Mako in System Settings, Privacy & Security, Files and Folders, then download again."
+            ),
         }
     }
 
@@ -4047,7 +4063,9 @@ impl NoticeKind {
             NoticeKind::PasswordRefused => &[NoticeAction::Settings],
             NoticeKind::SettingMissing(_) => &[NoticeAction::KeepSafe, NoticeAction::UseDefault],
             NoticeKind::FileLinkAsk { .. } => &[NoticeAction::OpenLink, NoticeAction::Dismiss],
-            NoticeKind::DownloadNotAllowed(_) => &[NoticeAction::PrivacySettings, NoticeAction::Dismiss],
+            NoticeKind::DownloadNotAllowed(_) | NoticeKind::DownloadUnanswered(_) => {
+                &[NoticeAction::PrivacySettings, NoticeAction::Dismiss]
+            }
             _ => &[],
         }
     }
@@ -4089,7 +4107,8 @@ impl NoticeKind {
             | NoticeKind::FileLinkAsk { .. }
             | NoticeKind::TableNotSorted(_)
             | NoticeKind::TableNotFiltered(_)
-            | NoticeKind::DownloadNotAllowed(_) => SettingsTab::General,
+            | NoticeKind::DownloadNotAllowed(_)
+            | NoticeKind::DownloadUnanswered(_) => SettingsTab::General,
         }
     }
 
@@ -4137,6 +4156,7 @@ impl NoticeKind {
             NoticeKind::TableNotSorted(_) => "table-not-sorted",
             NoticeKind::TableNotFiltered(_) => "table-not-filtered",
             NoticeKind::DownloadNotAllowed(_) => "download-not-allowed",
+            NoticeKind::DownloadUnanswered(_) => "download-unanswered",
         }
     }
 }
@@ -6392,9 +6412,10 @@ run, as `DownloadEvent`s:
 
 - `Started`: the engine has begun a download;
 - `Saving`: it decided the file the download is saved to;
-- `Named`: the name the site suggested, for a download that ended before
-  any file was decided (macOS refused Mako the folder): the item shows
-  that name, and no path, since none was ever its file;
+- `Named`: the name the site suggested, for a download whose file isn't
+  decided yet (on macOS, while its folder is asked about): the item shows
+  that name, and no path, since none is its file yet, and none ever is
+  if it ends so;
 - `Progress`: how many bytes have arrived, and of how many, if the server
   said;
 - `State`: it was paused or runs again (macOS), or it ended: finished,
@@ -6441,12 +6462,21 @@ with Resume where it gave resume data, since freeing space and resuming
 can then work.
 
 `ended_early` is the rule a download WebKit ended early follows, given
+the folder macOS is still being asked about for it (`asking`, if its
+file isn't decided yet: `wrapper/macos.md`, "The folder's permission"),
 the failure its error maps to (if any) and whether WebKit gave resume
-data: a failure the list says in words ends it failed, with the reason,
-even with resume data; otherwise resume data pauses it (D128); otherwise
-it ends as the engine reports. The macOS wrapper takes its answer
-before anything pauses the download, so a start failure that arrives
-with resume data is never paused.
+data. A download that ended while its folder was still being asked
+about failed because of that wait, whatever WebKit's error (a Mac run
+of 2026-12-24 saw a timeout, -1001, with no resume data), and nothing
+was written: it fails as `Unanswered`, which says so and names the
+folder, rather than with a bare Failed or a guess at the error. The
+reason says the download ended, not that it timed out, since another
+error could end it in that wait just the same. Otherwise a failure the
+list says in words ends it failed, with the reason, even with resume
+data; otherwise resume data pauses it (D128); otherwise it ends as the
+engine reports. The macOS wrapper takes its answer before anything
+pauses the download, so a start failure that arrives with resume data
+is never paused.
 
 macOS can also refuse Mako itself the folder: the Downloads, Desktop and
 Documents folders, removable and network volumes, are its privacy
@@ -6471,6 +6501,7 @@ list's line is narrow, and the file's path is the item's own.
 pub enum DownloadFailure {
     Unwritable,
     NotAllowed(String),
+    Unanswered(String),
 }
 
 impl DownloadFailure {
@@ -6478,13 +6509,19 @@ impl DownloadFailure {
         match self {
             DownloadFailure::Unwritable => "The file couldn't be saved in the downloads folder.".to_string(),
             DownloadFailure::NotAllowed(folder) => format!("Mako isn't allowed to save to {folder}."),
+            DownloadFailure::Unanswered(folder) => {
+                format!("The download ended while macOS was asking whether Mako may save to {folder}.")
+            }
         }
     }
 
     pub fn from_folder_check(folder: &std::path::Path, error: &std::io::Error) -> Option<DownloadFailure> {
         const EPERM: i32 = 1;
-        let name = folder.file_name().map_or_else(|| folder.display().to_string(), |n| n.to_string_lossy().into_owned());
-        (error.raw_os_error() == Some(EPERM)).then_some(DownloadFailure::NotAllowed(name))
+        (error.raw_os_error() == Some(EPERM)).then(|| DownloadFailure::NotAllowed(DownloadFailure::folder_name(folder)))
+    }
+
+    pub fn folder_name(folder: &std::path::Path) -> String {
+        folder.file_name().map_or_else(|| folder.display().to_string(), |n| n.to_string_lossy().into_owned())
     }
 
     pub fn from_webkit(domain: &str, code: i64) -> Option<DownloadFailure> {
@@ -6503,11 +6540,12 @@ pub enum EndedEarly {
     AsReported,
 }
 
-pub fn ended_early(failure: Option<DownloadFailure>, resumable: bool) -> EndedEarly {
-    match failure {
-        Some(failure) => EndedEarly::Failed(failure),
-        None if resumable => EndedEarly::Paused,
-        None => EndedEarly::AsReported,
+pub fn ended_early(asking: Option<&str>, failure: Option<DownloadFailure>, resumable: bool) -> EndedEarly {
+    match (asking, failure) {
+        (Some(folder), _) => EndedEarly::Failed(DownloadFailure::Unanswered(folder.to_string())),
+        (None, Some(failure)) => EndedEarly::Failed(failure),
+        (None, None) if resumable => EndedEarly::Paused,
+        (None, None) => EndedEarly::AsReported,
     }
 }
 ```

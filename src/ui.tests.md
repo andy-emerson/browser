@@ -7034,6 +7034,7 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::TableNotSorted("t".into()),
         NoticeKind::TableNotFiltered("t".into()),
         NoticeKind::DownloadNotAllowed("Downloads".into()),
+        NoticeKind::DownloadUnanswered("Downloads".into()),
     ];
     let which = |k: &NoticeKind| match k {
         NoticeKind::TrustAtLaunch => 0,
@@ -7049,8 +7050,9 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::TableNotSorted(_) => 10,
         NoticeKind::TableNotFiltered(_) => 11,
         NoticeKind::DownloadNotAllowed(_) => 12,
+        NoticeKind::DownloadUnanswered(_) => 13,
     };
-    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..13).collect::<Vec<_>>(), "one of each kind");
+    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..14).collect::<Vec<_>>(), "one of each kind");
     let mut checked = 0;
     for kind in every.iter().filter(|k| k.actions().contains(&NoticeAction::Settings)) {
         let want = match kind {
@@ -10703,11 +10705,58 @@ or a cut connection with resume data stops being paused.
 #[test]
 fn a_start_failure_with_resume_data_fails_and_is_not_paused() {
     let start = DownloadFailure::from_webkit("NSURLErrorDomain", -3000);
-    assert_eq!(ended_early(start.clone(), true), EndedEarly::Failed(DownloadFailure::Unwritable));
-    assert_eq!(ended_early(start, false), EndedEarly::Failed(DownloadFailure::Unwritable));
+    assert_eq!(ended_early(None, start.clone(), true), EndedEarly::Failed(DownloadFailure::Unwritable));
+    assert_eq!(ended_early(None, start, false), EndedEarly::Failed(DownloadFailure::Unwritable));
     let cut = DownloadFailure::from_webkit("NSURLErrorDomain", -1005);
-    assert_eq!(ended_early(cut.clone(), true), EndedEarly::Paused);
-    assert_eq!(ended_early(cut, false), EndedEarly::AsReported);
+    assert_eq!(ended_early(None, cut.clone(), true), EndedEarly::Paused);
+    assert_eq!(ended_early(None, cut, false), EndedEarly::AsReported);
+}
+```
+
+A download WebKit ends while macOS is still being asked about its
+folder (the Mac run of 2026-12-24: nobody answered, and WebKit timed
+the request out, -1001, with no resume data) failed because of that
+wait: it is failed as `Unanswered`, naming the folder, whatever the
+error and whether or not resume data came, never a bare Failed or
+paused. Its reason says it ended while macOS asked, not that it timed
+out, and its notice offers System Settings and a way out. Once the
+question is answered (no folder being asked about), the same errors
+follow the rule above. This fails if the wait is weighed after the
+error (the timeout would be a bare Failed again, or a cut connection
+paused with no file), if the reason or notice loses the folder, or if
+the notice loses its way to System Settings.
+
+```rust
+#[test]
+fn a_download_ended_while_its_folder_was_asked_about_says_so() {
+    let unanswered = EndedEarly::Failed(DownloadFailure::Unanswered("Downloads".into()));
+    let timeout = DownloadFailure::from_webkit("NSURLErrorDomain", -1001);
+    assert_eq!(timeout, None, "control: a timeout is no failure of its own");
+    assert_eq!(ended_early(Some("Downloads"), timeout.clone(), false), unanswered);
+    assert_eq!(ended_early(Some("Downloads"), None, true), unanswered, "resume data or not");
+    assert_eq!(ended_early(Some("Downloads"), Some(DownloadFailure::Unwritable), true), unanswered);
+    assert_eq!(ended_early(None, timeout, false), EndedEarly::AsReported, "answered: as before");
+    assert_eq!(
+        DownloadFailure::Unanswered("Downloads".into()).reason(),
+        "The download ended while macOS was asking whether Mako may save to Downloads."
+    );
+    assert_eq!(DownloadFailure::folder_name(std::path::Path::new("/Users/a/Downloads")), "Downloads");
+
+    let mut list = DownloadList::default();
+    list.apply(1, DownloadEvent::Started);
+    list.apply(1, DownloadEvent::Named("report.pdf".into()));
+    assert!(list.apply(1, DownloadEvent::Failed(DownloadFailure::Unanswered("Downloads".into()))));
+    assert!(!list.apply(1, DownloadEvent::Failed(DownloadFailure::NotAllowed("Downloads".into()))), "a late answer changes nothing");
+    let item = &list.state(true).items[0];
+    assert_eq!((item.name.as_deref(), item.path.as_deref(), item.state), (Some("report.pdf"), None, DownloadState::Failed));
+    assert_eq!(item.reason.as_deref(), Some("The download ended while macOS was asking whether Mako may save to Downloads."));
+
+    let kind = NoticeKind::DownloadUnanswered("Downloads".into());
+    assert_eq!(kind.title(), "A download ended while macOS asked");
+    assert!(kind.detail().starts_with("The download ended while macOS was asking whether Mako may save to Downloads."));
+    assert!(kind.detail().contains("System Settings, Privacy & Security, Files and Folders"));
+    assert_eq!(kind.actions(), &[NoticeAction::PrivacySettings, NoticeAction::Dismiss]);
+    assert!(!kind.has_condition());
 }
 ```
 

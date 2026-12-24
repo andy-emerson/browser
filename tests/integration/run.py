@@ -22123,7 +22123,9 @@ def scenario_logind_wake():
 #            without its "d"). Linux (wrapper/linux.md): {id, domain,
 #            code, message}, code null outside WebKitDownloadError. macOS
 #            (wrapper/macos.md, the manual check): {id, domain, code,
-#            resume-data}, id null for a download no longer followed.
+#            resume-data, asking}, id null for a download no longer
+#            followed, asking the folder macOS was still being asked
+#            about (null once answered).
 #   bar-rects {label, items}
 #            logged in answer to the step ["bar-rects", label]: pane-rects'
 #            script (main.md, "Live steps") run in the bar's view, so items
