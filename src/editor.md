@@ -27,8 +27,8 @@ that (`PageText::answer`).
 **The document never touches disk.** Nothing here reads or writes a file:
 the text comes in as the bytes main had read on the view's reader
 (`Buffer::from_file`) and goes out as a string. Saving is Save As
-through the system's panel, never over the file opened (D226), which is
-not this module's (`main.md`, "Save As").
+through the system's panel, which may replace the file opened (D285), and
+is not this module's (`main.md`, "Save As").
 
 **The cap** is the viewer's (`markdown::MAX_BYTES`, 4 MiB, of UTF-8): the
 viewer shows no file larger, and the editor holds no text larger, so
@@ -272,7 +272,7 @@ marks nothing of this one's saved, however its revisions compare. The edits are 
 revision a successful save wrote (`saved`), so a save that
 succeeds after a later one doesn't make the later one's edits unsaved
 again, and an edit made while a save runs is still unsaved when it
-ends. A failed or refused save changes nothing. Undoing every edit is more
+ends. A failed save changes nothing. Undoing every edit is more
 edits: the text is the file's again, but nothing compares them, so it is
 unsaved, as a text editor's document is after typing and deleting.
 

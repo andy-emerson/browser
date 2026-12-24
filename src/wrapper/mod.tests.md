@@ -630,8 +630,8 @@ fn a_closed_reader_ends_once_its_read_returns() {
 ## A Markdown page's Save As
 
 A Markdown page's text saved where the user chose (`save_as`) is
-written all or nothing, never over the file the page opened, with the
-permission bits of the file it replaces or else the original's, read from
+written all or nothing, the file the page opened included and through a
+symbolic link to its target, with the permission bits of the file it replaces or else the original's, read from
 the file afresh when the file isn't being edited, and always ends. Each
 test has a folder of its own (`Folder`, above). `listing` is a folder's
 names, hidden ones included, sorted.
@@ -689,46 +689,89 @@ without an answer.
 fn a_panicking_write_leaves_no_file_and_its_save_ends() {
     let folder = Folder::with("write-panics", &[]);
     let path = folder.0.join("notes.md");
-    let ended = unpanicked(|| write_replacing(&path, 0o644, |_| panic!("the write")).map_err(Unwritten::Failed));
-    assert_eq!(ended, Err(Unwritten::Failed("The save stopped.".to_string())));
+    let ended = unpanicked(|| write_replacing(&path, 0o644, |_| panic!("the write")));
+    assert_eq!(ended, Err("The save stopped.".to_string()));
     assert_eq!(listing(&folder.0), Vec::<String>::new());
 }
 ```
 
-The refusal rule: Save As never writes the file the page opened. The
-same path, a symbolic link to it, a path through a symbolically linked
-folder and a hard link to it are each refused (`Unwritten::TheOpenFile`),
-and the original is unchanged byte for byte. A different file, even one
-with the same bytes, and a new name beside the original are written. A
-new document has no file of its own, so nothing is refused for it. Fails
-if the check compares the paths as given, or only canonical paths (a hard
-link), or refuses a file that only looks the same.
+Save As replaces the file the page opened (D285): the same path, a path
+through a symbolically linked folder and a hard link to it are each
+written with the new text, whole, and nothing hidden is left beside it. A
+hard link chosen is replaced under its own name, so the original's name
+keeps the old text: the safe save's known limit. A different file and a
+new name beside the original are written, and leave the original as it
+was. Fails if the opened file is refused, or if a hard link's other name
+is changed in place (a write that isn't the rename).
 
 ```rust
 #[test]
-fn save_as_never_writes_the_file_the_page_opened() {
-    let notes = Folder::with("refused", &["notes.md"]);
+fn save_as_replaces_the_file_the_page_opened() {
+    let notes = Folder::with("replaced", &["notes.md"]);
     let file = notes.0.join("notes.md");
-    std::fs::write(&file, b"# One\r\n").unwrap();
     let reach = reach_of(&file);
-    let elsewhere = Folder::with("refused-links", &[]);
-    std::os::unix::fs::symlink(&file, elsewhere.0.join("link.md")).unwrap();
+    let elsewhere = Folder::with("replaced-links", &[]);
     std::os::unix::fs::symlink(&notes.0, elsewhere.0.join("folder")).unwrap();
-    std::fs::hard_link(&file, elsewhere.0.join("hard.md")).unwrap();
-    std::fs::write(elsewhere.0.join("copy.md"), b"# One\r\n").unwrap();
-    let edited = || SaveText::Edited(b"# Two\n".to_vec());
-    for same in [file.clone(), elsewhere.0.join("link.md"), elsewhere.0.join("folder").join("notes.md"), elsewhere.0.join("hard.md")] {
-        assert_eq!(save_to(&same, edited(), &reach), Err(Unwritten::TheOpenFile), "{same:?}");
-        assert_eq!(std::fs::read(&file).unwrap(), b"# One\r\n", "the original is unchanged ({same:?})");
+    for (i, same) in [file.clone(), elsewhere.0.join("folder").join("notes.md")].into_iter().enumerate() {
+        std::fs::write(&file, b"# One\r\n").unwrap();
+        let text = format!("# Two {i}\n");
+        assert_eq!(save_to(&same, SaveText::Edited(text.clone().into_bytes()), &reach), Ok(8), "{same:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), text.as_bytes(), "the opened file holds the new text ({same:?})");
     }
     assert_eq!(listing(&notes.0), ["notes.md"], "nothing hidden is left beside it");
-    assert_eq!(save_to(&elsewhere.0.join("copy.md"), edited(), &reach), Ok(6), "a different file with the same bytes");
-    assert_eq!(std::fs::read(elsewhere.0.join("copy.md")).unwrap(), b"# Two\n");
+    std::fs::write(&file, b"# One\r\n").unwrap();
+    std::fs::hard_link(&file, elsewhere.0.join("hard.md")).unwrap();
+    assert_eq!(save_to(&elsewhere.0.join("hard.md"), SaveText::Edited(b"# Hard\n".to_vec()), &reach), Ok(7));
+    assert_eq!(std::fs::read(elsewhere.0.join("hard.md")).unwrap(), b"# Hard\n", "the name chosen is replaced");
+    assert_eq!(std::fs::read(&file).unwrap(), b"# One\r\n", "the other hard link keeps the old text");
+    let edited = || SaveText::Edited(b"# New\n".to_vec());
     assert_eq!(save_to(&notes.0.join("other.md"), edited(), &reach), Ok(6), "a new name beside it");
-    assert_eq!(std::fs::read(&file).unwrap(), b"# One\r\n");
+    assert_eq!(std::fs::read(notes.0.join("other.md")).unwrap(), b"# New\n");
+    assert_eq!(std::fs::read(&file).unwrap(), b"# One\r\n", "and the original as it was");
     let new = viewer::markdown::Reach::new_document();
-    assert_eq!(opened(&new), None);
-    assert_eq!(save_to(&notes.0.join("Untitled.md"), edited(), &new), Ok(6), "a new document refuses nothing");
+    assert_eq!(save_to(&notes.0.join("Untitled.md"), edited(), &new), Ok(6), "a new document's save");
+}
+```
+
+A symbolic link chosen is written through (D292): the link stays a link,
+to the same file, and that file holds the new text with its own
+permission bits; a link of links, a relative link and a link to nothing
+(whose file the save makes) are followed the same way, and a loop of
+links writes nothing. Fails if the rename replaces the link with a plain
+file, if a relative link is read from the wrong folder, or if a loop
+spins or writes.
+
+```rust
+#[test]
+fn save_as_over_a_symbolic_link_writes_its_target() {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+    let notes = Folder::with("link-target", &["notes.md"]);
+    let file = notes.0.join("notes.md");
+    std::fs::write(&file, b"# One\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let links = Folder::with("link-names", &[]);
+    let link = links.0.join("link.md");
+    symlink(&file, &link).unwrap();
+    symlink("link.md", links.0.join("again.md")).unwrap();
+    let is_link = |p: &Path| std::fs::symlink_metadata(p).unwrap().file_type().is_symlink();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    for (chosen, text) in [(&link, b"# Two\n"), (&links.0.join("again.md"), b"# Six\n")] {
+        assert_eq!(save_to(chosen, SaveText::Edited(text.to_vec()), &reach_of(&link)), Ok(6), "{chosen:?}");
+        assert!(is_link(&link), "the link is still a link ({chosen:?})");
+        assert_eq!(std::fs::read_link(&link).unwrap(), file, "to the same file");
+        assert_eq!(std::fs::read(&file).unwrap(), text, "whose text is new");
+        assert_eq!(mode(&file), 0o640, "with its own permission bits");
+    }
+    assert_eq!(listing(&notes.0), ["notes.md"], "nothing hidden is left beside the target");
+    assert_eq!(listing(&links.0), ["again.md", "link.md"], "nor beside the links");
+    symlink("gone.md", links.0.join("dangling.md")).unwrap();
+    assert_eq!(save_to(&links.0.join("dangling.md"), SaveText::Edited(b"# Made\n".to_vec()), &reach_of(&file)), Ok(7));
+    assert!(is_link(&links.0.join("dangling.md")));
+    assert_eq!(std::fs::read(links.0.join("gone.md")).unwrap(), b"# Made\n", "a link to nothing makes its file");
+    symlink("loop-b.md", links.0.join("loop-a.md")).unwrap();
+    symlink("loop-a.md", links.0.join("loop-b.md")).unwrap();
+    assert!(save_to(&links.0.join("loop-a.md"), SaveText::Edited(b"# No\n".to_vec()), &reach_of(&file)).is_err());
+    assert_eq!(listing(&links.0), ["again.md", "dangling.md", "gone.md", "link.md", "loop-a.md", "loop-b.md"], "a loop writes nothing");
 }
 ```
 
@@ -752,7 +795,7 @@ save: a change to the file shows in the next save. A new file has the
 original's permission bits, a private note's 0600 as its own, not a new
 file's default; a file replaced keeps its own (0644 here). Fails if the
 copy of a 0600 file is readable by others (L2), or if a replaced file
-takes the original's bits.
+takes the original's bits. The opened file, saved over, keeps its own.
 
 ```rust
 #[test]
@@ -779,7 +822,11 @@ fn a_files_save_reads_it_afresh_with_its_permissions() {
     assert_eq!(save_to(&first, SaveText::Edited(b"# Three\n".to_vec()), &reach), Ok(8));
     assert_eq!(std::fs::read(&first).unwrap(), b"# Three\n");
     assert_eq!(listing(&out.0), ["kept.md", "notes.md"], "nothing hidden left");
-    assert_eq!(std::fs::read(&file).unwrap(), b"# Two\r\n", "the original is never written");
+    assert_eq!(std::fs::read(&file).unwrap(), b"# Two\r\n", "the original is as it was");
+    assert_eq!(save_to(&file, SaveText::Edited(b"# Four\n".to_vec()), &reach), Ok(7));
+    assert_eq!(std::fs::read(&file).unwrap(), b"# Four\n");
+    assert_eq!(mode(&file), 0o600, "the opened file, replaced, keeps its own bits");
+    assert_eq!(listing(&notes.0), ["notes.md"]);
 }
 ```
 

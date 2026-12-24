@@ -39726,9 +39726,6 @@ def scenario_markdown_judged_doc():
           seen.get("judged text"))
 
 
-SAVE_REFUSED = "Save As can't replace the file you opened; choose another name or folder."
-
-
 def ed_notice(st, entry, want, what):
     """Reads `entry`'s editor bar until its notice's words are `want` (a
     poll: the bar's words change with no event of their own). Returns what
@@ -39742,31 +39739,36 @@ def ed_notice(st, entry, want, what):
 
 
 def scenario_markdown_save_as():
-    """Save As… (D226 as the Human changed it on 2026-12-19: saving is
-    Save As through the system's panel, never over the file opened; E9;
-    L2: a copy keeps a private original's permission bits).
+    """Save As… (D281: saving is Save As through the system's panel; D285:
+    it may replace the file opened, after the panel's warning; D292: a
+    symbolic link is written through to its target; E9; L2: a copy keeps a
+    private original's permission bits).
 
     The downloads folder is $HOME/Downloads, which holds notes.md itself,
-    written with CRLF lines and private (0600): the original, which Mako
-    must never write. $HOME/Saved holds link.md, a symbolic link to it.
-    The save panel's hook (MAKO_TEST_SAVE_CHOICE) answers in turn: as
-    proposed ("*"), link.md, a cancel, Saved/notes.md, Saved/changed.md,
-    Saved/notes.md again; then the real panel shows.
+    written with CRLF lines and private (0600): the original. $HOME/Saved
+    holds link.md, a symbolic link to it. The save panel's hook
+    (MAKO_TEST_SAVE_CHOICE) answers in turn: as proposed ("*", the
+    original), link.md, a cancel, Saved/notes.md, Saved/changed.md,
+    Saved/notes.md again, the original again; then the real panel shows.
 
     1. notes.md typed, in Preview, unedited: the bar's button reads
        "Save As…" and acts. Clicked: the panel is asked to start in the
        downloads folder with notes.md, and its proposal, the original
-       itself, is refused: nothing written, the bar says why.
-    2. Clicked: link.md, a link to the original: refused the same way.
+       itself, is replaced (a new file under its name) with its own bytes,
+       still 0600; the bar says nothing.
+    2. Clicked: link.md, a link to the original: the original is replaced
+       again, through the link, which is still a link to it.
     3. Clicked: Cancel: nothing written.
     4. Clicked: Saved/notes.md: the original's bytes exactly (the line
-       endings put back), 0600 as the original is; the bar's notice gone.
+       endings put back), 0600 as the original is.
     5. The file is changed on disk; Ctrl+R renders it; Ctrl+S: Saved/
        changed.md holds the changed bytes.
     6. Edit, a line typed, the ☰ menu's File, Save As…: Saved/notes.md
        replaced by the edited text with CRLF lines, and the edits are
        saved (unsaved-wrote).
-    7. Downloads holds only the original, as the test left it: no copy.
+    7. Another line typed, Ctrl+S: the original replaced by the edited
+       text with CRLF lines, still 0600, and the edits are saved.
+       Downloads holds only the original: no copy, nothing hidden.
     8. Ctrl+S once more: the real GTK save panel, transient for the
        browser's window; its name replaced by real.md, Return: the text is
        written to Downloads/real.md.
@@ -39780,12 +39782,14 @@ def scenario_markdown_save_as():
     original = b"# Notes\r\n\r\nOne.\r\n"
     changed = b"# Notes\r\n\r\nOne.\r\nChanged.\r\n"
     edited = b"# Notes\r\n\r\nOne.\r\nChanged.\r\nTwo.\r\n"
+    edited_more = b"# Notes\r\n\r\nOne.\r\nChanged.\r\nTwo.\r\nThree.\r\n"
     notes = folder / "notes.md"
     notes.write_bytes(original)
     notes.chmod(0o600)
-    (saved / "link.md").symlink_to(notes)
+    link = saved / "link.md"
+    link.symlink_to(notes)
     url = "file://" + str(notes)
-    choices = ["*", str(saved / "link.md"), "", str(saved / "notes.md"), str(saved / "changed.md"), str(saved / "notes.md")]
+    choices = ["*", str(link), "", str(saved / "notes.md"), str(saved / "changed.md"), str(saved / "notes.md"), "*"]
     seen = {}
 
     def ended(after, what):
@@ -39793,6 +39797,12 @@ def scenario_markdown_save_as():
 
     def panels():
         return xdo("search", "--onlyvisible", "--name", "^Save As$").split()
+
+    def state():
+        """The original as it is now: its file's number on the disk, bytes
+        and permission bits."""
+        st = notes.stat()
+        return st.st_ino, notes.read_bytes(), oct(st.st_mode & 0o777)
 
     def drive(st):
         wid = window_id()
@@ -39803,12 +39813,16 @@ def scenario_markdown_save_as():
         try:
             button = ed_items(st, "e1", "the bar").get("button#save-as") or {}
             seen["button"] = (button.get("text"), button.get("disabled"))
+            seen["before"] = state()
             t = ed_click(st, wid, "e1", "button#save-as", "Save As…: the proposal")
             seen["asked"] = t and logged(is_event("save-as-asked", entry="e1"), "the panel asked", after=t)
             seen["proposal"] = t and ended(t, "the proposal's end")
-            seen["proposal notice"] = ed_notice(st, "e1", SAVE_REFUSED, "the bar after the refusal")
+            seen["proposal notice"] = ed_notice(st, "e1", "", "the bar after replacing the original")
+            seen["after proposal"] = state()
             t = ed_click(st, wid, "e1", "button#save-as", "Save As…: the link")
             seen["link"] = t and ended(t, "the link's end")
+            seen["after link"] = state()
+            seen["link kept"] = link.is_symlink() and link.resolve() == notes.resolve()
             t = ed_click(st, wid, "e1", "button#save-as", "Save As…: Cancel")
             seen["cancel"] = t and logged(is_event("save-as-chosen", entry="e1", path=None), "the cancel taken", after=t)
             watch_on(time.time(), 0.5)  # the subject: a cancel writes nothing
@@ -39839,6 +39853,14 @@ def scenario_markdown_save_as():
             t = click_at(wid, r)
             seen["menu"] = ended(t, "the menu's Save As…")
             seen["menu wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the save told to the text", after=t)
+            xdo("type", "Three.")
+            xdo("key", "Return")
+            ed_wait_text(st, "e1", "# Notes\n\nOne.\nChanged.\nTwo.\nThree.\n", "another typed line")
+            t = time.time()
+            xdo("key", "ctrl+s")
+            seen["over"] = ended(t, "Ctrl+S: the original, edited")
+            seen["over wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the save told to the text", after=t)
+            seen["after over"] = state()
             seen["downloads"] = sorted(p.name for p in folder.iterdir())
             t = time.time()
             xdo("key", "ctrl+s")
@@ -39875,14 +39897,20 @@ def scenario_markdown_save_as():
     check(f"{label}: the bar's button reads Save As… and acts", seen.get("button") == ("Save As…", False), seen.get("button"))
     check(f"{label}: the panel starts in the downloads folder, with the file's own name",
           (detail("asked").get("folder"), detail("asked").get("name")) == (str(folder), "notes.md"), detail("asked"))
-    check(f"{label}: the panel's proposal, the file itself, is refused, and the bar says why",
-          detail("proposal").get("refused") is True and seen.get("proposal notice") == SAVE_REFUSED,
-          (detail("proposal"), seen.get("proposal notice")))
-    check(f"{label}: a symbolic link to the file is refused too", detail("link").get("refused") is True, detail("link"))
+    before, proposal, through = seen.get("before"), seen.get("after proposal"), seen.get("after link")
+    check(f"{label}: the panel's proposal, the original itself, is replaced by a new file of its own bytes, still 0600, "
+          "and the bar says nothing",
+          detail("proposal").get("ok") is True and seen.get("proposal notice") == "" and bool(before) and bool(proposal)
+          and proposal[0] != before[0] and proposal[1:] == (original, "0o600"),
+          (detail("proposal"), seen.get("proposal notice"), before, proposal))
+    check(f"{label}: a symbolic link to the original is written through: the original replaced again, the link kept",
+          detail("link").get("ok") is True and bool(proposal) and bool(through) and through[0] != proposal[0]
+          and through[1:] == (original, "0o600") and seen.get("link kept") is True,
+          (detail("link"), through, seen.get("link kept")))
     check(f"{label}: Cancel writes nothing", bool(seen.get("cancel")) and seen.get("after cancel") == [], seen.get("after cancel"))
     first, other = saved / "notes.md", saved / "changed.md"
     content = lambda p: p.exists() and p.read_bytes()
-    check(f"{label}: a file chosen elsewhere is written with the original's bytes, and the bar's notice goes",
+    check(f"{label}: a file chosen elsewhere is written with the original's bytes, and the bar's notice stays empty",
           detail("first").get("ok") is True and seen.get("first notice") == "" and seen.get("downloads") is not None,
           (detail("first"), seen.get("first notice")))
     check(f"{label}: Reload renders the file, changed on disk", bool(seen.get("reload")), seen.get("reload"))
@@ -39891,13 +39919,17 @@ def scenario_markdown_save_as():
           "edits are saved", content(first) == edited and detail("menu wrote").get("saved") is True, (content(first), detail("menu wrote")))
     modes = {p.name: oct(p.stat().st_mode & 0o777) for p in (first, other) if p.exists()}
     check(f"{label}: each new copy keeps the private original's permissions, 0600", set(modes.values()) == {"0o600"} and len(modes) == 2, modes)
-    check(f"{label}: the original is as the test left it, byte for byte, and no copy appears in Downloads",
-          notes.read_bytes() == changed and seen.get("downloads") == ["notes.md"], seen.get("downloads"))
+    over = seen.get("after over")
+    check(f"{label}: Save As… over the original writes the edited text there, CRLF lines put back, still 0600, and the "
+          "edits are saved", detail("over").get("ok") is True and detail("over wrote").get("saved") is True
+          and bool(over) and over[1:] == (edited_more, "0o600"), (detail("over"), detail("over wrote"), over))
+    check(f"{label}: Downloads holds only the original: no copy, nothing hidden", seen.get("downloads") == ["notes.md"], seen.get("downloads"))
+    check(f"{label}: the link is still a link to the original", link.is_symlink() and link.resolve() == notes.resolve(), link.is_symlink())
     check(f"{label}: nothing hidden is left in Saved", sorted(p.name for p in saved.iterdir()) == ["changed.md", "link.md", "notes.md"],
           sorted(p.name for p in saved.iterdir()))
     check(f"{label}: the real save panel shows over the browser's window", bool(seen.get("transient")), seen.get("transient"))
     real = folder / "real.md"
-    check(f"{label}: the real panel's choice is written", detail("real").get("ok") is True and content(real) == edited
+    check(f"{label}: the real panel's choice is written", detail("real").get("ok") is True and content(real) == edited_more
           and detail("real closed").get("path") == str(real), (detail("real closed"), content(real)))
     asked = [e for e in ev if e["event"] == "unsaved-asked"]
     check(f"{label}: after a save the page closes asking nothing", bool(seen.get("closed")) and asked == [], asked)
@@ -41104,15 +41136,15 @@ def scenario_markdown_unsaved_save_as():
     2. (MAKO_TEST_SAVE_FAIL=write: the write fails halfway.) The same, but
        the save fails: the page stays (unsaved-stopped), the bar says so,
        and Ctrl+W asks again: the edits are still unsaved.
-    3. The original itself: refused, nothing written, the page stays, the
-       bar says why, and a.md is unchanged byte for byte.
+    3. The original itself (D285): the edited text replaces a.md, its
+       edits saved by it, and then the page closes.
     4. Cancel: the close is cancelled; nothing written, the page stays."""
     home, downloads = unsaved_home("save-as")
     folder = WORK / f"unsaved-save-as-files-{time.time_ns()}"
     folder.mkdir()
     a = folder / "a.md"
     a.write_text("# A\n")
-    for run in ("written", "fails", "refused", "cancel"):
+    for run in ("written", "fails", "original", "cancel"):
         data = unsaved_rows(f"save-as-{run}", a)
         seen = {}
 
@@ -41138,11 +41170,10 @@ def scenario_markdown_unsaved_save_as():
             else:
                 seen["saved"] = logged(lambda e: e["event"] == "markdown-saved", "the save's end", after=t)
                 seen["wrote"] = logged(lambda e: e["event"] == "unsaved-wrote", "the save told to the text", after=t)
-            if run in ("fails", "refused"):
+            if run == "fails":
                 seen["stopped"] = logged(is_event("unsaved-stopped", entry="e1", then="close"), "the close stopped", after=t)
-                seen["notice"] = ed_notice(st, "e1", SAVE_REFUSED if run == "refused" else "The file couldn't be saved: MAKO_TEST_SAVE_FAIL",
-                                           "the bar after the save")
-            if run != "written":
+                seen["notice"] = ed_notice(st, "e1", "The file couldn't be saved: MAKO_TEST_SAVE_FAIL", "the bar after the save")
+            if run in ("fails", "cancel"):
                 time.sleep(0.5)
                 t = seen["t again"] = time.time()
                 xdo("key", "ctrl+w")
@@ -41152,7 +41183,7 @@ def scenario_markdown_unsaved_save_as():
                 seen["closed"] = unsaved_closed("e1", t, "the page closed after the save")
             seen["end"] = time.time()
 
-        choice = {"written": "*", "fails": "*", "refused": str(a), "cancel": ""}[run]
+        choice = {"written": "*", "fails": "*", "original": str(a), "cancel": ""}[run]
         extra = {"HOME": str(home), "MAKO_TEST_SAVE_CHOICE": json.dumps([choice])}
         if run == "fails":
             extra["MAKO_TEST_SAVE_FAIL"] = "write"
@@ -41165,25 +41196,29 @@ def scenario_markdown_unsaved_save_as():
         saved = ((seen.get("saved") or {}).get("detail") or {})
         wrote = (seen.get("wrote") or {}).get("detail") or {}
         closed = [e for e in ev if e["event"] == "arrange" and "e1" not in e["detail"]["shown"] and e["t"] >= seen.get("t answer", 0)]
-        if run == "written":
-            got = (downloads / "a.md").read_text() if (downloads / "a.md").exists() else None
+        if run in ("written", "original"):
+            at = downloads / "a.md" if run == "written" else a
+            got = at.read_text() if at.exists() else None
             check(f"{label}: Return is Save As…: the edited text is written where chosen, its edits saved, then the page closes",
                   bool(seen.get("answer")) and saved.get("ok") is True and wrote.get("saved") is True and bool(seen.get("closed"))
                   and got == "# A\nKept", {"saved": saved, "wrote": wrote, "file": got})
+            check(f"{label}: nothing else is left in the downloads folder",
+                  [p.name for p in downloads.iterdir()] == (["a.md"] if run == "written" else []), [p.name for p in downloads.iterdir()])
+            check(f"{label}: nothing hidden is left beside a.md", [p.name for p in folder.iterdir()] == ["a.md"], [p.name for p in folder.iterdir()])
             for p in downloads.iterdir():
                 p.unlink()
+            if run == "original":
+                a.write_text("# A\n")
         else:
-            what = {"fails": "the save fails, saves nothing", "refused": "the original is refused, nothing written",
-                    "cancel": "Cancel in the panel cancels the close"}[run]
+            what = {"fails": "the save fails, saves nothing", "cancel": "Cancel in the panel cancels the close"}[run]
             written = saved.get("ok") is False and wrote.get("saved") is False if run != "cancel" else not seen.get("saved")
             check(f"{label}: {what}, and the page stays", bool(seen.get("answer")) and written and bool(seen.get("stopped")) and closed == [],
                   {"saved": saved, "wrote": wrote, "closed": closed})
-            if run != "cancel":
-                check(f"{label}: the bar says why", seen.get("notice") in (SAVE_REFUSED, "The file couldn't be saved: MAKO_TEST_SAVE_FAIL")
-                      and (seen.get("notice") == SAVE_REFUSED) == (run == "refused"), seen.get("notice"))
+            if run == "fails":
+                check(f"{label}: the bar says why", seen.get("notice") == "The file couldn't be saved: MAKO_TEST_SAVE_FAIL", seen.get("notice"))
             check(f"{label}: Ctrl+W asks again: the edits are still unsaved", bool(seen.get("again")))
             check(f"{label}: nothing is left in the downloads folder", list(downloads.iterdir()) == [], [p.name for p in downloads.iterdir()])
-        check(f"{label}: a.md on disk is as it was, byte for byte", a.read_bytes() == b"# A\n")
+            check(f"{label}: a.md on disk is as it was, byte for byte", a.read_bytes() == b"# A\n")
 
 
 def scenario_markdown_unsaved_rules():

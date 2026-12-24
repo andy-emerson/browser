@@ -6340,7 +6340,7 @@ These lose them without asking:
 
 Back and Forward act only on a web page's view (`user_load`), so on a
 Markdown page they change nothing, and lose nothing. Nothing of the text
-is ever written but by Save As…, and never over the file the page opened.
+is ever written but by Save As…, to the file the user chose in its panel.
 
 **Reload** (E8) renders the page's preview again from the text being
 edited, if any, without reading the file (`reload_markdown`, above),
@@ -6768,8 +6768,9 @@ impl Browser {
 A Markdown page's Save As… (its bar's button, ⌘S or Ctrl+S, the menus'
 Save As…; W5 task 3, D226 as the Human changed it on 2026-12-19) writes
 the page's text to a file the user chooses in the system's save panel
-(`wrapper::Container::choose_save`), never over the file the page
-opened: Mako has no Save. All three act on every Markdown page, in every
+(`wrapper::Container::choose_save`), the file the page opened included,
+once the panel has warned that it will be replaced (D285): Mako has no
+separate Save. All three act on every Markdown page, in every
 mode, the same way. `save_as` first reads again a file whose text
 couldn't be read, as Edit and Reload do (`retry_doc`; the user asked),
 then opens the panel in the downloads folder (`wrapper::downloads_folder`,
@@ -6792,28 +6793,28 @@ else the file's, read on the page's reader for that save alone
 page in Preview goes on rendering the file as it is now. The bytes are
 the text with the file's line endings put back (E9,
 `editor::Buffer::bytes`), written on the page's reader where the panel
-chose, all or nothing (`wrapper::save_as`), which refuses the file the
-page opened, whatever path names it (`wrapper::Unwritten::TheOpenFile`).
+chose, all or nothing (`wrapper::save_as`), through a symbolic link to
+the file it names (D292).
 
 Its end (`ViewEvent::Saved`, `markdown_saved`) is said in the page's bar
-(`saved_notice`, until the next Save As): nothing for a file written,
-`SAVE_REFUSED` for the file the page opened, and "The file couldn't be
-saved: …" with the reason for a failure. A save is not a download: the
+(`saved_notice`, until the next Save As): nothing for a file written, and "The file
+couldn't be saved: …" with the reason for a failure. A save is not a download: the
 right pane's Downloads doesn't list it.
 
 A save of the text being edited notes the text's revision and key
 (`closing.writing`, by its number), and once it has been written whole
 tells that text it is saved up to there (`editor::Buffer::saved_up_to`),
 so its edits are no longer unsaved ("Closing with unsaved edits"); a
-failed or refused one changes nothing. A Save As the question about
+failed one changes nothing. A save over the file the page opened is no
+different: the text is the file's one text (D236), so every page showing
+the file is marked saved with it and goes on showing that text, now the
+file's. A Save As the question about
 unsaved edits asked for is followed there too, through the panel
 (`Choosing`) and the write (`Writing`), by the page, the step and the
 view's generation it was asked over (`Follows`), not by the view.
 `save_as` says whether the panel was opened (or answered by the hook).
 
 ```rust
-const SAVE_REFUSED: &str = "Save As can't replace the file you opened; choose another name or folder.";
-
 struct Choosing {
     n: u64,
     page: String,
@@ -6873,15 +6874,10 @@ impl Browser {
         self.closing.writing.insert(n, Writing { key, revision, follows });
     }
 
-    fn markdown_saved(&mut self, key: &wrapper::ViewKey, n: u64, saved: Result<PathBuf, wrapper::Unwritten>) {
-        let refused = matches!(saved, Err(wrapper::Unwritten::TheOpenFile));
-        testlog::event!("markdown-saved", { "entry": key.page, "n": n, "ok": saved.is_ok(), "refused": refused });
+    fn markdown_saved(&mut self, key: &wrapper::ViewKey, n: u64, saved: Result<PathBuf, String>) {
+        testlog::event!("markdown-saved", { "entry": key.page, "n": n, "ok": saved.is_ok() });
         if let Some(Running::Markdown(m)) = self.running.get_mut(&key.page).filter(|r| r.gen() == key.gen) {
-            m.saved_notice = match &saved {
-                Ok(_) => None,
-                Err(wrapper::Unwritten::TheOpenFile) => Some(SAVE_REFUSED.to_string()),
-                Err(wrapper::Unwritten::Failed(why)) => Some(format!("The file couldn't be saved: {why}")),
-            };
+            m.saved_notice = saved.as_ref().err().map(|why| format!("The file couldn't be saved: {why}"));
             self.sync_markdown(&key.page);
         }
         if let Some(writing) = self.closing.writing.remove(&n) {

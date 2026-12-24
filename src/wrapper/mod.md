@@ -559,7 +559,7 @@ What a page's view or shell reports:
   the page was made from a link (its text is kept apart, `main.md`); or
   the sentence for why there are none (too large, unreadable).
 - `Saved`: a Markdown page's Save As… ended (`save_as`), save number
-  `n`: the file written, or why nothing was (`Unwritten`).
+  `n`: the file written, or the sentence for why nothing was.
 - `Unsaved`: the user answered the question about the page's file's
   unsaved edits (`ask_unsaved`): Save As…, Discard or Cancel.
 - `Rendered`: a Markdown page's view had its page answered, or can't
@@ -626,7 +626,7 @@ pub enum ViewEvent {
     Editor(Option<viewer::editor::EditorMessage>),
     MarkdownRead { url: String, judged: bool, read: Result<Vec<u8>, String> },
     Rendered(&'static str),
-    Saved { n: u64, saved: Result<PathBuf, Unwritten> },
+    Saved { n: u64, saved: Result<PathBuf, String> },
     Unsaved(viewer::editor::Unsaved),
     FileBehind { link: String, file: String },
     FileChecked { url: String, refused: Option<ui::Refused> },
@@ -2170,9 +2170,9 @@ pub fn read_for_editing(reader: &MarkdownReader, reach: viewer::markdown::Reach,
 ```
 
 `save_as` writes a Markdown page's text where the user chose in the
-system's save panel (Save As…; D226 as the Human changed it on
-2026-12-19: saving is Save As through the system's panel, never over the
-file the page opened): `path`, the file the panel answered. The text is the one being edited (`SaveText::Edited`, its
+system's save panel (Save As…; D281: saving is Save As through the
+system's panel, which may be the file the page opened, D285): `path`, the
+file the panel answered. The text is the one being edited (`SaveText::Edited`, its
 bytes), or else the file's, read here for this save alone
 (`SaveText::File`): read as the editor reads it, by the viewer's own
 steps (`Reach::read`; a page made from a link whose name now leads
@@ -2181,10 +2181,9 @@ elsewhere is not read), and written with its line endings put back
 is its bytes again. Nothing of that read is kept. It runs on the page's
 reader, as every file of the page is read there, so a stalled disk holds
 that page alone. It sends the path, or why nothing was written, as
-`Saved`, whatever happened: the file the page opened chosen
-(`Unwritten::TheOpenFile`), a read or a write that failed, and a job that
-panicked (`unpanicked`). The job runs even if the view is gone by then
-(a closed reader still runs the jobs already sent it), and main takes
+`Saved`, whatever happened: a read or a write that failed, and a job
+that panicked (`unpanicked`). The job runs even if the view is gone by
+then (a closed reader still runs the jobs already sent it), and main takes
 `Saved` whatever became of the view (`main.md`, "The event loop").
 
 ```rust
@@ -2193,42 +2192,41 @@ pub enum SaveText {
     File,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unwritten {
-    TheOpenFile,
-    Failed(String),
-}
-
 pub fn save_as(reader: &MarkdownReader, path: PathBuf, text: SaveText, reach: viewer::markdown::Reach, to: &ViewSender, n: u64) {
     let to = to.clone();
     reader.0.run(Box::new(move |read| {
-        let saved = if read { unpanicked(|| save_to(&path, text, &reach)) } else { Err(Unwritten::Failed("busy".to_string())) };
+        let saved = if read { unpanicked(|| save_to(&path, text, &reach)) } else { Err("busy".to_string()) };
         testlog::event!("markdown-save", {
-            "entry": to.key.page, "n": n, "path": path, "bytes": saved.as_ref().ok(), "error": saved.as_ref().err().map(|e| format!("{e:?}")),
+            "entry": to.key.page, "n": n, "path": path, "bytes": saved.as_ref().ok(), "error": saved.as_ref().err(),
         });
         to.send(ViewEvent::Saved { n, saved: saved.map(|_| path) });
     }));
 }
 
-fn unpanicked<T>(work: impl FnOnce() -> Result<T, Unwritten>) -> Result<T, Unwritten> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err(Unwritten::Failed("The save stopped.".to_string())))
+fn unpanicked<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("The save stopped.".to_string()))
 }
 ```
 
-`save_to` is one save's work. It refuses the file the page opened
-(`opened`: a new document has none): the panel's choice is that file if
-it is after both are made canonical (a symbolic link to it, a path
-through one), or if it is the same file on the same device (a hard link
-to it), `same_file`. Saving over the original is Save, which Mako
-doesn't have; Save As writes a copy. The copy is given the permission
-bits of the file it replaces, if any, as a text editor's save keeps them,
-or else the original's (`original`: none for a new document, and a
-link-made page whose name leads elsewhere is not looked at), so a private
-note (0600) stays private; otherwise it is made as any new file is (0666,
-narrowed by the mask).
+`save_to` is one save's work. The panel's choice may be any file,
+the one the page opened included (D285): the panel has already asked
+whether to replace it (AppKit's and GTK's own warning), so Mako writes
+it, as every editor saves over its file. A choice that is a symbolic link is
+written through (D292): the link is followed to the file it names
+(`through_links`), and that file is replaced, so the link goes on
+working and leads to the new text. A hard link is a limit of the safe
+save: the rename puts a new file under the chosen name, so other names
+of the old file (its other hard links) keep the old text.
+
+The new file is given the permission bits of the file it replaces, if
+any, as a text editor's save keeps them, or else the original's
+(`original`: none for a new document, and a link-made page whose name
+leads elsewhere is not looked at), so a private note (0600) stays
+private; otherwise it is made as any new file is (0666, narrowed by the
+mask). A save over the opened file keeps that file's own bits.
 
 ```rust
-fn save_to(path: &Path, text: SaveText, reach: &viewer::markdown::Reach) -> Result<u64, Unwritten> {
+fn save_to(path: &Path, text: SaveText, reach: &viewer::markdown::Reach) -> Result<u64, String> {
     use std::os::unix::fs::PermissionsExt as _;
     #[cfg(feature = "test-hooks")]
     save_gate_for_test();
@@ -2238,16 +2236,14 @@ fn save_to(path: &Path, text: SaveText, reach: &viewer::markdown::Reach) -> Resu
     if failure.as_deref() == Some("panic") {
         panic!("MAKO_TEST_SAVE_FAIL");
     }
-    if opened(reach).is_some_and(|file| same_file(path, file)) {
-        return Err(Unwritten::TheOpenFile);
-    }
     let bytes = match text {
         SaveText::Edited(bytes) => bytes,
-        SaveText::File => file_text(reach).map_err(Unwritten::Failed)?,
+        SaveText::File => file_text(reach)?,
     };
-    let kept = std::fs::metadata(path).ok().or_else(|| original(reach).and_then(|file| std::fs::metadata(file).ok()));
+    let target = through_links(path)?;
+    let kept = std::fs::metadata(&target).ok().or_else(|| original(reach).and_then(|file| std::fs::metadata(file).ok()));
     let mode = kept.map_or(0o666, |m| m.permissions().mode() & 0o777);
-    write_replacing(path, mode, |file| {
+    write_replacing(&target, mode, |file| {
         use std::io::Write as _;
         #[cfg(feature = "test-hooks")]
         if failure.as_deref() == Some("write") {
@@ -2256,27 +2252,37 @@ fn save_to(path: &Path, text: SaveText, reach: &viewer::markdown::Reach) -> Resu
         }
         file.write_all(&bytes)
     })
-    .map_err(Unwritten::Failed)
-}
-
-fn opened(reach: &viewer::markdown::Reach) -> Option<&Path> {
-    (!reach.is_new()).then(|| reach.file())
 }
 
 fn original(reach: &viewer::markdown::Reach) -> Option<&Path> {
     (!reach.is_new() && !reach.moved()).then(|| reach.file())
 }
+```
 
-fn same_file(chosen: &Path, opened: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    let canonical = |p: &Path| std::fs::canonicalize(p).ok();
-    if canonical(chosen).is_some_and(|c| Some(c) == canonical(opened)) {
-        return true;
+`through_links` is the file a chosen path names: the path itself unless
+it is a symbolic link, else the file at the end of its links, each read
+(`read_link`) and taken from the link's own folder when relative. Only
+the last part of the path is followed: a linked folder on the way needs
+no following, since the hidden file is made beside the chosen name and
+renamed within that folder either way. A link to nothing leads to the
+file it names, which the save makes. More links than the system follows
+(`MAX_LINKS`, Linux's own limit) is a loop, and nothing is written.
+
+```rust
+const MAX_LINKS: usize = 40;
+
+fn through_links(path: &Path) -> Result<PathBuf, String> {
+    let mut at = path.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let to = std::fs::read_link(&at).map_err(|e| e.to_string())?;
+                at = at.parent().map_or_else(|| to.clone(), |folder| folder.join(&to));
+            }
+            _ => return Ok(at),
+        }
     }
-    match (std::fs::metadata(chosen), std::fs::metadata(opened)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    }
+    Err("The file chosen is a loop of symbolic links.".to_string())
 }
 
 fn file_text(reach: &viewer::markdown::Reach) -> Result<Vec<u8>, String> {
@@ -2293,8 +2299,9 @@ fn file_text(reach: &viewer::markdown::Reach) -> Result<Vec<u8>, String> {
 
 `write_replacing` makes the save all or nothing: a write that fails (a
 full disk, a quota, a failed sync) leaves the file chosen as it was, or
-absent, never half written. The bytes are written (`write`) to a hidden
-file of its own in the chosen file's folder (`part_file`, made new, with
+absent, never half written. Its `path` is the file to replace (a link
+chosen, already followed). The bytes are written (`write`) to a hidden
+file of its own in that file's folder (`part_file`, made new, with
 the copy's `mode`) and synced, and only then renamed over the chosen
 name, which replaces whatever is there: the panel has already asked
 whether to replace it. On any error the hidden file is deleted (`Part`,
