@@ -53,7 +53,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
-use mako::ui::{Chord, Command, DownloadEvent, DownloadState, Holder, Key, Mods, Outline, Rect, Route, System};
+use mako::ui::{Chord, Command, DownloadEvent, DownloadFailure, DownloadState, Holder, Key, Mods, Outline, Rect, Route, System};
 use mako::viewer::editor::{Question, Unsaved};
 use webkit2gtk::{DownloadExt, URIResponseExt, WebContextExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
@@ -3654,7 +3654,19 @@ from the download's own signals:
 - `received-data`: how much has arrived, and how much the response said
   it would be (`promised`, below).
 - `failed`: it ended early: cancelled if the user cancelled it (`cancel`,
-  below), and failed otherwise.
+  below), and failed otherwise, with its reason when WebKitGTK's error is
+  one the list says in words (`ui::DownloadFailure::from_webkitgtk`: the
+  file couldn't be made or written, `WEBKIT_DOWNLOAD_ERROR_DESTINATION`).
+  One that failed as it started never had its file made, so
+  `created-destination` never came: the file it was to be is reported
+  from the download's destination
+  (`destination`, what wry set), so the list names what failed rather
+  than showing it starting. wry 0.57.1 sets it as a plain path, where
+  WebKitGTK documents a `file:` URI, so either is read (the
+  `download-unwritable` scenario saw the path). In a test-hooks build each failure's
+  error is logged (`download-failed`: its domain, its code when the
+  domain is WebKitDownloadError's, the only one read here, and its
+  message), for the `download-unwritable` scenario.
 - `finished`: it ended, after `failed` if it failed. It is finished only if
   it didn't fail and all the bytes the response promised arrived: WebKitGTK
   reports a download whose connection was cut as finished, and such a
@@ -3686,9 +3698,11 @@ impl Downloads {
         let id = self.number();
         self.running.borrow_mut().insert(id, download.clone());
         (self.report)(id, DownloadEvent::Started);
-        let report = self.report.clone();
+        let (report, placed) = (self.report.clone(), Rc::new(Cell::new(false)));
+        let placing = placed.clone();
         download.connect_created_destination(move |_, uri| {
             if let Some(path) = gio::File::for_uri(uri).path() {
+                placing.set(true);
                 report(id, DownloadEvent::Saving(path));
             }
         });
@@ -3698,10 +3712,26 @@ impl Downloads {
         });
         let failed = Rc::new(Cell::new(false));
         let (report, failing, asked) = (self.report.clone(), failed.clone(), self.cancelled.clone());
-        download.connect_failed(move |_, _error| {
+        download.connect_failed(move |d, error| {
             failing.set(true);
-            let cancelled = asked.borrow_mut().remove(&id);
-            report(id, DownloadEvent::State(if cancelled { DownloadState::Cancelled } else { DownloadState::Failed }));
+            let domain = error.domain().as_str().to_string();
+            let code = error.kind::<webkit2gtk::DownloadError>().map(glib::translate::IntoGlib::into_glib);
+            crate::testlog::event!("download-failed", { "id": id, "domain": domain, "code": code, "message": error.message() });
+            if asked.borrow_mut().remove(&id) {
+                return report(id, DownloadEvent::State(DownloadState::Cancelled));
+            }
+            let Some(failure) = code.and_then(|code| DownloadFailure::from_webkitgtk(&domain, code)) else {
+                return report(id, DownloadEvent::State(DownloadState::Failed));
+            };
+            if !placed.get() {
+                let path = d.destination().and_then(|to| {
+                    if to.starts_with('/') { Some(PathBuf::from(to.as_str())) } else { gio::File::for_uri(&to).path() }
+                });
+                if let Some(path) = path {
+                    report(id, DownloadEvent::Saving(path));
+                }
+            }
+            report(id, DownloadEvent::Failed(failure));
         });
         let (report, running) = (self.report.clone(), self.running.clone());
         download.connect_finished(move |d| {
@@ -3756,6 +3786,16 @@ impl Downloads {
 }
 
 pub const CAN_PAUSE: bool = false;
+```
+
+Linux has no privacy protection that refuses the browser a folder, as
+macOS's does (`wrapper/macos.md`, "The folder's permission"), so no
+notice offers the place to allow it, and
+`open_files_and_folders_settings`, that notice's button, does nothing
+here.
+
+```rust
+pub fn open_files_and_folders_settings() {}
 ```
 
 ## Dialogs

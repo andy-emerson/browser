@@ -1891,7 +1891,12 @@ impl Browser {
                         }
                     }
                     ui::NoticeAction::Settings => self.open_settings(tab),
-                    ui::NoticeAction::OpenLink | ui::NoticeAction::DismissLink => {
+                    // macOS's own place for allowing Mako a folder; only macOS
+                    // posts the notice that offers it (B134).
+                    ui::NoticeAction::PrivacySettings => wrapper::open_files_and_folders_settings(),
+                    // Dismiss answers a link's question, or only lets a
+                    // notice go (a download macOS didn't allow).
+                    ui::NoticeAction::OpenLink | ui::NoticeAction::Dismiss => {
                         let Some(ui::NoticeKind::FileLinkAsk { page, seq, .. }) = kind else { return };
                         self.file_link_answered(&page, seq, action == ui::NoticeAction::OpenLink);
                     }
@@ -2281,10 +2286,25 @@ that started it is closed or navigated, or its view is ended by a flip
 of the switch. A Markdown page's Save As is not a download, and is not
 listed ("Save As").
 
+A download macOS refused Mako the folder for (`ui::DownloadFailure::NotAllowed`,
+B134) is failed in the list with its reason, and also said in a notice
+(`ui::NoticeKind::DownloadNotAllowed`), with the button that opens the
+place where the user allows Mako: the list says what happened to that
+download, and the notice how to go on. It is posted once a download, as
+the list's item changes to failed; the wrapper's later report of the
+same end changes nothing, and so posts nothing.
+
 ```rust
 impl Browser {
     fn download_changed(&mut self, id: u64, event: ui::DownloadEvent) {
+        let refused = match &event {
+            ui::DownloadEvent::Failed(ui::DownloadFailure::NotAllowed(folder)) => Some(folder.clone()),
+            _ => None,
+        };
         if self.ui.downloads.apply(id, event) {
+            if let Some(folder) = refused {
+                self.notify(ui::NoticeKind::DownloadNotAllowed(folder));
+            }
             self.push_downloads();
             self.push_bar();
         }

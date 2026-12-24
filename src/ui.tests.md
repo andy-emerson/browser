@@ -7033,6 +7033,7 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::FileLinkAsk { page: "e1".into(), seq: 1, site: "s".into(), shown: "f".into() },
         NoticeKind::TableNotSorted("t".into()),
         NoticeKind::TableNotFiltered("t".into()),
+        NoticeKind::DownloadNotAllowed("Downloads".into()),
     ];
     let which = |k: &NoticeKind| match k {
         NoticeKind::TrustAtLaunch => 0,
@@ -7047,8 +7048,9 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::FileLinkAsk { .. } => 9,
         NoticeKind::TableNotSorted(_) => 10,
         NoticeKind::TableNotFiltered(_) => 11,
+        NoticeKind::DownloadNotAllowed(_) => 12,
     };
-    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..12).collect::<Vec<_>>(), "one of each kind");
+    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..13).collect::<Vec<_>>(), "one of each kind");
     let mut checked = 0;
     for kind in every.iter().filter(|k| k.actions().contains(&NoticeAction::Settings)) {
         let want = match kind {
@@ -10670,6 +10672,152 @@ fn downloads_are_listed_newest_first_and_stay_as_they_ended() {
     let first = &state.items[1];
     assert_eq!((first.name.as_deref(), first.path.as_deref()), (Some("a.txt"), Some("/d/a.txt")));
     assert_eq!((first.state, first.received, first.total), (DownloadState::Cancelled, 5, Some(10)));
+}
+```
+
+A download the engine fails because it can't make or write the file is
+failed with its reason in words, from each engine's own error:
+WebKit's "cannot create file" and "cannot open file" (`NSURLErrorDomain`
+-3000 and -3001; -3000 is what macOS gave when it refused WebKit the
+Downloads folder, B134) and WebKitGTK's destination error
+(`WebKitDownloadError` 401, which the `download-unwritable` scenario
+sees). Any other error, a connection cut (-1005, WebKitGTK's network
+error 499) or a cancel (-999, 400) among them, or the same code in
+another domain, isn't one, so the download ends as before (paused where
+WebKit can resume it). A failure with its reason ends the item failed,
+with the reason, and nothing after changes it. This fails if a cut
+connection is taken for a file that couldn't be made (it would lose its
+Resume), if -3000 is missed (it would show paused, with a Resume that
+can't work), or if the reason doesn't reach the item.
+
+A download WebKit ends early follows one rule (`ended_early`), which
+the macOS wrapper takes before anything can pause the download: a
+failure the list says in words fails it, with the reason, whether or not
+WebKit gave resume data (the -3000 of B134 comes with resume data); with
+no such failure, resume data pauses it; with neither, it ends as the
+engine reports. This fails if resume data is weighed before the failure
+(the -3000 case would be paused again, with a Resume that can't work),
+or a cut connection with resume data stops being paused.
+
+```rust
+#[test]
+fn a_start_failure_with_resume_data_fails_and_is_not_paused() {
+    let start = DownloadFailure::from_webkit("NSURLErrorDomain", -3000);
+    assert_eq!(ended_early(start.clone(), true), EndedEarly::Failed(DownloadFailure::Unwritable));
+    assert_eq!(ended_early(start, false), EndedEarly::Failed(DownloadFailure::Unwritable));
+    let cut = DownloadFailure::from_webkit("NSURLErrorDomain", -1005);
+    assert_eq!(ended_early(cut.clone(), true), EndedEarly::Paused);
+    assert_eq!(ended_early(cut, false), EndedEarly::AsReported);
+}
+```
+
+A download macOS refused its folder never had a file: it is named by
+the site's suggested name alone (`Named`), with no path, so the list
+never claims as its file one that may be another's. This fails if a
+name sets a path, or a name comes after the end.
+
+```rust
+#[test]
+fn a_download_with_no_file_is_named_without_a_path() {
+    let mut list = DownloadList::default();
+    list.apply(1, DownloadEvent::Started);
+    assert!(list.apply(1, DownloadEvent::Named("report.pdf".into())));
+    assert!(list.apply(1, DownloadEvent::Failed(DownloadFailure::NotAllowed("Downloads".into()))));
+    assert!(!list.apply(1, DownloadEvent::Named("other.pdf".into())), "nothing after the end");
+    let item = &list.state(true).items[0];
+    assert_eq!((item.name.as_deref(), item.path.as_deref()), (Some("report.pdf"), None));
+}
+```
+
+```rust
+#[test]
+fn a_file_the_engine_cant_make_fails_with_its_reason() {
+    let unwritable = Some(DownloadFailure::Unwritable);
+    assert_eq!(DownloadFailure::from_webkit("NSURLErrorDomain", -3000), unwritable);
+    assert_eq!(DownloadFailure::from_webkit("NSURLErrorDomain", -3001), unwritable);
+    for code in [-999, -1001, -1005, -1009, -3002, -3003, -3006, 0] {
+        assert_eq!(DownloadFailure::from_webkit("NSURLErrorDomain", code), None, "{code}");
+    }
+    assert_eq!(DownloadFailure::from_webkit("WebKitErrorDomain", -3000), None);
+    assert_eq!(DownloadFailure::from_webkitgtk("WebKitDownloadError", 401), unwritable);
+    for code in [400, 499, 0] {
+        assert_eq!(DownloadFailure::from_webkitgtk("WebKitDownloadError", code), None, "{code}");
+    }
+    assert_eq!(DownloadFailure::from_webkitgtk("g-io-error-quark", 401), None);
+    assert_eq!(DownloadFailure::Unwritable.reason(), "The file couldn't be saved in the downloads folder.");
+
+    let mut list = DownloadList::default();
+    list.apply(1, DownloadEvent::Started);
+    assert!(list.apply(1, DownloadEvent::Failed(DownloadFailure::Unwritable)));
+    assert!(!list.apply(1, DownloadEvent::State(DownloadState::Paused)), "stays failed");
+    let item = &list.state(true).items[0];
+    assert_eq!((item.state, item.reason.as_deref()), (DownloadState::Failed, Some("The file couldn't be saved in the downloads folder.")));
+    list.apply(2, DownloadEvent::Started);
+    list.apply(2, DownloadEvent::State(DownloadState::Failed));
+    assert_eq!(list.state(true).items[0].reason, None, "a failure the engine gave no reason for has none");
+}
+```
+
+macOS refusing Mako the folder (B134) is told from the error of Mako's
+own look in it (`from_folder_check`): "Operation not permitted"
+(`EPERM`, which macOS's privacy protection gives) is a refusal, naming
+the folder by its own name; "Permission denied" (`EACCES`, the folder's
+own permissions) and a folder that isn't there are not, so the download
+goes ahead and fails, if it must, as the engine says. A refusal's
+reason is "Mako isn't allowed to save to Downloads.", and its notice
+names the folder too, says where to allow Mako, and has two answers:
+Open System Settings, and Dismiss, since it has no condition to take it
+away and can't be acknowledged; either removes it, and it is never one
+of the notices Acknowledge all clears. This fails if the file's own
+permissions are taken for macOS's refusal, the folder isn't named, the
+notice loses its way to System Settings or its way out, or a refusal
+reaches the list without its reason.
+
+```rust
+#[test]
+fn a_folder_macos_refuses_fails_in_words_with_a_way_forward() {
+    use std::io::Error;
+    use std::path::Path;
+    let downloads = Path::new("/Users/a/Downloads");
+    let refused = DownloadFailure::from_folder_check(downloads, &Error::from_raw_os_error(1));
+    assert_eq!(refused, Some(DownloadFailure::NotAllowed("Downloads".into())));
+    assert_eq!(refused.unwrap().reason(), "Mako isn't allowed to save to Downloads.");
+    assert_eq!(DownloadFailure::from_folder_check(downloads, &Error::from_raw_os_error(13)), None, "EACCES");
+    assert_eq!(DownloadFailure::from_folder_check(downloads, &Error::from_raw_os_error(2)), None, "ENOENT");
+    let gone = std::env::temp_dir().join("mako-no-such-folder-for-a-download");
+    let error = std::fs::read_dir(&gone).expect_err("not there");
+    assert_eq!(DownloadFailure::from_folder_check(&gone, &error), None, "a real look at a folder that isn't there");
+    assert_eq!(
+        DownloadFailure::from_folder_check(Path::new("/"), &Error::from_raw_os_error(1)),
+        Some(DownloadFailure::NotAllowed("/".into())),
+        "a folder with no name of its own is named by its path"
+    );
+
+    let mut list = DownloadList::default();
+    list.apply(1, DownloadEvent::Started);
+    assert!(list.apply(1, DownloadEvent::Failed(DownloadFailure::NotAllowed("Desktop".into()))));
+    let item = &list.state(true).items[0];
+    assert_eq!((item.state, item.reason.as_deref()), (DownloadState::Failed, Some("Mako isn't allowed to save to Desktop.")));
+
+    let kind = NoticeKind::DownloadNotAllowed("Downloads".into());
+    assert_eq!(kind.title(), "A download wasn't allowed");
+    assert_eq!(
+        kind.detail(),
+        "Mako isn't allowed to save to Downloads. Allow Mako in System Settings, Privacy & Security, Files and Folders, then download again."
+    );
+    assert_eq!(kind.actions(), &[NoticeAction::PrivacySettings, NoticeAction::Dismiss]);
+    assert_eq!(kind.label(NoticeAction::PrivacySettings), "Open System Settings");
+    assert_eq!(kind.label(NoticeAction::Dismiss), "Dismiss");
+    assert!(!kind.has_condition() && kind.relevant(&NoticeConditions::default()));
+    let mut notices = Notices::default();
+    let id = notices.add(kind.clone(), "09:00".into()).expect("added");
+    assert!(!notices.acknowledge(id) && notices.acknowledge_all() == 0, "answered, not acknowledged");
+    assert_eq!(notices.act(id, NoticeAction::OpenLink), None, "only its own answers");
+    assert_eq!(notices.act(id, NoticeAction::PrivacySettings), Some(NoticeAction::PrivacySettings));
+    let id = notices.add(kind, "09:01".into()).expect("added again");
+    assert_eq!(notices.act(id, NoticeAction::Dismiss), Some(NoticeAction::Dismiss));
+    assert_eq!(notices.count(), 0);
+    assert_eq!(serde_json::to_value([NoticeAction::PrivacySettings, NoticeAction::Dismiss]).unwrap(), serde_json::json!(["privacy-settings", "dismiss"]));
 }
 ```
 
@@ -16069,7 +16217,7 @@ fn a_file_link_question_is_a_notice_with_open_and_dismiss_while_it_is_current() 
         site: "https://x.test".into(),
         shown: "file:///tmp/a.html".into(),
     };
-    assert_eq!(kind.actions(), &[NoticeAction::OpenLink, NoticeAction::DismissLink]);
+    assert_eq!(kind.actions(), &[NoticeAction::OpenLink, NoticeAction::Dismiss]);
     assert_eq!(kind.label(NoticeAction::OpenLink), "Open");
     assert!(!kind.acknowledge_only());
     assert_eq!(kind.detail(), "https://x.test links to file:///tmp/a.html. Open it?");
@@ -16081,7 +16229,7 @@ fn a_file_link_question_is_a_notice_with_open_and_dismiss_while_it_is_current() 
     let id = notices.add(kind, "12:00".into()).unwrap();
     assert_eq!(notices.acknowledge_all(), 0);
     assert!(!notices.acknowledge(id));
-    assert_eq!(notices.act(id, NoticeAction::DismissLink), Some(NoticeAction::DismissLink));
+    assert_eq!(notices.act(id, NoticeAction::Dismiss), Some(NoticeAction::Dismiss));
 }
 ```
 
