@@ -2818,3 +2818,107 @@ Milestones are cited by the numbers HOW gives them since 2026-11-10 (HOW's "Earl
 - **Principles:** Familiarity.
 - **Changes:** D281 (the refusal of the opened file).
 - **Reopen trigger:** None recorded.
+
+### D286. The system engines through wry on all three systems (closes G48; changes D213)
+- **Question** (the Human, 2026-12-20 to 23): Mako on WebKit, on Chromium (CEF), or on Servo, and how Windows comes.
+- **Options:** (a) the system's own engine through wry everywhere: WebKit on macOS and Linux, WebView2 on Windows; (b) CEF in a second repository (D213's track); (c) Servo, as the engine or one the user opts into (G48).
+- **Decision** (the Human, 2026-12-23 22:50): (a). Servo isn't reopened (D93 kept). The Chromium track ends; `mako-browser` is archived (2026-12-23). Windows is a WebView2 milestone in this repository.
+- **Why:** The smallest app on every system (no engine shipped: Mako about 30 MB, CEF about 350 MB, Servo about 262 MB, measured on the Mac, 2026-12-20), engines the systems patch, and one codebase. Over (b): a second copy of the browser, whose last pass wasn't earned, and a large download. Over (c): no streaming video (no Media Source Extensions in Servo 0.8, November 2026), about two-thirds of the web platform tests, and the interest in it is mostly in embedding it.
+- **Rejected:** (b), (c).
+- **Principles:** Trust where it's earned; Simplicity.
+- **Reopen trigger:** WebView2 can't give Windows what the design needs (a compile probe on Windows decides), or Servo ships streaming video and passes most of the web platform tests.
+
+### D287. No branching history, no extensions, no optional parts, no live documents (drops M8, M9, M10; closes G42; changes D225)
+- **Question** (the Human, 2026-12-23): which planned features the redesign keeps.
+- **Options:** keep them; drop them.
+- **Decision** (the Human, 2026-12-23 23:07): drop. Regular history stays. Viewers and editors are built as Mako wants them, without importing large libraries (Pandoc, Quarto, a full SQL engine).
+- **Why:** None is what people expect of a browser, and the optional parts would bring large libraries and an approval process for them.
+- **Principles:** Simplicity.
+- **Reopen trigger:** None recorded.
+
+### D288. One document viewer; each format declares its views
+- **Question:** Separate Markdown, table and PDF viewers, or one?
+- **Options:** (a) one viewer, each format turning on its views (Edit, Preview, Table), files arriving by Open File… or a drop; (b) separate viewers, as built.
+- **Decision** (the Human, the direction of 2026-12-05; the approved set of 2026-12-24): (a). Built in a later milestone (R5a).
+- **Why:** One thing for the user to learn; a new format is a row in a table, not a new viewer.
+- **Principles:** Simplicity; Familiarity (VS Code's "open with" views).
+- **Reopen trigger:** None recorded.
+
+### D289. Developer tools one step away: the Develop menu (changes D282, D220, D283)
+- **Question** (the Human, 2026-12-23 and 24): How do the developer tools stay available without being in a casual user's way?
+- **Options:** (a) D282's Developer tools switch, which also hid the Markdown editor and the local server; (b) a Develop menu, hidden until one setting in Settings turns it on, holding the developer tools; (c) the tools always shown.
+- **Decision** (the Human, 2026-12-24): (b).
+  - The setting is one toggle (not the two-mode pair), off by default, placed by topic.
+  - The menu holds Show Web Inspector, Show JavaScript Console, Show Page Source (web pages only, never Mako's views, D220), Empty Caches, Disable Caches, User Agent (the same list on every system: Safari for Mac, iPhone and iPad, Chrome, Edge, Firefox, and the default), Open Terminal (a new page, with a key), and later Start Local Server (D283).
+  - Turning it off changes nothing about open terminals: a terminal is a page.
+  - The terminal's settings (Shell, Font, Font size) show only while the menu is on.
+  - The Markdown editor is for everyone.
+- **Why:** Familiarity: Safari hides its Develop menu the same way, and a casual user meets no shell. Over (a): the editor is now the main feature, so it can't be hidden. Over (c): intimidating.
+- **Rejected:** (a), (c).
+- **Principles:** Familiarity; Simplicity.
+- **Reopen trigger:** None recorded.
+
+### D290. The start page and the File menu (changes D118, D205, D232)
+- **Question** (the Human, 2026-12-24): What does a new page show once the terminal leaves it?
+- **Options:** (a) the launcher's cards as now; (b) the familiar start page, a search box and the favorites, with New Document and Open File… in the File menu; (c) (b) plus a New Document link.
+- **Decision** (the Human, 2026-12-24 11:41 and 11:47): (b). The search box behaves exactly as the address field (the same engine, suggestions kept on the machine until Return). Open File… has ⌘O / Ctrl+O. No cards.
+- **Why:** Familiarity: Safari's Start Page and Chrome's New Tab page. With the terminal gone and the viewers merged, the cards were a row of one.
+- **Rejected:** (a), (c).
+- **Principles:** Familiarity.
+- **Reopen trigger:** None recorded.
+
+### D291. Two-mode settings: coupled toggles, for privacy and safety settings only
+- **Question** (the Human, 2026-12-23): How does Settings show what the trust switch changes?
+- **Options:** (a) as built: each member follows the switch or is fixed; (b) two toggles per member, Trusted and Secure, coupled so the impossible pair (trusted safer while secure looser) can't be set: moving one into it moves the other, visibly and announced; (c) named presets chosen from a list; (d) profiles.
+- **Decision** (the Human, 2026-12-23 23:23–23:30; its scope 2026-12-24 11:47): (b), for privacy and safety settings only; every other setting is one toggle. Underneath, still one three-state value per member. Built in R4.
+- **Why:** Each column simply is that mode. Over (c): presets switch settings, not data, so they look like separation between people and aren't. Over (d): Simplicity.
+- **Rejected:** (c), (d).
+- **Principles:** Trust you can tune; Secure; Simplicity.
+- **Reopen trigger:** None recorded.
+
+### D292. Save As over a link (closes G70; amends D285)
+- **Question:** The opened file is a symbolic link; what does Save As replace?
+- **Options:** (a) write through the link to its target; (b) replace the link with a plain file (the safe-save rename, as now); (c) refuse.
+- **Decision** (the Human, 2026-12-24 11:20): (a). Hard links keep the old content after the rename: a known limit.
+- **Why:** Familiarity: editors update the target and keep the link.
+- **Rejected:** (b), (c).
+- **Principles:** Familiarity.
+- **Found with it:** B136 in `HOW.md`.
+- **Reopen trigger:** None recorded.
+
+### D293. The Mac's Web Inspector through private calls (an exception to D160 and D170)
+- **Question:** Apple's public call only lets Safari's own Develop menu inspect an app's pages; opening the inspector from Mako needs `developerExtrasEnabled` and `_inspector`, both undocumented.
+- **Options:** (a) the private calls, for the Develop menu's items only; (b) public only: the item marks the page inspectable and a notice says to use Safari › Develop; (c) the inspector items on Linux only.
+- **Decision** (the Human, 2026-12-24 12:14): (a).
+- **Why:** The only way the menu item does what its name says. wry uses the same calls, so the risk of Apple changing them is shared with every wry app.
+- **Made against:** D160's and D170's "no private API". The exception covers the Develop menu's inspector items only.
+- **Rejected:** (b), (c).
+- **Principles:** Familiarity, against the rule; recorded as an exception.
+- **Reopen trigger:** Apple changes or removes the calls, or a public way appears.
+
+### D294. Page Source and Console on Linux
+- **Question:** WebKitGTK's inspector can't be opened at a chosen tab.
+- **Options:** (a) both open the inspector as it last was; (b) Page Source opens the page's source in a new lane, and Console opens the inspector; (c) both left out on Linux.
+- **Decision** (the Human, 2026-12-24 12:08): (b).
+- **Why:** Familiarity: Chrome and Epiphany show source in a new tab.
+- **Rejected:** (a), (c).
+- **Principles:** Familiarity.
+- **Reopen trigger:** None recorded.
+
+### D295. User Agent and Disable Caches last until quit
+- **Question:** How long do the two Develop choices last, and over what?
+- **Options:** (a) User Agent per page, Disable Caches for the whole browser, both until quit; (b) saved.
+- **Decision** (the Human, 2026-12-24 12:08): (a). No file format changes.
+- **Why:** Simplicity; trusted pages share one engine context on Linux, so "per lane" couldn't hold for caches.
+- **Rejected:** (b).
+- **Principles:** Simplicity.
+- **Reopen trigger:** None recorded.
+
+### D296. Search: Brave now, a paying engine later (closes G46)
+- **Question:** Which default search engine, given revenue?
+- **Options:** (a) Brave until a deal; then Startpage, or Brave if it offers one; (b) Google until a deal, then Startpage; (c) DuckDuckGo.
+- **Decision** (the Human, 2026-12-21): (a).
+- **Why:** Google doesn't pay small browsers; Startpage serves Google's results and pays small browsers; DuckDuckGo, Qwant and Ecosia rest mostly on Bing. Brave stays until the money is real, with no privacy cost meanwhile (`docs/research/revenue-research.md`).
+- **Rejected:** (b), a default that tracks, against secure mode; (c).
+- **Principles:** Trust; Secure.
+- **Reopen trigger:** A deal is offered.
