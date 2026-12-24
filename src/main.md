@@ -6766,7 +6766,7 @@ impl Browser {
 ### Save As
 
 A Markdown page's Save As… (its bar's button, ⌘S or Ctrl+S, the menus'
-Save As…; W5 task 3, D226 as the Human changed it on 2026-12-19) writes
+Save As…; W5 task 3; D281, D285 and D292) writes
 the page's text to a file the user chooses in the system's save panel
 (`wrapper::Container::choose_save`), the file the page opened included,
 once the panel has warned that it will be replaced (D285): Mako has no
@@ -6796,19 +6796,27 @@ the text with the file's line endings put back (E9,
 chose, all or nothing (`wrapper::save_as`), through a symbolic link to
 the file it names (D292).
 
-Its end (`ViewEvent::Saved`, `markdown_saved`) is said in the page's bar
-(`saved_notice`, until the next Save As): nothing for a file written, and "The file
-couldn't be saved: …" with the reason for a failure. A save is not a download: the
-right pane's Downloads doesn't list it.
+Its end (`ViewEvent::Saved`, `markdown_saved`) is said in the page's
+bar (`saved_notice`, cleared when the next Save As starts): nothing for
+a file written, and "The file couldn't be saved: …" with the reason for
+a failure. A save is not a download: the right pane's Downloads doesn't
+list it.
 
 A save of the text being edited notes the text's revision and key
 (`closing.writing`, by its number), and once it has been written whole
 tells that text it is saved up to there (`editor::Buffer::saved_up_to`),
 so its edits are no longer unsaved ("Closing with unsaved edits"); a
 failed one changes nothing. A save over the file the page opened is no
-different: the text is the file's one text (D236), so every page showing
-the file is marked saved with it and goes on showing that text, now the
-file's. A Save As the question about
+different. Texts are shared by key (`DocKey`: the page's address, and
+whether a link made it; D236), so the pages that share the saved text,
+those of the same address and the same judgement, are marked saved with
+it and go on showing it, now the file's. A known limit: a page that
+reached the same file another way, by another address (a symbolic link's
+path and the real path) or made from a link where the saved page was
+named (or the other way round), has a text of its own and is not told.
+If it is being edited, it keeps its own text and its own unsaved state,
+and its own Save As would replace the file again; if it isn't, it shows
+the file as it is at its next render. A Save As the question about
 unsaved edits asked for is followed there too, through the panel
 (`Choosing`) and the write (`Writing`), by the page, the step and the
 view's generation it was asked over (`Follows`), not by the view.

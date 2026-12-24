@@ -664,13 +664,13 @@ fn a_failed_write_leaves_the_chosen_file_as_it_was() {
         Err(std::io::Error::other("disk full"))
     };
     let folder = Folder::with("write-fails", &[]);
-    assert!(write_replacing(&folder.0.join("notes.md"), 0o644, half).is_err());
+    assert!(write_replacing(&folder.0.join("notes.md"), Some(0o644), half).is_err());
     assert_eq!(listing(&folder.0), Vec::<String>::new(), "nothing is left");
     std::fs::write(folder.0.join("notes.md"), b"# Old\n").unwrap();
-    assert!(write_replacing(&folder.0.join("notes.md"), 0o644, half).is_err());
+    assert!(write_replacing(&folder.0.join("notes.md"), Some(0o644), half).is_err());
     assert_eq!(listing(&folder.0), ["notes.md"]);
     assert_eq!(std::fs::read(folder.0.join("notes.md")).unwrap(), b"# Old\n", "the file under the name is as it was");
-    let written = write_replacing(&folder.0.join("notes.md"), 0o644, |file| {
+    let written = write_replacing(&folder.0.join("notes.md"), Some(0o644), |file| {
         use std::io::Write as _;
         file.write_all(b"# Whole\n")
     });
@@ -689,7 +689,7 @@ without an answer.
 fn a_panicking_write_leaves_no_file_and_its_save_ends() {
     let folder = Folder::with("write-panics", &[]);
     let path = folder.0.join("notes.md");
-    let ended = unpanicked(|| write_replacing(&path, 0o644, |_| panic!("the write")));
+    let ended = unpanicked(|| write_replacing(&path, Some(0o644), |_| panic!("the write")));
     assert_eq!(ended, Err("The save stopped.".to_string()));
     assert_eq!(listing(&folder.0), Vec::<String>::new());
 }
@@ -827,6 +827,42 @@ fn a_files_save_reads_it_afresh_with_its_permissions() {
     assert_eq!(std::fs::read(&file).unwrap(), b"# Four\n");
     assert_eq!(mode(&file), 0o600, "the opened file, replaced, keeps its own bits");
     assert_eq!(listing(&notes.0), ["notes.md"]);
+}
+```
+
+The bits kept are set exactly, not narrowed by the process's mask: a
+0664 or 0666 file replaced keeps its group's and others' write bits,
+and a read-only file (0444) in a writable folder is replaced, after the
+panel's warning, and stays read-only. A brand-new file with no original
+to copy is made as any new file is: no more than 0666, and what the mask
+allows (here at most the mask's complement). Fails, under any mask that
+takes write from the group or others (the usual 022), if the kept bits go
+only through the open's mode.
+
+```rust
+#[test]
+fn the_bits_kept_are_set_exactly_not_narrowed_by_the_mask() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let folder = Folder::with("exact-bits", &[]);
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let new = viewer::markdown::Reach::new_document();
+    for bits in [0o664, 0o666, 0o444] {
+        let file = folder.0.join(format!("bits-{bits:o}.md"));
+        std::fs::write(&file, b"old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(bits)).unwrap();
+        assert_eq!(save_to(&file, SaveText::Edited(b"# New\n".to_vec()), &new), Ok(6), "{bits:o}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"# New\n");
+        assert_eq!(mode(&file), bits, "replaced, its bits kept exactly ({bits:o})");
+    }
+    let fresh = folder.0.join("fresh.md");
+    assert_eq!(save_to(&fresh, SaveText::Edited(b"# New\n".to_vec()), &new), Ok(6));
+    let mask = {
+        let probe = folder.0.join("probe");
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).unwrap();
+        0o666 & !mode(&probe)
+    };
+    assert_eq!(mode(&fresh), 0o666 & !mask, "a brand-new file is 0666 narrowed by the mask");
+    assert_eq!(listing(&folder.0), ["bits-444.md", "bits-664.md", "bits-666.md", "fresh.md", "probe"], "nothing hidden left");
 }
 ```
 

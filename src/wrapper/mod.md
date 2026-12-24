@@ -2214,16 +2214,30 @@ whether to replace it (AppKit's and GTK's own warning), so Mako writes
 it, as every editor saves over its file. A choice that is a symbolic link is
 written through (D292): the link is followed to the file it names
 (`through_links`), and that file is replaced, so the link goes on
-working and leads to the new text. A hard link is a limit of the safe
-save: the rename puts a new file under the chosen name, so other names
-of the old file (its other hard links) keep the old text.
+working and leads to the new text.
 
 The new file is given the permission bits of the file it replaces, if
 any, as a text editor's save keeps them, or else the original's
 (`original`: none for a new document, and a link-made page whose name
 leads elsewhere is not looked at), so a private note (0600) stays
-private; otherwise it is made as any new file is (0666, narrowed by the
-mask). A save over the opened file keeps that file's own bits.
+private. Those bits are set exactly (`kept`), not narrowed by the
+process's mask, so a 0664 file saved under a 022 mask stays 0664, and a
+save over the opened file keeps that file's own bits. Only a file with
+neither is made as any new file is (0666, narrowed by the mask).
+
+The save is a new file renamed over the old one (`write_replacing`),
+and that has limits, known and kept:
+
+- **Hard links.** The rename puts a new file under the chosen name, so
+  the old file's other names (its other hard links) keep the old text.
+- **Owner and the rest.** Only the permission bits are carried over. The
+  new file's owner and group are the browser's, and the old file's
+  access control lists and extended attributes are not copied.
+- **The folder decides.** Replacing needs write permission on the
+  folder, not on the file: a writable file in a read-only folder fails
+  ("Permission denied", said in the bar), and a read-only file (0444) in
+  a writable folder is replaced like any other, after the panel's
+  warning, and stays 0444.
 
 ```rust
 fn save_to(path: &Path, text: SaveText, reach: &viewer::markdown::Reach) -> Result<u64, String> {
@@ -2242,8 +2256,8 @@ fn save_to(path: &Path, text: SaveText, reach: &viewer::markdown::Reach) -> Resu
     };
     let target = through_links(path)?;
     let kept = std::fs::metadata(&target).ok().or_else(|| original(reach).and_then(|file| std::fs::metadata(file).ok()));
-    let mode = kept.map_or(0o666, |m| m.permissions().mode() & 0o777);
-    write_replacing(&target, mode, |file| {
+    let kept = kept.map(|m| m.permissions().mode() & 0o777);
+    write_replacing(&target, kept, |file| {
         use std::io::Write as _;
         #[cfg(feature = "test-hooks")]
         if failure.as_deref() == Some("write") {
@@ -2263,10 +2277,11 @@ fn original(reach: &viewer::markdown::Reach) -> Option<&Path> {
 it is a symbolic link, else the file at the end of its links, each read
 (`read_link`) and taken from the link's own folder when relative. Only
 the last part of the path is followed: a linked folder on the way needs
-no following, since the hidden file is made beside the chosen name and
-renamed within that folder either way. A link to nothing leads to the
-file it names, which the save makes. More links than the system follows
-(`MAX_LINKS`, Linux's own limit) is a loop, and nothing is written.
+no following, since the system resolves it when the hidden file is made
+and renamed, both in the folder of the file the links end at. A link to
+nothing leads to the file it names, which the save makes. More than
+`MAX_LINKS` links (40, Linux's limit; macOS stops at 32) is taken as a
+loop, and nothing is written.
 
 ```rust
 const MAX_LINKS: usize = 40;
@@ -2301,8 +2316,9 @@ fn file_text(reach: &viewer::markdown::Reach) -> Result<Vec<u8>, String> {
 full disk, a quota, a failed sync) leaves the file chosen as it was, or
 absent, never half written. Its `path` is the file to replace (a link
 chosen, already followed). The bytes are written (`write`) to a hidden
-file of its own in that file's folder (`part_file`, made new, with
-the copy's `mode`) and synced, and only then renamed over the chosen
+file of its own in that file's folder (`part_file`, made new: with the
+`kept` bits set exactly on the open file, or else as a new file, 0666
+narrowed by the mask) and synced, and only then renamed over that
 name, which replaces whatever is there: the panel has already asked
 whether to replace it. On any error the hidden file is deleted (`Part`,
 on its drop, a panic's too). A browser ended in the middle of the write
@@ -2310,10 +2326,10 @@ leaves the hidden file, never a part of the text under the chosen name.
 It returns the bytes written.
 
 ```rust
-fn write_replacing(path: &Path, mode: u32, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> Result<u64, String> {
+fn write_replacing(path: &Path, kept: Option<u32>, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> Result<u64, String> {
     let text = |e: std::io::Error| e.to_string();
     let folder = path.parent().filter(|f| !f.as_os_str().is_empty()).ok_or_else(|| "The file chosen has no folder.".to_string())?;
-    let (mut file, mut part) = part_file(folder, mode).map_err(text)?;
+    let (mut file, mut part) = part_file(folder, kept).map_err(text)?;
     write(&mut file).and_then(|()| file.sync_all()).map_err(text)?;
     let bytes = file.metadata().map_err(text)?.len();
     drop(file);
@@ -2333,14 +2349,20 @@ impl Drop for Part {
     }
 }
 
-fn part_file(folder: &Path, mode: u32) -> std::io::Result<(std::fs::File, Part)> {
-    use std::os::unix::fs::OpenOptionsExt as _;
+fn part_file(folder: &Path, kept: Option<u32>) -> std::io::Result<(std::fs::File, Part)> {
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     loop {
         let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = folder.join(format!(".mako-save-{}-{k}", std::process::id()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&path) {
-            Ok(file) => return Ok((file, Part(Some(path)))),
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(kept.unwrap_or(0o666)).open(&path) {
+            Ok(file) => {
+                let part = Part(Some(path));
+                if let Some(mode) = kept {
+                    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+                }
+                return Ok((file, part));
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }

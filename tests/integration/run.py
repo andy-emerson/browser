@@ -39738,6 +39738,9 @@ def ed_notice(st, entry, want, what):
         time.sleep(0.2)
 
 
+MISSING_NOTICE = "The file couldn't be saved: No such file or directory (os error 2)"
+
+
 def scenario_markdown_save_as():
     """Save As… (D281: saving is Save As through the system's panel; D285:
     it may replace the file opened, after the panel's warning; D292: a
@@ -39748,8 +39751,9 @@ def scenario_markdown_save_as():
     written with CRLF lines and private (0600): the original. $HOME/Saved
     holds link.md, a symbolic link to it. The save panel's hook
     (MAKO_TEST_SAVE_CHOICE) answers in turn: as proposed ("*", the
-    original), link.md, a cancel, Saved/notes.md, Saved/changed.md,
-    Saved/notes.md again, the original again; then the real panel shows.
+    original), link.md, a cancel, a file in a folder that doesn't exist,
+    Saved/notes.md, Saved/changed.md, Saved/notes.md again, the original
+    again; then the real panel shows.
 
     1. notes.md typed, in Preview, unedited: the bar's button reads
        "Save As…" and acts. Clicked: the panel is asked to start in the
@@ -39759,8 +39763,9 @@ def scenario_markdown_save_as():
     2. Clicked: link.md, a link to the original: the original is replaced
        again, through the link, which is still a link to it.
     3. Clicked: Cancel: nothing written.
-    4. Clicked: Saved/notes.md: the original's bytes exactly (the line
-       endings put back), 0600 as the original is.
+    4. Clicked: Missing/notes.md: the save fails, and the bar says why.
+       Clicked: Saved/notes.md: the original's bytes exactly (the line
+       endings put back), 0600 as the original is; the bar's notice gone.
     5. The file is changed on disk; Ctrl+R renders it; Ctrl+S: Saved/
        changed.md holds the changed bytes.
     6. Edit, a line typed, the ☰ menu's File, Save As…: Saved/notes.md
@@ -39789,7 +39794,8 @@ def scenario_markdown_save_as():
     link = saved / "link.md"
     link.symlink_to(notes)
     url = "file://" + str(notes)
-    choices = ["*", str(link), "", str(saved / "notes.md"), str(saved / "changed.md"), str(saved / "notes.md"), "*"]
+    missing = home / "Missing" / "notes.md"
+    choices = ["*", str(link), "", str(missing), str(saved / "notes.md"), str(saved / "changed.md"), str(saved / "notes.md"), "*"]
     seen = {}
 
     def ended(after, what):
@@ -39827,6 +39833,9 @@ def scenario_markdown_save_as():
             seen["cancel"] = t and logged(is_event("save-as-chosen", entry="e1", path=None), "the cancel taken", after=t)
             watch_on(time.time(), 0.5)  # the subject: a cancel writes nothing
             seen["after cancel"] = [e for e in events(CURRENT["log"]) if e["event"] in ("markdown-save", "markdown-saved") and e["t"] >= (t or 0)]
+            t = ed_click(st, wid, "e1", "button#save-as", "Save As…: a missing folder")
+            seen["missing"] = t and ended(t, "the failed save's end")
+            seen["missing notice"] = ed_notice(st, "e1", MISSING_NOTICE, "the bar after the failed save")
             t = ed_click(st, wid, "e1", "button#save-as", "Save As…: Saved/notes.md")
             seen["first"] = t and ended(t, "the first save")
             seen["first notice"] = ed_notice(st, "e1", "", "the bar after a save")
@@ -39910,9 +39919,12 @@ def scenario_markdown_save_as():
     check(f"{label}: Cancel writes nothing", bool(seen.get("cancel")) and seen.get("after cancel") == [], seen.get("after cancel"))
     first, other = saved / "notes.md", saved / "changed.md"
     content = lambda p: p.exists() and p.read_bytes()
-    check(f"{label}: a file chosen elsewhere is written with the original's bytes, and the bar's notice stays empty",
-          detail("first").get("ok") is True and seen.get("first notice") == "" and seen.get("downloads") is not None,
-          (detail("first"), seen.get("first notice")))
+    check(f"{label}: a save into a folder that doesn't exist fails, and the bar says why",
+          detail("missing").get("ok") is False and seen.get("missing notice") == MISSING_NOTICE and not missing.parent.exists(),
+          (detail("missing"), seen.get("missing notice")))
+    check(f"{label}: a file chosen elsewhere is written with the original's bytes, and the failure's notice goes",
+          detail("first").get("ok") is True and seen.get("missing notice") == MISSING_NOTICE and seen.get("first notice") == ""
+          and seen.get("downloads") is not None, (detail("first"), seen.get("first notice")))
     check(f"{label}: Reload renders the file, changed on disk", bool(seen.get("reload")), seen.get("reload"))
     check(f"{label}: Ctrl+S reaches it: changed.md holds the file as it is now", content(other) == changed, content(other))
     check(f"{label}: the menu's Save As… reaches it: the edited text, CRLF lines put back, replaces Saved/notes.md, and the "
