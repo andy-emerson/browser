@@ -7033,6 +7033,7 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::FileLinkAsk { page: "e1".into(), seq: 1, site: "s".into(), shown: "f".into() },
         NoticeKind::TableNotSorted("t".into()),
         NoticeKind::TableNotFiltered("t".into()),
+        NoticeKind::DownloadNotAllowed("Downloads".into()),
     ];
     let which = |k: &NoticeKind| match k {
         NoticeKind::TrustAtLaunch => 0,
@@ -7047,8 +7048,9 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::FileLinkAsk { .. } => 9,
         NoticeKind::TableNotSorted(_) => 10,
         NoticeKind::TableNotFiltered(_) => 11,
+        NoticeKind::DownloadNotAllowed(_) => 12,
     };
-    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..12).collect::<Vec<_>>(), "one of each kind");
+    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..13).collect::<Vec<_>>(), "one of each kind");
     let mut checked = 0;
     for kind in every.iter().filter(|k| k.actions().contains(&NoticeAction::Settings)) {
         let want = match kind {
@@ -10714,6 +10716,69 @@ fn a_file_the_engine_cant_make_fails_with_its_reason() {
     list.apply(2, DownloadEvent::Started);
     list.apply(2, DownloadEvent::State(DownloadState::Failed));
     assert_eq!(list.state(true).items[0].reason, None, "a failure the engine gave no reason for has none");
+}
+```
+
+macOS refusing Mako the folder (B134) is told from the error of Mako's
+own look in it (`from_folder_check`): "Operation not permitted"
+(`EPERM`, which macOS's privacy protection gives) is a refusal, naming
+the folder by its own name; "Permission denied" (`EACCES`, the folder's
+own permissions) and a folder that isn't there are not, so the download
+goes ahead and fails, if it must, as the engine says. A refusal's
+reason is "Mako isn't allowed to save to Downloads.", and its notice
+names the folder too, says where to allow Mako, and has two answers:
+Open System Settings, and Dismiss, since it has no condition to take it
+away and can't be acknowledged; either removes it, and it is never one
+of the notices Acknowledge all clears. This fails if the file's own
+permissions are taken for macOS's refusal, the folder isn't named, the
+notice loses its way to System Settings or its way out, or a refusal
+reaches the list without its reason.
+
+```rust
+#[test]
+fn a_folder_macos_refuses_fails_in_words_with_a_way_forward() {
+    use std::io::Error;
+    use std::path::Path;
+    let downloads = Path::new("/Users/a/Downloads");
+    let refused = DownloadFailure::from_folder_check(downloads, &Error::from_raw_os_error(1));
+    assert_eq!(refused, Some(DownloadFailure::NotAllowed("Downloads".into())));
+    assert_eq!(refused.unwrap().reason(), "Mako isn't allowed to save to Downloads.");
+    assert_eq!(DownloadFailure::from_folder_check(downloads, &Error::from_raw_os_error(13)), None, "EACCES");
+    assert_eq!(DownloadFailure::from_folder_check(downloads, &Error::from_raw_os_error(2)), None, "ENOENT");
+    let gone = std::env::temp_dir().join("mako-no-such-folder-for-a-download");
+    let error = std::fs::read_dir(&gone).expect_err("not there");
+    assert_eq!(DownloadFailure::from_folder_check(&gone, &error), None, "a real look at a folder that isn't there");
+    assert_eq!(
+        DownloadFailure::from_folder_check(Path::new("/"), &Error::from_raw_os_error(1)),
+        Some(DownloadFailure::NotAllowed("/".into())),
+        "a folder with no name of its own is named by its path"
+    );
+
+    let mut list = DownloadList::default();
+    list.apply(1, DownloadEvent::Started);
+    assert!(list.apply(1, DownloadEvent::Failed(DownloadFailure::NotAllowed("Desktop".into()))));
+    let item = &list.state(true).items[0];
+    assert_eq!((item.state, item.reason.as_deref()), (DownloadState::Failed, Some("Mako isn't allowed to save to Desktop.")));
+
+    let kind = NoticeKind::DownloadNotAllowed("Downloads".into());
+    assert_eq!(kind.title(), "A download wasn't allowed");
+    assert_eq!(
+        kind.detail(),
+        "Mako isn't allowed to save to Downloads. Allow Mako in System Settings, Privacy & Security, Files and Folders, then download again."
+    );
+    assert_eq!(kind.actions(), &[NoticeAction::PrivacySettings, NoticeAction::Dismiss]);
+    assert_eq!(kind.label(NoticeAction::PrivacySettings), "Open System Settings");
+    assert_eq!(kind.label(NoticeAction::Dismiss), "Dismiss");
+    assert!(!kind.has_condition() && kind.relevant(&NoticeConditions::default()));
+    let mut notices = Notices::default();
+    let id = notices.add(kind.clone(), "09:00".into()).expect("added");
+    assert!(!notices.acknowledge(id) && notices.acknowledge_all() == 0, "answered, not acknowledged");
+    assert_eq!(notices.act(id, NoticeAction::OpenLink), None, "only its own answers");
+    assert_eq!(notices.act(id, NoticeAction::PrivacySettings), Some(NoticeAction::PrivacySettings));
+    let id = notices.add(kind, "09:01".into()).expect("added again");
+    assert_eq!(notices.act(id, NoticeAction::Dismiss), Some(NoticeAction::Dismiss));
+    assert_eq!(notices.count(), 0);
+    assert_eq!(serde_json::to_value([NoticeAction::PrivacySettings, NoticeAction::Dismiss]).unwrap(), serde_json::json!(["privacy-settings", "dismiss"]));
 }
 ```
 

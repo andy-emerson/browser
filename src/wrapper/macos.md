@@ -3404,7 +3404,11 @@ A download goes where wry puts it, the system's Downloads folder (D94),
 named and numbered by wry from WebKit's suggested name, as on Linux, and
 WebKit writes the file; with no Downloads folder it goes to `~/Downloads`
 (D112), and a name that isn't a plain file name is saved as `download`
-(D123), both by `in_downloads_folder` (`wrapper/mod.md`).
+(D123), both by `in_downloads_folder` (`wrapper/mod.md`). Before wry is
+asked, Mako's own process looks in that folder, so that macOS asks the
+user to allow Mako there, and a refusal fails the download in words
+instead of handing WebKit a file it can't write (B134; "The folder's
+permission", below).
 
 wry's macOS code keeps WebKit's `WKDownload` to itself: wry's navigation
 delegate hears of each download, and wry's download delegate follows it.
@@ -3965,6 +3969,127 @@ define_class!(
 );
 ```
 
+### The folder's permission
+
+macOS guards the Downloads, Desktop and Documents folders, and removable
+and network volumes, with its privacy protection (TCC): an app may use
+one only once the user has allowed it, and macOS asks the user the
+first time the app's own process reaches in. WebKit writes a download in
+its network process, which can't ask: the app has to give it a sandbox
+extension for the file, and macOS refuses that while the app itself
+hasn't been allowed the folder. So a download to `~/Downloads` from Mako
+started as an app failed (B134, seen on a Mac on 2026-12-24:
+`sandbox_extension_issue_file failed ... Operation not permitted`, then
+`didFail` with -3000), while macOS's question for Mako (logged as
+`AUTHREQ_PROMPTING`) waited unanswered or had been refused; started from
+Terminal it worked, Terminal lending its own permission.
+
+So before WebKit is told where a download goes, Mako's own process
+looks in the folder it goes to (`downloads_folder`, `wrapper/mod.md`, the
+folder `in_downloads_folder` then puts it in) by listing it
+(`may_save_in`). If macOS hasn't asked yet, that is what asks, for Mako,
+as for any app; once answered, or for a folder that isn't guarded, it
+answers at once. The look is made for every download, whatever the
+folder, so that no list of guarded folders has to be kept, and a
+removable volume asks too. It runs on a thread of its own, since the
+listing waits while macOS's question is on screen and the event loop
+must not; its answer comes back on the main queue (`dispatch2`, as
+`respond_from_thread`), where everything else here runs:
+
+- **Allowed** (or any answer but a refusal, such as a folder the account
+  can't read, or one gone since): the download goes on to wry's own
+  answer, as before (`download_hooks`), and WebKit writes it; were it
+  still unable to make the file, the list says so (T3, `failed_with`).
+- **Refused** (`EPERM`, `ui::DownloadFailure::from_folder_check`): WebKit
+  is told no file (its completion is given nil, which cancels the
+  download), wry isn't asked, and the download is reported failed with
+  the reason, "Mako isn't allowed to save to Downloads." (`refused`,
+  below), which main also says in a notice whose button opens System
+  Settings there (`open_files_and_folders_settings`).
+
+The download's entry is in the list from the start (`follow`), so a
+download waiting on macOS's question shows as starting. Unchecked on a
+Mac, all of it: that listing the folder is what makes macOS ask for Mako
+(and so that allowing it then lets WebKit's sandbox extension through),
+that a refusal is `EPERM`, that WebKit, given nil, ends the download
+through `download:didFailWithError:resumeData:` (its end is then wry's,
+as any failure's, and changes nothing in the list, already failed), and
+that the main queue is served while the event loop runs (as the
+Markdown viewer's answers need too).
+
+`refused` makes a download whose folder was refused failed: its entry
+keeps the failure, so its later end (wry's, `ended`) reports the same,
+and nothing makes it paused (`interrupted`); the list is told the file
+it was to be, `folder` and its suggested name, or `download` for a name
+that isn't a plain one (D123), so it names what failed, and then that it
+failed, with the reason. wry never placed it, so nothing else would
+name it.
+
+```rust
+impl Downloads {
+    fn refused(&self, download: &WKDownload, folder: &Path, name: &str, failure: DownloadFailure) {
+        let id = {
+            let mut running = self.running.borrow_mut();
+            let Some(r) = running.iter_mut().find(|r| std::ptr::eq(&*r.download, download)) else { return };
+            r.failure = Some(failure.clone());
+            r.id
+        };
+        let name = if mako::ui::plain_file_name(std::ffi::OsStr::new(name)) { name } else { "download" };
+        (self.report)(id, DownloadEvent::Saving(folder.join(name)));
+        (self.report)(id, DownloadEvent::Failed(failure));
+    }
+}
+```
+
+`may_save_in` lists `folder` on a thread of its own and calls `then` on
+the main thread with the refusal, if macOS refused, or `None`. `then`
+is kept on the main thread (`MainThreadBound`): only the answer crosses
+threads. Were no thread to be had, it is called at once with `None`, and
+the download goes ahead as before this check. Called off the main
+thread (never, from a delegate), it does the same.
+
+```rust
+fn may_save_in(folder: PathBuf, then: impl FnOnce(Option<DownloadFailure>) + 'static) {
+    type Then = Rc<RefCell<Option<Box<dyn FnOnce(Option<DownloadFailure>)>>>>;
+    let Some(mtm) = MainThreadMarker::new() else { return then(None) };
+    let then: Box<dyn FnOnce(Option<DownloadFailure>)> = Box::new(then);
+    let kept: Then = Rc::new(RefCell::new(Some(then)));
+    let bound = dispatch2::MainThreadBound::new(kept.clone(), mtm);
+    let look = move || {
+        let refused = std::fs::read_dir(&folder).err().and_then(|e| DownloadFailure::from_folder_check(&folder, &e));
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            let then = bound.into_inner(mtm).borrow_mut().take();
+            if let Some(then) = then {
+                then(refused);
+            }
+        });
+    };
+    if std::thread::Builder::new().name("download-folder".into()).spawn(look).is_err() {
+        let then = kept.borrow_mut().take();
+        if let Some(then) = then {
+            then(None);
+        }
+    }
+}
+```
+
+`open_files_and_folders_settings` opens System Settings at Privacy &
+Security's Files and Folders, where the user allows an app a guarded
+folder, for the notice's button (`main.md`). The address is the one
+Apple's own apps and many others use, not documented by Apple; unchecked
+on a Mac that it opens that pane on the macOS versions Mako runs on
+(were it not to, it opens System Settings, or nothing).
+
+```rust
+pub fn open_files_and_folders_settings() {
+    let address = ns_string!("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders");
+    if let Some(url) = NSURL::URLWithString(address) {
+        let _ = objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url);
+    }
+}
+```
+
 ## In front of wry's delegates
 
 D124: wry is a content view's only navigation and UI delegate, and keeps
@@ -4258,9 +4383,15 @@ fn plain_response(navigation_response: &AnyObject) -> bool {
 }
 ```
 
-The calls answered here are WebKit telling the navigation delegate that a navigation became a download, from its response or from its action, a
-download's delegate that it finished or ended early, and the UI delegate that the page
-closed its window. A new download is passed on to
+The calls answered here are WebKit telling the navigation delegate that a navigation became a download, from its response or from its action, asking a
+download's delegate where to save it, telling it that it finished or ended early, and the UI delegate that the page
+closed its window. Where to save a download is asked of wry's
+download delegate only once Mako's own process has looked in the folder
+it goes to (`may_save_in`, under "The folder's permission"), so that
+macOS asks the user for Mako; WebKit's completion is kept until then,
+and called with no file, wry not asked, if macOS refused (B134). With no
+downloads folder at all, or no wry delegate, it goes on as before: to
+wry, or no file. A new download is passed on to
 wry's first, which gives the download wry's download delegate, and then
 the front takes the download's delegate and follows it (`take_download`).
 A download ended early is made paused if WebKit gave resume data
@@ -4359,6 +4490,37 @@ define_class!(
                 let _: () = unsafe { msg_send![&*wry, webView: webview, navigationAction: action, didBecomeDownload: download] };
             }
             self.take_download(download, false);
+        }
+
+        #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
+        fn decide_destination(
+            &self,
+            download: &WKDownload,
+            response: &AnyObject,
+            name: &NSString,
+            decide: &block2::DynBlock<dyn Fn(*const NSURL)>,
+        ) {
+            let wry = self.ivars().download.borrow().clone();
+            let Some(wry) = wry else { return decide.call((std::ptr::null(),)) };
+            let Some(folder) = super::downloads_folder() else {
+                let _: () = unsafe {
+                    msg_send![&*wry, download: download, decideDestinationUsingResponse: response, suggestedFilename: name, completionHandler: decide]
+                };
+                return;
+            };
+            let (download, response, name, decide) = (download.retain(), response.retain(), name.retain(), decide.copy());
+            let downloads = self.ivars().downloads.clone();
+            may_save_in(folder.clone(), move |refused| match refused {
+                None => {
+                    let _: () = unsafe {
+                        msg_send![&*wry, download: &*download, decideDestinationUsingResponse: &*response, suggestedFilename: &*name, completionHandler: &*decide]
+                    };
+                }
+                Some(failure) => {
+                    downloads.refused(&download, &folder, &name.to_string(), failure);
+                    decide.call((std::ptr::null(),));
+                }
+            });
         }
 
         #[unsafe(method(downloadDidFinish:))]

@@ -3786,6 +3786,16 @@ impl Downloads {
 pub const CAN_PAUSE: bool = false;
 ```
 
+Linux has no privacy protection that refuses the browser a folder, as
+macOS's does (`wrapper/macos.md`, "The folder's permission"), so no
+notice offers the place to allow it, and
+`open_files_and_folders_settings`, that notice's button, does nothing
+here.
+
+```rust
+pub fn open_files_and_folders_settings() {}
+```
+
 ## Dialogs
 
 The browser draws a page's alert, confirm and prompt, its "leave this

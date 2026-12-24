@@ -3884,6 +3884,18 @@ Today's kinds:
   stays as it was: its rows, its order, and the bar's text. A filter
   whose text is wrong isn't a notice; the grid's bar says it.
 
+- **`DownloadNotAllowed`**: macOS refused Mako the folder a download
+  was to go to (`DownloadFailure::NotAllowed`, B134), so the download
+  failed before it started. It names the folder, says where the user
+  allows Mako, and gives the one click there: **Open System Settings**
+  (`PrivacySettings`) opens Privacy & Security's Files and Folders
+  (`wrapper/macos.md`), or **Dismiss** (`Dismiss`) lets it go. A notice
+  with an answer can't be acknowledged, and this one has no condition to
+  take it away (whether macOS now allows Mako is known only by looking
+  in the folder again), so Dismiss is its way out. It is an event's: the
+  next download looks again, and goes ahead once allowed; refusals merge
+  as identical notices do. Only macOS makes it.
+
 A kind with a condition tells of a state, so one of it is open at a
 time: adding another while one is open adds nothing (`Notices::add`).
 For `PageNotOpened` the state is one page's, so it is one per page
@@ -3921,6 +3933,7 @@ pub enum NoticeKind {
     FileLinkAsk { page: String, seq: u64, site: String, shown: String },
     TableNotSorted(String),
     TableNotFiltered(String),
+    DownloadNotAllowed(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3932,6 +3945,8 @@ pub enum NoticeAction {
     UseDefault,
     OpenLink,
     DismissLink,
+    PrivacySettings,
+    Dismiss,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3994,6 +4009,7 @@ impl NoticeKind {
             NoticeKind::FileLinkAsk { .. } => "A page links to a file on this computer",
             NoticeKind::TableNotSorted(_) => "A table couldn't be sorted",
             NoticeKind::TableNotFiltered(_) => "A table couldn't be filtered",
+            NoticeKind::DownloadNotAllowed(_) => "A download wasn't allowed",
         }
     }
 
@@ -4019,6 +4035,9 @@ impl NoticeKind {
             ),
             NoticeKind::FileLinkAsk { site, shown, .. } => format!("{site} links to {shown}. Open it?"),
             NoticeKind::TableNotSorted(text) | NoticeKind::TableNotFiltered(text) => text.clone(),
+            NoticeKind::DownloadNotAllowed(folder) => format!(
+                "Mako isn't allowed to save to {folder}. Allow Mako in System Settings, Privacy & Security, Files and Folders, then download again."
+            ),
         }
     }
 
@@ -4028,6 +4047,7 @@ impl NoticeKind {
             NoticeKind::PasswordRefused => &[NoticeAction::Settings],
             NoticeKind::SettingMissing(_) => &[NoticeAction::KeepSafe, NoticeAction::UseDefault],
             NoticeKind::FileLinkAsk { .. } => &[NoticeAction::OpenLink, NoticeAction::DismissLink],
+            NoticeKind::DownloadNotAllowed(_) => &[NoticeAction::PrivacySettings, NoticeAction::Dismiss],
             _ => &[],
         }
     }
@@ -4041,7 +4061,8 @@ impl NoticeKind {
             (NoticeAction::TrustNow, _) => "Trust now".to_string(),
             (NoticeAction::Settings, _) => "Settings".to_string(),
             (NoticeAction::OpenLink, _) => "Open".to_string(),
-            (NoticeAction::DismissLink, _) => "Dismiss".to_string(),
+            (NoticeAction::DismissLink | NoticeAction::Dismiss, _) => "Dismiss".to_string(),
+            (NoticeAction::PrivacySettings, _) => "Open System Settings".to_string(),
             (NoticeAction::KeepSafe, Some(m)) => format!("Keep \u{201c}{}\u{201d}", m.safer_label()),
             (NoticeAction::KeepSafe, None) => "Keep untrusted at launch".to_string(),
             (NoticeAction::UseDefault, Some(_)) => "Follow the trust switch".to_string(),
@@ -4067,7 +4088,8 @@ impl NoticeKind {
             | NoticeKind::ShellFellBack { .. }
             | NoticeKind::FileLinkAsk { .. }
             | NoticeKind::TableNotSorted(_)
-            | NoticeKind::TableNotFiltered(_) => SettingsTab::General,
+            | NoticeKind::TableNotFiltered(_)
+            | NoticeKind::DownloadNotAllowed(_) => SettingsTab::General,
         }
     }
 
@@ -4114,6 +4136,7 @@ impl NoticeKind {
             NoticeKind::FileLinkAsk { .. } => "file-link-ask",
             NoticeKind::TableNotSorted(_) => "table-not-sorted",
             NoticeKind::TableNotFiltered(_) => "table-not-filtered",
+            NoticeKind::DownloadNotAllowed(_) => "download-not-allowed",
         }
     }
 }
@@ -6404,6 +6427,19 @@ engine's errors without the engine:
   gives when it can't make the file (the `download-unwritable` scenario
   logs it).
 
+macOS can also refuse Mako itself the folder: the Downloads, Desktop and
+Documents folders, removable and network volumes, are its privacy
+protection's (TCC), which asks the user before an app may use them, and
+until then refuses with "Operation not permitted" (`EPERM`). Before a
+download is handed to WebKit the wrapper looks in the folder it goes to
+(`wrapper/macos.md`, "Downloads"), so that macOS asks for Mako, and a
+refusal (`from_folder_check`) is `NotAllowed`, naming the folder by its
+own name, never handed to WebKit; main then also says so in a notice
+with the way to allow it (`DownloadNotAllowed`, under "The notices").
+Any other error from that look (the folder unreadable to the account,
+`EACCES`, or gone) isn't a refusal, and the download goes ahead, to fail
+as the engine says if it must.
+
 Every other error is not one of these, so the download ends as it did:
 paused with Resume where WebKit can go on with it (a connection cut,
 D128), failed with no reason otherwise. The reason names no path: the
@@ -6413,13 +6449,21 @@ list's line is narrow, and the file's path is the item's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadFailure {
     Unwritable,
+    NotAllowed(String),
 }
 
 impl DownloadFailure {
     pub fn reason(&self) -> String {
         match self {
             DownloadFailure::Unwritable => "The file couldn't be created in the downloads folder.".to_string(),
+            DownloadFailure::NotAllowed(folder) => format!("Mako isn't allowed to save to {folder}."),
         }
+    }
+
+    pub fn from_folder_check(folder: &std::path::Path, error: &std::io::Error) -> Option<DownloadFailure> {
+        const EPERM: i32 = 1;
+        let name = folder.file_name().map_or_else(|| folder.display().to_string(), |n| n.to_string_lossy().into_owned());
+        (error.raw_os_error() == Some(EPERM)).then_some(DownloadFailure::NotAllowed(name))
     }
 
     pub fn from_webkit(domain: &str, code: i64) -> Option<DownloadFailure> {
